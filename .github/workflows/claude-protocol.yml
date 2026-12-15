@@ -29,8 +29,10 @@ jobs:
         shard:
           - name: workflows
             filter: -run=^TestWorkflow
+          - name: native-claude
+            filter: -run=^TestNativeClaude
           - name: other
-            filter: -skip=^TestWorkflow
+            filter: -skip=^Test(Workflow|NativeClaude)
     timeout-minutes: 20
     env:
       CLAUDE_CODE_VERSION: 2.1.312

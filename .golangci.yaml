@@ -68,7 +68,9 @@ linters:
         stdlib-only:
           files:
             - '**/internal/cronspec/*.go'
+            - '**/internal/grep/*.go'
             - '**/internal/reviewargs/*.go'
+            - '**/internal/notebookdoc/*.go'
           allow:
             - $gostd
         # piko is its own module now; core imports piko, never the other way.

@@ -2176,6 +2176,71 @@
         "x-internal": true
       }
     },
+    "/api/code/machines/{machine}/sessions/{id}/branch": {
+      "post": {
+        "description": "> This is a user-centric route, so the response will always be in the context of the currently authenticated user.\n\nCopies the conversation up to a selected message into a new session on the same machine, without changing files or the original session. A user message is excluded and an assistant reply is included. Refused while the session is busy or when its history no longer matches.",
+        "operationId": "branch-agent-session",
+        "parameters": [
+          {
+            "description": "Machine id from the machines list.",
+            "in": "path",
+            "name": "machine",
+            "required": true,
+            "schema": {
+              "description": "Machine id from the machines list.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Session id as the daemon reports it.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Session id as the daemon reports it.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentBranchBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentSessionForked"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Branch a piko session at a message",
+        "tags": [
+          "Agents"
+        ],
+        "x-internal": true
+      }
+    },
     "/api/code/machines/{machine}/sessions/{id}/checkpoints": {
       "get": {
         "description": "> This is a user-centric route, so the response will always be in the context of the currently authenticated user.\n\nLists the checkpoints available for /rewind, newest first. A summarized turn can only restore code. Opens the session first when the machine isn't running it.",
@@ -2199,6 +2264,16 @@
             "schema": {
               "description": "Session id as the daemon reports it.",
               "type": "string"
+            }
+          },
+          {
+            "description": "Include saved timelines as well as prompt checkpoints.",
+            "explode": false,
+            "in": "query",
+            "name": "timelines",
+            "schema": {
+              "description": "Include saved timelines as well as prompt checkpoints.",
+              "type": "boolean"
             }
           }
         ],
@@ -2766,6 +2841,16 @@
             "schema": {
               "description": "Session id as the daemon reports it.",
               "type": "string"
+            }
+          },
+          {
+            "description": "Refuse the copy if a turn has started since the session was last read.",
+            "explode": false,
+            "in": "query",
+            "name": "requireIdle",
+            "schema": {
+              "description": "Refuse the copy if a turn has started since the session was last read.",
+              "type": "boolean"
             }
           }
         ],
@@ -5753,6 +5838,43 @@
         },
         "type": "object"
       },
+      "AgentBranchBody": {
+        "additionalProperties": false,
+        "properties": {
+          "expectedTotal": {
+            "description": "Total displayed history length when the message was selected, including earlier pages.",
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "historyIndex": {
+            "description": "Absolute zero-based index of the message's last item in the displayed history.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "historyRevision": {
+            "description": "Revision of the whole history when the message was selected, including earlier pages.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "kind": {
+            "description": "Stop before a user message or include an assistant reply.",
+            "enum": [
+              "user",
+              "assistant"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "historyRevision",
+          "historyIndex",
+          "kind",
+          "expectedTotal"
+        ],
+        "type": "object"
+      },
       "AgentClaudeAccount": {
         "additionalProperties": false,
         "properties": {
@@ -5978,6 +6100,14 @@
       "AgentCommandOutput": {
         "additionalProperties": false,
         "properties": {
+          "cached": {
+            "description": "The answer comes from a cache the machine keeps current, so asking again keeps it current.",
+            "type": "boolean"
+          },
+          "cost": {
+            "$ref": "#/components/schemas/SessionUsage",
+            "description": "What /cost printed, as data. A machine running an older pw sends only the output."
+          },
           "note": {
             "description": "A passing condition the command hit, such as subscription limits Claude Code has not reported yet. Running the command again may clear it.",
             "type": "string"
@@ -5986,9 +6116,21 @@
             "description": "What the command printed.",
             "type": "string"
           },
+          "refreshing": {
+            "description": "The machine is reading the cached answer again, so asking again soon shows the new read.",
+            "type": "boolean"
+          },
           "shellSandboxDefault": {
             "description": "The shell sandbox /status reports for this caller by default, not the sandbox a particular command ran under.",
             "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/StatusReport",
+            "description": "What /status printed, as data. A machine running an older pw sends only the output."
+          },
+          "usage": {
+            "$ref": "#/components/schemas/ProviderUsage",
+            "description": "What /usage printed, as data: no limits when the provider reports none. A machine running an older pw sends only the output."
           }
         },
         "required": [
@@ -6450,6 +6592,10 @@
           "dormantNote": {
             "type": "string"
           },
+          "matcherField": {
+            "description": "The input field the event's matchers test, such as tool_name. Absent from an event that takes no matcher, whose hooks all run.",
+            "type": "string"
+          },
           "matchers": {
             "items": {
               "$ref": "#/components/schemas/AgentHookMatcher"
@@ -6701,6 +6847,10 @@
           },
           "archiveAfterTurn": {
             "description": "The daemon can archive a session once its running turn ends.",
+            "type": "boolean"
+          },
+          "branchMessages": {
+            "description": "The daemon can branch a session at a specific message.",
             "type": "boolean"
           },
           "claudeAccountRemove": {
@@ -7231,6 +7381,10 @@
           },
           "prompt": {
             "description": "The selected turn's prompt, ready to edit and resend.",
+            "type": "string"
+          },
+          "undoId": {
+            "description": "Saved timeline to switch back to.",
             "type": "string"
           }
         },
@@ -7797,6 +7951,10 @@
             "description": "On the tail of a transcript read with older=omit, the name of the history before historyStart, which only a rewrite of it changes. Send it as prefix, with historyStart as before, to read the page before the tail or to search the history. Absent when the machine's pw predates reading a transcript a page at a time, which then sends older whole.",
             "type": "string"
           },
+          "historyRevision": {
+            "description": "Revision of the whole displayed history, including earlier pages. Send it when branching from a message.",
+            "type": "string"
+          },
           "historyStart": {
             "description": "Where history begins in the session's whole history: on the tail of a transcript, how many items come before it. Absent when history is the whole of it.",
             "format": "int64",
@@ -7936,6 +8094,15 @@
       "AgentSessionForked": {
         "additionalProperties": false,
         "properties": {
+          "draftImages": {
+            "items": {
+              "$ref": "#/components/schemas/BranchImage"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "id": {
             "description": "Session id of the copy.",
             "type": "string"
@@ -8001,7 +8168,8 @@
               "read-only",
               "accept-edits",
               "auto",
-              "bypass-permissions"
+              "bypass-permissions",
+              "plan"
             ],
             "type": "string"
           }
@@ -9070,6 +9238,41 @@
         ],
         "type": "object"
       },
+      "BranchImage": {
+        "additionalProperties": false,
+        "properties": {
+          "mime": {
+            "enum": [
+              "image/png",
+              "image/jpeg",
+              "image/gif",
+              "image/webp"
+            ],
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "placeholder": {
+            "type": "string"
+          },
+          "preview": {
+            "contentEncoding": "base64",
+            "type": "string"
+          },
+          "previewMime": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "placeholder",
+          "path",
+          "mime",
+          "previewMime",
+          "preview"
+        ],
+        "type": "object"
+      },
       "ChatToolDecision": {
         "additionalProperties": false,
         "properties": {
@@ -9280,7 +9483,8 @@
               "read-only",
               "accept-edits",
               "auto",
-              "bypass-permissions"
+              "bypass-permissions",
+              "plan"
             ],
             "type": "string"
           },
@@ -9627,6 +9831,28 @@
           "placeholder",
           "path"
         ],
+        "type": "object"
+      },
+      "MCPServerCounts": {
+        "additionalProperties": false,
+        "properties": {
+          "connected": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "connecting": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "disabled": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "failed": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
         "type": "object"
       },
       "MCPStatus": {
@@ -10168,6 +10394,37 @@
         ],
         "type": "object"
       },
+      "ProviderUsage": {
+        "additionalProperties": false,
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "fetchedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "limits": {
+            "items": {
+              "$ref": "#/components/schemas/UsageLimit"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "plan": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "limits"
+        ],
+        "type": "object"
+      },
       "PwUpdate": {
         "additionalProperties": false,
         "properties": {
@@ -10268,6 +10525,9 @@
             "type": "string"
           },
           "summarized": {
+            "type": "boolean"
+          },
+          "timeline": {
             "type": "boolean"
           }
         },
@@ -10526,6 +10786,58 @@
         ],
         "type": "object"
       },
+      "SessionUsage": {
+        "additionalProperties": false,
+        "properties": {
+          "cachedTokens": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "contextEstimated": {
+            "type": "boolean"
+          },
+          "contextLimit": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "contextLimitEstimated": {
+            "type": "boolean"
+          },
+          "contextTokens": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "cost": {
+            "format": "double",
+            "type": "number"
+          },
+          "estimated": {
+            "type": "boolean"
+          },
+          "incomplete": {
+            "type": "boolean"
+          },
+          "inputTokens": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "outputTokens": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "turns": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "inputTokens",
+          "outputTokens",
+          "turns",
+          "contextTokens"
+        ],
+        "type": "object"
+      },
       "Shell": {
         "additionalProperties": false,
         "properties": {
@@ -10567,6 +10879,36 @@
         "required": [
           "tail",
           "lines"
+        ],
+        "type": "object"
+      },
+      "ShellSandbox": {
+        "additionalProperties": false,
+        "properties": {
+          "method": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "network": {
+            "type": "string"
+          },
+          "off": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "sockets": {
+            "type": "boolean"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
         ],
         "type": "object"
       },
@@ -10631,7 +10973,8 @@
               "read-only",
               "accept-edits",
               "auto",
-              "bypass-permissions"
+              "bypass-permissions",
+              "plan"
             ],
             "type": "string"
           },
@@ -10658,6 +11001,79 @@
         "required": [
           "cluster",
           "namespace"
+        ],
+        "type": "object"
+      },
+      "StatusReport": {
+        "additionalProperties": false,
+        "properties": {
+          "allocation": {
+            "type": "string"
+          },
+          "backgroundCommands": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "claudeAccount": {
+            "type": "string"
+          },
+          "effort": {
+            "type": "string"
+          },
+          "effortApplied": {
+            "type": "string"
+          },
+          "mcpServers": {
+            "$ref": "#/components/schemas/MCPServerCounts"
+          },
+          "messages": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "model": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "permissionMode": {
+            "type": "string"
+          },
+          "platform": {
+            "type": "string"
+          },
+          "remoteControl": {
+            "type": "boolean"
+          },
+          "sandbox": {
+            "$ref": "#/components/schemas/ShellSandbox"
+          },
+          "session": {
+            "type": "string"
+          },
+          "transcript": {
+            "type": "string"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/SessionUsage"
+          },
+          "version": {
+            "type": "string"
+          },
+          "workspace": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "workspace",
+          "remoteControl",
+          "model",
+          "mcpServers",
+          "permissionMode",
+          "sandbox",
+          "messages",
+          "usage"
         ],
         "type": "object"
       },
@@ -11249,6 +11665,54 @@
           "prompt_tokens",
           "completion_tokens",
           "total_tokens"
+        ],
+        "type": "object"
+      },
+      "UsageLimit": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "limit": {
+            "format": "double",
+            "type": "number"
+          },
+          "model": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "remaining": {
+            "format": "double",
+            "type": "number"
+          },
+          "resetsAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "used": {
+            "format": "double",
+            "type": "number"
+          },
+          "usedPercent": {
+            "format": "double",
+            "type": "number"
+          },
+          "windowMinutes": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id"
         ],
         "type": "object"
       },

@@ -46,6 +46,7 @@ export const ROUTES = [
     'approvals/{approvalId}',
     'archive',
     'background',
+    'branch',
     'checkpoints',
     'claude-code/accounts',
     'clear',

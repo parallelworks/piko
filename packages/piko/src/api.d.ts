@@ -712,6 +712,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/code/machines/{machine}/sessions/{id}/branch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Branch a piko session at a message
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Copies the conversation up to a selected message into a new session on the same machine, without changing files or the original session. A user message is excluded and an assistant reply is included. Refused while the session is busy or when its history no longer matches.
+         */
+        post: operations["branch-agent-session"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/code/machines/{machine}/sessions/{id}/checkpoints": {
         parameters: {
             query?: never;
@@ -1920,6 +1942,25 @@ export interface components {
             /** @description The session archives once its running turn ends. */
             deferred?: boolean;
         };
+        AgentBranchBody: {
+            /**
+             * Format: int64
+             * @description Total displayed history length when the message was selected, including earlier pages.
+             */
+            expectedTotal: number;
+            /**
+             * Format: int64
+             * @description Absolute zero-based index of the message's last item in the displayed history.
+             */
+            historyIndex: number;
+            /** @description Revision of the whole history when the message was selected, including earlier pages. */
+            historyRevision: string;
+            /**
+             * @description Stop before a user message or include an assistant reply.
+             * @enum {string}
+             */
+            kind: "user" | "assistant";
+        };
         AgentClaudeAccount: {
             email?: string;
             error?: string;
@@ -1989,12 +2030,22 @@ export interface components {
             name: string;
         };
         AgentCommandOutput: {
+            /** @description The answer comes from a cache the machine keeps current, so asking again keeps it current. */
+            cached?: boolean;
+            /** @description What /cost printed, as data. A machine running an older pw sends only the output. */
+            cost?: components["schemas"]["SessionUsage"];
             /** @description A passing condition the command hit, such as subscription limits Claude Code has not reported yet. Running the command again may clear it. */
             note?: string;
             /** @description What the command printed. */
             output: string;
+            /** @description The machine is reading the cached answer again, so asking again soon shows the new read. */
+            refreshing?: boolean;
             /** @description The shell sandbox /status reports for this caller by default, not the sandbox a particular command ran under. */
             shellSandboxDefault?: string;
+            /** @description What /status printed, as data. A machine running an older pw sends only the output. */
+            status?: components["schemas"]["StatusReport"];
+            /** @description What /usage printed, as data: no limits when the provider reports none. A machine running an older pw sends only the output. */
+            usage?: components["schemas"]["ProviderUsage"];
         };
         AgentCompactBody: {
             /** @description Names this request on the session's event feed, whose command_started event carries it once the compaction begins. */
@@ -2154,6 +2205,8 @@ export interface components {
             /** @description piko doesn't fire the event yet. */
             dormant?: boolean;
             dormantNote?: string;
+            /** @description The input field the event's matchers test, such as tool_name. Absent from an event that takes no matcher, whose hooks all run. */
+            matcherField?: string;
             matchers?: components["schemas"]["AgentHookMatcher"][] | null;
             name: string;
         };
@@ -2225,6 +2278,8 @@ export interface components {
             agentVersion?: string;
             /** @description The daemon can archive a session once its running turn ends. */
             archiveAfterTurn?: boolean;
+            /** @description The daemon can branch a session at a specific message. */
+            branchMessages?: boolean;
             /** @description The daemon supports removing Claude Code accounts from the web. */
             claudeAccountRemove?: boolean;
             /** @description Organization and host policy allow the Claude Code integration. */
@@ -2395,6 +2450,8 @@ export interface components {
             mode: "code_and_conversation" | "conversation" | "code";
             /** @description The selected turn's prompt, ready to edit and resend. */
             prompt: string;
+            /** @description Saved timeline to switch back to. */
+            undoId?: string;
         };
         AgentSandbox: {
             /** @description Name of the Kubernetes cluster. */
@@ -2574,6 +2631,8 @@ export interface components {
             history: components["schemas"]["HistoryItem"][] | null;
             /** @description On the tail of a transcript read with older=omit, the name of the history before historyStart, which only a rewrite of it changes. Send it as prefix, with historyStart as before, to read the page before the tail or to search the history. Absent when the machine's pw predates reading a transcript a page at a time, which then sends older whole. */
             historyPrefix?: string;
+            /** @description Revision of the whole displayed history, including earlier pages. Send it when branching from a message. */
+            historyRevision?: string;
             /**
              * Format: int64
              * @description Where history begins in the session's whole history: on the tail of a transcript, how many items come before it. Absent when history is the whole of it.
@@ -2619,6 +2678,7 @@ export interface components {
             worktree?: string;
         };
         AgentSessionForked: {
+            draftImages?: components["schemas"]["BranchImage"][] | null;
             /** @description Session id of the copy. */
             id: string;
             machineId: string;
@@ -2643,7 +2703,7 @@ export interface components {
              * @description Authority the session runs with; the machine refuses anything above its remoteMaxPermissionMode.
              * @enum {string}
              */
-            permissionMode?: "read-only" | "accept-edits" | "auto" | "bypass-permissions";
+            permissionMode?: "read-only" | "accept-edits" | "auto" | "bypass-permissions" | "plan";
         };
         AgentSessionWorktree: {
             /** @description The branch git made for the worktree. */
@@ -3018,6 +3078,14 @@ export interface components {
              */
             uploadedAt: string;
         };
+        BranchImage: {
+            /** @enum {string} */
+            mime: "image/png" | "image/jpeg" | "image/gif" | "image/webp";
+            path: string;
+            placeholder: string;
+            preview: string;
+            previewMime: string;
+        };
         ChatToolDecision: {
             /**
              * Format: date-time
@@ -3098,7 +3166,7 @@ export interface components {
              * @description Authority the session runs with, clamped by the machine to its remoteMaxPermissionMode; the machine's default is used when empty.
              * @enum {string}
              */
-            permissionMode?: "" | "read-only" | "accept-edits" | "auto" | "bypass-permissions";
+            permissionMode?: "" | "read-only" | "accept-edits" | "auto" | "bypass-permissions" | "plan";
             /** @description Starts the first turn immediately when set. */
             prompt?: string;
             /** @description Absolute path on the machine to run in. Offer the caller workspaces their existing sessions already use. */
@@ -3218,6 +3286,16 @@ export interface components {
             mime?: string;
             path: string;
             placeholder: string;
+        };
+        MCPServerCounts: {
+            /** Format: int64 */
+            connected?: number;
+            /** Format: int64 */
+            connecting?: number;
+            /** Format: int64 */
+            disabled?: number;
+            /** Format: int64 */
+            failed?: number;
         };
         MCPStatus: {
             err?: string;
@@ -3411,6 +3489,14 @@ export interface components {
              */
             status: "unauthorized" | "unreachable";
         };
+        ProviderUsage: {
+            account?: string;
+            /** Format: date-time */
+            fetchedAt?: string;
+            limits: components["schemas"]["UsageLimit"][] | null;
+            plan?: string;
+            provider?: string;
+        };
         PwUpdate: {
             canary?: boolean;
             error?: string;
@@ -3440,6 +3526,7 @@ export interface components {
             id: string;
             prompt: string;
             summarized?: boolean;
+            timeline?: boolean;
         };
         SandboxSourceBody: {
             /** @description The branch a repository is cloned from; its default when empty. */
@@ -3522,6 +3609,26 @@ export interface components {
             usageStatusLine?: string;
             worktree?: string;
         };
+        SessionUsage: {
+            /** Format: int64 */
+            cachedTokens?: number;
+            contextEstimated?: boolean;
+            /** Format: int64 */
+            contextLimit?: number;
+            contextLimitEstimated?: boolean;
+            /** Format: int64 */
+            contextTokens: number;
+            /** Format: double */
+            cost?: number;
+            estimated?: boolean;
+            incomplete?: boolean;
+            /** Format: int64 */
+            inputTokens: number;
+            /** Format: int64 */
+            outputTokens: number;
+            /** Format: int64 */
+            turns: number;
+        };
         Shell: {
             command: string;
             id: string;
@@ -3532,6 +3639,15 @@ export interface components {
             /** Format: int64 */
             lines: number;
             tail: string[] | null;
+        };
+        ShellSandbox: {
+            method?: string;
+            mode?: string;
+            network?: string;
+            off?: string;
+            reason?: string;
+            sockets?: boolean;
+            state: string;
         };
         SpendWindow: {
             /**
@@ -3565,13 +3681,35 @@ export interface components {
              * @description Authority the session runs with, clamped to the namespace's permission ceiling.
              * @enum {string}
              */
-            permissionMode?: "" | "read-only" | "accept-edits" | "auto" | "bypass-permissions";
+            permissionMode?: "" | "read-only" | "accept-edits" | "auto" | "bypass-permissions" | "plan";
             /** @description Starts a session with this first turn as soon as the sandbox runs. Without one the sandbox runs with no session, and one is started in it as on any machine. */
             prompt?: string;
             /** @description One of the namespace's sizes; its first when empty. */
             size?: string;
             /** @description Repositories, buckets and shared volumes to put in the work directory before the session starts. With one repository and nothing else, the session works in its folder. */
             sources?: components["schemas"]["SandboxSourceBody"][] | null;
+        };
+        StatusReport: {
+            allocation?: string;
+            /** Format: int64 */
+            backgroundCommands?: number;
+            claudeAccount?: string;
+            effort?: string;
+            effortApplied?: string;
+            mcpServers: components["schemas"]["MCPServerCounts"];
+            /** Format: int64 */
+            messages: number;
+            model: string;
+            name?: string;
+            permissionMode: string;
+            platform?: string;
+            remoteControl: boolean;
+            sandbox: components["schemas"]["ShellSandbox"];
+            session?: string;
+            transcript?: string;
+            usage: components["schemas"]["SessionUsage"];
+            version: string;
+            workspace: string;
         };
         StorageListItem: {
             /** @description Whether the storage is currently attached to a cluster. */
@@ -3795,6 +3933,25 @@ export interface components {
              * @description Total tokens used
              */
             total_tokens: number;
+        };
+        UsageLimit: {
+            id: string;
+            kind?: string;
+            /** Format: double */
+            limit?: number;
+            model?: string;
+            name?: string;
+            /** Format: double */
+            remaining?: number;
+            /** Format: date-time */
+            resetsAt?: string;
+            unit?: string;
+            /** Format: double */
+            used?: number;
+            /** Format: double */
+            usedPercent?: number;
+            /** Format: int64 */
+            windowMinutes?: number;
         };
         UserPreferencesBody: {
             /** @description The user's saved UI preferences keyed by view id. Values are opaque JSON owned by the client. */
@@ -5118,9 +5275,50 @@ export interface operations {
             };
         };
     };
-    "list-agent-session-checkpoints": {
+    "branch-agent-session": {
         parameters: {
             query?: never;
+            header?: never;
+            path: {
+                /** @description Machine id from the machines list. */
+                machine: string;
+                /** @description Session id as the daemon reports it. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentBranchBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentSessionForked"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-agent-session-checkpoints": {
+        parameters: {
+            query?: {
+                /** @description Include saved timelines as well as prompt checkpoints. */
+                timelines?: boolean;
+            };
             header?: never;
             path: {
                 /** @description Machine id from the machines list. */
@@ -5444,7 +5642,10 @@ export interface operations {
     };
     "fork-agent-session": {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Refuse the copy if a turn has started since the session was last read. */
+                requireIdle?: boolean;
+            };
             header?: never;
             path: {
                 /** @description Machine id from the machines list. */

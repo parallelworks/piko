@@ -11,6 +11,7 @@ import type {
 import { claudeApi } from './claudeApi'
 import { commandsApi } from './commandsApi'
 import { directoriesApi } from './directories'
+import { hooksApi } from './hooksApi'
 import { keptTranscripts, TRANSCRIPTS_KEPT } from './keptTranscripts'
 import { permissionsApi } from './permissionsApi'
 import { createQuery } from './query'
@@ -90,6 +91,7 @@ export function createPwCodeApi<P extends {}>(
     ...accountApi(routes, options),
     ...sandboxesApi(routes),
     ...skillsApi(routes),
+    ...hooksApi(routes),
     ...mcpApi(routes),
     ...permissionsApi(routes),
     useMachines,

@@ -53,8 +53,8 @@ func TestDeferredToolRequiresBoundaryAndJoinsAuthenticatedExecutionOnce(t *testi
 		synctest.Wait()
 		require.EqualValues(t, 1, calls.Load())
 		select {
-		case <-joined:
-			t.Fatal("the batch boundary passed before the task completed")
+		case err := <-joined:
+			t.Fatalf("the batch boundary returned before the task completed: %v", err)
 		default:
 		}
 		close(release)

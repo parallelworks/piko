@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.9.1](https://github.com/parallelworks/piko/compare/v0.9.0...v0.9.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **client:** /add-dir loses recent directories when typing or clearing a search ([#38](https://github.com/parallelworks/piko/issues/38)) ([b9a62c9](https://github.com/parallelworks/piko/commit/b9a62c96ab6b74a508249fe42f14c81ed0f8afb1))
+* **client:** sent prompts disappear or return as drafts after switching sessions ([#33](https://github.com/parallelworks/piko/issues/33)) ([8409531](https://github.com/parallelworks/piko/commit/8409531b803bc6df52381e24b13d672d68cf81d2))
+* **daemon:** compacting a long session from the web can fail before its summary is ready ([#37](https://github.com/parallelworks/piko/issues/37)) ([440a4b0](https://github.com/parallelworks/piko/commit/440a4b0f8d7f195bf565c0e4d34322cc06d3c740))
+
 ## [0.9.0](https://github.com/parallelworks/piko/compare/v0.9.0-rc.0...v0.9.0) (2026-12-14)
 
 

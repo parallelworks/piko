@@ -7,10 +7,7 @@ import {
 } from './protocol'
 
 export type ConnectionStatus =
-  | 'connecting'
-  | 'connected'
-  | 'no_helper'
-  | 'disconnected'
+  'connecting' | 'connected' | 'no_helper' | 'disconnected'
 
 export const reconnectAlarm = 'reconnect-helper'
 

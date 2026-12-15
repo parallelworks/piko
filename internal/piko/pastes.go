@@ -1,0 +1,690 @@
+package piko
+
+import (
+	"bytes"
+	"cmp"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/parallelworks/foundation/problem"
+	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/atomicfile"
+	"github.com/parallelworks/piko/serverapi"
+	"github.com/parallelworks/piko/tui"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
+)
+
+const (
+	maxSessionPasteBytes = 256 << 20
+	// pasteInlineCap keeps an inline paste inside the message body limit whatever the window.
+	pasteInlineCap = 1 << 20
+	pastesProperty = "pw_pastes"
+)
+
+var (
+	errPasteQuota = pasteRefused("this session's pastes already hold %d MiB; start a new session to paste more", maxSessionPasteBytes>>20)
+	pasteFileRe   = regexp.MustCompile(`^paste-(\d+)\.txt$`)
+)
+
+// pasteRefused is a paste the caller can fix, answered 422 rather than as a daemon failure.
+func pasteRefused(format string, args ...any) error {
+	return problem.Status(http.StatusUnprocessableEntity, fmt.Sprintf(format, args...)).WithCause(errInvalidRequest)
+}
+
+// errPasteGone fails the send, since the placeholder would otherwise reach the model as text.
+func errPasteGone(placeholder string) error {
+	return pasteRefused("%s is no longer saved; paste it again", placeholder)
+}
+
+// pasteRecord locates one expanded placeholder in the text the model got.
+type pasteRecord struct {
+	Placeholder string `json:"placeholder"`
+	Id          int    `json:"id"`
+	Lines       int    `json:"lines"`
+	Bytes       int    `json:"bytes"`
+	Inline      bool   `json:"inline,omitempty"`
+	Offset      int    `json:"offset"`
+	Length      int    `json:"length"`
+}
+
+// sessionPaste is found at submit and adopted when its turn starts, so a message queued across /clear keeps its paste.
+type sessionPaste struct {
+	placeholder string
+	id          int
+	session     string
+	path        string
+	size        int64
+}
+
+type adoptedPaste struct {
+	into, from string
+	id         int
+}
+
+// resolvedPaste is a paste sized for its turn's model; text is kept only when inline.
+type resolvedPaste struct {
+	sessionPaste
+	lines, bytes int
+	inline       bool
+	text         string
+}
+
+func (a *Agent) pasteSession() string {
+	if a.sessionId == "" {
+		return "unsaved"
+	}
+	return a.sessionId
+}
+
+// ownsSessionFile reports whether path is a saved paste or image of the root session, which any origin may read.
+func (a *Agent) ownsSessionFile(path string) bool {
+	session := a.subagentRoot().pasteSession()
+	for _, cache := range []string{"code-pastes", "code-images"} {
+		dir, err := appdirs.CachePath(cache, session)
+		if err == nil && pathWithin(canonicalizePath(dir), canonicalizePath(path)) {
+			return true
+		}
+	}
+	return false
+}
+
+// SaveTextAttachment saves a collapsed paste under the session's next paste number.
+func (a *Agent) SaveTextAttachment(text string) (tui.TextAttachment, error) {
+	text = serverapi.NormalizeNewlines(text)
+	if err := a.checkPasteSize(int64(len(text))); err != nil {
+		return tui.TextAttachment{}, err
+	}
+	a.pasteMu.Lock()
+	defer a.pasteMu.Unlock()
+	session := a.pasteSession()
+	dir, err := appdirs.CachePath("code-pastes", session)
+	if err != nil {
+		return tui.TextAttachment{}, err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return tui.TextAttachment{}, err
+	}
+	last, held := 0, int64(0)
+	for _, e := range entries {
+		m := pasteFileRe.FindStringSubmatch(e.Name())
+		if m == nil {
+			continue
+		}
+		if n, _ := strconv.Atoi(m[1]); n > last {
+			last = n
+		}
+		if info, err := e.Info(); err == nil {
+			held += info.Size()
+		}
+	}
+	if held+int64(len(text)) > maxSessionPasteBytes {
+		return tui.TextAttachment{}, errPasteQuota
+	}
+	id := last + 1
+	path, err := appdirs.CacheFile("code-pastes", session, fmt.Sprintf("paste-%d.txt", id))
+	if err != nil {
+		return tui.TextAttachment{}, err
+	}
+	if err := writeNewFile(path, []byte(text)); err != nil {
+		return tui.TextAttachment{}, err
+	}
+	return tui.TextAttachment{
+		Id: id, Placeholder: serverapi.PastePlaceholder(id, text), Path: path, Session: session,
+		Lines: serverapi.PasteLines(text), Bytes: len(text),
+	}, nil
+}
+
+func writeNewFile(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		// A partial file would hold its number and count against the quota.
+		_ = os.Remove(path)
+	}
+	return err
+}
+
+// pasteInlineMaxBytes is a tenth of the window at 4 bytes a token, or half when tools cannot read a saved paste.
+func (a *Agent) pasteInlineMaxBytes() int64 {
+	window := ContextWindowFor(a.compactionWindow()) * 4
+	if a.ToolsEffectivelyDisabled() {
+		return min(window/2, pasteInlineCap)
+	}
+	return min(window/10, pasteInlineCap)
+}
+
+// checkPasteSize refuses a paste too big to inline for a model without tools, which cannot read its file.
+func (a *Agent) checkPasteSize(bytes int64) error {
+	if !a.ToolsEffectivelyDisabled() {
+		return nil
+	}
+	if limit := a.pasteInlineMaxBytes(); bytes > limit {
+		return pasteRefused("this paste is %d KB, and with tools off this model takes pastes up to %d KB; turn tools on or pick a model with a larger context window", bytes>>10, limit>>10)
+	}
+	return nil
+}
+
+// checkPasteSizes is checkPasteSize for pastes that may have been saved before tools went off.
+func (a *Agent) checkPasteSizes(pastes []sessionPaste) error {
+	for _, p := range pastes {
+		if err := a.checkPasteSize(p.size); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// sessionPastes finds the saved pastes refs name; a tagged ref must resolve, so a recalled paste is never swapped or dropped.
+func (a *Agent) sessionPastes(refs []serverapi.PasteRef, text string, remote bool) ([]sessionPaste, error) {
+	current := a.pasteSession()
+	var out []sessionPaste
+	for _, ref := range refs {
+		if ref.Id < 1 || !strings.Contains(text, ref.Placeholder) || slices.ContainsFunc(out, func(p sessionPaste) bool { return p.placeholder == ref.Placeholder }) {
+			continue
+		}
+		session := cmp.Or(ref.Session, current)
+		if session != current {
+			if remote {
+				return nil, pasteRefused("%s was pasted in another session; paste it again here", ref.Placeholder)
+			}
+			if err := checkSessionId(session); err != nil {
+				return nil, err
+			}
+		}
+		path, err := appdirs.CachePath("code-pastes", session, fmt.Sprintf("paste-%d.txt", ref.Id))
+		var info fs.FileInfo
+		if err == nil {
+			info, err = os.Stat(path)
+		}
+		if err != nil || !info.Mode().IsRegular() {
+			if ref.Session != "" {
+				return nil, errPasteGone(ref.Placeholder)
+			}
+			continue
+		}
+		out = append(out, sessionPaste{placeholder: ref.Placeholder, id: ref.Id, session: session, path: path, size: info.Size()})
+	}
+	return out, nil
+}
+
+// adoptPaste copies another session's paste into this one, so the model's pointer outlives the session it came from.
+func (a *Agent) adoptPaste(p sessionPaste, text string) sessionPaste {
+	key := adoptedPaste{into: a.pasteSession(), from: p.session, id: p.id}
+	if key.from == key.into {
+		return p
+	}
+	a.adoptMu.Lock()
+	defer a.adoptMu.Unlock()
+	if prev, ok := a.adoptedPastes[key]; ok {
+		prev.placeholder = p.placeholder
+		return prev
+	}
+	saved, err := a.SaveTextAttachment(text)
+	if err != nil {
+		// The original still holds the right text, though reading it may ask
+		// first; no id, so a resumed recall can't name this session's paste by it.
+		p.id = 0
+		return p
+	}
+	adopted := sessionPaste{placeholder: p.placeholder, id: saved.Id, session: key.into, path: saved.Path, size: int64(saved.Bytes)}
+	if a.adoptedPastes == nil {
+		a.adoptedPastes = map[adoptedPaste]sessionPaste{}
+	}
+	a.adoptedPastes[key] = adopted
+	return adopted
+}
+
+// labelFits reports whether placeholder describes text whatever number a window relabeled it to.
+func labelFits(placeholder, text string) bool {
+	m := serverapi.PastePlaceholderRe.FindStringSubmatch(placeholder)
+	if m == nil {
+		return false
+	}
+	n, err := strconv.Atoi(m[1])
+	return err == nil && serverapi.PastePlaceholder(n, text) == placeholder
+}
+
+// resolvePastes adopts each paste and picks inline or pointer against the limit now, which tools or a model change can lower after submit; a deleted one fails, a mismatched label stays as typed.
+func (a *Agent) resolvePastes(pastes []sessionPaste) ([]resolvedPaste, error) {
+	if len(pastes) == 0 {
+		return nil, nil
+	}
+	limit := a.pasteInlineMaxBytes()
+	root := a.subagentRoot()
+	out := make([]resolvedPaste, 0, len(pastes))
+	for _, p := range pastes {
+		data, err := os.ReadFile(p.path)
+		if err != nil {
+			return nil, errPasteGone(p.placeholder)
+		}
+		text := string(data)
+		if !labelFits(p.placeholder, text) {
+			continue
+		}
+		r := resolvedPaste{sessionPaste: root.adoptPaste(p, text), lines: serverapi.PasteLines(text), bytes: len(text), inline: int64(len(text)) <= limit}
+		if r.inline {
+			r.text = text
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+// pasteNote expands the session's saved pastes refs name into direction for target, sized for target's model.
+func (a *Agent) pasteNote(target *Agent, text string, refs []serverapi.PasteRef, images []ImageAttachment, remote bool) (userNote, error) {
+	pastes, err := a.sessionPastes(refs, text, remote)
+	if err != nil {
+		return userNote{}, err
+	}
+	if err := target.checkPasteSizes(pastes); err != nil {
+		return userNote{}, err
+	}
+	resolved, err := target.resolvePastes(pastes)
+	if err != nil {
+		return userNote{}, err
+	}
+	expanded, records := expandPastes(text, resolved)
+	return userNote{text: expanded, pastes: records, images: images, remote: remote}, nil
+}
+
+// userNoteEvent shows watchers direction as it was typed, pastes collapsed.
+func (a *Agent) userNoteEvent(note userNote) AgentStreamEvent {
+	return AgentStreamEvent{Type: "user_note", Content: displayText(note.text, note.pastes), Pastes: pasteViews(note.text, note.pastes), NoteID: note.id, Images: a.echoedImages.previews(note.images)}
+}
+
+func pastePointer(p resolvedPaste) string {
+	return fmt.Sprintf("%s (too large to include inline: %d lines, %d bytes; saved to %s — use ReadFile with offset/limit or GrepSearch on that path, which need no approval, rather than shell commands)", p.placeholder, p.lines, p.bytes, p.path)
+}
+
+// expandTurnPastes runs after skill expansion (keeping pastes out of its shell) and rewrites the envelope's record to match.
+func (a *Agent) expandTurnPastes(prompt string, pastes []resolvedPaste) (string, []pasteRecord) {
+	expanded, records := expandPastes(prompt, pastes)
+	if len(records) > 0 {
+		a.skillRuntime.expandPendingEnvelope(prompt, expanded)
+	}
+	return expanded, records
+}
+
+// expandPastes swaps each resolved placeholder for what the model sees, recording where each landed.
+func expandPastes(text string, pastes []resolvedPaste) (string, []pasteRecord) {
+	if len(pastes) == 0 {
+		return text, nil
+	}
+	byPlaceholder := make(map[string]resolvedPaste, len(pastes))
+	for _, p := range pastes {
+		byPlaceholder[p.placeholder] = p
+	}
+	var b strings.Builder
+	var records []pasteRecord
+	last := 0
+	for _, loc := range serverapi.PastePlaceholderRe.FindAllStringIndex(text, -1) {
+		p, ok := byPlaceholder[text[loc[0]:loc[1]]]
+		if !ok {
+			continue
+		}
+		b.WriteString(text[last:loc[0]])
+		replacement := p.text
+		if !p.inline {
+			replacement = pastePointer(p)
+		}
+		records = append(records, pasteRecord{
+			Placeholder: p.placeholder, Id: p.id, Lines: p.lines, Bytes: p.bytes, Inline: p.inline,
+			Offset: b.Len(), Length: len(replacement),
+		})
+		b.WriteString(replacement)
+		last = loc[1]
+	}
+	b.WriteString(text[last:])
+	return b.String(), records
+}
+
+// displayText restores recorded placeholders, leaving text as the model saw it when the records do not fit.
+func displayText(text string, records []pasteRecord) string {
+	if len(records) == 0 {
+		return text
+	}
+	var b strings.Builder
+	last := 0
+	for _, r := range records {
+		if r.Offset < last || r.Offset+r.Length > len(text) {
+			return text
+		}
+		b.WriteString(text[last:r.Offset])
+		b.WriteString(r.Placeholder)
+		last = r.Offset + r.Length
+	}
+	b.WriteString(text[last:])
+	return b.String()
+}
+
+// pasteViews describes each distinct paste, taking an inline one's text from the model's text.
+func pasteViews(text string, records []pasteRecord) []tui.PasteView {
+	var out []tui.PasteView
+	for _, r := range records {
+		if slices.ContainsFunc(out, func(v tui.PasteView) bool { return v.Placeholder == r.Placeholder }) {
+			continue
+		}
+		v := tui.PasteView{Placeholder: r.Placeholder, Id: r.Id, Lines: r.Lines, Bytes: r.Bytes, Inline: r.Inline}
+		if r.Inline && r.Offset >= 0 && r.Offset+r.Length <= len(text) {
+			v.Text = text[r.Offset : r.Offset+r.Length]
+		}
+		out = append(out, v)
+	}
+	return out
+}
+
+// waitingPasteViews describes the pastes of a message whose turn has not started; only the turn decides which go inline.
+func waitingPasteViews(pastes []sessionPaste) []serverapi.PasteView {
+	var out []serverapi.PasteView
+	for _, p := range pastes {
+		data, err := os.ReadFile(p.path)
+		if err != nil {
+			continue
+		}
+		out = append(out, serverapi.PasteView{Placeholder: p.placeholder, Id: p.id, Lines: serverapi.PasteLines(string(data)), Bytes: len(data)})
+	}
+	return out
+}
+
+func resolvedPasteViews(pastes []resolvedPaste) []serverapi.PasteView {
+	if len(pastes) == 0 {
+		return nil
+	}
+	out := make([]serverapi.PasteView, len(pastes))
+	for i, p := range pastes {
+		out[i] = serverapi.PasteView{Placeholder: p.placeholder, Id: p.id, Lines: p.lines, Bytes: p.bytes, Inline: p.inline, Text: p.text}
+	}
+	return out
+}
+
+func markPasteRecords(message *ChatMessageAlias, records []pasteRecord) {
+	if message == nil || len(records) == 0 {
+		return
+	}
+	if message.AdditionalProperties == nil {
+		message.AdditionalProperties = map[string]any{}
+	}
+	message.AdditionalProperties[pastesProperty] = slices.Clone(records)
+}
+
+func messagePasteRecords(message ChatMessageAlias) []pasteRecord {
+	records, _ := message.AdditionalProperties[pastesProperty].([]pasteRecord)
+	return records
+}
+
+// promptText is the first text part, which a user message's paste records index into.
+func promptText(msg parallelworks.ChatMessage) string {
+	if parts := textParts(msg.Content); len(parts) > 0 {
+		return parts[0]
+	}
+	return ""
+}
+
+// displayMessage is msg with its prompt as typed, placeholders in place of the expanded pastes.
+func displayMessage(msg parallelworks.ChatMessage) parallelworks.ChatMessage {
+	records := messagePasteRecords(msg)
+	if len(records) == 0 {
+		return msg
+	}
+	shown := displayText(promptText(msg), records)
+	return mapTextParts(msg, func(text string, prompt bool) string {
+		if prompt {
+			return shown
+		}
+		return text
+	})
+}
+
+// mapTextParts is msg with fn applied to each text part; prompt marks the one paste records index into.
+func mapTextParts(msg parallelworks.ChatMessage, fn func(text string, prompt bool) string) parallelworks.ChatMessage {
+	switch c := msg.Content.(type) {
+	case string:
+		msg.Content = fn(c, true)
+	case []contentPart:
+		parts := slices.Clone(c)
+		prompt := true
+		for i := range parts {
+			if parts[i].Type == "text" {
+				parts[i].Text = fn(parts[i].Text, prompt)
+				prompt = false
+			}
+		}
+		msg.Content = parts
+	case []any:
+		parts := slices.Clone(c)
+		prompt := true
+		for i, part := range parts {
+			pm, ok := part.(map[string]any)
+			text, isText := pm["text"].(string)
+			if !ok || pm["type"] != "text" || !isText {
+				continue
+			}
+			mapped := maps.Clone(pm)
+			mapped["text"] = fn(text, prompt)
+			parts[i] = mapped
+			prompt = false
+		}
+		msg.Content = parts
+	}
+	return msg
+}
+
+type branchAttachments map[string]bool
+
+func (keep branchAttachments) include(msg parallelworks.ChatMessage) {
+	for _, paste := range messagePasteRecords(msg) {
+		keep[fmt.Sprintf("paste-%d.txt", paste.Id)] = true
+	}
+	if msg.Role == "user" {
+		for _, path := range droppedImagePaths(promptText(msg)) {
+			keep[path] = true
+		}
+	}
+}
+
+func copySessionAttachments(cache, parent, fork string, keep branchAttachments) (fromDir, toDir string, err error) {
+	src, err := appdirs.CachePath(cache, parent)
+	if err != nil {
+		return "", "", err
+	}
+	entries, err := os.ReadDir(src)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", "", nil
+	}
+	if err != nil {
+		return "", "", err
+	}
+	dst, err := appdirs.CachePath(cache, fork)
+	if err != nil {
+		return "", "", err
+	}
+	if err := os.MkdirAll(dst, 0o700); err != nil {
+		return "", "", err
+	}
+	for _, e := range entries {
+		if !e.Type().IsRegular() {
+			continue
+		}
+		from, to := filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())
+		if keep != nil && !keep[from] && (cache != "code-pastes" || !keep[e.Name()]) {
+			continue
+		}
+		// Saved pastes are immutable; image sequence numbers can be reused.
+		if cache == "code-pastes" && os.Link(from, to) == nil {
+			continue
+		}
+		data, err := os.ReadFile(from)
+		if err != nil {
+			return "", "", err
+		}
+		if err := writeNewFile(to, data); err != nil {
+			return "", "", err
+		}
+	}
+	return src, dst, nil
+}
+
+// rebasePastes points msg's paths under fromDir at toDir and reports whether any moved, leaving a prompt's typed text alone.
+func rebasePastes(msg parallelworks.ChatMessage, fromDir, toDir string) (parallelworks.ChatMessage, bool) {
+	from, to := fromDir+string(filepath.Separator), toDir+string(filepath.Separator)
+	changed := false
+	swap := func(text, old, repl string) string {
+		if !strings.Contains(text, old) {
+			return text
+		}
+		changed = true
+		return strings.ReplaceAll(text, old, repl)
+	}
+	records := messagePasteRecords(msg)
+	msg = mapTextParts(msg, func(text string, prompt bool) string {
+		if !prompt || len(records) == 0 {
+			return swap(text, from, to)
+		}
+		text, moved, ok := rebasePointers(text, from, to, records, filepath.Base(filepath.Dir(fromDir)) == "code-images")
+		if ok {
+			records = moved
+			changed = true
+		}
+		return text
+	})
+	// Arguments are JSON, which doubles each backslash in a Windows path.
+	jsonFrom, jsonTo := strings.ReplaceAll(from, `\`, `\\`), strings.ReplaceAll(to, `\`, `\\`)
+	msg.ToolCalls = slices.Clone(msg.ToolCalls)
+	for i := range msg.ToolCalls {
+		msg.ToolCalls[i].Function.Arguments = swap(msg.ToolCalls[i].Function.Arguments, jsonFrom, jsonTo)
+	}
+	if msg.ReasoningContent != nil {
+		reasoning := swap(*msg.ReasoningContent, from, to)
+		msg.ReasoningContent = &reasoning
+	}
+	// Output items would replay the parent's paths; the rewritten chat shape stands in, as after a model switch.
+	if msg.ResponsesOutput != nil {
+		msg.ResponsesOutput = nil
+		changed = true
+	}
+	skills := skillActivationMessageRecords(msg)
+	for i := range skills {
+		skills[i] = rebaseSkillPrompt(skills[i], fromDir, toDir)
+	}
+	if changed {
+		msg.AdditionalProperties = maps.Clone(msg.AdditionalProperties)
+		markPasteRecords(&msg, records)
+		markSkillActivationRecords(&msg, skills)
+	}
+	return msg, changed
+}
+
+// rebaseSkillPrompt points rec's prompt at toDir as rebasePastes does the envelope it must match byte for byte.
+func rebaseSkillPrompt(rec SessionSkillActivation, fromDir, toDir string) SessionSkillActivation {
+	rec.Prompt = strings.ReplaceAll(rec.Prompt, fromDir+string(filepath.Separator), toDir+string(filepath.Separator))
+	return rec
+}
+
+// rebasePointers points each pointer record in text from from to to, moving the records after it.
+func rebasePointers(text, from, to string, records []pasteRecord, surrounding bool) (string, []pasteRecord, bool) {
+	var b strings.Builder
+	out := slices.Clone(records)
+	last, changed := 0, false
+	for i, r := range records {
+		if r.Offset < last || r.Offset+r.Length > len(text) {
+			return text, records, false
+		}
+		prefix := text[last:r.Offset]
+		if surrounding && strings.Contains(prefix, from) {
+			prefix = strings.ReplaceAll(prefix, from, to)
+			changed = true
+		}
+		b.WriteString(prefix)
+		span := text[r.Offset : r.Offset+r.Length]
+		if !r.Inline && strings.Contains(span, from) {
+			span = strings.Replace(span, from, to, 1)
+			changed = true
+		}
+		out[i].Offset, out[i].Length = b.Len(), len(span)
+		b.WriteString(span)
+		last = r.Offset + r.Length
+	}
+	tail := text[last:]
+	if surrounding && strings.Contains(tail, from) {
+		tail = strings.ReplaceAll(tail, from, to)
+		changed = true
+	}
+	b.WriteString(tail)
+	return b.String(), out, changed
+}
+
+// rebaseTranscriptPastes rewrites a copied transcript's lines that point under each pair's first directory to point under its second.
+func rebaseTranscriptPastes(path string, dirs [][2]string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	lines := bytes.Split(data, []byte("\n"))
+	rewrote := false
+	for i, line := range lines {
+		var entry SessionMessage
+		if len(line) == 0 || json.Unmarshal(line, &entry) != nil {
+			continue
+		}
+		switch {
+		case entry.Message != nil:
+			markPasteRecords(entry.Message, entry.Pastes)
+			markSkillActivationRecords(entry.Message, entry.SkillActivations)
+			msg, changed := *entry.Message, false
+			for _, d := range dirs {
+				var moved bool
+				msg, moved = rebasePastes(msg, d[0], d[1])
+				changed = changed || moved
+			}
+			if !changed {
+				continue
+			}
+			entry.Message, entry.Pastes, entry.SkillActivations = &msg, messagePasteRecords(msg), skillActivationMessageRecords(msg)
+		case entry.SkillActivation != nil:
+			rec := *entry.SkillActivation
+			for _, d := range dirs {
+				rec = rebaseSkillPrompt(rec, d[0], d[1])
+			}
+			if rec.Prompt == entry.SkillActivation.Prompt {
+				continue
+			}
+			entry.SkillActivation = &rec
+		default:
+			continue
+		}
+		if lines[i], err = json.Marshal(entry); err != nil {
+			return err
+		}
+		rewrote = true
+	}
+	if !rewrote {
+		return nil
+	}
+	return atomicfile.WriteFile(path, bytes.Join(lines, []byte("\n")), 0o600)
+}
+
+// userMessagePastes describes the pastes a transcript's user message shows.
+func userMessagePastes(msg parallelworks.ChatMessage) []tui.PasteView {
+	records := messagePasteRecords(msg)
+	if len(records) == 0 {
+		return nil
+	}
+	return pasteViews(promptText(msg), records)
+}

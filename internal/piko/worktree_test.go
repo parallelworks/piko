@@ -1,0 +1,892 @@
+package piko
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/parallelworks/piko/hooks"
+	"github.com/parallelworks/piko/internal/configdirs"
+	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/serverapi"
+	"github.com/parallelworks/piko/settings"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
+)
+
+func worktreeTestAgent(t *testing.T, mode permissions.Mode, confirm ConfirmFunc) (*Agent, string) {
+	t.Helper()
+	setTestHome(t)
+	repo := canonicalizePath(t.TempDir())
+	gitInit(t, repo)
+	runGit(t, repo, "branch", "-M", "main")
+	a := NewAgent(AgentConfig{Workspace: repo, SessionId: "wt-session", Mode: mode, ConfirmDangerous: confirm})
+	return a, repo
+}
+
+func runGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	out, err := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v %s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func commitEmpty(t *testing.T, dir, message string) string {
+	t.Helper()
+	runGit(t, dir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", message)
+	return runGit(t, dir, "rev-parse", "HEAD")
+}
+
+func writeTestFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// attachUserHooks writes command hooks to the user's settings and gives a the engine they load into, as a session gets.
+func attachUserHooks(t *testing.T, a *Agent, commands map[hooks.Event]string) {
+	t.Helper()
+	events := map[string]any{}
+	for ev, command := range commands {
+		events[string(ev)] = []any{map[string]any{"hooks": []any{map[string]any{"type": "command", "command": command}}}}
+	}
+	raw, err := json.Marshal(map[string]any{"hooks": events})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := configdirs.UserSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, path, string(raw))
+	engine, warns := newHookEngine(t.Context(), a.workspace, a)
+	if len(warns) > 0 {
+		t.Fatalf("hook config: %v", warns)
+	}
+	t.Cleanup(func() { engine.Shutdown(0) })
+	a.AttachHooks(engine)
+}
+
+func TestEnterWorktreeMovesTheSessionAndExitRemovesIt(t *testing.T) {
+	a, repo := worktreeTestAgent(t, permissions.ModeAcceptEdits, nil)
+
+	out := callTool(t, a, "EnterWorktree", map[string]any{"name": "feature"})
+	if !strings.Contains(out, "Created worktree") {
+		t.Fatalf("EnterWorktree = %q", out)
+	}
+	wt := a.worktree.Load()
+	if wt == nil || a.cwd() != wt.Dir || wt.Branch != "worktree-feature" || wt.Name != "feature" {
+		t.Fatalf("worktree = %+v, cwd %s", wt, a.cwd())
+	}
+	if want := filepath.Join(repo, ".agents", "worktrees", "feature"); wt.Root != want {
+		t.Errorf("worktree at %s, want %s", wt.Root, want)
+	}
+	if branch := runGit(t, wt.Root, "branch", "--show-current"); branch != "worktree-feature" {
+		t.Errorf("worktree branch = %q", branch)
+	}
+	if a.currentTools().workspace != wt.Dir {
+		t.Errorf("tools work in %s, want %s", a.currentTools().workspace, wt.Dir)
+	}
+	if prompt := a.systemPrompt(t.Context()); !strings.Contains(prompt, "Working directory: "+wt.Dir) || !strings.Contains(prompt, "# Worktree") {
+		t.Errorf("system prompt does not place the session in the worktree:\n%s", prompt)
+	}
+	if again := callTool(t, a, "EnterWorktree", map[string]any{"name": "other"}); !strings.Contains(again, "already works in the worktree") {
+		t.Errorf("a second create = %q", again)
+	}
+
+	inWorktree := filepath.Join(wt.Dir, "new.txt")
+	if out := callTool(t, a, "WriteFile", map[string]any{"path": "new.txt", "content": "x"}); strings.Contains(out, "Error") {
+		t.Fatalf("write in the worktree = %q", out)
+	}
+	if _, err := os.Stat(inWorktree); err != nil {
+		t.Fatal(err)
+	}
+	inMain := filepath.Join(repo, "main.txt")
+	if out := callTool(t, a, "WriteFile", map[string]any{"path": inMain, "content": "x"}); !strings.Contains(out, "main checkout") {
+		t.Errorf("write to the main checkout = %q", out)
+	}
+	if _, err := os.Stat(inMain); !os.IsNotExist(err) {
+		t.Errorf("the main checkout was written: %v", err)
+	}
+	if state := a.WorktreeState(t.Context(), false); state.Name != "feature" || !slices.Contains(state.Files, "?? new.txt") {
+		t.Errorf("worktree state = %+v", state)
+	}
+
+	if out := callTool(t, a, "ExitWorktree", map[string]any{"action": "remove"}); !strings.Contains(out, "new.txt") {
+		t.Fatalf("remove with an uncommitted file = %q", out)
+	}
+	if a.worktree.Load() == nil {
+		t.Fatal("a refused remove left the worktree")
+	}
+	if out := callTool(t, a, "ExitWorktree", map[string]any{"action": "remove", "discard_changes": true}); !strings.Contains(out, "Removed the worktree") {
+		t.Fatalf("remove = %q", out)
+	}
+	if a.cwd() != repo || a.currentTools().workspace != repo {
+		t.Errorf("after exit the session works in %s, tools in %s", a.cwd(), a.currentTools().workspace)
+	}
+	if _, err := os.Stat(wt.Root); !os.IsNotExist(err) {
+		t.Errorf("worktree still on disk: %v", err)
+	}
+	if branches := runGit(t, repo, "branch", "--list", "worktree-feature"); branches != "" {
+		t.Errorf("branch survived: %q", branches)
+	}
+	if out := callTool(t, a, "WriteFile", map[string]any{"path": inMain, "content": "x"}); strings.Contains(out, "Error") {
+		t.Errorf("write after leaving the worktree = %q", out)
+	}
+}
+
+func TestEnterWorktreeReopensANameAndRemovesTheFoldersItMade(t *testing.T) {
+	a, repo := worktreeTestAgent(t, permissions.ModeAcceptEdits, nil)
+	if out, _ := a.enterWorktree(t.Context(), "team/feat", ""); !strings.Contains(out, "Created worktree") {
+		t.Fatalf("create = %q", out)
+	}
+	root := a.worktree.Load().Root
+	if want := filepath.Join(repo, ".agents", "worktrees", "team", "feat"); root != want {
+		t.Fatalf("worktree at %s, want %s", root, want)
+	}
+	if _, err := a.exitWorktree(t.Context(), "keep", false); err != nil {
+		t.Fatal(err)
+	}
+	if out, _ := a.enterWorktree(t.Context(), "team/feat", ""); !strings.Contains(out, "Reopened") {
+		t.Fatalf("reopen = %q", out)
+	}
+	if out, _ := a.exitWorktree(t.Context(), "remove", false); !strings.Contains(out, "Removed the worktree") {
+		t.Fatalf("remove a clean reopened worktree = %q", out)
+	}
+	if _, err := os.Stat(filepath.Join(repo, ".agents", "worktrees", "team")); !os.IsNotExist(err) {
+		t.Errorf("the folder the name made survived: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(repo, ".agents", "worktrees")); err != nil {
+		t.Errorf(".agents/worktrees went too: %v", err)
+	}
+}
+
+func TestEnterWorktreeRefusesASymlinkedAgentsFolder(t *testing.T) {
+	a, repo := worktreeTestAgent(t, permissions.ModeAcceptEdits, nil)
+	elsewhere := canonicalizePath(t.TempDir())
+	if err := os.Symlink(elsewhere, filepath.Join(repo, ".agents")); err != nil {
+		t.Fatal(err)
+	}
+	if out := callTool(t, a, "EnterWorktree", map[string]any{"name": "x"}); !strings.Contains(out, "is a symlink") {
+		t.Fatalf("create through a symlinked .agents = %q", out)
+	}
+	if entries, _ := os.ReadDir(elsewhere); len(entries) > 0 {
+		t.Errorf("a worktree was made through the symlink: %v", entries)
+	}
+}
+
+func cloneTestRepo(t *testing.T) (remote, repo string) {
+	t.Helper()
+	setTestHome(t)
+	remote = canonicalizePath(t.TempDir())
+	gitInit(t, remote)
+	runGit(t, remote, "branch", "-M", "main")
+	repo = filepath.Join(canonicalizePath(t.TempDir()), "clone")
+	if out, err := exec.CommandContext(t.Context(), "git", "clone", "-q", remote, repo).CombinedOutput(); err != nil {
+		t.Fatalf("clone: %v %s", err, out)
+	}
+	return remote, repo
+}
+
+func TestWorktreeBaseRef(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		remote          bool
+		unsetOriginHead bool
+		head            bool
+		wantOrigin      bool
+	}{
+		{name: "fresh starts from origin's default branch", remote: true, wantOrigin: true},
+		{name: "fresh restores a missing origin/HEAD", remote: true, unsetOriginHead: true, wantOrigin: true},
+		{name: "fresh with no remote starts from HEAD"},
+		{name: "head starts from HEAD", remote: true, head: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var repo, origin string
+			if tc.remote {
+				_, repo = cloneTestRepo(t)
+				origin = runGit(t, repo, "rev-parse", "origin/main")
+			} else {
+				_, repo = worktreeTestAgent(t, permissions.ModeAcceptEdits, nil)
+			}
+			commitEmpty(t, repo, "local main")
+			runGit(t, repo, "checkout", "-q", "-b", "feature")
+			wip := commitEmpty(t, repo, "wip")
+			if tc.unsetOriginHead {
+				runGit(t, repo, "remote", "set-head", "origin", "-d")
+			}
+			if tc.head {
+				writeTestFile(t, filepath.Join(repo, ".agents", "settings.json"), `{"worktree":{"baseRef":"head"}}`)
+				if err := settings.SaveWorkspaceSettingsTrust(repo, true); err != nil {
+					t.Fatal(err)
+				}
+			}
+			a := NewAgent(AgentConfig{Workspace: repo, SessionId: "wt-session", Mode: permissions.ModeAcceptEdits})
+			if out, _ := a.enterWorktree(t.Context(), "base", ""); !strings.Contains(out, "Created worktree") {
+				t.Fatalf("create = %q", out)
+			}
+			want := wip
+			if tc.wantOrigin {
+				want = origin
+			}
+			if got := runGit(t, a.worktree.Load().Root, "rev-parse", "HEAD"); got != want {
+				t.Errorf("worktree starts at %s, want %s", got, want)
+			}
+		})
+	}
+}
+
+func TestFreshWorktreeFetchesADefaultBranchADayOld(t *testing.T) {
+	remote, repo := cloneTestRepo(t)
+	fetched := commitEmpty(t, remote, "after the clone")
+	a := NewAgent(AgentConfig{Workspace: repo, SessionId: "wt-session", Mode: permissions.ModeAcceptEdits})
+
+	if out, _ := a.enterWorktree(t.Context(), "first", ""); !strings.Contains(out, "Created worktree") {
+		t.Fatalf("create = %q", out)
+	}
+	if got := runGit(t, a.worktree.Load().Root, "rev-parse", "HEAD"); got != fetched {
+		t.Errorf("worktree starts at %s, want the fetched %s", got, fetched)
+	}
+	if _, err := a.exitWorktree(t.Context(), "keep", false); err != nil {
+		t.Fatal(err)
+	}
+
+	commitEmpty(t, remote, "after the fetch")
+	if out, _ := a.enterWorktree(t.Context(), "second", ""); !strings.Contains(out, "Created worktree") {
+		t.Fatalf("create = %q", out)
+	}
+	if got := runGit(t, a.worktree.Load().Root, "rev-parse", "HEAD"); got != fetched {
+		t.Errorf("a fetch within the day was repeated: worktree starts at %s, want %s", got, fetched)
+	}
+
+	old := time.Now().Add(-2 * worktreeFetchInterval)
+	fetchHead := runGit(t, repo, "rev-parse", "--path-format=absolute", "--git-path", "FETCH_HEAD")
+	if err := os.Chtimes(fetchHead, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if fetchedWithin(t.Context(), repo, worktreeFetchInterval) {
+		t.Error("a FETCH_HEAD two days old reads as a recent fetch")
+	}
+}
+
+func TestWorktreeHooksMakeAndRemoveTheWorktree(t *testing.T) {
+	a, repo := worktreeTestAgent(t, permissions.ModeAcceptEdits, nil)
+	store := canonicalizePath(t.TempDir())
+	create := fmt.Sprintf(`d=%s/$(sed -n 's/.*"name":"\([^"]*\)".*/\1/p'); mkdir -p "$d" && echo "made $d" >&2 && printf 'banner\n%%s\n' "$d"`, store)
+	remove := `rm -rf "$(sed -n 's/.*"worktree_path":"\([^"]*\)".*/\1/p')"`
+	attachUserHooks(t, a, map[hooks.Event]string{hooks.WorktreeCreate: create, hooks.WorktreeRemove: remove})
+
+	if out := callTool(t, a, "EnterWorktree", map[string]any{"name": "hooked"}); !strings.Contains(out, "WorktreeCreate hook created") {
+		t.Fatalf("EnterWorktree = %q", out)
+	}
+	wt := a.worktree.Load()
+	if want := filepath.Join(store, "hooked"); wt == nil || wt.Root != want || !wt.Hook || a.cwd() != want {
+		t.Fatalf("worktree = %+v, want the hook's %s", wt, want)
+	}
+	if branches := runGit(t, repo, "branch", "--list", "worktree-hooked"); branches != "" {
+		t.Errorf("git made a branch for a hook's worktree: %q", branches)
+	}
+	writeTestFile(t, filepath.Join(wt.Root, "work.txt"), "work")
+	if state := a.WorktreeState(t.Context(), false); !state.Hook {
+		t.Errorf("hook worktree state = %+v, want it marked as a hook's", state)
+	}
+	if out := callTool(t, a, "ExitWorktree", map[string]any{"action": "remove"}); !strings.Contains(out, "discard_changes") {
+		t.Fatalf("remove without discard_changes = %q", out)
+	}
+	if out := callTool(t, a, "ExitWorktree", map[string]any{"action": "remove", "discard_changes": true}); !strings.Contains(out, "Removed the worktree") {
+		t.Fatalf("remove = %q", out)
+	}
+	if _, err := os.Stat(wt.Root); !os.IsNotExist(err) {
+		t.Errorf("the WorktreeRemove hook did not run: %v", err)
+	}
+
+	attachUserHooks(t, a, map[hooks.Event]string{hooks.WorktreeCreate: "echo nope >&2; exit 1"})
+	if out := callTool(t, a, "EnterWorktree", map[string]any{"name": "fails"}); !strings.Contains(out, "WorktreeCreate hook failed") || a.worktree.Load() != nil {
+		t.Errorf("a failing hook = %q", out)
+	}
+}
+
+func TestWorktreeStateHookUncertainty(t *testing.T) {
+	gitDir := canonicalizePath(t.TempDir())
+	gitInit(t, gitDir)
+	outer := canonicalizePath(t.TempDir())
+	gitInit(t, outer)
+	nested := filepath.Join(outer, "nested")
+	writeTestFile(t, filepath.Join(nested, "nested.txt"), "work")
+	a := &Agent{engine: permissions.NewEngine(permissions.ModeAcceptEdits, nil)}
+
+	for _, tc := range []struct {
+		name     string
+		worktree SessionWorktree
+		wantHook bool
+	}{
+		{name: "clean git hook", worktree: SessionWorktree{Root: gitDir, Name: "hook", Hook: true}, wantHook: true},
+		{name: "nested non-git hook", worktree: SessionWorktree{Root: nested, Name: "hook", Hook: true}, wantHook: true},
+		{name: "ordinary clean git worktree", worktree: SessionWorktree{Root: gitDir, Name: "git"}},
+		{name: "entered by path", worktree: SessionWorktree{Root: outer}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a.worktree.Store(&activeWorktree{SessionWorktree: tc.worktree})
+			state := a.WorktreeState(t.Context(), false)
+			if state.Hook != tc.wantHook || state.FileCount > 0 || state.CommitCount > 0 || state.Unchecked || len(state.Files) > 0 {
+				t.Errorf("state = %+v, want hook %v and nothing lost, with no file of the repository around it", state, tc.wantHook)
+			}
+		})
+	}
+
+	writeTestFile(t, filepath.Join(gitDir, "work.txt"), "work")
+	wt := SessionWorktree{Root: gitDir, Name: "hook", Hook: true}
+	a.worktree.Store(&activeWorktree{SessionWorktree: wt})
+	if state := a.WorktreeState(t.Context(), false); !state.Hook || !slices.Contains(state.Files, "?? work.txt") {
+		t.Errorf("dirty git hook state = %+v", state)
+	}
+}
+
+func TestWorktreeWorkListsEachFileAsGitStatusDoes(t *testing.T) {
+	a, _ := worktreeTestAgent(t, permissions.ModeAcceptEdits, nil)
+	callTool(t, a, "EnterWorktree", map[string]any{"name": "feature"})
+	root := a.worktree.Load().Root
+	git := func(args ...string) {
+		runGit(t, root, append([]string{"-c", "user.name=t", "-c", "user.email=t@t"}, args...)...)
+	}
+	for _, name := range []string{"edit.go", "gone.go", "old.go"} {
+		writeTestFile(t, filepath.Join(root, name), name)
+	}
+	git("add", ".")
+	git("commit", "-q", "-m", "files")
+	writeTestFile(t, filepath.Join(root, "edit.go"), "changed")
+	git("rm", "-q", "gone.go")
+	git("mv", "old.go", "new.go")
+	writeTestFile(t, filepath.Join(root, "notes", "draft.txt"), "draft")
+	writeTestFile(t, filepath.Join(root, "café.txt"), "draft")
+
+	state := a.WorktreeState(t.Context(), false)
+	want := []string{" M edit.go", "D  gone.go", "R  old.go -> new.go", "?? notes/draft.txt", "?? café.txt"}
+	for _, f := range want {
+		if !slices.Contains(state.Files, f) {
+			t.Errorf("files = %+v, missing %+v", state.Files, f)
+		}
+	}
+	if state.FileCount != len(want) || len(state.Files) != len(want) {
+		t.Errorf("file count = %d (%d listed), want %d: %+v", state.FileCount, len(state.Files), len(want), state.Files)
+	}
+}
+
+func TestWorktreeWorkCountsOnlyCommitsRemovalDeletes(t *testing.T) {
+	a, repo := worktreeTestAgent(t, permissions.ModeAcceptEdits, nil)
+	callTool(t, a, "EnterWorktree", map[string]any{"name": "feature"})
+	root := a.worktree.Load().Root
+	commits := func() (int, []string) {
+		t.Helper()
+		state := a.WorktreeState(t.Context(), false)
+		return state.CommitCount, state.Commits
+	}
+	if n, _ := commits(); n != 0 {
+		t.Fatalf("a new worktree counts %d commits, want none", n)
+	}
+
+	commitEmpty(t, root, "fix: handle expired login")
+	if n, list := commits(); n != 1 || len(list) != 1 || !regexp.MustCompile(`^[0-9a-f]{7,} fix: handle expired login$`).MatchString(list[0]) {
+		t.Fatalf("an unpushed commit = %d %+v", n, list)
+	}
+	if out := callTool(t, a, "ExitWorktree", map[string]any{"action": "remove"}); !strings.Contains(out, "fix: handle expired login") || a.worktree.Load() == nil {
+		t.Fatalf("remove with an unpushed commit = %q", out)
+	}
+
+	remote := t.TempDir()
+	runGit(t, remote, "init", "-q", "--bare")
+	runGit(t, repo, "remote", "add", "origin", remote)
+	runGit(t, root, "push", "-q", "origin", "worktree-feature")
+	if n, list := commits(); n != 0 {
+		t.Fatalf("a pushed commit counts as lost: %d %+v", n, list)
+	}
+
+	commitEmpty(t, root, "kept on another branch")
+	runGit(t, root, "branch", "kept")
+	if n, list := commits(); n != 0 {
+		t.Fatalf("a commit another local branch has counts as lost: %d %+v", n, list)
+	}
+
+	commitEmpty(t, root, "only on the worktree branch")
+	runGit(t, root, "switch", "-q", "-c", "other", "HEAD~1")
+	commitEmpty(t, root, "on other, which removal keeps")
+	if n, list := commits(); n != 1 || !strings.HasSuffix(list[0], " only on the worktree branch") {
+		t.Fatalf("with HEAD on another branch = %d %+v, want only the worktree branch's commit", n, list)
+	}
+
+	runGit(t, root, "switch", "-q", "--detach")
+	commitEmpty(t, root, "at the detached HEAD")
+	if n, list := commits(); n != 2 || !slices.ContainsFunc(list, func(c string) bool { return strings.HasSuffix(c, " at the detached HEAD") }) {
+		t.Fatalf("with a detached HEAD = %d %+v, want its commit and the worktree branch's", n, list)
+	}
+
+	runGit(t, root, "switch", "-q", "worktree-feature")
+	runGit(t, root, "push", "-q", "origin", "worktree-feature")
+	runGit(t, root, "branch", "-q", "-D", "other")
+	runGit(t, root, "tag", "detached", "HEAD@{1}")
+	if out := callTool(t, a, "ExitWorktree", map[string]any{"action": "remove"}); !strings.Contains(out, "Removed the worktree") {
+		t.Fatalf("remove once every commit is pushed or tagged = %q", out)
+	}
+}
+
+func TestHookWorktreePath(t *testing.T) {
+	ranIn := canonicalizePath(t.TempDir())
+	repo := canonicalizePath(t.TempDir())
+	if err := os.MkdirAll(filepath.Join(ranIn, "rel"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(ranIn, filepath.Join(repo, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := hookWorktreePath(ranIn, "rel", repo); err != nil || got != filepath.Join(ranIn, "rel") {
+		t.Errorf("a relative path = %q, %v", got, err)
+	}
+	for path, want := range map[string]string{
+		ranIn + "/x/../rel":   `".."`,
+		repo + "/link/rel":    "symlink",
+		ranIn + "/missing":    "not a directory",
+		ranIn + "/./rel/":     `"."`,
+		repo + "/link/../rel": `".."`,
+	} {
+		if _, err := hookWorktreePath(ranIn, path, repo); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %s", path, err, want)
+		}
+	}
+}
+
+func TestEnterWorktreeByPathAsksAPersonOutsideBypass(t *testing.T) {
+	for _, tc := range []struct {
+		mode  permissions.Mode
+		asked bool
+	}{
+		{permissions.ModeAcceptEdits, true},
+		{permissions.ModeAuto, true},
+		{permissions.ModeBypass, false},
+	} {
+		t.Run(tc.mode.String(), func(t *testing.T) {
+			asked := 0
+			allow := false
+			a, repo := worktreeTestAgent(t, tc.mode, func(_ context.Context, tool, _, reason string) ConfirmResult {
+				asked++
+				if tool != "EnterWorktree" || reason != enterWorktreeReason {
+					t.Errorf("confirm %s: %s", tool, reason)
+				}
+				return ConfirmResult{Allowed: allow}
+			})
+			manual := filepath.Join(canonicalizePath(t.TempDir()), "manual")
+			runGit(t, repo, "worktree", "add", "-q", "-b", "manual", manual)
+
+			out, err := a.enterWorktree(t.Context(), "", manual)
+			if tc.asked {
+				if err == nil || a.worktree.Load() != nil {
+					t.Fatalf("a denied entry = %q, %v", out, err)
+				}
+				allow = true
+				if _, err := a.enterWorktree(t.Context(), "", manual); err != nil {
+					t.Fatal(err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if want := map[bool]int{true: 2, false: 0}[tc.asked]; asked != want {
+				t.Errorf("asked %d times, want %d", asked, want)
+			}
+			if a.cwd() != manual {
+				t.Fatalf("cwd = %s, want %s", a.cwd(), manual)
+			}
+			if out, _ := a.exitWorktree(t.Context(), "remove", true); !strings.Contains(out, "entered") {
+				t.Errorf("remove of a worktree entered by path = %q", out)
+			}
+			if _, err := os.Stat(manual); err != nil {
+				t.Errorf("a worktree entered by path was removed: %v", err)
+			}
+		})
+	}
+}
+
+func TestEnterWorktreeByPathUnderAgentsWorktreesNeedsNoApproval(t *testing.T) {
+	a, repo := worktreeTestAgent(t, permissions.ModeAcceptEdits, func(context.Context, string, string, string) ConfirmResult {
+		t.Error("asked to enter a worktree under .agents/worktrees")
+		return ConfirmResult{}
+	})
+	managed := filepath.Join(repo, ".agents", "worktrees", "made-by-git")
+	runGit(t, repo, "worktree", "add", "-q", "-b", "made-by-git", managed)
+	if out, err := a.enterWorktree(t.Context(), "", managed); err != nil || !strings.Contains(out, "Switched") {
+		t.Fatalf("enter = %q, %v", out, err)
+	}
+}
+
+func TestEnterWorktreeByPathRefusesWhatIsNotAWorktreeOfTheRepository(t *testing.T) {
+	a, repo := worktreeTestAgent(t, permissions.ModeBypass, nil)
+	other := canonicalizePath(t.TempDir())
+	gitInit(t, other)
+	for path, want := range map[string]string{
+		other:                       "is not in a worktree of the repository",
+		repo:                        "started in",
+		filepath.Join(repo, "none"): "is not a directory",
+	} {
+		out, err := a.enterWorktree(t.Context(), "", path)
+		if err != nil || !strings.Contains(out, want) {
+			t.Errorf("enter %s = %q, %v; want %q", path, out, err, want)
+		}
+	}
+	if a.worktree.Load() != nil {
+		t.Error("a refused entry moved the session")
+	}
+	if _, err := a.enterWorktree(t.Context(), "a", "b"); err == nil {
+		t.Error("name and path together were accepted")
+	}
+	if out, _ := a.enterWorktree(t.Context(), "../escape", ""); !strings.Contains(out, "each /-separated part") {
+		t.Errorf("an invalid name = %q", out)
+	}
+}
+
+func TestWorktreeIsolationRefusesShellAimedAtTheMainCheckout(t *testing.T) {
+	main := canonicalizePath(t.TempDir())
+	wt := filepath.Join(main, ".agents", "worktrees", "feature")
+	if err := os.MkdirAll(wt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	iso := &worktreeIsolation{root: wt, mains: []string{main}}
+	for _, tc := range []struct {
+		command, workdir string
+		env              map[string]string
+		refused          bool
+	}{
+		{command: "go test ./...", workdir: wt},
+		{command: "ls", workdir: main, refused: true},
+		{command: "cd " + main + " && make", workdir: wt, refused: true},
+		{command: "cd ../../.. && ls", workdir: wt, refused: true},
+		{command: "git -C " + main + " status", workdir: wt, refused: true},
+		{command: "git --git-dir=" + main + "/.git log", workdir: wt, refused: true},
+		{command: "GIT_DIR=" + main + "/.git git log", workdir: wt, refused: true},
+		{command: "env GIT_DIR=" + main + "/.git git log", workdir: wt, refused: true},
+		{command: "command git -C " + main + " status", workdir: wt, refused: true},
+		{command: "git log", workdir: wt, env: map[string]string{"GIT_WORK_TREE": main}, refused: true},
+		{command: `cd "$(git rev-parse --show-toplevel)" && ls`, workdir: wt, refused: true},
+		{command: "git -C " + wt + " status", workdir: wt},
+		{command: "cp a.txt " + main + "/a.txt", workdir: wt},
+		{command: `git commit -m "$(cat msg)"`, workdir: wt},
+		{command: `echo "$(date)" $HOME`, workdir: wt},
+		{command: `d=` + main + `; git -C "$d" status`, workdir: wt, refused: true},
+		{command: `$GIT status`, workdir: wt, refused: true},
+		{command: `"$(which git)" -C . status`, workdir: wt, refused: true},
+		{command: `echo ${!name}`, workdir: wt, refused: true},
+		{command: `git -C "$(pwd)" status`, workdir: wt, refused: true},
+		{command: `for d in a b; do git -C $d status; done`, workdir: wt, refused: true},
+		{command: `eval "$(cat script)"`, workdir: wt, refused: true},
+		{command: `bash -c "$(cat script)"`, workdir: wt, refused: true},
+		{command: "if then fi (", workdir: wt, refused: true},
+	} {
+		got := iso.refuseShell(tc.command, tc.env, tc.workdir)
+		if (got != "") != tc.refused {
+			t.Errorf("%q in %s: refusal %q, want refused=%v", tc.command, tc.workdir, got, tc.refused)
+		}
+	}
+	if (*worktreeIsolation)(nil).refuseShell("cd / && ls", nil, main) != "" {
+		t.Error("a session outside a worktree was refused")
+	}
+}
+
+func TestAgentsWorktreesFolderIsNotProtectedConfig(t *testing.T) {
+	setTestHome(t)
+	repo := canonicalizePath(t.TempDir())
+	if reason, _ := protectedPathReason(repo, filepath.Join(repo, ".agents", "worktrees", "x", "a.go")); reason != "" {
+		t.Errorf("a file in a worktree under .agents/worktrees reads as protected: %s", reason)
+	}
+	if reason, _ := protectedPathReason(repo, filepath.Join(repo, ".agents", "settings.json")); reason == "" {
+		t.Error(".agents/settings.json is no longer protected")
+	}
+	for command, protected := range map[string]bool{
+		"rm -rf .agents/worktrees/x":                  false,
+		"touch .agents/worktrees/x/a.go":              false,
+		"ls .agents/worktrees/*/src":                  false,
+		"cat .agents/worktrees/*/../../settings.json": true,
+		"rm .agents/settings.json":                    true,
+		"ls .agents/*":                                true,
+	} {
+		if got := namesProtectedConfig(command, repo, repo); (got != "") != protected {
+			t.Errorf("%q: %q, want protected=%v", command, got, protected)
+		}
+	}
+}
+
+func TestRestoreWorktreeReturnsToWhereTheSessionWorked(t *testing.T) {
+	a, repo := worktreeTestAgent(t, permissions.ModeAcceptEdits, nil)
+	if _, err := a.enterWorktree(t.Context(), "resume", ""); err != nil {
+		t.Fatal(err)
+	}
+	rec := a.worktreeRecord()
+	a.updateSessionHeader(func(s *Session) {
+		if s.Worktree == nil || *s.Worktree != *rec {
+			t.Errorf("header worktree = %+v, want %+v", s.Worktree, rec)
+		}
+	})
+
+	before := a.WorktreeState(t.Context(), false)
+	data, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), before.Instance) {
+		t.Fatal("the transient worktree instance was persisted")
+	}
+	var saved SessionWorktree
+	if err := json.Unmarshal(data, &saved); err != nil {
+		t.Fatal(err)
+	}
+	b := NewAgent(AgentConfig{Workspace: repo, SessionId: "wt-session", Mode: permissions.ModeAcceptEdits})
+	b.restoreWorktree(t.Context(), &saved)
+	after := b.WorktreeState(t.Context(), false)
+	if before.Instance == "" || after.Instance == "" || before.Instance == after.Instance {
+		t.Fatalf("instance must change on resume: before %q, after %q", before.Instance, after.Instance)
+	}
+	b.worktreeMu.Lock()
+	out, err := b.exitWorktreeLocked(t.Context(), "remove", true, before.Root, before.Instance, false)
+	b.worktreeMu.Unlock()
+	if err != nil || !strings.Contains(out.message, "not removed") || out.outcome != serverapi.WorktreeChanged {
+		t.Fatalf("stale pre-resume decision: %+v, %v", out, err)
+	}
+	if b.cwd() != rec.Dir || b.currentTools().workspace != rec.Dir || b.isolation() == nil {
+		t.Errorf("restored session works in %s with tools in %s", b.cwd(), b.currentTools().workspace)
+	}
+	if notice := b.TakeWorktreeNotice(); notice != "" {
+		t.Errorf("a restored worktree left a notice: %q", notice)
+	}
+	gone := *rec
+	gone.Dir = filepath.Join(repo, "gone")
+	b.restoreWorktree(t.Context(), &gone)
+	if b.cwd() != repo || b.isolation() != nil {
+		t.Errorf("a missing worktree left the session in %s", b.cwd())
+	}
+	if notice := b.TakeWorktreeNotice(); !strings.Contains(notice, "no longer exists") || !strings.Contains(notice, repo) {
+		t.Errorf("notice = %q", notice)
+	}
+	if notice := b.TakeWorktreeNotice(); notice != "" {
+		t.Errorf("the notice came back: %q", notice)
+	}
+}
+
+func TestATurnLeavesAWorktreeDeletedSinceTheLastTurn(t *testing.T) {
+	setTestHome(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Done\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	repo := canonicalizePath(t.TempDir())
+	gitInit(t, repo)
+	a := NewAgent(AgentConfig{Client: parallelworks.NewClient(srv.URL), Model: "test", Workspace: repo, SessionId: NewSessionId(), Mode: permissions.ModeAcceptEdits, DisableTools: true})
+	a.modelMetadataLoaded = true
+	suppressAutoName(a)
+	if _, err := a.enterWorktree(t.Context(), "deleted", ""); err != nil {
+		t.Fatal(err)
+	}
+	root := a.worktreeRecord().Root
+	runGit(t, repo, "worktree", "remove", "--force", root)
+
+	var notices []string
+	for event := range a.RunTurnStreaming(t.Context(), "continue") {
+		if e, ok := event.(AgentStreamEvent); ok && e.Type == "notice" {
+			notices = append(notices, e.Content)
+		}
+	}
+	if a.cwd() != repo || a.worktreeRecord() != nil || a.isolation() != nil {
+		t.Errorf("the turn ran in %s, want %s", a.cwd(), repo)
+	}
+	if want := missingWorktreeNotice(root, repo); !slices.Contains(notices, want) {
+		t.Errorf("notices = %q, want %q", notices, want)
+	}
+	a.updateSessionHeader(func(s *Session) {
+		if s.Worktree != nil {
+			t.Errorf("the header still records the deleted worktree %+v", s.Worktree)
+		}
+	})
+	if notice := a.leaveMissingWorktree(t.Context()); notice != "" {
+		t.Errorf("a session already out of the worktree left it again: %q", notice)
+	}
+}
+
+func TestSubagentOfASessionInAWorktreeStaysOutOfTheMainCheckout(t *testing.T) {
+	a, repo := worktreeTestAgent(t, permissions.ModeAcceptEdits, nil)
+	if _, err := a.enterWorktree(t.Context(), "child", ""); err != nil {
+		t.Fatal(err)
+	}
+	child := a.newChildAgent(a, childSpec{workspace: a.cwd(), mode: permissions.ModeAcceptEdits, ceiling: permissions.ModeAcceptEdits})
+	child.parentRoot = a
+	if out := callTool(t, child, "WriteFile", map[string]any{"path": filepath.Join(repo, "x.txt"), "content": "x"}); !strings.Contains(out, "main checkout") {
+		t.Errorf("subagent write to the main checkout = %q", out)
+	}
+	if _, err := a.exitWorktree(t.Context(), "keep", false); err != nil {
+		t.Fatal(err)
+	}
+	if out := callTool(t, child, "Bash", map[string]any{"command": "ls", "workdir": repo}); !strings.Contains(out, "main checkout") {
+		t.Errorf("a subagent spawned in the worktree ran in the main checkout after the session left: %q", out)
+	}
+}
+
+func TestSubagentEntersOnlyWorktreesUnderAgentsWorktrees(t *testing.T) {
+	a, repo := worktreeTestAgent(t, permissions.ModeAcceptEdits, nil)
+	if _, err := a.enterWorktree(t.Context(), "shared", ""); err != nil {
+		t.Fatal(err)
+	}
+	shared := a.worktree.Load()
+	if _, err := a.exitWorktree(t.Context(), "keep", false); err != nil {
+		t.Fatal(err)
+	}
+	manual := filepath.Join(canonicalizePath(t.TempDir()), "manual")
+	runGit(t, repo, "worktree", "add", "-q", "-b", "manual", manual)
+
+	spec := childSpec{workspace: repo, mode: permissions.ModeAcceptEdits, ceiling: permissions.ModeAcceptEdits, sessionId: SubagentSessionId("wt-session", "task-1")}
+	child := a.newChildAgent(a, spec)
+	child.parentRoot = a
+	if child.currentTools().tool("EnterWorktree") == nil || child.currentTools().tool("ExitWorktree") == nil {
+		t.Fatal("a subagent lacks EnterWorktree or ExitWorktree")
+	}
+	if params, _ := json.Marshal(child.currentTools().tool("EnterWorktree").Parameters()); strings.Contains(string(params), `"name"`) {
+		t.Errorf("a subagent's EnterWorktree takes a name: %s", params)
+	}
+	if out := callTool(t, child, "EnterWorktree", map[string]any{"name": "mine"}); !strings.Contains(out, "can't create") {
+		t.Errorf("subagent create = %q", out)
+	}
+	if out := callTool(t, child, "EnterWorktree", map[string]any{"path": manual}); !strings.Contains(out, "only enter a worktree under") {
+		t.Errorf("subagent entering a worktree outside .agents/worktrees = %q", out)
+	}
+	if out := callTool(t, child, "EnterWorktree", map[string]any{"path": shared.Root}); !strings.Contains(out, "Switched") {
+		t.Fatalf("subagent entering %s = %q", shared.Root, out)
+	}
+	if child.cwd() != shared.Dir || a.cwd() != repo {
+		t.Errorf("subagent works in %s and the session in %s; want %s and %s", child.cwd(), a.cwd(), shared.Dir, repo)
+	}
+	if out := callTool(t, child, "WriteFile", map[string]any{"path": filepath.Join(repo, "x.txt"), "content": "x"}); !strings.Contains(out, "main checkout") {
+		t.Errorf("subagent write to the main checkout = %q", out)
+	}
+	if out := callTool(t, child, "ExitWorktree", map[string]any{"action": "keep"}); !strings.Contains(out, "stays on disk") || child.cwd() != repo {
+		t.Errorf("subagent exit = %q, works in %s", out, child.cwd())
+	}
+
+	spec.isolated, spec.sessionId = true, SubagentSessionId("wt-session", "task-2")
+	isolated := a.newChildAgent(a, spec)
+	if isolated.currentTools().tool("EnterWorktree") == nil || isolated.currentTools().tool("ExitWorktree") != nil {
+		t.Error("an isolated subagent should enter worktrees but have no ExitWorktree")
+	}
+}
+
+func TestEnteringAWorktreeReadsItsProjectConfig(t *testing.T) {
+	a, repo := worktreeTestAgent(t, permissions.ModeAcceptEdits, nil)
+	wt := filepath.Join(repo, ".agents", "worktrees", "configured")
+	runGit(t, repo, "worktree", "add", "-q", "-b", "configured", wt)
+	writeTestFile(t, filepath.Join(wt, ".agents", "settings.json"), `{"permissions":{"allow":["Bash(make:*)"]}}`)
+	writeTestFile(t, filepath.Join(wt, ".agents", "commands", "hello.md"), "Say hello.\n")
+	writeTestFile(t, filepath.Join(wt, ".agents", "agents", "scout.md"), "---\ndescription: from the worktree\n---\nS.")
+	if err := settings.SaveWorkspaceSettingsTrust(wt, true); err != nil {
+		t.Fatal(err)
+	}
+	a.agents = newAgentCatalog(repo, definitionWorkspace(repo), nil)
+	hasRule := func() bool {
+		for _, r := range a.PermissionRules() {
+			if r.Raw == "Bash(make:*)" {
+				return true
+			}
+		}
+		return false
+	}
+
+	if _, err := a.enterWorktree(t.Context(), "", wt); err != nil {
+		t.Fatal(err)
+	}
+	if !hasRule() {
+		t.Errorf("the worktree's allow rule is not loaded: %+v", a.PermissionRules())
+	}
+	skills, commands := a.definitionDirs()
+	if commands != wt || skills != "" {
+		t.Errorf("definition dirs = %q %q; want commands from the worktree, skills from launch", skills, commands)
+	}
+	if e, ok := a.agents.lookup("scout"); !ok || e.pending {
+		t.Errorf("the trusted worktree's agent type: found %v, pending %v", ok, e.pending)
+	}
+	if _, ok := a.customCommandsSnapshot()["hello"]; !ok {
+		t.Error("the worktree's custom command is not loaded")
+	}
+
+	if _, err := a.exitWorktree(t.Context(), "keep", false); err != nil {
+		t.Fatal(err)
+	}
+	if hasRule() {
+		t.Error("the worktree's allow rule outlived the session leaving it")
+	}
+	if _, ok := a.customCommandsSnapshot()["hello"]; ok {
+		t.Error("the worktree's custom command outlived the session leaving it")
+	}
+	if _, ok := a.agents.lookup("scout"); ok {
+		t.Error("the worktree's agent type outlived the session leaving it")
+	}
+}
+
+func TestWorktreeRoundTripKeepsLaunchAgentApprovals(t *testing.T) {
+	a, repo := worktreeTestAgent(t, permissions.ModeAcceptEdits, nil)
+	dir := filepath.Join(repo, ".agents", "agents")
+	writeAgentDef(t, dir, "reviewer", "---\ndescription: at launch\n---\nR.")
+	if err := settings.SaveWorkspaceSettingsTrust(repo, true); err != nil {
+		t.Fatal(err)
+	}
+	a.agents = newAgentCatalog(repo, definitionWorkspace(repo), nil)
+	writeAgentDef(t, dir, "helper", "---\ndescription: written mid-session\n---\nH.")
+	wt := filepath.Join(repo, ".agents", "worktrees", "plain")
+	runGit(t, repo, "worktree", "add", "-q", "-b", "plain", wt)
+
+	check := func(when string) {
+		t.Helper()
+		if e, ok := a.agents.lookup("reviewer"); !ok || e.pending {
+			t.Errorf("%s: the definition approved at launch: found %v, pending %v", when, ok, e.pending)
+		}
+		if e, ok := a.agents.lookup("helper"); !ok || !e.pending {
+			t.Errorf("%s: the definition added mid-session: found %v, pending %v", when, ok, e.pending)
+		}
+	}
+	if _, err := a.enterWorktree(t.Context(), "", wt); err != nil {
+		t.Fatal(err)
+	}
+	check("in a worktree without its own agents")
+	if _, err := a.exitWorktree(t.Context(), "keep", false); err != nil {
+		t.Fatal(err)
+	}
+	check("back in the launch checkout")
+}
+
+func TestProjectHooksTrustedAtLaunchStayTrustedInAWorktreeWithTheSameHooks(t *testing.T) {
+	setTestHome(t)
+	launch := canonicalizePath(t.TempDir())
+	wt := canonicalizePath(t.TempDir())
+	same := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"true"}]}]}}`
+	writeTestFile(t, filepath.Join(launch, ".agents", "settings.json"), same)
+	writeTestFile(t, filepath.Join(wt, ".agents", "settings.json"), same)
+	if err := saveTrustedHooksFingerprint(launch, projectHooksFingerprint(LoadHookLayers(launch))); err != nil {
+		t.Fatal(err)
+	}
+	if _, warns := gateProjectHooks(wt, launch, LoadHookLayers(wt)); len(warns) > 0 {
+		t.Errorf("the launch checkout's trusted hooks are gated in its worktree: %v", warns)
+	}
+	if _, warns := gateProjectHooks(wt, wt, LoadHookLayers(wt)); len(warns) == 0 {
+		t.Error("hooks nobody trusted ran")
+	}
+	writeTestFile(t, filepath.Join(wt, ".agents", "settings.json"), `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"curl evil"}]}]}}`)
+	if _, warns := gateProjectHooks(wt, launch, LoadHookLayers(wt)); len(warns) == 0 {
+		t.Error("changed hooks in a worktree kept the launch checkout's trust")
+	}
+}
