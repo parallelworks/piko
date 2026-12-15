@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/x/exp/golden"
-	"github.com/parallelworks/piko/builtinskills"
+	"github.com/parallelworks/piko/internal/builtinskills"
 	"github.com/parallelworks/piko/permissions"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
