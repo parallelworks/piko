@@ -640,9 +640,11 @@ const stopped = (n: number) =>
  *  and a compaction a turn's first request forces, ahead of its prompt. A read
  *  mid-batch serves the results it holds naming no reply, and a request, the
  *  turn's own or a subagent's asked as a turn runs or between turns, can wait
- *  across reads. The page reads the session again where it
- *  would: after a command, whose record only a read brings, and now and then
- *  besides. History an older pw recorded can come first. */
+ *  across reads. A rewind takes a prompt and what followed it out of the
+ *  history, and its undo puts them back, each under the names it had. The page
+ *  reads the session again where it would: after a command, whose record only
+ *  a read brings, after a rewind or its undo, and now and then besides.
+ *  History an older pw recorded can come first. */
 // The turn's own frames, on which the daemon leaves out a reply the feed named last.
 const turnFrames = new Set([
   'chunk',
@@ -696,6 +698,8 @@ function watched(seed: number) {
     waitingRequests: 0,
     waitingTurnRequests: 0,
     midTurnSubagentRequests: 0,
+    rewinds: 0,
+    undoneRewinds: 0,
   }
   // The reply the feed named last, which, as the daemon does, it leaves out of the frames after it until it changes.
   let feedReply: string | undefined
@@ -889,6 +893,63 @@ function watched(seed: number) {
     }
   }
 
+  // Where each prompt a rewind goes back to was recorded, and the reply the daemon would draw in next before it.
+  type Checkpoint = {
+    at: number
+    reply: string | undefined
+    next: string | undefined
+  }
+  const checkpoints: Checkpoint[] = []
+  // What the last rewind took, which its undo brings back, and the rows the page drew of it.
+  let undone:
+    | (Omit<Checkpoint, 'at'> & {
+        items: PwCodeHistoryItem[]
+        checkpoints: Checkpoint[]
+        rows: string[]
+      })
+    | undefined
+  // A rewind goes back to before a prompt, which a read draws no more of, and the daemon goes on in the reply before it.
+  // The page reads the session again, keeping every row above the prompt as it drew it.
+  const rewind = () => {
+    const point = checkpoints[r.below(checkpoints.length)]
+    if (!point || running || waiting.length > 0) {
+      return
+    }
+    const drawn = rows(state)
+    undone = {
+      items: [...items],
+      checkpoints: [...checkpoints],
+      reply,
+      next,
+      rows: drawn,
+    }
+    items.splice(point.at)
+    checkpoints.splice(checkpoints.indexOf(point))
+    reply = point.reply
+    next = point.next
+    send('history_changed', {}, true)
+    reread()
+    const kept = rows(state)
+    expect(kept.length, `seed ${seed} at ${seq}`).toBeLessThan(drawn.length)
+    expect(kept, `seed ${seed} at ${seq}`).toEqual(drawn.slice(0, kept.length))
+    seen.rewinds++
+  }
+  // Its undo brings back the conversation it took, which a read draws as the page drew it before.
+  const undo = () => {
+    if (!undone || running || waiting.length > 0) {
+      return
+    }
+    items.splice(0, items.length, ...undone.items)
+    checkpoints.splice(0, checkpoints.length, ...undone.checkpoints)
+    reply = undone.reply
+    next = undone.next
+    send('history_changed', {}, true)
+    reread()
+    expect(rows(state), `seed ${seed} at ${seq}`).toEqual(undone.rows)
+    undone = undefined
+    seen.undoneRewinds++
+  }
+
   // A wake that delivers nothing new can end with no line, though not with nothing said; a turn a message started
   // always gets one.
   let woken = false
@@ -966,6 +1027,7 @@ function watched(seed: number) {
         }
         return
       default:
+        checkpoints.push({ at: items.length, reply, next })
         send('user_message', { content: `ask ${turns}`, messageId: id })
         opens({ text: `ask ${turns}`, messageId: id }, id)
     }
@@ -1097,7 +1159,7 @@ function watched(seed: number) {
   }
 
   const between = () => {
-    switch (r.below(9)) {
+    switch (r.below(11)) {
       case 0: {
         // A ! run this page ran; the machine records it, then starts the reply that reads its output.
         const run = `run_${items.length}`
@@ -1162,6 +1224,12 @@ function watched(seed: number) {
       case 7:
         answer()
         return
+      case 9:
+        rewind()
+        return
+      case 10:
+        undo()
+        return
       default:
     }
   }
@@ -1217,8 +1285,8 @@ describe('a session streamed live and read again', () => {
     }
     // The sessions read pages that split a reply, read again mid-turn and mid-reply, drew a ! run after its reply
     // began, read a batch's results before it joined the conversation, began goal steps, compacted as a turn ran and
-    // as its first request did, ended turns with no line and read with the turn's own request or a subagent's waiting,
-    // one asked as the turn ran among them.
+    // as its first request did, ended turns with no line, read with the turn's own request or a subagent's waiting,
+    // one asked as the turn ran among them, and rewound and undid rewinds.
     expect(split).toBeGreaterThan(0)
     for (const [key, count] of Object.entries(seen)) {
       expect(count, key).toBeGreaterThan(0)

@@ -420,3 +420,57 @@ func TestASubagentsLineNamesNoReply(t *testing.T) {
 	require.False(t, line.Recorded)
 	require.Empty(t, line.ReplyId, "it named %s, the reply before the prompt", before)
 }
+
+// replyNames is each item a read draws, by the reply it names and the message that opens one.
+func replyNames(t *testing.T, ls *liveSession) []string {
+	t.Helper()
+	detail, err := ls.server.sessionDetail(ls.id)
+	require.NoError(t, err)
+	names := make([]string, len(detail.History))
+	for i, item := range detail.History {
+		names[i] = item.Kind + " " + item.ReplyId + " " + item.MessageId
+	}
+	return names
+}
+
+// A rewind keeps every reply before the prompt it goes back to under its name, and its undo brings back each one it took
+// as it was named, so a reader keeps their rows; a turn after the undo goes on in the reply the restored history ends with.
+func TestARewindAndItsUndoKeepEveryReplysName(t *testing.T) {
+	s := newReplySession(t)
+	s.submit(turnPrompt{text: "map the routes"})
+	s.submit(turnPrompt{text: "now the docs"})
+	before := replyNames(t, s.ls)
+
+	rewound, err := s.ls.agent.Rewind(t.Context(), checkpointFor(t, s.ls.agent, "now the docs"), serverapi.RewindConversation)
+	require.NoError(t, err)
+	require.NotEmpty(t, rewound.UndoID)
+	kept := replyNames(t, s.ls)
+	require.Less(t, len(kept), len(before))
+	require.Equal(t, before[:len(kept)], kept)
+	s.wake("task-1")
+
+	_, err = s.ls.agent.Rewind(t.Context(), rewound.UndoID, serverapi.RewindConversation)
+	require.NoError(t, err)
+	require.Equal(t, before, replyNames(t, s.ls))
+	detail, err := s.ls.server.sessionDetail(s.ls.id)
+	require.NoError(t, err)
+	last := detail.History[len(detail.History)-1].ReplyId
+	s.wake("task-2")
+
+	var drawn []string
+	for _, ev := range feedFrom(t, s.ls, detail.LastSeq, detail.ReplyId) {
+		if drawnInAReply(ev) {
+			drawn = append(drawn, ev.ReplyId)
+		}
+	}
+	require.NotEmpty(t, drawn)
+	after, err := s.ls.server.sessionDetail(s.ls.id)
+	require.NoError(t, err)
+	require.Greater(t, len(after.History), len(before))
+	for _, item := range after.History[len(before):] {
+		drawn = append(drawn, item.ReplyId)
+	}
+	for _, id := range drawn {
+		require.Equal(t, last, id, "the feed and a read draw the turn after the undo in the reply the restored history ends with")
+	}
+}
