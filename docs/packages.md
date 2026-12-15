@@ -12,6 +12,7 @@ embedding program, look in [`host`](../host) first.
 | Turn execution and tool registration | [`agent.go`](../agent.go) runs turns; [`tools.go`](../tools.go) wires tools to the session and workspace. See [`backend`](../backend) for provider interfaces and [`permissions`](../permissions) for policy. |
 | Daemon and session lifecycle | [`server.go`](../server.go) owns live sessions and queues; [`session.go`](../session.go) defines saved session data. |
 | Client/server protocol | [`serverapi`](../serverapi) defines wire types shared by the daemon and [`tui`](../tui) without importing the agent. Check the [npm client](../packages/piko/CONTRIBUTING.md) for corresponding types and reducers. |
+| Workspace diffs | [`workspace_diff.go`](../workspace_diff.go) reads checkpoints, Git and files on disk. [`internal/filediff`](../internal/filediff) compares file versions, builds hunks and limits the file list. |
 | Scheduled prompts | [`cron.go`](../cron.go) owns the scheduler and saved jobs. [`internal/cronspec`](../internal/cronspec) parses expressions and calculates times. |
 
 ## Compatibility checklist
