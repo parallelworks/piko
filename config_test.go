@@ -943,8 +943,8 @@ func TestReadingStateCreatesNoDirectory(t *testing.T) {
 	if got := loadHooksTrust().Workspaces[ws]; got != "fingerprint" {
 		t.Errorf("trusted fingerprint after a save = %q, want fingerprint", got)
 	}
-	if got := inputTexts(LoadInputHistory(ws)); !slices.Equal(got, []string{"hello"}) {
-		t.Errorf("history after an append = %q, want hello", got)
+	if got := LoadInputHistory(ws); len(got) != 1 || got[0].Text != "hello" {
+		t.Errorf("history after an append = %v, want hello", got)
 	}
 }
 

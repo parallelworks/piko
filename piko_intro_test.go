@@ -36,7 +36,7 @@ func introduced(t *testing.T) bool {
 
 func TestPikoIsIntroducedOnceToSomeoneWhoUsedPwCode(t *testing.T) {
 	for name, kept := range map[string]string{
-		"a typed prompt":     filepath.Join(historyDirName, "0123456789abcdef.jsonl"),
+		"a typed prompt":     filepath.Join("code-history", "0123456789abcdef.jsonl"),
 		"an earlier session": filepath.Join(sessionDirName, "20261201-090000-abcd1234.jsonl"),
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -58,7 +58,7 @@ func TestPikoIsNotIntroducedToSomeoneNew(t *testing.T) {
 	require.False(t, introducesPiko(sessionSpec{}, created), "the session this window just made is no sign of earlier use")
 	require.True(t, introduced(t), "someone new is remembered as told, so it doesn't show once they have sessions")
 
-	keep(t, filepath.Join(state, historyDirName, "0123456789abcdef.jsonl"))
+	keep(t, filepath.Join(state, "code-history", "0123456789abcdef.jsonl"))
 	require.False(t, introducesPiko(sessionSpec{}, ""))
 }
 
@@ -72,7 +72,7 @@ func TestPikoIsNeverIntroducedOutsideAFullScreenWindowOfItsOwn(t *testing.T) {
 	for name, launch := range cases {
 		t.Run(name, func(t *testing.T) {
 			state := introLaunch(t)
-			keep(t, filepath.Join(state, historyDirName, "0123456789abcdef.jsonl"))
+			keep(t, filepath.Join(state, "code-history", "0123456789abcdef.jsonl"))
 			var spec sessionSpec
 			launch(&spec)
 			require.False(t, introducesPiko(spec, ""))
@@ -83,7 +83,7 @@ func TestPikoIsNeverIntroducedOutsideAFullScreenWindowOfItsOwn(t *testing.T) {
 
 func TestPikoIsIntroducedInAnAttachedWindowAndTheResumePicker(t *testing.T) {
 	state := introLaunch(t)
-	keep(t, filepath.Join(state, historyDirName, "0123456789abcdef.jsonl"))
+	keep(t, filepath.Join(state, "code-history", "0123456789abcdef.jsonl"))
 	require.True(t, introducesPiko(sessionSpec{resource: "my-cluster", resumePicker: true}, ""))
 	require.True(t, introducesPiko(sessionSpec{resumeId: "20261201-090000-abcd1234"}, ""))
 }

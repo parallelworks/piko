@@ -1811,7 +1811,8 @@ func TestResumingIntoAnotherProjectTakesItsHistoryAndSettings(t *testing.T) {
 		t.Error("reduce motion ignores the resumed project's settings")
 	}
 	runner.AppendInputHistory(tui.InputEntry{Text: "deploy elsewhere"})
-	if !slices.Contains(inputTexts(LoadInputHistory(elsewhere)), "deploy elsewhere") || slices.Contains(inputTexts(LoadInputHistory(rig.ws)), "deploy elsewhere") {
+	isPrompt := func(e tui.InputEntry) bool { return e.Text == "deploy elsewhere" }
+	if !slices.ContainsFunc(LoadInputHistory(elsewhere), isPrompt) || slices.ContainsFunc(LoadInputHistory(rig.ws), isPrompt) {
 		t.Error("the prompt was recorded for the launch project, not the resumed one")
 	}
 }

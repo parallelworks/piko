@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/tui"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -96,12 +97,17 @@ func TestSubagentTranscriptIsPrivate(t *testing.T) {
 	assert.Equal(t, os.FileMode(0o700), dirInfo.Mode().Perm())
 }
 
+const (
+	historyPrivacyWorkspace = "/pastes"
+	historyPrivacyFilename  = "7e7588ea7bf26b55.jsonl"
+)
+
 func TestInputHistoryIsPrivate(t *testing.T) {
 	setTestHome(t)
-	ws := t.TempDir()
+	ws := historyPrivacyWorkspace
 	require.NoError(t, AppendInputHistory(ws, tui.InputEntry{Text: "first prompt"}))
 
-	path, err := historyFilePath(ws)
+	path, err := appdirs.StatePath("code-history", historyPrivacyFilename)
 	require.NoError(t, err)
 	info, err := os.Stat(path)
 	require.NoError(t, err)
@@ -109,17 +115,25 @@ func TestInputHistoryIsPrivate(t *testing.T) {
 	dirInfo, err := os.Stat(filepath.Dir(path))
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o700), dirInfo.Mode().Perm())
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "\"first prompt\"\n", string(data))
 
-	require.NoError(t, AppendInputHistory(ws, tui.InputEntry{Text: "second prompt"}))
+	pasted := tui.InputEntry{
+		Text:   "second\nprompt [Pasted text #1 +2 lines]",
+		Pastes: []serverapi.PasteRef{{Placeholder: "[Pasted text #1 +2 lines]", Id: 1, Session: "s1"}},
+	}
+	require.NoError(t, AppendInputHistory(ws, pasted))
 	info, err = os.Stat(path)
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	assert.Equal(t, []tui.InputEntry{{Text: "first prompt"}, pasted}, LoadInputHistory(ws))
 }
 
 func TestInputHistoryTightensWorldReadableFile(t *testing.T) {
 	setTestHome(t)
-	ws := t.TempDir()
-	path, err := historyFilePath(ws)
+	ws := historyPrivacyWorkspace
+	path, err := appdirs.StatePath("code-history", historyPrivacyFilename)
 	require.NoError(t, err)
 	require.NoError(t, appdirs.EnsureParent(path))
 	require.NoError(t, os.WriteFile(path, []byte("\"old prompt\"\n"), 0o644))
@@ -130,25 +144,6 @@ func TestInputHistoryTightensWorldReadableFile(t *testing.T) {
 	info, err := os.Stat(path)
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
-}
-
-func TestRewriteHistoryStaysPrivateOverStaleTmpFile(t *testing.T) {
-	setTestHome(t)
-	ws := t.TempDir()
-	path, err := historyFilePath(ws)
-	require.NoError(t, err)
-	require.NoError(t, appdirs.EnsureParent(path))
-	require.NoError(t, os.WriteFile(path, []byte("\"old prompt\"\n"), 0o644))
-	require.NoError(t, os.Chmod(path, 0o644))
-	require.NoError(t, os.WriteFile(path+".tmp", nil, 0o644))
-	require.NoError(t, os.Chmod(path+".tmp", 0o644))
-
-	require.NoError(t, rewriteHistory(path, []tui.InputEntry{{Text: "kept prompt"}}))
-
-	info, err := os.Stat(path)
-	require.NoError(t, err)
-	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
-	assert.Equal(t, []tui.InputEntry{{Text: "kept prompt"}}, LoadInputHistory(ws))
 }
 
 func TestSessionTranscriptAppendPersistsWithoutRechmod(t *testing.T) {
