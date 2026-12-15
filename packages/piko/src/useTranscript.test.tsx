@@ -1534,6 +1534,46 @@ describe('usePwCodeTranscript giving back a message its turn left unread', () =>
     }
   )
 
+  // A read between the prompt's announcement and its user_message draws it under the name its echo then gives it.
+  it.each([false, true])(
+    'keeps an opening prompt the machine named that a read drew before its echo (replayed: %s)',
+    replayed => {
+      const named = { messageId: 'm1', turnId: 't1' }
+      const echo = {
+        seq: 1,
+        type: 'user_message',
+        content: prompt,
+        ...named,
+      }
+      const detail: PwCodeSessionDetail = {
+        status: 'running',
+        turnId: 't1',
+        lastSeq: 0,
+        history: [{ kind: 'user', text: prompt, replyId: 'm1', ...named }],
+      }
+      const openingPrompt = { turnId: 't1', text: prompt }
+      const hook = renderHook(
+        ({ detail }) =>
+          usePwCodeTranscript({
+            detail,
+            openingPrompt,
+            send: async () => ({}),
+            onEffect: () => {},
+          }),
+        { initialProps: { detail } }
+      )
+      feed(hook, echo, { seq: 2, type: 'prompt_read', turnId: 't1' })
+      if (replayed) {
+        hook.rerender({ detail: { ...detail } })
+      }
+      expect(
+        hook.result.current.transcript?.messages
+          .filter(m => m.role === 'user')
+          .map(m => [m.id, m.content])
+      ).toEqual([['u:m1', prompt]])
+    }
+  )
+
   it('does not remove a later prompt with the same text when replaying the opening stop', async () => {
     const detail: PwCodeSessionDetail = {
       status: 'running',

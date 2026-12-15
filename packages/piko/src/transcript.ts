@@ -2520,7 +2520,8 @@ function nameOwn(
   messageId: string | undefined
 ): TranscriptState {
   const name = named('u', messageId)
-  if (!name || !state[list].some(m => m.id === local)) {
+  // A new session's first prompt is echoed onto the row a read drew of it, already under its name.
+  if (!name || name === local || !state[list].some(m => m.id === local)) {
     return state
   }
   const held = holds(state, name)
