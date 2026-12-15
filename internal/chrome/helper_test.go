@@ -42,7 +42,11 @@ type browser struct {
 
 func startHelper(t *testing.T) *browser {
 	t.Helper()
-	dir := shortDir(t)
+	return startHelperIn(t, shortDir(t))
+}
+
+func startHelperIn(t *testing.T, dir string) *browser {
+	t.Helper()
 	ln, err := Listen(t.Context(), dir, testHostKey)
 	require.NoError(t, err)
 	inRead, inWrite := io.Pipe()
