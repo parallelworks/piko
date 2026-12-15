@@ -4,7 +4,7 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) before changing code. Target `canary` un
 
 ## Where changes belong
 
-- Keep the public Go API and session protocol in the root `piko` package. The standalone entry point is `cmd/piko`; `host` is the interface for embedding Piko. Keep terminal rendering in `tui` and host-specific setup in the host.
+- Keep the public Go embedding API in the root `piko` package, the application implementation in `internal/piko` and Go wire types in `serverapi`. The standalone entry point is `cmd/piko`; `host` is the interface for embedding Piko. Keep terminal rendering in `tui` and host-specific setup in the host.
 - Change shared session behavior, wire types, reducers and client messages in `packages/piko`. Read its [contributor guide](packages/piko/CONTRIBUTING.md). Keep host routing, credentials, sockets, platform integration and DOM rendering out of this package.
 - For a wire change, update both sides and test how older clients and saved sessions behave. Regenerate derived files from their source. Do not hand-edit generated types or emoji tables.
 

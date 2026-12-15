@@ -35,7 +35,7 @@ The public [`agents`](../agents) package exposes `agents.Cmd` and calls `interna
 
 ## Compatibility checklist
 
-- Preserve the embedding API and the import paths and signatures of public subpackages.
+- Preserve the embedding API and the import paths and signatures that Core uses.
   Core imports the root package and `agents`, `appdirs`, `conpty`, `exitstatus`, `host`,
   `ossandbox`, `owngit`, `podsources`, `problems`, `procgroup`, `serverapi`, `settings`, `tui`
   and `tunnel`. Core's development tooling also builds `./internal/fakeclaude/claude`.
