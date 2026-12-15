@@ -28,7 +28,7 @@ func TestSandboxNpmCi(t *testing.T) {
 	if exec.CommandContext(t.Context(), "node", "--input-type=module-typescript", "--eval", "const ok: boolean = true").Run() != nil {
 		t.Skip("this node can't run TypeScript")
 	}
-	fixture, err := os.ReadFile(filepath.Join("registrybroker", "npmci", "testdata", "is-number-7.0.0.tgz"))
+	fixture, err := os.ReadFile(filepath.Join("..", "..", "registrybroker", "npmci", "testdata", "is-number-7.0.0.tgz"))
 	if err != nil {
 		t.Fatal(err)
 	}

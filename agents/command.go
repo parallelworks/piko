@@ -8,8 +8,8 @@ import (
 
 	"github.com/parallelworks/piko/format"
 
-	"github.com/parallelworks/piko"
 	"github.com/parallelworks/piko/host"
+	pikoapp "github.com/parallelworks/piko/internal/piko"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/templates"
 	"github.com/spf13/cobra"
@@ -75,12 +75,12 @@ func run(cmd *cobra.Command, _ []string) error {
 	outputFormat = format.ResolveOutputFormat(cmd, outputFormat)
 	switch outputFormat {
 	case "interactive":
-		return piko.RunAgentsInteractive(cmd.Context())
+		return pikoapp.RunAgentsInteractive(cmd.Context())
 	case "text", "json":
 	default:
 		return fmt.Errorf("invalid output format %q. Must be: interactive, text, json", outputFormat)
 	}
-	sessions, err := piko.ListAgentSessions(cmd.Context())
+	sessions, err := pikoapp.ListAgentSessions(cmd.Context())
 	if err != nil {
 		return err
 	}
