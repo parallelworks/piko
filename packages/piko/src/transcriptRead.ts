@@ -77,8 +77,7 @@ export interface PwCodeHistoryPage {
 /** What reading history before the end a session was read with told. A
  *  rewrite of what was held, such as a rewind, leaves only its end to read anew. */
 export type PwCodeHistoryEvent =
-  | { type: 'page'; page: PwCodeHistoryPage }
-  | { type: 'rewritten' }
+  { type: 'page'; page: PwCodeHistoryPage } | { type: 'rewritten' }
 
 /** The history read of a session from its end: where the end begins, and the
  *  pages read above it this visit, which a later read of the end keeps while

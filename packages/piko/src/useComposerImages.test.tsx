@@ -9,7 +9,7 @@ import {
   type TestImage,
 } from '../test/sessionHost'
 import { createPwCodeApi } from './createPwCodeApi'
-import type { PwCodeUploadFetch } from './sessionsApi'
+import type { PwCodeUploadFetch, PwCodeUploadProgress } from './sessionsApi'
 import {
   IMAGE_READ_MAX_BYTES,
   nextImageSeq,
@@ -85,6 +85,22 @@ function held() {
       give = resolve
     })
   return { answer, give: (reply: Reply) => give(reply) }
+}
+
+function heldUploads() {
+  const requests: {
+    report: PwCodeUploadProgress
+    finish: (body: unknown, status?: number) => void
+  }[] = []
+  const uploadFetch: PwCodeUploadFetch = report => () =>
+    new Promise<Response>(resolve => {
+      requests.push({
+        report,
+        finish: (body, status = 200) =>
+          resolve(Response.json(body, { status })),
+      })
+    })
+  return { requests, uploadFetch }
 }
 
 describe('nextImageSeq', () => {
@@ -268,41 +284,66 @@ describe('useComposerImages', () => {
   })
 
   it('says how much of the images has gone once every one has started, all together', async () => {
-    const reports: ((sent: number, total: number) => void)[] = []
-    const answers: (() => void)[] = []
-    const uploadFetch: PwCodeUploadFetch = onSent => () => {
-      reports.push(onSent)
-      return new Promise<Response>(resolve => {
-        answers.push(() =>
-          resolve(
-            new Response(JSON.stringify(saved), {
-              headers: { 'Content-Type': 'application/json' },
-            })
-          )
-        )
-      })
-    }
+    const { requests, uploadFetch } = heldUploads()
     const { hook } = render({ session: false, uploadFetch })
+    const { uploads } = hook.result.current
     act(() => hook.result.current.add([png('a.png'), png('b.png')]))
     const onSaving = vi.fn()
     let saving: Promise<unknown> = Promise.resolve()
     act(() => {
       saving = hook.result.current.saveTo('m1', 's1', onSaving)
     })
-    await waitFor(() => expect(reports).toHaveLength(2))
-    reports[0]?.(100, 400)
+    await waitFor(() => expect(requests).toHaveLength(2))
+    requests[0]?.report(100, 400)
+    expect(uploads.getSnapshot().get('[Image #1]')).toBe(25)
     expect(onSaving).not.toHaveBeenCalled()
-    reports[1]?.(50, 200)
+    requests[1]?.report(50, 200)
     expect(onSaving).toHaveBeenLastCalledWith({ sent: 150, total: 600 })
-    reports[0]?.(400, 400)
+    requests[0]?.report(400, 400)
+    expect([...uploads.getSnapshot().values()]).toEqual([100, 25])
     expect(onSaving).toHaveBeenLastCalledWith({ sent: 450, total: 600 })
     await act(async () => {
-      for (const answer of answers) {
-        answer()
+      for (const request of requests) {
+        request.finish(saved)
       }
       await saving
     })
+    expect(uploads.getSnapshot().size).toBe(0)
     expect(await saving).toHaveLength(2)
+  })
+
+  it('reports each overlapping save but shows only the newest on the thumbnail', async () => {
+    const { requests, uploadFetch } = heldUploads()
+    const { hook } = render({ session: false, uploadFetch })
+    const { uploads } = hook.result.current
+    act(() => hook.result.current.add([png()]))
+    const first = vi.fn()
+    const second = vi.fn()
+    let one: Promise<unknown> = Promise.resolve()
+    let two: Promise<unknown> = Promise.resolve()
+    act(() => {
+      one = hook.result.current.saveTo('m1', 's1', first)
+      two = hook.result.current.saveTo('m1', 's2', second)
+    })
+    await waitFor(() => expect(requests).toHaveLength(2))
+    requests[1]?.report(1, 4)
+    requests[0]?.report(3, 4)
+    expect(first).toHaveBeenLastCalledWith({ sent: 3, total: 4 })
+    expect(second).toHaveBeenLastCalledWith({ sent: 1, total: 4 })
+    await act(async () => {
+      requests[0]?.finish(saved)
+      await one
+    })
+    requests[0]?.report(4, 4)
+    expect(first).toHaveBeenCalledOnce()
+    expect(uploads.getSnapshot().get('[Image #1]')).toBe(25)
+    expect(hook.result.current.taking).toBe(true)
+    await act(async () => {
+      requests[1]?.finish(saved)
+      await two
+    })
+    expect(uploads.getSnapshot().size).toBe(0)
+    expect(hook.result.current.taking).toBe(false)
   })
 
   it('stops the images going up when told to, and says nothing of it', async () => {
@@ -322,8 +363,11 @@ describe('useComposerImages', () => {
       saving = hook.result.current.saveTo('m1', 's1', () => {}, stop.signal)
     })
     await waitFor(() => expect(aborted).toHaveLength(2))
+    const { uploads } = hook.result.current
+    expect(uploads.getSnapshot().size).toBe(2)
     await act(async () => {
       stop.abort()
+      expect(uploads.getSnapshot().size).toBe(0)
       await saving
     })
     expect(await saving).toBeNull()
@@ -344,6 +388,82 @@ describe('useComposerImages', () => {
     expect(onError).toHaveBeenCalledWith('refused: agents_session_busy')
   })
 
+  it('keeps each outgoing preview and its upload through Send, restoring only saved images on failure', async () => {
+    const { requests, uploadFetch } = heldUploads()
+    const { hook, release } = render({ uploadFetch })
+    const { uploads } = hook.result.current
+    const empty = uploads.getSnapshot()
+    act(() => hook.result.current.add([png(), png()]))
+    const outgoing = hook.result.current.images
+    expect(hook.result.current.visibleImages).toBe(outgoing)
+    await waitFor(() => expect(requests).toHaveLength(2))
+    const start = uploads.getSnapshot()
+    expect([...start]).toEqual([
+      ['[Image #8]', 0],
+      ['[Image #9]', 0],
+    ])
+    expect(empty.size).toBe(0)
+    const notify = vi.fn()
+    const unsubscribe = uploads.subscribe(notify)
+    requests[0]?.report(1, 4)
+    const beforeSend = uploads.getSnapshot()
+    requests[0]?.report(1, 4)
+    requests[0]?.report(0, 0)
+    expect(notify).toHaveBeenCalledTimes(1)
+    unsubscribe()
+
+    let taking!: Promise<PwCodeTakenImages>
+    act(() => {
+      taking = hook.result.current.take()
+    })
+    expect(hook.result.current.images).toEqual([])
+    expect(hook.result.current.visibleImages).toEqual(outgoing)
+    expect(hook.result.current.uploads).toBe(uploads)
+    expect(uploads.getSnapshot()).toBe(beforeSend)
+    requests[0]?.report(3, 4)
+    requests[1]?.report(11, 10)
+    expect([...uploads.getSnapshot().values()]).toEqual([75, 100])
+    expect([...beforeSend.values()]).toEqual([25, 0])
+    expect(notify).toHaveBeenCalledTimes(1)
+    await act(async () =>
+      requests[1]?.finish({ code: 'agents_session_busy' }, 409)
+    )
+    expect(hook.result.current.visibleImages).toEqual([outgoing[0]])
+    expect([...uploads.getSnapshot()]).toEqual([['[Image #8]', 75]])
+    expect(release).toHaveBeenCalledTimes(1)
+    const taken = await act(async () => {
+      requests[0]?.finish(saved)
+      return taking
+    })
+    requests[0]?.report(1, 2)
+    expect(uploads.getSnapshot().size).toBe(0)
+    expect(hook.result.current.visibleImages).toEqual([])
+    expect(hook.result.current.taking).toBe(false)
+    act(() => taken.settle(false))
+    expect(hook.result.current.visibleImages).toBe(hook.result.current.images)
+    expect(hook.result.current.images).toEqual([
+      { ...outgoing[0], saved: true },
+    ])
+    expect(uploads.getSnapshot().size).toBe(0)
+  })
+
+  it('drops progress on removal and unmount even when the upload finishes later', async () => {
+    const { requests, uploadFetch } = heldUploads()
+    const { hook } = render({ uploadFetch })
+    const { uploads } = hook.result.current
+    act(() => hook.result.current.add([png(), png()]))
+    await waitFor(() => expect(requests).toHaveLength(2))
+    act(() => hook.result.current.remove('[Image #8]'))
+    requests[0]?.report(1, 3)
+    expect([...uploads.getSnapshot().keys()]).toEqual(['[Image #9]'])
+    hook.unmount()
+    requests[1]?.report(1, 3)
+    expect(uploads.getSnapshot().size).toBe(0)
+    for (const request of requests) {
+      request.finish(saved)
+    }
+  })
+
   it('waits for an image still on its way when the message is sent', async () => {
     const { answer, give } = held()
     const { hook, posts } = render({ answer })
@@ -361,8 +481,11 @@ describe('useComposerImages', () => {
       give({ body: saved })
       await taking
     })
-    expect((await taking).saved.map(i => i.ref.path)).toEqual([saved.path])
+    const taken = await taking
+    expect(taken.saved.map(i => i.ref.path)).toEqual([saved.path])
     expect(hook.result.current.taking).toBe(false)
+    act(() => taken.settle(true))
+    expect(hook.result.current.visibleImages).toEqual([])
   })
 
   it('puts images back for a message that failed, without saving them again', async () => {
@@ -398,8 +521,10 @@ describe('useComposerImages', () => {
       taking = hook.result.current.take()
     })
     await waitFor(() => expect(posts()).toHaveLength(1))
-    give({ body: saved })
-    const taken = await taking
+    const taken = await act(async () => {
+      give({ body: saved })
+      return taking
+    })
     act(() => taken.settle(false))
     expect(hook.result.current.images[0]?.saved).toBe(true)
   })
@@ -492,12 +617,13 @@ describe('useComposerImages', () => {
   })
 
   it('drops an image the machine refused and says why', async () => {
-    const { hook, onError } = render({
+    const { hook, onError, release } = render({
       answer: () => ({ status: 409, body: { code: 'agents_session_busy' } }),
     })
     act(() => hook.result.current.add([png()]))
     // Taken while the upload is in flight, so take itself must drop what the machine refused.
     expect(await take(hook)).toEqual([])
+    expect(release).toHaveBeenCalledTimes(1)
     expect(onError).toHaveBeenCalledWith('refused: agents_session_busy')
   })
 
@@ -518,10 +644,11 @@ describe('uploading ahead of the session', () => {
 
   function renderAhead(
     answer: (call: Call) => Reply | Promise<Reply>,
-    to: string | undefined = 'm1'
+    to: string | undefined = 'm1',
+    uploadFetch?: PwCodeUploadFetch
   ) {
     const fake = fakeApi(answer)
-    const api = createPwCodeApi(fake.client)
+    const api = createPwCodeApi(fake.client, uploadFetch ? { uploadFetch } : {})
     const onError = vi.fn<(text: string) => void>()
     const hook = renderHook(
       ({ to }: { to: string | undefined }) =>
@@ -548,6 +675,46 @@ describe('uploading ahead of the session', () => {
     call.path.endsWith('/sessions/s1/images')
       ? { body: savedPath }
       : { body: { token } }
+
+  it('ignores stale stage progress and tracks a retry with bytes but not a token claim', async () => {
+    const { requests, uploadFetch } = heldUploads()
+    const claim = heldAnswers()
+    const { hook } = renderAhead(claim.answer, 'm2', uploadFetch)
+    const { uploads } = hook.result.current
+    const percent = () => uploads.getSnapshot().get('[Image #1]')
+    act(() => hook.result.current.add([png()]))
+    await waitFor(() => expect(requests).toHaveLength(1))
+    requests[0]?.report(1, 4)
+    expect(percent()).toBe(25)
+    hook.rerender({ to: 'm1' })
+    await waitFor(() => expect(requests).toHaveLength(2))
+    expect(percent()).toBe(0)
+    requests[1]?.report(1, 2)
+    requests[0]?.report(3, 4)
+    await act(async () => requests[0]?.finish({ token }))
+    expect(percent()).toBe(50)
+
+    const onSaving = vi.fn()
+    let saving!: Promise<unknown>
+    act(() => {
+      saving = hook.result.current.saveTo('m1', 's1', onSaving)
+    })
+    expect(onSaving).toHaveBeenCalledWith({ sent: 1, total: 2 })
+    requests[1]?.finish({ token })
+    await waitFor(() => expect(claim.held).toHaveLength(1))
+    expect(percent()).toBeUndefined()
+    claim.release({ status: 422, body: { code: 'agents_image_invalid' } })
+    await waitFor(() => expect(requests).toHaveLength(3))
+    requests[2]?.report(1, 5)
+    requests[1]?.report(2, 2)
+    expect(percent()).toBe(20)
+    expect(onSaving).toHaveBeenLastCalledWith({ sent: 1, total: 5 })
+    await act(async () => {
+      requests[2]?.finish(savedPath)
+      await saving
+    })
+    expect(percent()).toBeUndefined()
+  })
 
   // The image goes up while the reader is still writing, not after they send.
   it('sends an image up to the machine as it is added, and saves it with the session by its token', async () => {

@@ -2,10 +2,7 @@
 // that types its API from a spec asserts its types extend these.
 
 export type PwCodeSessionStatus =
-  | 'idle'
-  | 'running'
-  | 'awaiting_approval'
-  | 'live_elsewhere'
+  'idle' | 'running' | 'awaiting_approval' | 'live_elsewhere'
 
 export type PwCodeHistoryKind =
   | 'user'
@@ -273,6 +270,7 @@ export interface PwCodeSessionDetail {
   historyStart?: number
   /** The name of the history before historyStart, for reading the pages before it. */
   historyPrefix?: string
+  historyRevision?: string
   /** What the history before historyStart holds that a reader of the end shows. */
   earlier?:
     | {

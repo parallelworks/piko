@@ -1,6 +1,7 @@
 import {
   isNamedPermissionMode,
   NAMED_PERMISSION_MODES,
+  type PermissionMode,
   permissionModesUpTo,
   sanitizeLabel,
   sanitizePanelText,
@@ -15,12 +16,27 @@ type StreamEvent = Schemas['AgentStreamEvent']
 type Rule = Schemas['AgentPermissionRule']
 type Denial = Schemas['AgentReviewDenial']
 
+const LEGACY_WIRE_MODES = [
+  'read-only',
+  'accept-edits',
+  'bypass-permissions',
+] as const
+
+/** Plan can be displayed, but the platform's start and settings routes do not take it. */
+export function wirePermissionModes(accepted?: readonly string[] | null) {
+  if (!accepted?.length) {
+    return LEGACY_WIRE_MODES
+  }
+  const modes = accepted.filter(mode => mode !== 'plan')
+  return modes.length ? modes : ['read-only']
+}
+
+export function startWireMode(mode: PermissionMode) {
+  return mode === 'plan' ? 'read-only' : mode
+}
+
 export type PwCodePermissionsTab =
-  | 'denied'
-  | 'allow'
-  | 'ask'
-  | 'deny'
-  | 'workspace'
+  'denied' | 'allow' | 'ask' | 'deny' | 'workspace'
 
 const tabs: readonly PwCodePermissionsTab[] = [
   'denied',
@@ -59,7 +75,7 @@ function aboveCeiling(
   if (!mode || !ceiling || !isNamedPermissionMode(mode)) {
     return false
   }
-  // No ceiling's list holds plan, which isn't requestable; it ranks just above read-only.
+  // Older hosts' UI omits plan from the picker; it still ranks above read-only.
   if (mode === 'plan') {
     return ceiling === 'read-only'
   }
