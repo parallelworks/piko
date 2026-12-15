@@ -9,6 +9,7 @@ import {
   DAEMON_PROMPT_COMMANDS,
 } from './daemonCommands'
 import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
+import { startWireMode } from './permissions'
 import {
   type PwCodeSandboxSourceBody,
   type PwCodeSandboxTarget,
@@ -153,7 +154,7 @@ export function useSandboxStart({
       ...(sources.length > 0 ? { sources } : {}),
       ...(session.allocation ? { allocation: session.allocation } : {}),
       ...(session.effort ? { effort: session.effort } : {}),
-      permissionMode: session.permissionMode,
+      permissionMode: startWireMode(session.permissionMode),
     }
     setStarting(true)
     const { data: machine, error: refused } = await api

@@ -88,6 +88,26 @@ describe('steerMayHaveLanded', () => {
 })
 
 describe('paletteOptions', () => {
+  it('lists a single bare branch even when the machine advertises a branch command with arguments', () => {
+    const advertised = { name: 'branch', usage: '/branch <name>' }
+    for (const palette of [null, { commands: [advertised] }]) {
+      expect(
+        paletteOptions(
+          palette,
+          undefined,
+          undefined,
+          'Continue in a new session'
+        )
+      ).toEqual([
+        {
+          name: 'branch',
+          usage: '/branch',
+          description: 'Continue in a new session',
+        },
+      ])
+    }
+  })
+
   it('offers the local Claude account command before a session has a palette', () => {
     expect(paletteOptions(null, 'Choose a Claude account')).toEqual([
       { name: 'claude-code', description: 'Choose a Claude account' },

@@ -40,9 +40,7 @@ export interface PwCodeSession {
 
 /** The approvals a session waits on, as far as their kinds. */
 export type PwCodePendingApprovals =
-  | readonly Pick<PwCodeApprovalRequest, 'kind'>[]
-  | null
-  | undefined
+  readonly Pick<PwCodeApprovalRequest, 'kind'>[] | null | undefined
 
 /** The tone a session's status shows in; a web host passes it to a status badge. */
 export function sessionStatusVariant(

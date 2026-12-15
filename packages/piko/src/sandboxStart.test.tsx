@@ -194,6 +194,19 @@ describe('useSandboxStart', () => {
     expect(onStarted).toHaveBeenCalledWith(started)
   })
 
+  it('uses read-only when the composer hands it an unsupported plan mode', async () => {
+    const { result, fake } = await renderStart()
+    act(() => result.current.choose(firstTarget(result.current)))
+    await act(async () => {
+      expect(
+        await result.current.start({ ...session, permissionMode: 'plan' })
+      ).toBe(true)
+    })
+    expect(fake.calls.find(c => c.method === 'POST')?.body).toMatchObject({
+      permissionMode: 'read-only',
+    })
+  })
+
   it('needs a prompt, a model, no images and no command, and keeps the prompt when refused', async () => {
     const { result, fake, onStarted } = await renderStart(targets, {
       status: 403,

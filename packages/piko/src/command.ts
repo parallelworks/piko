@@ -91,30 +91,36 @@ export function folderCommands(
 export function paletteOptions(
   palette: PwCodePalette | null,
   claudeAccountDescription?: string,
-  archiveDescription?: string
+  archiveDescription?: string,
+  branchDescription?: string
 ): PwCodePaletteOption[] {
   const commands: PwCodePaletteOption[] = [
     ...(palette?.commands ?? []),
     ...(palette?.mcpPrompts ?? []),
   ]
-    .filter(c => c.name !== 'claude-code')
+    .filter(
+      c =>
+        c.name !== 'claude-code' && !(branchDescription && c.name === 'branch')
+    )
     .map(c => ({
       name: c.name,
       description: c.description,
       usage: c.usage,
       argumentHint: argumentHint(c),
     }))
-  // A host archives through its own route, so a pw too old to list /archive still runs it.
-  if (
-    archiveDescription !== undefined &&
-    !commands.some(c => c.name === 'archive')
-  ) {
-    const at = commands.findIndex(c => c.name > 'archive')
-    commands.splice(at === -1 ? commands.length : at, 0, {
-      name: 'archive',
-      description: archiveDescription,
-      usage: '/archive',
-    })
+  // The host runs these through dedicated routes even on a pw that doesn't list them.
+  for (const [name, description] of [
+    ['archive', archiveDescription],
+    ['branch', branchDescription],
+  ] as const) {
+    if (description !== undefined && !commands.some(c => c.name === name)) {
+      const at = commands.findIndex(c => c.name > name)
+      commands.splice(at === -1 ? commands.length : at, 0, {
+        name,
+        description,
+        usage: `/${name}`,
+      })
+    }
   }
   return claudeAccountDescription === undefined
     ? commands

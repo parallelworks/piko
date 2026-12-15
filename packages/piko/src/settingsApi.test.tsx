@@ -325,6 +325,7 @@ describe('useSessionSettings', () => {
     const { render, bodies, onModePicked } = setup()
     const { result } = render({ model: ORG, allocation: 'misc', live: true })
     act(() => result.current.setMode('read-only'))
+    act(() => result.current.setMode('plan'))
     act(() => result.current.setMode('bypass-permissions'))
     expect(onModePicked.mock.calls).toEqual([
       ['read-only'],
