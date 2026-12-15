@@ -10,6 +10,7 @@ import { loadFailure } from './loadError'
 import { canStartHere, isReconnecting, machineUnreachable } from './machine'
 import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
 import { isClaudeModel, runsClaude } from './models'
+import { wirePermissionModes } from './permissions'
 import type { PwCodeSessionSettingsOptions } from './settingsApi'
 import { useLastReadAt } from './sessionsApi'
 import { reviewingCount, type TranscriptState } from './transcript'
@@ -617,7 +618,7 @@ export function usePwCodeSessionScreen({
       ceiling: info?.remoteMaxPermissionMode,
       /** The machine has been read, so an unset `ceiling` means it sets none. */
       ceilingKnown: !!info,
-      accepted: info?.permissionModes ?? undefined,
+      accepted: wirePermissionModes(info?.permissionModes),
       // A change would attach the session, restoring an archived one; as in the terminal, only sending does.
       disabled:
         composer.composer.locked || composer.archived || settings.saving,

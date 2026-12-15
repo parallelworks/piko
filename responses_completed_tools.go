@@ -3,7 +3,7 @@ package piko
 import (
 	"encoding/json"
 
-	"github.com/openai/openai-go/v3/responses"
+	"github.com/openai/openai-go/v4/responses"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 

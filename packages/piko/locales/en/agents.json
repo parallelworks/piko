@@ -544,6 +544,8 @@
     "auto": "Auto",
     "bypass-permissions": "Bypass permissions",
     "plan": "Plan",
+    "planAboveCeiling": "Plan is unavailable when the maximum permission mode is {ceiling}.",
+    "planUnsupported": "Plan mode cannot be selected here.",
     "hint": {
       "read-only": "The workspace can be read but not changed.",
       "accept-edits": "File edits are applied without asking. The workspace can be changed without your review.",

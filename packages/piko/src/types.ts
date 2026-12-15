@@ -2,10 +2,7 @@
 // that types its API from a spec asserts its types extend these.
 
 export type PwCodeSessionStatus =
-  | 'idle'
-  | 'running'
-  | 'awaiting_approval'
-  | 'live_elsewhere'
+  'idle' | 'running' | 'awaiting_approval' | 'live_elsewhere'
 
 export type PwCodeHistoryKind =
   | 'user'

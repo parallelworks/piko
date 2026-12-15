@@ -281,7 +281,10 @@ func TestClosedRegistryRefusesNewCommands(t *testing.T) {
 		t.Errorf("adopt on a closed registry = %v, want %v", err, errShellsClosed)
 	}
 	select {
-	case <-exited:
+	case err := <-exited:
+		if err == nil {
+			t.Error("the command a closed registry refused exited successfully instead of being killed")
+		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the command a closed registry refused was left running")
 	}

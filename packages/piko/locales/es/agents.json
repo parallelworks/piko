@@ -544,6 +544,8 @@
     "auto": "Automático",
     "bypass-permissions": "Omitir permisos",
     "plan": "Plan",
+    "planAboveCeiling": "El modo Plan no está disponible cuando el modo de permisos máximo es {ceiling}.",
+    "planUnsupported": "Aquí no se puede seleccionar el modo Plan.",
     "hint": {
       "read-only": "El espacio de trabajo se puede leer pero no modificar.",
       "accept-edits": "Las ediciones de archivos se aplican sin preguntar. El espacio de trabajo puede modificarse sin tu revisión.",

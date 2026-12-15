@@ -17,7 +17,7 @@ import (
 	"github.com/parallelworks/foundation/xdg"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/settings"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 )
 
 // AgentDef is a user-defined subagent type loaded from a markdown file: the
