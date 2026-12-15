@@ -264,12 +264,7 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 			return nil, mapSessionErr(err)
 		}
 		view := readSessionView(input.Id)
-		s.pullRequestStatus.remember(view.PullRequestStates)
-		statuses := s.pullRequestStatus.statuses(ctx, view.PullRequests)
-		// Every session linking these lists what this page now shows, rather than waiting for the list's own recheck.
-		if changed := sharePullRequestStates(statuses); len(changed) > 0 {
-			s.lists.notify(changed...)
-		}
+		statuses := s.pullRequests.Statuses(ctx, view.PullRequests, view.PullRequestStates)
 		return &pullRequestsOutput{Body: serverapi.SessionPullRequests{PullRequests: statuses}}, nil
 	})
 

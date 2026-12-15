@@ -23,6 +23,7 @@ import (
 	"github.com/parallelworks/piko/claudecode"
 	"github.com/parallelworks/piko/hooks"
 	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/internal/prstatus"
 	"github.com/parallelworks/piko/permissions"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
@@ -97,7 +98,6 @@ type appServer struct {
 	previewsByRef     previewsByRef
 	transcripts       keptReads[savedTranscript]
 	compacted         keptReads[*compactedFile]
-	pullRequestStatus *pullRequestStatusCache
 	githubImages      *githubImages
 	ctx               context.Context
 	client            *parallelworks.Client
@@ -143,7 +143,7 @@ type appServer struct {
 	// lists tells /v1/events subscribers which sessions' listing changed.
 	lists listHub
 	// pullRequests looks up the state of the pull requests listed sessions link.
-	pullRequests *pullRequestWatcher
+	pullRequests *prstatus.Watcher
 
 	mu       sync.Mutex
 	sessions map[string]*liveSession
@@ -273,6 +273,10 @@ func (s *appServer) forgetUnload(id string) {
 }
 
 func newAppServer(ctx context.Context, client *parallelworks.Client, version string) *appServer {
+	return newAppServerWithPullRequestLookup(ctx, client, version, lookupPullRequestState)
+}
+
+func newAppServerWithPullRequestLookup(ctx context.Context, client *parallelworks.Client, version string, lookup func(context.Context, string) string) *appServer {
 	s := &appServer{
 		ctx:       ctx,
 		client:    client,
@@ -285,9 +289,8 @@ func newAppServer(ctx context.Context, client *parallelworks.Client, version str
 	}
 	s.lastActivity = time.Now().UnixNano()
 	s.refreshRemotePolicy()
-	s.pullRequestStatus = newPullRequestStatusCache(lookupPullRequestState)
+	s.pullRequests = prstatus.New(ctx, lookup, s.sharePullRequestStates)
 	s.githubImages = newGitHubImages(ghPullRequestBody, fetchSignedAttachment)
-	s.pullRequests = newPullRequestWatcher(ctx, s.pullRequestStatus.state, s.lists.notify)
 	s.claudeUsagePolicy = newClaudeUsagePolicy(s.sdkClient)
 	s.claudeUsage = newClaudeUsageCache(ctx, func(ctx context.Context, name string) claudeUsageRead {
 		return readClaudeAccountUsage(ctx, s.claudeUsagePolicy.allow, name)
