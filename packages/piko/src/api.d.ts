@@ -712,6 +712,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/code/machines/{machine}/sessions/{id}/branch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Branch a piko session at a message
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Copies the conversation up to a selected message into a new session on the same machine, without changing files or the original session. A user message is excluded and an assistant reply is included. Refused while the session is busy or when its history no longer matches.
+         */
+        post: operations["branch-agent-session"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/code/machines/{machine}/sessions/{id}/checkpoints": {
         parameters: {
             query?: never;
@@ -1920,6 +1942,25 @@ export interface components {
             /** @description The session archives once its running turn ends. */
             deferred?: boolean;
         };
+        AgentBranchBody: {
+            /**
+             * Format: int64
+             * @description Total displayed history length when the message was selected, including earlier pages.
+             */
+            expectedTotal: number;
+            /**
+             * Format: int64
+             * @description Absolute zero-based index of the message's last item in the displayed history.
+             */
+            historyIndex: number;
+            /** @description Revision of the whole history when the message was selected, including earlier pages. */
+            historyRevision: string;
+            /**
+             * @description Stop before a user message or include an assistant reply.
+             * @enum {string}
+             */
+            kind: "user" | "assistant";
+        };
         AgentClaudeAccount: {
             email?: string;
             error?: string;
@@ -2237,6 +2278,8 @@ export interface components {
             agentVersion?: string;
             /** @description The daemon can archive a session once its running turn ends. */
             archiveAfterTurn?: boolean;
+            /** @description The daemon can branch a session at a specific message. */
+            branchMessages?: boolean;
             /** @description The daemon supports removing Claude Code accounts from the web. */
             claudeAccountRemove?: boolean;
             /** @description Organization and host policy allow the Claude Code integration. */
@@ -2407,6 +2450,8 @@ export interface components {
             mode: "code_and_conversation" | "conversation" | "code";
             /** @description The selected turn's prompt, ready to edit and resend. */
             prompt: string;
+            /** @description Saved timeline to switch back to. */
+            undoId?: string;
         };
         AgentSandbox: {
             /** @description Name of the Kubernetes cluster. */
@@ -2586,6 +2631,8 @@ export interface components {
             history: components["schemas"]["HistoryItem"][] | null;
             /** @description On the tail of a transcript read with older=omit, the name of the history before historyStart, which only a rewrite of it changes. Send it as prefix, with historyStart as before, to read the page before the tail or to search the history. Absent when the machine's pw predates reading a transcript a page at a time, which then sends older whole. */
             historyPrefix?: string;
+            /** @description Revision of the whole displayed history, including earlier pages. Send it when branching from a message. */
+            historyRevision?: string;
             /**
              * Format: int64
              * @description Where history begins in the session's whole history: on the tail of a transcript, how many items come before it. Absent when history is the whole of it.
@@ -2631,6 +2678,7 @@ export interface components {
             worktree?: string;
         };
         AgentSessionForked: {
+            draftImages?: components["schemas"]["BranchImage"][] | null;
             /** @description Session id of the copy. */
             id: string;
             machineId: string;
@@ -3029,6 +3077,14 @@ export interface components {
              * @description Upload timestamp
              */
             uploadedAt: string;
+        };
+        BranchImage: {
+            /** @enum {string} */
+            mime: "image/png" | "image/jpeg" | "image/gif" | "image/webp";
+            path: string;
+            placeholder: string;
+            preview: string;
+            previewMime: string;
         };
         ChatToolDecision: {
             /**
@@ -3470,6 +3526,7 @@ export interface components {
             id: string;
             prompt: string;
             summarized?: boolean;
+            timeline?: boolean;
         };
         SandboxSourceBody: {
             /** @description The branch a repository is cloned from; its default when empty. */
@@ -5218,9 +5275,50 @@ export interface operations {
             };
         };
     };
-    "list-agent-session-checkpoints": {
+    "branch-agent-session": {
         parameters: {
             query?: never;
+            header?: never;
+            path: {
+                /** @description Machine id from the machines list. */
+                machine: string;
+                /** @description Session id as the daemon reports it. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentBranchBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentSessionForked"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-agent-session-checkpoints": {
+        parameters: {
+            query?: {
+                /** @description Include saved timelines as well as prompt checkpoints. */
+                timelines?: boolean;
+            };
             header?: never;
             path: {
                 /** @description Machine id from the machines list. */
@@ -5544,7 +5642,10 @@ export interface operations {
     };
     "fork-agent-session": {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Refuse the copy if a turn has started since the session was last read. */
+                requireIdle?: boolean;
+            };
             header?: never;
             path: {
                 /** @description Machine id from the machines list. */

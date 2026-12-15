@@ -6359,10 +6359,17 @@ func (a *Agent) resumeLoadedSession(ctx context.Context, session *Session, messa
 }
 
 func (a *Agent) RewindCheckpoints() []serverapi.RewindCheckpoint {
+	return a.rewindCheckpoints(true)
+}
+
+func (a *Agent) rewindCheckpoints(timelines bool) []serverapi.RewindCheckpoint {
 	checkpoints := a.checkpoints.list(a.snapshotMessages())
 	out := make([]serverapi.RewindCheckpoint, len(checkpoints))
 	for i, cp := range checkpoints {
 		out[i] = serverapi.RewindCheckpoint{ID: cp.ID, Prompt: cp.Prompt, CreatedAt: cp.CreatedAt, HasChanges: cp.HasChanges, Summarized: cp.Summarized}
+	}
+	if timelines {
+		out = append(out, a.checkpoints.timelines()...)
 	}
 	return out
 }
@@ -6375,33 +6382,65 @@ func (a *Agent) rewindForOrigin(ctx context.Context, checkpointID string, mode s
 	a.messagesMu.Lock()
 	a.wakeLocked()
 	messages := slices.Clone(a.messages)
+	display := slices.Clone(a.displayHistory)
 	a.messagesMu.Unlock()
-
-	retainedOrder := a.checkpoints.retainedOrder(checkpointID)
-	expanded := a.checkpoints.expanded(checkpointID)
-	restore := restoreCheckpointFiles
-	if remote && (mode == serverapi.RewindCode || mode == serverapi.RewindCodeAndConversation) {
-		if remoteCantEdit(a.engine.Mode()) {
-			return serverapi.RewindResponse{}, problems.RewindReadOnly.New("this session can't change files remotely")
-		}
-		restore = func(dir string, states map[string]checkpointFile) (int, error) {
-			return a.restoreRemoteCheckpointFiles(ctx, dir, states)
-		}
+	if remote && mode != serverapi.RewindConversation && remoteCantEdit(a.engine.Mode()) {
+		return serverapi.RewindResponse{}, problems.RewindReadOnly.New("this session can't change files remotely")
 	}
-	newMessages, activations, prompt, restored, err := a.checkpoints.rewindWith(checkpointID, mode, messages, restore)
+	outgoing, err := a.captureTimeline(messages, display)
 	if err != nil {
 		return serverapi.RewindResponse{}, err
 	}
-	// A command renamed or removed since its turn would no longer run; what it sent still does.
-	if expanded != "" && !a.slashInvocationResolves(prompt) {
-		prompt = expanded
+	if mode != serverapi.RewindCode && a.sessionId != "" {
+		// Refuse a read-only transcript before replacing files or pruning checkpoints.
+		a.ensureSessionHeader()
+		path, err := sessionFilePath(a.sessionId)
+		if err != nil {
+			return serverapi.RewindResponse{}, err
+		}
+		file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+		if err != nil {
+			return serverapi.RewindResponse{}, err
+		}
+		_ = file.Close()
 	}
-	if mode == serverapi.RewindConversation || mode == serverapi.RewindCodeAndConversation {
-		a.messagesMu.Lock()
-		display := slices.DeleteFunc(slices.Clone(a.displayHistory), func(message displayHistoryMessage) bool {
-			return message.After > len(dropLeadingSystem(newMessages))
-		})
-		a.messagesMu.Unlock()
+	result := serverapi.RewindResponse{Mode: mode}
+	restore := a.preserveRewind(ctx, remote, outgoing, &result.UndoID)
+	var newMessages []parallelworks.ChatMessage
+	var activations []SessionSkillActivation
+	original := outgoing
+	switching := strings.HasPrefix(checkpointID, timelinePrefix)
+	if switching {
+		incoming, restored, err := a.checkpoints.switchTimeline(checkpointID, mode, restore)
+		if err != nil {
+			return serverapi.RewindResponse{}, err
+		}
+		result.FilesRestored = restored
+		newMessages, display = splitDisplayHistory(entriesToTranscriptMessages(incoming.Transcript))
+		if len(messages) > 0 && messages[0].Role == "system" {
+			newMessages = append([]parallelworks.ChatMessage{messages[0]}, newMessages...)
+		}
+		activations, original = incoming.Activations, incoming
+		a.retained.replay(incoming.Retained)
+	} else {
+		retainedOrder := a.checkpoints.retainedOrder(checkpointID)
+		expanded := a.checkpoints.expanded(checkpointID)
+		newMessages, activations, result.Prompt, result.FilesRestored, err = a.checkpoints.rewindWith(checkpointID, mode, messages, restore)
+		if err != nil {
+			return serverapi.RewindResponse{}, err
+		}
+		// A command renamed or removed since its turn would no longer run; what it sent still does.
+		if expanded != "" && !a.slashInvocationResolves(result.Prompt) {
+			result.Prompt = expanded
+		}
+		if mode != serverapi.RewindCode {
+			display = slices.DeleteFunc(display, func(message displayHistoryMessage) bool {
+				return message.After > len(dropLeadingSystem(newMessages))
+			})
+			a.rollbackRetained(newMessages, messages[len(newMessages):], retainedOrder)
+		}
+	}
+	if mode != serverapi.RewindCode {
 		a.replaceMessages(newMessages, activations)
 		a.messagesMu.Lock()
 		a.displayHistory = display
@@ -6410,11 +6449,16 @@ func (a *Agent) rewindForOrigin(ctx context.Context, checkpointID string, mode s
 			// A header with no digest would otherwise resume the transcript that still holds the discarded turns.
 			a.updateSessionHeader((*Session).clearClaudeRuntime)
 		}
-		a.rollbackRetained(newMessages, messages[len(newMessages):], retainedOrder)
-		a.persistRetainedSet()
-		PersistCompaction(a.sessionId, a.snapshotTranscript(), SessionCompaction{Summary: rewindCompaction, OriginalCount: len(messages)}, activations)
+		var retained []SessionRetained
+		if a.parentRoot == nil {
+			retained = append([]SessionRetained{{Reset: true}}, a.retained.records()...)
+		}
+		marker := SessionCompaction{Summary: rewindCompaction, OriginalCount: len(messages), ResetHistory: switching}
+		if err := persistHistory(a.sessionId, a.snapshotTranscript(), marker, activations, original, retained); err != nil {
+			return serverapi.RewindResponse{}, err
+		}
 	}
-	return serverapi.RewindResponse{Prompt: prompt, FilesRestored: restored, Mode: mode}, nil
+	return result, nil
 }
 
 // ConversationHistory returns the current conversation as display items, omitting the system message.
@@ -6473,16 +6517,21 @@ func messagesToHistory(messages []parallelworks.ChatMessage, decisions map[strin
 	// A tool message names only its call, so its tool comes from the call before it.
 	toolNames := map[string]string{}
 	for _, msg := range messages {
-		for _, tc := range msg.ToolCalls {
-			toolNames[toolUseID(tc)] = tc.Function.Name
-		}
-		items = append(items, messageHistory(msg, decisions, toolNames)...)
-		if te := messageTurnEnd(msg); te != nil {
-			items = append(items, serverapi.HistoryItem{Kind: "turn_end", TurnEnd: te})
-		}
-		if text := messageRecap(msg); text != "" {
-			items = append(items, serverapi.HistoryItem{Kind: "recap", Text: text})
-		}
+		items = appendMessageHistory(items, msg, decisions, toolNames)
+	}
+	return items
+}
+
+func appendMessageHistory(items []serverapi.HistoryItem, msg parallelworks.ChatMessage, decisions map[string]serverapi.ToolDecision, toolNames map[string]string) []serverapi.HistoryItem {
+	for _, tc := range msg.ToolCalls {
+		toolNames[toolUseID(tc)] = tc.Function.Name
+	}
+	items = append(items, messageHistory(msg, decisions, toolNames)...)
+	if te := messageTurnEnd(msg); te != nil {
+		items = append(items, serverapi.HistoryItem{Kind: "turn_end", TurnEnd: te})
+	}
+	if text := messageRecap(msg); text != "" {
+		items = append(items, serverapi.HistoryItem{Kind: "recap", Text: text})
 	}
 	return items
 }

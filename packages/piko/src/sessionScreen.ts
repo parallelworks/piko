@@ -487,7 +487,8 @@ export function usePwCodeSessionScreen({
   const commands = paletteOptions(
     composer.palette,
     claude.available ? t('claude.choose') : undefined,
-    t('detail.archiveCommand')
+    t('detail.archiveCommand'),
+    composer.branch?.enabled ? t('detail.branchCommand') : undefined
   )
   const folders = sessionFolders(
     directoryPicker,

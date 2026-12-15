@@ -29,6 +29,44 @@ func pointerMessage(t *testing.T, a *Agent, typedBefore, content string) (parall
 	return msg, typed
 }
 
+func TestBranchKeepsOnlyReferencedAttachments(t *testing.T) {
+	setTestHome(t)
+	s := newAppServer(t.Context(), parallelworks.NewClient("http://localhost:0"), "test")
+	defer s.shutdownAll("test")
+	id := NewSessionId()
+	a := &Agent{sessionId: id}
+	require.NoError(t, SaveSession(&Session{Id: id, Model: "m", Workspace: t.TempDir(), CreatedAt: time.Now(), UpdatedAt: time.Now()}))
+	path, err := a.SaveImageAttachment(1, encodedPNG(t, 5, 5), "image/png")
+	require.NoError(t, err)
+	first, _ := pointerMessage(t, a, "read "+path+" ", "kept")
+	draft, _ := pointerMessage(t, a, "edit ", "draft")
+	later, _ := pointerMessage(t, a, "later ", "unrelated")
+	require.NoError(t, AppendMessagesBulk(id, []parallelworks.ChatMessage{first, draft, later}))
+	_, err = a.SaveImageAttachment(2, encodedPNG(t, 3, 3), "image/png")
+	require.NoError(t, err)
+	_, err = a.SaveTextAttachment("unsent")
+	require.NoError(t, err)
+	fork, err := s.branchSession(id, serverapi.BranchRequest{HistoryIndex: 1, Kind: "user", ExpectedTotal: 3, HistoryRevision: branchRevision(t, s, id)}, false)
+	require.NoError(t, err)
+	latest, err := s.fork(t.Context(), id, serverapi.ForkRequest{RequireIdle: true}, false)
+	require.NoError(t, err)
+	latestDir, err := appdirs.CachePath("code-pastes", latest.Id)
+	require.NoError(t, err)
+	assert.FileExists(t, filepath.Join(latestDir, "paste-3.txt"))
+	assert.NoFileExists(t, filepath.Join(latestDir, "paste-4.txt"))
+	for cache, want := range map[string][]string{"code-pastes": {"paste-1.txt", "paste-2.txt"}, "code-images": {"image-1.png"}} {
+		dir, err := appdirs.CachePath(cache, fork.Id)
+		require.NoError(t, err)
+		files, err := os.ReadDir(dir)
+		require.NoError(t, err)
+		var got []string
+		for _, file := range files {
+			got = append(got, file.Name())
+		}
+		assert.Equal(t, want, got)
+	}
+}
+
 // A fork's pastes need no approval, outlive the parent, and number on from the copied ones.
 func TestForkKeepsItsPastes(t *testing.T) {
 	setTestHome(t)

@@ -485,7 +485,20 @@ func mapTextParts(msg parallelworks.ChatMessage, fn func(text string, prompt boo
 	return msg
 }
 
-func copySessionAttachments(cache, parent, fork string) (fromDir, toDir string, err error) {
+type branchAttachments map[string]bool
+
+func (keep branchAttachments) include(msg parallelworks.ChatMessage) {
+	for _, paste := range messagePasteRecords(msg) {
+		keep[fmt.Sprintf("paste-%d.txt", paste.Id)] = true
+	}
+	if msg.Role == "user" {
+		for _, path := range droppedImagePaths(promptText(msg)) {
+			keep[path] = true
+		}
+	}
+}
+
+func copySessionAttachments(cache, parent, fork string, keep branchAttachments) (fromDir, toDir string, err error) {
 	src, err := appdirs.CachePath(cache, parent)
 	if err != nil {
 		return "", "", err
@@ -509,6 +522,9 @@ func copySessionAttachments(cache, parent, fork string) (fromDir, toDir string, 
 			continue
 		}
 		from, to := filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())
+		if keep != nil && !keep[from] && !(cache == "code-pastes" && keep[e.Name()]) {
+			continue
+		}
 		// Saved pastes are immutable; image sequence numbers can be reused.
 		if cache == "code-pastes" && os.Link(from, to) == nil {
 			continue

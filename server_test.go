@@ -1561,7 +1561,11 @@ func TestServerForkMidTurnEndsWithTheLastReply(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	status, body := postJSON(t, srv.URL+"/v1/sessions/"+id+"/fork", nil)
+	status, body := postJSON(t, srv.URL+"/v1/sessions/"+id+"/fork", serverapi.ForkRequest{RequireIdle: true})
+	if status != http.StatusConflict {
+		t.Fatalf("branch mid-turn: status %d, body %s; want 409", status, body)
+	}
+	status, body = postJSON(t, srv.URL+"/v1/sessions/"+id+"/fork", nil)
 	if status != http.StatusOK {
 		t.Fatalf("fork mid-turn: status %d, body %s; want 200", status, body)
 	}

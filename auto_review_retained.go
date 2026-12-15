@@ -270,15 +270,19 @@ func (a *Agent) persistRetainedSet() {
 	if a.parentRoot != nil {
 		return
 	}
-	instructions, answers, _, _ := a.retained.snapshot()
-	records := []SessionRetained{{Reset: true}}
+	a.persistRetained(append([]SessionRetained{{Reset: true}}, a.retained.records()...)...)
+}
+
+func (r *retainedContext) records() []SessionRetained {
+	instructions, answers, _, _ := r.snapshot()
+	var records []SessionRetained
 	for _, rec := range instructions {
 		records = append(records, rec.session(false))
 	}
 	for _, rec := range answers {
 		records = append(records, rec.session(true))
 	}
-	a.persistRetained(records...)
+	return records
 }
 
 // restoreRetained loads a resumed session's retained set, or rebuilds it for a transcript that predates the records.

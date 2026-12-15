@@ -744,7 +744,7 @@ export function usePwCodeTranscript({
     taken: PwCodeTakenBack[]
     refusal: string | null
   }>
-  restorePrompt: (text: string) => void
+  restorePrompt: (prompt: string | PwCodeTakenBack) => void
   /** Messages this window sent that a turn failed or stopped on before the
    *  model read them, so the conversation left them out: as the terminal
    *  does, they go back to the composer. `takeBackPending` returns them; the
@@ -831,8 +831,10 @@ export function usePwCodeTranscript({
   }, [])
   // Use the same handoff as an interrupted turn, so a draft already in the box survives.
   const restorePrompt = useCallback(
-    (text: string) => {
-      handedBackRef.current.push({ text })
+    (prompt: string | PwCodeTakenBack) => {
+      handedBackRef.current.push(
+        typeof prompt === 'string' ? { text: prompt } : prompt
+      )
       publishHandedBack()
     },
     [publishHandedBack]

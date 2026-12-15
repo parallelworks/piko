@@ -383,7 +383,8 @@ func (p *eventPump) dispatch(ev serverapi.StreamEvent) {
 		// over it would duplicate the block and drop the notices only this window
 		// holds (the interrupt line a goal pause writes).
 		if ev.Client != r.clientId {
-			r.sendUI(tui.HistoryChangedMsg{Session: tui.RootSessionID})
+			rewind := ev.Content == "rewind"
+			r.sendUI(tui.HistoryChangedMsg{Session: tui.RootSessionID, Rewind: rewind, UntaggedRewind: rewind && ev.Client == ""})
 		}
 		return
 	case serverapi.EventSkillsChanged:

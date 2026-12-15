@@ -17,12 +17,23 @@ import (
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/textutil"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
 // fork runs /fork for every client; a copy whose prompt is refused is kept, and Output says why.
 func (s *appServer) fork(ctx context.Context, id string, req serverapi.ForkRequest, remote bool) (serverapi.ForkResponse, error) {
 	req.Prompt = strings.TrimSpace(req.Prompt)
-	copied, midTurn, err := s.copySession(id, req.Prompt)
+	var copied *Session
+	var midTurn bool
+	var err error
+	if req.RequireIdle {
+		if req.Prompt != "" || len(req.Pastes) > 0 {
+			return serverapi.ForkResponse{}, problems.ArgumentsInvalid.New("branch takes no prompt")
+		}
+		copied, _, err = s.copyBranch(id, nil, remote)
+	} else {
+		copied, midTurn, err = s.copySession(id, req.Prompt)
+	}
 	if err != nil {
 		return serverapi.ForkResponse{}, err
 	}
@@ -64,25 +75,48 @@ func (s *appServer) fork(ctx context.Context, id string, req serverapi.ForkReque
 	return out, nil
 }
 
-// copySession copies session id as it stood at one moment; midTurn reports that a turn was running, so the copy ends
-// with the reply before it.
-func (s *appServer) copySession(id, prompt string) (copied *Session, midTurn bool, err error) {
+// Keep eviction and deletion out of the multi-step copy, including its subagent tree.
+func (s *appServer) claimCopy(id string, requireIdle bool) (*liveSession, func(), error) {
 	if err := checkSessionId(id); err != nil {
-		return nil, false, err
+		return nil, nil, err
 	}
-	// Held like rename and delete: a delete or eviction finishing mid-fork
-	// would otherwise interleave with the multi-step copy, producing a fork
-	// with messages but a missing or partial subagent tree.
 	release := s.beginCreate(id)
-	defer release()
-	// A live holder elsewhere is still appending to the transcript and
-	// subagent tree the copy walks, and its clock isn't this host's.
 	if err := requireNotLiveElsewhere(id); err != nil {
+		release()
+		return nil, nil, err
+	}
+	ls := s.get(id)
+	if !requireIdle {
+		return ls, release, nil
+	}
+	if ls == nil {
+		if prev, ok := s.peekUnload(id); ok && (prev.limitWait != nil || len(prev.taskWaits) > 0) {
+			header, _, _, err := LoadSession(id)
+			if err == nil && !header.UpdatedAt.After(prev.at) {
+				release()
+				return nil, nil, problems.SessionBusy.New("wait for the session to finish before branching")
+			}
+		}
+		return nil, release, nil
+	}
+	if err := ls.beginBranch(id); err != nil {
+		release()
+		return nil, nil, err
+	}
+	return ls, func() { ls.endFork(); release() }, nil
+}
+
+// A mid-turn fork ends with the previous reply.
+func (s *appServer) copySession(id, prompt string) (copied *Session, midTurn bool, err error) {
+	ls, release, err := s.claimCopy(id, false)
+	if err != nil {
 		return nil, false, err
 	}
+	defer release()
 	var asOf time.Time
-	if ls := s.get(id); ls != nil && ls.agent != nil {
-		switch point, err := ls.beginFork(); {
+	if ls != nil && ls.agent != nil {
+		point, err := ls.beginFork()
+		switch {
 		case errors.Is(err, errSessionClosed):
 			// A closed session has no writers left, and the create claim keeps
 			// re-adoption out for the copy's duration. Its header is left as saved:
@@ -240,6 +274,27 @@ func forkSavedSessionAsOf(id, prompt string, asOf time.Time) (*Session, error) {
 	}
 
 	messages = mergeDisplayHistory(messages, session.displayHistory, 0)
+	fork := forkHeader(session, prompt)
+	return persistFork(id, session, fork, forkTranscript{segments: []forkSegment{{messages: messages, activations: activations}}, asOf: asOf})
+}
+
+type forkSegment struct {
+	messages    []parallelworks.ChatMessage
+	timestamps  []time.Time
+	activations []SessionSkillActivation
+	marker      *SessionCompaction
+}
+
+type forkTranscript struct {
+	segments    []forkSegment
+	asOf        time.Time
+	branch      bool
+	partialTurn bool
+	draftPastes []serverapi.PasteView
+	draftImages []ImageAttachment
+}
+
+func forkHeader(session *Session, prompt string) *Session {
 	now := time.Now()
 	// Suffix whichever label the fork will be listed under; a copy started on
 	// a prompt is named for it instead.
@@ -260,7 +315,7 @@ func forkSavedSessionAsOf(id, prompt string, asOf time.Time) (*Session, error) {
 	// web stays open to the web, and no more. So does the worktree, or the copy
 	// would work in the checkout its parent left. Fields this binary doesn't know
 	// stay with the original: it can't tell which of them a copy should share.
-	fork := &Session{
+	return &Session{
 		UsageVersion: 1,
 		Id:           NewSessionId(), Name: name, AutoName: autoName, Model: session.Model, Workspace: session.Workspace,
 		Worktree:       session.Worktree.borrowed(),
@@ -269,15 +324,32 @@ func forkSavedSessionAsOf(id, prompt string, asOf time.Time) (*Session, error) {
 		NoTools: session.NoTools, Notebook: session.Notebook, MainAgent: session.MainAgent, AgentsJSON: session.AgentsJSON,
 		CreatedAt: now, UpdatedAt: now,
 	}
+}
+
+func persistFork(id string, session, fork *Session, transcript forkTranscript) (*Session, error) {
 	if err := SaveSession(fork); err != nil {
 		return nil, err
 	}
-	// The copied history points into the parent's pastes. The fork takes its
-	// own, so reading them asks nothing, they outlive the parent, and a new
-	// paste numbers on from the copied ones instead of repeating a placeholder.
+	var keep branchAttachments
+	if transcript.branch {
+		keep = branchAttachments{}
+		for _, paste := range transcript.draftPastes {
+			keep[fmt.Sprintf("paste-%d.txt", paste.Id)] = true
+		}
+		for _, segment := range transcript.segments {
+			for _, msg := range segment.messages {
+				keep.include(msg)
+			}
+		}
+	}
+	// Only children and attachments still present at the cut belong in the copy.
+	if err := copySessionTree(id, fork.Id, transcript, keep); err != nil {
+		discardForkedSession(fork.Id)
+		return nil, err
+	}
 	var attachments [][2]string
 	for _, cache := range []string{"code-pastes", "code-images"} {
-		fromDir, toDir, err := copySessionAttachments(cache, id, fork.Id)
+		fromDir, toDir, err := copySessionAttachments(cache, id, fork.Id, keep)
 		if err != nil {
 			discardForkedSession(fork.Id)
 			return nil, err
@@ -286,34 +358,41 @@ func forkSavedSessionAsOf(id, prompt string, asOf time.Time) (*Session, error) {
 			continue
 		}
 		attachments = append(attachments, [2]string{fromDir, toDir})
-		for i := range messages {
-			messages[i], _ = rebasePastes(messages[i], fromDir, toDir)
-		}
-		for i := range activations {
-			activations[i] = rebaseSkillPrompt(activations[i], fromDir, toDir)
+		for _, segment := range transcript.segments {
+			for i, msg := range segment.messages {
+				segment.messages[i], _ = rebasePastes(msg, fromDir, toDir)
+			}
+			for i, act := range segment.activations {
+				segment.activations[i] = rebaseSkillPrompt(act, fromDir, toDir)
+			}
 		}
 	}
-	if err := AppendMessagesBulk(fork.Id, messages); err != nil {
-		discardForkedSession(fork.Id)
-		return nil, err
-	}
-	// The copied history names the parent's task ids, and a child's transcript
-	// lives under its parent's directory. Without them the fork revives no
-	// children, so a later spawn re-mints an id the conversation already refers
-	// to and a task_id follow-up resolves to an unrelated child.
-	if err := copySessionTree(id, fork.Id, asOf); err != nil {
-		discardForkedSession(fork.Id)
-		return nil, err
+	for _, segment := range transcript.segments {
+		if err := appendMessagesAt(fork.Id, segment.messages, segment.timestamps); err != nil {
+			discardForkedSession(fork.Id)
+			return nil, err
+		}
+		for _, act := range segment.activations {
+			appendSkillActivation(fork.Id, act)
+		}
+		if segment.marker != nil {
+			if err := AppendCompaction(fork.Id, *segment.marker); err != nil {
+				discardForkedSession(fork.Id)
+				return nil, err
+			}
+		}
 	}
 	if err := rebaseSubagentPastes(fork.Id, attachments); err != nil {
 		discardForkedSession(fork.Id)
 		return nil, err
 	}
-	for _, act := range activations {
-		appendSkillActivation(fork.Id, act)
-	}
 	// Without them a resumed fork rebuilds from what compaction left and loses what the user said before it.
-	if records, found, err := loadRetainedAsOf(id, asOf); err == nil && found {
+	if transcript.branch {
+		if err := transcript.keepBranchState(fork.Id, session); err != nil {
+			discardForkedSession(fork.Id)
+			return nil, err
+		}
+	} else if records, found, err := loadRetainedAsOf(id, transcript.asOf); err == nil && found {
 		if err := AppendRetained(fork.Id, append([]SessionRetained{{Reset: true}}, records...)...); err != nil {
 			discardForkedSession(fork.Id)
 			return nil, err
@@ -334,7 +413,8 @@ func forkSavedSessionAsOf(id, prompt string, asOf time.Time) (*Session, error) {
 		}
 		fork.repositoryBaseline = baseline
 	}
-	if session.PlanPath != "" {
+	if session.PlanPath != "" && !transcript.branch {
+		var err error
 		fork.PlanPath, err = copyForkPlan(session.PlanPath, fork.Id)
 		if err != nil {
 			discardForkedSession(fork.Id)
@@ -381,9 +461,61 @@ func forkName(title, prompt string) string {
 	return name
 }
 
-// copySessionTree duplicates the tree under a session's directory, its subagents' transcripts and its checkpoints, onto
-// a fork, as it stood at asOf when that is set; a session that spawned nothing has no tree and is not an error.
-func copySessionTree(from, to string, asOf time.Time) error {
+// A timeline switch leaves every child on disk, including ones from discarded turns.
+func (t forkTranscript) branchSubagents() map[string]bool {
+	if !t.branch {
+		return nil
+	}
+	keep := map[string]bool{}
+	for _, segment := range t.segments {
+		delegations := map[string]bool{}
+		for _, m := range segment.messages {
+			switch m.Role {
+			case "assistant":
+				for _, call := range m.ToolCalls {
+					delegations[toolUseID(call)] = call.Function.Name == "Task" || call.Function.Name == "Skill"
+				}
+				continue
+			case "tool":
+				if m.ToolCallID == nil || !delegations[*m.ToolCallID] {
+					continue
+				}
+			case "user":
+				if !isSubagentNotice(contentText(m.Content)) {
+					continue
+				}
+			default:
+				continue
+			}
+			if id := delegatedSubagentID(contentText(m.Content)); id != "" {
+				keep[id] = true
+			}
+		}
+	}
+	return keep
+}
+
+func delegatedSubagentID(text string) string {
+	for _, prefix := range []string{backgroundStartedPrefix + " ", "The user sent a message while subagent ", "[Background subagent ", "[Message from subagent "} {
+		if rest, ok := strings.CutPrefix(text, prefix); ok {
+			id, _, _ := strings.Cut(rest, " ")
+			if _, ok := parseSubagentSeq(id); ok {
+				return id
+			}
+		}
+	}
+	const footer = "\n\n(subagent_id: "
+	if i := strings.LastIndex(text, footer); i >= 0 {
+		id, _, _ := strings.Cut(text[i+len(footer):], " ")
+		if _, ok := parseSubagentSeq(id); ok && strings.HasSuffix(text, subagentFollowUpNote(id)) {
+			return id
+		}
+	}
+	return ""
+}
+
+// A session that spawned nothing has no tree and is not an error.
+func copySessionTree(from, to string, transcript forkTranscript, keep branchAttachments) error {
 	dir, err := SessionDir()
 	if err != nil {
 		return err
@@ -395,19 +527,24 @@ func copySessionTree(from, to string, asOf time.Time) error {
 		}
 		return err
 	}
-	if err := copyPrivateTree(filepath.Join(dir, to), src); err != nil {
+	if err := copyPrivateTree(filepath.Join(dir, to), src, transcript.branchSubagents()); err != nil {
 		return err
 	}
-	if !asOf.IsZero() {
-		if err := cutSessionTree(to, asOf); err != nil {
+	if !transcript.asOf.IsZero() {
+		if err := cutSessionTree(to, transcript.asOf); err != nil {
 			return err
 		}
 	}
 	for _, taskID := range ListSubagentSessionIds(to) {
 		id := SubagentSessionId(to, taskID)
-		header, _, _, err := LoadSession(id)
+		header, messages, _, err := LoadSession(id)
 		if err != nil {
 			return err
+		}
+		if keep != nil {
+			for _, msg := range messages {
+				keep.include(msg)
+			}
 		}
 		header.Id = id
 		header.UsageVersion = 1
@@ -423,7 +560,7 @@ func copySessionTree(from, to string, asOf time.Time) error {
 // copyPrivateTree copies src's directories and regular files to dst, kept 0700 and 0600 like the rest of the store. A
 // file gone before it is read, such as a temp file a running turn renamed into place, is left out, as is one still
 // being written.
-func copyPrivateTree(dst, src string) error {
+func copyPrivateTree(dst, src string, subagents map[string]bool) error {
 	return filepath.WalkDir(src, func(path string, e fs.DirEntry, err error) error {
 		if err != nil {
 			if path != src && errors.Is(err, fs.ErrNotExist) {
@@ -435,8 +572,20 @@ func copyPrivateTree(dst, src string) error {
 		if err != nil {
 			return err
 		}
+		if subagents != nil && filepath.Dir(rel) == "subagents" {
+			name, _, _ := strings.Cut(e.Name(), ".")
+			if !subagents[strings.TrimPrefix(name, "agent-")] {
+				if e.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+		}
 		target := filepath.Join(dst, rel)
 		if e.IsDir() {
+			if rel == filepath.Join("checkpoints", "timelines") {
+				return filepath.SkipDir
+			}
 			return os.MkdirAll(target, 0o700)
 		}
 		if !e.Type().IsRegular() || isWriteTempName(e.Name()) {

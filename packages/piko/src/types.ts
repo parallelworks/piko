@@ -273,6 +273,7 @@ export interface PwCodeSessionDetail {
   historyStart?: number
   /** The name of the history before historyStart, for reading the pages before it. */
   historyPrefix?: string
+  historyRevision?: string
   /** What the history before historyStart holds that a reader of the end shows. */
   earlier?:
     | {
