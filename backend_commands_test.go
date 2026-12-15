@@ -44,10 +44,11 @@ func TestSlashCommandsOnEachBackend(t *testing.T) {
 		model   string
 		refused []string
 		status  string
+		account string
 		usage   string
 	}{
 		{model: "o:p/m", status: "\nModel:       o:p/m\nEffort:      high\nPermissions:", usage: "This model's provider doesn't report usage."},
-		{model: "claude-code/default", refused: []string{"allocation"}, status: "\nModel:       claude-code/default\nAccount:     default\nEffort:      high\nPermissions:", usage: "Claude Code account: default\n\nProvider usage"},
+		{model: "claude-code/default", refused: []string{"allocation"}, status: "\nModel:       claude-code/default\nAccount:     default\nEffort:      high\nPermissions:", account: "default", usage: "Claude Code account: default\n\nProvider usage"},
 	} {
 		t.Run(tc.model, func(t *testing.T) {
 			subject = "user:owner@platform.test"
@@ -124,6 +125,7 @@ func TestSlashCommandsOnEachBackend(t *testing.T) {
 			status, err := agent.HandleSlashCommand(t.Context(), "status", "")
 			require.NoError(t, err)
 			require.Contains(t, status, tc.status)
+			require.Equal(t, tc.account, statusReport(t.Context(), agent).ClaudeAccount, "the status panel reads the account from the report")
 
 			usage, err := agent.HandleSlashCommand(t.Context(), "usage", "")
 			require.NoError(t, err)

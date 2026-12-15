@@ -15,8 +15,10 @@ type commandBackend interface {
 	slashCommands() []SlashCommand
 	// filterPalette drops the commands it adds that its policy turns off for this caller.
 	filterPalette(ctx context.Context, client *parallelworks.Client, remote bool, commands []serverapi.SlashCommand) []serverapi.SlashCommand
-	// statusLines follow the model in /status.
-	statusLines(a *Agent) []string
+	// addStatus sets the fields of /status this backend reports.
+	addStatus(a *Agent, r *serverapi.StatusReport)
+	// statusLines follow the model in /status, printed from what addStatus set.
+	statusLines(r serverapi.StatusReport) []string
 	usage(ctx context.Context, a *Agent, refresh bool) (string, error)
 }
 
@@ -51,4 +53,6 @@ func (nativeBackend) filterPalette(_ context.Context, _ *parallelworks.Client, _
 	return commands
 }
 
-func (nativeBackend) statusLines(*Agent) []string { return nil }
+func (nativeBackend) addStatus(*Agent, *serverapi.StatusReport) {}
+
+func (nativeBackend) statusLines(serverapi.StatusReport) []string { return nil }

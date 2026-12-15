@@ -1,8 +1,15 @@
 import { useCallback, useMemo, useState } from 'react'
 
+/** A tab a panel shows, which a command may open it on. */
+export type PwCodePanelTab = 'status' | 'usage'
+
 const panels = {
   models: { commands: ['/model'] },
   claude: { commands: ['/claude-code', '/claude-code use'] },
+  status: {
+    commands: ['/status', '/usage', '/cost'],
+    tabs: { '/usage': 'usage', '/cost': 'usage' },
+  },
   changes: { commands: ['/diff'] },
   rewind: { commands: ['/rewind'] },
   permissions: { commands: ['/permissions', '/approve'] },
@@ -10,25 +17,43 @@ const panels = {
   hooks: { commands: ['/hooks'] },
   mcp: { commands: ['/mcp'] },
   addDirectory: { commands: ['/add-dir'] },
-} satisfies Record<string, { commands: readonly string[] }>
+} satisfies Record<string, PanelDefinition>
+
+/** The commands that open a panel, and the tab any of them opens it on in place of its first. */
+interface PanelDefinition {
+  commands: readonly string[]
+  tabs?: Record<string, PwCodePanelTab>
+}
 
 /** A panel a composer's command opens in place of being sent. */
 export type PwCodePanel = keyof typeof panels
 
-/** The panel among `offered` that a prompt typed as its bare command opens. */
+interface Shown {
+  panel: PwCodePanel
+  tab: PwCodePanelTab | undefined
+}
+
+/** The panel among `offered` that a prompt typed as its bare command opens, and on which tab. */
 function panelCommand(
   text: string,
   offered: readonly PwCodePanel[]
-): PwCodePanel | null {
+): Shown | null {
   const typed = text.replace(/^[\s\u0085]+|[\s\u0085]+$/g, '')
-  return offered.find(id => panels[id].commands.includes(typed)) ?? null
+  const panel = offered.find(id => panels[id].commands.includes(typed))
+  if (!panel) {
+    return null
+  }
+  const definition: PanelDefinition = panels[panel]
+  return { panel, tab: definition.tabs?.[typed] }
 }
 
 /** The one panel a page shows at a time. */
 export interface PwCodePanelHost {
   current: PwCodePanel | null
-  /** Opens `panel` in place of the one showing. */
-  open: (panel: PwCodePanel) => void
+  /** The tab `current` shows, when it isn't its first. */
+  tab: PwCodePanelTab | undefined
+  /** Opens `panel`, on `tab` if given, in place of the one showing. */
+  open: (panel: PwCodePanel, tab?: PwCodePanelTab) => void
   /** Closes `panel` unless another has opened since. */
   close: (panel: PwCodePanel) => void
   handleLocally: (typed: string) => boolean
@@ -38,19 +63,23 @@ export interface PwCodePanelHost {
 
 /** The panel host for a page offering `offered`. */
 export function usePanelHost(offered: readonly PwCodePanel[]): PwCodePanelHost {
-  const [current, setCurrent] = useState<PwCodePanel | null>(null)
+  const [shown, setShown] = useState<Shown | null>(null)
+  const open = useCallback(
+    (panel: PwCodePanel, tab?: PwCodePanelTab) => setShown({ panel, tab }),
+    []
+  )
   const close = useCallback(
     (panel: PwCodePanel) =>
-      setCurrent(showing => (showing === panel ? null : showing)),
+      setShown(showing => (showing?.panel === panel ? null : showing)),
     []
   )
   const handleLocally = useCallback(
     (typed: string) => {
-      const panel = panelCommand(typed, offered)
-      if (panel) {
-        setCurrent(panel)
+      const match = panelCommand(typed, offered)
+      if (match) {
+        setShown(match)
       }
-      return !!panel
+      return !!match
     },
     [offered]
   )
@@ -60,12 +89,13 @@ export function usePanelHost(offered: readonly PwCodePanel[]): PwCodePanelHost {
   )
   return useMemo(
     () => ({
-      current,
-      open: setCurrent,
+      current: shown?.panel ?? null,
+      tab: shown?.tab,
+      open,
       close,
       handleLocally,
       addsToTranscript,
     }),
-    [current, close, handleLocally, addsToTranscript]
+    [shown, open, close, handleLocally, addsToTranscript]
   )
 }

@@ -24,6 +24,9 @@ func TestStatusReportsShellSandboxForCaller(t *testing.T) {
 		if err != nil || !strings.Contains(answer.ShellSandboxDefault, want) || !strings.Contains(output, serverapi.ShellSandboxStatusLabel+answer.ShellSandboxDefault+"\n") {
 			t.Errorf("remote=%t: status %q, field %q, err %v; want %q", remote, output, answer.ShellSandboxDefault, err, want)
 		}
+		if answer.Status == nil || describeShellSandbox(answer.Status.Sandbox) != answer.ShellSandboxDefault {
+			t.Errorf("remote=%t: the sandbox sent as data, %+v, doesn't say %q", remote, answer.Status, answer.ShellSandboxDefault)
+		}
 	}
 
 	stubSandboxProbe(t, ossandbox.MethodSeatbelt, nil)

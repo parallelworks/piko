@@ -81,7 +81,7 @@ func TestUsagePersistenceAcrossResumeAndCompaction(t *testing.T) {
 	assert.Equal(t, int64(80), resumed.usage.TotalCachedTokens)
 	assert.InDelta(t, 48, resumed.usage.EstimateCost(), 1e-9, "historical rates survive price changes")
 	assert.Equal(t, 1, resumed.usage.Turns)
-	assert.NotContains(t, resumed.usage.Summary(), "unavailable")
+	assert.NotContains(t, usageSummary(resumed.usage.Report()), "unavailable")
 	assert.Equal(t, estimateMessagesTokens(resumed.Messages()), resumed.usage.LiveContextTokens())
 
 	_, err = resumed.RunTurn(t.Context(), "continue")
@@ -115,9 +115,9 @@ func TestUsagePersistenceIncludesRetriedAndInterruptedRequests(t *testing.T) {
 	assert.True(t, session.usageRecords[0].Estimated)
 	assert.Positive(t, session.usageRecords[0].Usage.CompletionTokens)
 	assert.False(t, session.usageRecords[1].Estimated)
-	before := a.usage.Summary()
+	before := usageSummary(a.usage.Report())
 	resumeUsageTestAgent(t, a, a.sessionId)
-	assert.Equal(t, before, a.usage.Summary())
+	assert.Equal(t, before, usageSummary(a.usage.Report()))
 }
 
 func TestUsagePersistenceIncludesAuxiliaryRequests(t *testing.T) {
@@ -147,9 +147,9 @@ func TestUsagePersistenceIncludesAuxiliaryRequests(t *testing.T) {
 		purposes = append(purposes, record.Purpose)
 	}
 	assert.Equal(t, []string{"conversation", "naming", "hook", "compaction"}, purposes)
-	before := a.usage.Summary()
+	before := usageSummary(a.usage.Report())
 	resumeUsageTestAgent(t, a, a.sessionId)
-	assert.Equal(t, before, a.usage.Summary())
+	assert.Equal(t, before, usageSummary(a.usage.Report()))
 }
 
 func TestUsagePersistenceKeepsLateNamingOnOriginalSession(t *testing.T) {
@@ -188,10 +188,10 @@ func TestUsagePersistenceRestoresSubagentsWithoutDoubleCounting(t *testing.T) {
 	assert.Equal(t, int64(300), a.usage.TotalInputTokens)
 	assert.Equal(t, 1, a.usage.Turns)
 	assert.InDelta(t, 144, a.usage.EstimateCost(), 1e-9)
-	before := a.usage.Summary()
+	before := usageSummary(a.usage.Report())
 	a.updateSessionHeader(func(s *Session) { s.Goal = &SessionGoal{Condition: "finish", State: "active"} })
 	resumeUsageTestAgent(t, a, a.sessionId)
-	assert.Equal(t, before, a.usage.Summary())
+	assert.Equal(t, before, usageSummary(a.usage.Report()))
 	assert.Equal(t, int64(300), a.goal.baseIn)
 	child = a.Subagent("task-1")
 	require.NotNil(t, child)
@@ -210,11 +210,11 @@ func TestUsagePersistenceRestoresSubagentsWithoutDoubleCounting(t *testing.T) {
 	forkID := fork.Id
 	resumeUsageTestAgent(t, a, forkID)
 	assert.Zero(t, a.usage.TotalInputTokens, "forks inherit history, not spend")
-	assert.NotContains(t, a.usage.Summary(), "unavailable")
+	assert.NotContains(t, usageSummary(a.usage.Report()), "unavailable")
 	forkChild := a.Subagent("task-1")
 	require.NotNil(t, forkChild)
 	assert.Zero(t, forkChild.usage.TotalInputTokens)
-	assert.NotContains(t, forkChild.usage.Summary(), "unavailable")
+	assert.NotContains(t, usageSummary(forkChild.usage.Report()), "unavailable")
 	_, _, err = a.runSubagent(t.Context(), SubagentRequest{ID: "task-1", Resume: true, Prompt: "hello"})
 	require.NoError(t, err)
 	assert.Equal(t, int64(100), a.usage.TotalInputTokens)
@@ -229,15 +229,15 @@ func TestUsagePersistenceLegacySessionsAreIncomplete(t *testing.T) {
 	require.NoError(t, AppendMessageAs(id, parallelworks.ChatMessage{Role: "assistant", Content: "old work"}, ""))
 	a := usageTestAgent(t, id, http.HandlerFunc(usageTestResponse))
 	resumeUsageTestAgent(t, a, id)
-	assert.Contains(t, a.usage.Summary(), "Historical usage is unavailable")
+	assert.Contains(t, usageSummary(a.usage.Report()), "Historical usage is unavailable")
 	_, err := a.RunTurn(t.Context(), "hello")
 	require.NoError(t, err)
 	resumeUsageTestAgent(t, a, id)
-	assert.Contains(t, a.usage.Summary(), "Historical usage is unavailable")
+	assert.Contains(t, usageSummary(a.usage.Report()), "Historical usage is unavailable")
 	assert.Equal(t, int64(100), a.usage.TotalInputTokens)
 	_, err = clearConversation(t.Context(), a, NewSessionId(), nil)
 	require.NoError(t, err)
-	assert.NotContains(t, a.usage.Summary(), "unavailable")
+	assert.NotContains(t, usageSummary(a.usage.Report()), "unavailable")
 }
 
 func TestUsagePersistenceRecordsAreNotSentToModel(t *testing.T) {
@@ -279,9 +279,9 @@ func TestUsagePersistenceIncludesVerificationAgents(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, ok)
 	assert.Equal(t, int64(123), a.usage.LiveContextTokens())
-	before := a.usage.Summary()
+	before := usageSummary(a.usage.Report())
 	session := resumeUsageTestAgent(t, a, a.sessionId)
 	require.Len(t, session.usageRecords, 1)
 	assert.Equal(t, "hook_agent", session.usageRecords[0].Purpose)
-	assert.Equal(t, before, a.usage.Summary())
+	assert.Equal(t, before, usageSummary(a.usage.Report()))
 }

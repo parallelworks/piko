@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/parallelworks/piko/host"
 	"github.com/parallelworks/piko/host/hosttest"
@@ -283,6 +284,7 @@ func TestDaemonReauthenticateWithCredentialUnderAPIKey(t *testing.T) {
 
 // /usage in a session given its own key reads the key's organization, not the one the process's pinned credential is in.
 func TestUsageOfASessionWithItsOwnCredentialAsksItsOrganization(t *testing.T) {
+	observed := time.Date(2026, time.July, 19, 12, 30, 0, 0, time.UTC)
 	cases := []struct {
 		name     string
 		pin      string
@@ -334,7 +336,7 @@ func TestUsageOfASessionWithItsOwnCredentialAsksItsOrganization(t *testing.T) {
 						w.WriteHeader(http.StatusForbidden)
 						return
 					}
-					_ = json.NewEncoder(w).Encode(parallelworks.AiProviderUsage{Plan: new("team")})
+					_ = json.NewEncoder(w).Encode(parallelworks.AiProviderUsage{Plan: new("team"), ObservedAt: &observed})
 				default:
 					http.NotFound(w, r)
 				}
@@ -356,9 +358,13 @@ func TestUsageOfASessionWithItsOwnCredentialAsksItsOrganization(t *testing.T) {
 			if !agent.HoldsOwnCredential() {
 				t.Fatal("the session does not hold the key it was given")
 			}
-			out, err := agent.HandleSlashCommand(t.Context(), "usage", "")
+			ctx, answer := withCommandAnswer(t.Context())
+			out, err := agent.HandleSlashCommand(ctx, "usage", "")
 			if err != nil {
 				t.Fatalf("/usage: %v", err)
+			}
+			if answer.Usage == nil || answer.Usage.FetchedAt == nil || !answer.Usage.FetchedAt.Equal(observed) || answer.Cached {
+				t.Errorf("/usage = %+v, want provider observation time %v without daemon caching", answer, observed)
 			}
 			if !strings.Contains(out, "Provider usage (team plan)") {
 				t.Errorf("/usage = %q, want the provider's usage", out)
