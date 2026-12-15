@@ -221,10 +221,12 @@ func (n *attentionNotifier) turnEndedLocked(ls *liveSession, kind string, schedu
 			// An approval still waiting gets its own push, and "done" over it would tell the user nothing is left to do.
 			current := ls.turnGen == gen && !ls.closed && !ls.awaitingApprovalLocked()
 			settled := n.settledLocked(ls)
-			// Your work in the background starts another turn, whose end is the one to report; a scheduled run's or a monitor's
-			// events report nothing. Read under ls.mu, where a turn taking that work moves turnGen before it leaves pendingResults.
+			// Your direction, or your work in the background, makes the turn that takes it yours, and its end the one to report; a
+			// scheduled run's or a monitor's events report nothing. Read under ls.mu, where a turn taking either moves turnGen before
+			// it leaves the queue.
 			if current && settled && kind == attentionDone {
 				_, current = ls.agent.pendingWorkQuiet()
+				current = current && !ls.agent.hasPendingNotes()
 			}
 			id = ls.id
 			ls.mu.Unlock()

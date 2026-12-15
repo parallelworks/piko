@@ -179,6 +179,31 @@ func runPrompt(t *testing.T, ls *liveSession, p turnPrompt) {
 	waitTurnFlagCleared(t, ls)
 }
 
+// holdTakingUsersWork holds the running turn as it tells the session it takes the user's direction or work, until release,
+// so a push for the last turn decides meanwhile.
+func holdTakingUsersWork(t *testing.T, ls *liveSession) (awaitTaking, release func()) {
+	t.Helper()
+	taking, goOn := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	release = sync.OnceFunc(func() { close(goOn) })
+	t.Cleanup(release)
+	took := ls.agent.onUsersWork
+	ls.agent.onUsersWork = func() {
+		once.Do(func() { close(taking) })
+		<-goOn
+		took()
+	}
+	awaitTaking = func() {
+		t.Helper()
+		select {
+		case <-taking:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the running turn never took the user's direction or work")
+		}
+	}
+	return awaitTaking, release
+}
+
 func TestAttentionNamesQuestionsApartFromApprovals(t *testing.T) {
 	for kind, want := range map[string]string{
 		serverapi.ApprovalKindConfirm: attentionApproval,
@@ -774,25 +799,11 @@ func TestAttentionWhenBackgroundWorkWakesTheSession(t *testing.T) {
 		runTurn(t, ls)
 		awaitWaitingForWatchers(t, ls)
 		queueUnwoken(ls, usersWork)
-		// Holds the run as it tells the session it takes the user's work, so the reply's push decides meanwhile.
-		taking, goOn := make(chan struct{}), make(chan struct{})
-		var once sync.Once
-		release := sync.OnceFunc(func() { close(goOn) })
-		t.Cleanup(release)
-		took := ls.agent.onUsersWork
-		ls.agent.onUsersWork = func() {
-			once.Do(func() { close(taking) })
-			<-goOn
-			took()
-		}
+		awaitTaking, release := holdTakingUsersWork(t, ls)
 		if _, err := ls.submit(turnPrompt{text: "check the deploy", scheduleID: "sched-1", turnId: newTurnId()}); err != nil {
 			t.Fatal(err)
 		}
-		select {
-		case <-taking:
-		case <-time.After(10 * time.Second):
-			t.Fatal("the scheduled run never took the user's work")
-		}
+		awaitTaking()
 		leave()
 		attentionSettled(t, s)
 		if len(got) > 0 {
@@ -1167,6 +1178,36 @@ func TestAttentionWhenTheMainTurnEnds(t *testing.T) {
 		}
 		if ls.agent.scheduledWork.Load() {
 			t.Fatal("work the run starts after your direction counts as the scheduled run's")
+		}
+		noAttention(t, s, got)
+	})
+	t.Run("a scheduled run you direct pushes once with your reply when you leave as it takes the direction", func(t *testing.T) {
+		url, answer := heldModelFor(t, "check the deploy")
+		s, _ := newTestServerFor(t, url)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		leave := watchAttention(t, ls)
+		runTurn(t, ls)
+		awaitWaitingForWatchers(t, ls)
+		awaitTaking, release := holdTakingUsersWork(t, ls)
+		if _, err := ls.submit(turnPrompt{text: "check the deploy", scheduleID: "sched-1", turnId: newTurnId()}); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Within(t, 10*time.Second, "the scheduled run to take direction", ls.agent.takingDirection)
+		if _, delivered := ls.agent.Steer("and check the logs"); !delivered {
+			t.Fatal("the direction did not reach the scheduled run")
+		}
+		answer()
+		awaitTaking()
+		leave()
+		attentionSettled(t, s)
+		if len(got) > 0 {
+			t.Fatalf("pushed %+v while the run you directed still ran", <-got)
+		}
+		release()
+		waitTurnFlagCleared(t, ls)
+		if req := awaitAttention(t, got); req.Kind != attentionDone {
+			t.Fatalf("push = %+v, want done", req)
 		}
 		noAttention(t, s, got)
 	})

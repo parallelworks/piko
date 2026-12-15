@@ -5455,6 +5455,13 @@ func (a *Agent) deliverBetweenRequests(notes []userNote, emit turnEmitter) {
 // takePendingNotes claims the notes waiting for the model, so none can be taken back while they're handed over.
 func (a *Agent) takePendingNotes() []userNote {
 	a.notesMu.Lock()
+	// Only a person directs the main session, which makes its turn theirs; a child's notes may be the main model's. Told while the
+	// direction still waits, as takePendingSubagentResults tells of the user's work.
+	if a.onUsersWork != nil && a.parentRoot == nil && len(a.pendingNotes) > 0 {
+		a.notesMu.Unlock()
+		a.tookUsersWork()
+		a.notesMu.Lock()
+	}
 	notes := a.pendingNotes
 	// Direction that outlived its original turn still runs at its sender's ceiling.
 	if slices.ContainsFunc(notes, func(note userNote) bool { return note.remote }) {
@@ -5463,10 +5470,8 @@ func (a *Agent) takePendingNotes() []userNote {
 	a.pendingNotes = nil
 	a.sendNowAsked = false
 	a.notesMu.Unlock()
-	// Only a person directs the main session, which makes its turn theirs; a child's notes may be the main model's.
 	if len(notes) > 0 && a.parentRoot == nil {
 		a.scheduledWork.Store(false)
-		a.tookUsersWork()
 	}
 	return notes
 }
