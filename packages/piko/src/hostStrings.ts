@@ -37,6 +37,14 @@ function hostStrings(
       /** Names the field that holds a reply's text to select. */
       text: t('replyActions.text'),
     },
+    sentMessage: {
+      /** Heads what a long press on a sent message offers. */
+      actionsTitle: t('messageActions.title'),
+      copy: t('ui.copy'),
+      selectText: t('replyActions.selectText'),
+      cancel: t('ui.cancel'),
+      copied: t('ui.copied'),
+    },
     markdown: {
       copyCode: t('markdown.copyCode'),
       /** In place of a picture in a reply that loads from nowhere. */
@@ -55,6 +63,45 @@ function hostStrings(
       attachImage: tAgents('detail.attachImage'),
       /** Moves the running commands to the background, as the terminal's key does. */
       runInBackground: tAgents('detail.runInBackground'),
+      /** Under a composer whose send waits on the conversation to load. */
+      sendWaitsOnLoad: tAgents('detail.sendWaitsOnLoad'),
+      /** In its place once the conversation's read has failed. */
+      sendLoadFailed: tAgents('detail.sendLoadFailed'),
+    },
+    agentComposer: {
+      /** A subagent waiting on the reader when the session's requests don't say on what. */
+      awaiting: {
+        placeholder: tAgents('switcher.composerAwaiting'),
+        hint: tAgents('switcher.footerAwaiting'),
+      },
+      /** A subagent whose session its machine no longer has loaded. */
+      notLoaded: {
+        placeholder: tAgents('switcher.composerNotLoaded'),
+        hint: tAgents('switcher.footerNotLoaded'),
+      },
+    },
+    /** Over a session drawn as the reader last left it while it's read again. */
+    lastLeft: {
+      loading: tAgents('detail.lastLeftLoading'),
+      failed: tAgents('detail.lastLeftFailed'),
+      /** On a request in it, which can be answered once the read has arrived. */
+      answerLater: tAgents('detail.lastLeftAnswerLater'),
+    },
+    /** Why a new sandbox's session would refuse its first prompt. */
+    sandboxStart: {
+      /** A command other than /loop and piko's skills. */
+      unsupportedCommand: (command: string) =>
+        tAgents('start.sandboxUnsupportedCommand', { command }),
+      /** One of those commands following another, as `/loop /code-review`. */
+      secondCommand: (command: string, next: string) =>
+        tAgents('start.sandboxSecondCommand', { command, next }),
+      /** Shell given to the command, which a session started remotely doesn't run. */
+      noShell: (command: string) =>
+        tAgents('start.sandboxNoShell', { command }),
+    },
+    sandboxSources: {
+      adding: (folder: string) => tAgents('sources.adding', { folder }),
+      addFailed: (folder: string) => tAgents('sources.addFailed', { folder }),
     },
     claudeSignIn: {
       /** Names the field for the code Claude's sign-in page gives. */
@@ -70,7 +117,7 @@ function hostStrings(
   }
 }
 
-/** The words of a session's screens that the web draws with its own
+/** The words of a session's screens that a host draws with its own
  *  components, by where they show. */
 export type PwCodeHostStrings = ReturnType<typeof hostStrings>
 

@@ -54,6 +54,31 @@ describe('usePwCodeHostStrings', () => {
     expect(s.composer.earlierMessages).toBe('Earlier messages')
     expect(s.claudeSignIn.codePlaceholder).toBe('Paste the code here')
     expect(s.claudeSignIn.keys.enter).toBe('Return')
+    expect(s.sentMessage.actionsTitle).toBe('Message')
+    expect(s.agentComposer.notLoaded.placeholder).toBe(
+      "This agent can't take messages now"
+    )
+    expect(s.lastLeft.loading).toBe('As you left it. Loading the latest…')
+    expect(s.lastLeft.answerLater).toBe(
+      'You can answer once the latest has loaded.'
+    )
+    expect(s.sandboxStart.secondCommand('/loop', '/code-review')).toBe(
+      "/code-review can't follow /loop to start a sandbox. Start it with one, then run the other in its session."
+    )
+    expect(s.sandboxSources.addFailed('docs')).toBe("Couldn't add docs.")
+  })
+
+  it('keeps the shell markers a sandbox refuses as they are typed', () => {
+    expect(
+      inLocale('en', usePwCodeHostStrings).sandboxStart.noShell('/loop')
+    ).toBe(
+      "A new sandbox's session won't run shell (!` or ```!) given to /loop. Remove it to start the sandbox."
+    )
+    expect(
+      inLocale('ja', usePwCodeHostStrings).sandboxStart.noShell('/loop')
+    ).toBe(
+      '新しいサンドボックスのセッションは、/loop に渡されたシェル（!` または ```!）を実行しません。削除してからサンドボックスを起動してください。'
+    )
   })
 
   it("says it in the reader's language", () => {

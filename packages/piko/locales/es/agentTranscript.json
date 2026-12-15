@@ -231,6 +231,9 @@
     "selectText": "Seleccionar texto",
     "text": "Texto del mensaje"
   },
+  "messageActions": {
+    "title": "Mensaje"
+  },
   "markdown": {
     "copyCode": "Copiar código"
   }
