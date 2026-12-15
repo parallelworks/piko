@@ -17,6 +17,10 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) before changing code. Target `canary` un
 - Test the actual implementation, not a copy of it. Add regression coverage for fixes. Wait for observable state rather than sleeps. Do not raise timeouts or skip tests to hide failures.
 - Run the relevant checks in [CONTRIBUTING.md](CONTRIBUTING.md) and state which checks you could not run. Inspect the final diff and stage only intended files.
 
+## Documentation
+
+Describe how the software works in the present tense. Keep implementation history and summaries of what changed in changelogs, release notes, or PR descriptions, not in reference docs or guides.
+
 ## Review
 
 Before requesting human review, have AI privately review the complete diff against the PR base, fix valid findings, rerun checks and review the final head. Repeat after new changes. Follow the [review policy](CONTRIBUTING.md#review) for private evidence.

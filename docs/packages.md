@@ -6,14 +6,14 @@ embedding program, look in [`host`](../host) first.
 
 ## Module-root API
 
-The root package now exports only `piko.Cmd` (still a `*cobra.Command`),
-`piko.NewPromptSecretCmd` and `piko.ApiErrorMessage`. Core's canary snapshot (`c820cf8b2d`,
-which pins Piko v0.9.0) uses exactly these three root names. This is a deliberate narrowing
-of the root Go API: consumers of other former root exports must update their code.
+The root package exposes three entry points for embedding Piko:
 
-The application and its same-package tests moved to [`internal/piko`](../internal/piko),
-retaining the package name `piko`. Existing public subpackages are unchanged. In particular,
-[`agents.Cmd`](../agents) stays public and uses `internal/piko` directly.
+- `piko.Cmd` is the `*cobra.Command` for the Piko CLI.
+- `piko.NewPromptSecretCmd` creates the hidden credential prompt command for the TUI.
+- `piko.ApiErrorMessage` extracts a user-facing message from an API error.
+
+The application and its tests live in [`internal/piko`](../internal/piko).
+The public [`agents`](../agents) package exposes `agents.Cmd` and calls `internal/piko` directly.
 
 ## Where to start
 
@@ -23,6 +23,7 @@ retaining the package name `piko`. Existing public subpackages are unchanged. In
 | Standalone command and host setup | [`cmd/piko`](../cmd/piko) configures `piko.Cmd`, installs a `host.Host` and adds [`agents.Cmd`](../agents). Keep standalone-only flags and overrides here. [`command.go`](../internal/piko/command.go) drives unattended prompts; [`internal/oneshot`](../internal/oneshot) manages waits on background work between goal turns. |
 | Skill metadata | [`skills.go`](../internal/piko/skills.go) discovers skills and sanitizes fields. [`internal/skillmeta`](../internal/skillmeta) decodes and validates YAML frontmatter and parses lists for skills and custom commands. |
 | Input history | [`client_runner.go`](../internal/piko/client_runner.go) selects the current workspace for input recall. [`internal/inputhistory`](../internal/inputhistory) reads, appends and compacts local prompt history. |
+| Settings paths and JSON persistence | [`internal/configdirs`](../internal/configdirs) resolves the vendor-neutral user settings path. [`internal/jsonkeep`](../internal/jsonkeep) preserves unknown JSON fields when settings and session headers are saved. |
 | Turn execution and tool registration | [`agent.go`](../internal/piko/agent.go) runs turns; [`tools.go`](../internal/piko/tools.go) wires tools to the session and workspace. See [`backend`](../backend) for provider interfaces and [`permissions`](../permissions) for policy. |
 | Streaming tool calls | [`stream.go`](../internal/piko/stream.go) handles provider events and dispatches calls. [`internal/toolcalls`](../internal/toolcalls) assembles argument fragments and reports ready calls in order. |
 | Daemon and session lifecycle | [`server.go`](../internal/piko/server.go) owns live sessions and queues; [`session.go`](../internal/piko/session.go) defines saved session data. [`internal/hostkey`](../internal/hostkey) resolves stable machine keys for daemon state and session leases. |
@@ -34,18 +35,17 @@ retaining the package name `piko`. Existing public subpackages are unchanged. In
 
 ## Compatibility checklist
 
-- Preserve the three retained root exports and the public subpackage import paths and signatures.
-  Core also imports `agents`, `appdirs`, `conpty`, `exitstatus`, `host`, `ossandbox`, `owngit`,
-  `podsources`, `problems`, `procgroup`, `serverapi`, `settings`, `tui` and `tunnel`. This is a
-  consumer snapshot, not an exhaustive list of public subpackages. Core's development tooling
-  also builds `./internal/fakeclaude/claude` as a command; keep that path unchanged.
-- Check both ways of running the CLI. The standalone target is `./cmd/piko`; `pw` registers
-  commands directly. Command names, flags, defaults and exit behavior are unchanged by the move.
+- Preserve the embedding API and the import paths and signatures of public subpackages.
+  Core imports the root package and `agents`, `appdirs`, `conpty`, `exitstatus`, `host`,
+  `ossandbox`, `owngit`, `podsources`, `problems`, `procgroup`, `serverapi`, `settings`, `tui`
+  and `tunnel`. Core's development tooling also builds `./internal/fakeclaude/claude`.
+- Check both ways of running the CLI when changing command names, flags, defaults, or exit
+  behavior. The standalone target is `./cmd/piko`; `pw` registers commands directly.
 - Preserve the docs generator's linker setting, `-X github.com/parallelworks/piko/templates.generatingDocs=true`.
   [Help normalization](../templates/normalizers.go) runs at package initialization, so the
   generator sets this string at link time to retain Markdown.
 - Keep wire and storage formats stable, including JSON names, omitted fields and how older
-  sessions resume. This move does not require a protocol bump or a client update.
+  sessions resume.
 - Preserve the `@parallelworks/piko` root entry point, declarations and `./locales/*.json` exports.
   Keep the [coordinated Go and npm release](../.github/workflows/release-please.yml) intact;
   internal packages need neither a new module nor a separate version.
@@ -67,7 +67,7 @@ and return results without importing `internal/piko`:
 
 1. **Cron timing:** `cronspec.Parse`, `Schedule.Next` and `cronspec.Jitter` take expressions, IDs
    and times. [Lint](../.golangci.yaml) limits this package to the standard library. The application
-   still owns the clock, locks, `SessionCron` JSON, missed-run policy and the check that an
+   owns the clock, locks, `SessionCron` JSON, missed-run policy and the check that an
    early one-shot won't fire in the past. See the [scheduler test commands](skills.md#testing-your-skills).
 2. **Review arguments:** [`internal/reviewargs`](../internal/reviewargs) resolves `/code-review`
    arguments, returning the expanded text, typed changes and reviewer effort override.
@@ -80,5 +80,5 @@ and return results without importing `internal/piko`:
 
 From the repository root, run the application tests with `go test ./internal/piko`. For an
 extraction, test the new package and its callers, then run `go build ./...`, `go vet ./...` and
-`golangci-lint run ./...`. The [Go workflow](../.github/workflows/go.yml) is unchanged: its
-recursive race tests and cross-builds already include nested packages.
+`golangci-lint run ./...`. The [Go workflow](../.github/workflows/go.yml) includes nested packages
+in its race tests and cross-builds.
