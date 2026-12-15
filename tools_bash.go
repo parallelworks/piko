@@ -40,6 +40,7 @@ type BashTool struct {
 	writable *approvedDirectories
 	// mainShells is a child's way to the main session's background shells, where send now moves its running command.
 	mainShells func() *shellTaskRegistry
+	scheduled  func() bool
 }
 
 func (t *BashTool) notifyHookNotices(notices []string) {

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -469,6 +470,92 @@ func TestAttentionWhenAGoalEnds(t *testing.T) {
 		}
 		noAttention(t, s, got)
 	})
+	t.Run("met after a scheduled run queued behind its turn pushes done", func(t *testing.T) {
+		respond, _ := verdictResponder(`{"ok": true, "reason": "it exists"}`)
+		answer := sseHandler(respond)
+		held, release := make(chan struct{}, 1), make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			if strings.HasSuffix(r.URL.Path, "/chat/completions") && !strings.Contains(string(body), "completion checker") {
+				select {
+				case held <- struct{}{}:
+					<-release
+				default:
+				}
+			}
+			r.Body = io.NopCloser(strings.NewReader(string(body)))
+			answer(w, r)
+		}))
+		t.Cleanup(srv.Close)
+		var once sync.Once
+		releaseTurn := func() { once.Do(func() { close(release) }) }
+		t.Cleanup(releaseTurn)
+		s, _ := newTestServerFor(t, srv.URL)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		if _, err := ls.goalCommand("DONE.md exists", false, ""); err != nil {
+			t.Fatal(err)
+		}
+		<-held
+		if queued, err := ls.submit(turnPrompt{text: "check the deploy", scheduleID: "sched-1", turnId: newTurnId()}); err != nil || !queued {
+			t.Fatalf("submit = %v, %v; want the scheduled run queued", queued, err)
+		}
+		releaseTurn()
+		awaitGoalSettled(t, ls)
+		if req := awaitAttention(t, got); req.Kind != attentionDone {
+			t.Fatalf("push = %+v, want the goal done", req)
+		}
+		noAttention(t, s, got)
+	})
+	t.Run("met while a scheduled run runs pushes done", func(t *testing.T) {
+		url, release := heldModel(t)
+		s, _ := newTestServerFor(t, url)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		if _, err := ls.submit(turnPrompt{text: "check the deploy", scheduleID: "sched-1", turnId: newTurnId()}); err != nil {
+			t.Fatal(err)
+		}
+		ls.goalEnded(attentionDone)
+		if req := awaitAttention(t, got); req.Kind != attentionDone {
+			t.Fatalf("push = %+v, want the goal done", req)
+		}
+		release()
+		waitTurnFlagCleared(t, ls)
+		noAttention(t, s, got)
+	})
+	t.Run("one a scheduled run set stays quiet when met", func(t *testing.T) {
+		s, ls, got := goalSession(t, `{"ok": true, "reason": "healthy"}`)
+		runPrompt(t, ls, turnPrompt{text: "check the deploy", scheduleID: "sched-1", turnId: newTurnId()})
+		// As the scheduled run's turn calling the goal tool leaves it.
+		if err := ls.agent.CreateGoal("the deploy is healthy"); err != nil {
+			t.Fatal(err)
+		}
+		ls.armGoalCheck()
+		awaitGoalSettled(t, ls)
+		noAttention(t, s, got)
+	})
+	t.Run("a failed turn whose check fails too pushes once", func(t *testing.T) {
+		url, _, _ := failingModel(t, http.StatusBadRequest, []byte(`{"error":{"message":"the model refused"}}`))
+		s, _ := newTestServerFor(t, url)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		if _, err := ls.goalCommand("DONE.md exists", false, ""); err != nil {
+			t.Fatal(err)
+		}
+		if req := awaitAttention(t, got); req.Kind != attentionFailed {
+			t.Fatalf("push = %+v, want failed", req)
+		}
+		// Checking clears only once the failed check has had its say.
+		testwait.Within(t, 15*time.Second, "the check to fail", func() bool {
+			for _, ev := range sessionEvents(ls) {
+				if ev.Goal != nil && ev.Goal.Err != "" {
+					return !ls.agent.GoalStatus().Checking
+				}
+			}
+			return false
+		})
+		noAttention(t, s, got)
+	})
 }
 
 // dispatchDuring runs p held at the model, leaves a call running in the background from it, and lets the turn end.
@@ -585,6 +672,21 @@ func TestAttentionWhenBackgroundWorkWakesTheSession(t *testing.T) {
 		}
 		noAttention(t, s, got)
 	})
+	t.Run("a monitor's wake that resumes its usage-limit wait stays quiet, and what it starts is the user's", func(t *testing.T) {
+		s, ls, got := wakeFor(t, monitorEvents)
+		noAttention(t, s, got)
+		// As the wake leaves it when it hands its wait over for a handoff that then doesn't run.
+		ls.agent.handedOffWait.Store(&waitHandoff{resumeAt: time.Now()})
+		if wait := ls.unloadRecord().limitWait; wait.Scheduled || !wait.Quiet {
+			t.Fatalf("handed-off wait = %+v, want quiet work of the user's", *wait)
+		}
+		ls.keepHandedOffWaits()
+		if ls.agent.scheduledWork.Load() {
+			t.Fatal("work the resumed wake starts counts as a scheduled run's")
+		}
+		waitTurnFlagCleared(t, ls)
+		noAttention(t, s, got)
+	})
 }
 
 func TestAttentionCountsAMovedShortcutAsTheUsers(t *testing.T) {
@@ -617,6 +719,44 @@ func TestAttentionCountsAMovedShortcutAsTheUsers(t *testing.T) {
 	if task.scheduled {
 		t.Fatal("the moved command counts as a scheduled run's, so its end would never notify the user")
 	}
+}
+
+func TestAttentionCountsAChildsWorkAsItsOwn(t *testing.T) {
+	t.Run("a command it moves to the main session", func(t *testing.T) {
+		printed := filepath.Join(t.TempDir(), "printed")
+		root, _, _ := sendNowAgent(t, fmt.Sprintf("touch %q; sleep 30", printed))
+		t.Cleanup(func() { root.shellTasks.KillAllAndWait(t.Context()) })
+		child := root.newChildAgent(root, childSpec{taskId: "task-1", model: "m", workspace: root.workspace, mode: permissions.ModeBypass, ceiling: permissions.ModeBypass})
+		// The user's task runs the command while a scheduled run has the main session.
+		root.scheduledWork.Store(true)
+		moveDuringTurn(t, child, root, printed)
+		task := root.shellTasks.Get("bash-1")
+		if task == nil {
+			t.Fatal("the command did not move to the main session's background commands")
+		}
+		if task.scheduled {
+			t.Fatal("the user's task's command counts as a scheduled run's, so its end would never notify the user")
+		}
+	})
+	t.Run("a subagent it spawns", func(t *testing.T) {
+		root := NewAgent(AgentConfig{
+			Client: parallelworks.NewClient(newShellTurnServer(t).URL), Model: "glm-4.6",
+			Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits, MaxSubagentDepth: 2,
+		})
+		root.modelMetadataLoaded = true
+		if _, _, err := root.runSubagent(t.Context(), SubagentRequest{ID: "task-c", Description: "child", Prompt: "p"}); err != nil {
+			t.Fatal(err)
+		}
+		child := root.subagentById("task-c")
+		// A scheduled run's task, still running once the user has the main session.
+		child.scheduledWork.Store(true)
+		if _, _, err := child.runSubagent(t.Context(), SubagentRequest{ID: "task-g", Description: "grandchild", Prompt: "p"}); err != nil {
+			t.Fatal(err)
+		}
+		if !root.subagentById("task-g").scheduledWork.Load() {
+			t.Fatal("the scheduled run's task's subagent counts as the user's, so what it tells the session would notify the user")
+		}
+	})
 }
 
 func TestAttentionCountsASubtaskAsTheUsers(t *testing.T) {

@@ -1631,8 +1631,9 @@ type turnPrompt struct {
 	images     []ImageAttachment
 	pastes     []sessionPaste
 	scheduleID string
-	// scheduled resumes a scheduled run's turn that handed its usage-limit wait over.
+	// scheduled resumes a scheduled run's turn that handed its usage-limit wait over, and quiet a monitor's wake that did.
 	scheduled bool
+	quiet     bool
 	wake      bool // the daemon started the turn to deliver background results
 	// label names a prompt expanded before its turn, carried with it so no other queued turn takes it.
 	label      turnLabel
@@ -2251,7 +2252,7 @@ func (ls *liveSession) startTurnLocked(p turnPrompt) {
 		workScheduled, workQuiet = ls.agent.pendingWorkQuiet()
 	}
 	scheduled := p.scheduleID != "" || p.scheduled
-	ls.turnScheduled = scheduled || workQuiet
+	ls.turnScheduled = scheduled || workQuiet || p.quiet
 	ls.agent.scheduledWork.Store(scheduled || workScheduled)
 	ls.turnActive, ls.turnEnded, ls.turnOutcome = true, false, ""
 	if !ls.turnScheduled {
@@ -3779,8 +3780,9 @@ func (ls *liveSession) unloadRecord() unloadedSession {
 	}
 	if wait := ls.agent.handedOffWait.Load(); wait != nil {
 		ls.mu.Lock()
-		record.limitWait = &handedOffLimitWait{ResumeAt: wait.resumeAt, Outage: wait.outage, Remote: ls.lastRemote, Scheduled: ls.turnScheduled, Retry: wait.retry}
+		limitWait := ls.handedOffLimitWaitLocked(wait)
 		ls.mu.Unlock()
+		record.limitWait = &limitWait
 	}
 	record.taskWaits = ls.agent.handedOffTaskWaits()
 	return record
@@ -3796,6 +3798,13 @@ type handedOffLimitWait struct {
 	Remote bool `json:"remote,omitempty"`
 	// Scheduled marks a scheduled run's turn or work, which stays one when it resumes, so its success notifies no one.
 	Scheduled bool `json:"scheduled,omitempty"`
+	// Quiet marks a main turn whose success notifies no one though the work it starts is the user's: a wake for a monitor's events.
+	Quiet bool `json:"quiet,omitempty"`
+}
+
+// handedOffLimitWaitLocked is the main turn's handed-off wait, with the origin of the turn that waited; the caller holds ls.mu.
+func (ls *liveSession) handedOffLimitWaitLocked(wait *waitHandoff) handedOffLimitWait {
+	return handedOffLimitWait{ResumeAt: wait.resumeAt, Outage: wait.outage, Remote: ls.lastRemote, Scheduled: ls.agent.scheduledWork.Load(), Quiet: ls.turnScheduled, Retry: wait.retry}
 }
 
 // resumeLimitWait starts the turn that waits on until the limit resets, or the outage's next try, and then goes on with the task, unless the session is already busy.
@@ -3803,7 +3812,7 @@ func (ls *liveSession) resumeLimitWait(wait handedOffLimitWait) {
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
 	if !ls.closed {
-		ls.startIfIdleLocked(turnPrompt{remote: wait.Remote, scheduled: wait.Scheduled, turnId: newTurnId(), resumeWait: waitHandoff{resumeAt: wait.ResumeAt, outage: wait.Outage, retry: wait.Retry}})
+		ls.startIfIdleLocked(turnPrompt{remote: wait.Remote, scheduled: wait.Scheduled, quiet: wait.Quiet, turnId: newTurnId(), resumeWait: waitHandoff{resumeAt: wait.ResumeAt, outage: wait.Outage, retry: wait.Retry}})
 	}
 }
 
@@ -3828,9 +3837,9 @@ func (ls *liveSession) keepHandedOffWaits() {
 		return
 	}
 	ls.mu.Lock()
-	remote, scheduled := ls.lastRemote, ls.turnScheduled
+	limitWait := ls.handedOffLimitWaitLocked(wait)
 	ls.mu.Unlock()
-	ls.resumeLimitWait(handedOffLimitWait{ResumeAt: wait.resumeAt, Outage: wait.outage, Remote: remote, Scheduled: scheduled, Retry: wait.retry})
+	ls.resumeLimitWait(limitWait)
 }
 
 // teardown releases everything the session holds; the caller has already won

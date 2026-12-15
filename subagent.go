@@ -606,7 +606,7 @@ func (a *Agent) runSubagent(ctx context.Context, req SubagentRequest) (string, b
 	req.epoch = root.currentSubagentEpoch()
 	req.remote, _ = a.preloadOrigin(ctx)
 	// /subtask runs between turns, where the flag is still the last turn's.
-	req.scheduled = !req.FromUser && root.scheduledWork.Load()
+	req.scheduled = !req.FromUser && a.scheduledWork.Load()
 	req.resultRemote = new(bool)
 	run := a.runSubagentBlocking
 	if req.Resume {

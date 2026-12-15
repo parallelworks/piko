@@ -100,14 +100,19 @@ func (ls *liveSession) endGoalCheck(gen int64) {
 	}
 }
 
-// goalEnded pushes for a goal loop the check ended without a turn; a turn running now reports at its own end.
+// goalEnded pushes for a goal loop the check ended without a turn; a turn running now reports at its own end, unless its success is quiet.
 func (ls *liveSession) goalEnded(kind string) {
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
-	if ls.closed || ls.turnActive || ls.archiving || ls.server == nil {
+	if ls.closed || ls.turnActive && !ls.turnScheduled || ls.archiving || ls.server == nil {
 		return
 	}
-	ls.server.attention.turnEndedLocked(ls, kind, ls.agent.scheduledWork.Load())
+	// The failed turn the check followed has already reported the failure.
+	if kind == attentionFailed && ls.turnOutcome == attentionFailed {
+		return
+	}
+	// Quiet only when a scheduled run set the goal and ran last: a scheduled run between the user's goal turns doesn't make the goal its own.
+	ls.server.attention.turnEndedLocked(ls, kind, ls.agent.scheduledWork.Load() && ls.agent.goalScheduled())
 }
 
 // runGoalCheck evaluates outside the session lock, the check being a model call;

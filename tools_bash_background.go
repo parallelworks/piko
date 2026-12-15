@@ -702,6 +702,9 @@ func (t *BashTool) runMovable(ctx context.Context, args bashArgs, call shellCall
 	shells := t.movableShells()
 	task := shells.newTask(args.Command, description)
 	task.remote = call.remote // A moved child's Bash reports to the root, not the child's next turn.
+	if t.scheduled != nil {
+		task.scheduled = t.scheduled()
+	}
 	task.sandboxHint = call.sandbox.deniedHint()
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
