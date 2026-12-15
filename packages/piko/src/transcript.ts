@@ -1176,7 +1176,7 @@ export function initialTranscript(
 ): TranscriptState {
   // Only a turn the detail names is in flight: the status also reads running
   // between goal turns, and just after a done this snapshot already covers.
-  const running = detail.status === 'awaiting_approval' || !!detail.turnId
+  const asking = detail.status === 'awaiting_approval'
   const { above, now = nowIso, ...read } = options
   const {
     messages: drawn,
@@ -1186,7 +1186,7 @@ export function initialTranscript(
     ...read,
     historyStart: detail.historyStart,
     openBefore: above?.open,
-    finalizeOpen: !running,
+    finalizeOpen: !asking && !detail.turnId,
     streamingTurn: detail.turnId,
   })
   const [first, ...rest] = drawn
@@ -1202,6 +1202,20 @@ export function initialTranscript(
   let turnPartsFrom: number | undefined
   // A turn in flight keeps its history-seeded parts so open calls can complete.
   const last = messages[messages.length - 1]
+  // With none named, the requests waiting are a subagent's, each in the reply it was asked in: a reply since is finished.
+  const running =
+    !!detail.turnId ||
+    (asking &&
+      (!detail.approvals?.length ||
+        detail.approvals.some(
+          req => !req.replyId || named('a', req.replyId) === last?.id
+        )))
+  if (!running && asking && last?.role === 'assistant') {
+    messages[messages.length - 1] = {
+      ...last,
+      parts: finalizeParts(last.parts ?? []),
+    }
+  }
   if (running && last && last.role === 'assistant') {
     streaming = last
     messages.pop()
@@ -1345,11 +1359,10 @@ export function pendingApprovals(transcript: TranscriptState): ApprovalPart[] {
   if (transcript.streaming) {
     return (transcript.streaming.parts ?? []).filter(waiting)
   }
-  // A turn's own requests end with it; only a subagent's can wait between turns, in the reply drawn last, which a
-  // message sent or a command run since can follow.
-  const reply = transcript.messages.findLast(m => m.role === 'assistant')
-  return (reply?.parts ?? []).filter(
-    (p): p is ApprovalPart => waiting(p) && !!p.agent
+  // A turn's own requests end with it; only a subagent's can wait between turns, in the reply it was asked in, which
+  // messages, commands and turns since can follow.
+  return transcript.messages.flatMap(m =>
+    (m.parts ?? []).filter((p): p is ApprovalPart => waiting(p) && !!p.agent)
   )
 }
 

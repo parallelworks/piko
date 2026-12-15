@@ -1751,6 +1751,47 @@ describe('the names of the messages the daemon names', () => {
     expect(pendingApprovals(reread).map(p => p.id)).toEqual(['ap1'])
   })
 
+  it("still waits on a subagent's request above a turn that ended since, live and read, with nothing running", () => {
+    const asked = { ...approval, replyId: 'msg_p' }
+    const live = apply(read(), [
+      ...shipped,
+      ev(4, 'approval_request', { approval: asked, replyId: 'msg_p' }),
+      ev(5, 'user_message', {
+        content: 'more',
+        turnId: 't2',
+        messageId: 'msg_q',
+      }),
+      ev(6, 'chunk', { content: 'done', turnId: 't2', replyId: 'msg_q' }),
+      ev(7, 'done', { turnId: 't2', replyId: 'msg_q' }),
+    ])
+    const reread = read(
+      [
+        ...shippedRecord,
+        item('user', { text: 'more', messageId: 'msg_q', replyId: 'msg_q' }),
+        item('assistant', { text: 'done', replyId: 'msg_q' }),
+        item('turn_end', { turnEnd: ended, replyId: 'msg_q' }),
+      ],
+      {
+        status: 'awaiting_approval',
+        approvals: [asked],
+        replyId: 'msg_q',
+        lastSeq: 7,
+      }
+    )
+    for (const state of [live, reread]) {
+      expect(ids(state)).toEqual(['u:msg_p', 'a:msg_p', 'u:msg_q', 'a:msg_q'])
+      expect(state.streaming).toBeNull()
+      expect(pendingApprovals(state).map(p => p.id)).toEqual(['ap1'])
+      expect(liveSessionStatus('awaiting_approval', state)).toBe(
+        'awaiting_approval'
+      )
+      const answered = apply(state, [
+        ev(8, 'approval_resolved', { approvalId: 'ap1' }),
+      ])
+      expect(liveSessionStatus('awaiting_approval', answered)).toBe('idle')
+    }
+  })
+
   it("keeps a subagent's waiting request in the reply it was asked in when read as a later turn streams, and the turn's words whole", () => {
     const asked = { ...approval, replyId: 'msg_p' }
     const words = ev(7, 'chunk', { content: 'oking', turnId: 't2' })
