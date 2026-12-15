@@ -184,11 +184,13 @@
     "previousImage": "上一张图片",
     "nextImage": "下一张图片",
     "imagePosition": "第 {position, number} 张，共 {total, number} 张",
-    "fullImageFailed": "无法加载完整图片，正在显示预览。"
+    "fullImageFailed": "无法加载完整图片，正在显示预览。",
+    "saveFailed": "无法保存图片"
   },
   "markdownImage": {
     "untitled": "图片",
-    "open": "在 GitHub 上打开 {name}"
+    "open": "在 GitHub 上打开 {name}",
+    "unavailable": "图片不可用"
   },
   "sidebar": {
     "openSidebar": "打开侧边栏",
@@ -213,5 +215,27 @@
   "providerIssue": {
     "keyRejected": "API 密钥被拒绝",
     "unreachable": "无法访问端点"
+  },
+  "ui": {
+    "copy": "复制",
+    "copied": "已复制",
+    "copyThing": "复制{label}",
+    "codeOf": "{language} 代码",
+    "code": "代码",
+    "close": "关闭",
+    "back": "返回",
+    "cancel": "取消",
+    "create": "创建",
+    "loading": "加载中…",
+    "search": "搜索",
+    "clearSearch": "清除搜索",
+    "showLess": "收起",
+    "copyAll": "全部复制",
+    "moreActions": "更多操作",
+    "noOptionsFound": "未找到选项"
+  },
+  "replyActions": {
+    "selectText": "选择文本",
+    "text": "消息文本"
   }
 }

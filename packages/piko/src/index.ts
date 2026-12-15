@@ -423,6 +423,11 @@ export {
 } from './messages'
 export { type PwCodeChatStrings, usePwCodeChatStrings } from './chatStrings'
 export {
+  type PwCodeHostStrings,
+  usePwCodeHostStrings,
+  usePwCodeUIStrings,
+} from './hostStrings'
+export {
   turnDuration,
   useCompactionNotice,
   useGoalNotice,

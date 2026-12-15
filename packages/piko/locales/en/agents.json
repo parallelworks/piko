@@ -67,6 +67,7 @@
     "restore": "Restore",
     "archiveTitle": "Archive “{name}”?",
     "archiveBody": "Running work in this session and its child agents stops, and its schedules pause. Restore it from the Archived group to use it again.",
+    "noMatches": "No sessions match",
     "listSettings": "List settings"
   },
   "skills": {
@@ -486,6 +487,9 @@
     "loopWakeup": "✻ Started by a /loop wakeup",
     "expandAll": "Expand all",
     "collapseAll": "Collapse all",
+    "earlierPrompts": "Earlier prompts",
+    "attachImage": "Attach image",
+    "runInBackground": "Run in background",
     "sandboxStoppedTitle": "This session's sandbox is stopped",
     "sandboxStoppedBody": "It keeps its files and sessions, and is deleted on {when} unless it starts again.",
     "sandboxStartingTitle": "This session's sandbox is starting",
@@ -641,7 +645,12 @@
     "accountActions": "Actions for {account}",
     "continueOnAnother": "Continue on another account",
     "moveOthers": "{count, plural, one {Also move # other session on {account}} other {Also move # other sessions on {account}}}",
-    "movedOthers": "{count, plural, =0 {No other session moved to {account}} one {Moved # other session to {account}} other {Moved # other sessions to {account}}}"
+    "movedOthers": "{count, plural, =0 {No other session moved to {account}} one {Moved # other session to {account}} other {Moved # other sessions to {account}}}",
+    "signInCode": "Code from the sign-in page",
+    "signInCodePlaceholder": "Paste the code here",
+    "keyUp": "Up arrow",
+    "keyDown": "Down arrow",
+    "keyEnter": "Return"
   },
   "terminal": {
     "title": "Continue in a terminal",
