@@ -274,6 +274,7 @@ describe('useSessionActions flows', () => {
       confirmLabel: 'Delete',
       destructive: true,
       offersWorktreeRemoval: true,
+      removeWorktreeLabel: 'Delete and remove worktree',
       removes: 'row',
       fromKey: true,
     })
@@ -550,6 +551,7 @@ describe('useSessionActions flows', () => {
       description:
         'The session goes back to working in /home/carol/core. Its conversation stays as it is.',
       offersWorktreeRemoval: true,
+      removeWorktreeLabel: 'Leave and remove worktree',
     })
     await act(() => asked[0]?.onConfirm('/wt'))
     expect(refresh).toHaveBeenCalled()

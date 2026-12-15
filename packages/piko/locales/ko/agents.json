@@ -26,6 +26,8 @@
     "keepWorktreeBody": "브랜치와 함께 컴퓨터에 남아 계속 작업하거나 나중에 제거할 수 있습니다.",
     "removeWorktree": "워크트리 제거",
     "removeWorktreeBody": "워크트리와 브랜치를 그 안의 모든 내용과 함께 삭제합니다.",
+    "deleteAndRemoveWorktree": "삭제하고 워크트리 제거",
+    "leaveAndRemoveWorktree": "떠나고 워크트리 제거",
     "worktreeStays": "이 워크트리는 컴퓨터에 남습니다. 더 이상 필요 없으면 컴퓨터에서 제거하세요.",
     "worktreeUnchecked": "git이 워크트리의 작업을 확인하지 못해, 제거하면 변경 사항이 삭제될 수 있습니다.",
     "worktreeFiles": "제거하면 커밋되지 않은 파일 {count, plural, other {#개}}가 삭제됩니다:",
