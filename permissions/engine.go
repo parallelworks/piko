@@ -30,6 +30,9 @@ const (
 	CapMCP
 	// CapExec covers tools that run code outside the shell, such as NotebookRun in a notebook's kernel.
 	CapExec
+	// CapBrowser covers the browser tools, which decide in their own Execute through DecideSite: the site they act on
+	// is the tab's, which their arguments don't carry.
+	CapBrowser
 )
 
 // MCPToolPrefix namespaces tools discovered from MCP servers: mcp__<server>__<tool>.
@@ -48,6 +51,8 @@ func CapabilityFor(tool string) Capability {
 		return CapBash
 	case tool == "NotebookRun":
 		return CapExec
+	case IsBrowserTool(tool):
+		return CapBrowser
 	default:
 		return CapRead
 	}
@@ -361,11 +366,16 @@ func (e *Engine) DecideForOrigin(tool string, args json.RawMessage, remote bool,
 func (e *Engine) decide(tool string, args json.RawMessage, remote bool, ceiling Mode) Decision {
 	rules := e.ruleSet()
 	d := e.decideInMode(rules, tool, args, remote, ceiling)
+	return e.withAskRule(d, remote, ceiling, func() (string, bool) { return rules.ask.Asks(tool, args) })
+}
+
+// withAskRule applies the ask rule that asks finds, then lets bypass answer the confirmation that remains.
+func (e *Engine) withAskRule(d Decision, remote bool, ceiling Mode, asks func() (string, bool)) Decision {
 	if !d.Allow {
 		return d
 	}
 	// An ask rule confirms whatever the mode would run, ahead of bypass and every allow rule or grant, but never turns a refusal into a prompt.
-	if reason, ok := rules.ask.Asks(tool, args); ok {
+	if reason, ok := asks(); ok {
 		if d.NeedsConfirm {
 			reason = d.Reason + "; " + reason
 		}
@@ -381,6 +391,9 @@ func (e *Engine) decideInMode(rules *ruleSet, tool string, args json.RawMessage,
 	// A deny rule outranks every mode, bypass included, and every allow rule or grant.
 	if reason, ok := rules.deny.Denies(tool, args); ok {
 		return Decision{Allow: false, Reason: reason}
+	}
+	if CapabilityFor(tool) == CapBrowser {
+		return Decision{Allow: true}
 	}
 	mode := e.TurnModeForOrigin(remote, ceiling)
 

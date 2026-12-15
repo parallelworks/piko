@@ -37,11 +37,12 @@ type Rule struct {
 }
 
 type allowEntry struct {
-	raw     string // the rule as written, e.g. "Bash(git status *)"
-	tool    string // "Bash", "ReadFile", ...
-	pattern string // inner glob, e.g. "git status *"; empty for whole-tool entries
-	whole   bool   // true for plain "ReadFile" entries (whitelist every call)
-	broad   bool   // hands out nearly any command: auto mode ignores it, and no skill or suggestion grants it
+	raw     string         // the rule as written, e.g. "Bash(git status *)"
+	tool    string         // "Bash", "ReadFile", ...
+	pattern string         // inner glob, e.g. "git status *"; empty for whole-tool entries
+	whole   bool           // true for plain "ReadFile" entries (whitelist every call)
+	broad   bool           // hands out nearly any command: auto mode ignores it, and no skill or suggestion grants it
+	site    *regexp.Regexp // the site a browser rule names, as in Browser(domain:example.com)
 	source  RuleSource
 	kind    RuleKind
 }
@@ -102,7 +103,7 @@ func ParseEntry(s string) (allowEntry, error) {
 		return allowEntry{}, problems.RuleInvalid.Newf("malformed permission rule %q: missing closing paren", s)
 	}
 	pattern := s[open+1 : len(s)-1]
-	return allowEntry{raw: s, tool: tool, pattern: pattern, broad: broadRule(tool, pattern, false)}, nil
+	return allowEntry{raw: s, tool: tool, pattern: pattern, broad: broadRule(tool, pattern, false), site: siteRegexp(tool, pattern)}, nil
 }
 
 // Entries returns the raw rule strings, in order.

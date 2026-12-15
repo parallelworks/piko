@@ -71,17 +71,32 @@ func contentRegexp(tool, content string) *regexp.Regexp {
 	case "Task", "Skill":
 		return regexp.MustCompile("^" + wildcardExpr(content) + "$")
 	case "WebFetch":
-		if domain, ok := strings.CutPrefix(content, "domain:"); ok {
-			labels := strings.Split(strings.TrimSpace(domain), ".")
-			for i, label := range labels {
-				if !strings.Contains(label, "*") {
-					labels[i] = dialedHost(label)
-				}
-			}
-			return hostRegexp(strings.TrimSuffix(strings.ToLower(strings.Join(labels, ".")), "."))
+		return domainRegexp(content)
+	}
+	return siteRegexp(tool, content)
+}
+
+// siteRegexp compiles the site a rule on a browser tool, or on the family, names.
+func siteRegexp(tool, content string) *regexp.Regexp {
+	if !strings.HasPrefix(tool, BrowserFamily) {
+		return nil
+	}
+	return domainRegexp(content)
+}
+
+// domainRegexp compiles the host a domain:<host> rule names, or nil for content of any other form.
+func domainRegexp(content string) *regexp.Regexp {
+	domain, ok := strings.CutPrefix(strings.TrimSpace(content), "domain:")
+	if !ok {
+		return nil
+	}
+	labels := strings.Split(strings.TrimSpace(domain), ".")
+	for i, label := range labels {
+		if !strings.Contains(label, "*") {
+			labels[i] = dialedHost(label)
 		}
 	}
-	return nil
+	return hostRegexp(strings.TrimSuffix(strings.ToLower(strings.Join(labels, ".")), "."))
 }
 
 // dialedHost is a host as the HTTP client dials it: mapped to ASCII as net/http maps it, so ｅｘａｍｐｌｅ。com is example.com, lowercased and without a trailing dot.
@@ -142,7 +157,7 @@ func (d *Denylist) Blocks(allowRule string) (Rule, bool) { return d.overTool(all
 
 func (e ruleEntry) namesTool(name string) bool {
 	switch {
-	case e.tool == name:
+	case e.tool == name, e.tool == BrowserFamily && IsBrowserTool(name):
 		return true
 	case e.toolGlob != nil:
 		return e.toolGlob.MatchString(name)
@@ -849,7 +864,8 @@ func unescapeLit(s string, quoted bool) string {
 
 // toolNames are piko's built-in tools, as rules name them.
 var toolNames = []string{
-	"ArchiveSession", "AskUserQuestion", "Bash", "BashOutput", "CronCreate", "CronDelete", "CronList", "EditFile",
+	"ArchiveSession", "AskUserQuestion", "Bash", "BashOutput", "Browser", "BrowserClose", "BrowserNavigate",
+	"BrowserOpen", "BrowserTabs", "CronCreate", "CronDelete", "CronList", "EditFile",
 	"ExitPlanMode", "GlobSearch", "GrepSearch", "KillShell", "Monitor", "NotebookEdit", "NotebookRead",
 	"NotebookRun", "ReadFile", "ScheduleWakeup", "SendMessage", "Skill", "Task", "TaskStop", "TodoWrite",
 	"WebFetch", "WriteFile", "create_goal", "get_goal", "update_goal",
@@ -881,6 +897,8 @@ func Unenforceable(raw string) string {
 		return "matches no call: piko can't read an MCP tool's input"
 	case e.tool == "WebFetch":
 		return "matches no call: a WebFetch rule names a host, as in WebFetch(domain:example.com)"
+	case strings.HasPrefix(e.tool, BrowserFamily):
+		return "matches no call: a browser rule names a site, as in Browser(domain:example.com)"
 	}
 	return "matches no call: piko can't read " + e.tool + "'s input"
 }
