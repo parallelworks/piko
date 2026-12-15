@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/parallelworks/piko/format"
+	"github.com/parallelworks/piko/internal/format"
 	"github.com/parallelworks/piko/serverapi"
 
 	"charm.land/bubbles/v2/key"
