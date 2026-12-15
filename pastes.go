@@ -18,6 +18,7 @@ import (
 
 	"github.com/parallelworks/foundation/problem"
 	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/atomicfile"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/tui"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -660,7 +661,7 @@ func rebaseTranscriptPastes(path string, dirs [][2]string) error {
 	if !rewrote {
 		return nil
 	}
-	return writeFileAtomic(path, bytes.Join(lines, []byte("\n")), 0o600)
+	return atomicfile.WriteFile(path, bytes.Join(lines, []byte("\n")), 0o600)
 }
 
 // userMessagePastes describes the pastes a transcript's user message shows.

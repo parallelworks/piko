@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/atomicfile"
 	"github.com/parallelworks/piko/owngit"
 	"github.com/rs/zerolog"
 )
@@ -210,7 +211,7 @@ func (w gitSwitchOffWriter) write(prefix, content string) (string, error) {
 	if existing, err := os.ReadFile(path); err == nil && string(existing) == content {
 		return path, nil
 	}
-	return path, writeFileAtomic(path, []byte(content), 0o600)
+	return path, atomicfile.WriteFile(path, []byte(content), 0o600)
 }
 
 // userPrograms copies the program settings of the user's config file at path, as gitProgramDefaults lists them, in order, with what its includes give: an include read in place, and a conditional one kept around a copy of its own, so git still decides it for each repository.

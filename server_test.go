@@ -1558,7 +1558,7 @@ func TestServerForkMidTurnEndsWithTheLastReply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	scratch := ".index.json" + writeTempMarker + "123"
+	scratch := ".index.json.pw-tmp-123"
 	if err := os.WriteFile(filepath.Join(dir, id, "checkpoints", scratch), []byte(`[{"id":"half-writ`), 0o600); err != nil {
 		t.Fatal(err)
 	}

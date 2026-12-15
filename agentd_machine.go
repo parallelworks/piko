@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/atomicfile"
 	"github.com/parallelworks/piko/tunnel"
 )
 
@@ -73,7 +74,7 @@ func saveMachineId(path, id string) error {
 	if err := appdirs.EnsureParent(path); err != nil {
 		return err
 	}
-	return writeFileAtomic(path, []byte(id+"\n"), 0o600)
+	return atomicfile.WriteFile(path, []byte(id+"\n"), 0o600)
 }
 
 // machineId is loadMachineId cached for the daemon's life; empty while the

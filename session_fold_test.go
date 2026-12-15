@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/atomicfile"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
@@ -175,7 +176,7 @@ func TestATranscriptReplacedByOneEndingTheSameIsReadWhole(t *testing.T) {
 		t.Fatal(err)
 	}
 	renamed := strings.Replace(string(was), `"name":"shard 12"`, `"name":"shard 13"`, 1)
-	if err := writeFileAtomic(path, []byte(renamed), 0o600); err != nil {
+	if err := atomicfile.WriteFile(path, []byte(renamed), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	listsAsReadWhole(t, id, "a file of the same length and end, renamed over it")

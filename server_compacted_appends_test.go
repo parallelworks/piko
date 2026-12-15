@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/atomicfile"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/stretchr/testify/assert"
@@ -233,7 +234,7 @@ func TestACompactedSessionsFileWrittenOverIsReadWholeAgain(t *testing.T) {
 	}
 	require.Contains(t, texts(), "prompt 3")
 
-	require.NoError(t, writeFileAtomic(path, grown(`"prompt 3"`, `"prompt three"`), 0o600))
+	require.NoError(t, atomicfile.WriteFile(path, grown(`"prompt 3"`, `"prompt three"`), 0o600))
 	assert.Contains(t, texts(), "prompt three", "a file renamed over it")
 
 	require.NoError(t, os.WriteFile(path, grown(`"prompt three"`, `"prompt 3!"`), 0o600))
@@ -241,7 +242,7 @@ func TestACompactedSessionsFileWrittenOverIsReadWholeAgain(t *testing.T) {
 
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
-	require.NoError(t, writeFileAtomic(path, bytes.Replace(data, []byte(`"prompt 3!"`), []byte(`"prompt 3?"`), 1), 0o600))
+	require.NoError(t, atomicfile.WriteFile(path, bytes.Replace(data, []byte(`"prompt 3!"`), []byte(`"prompt 3?"`), 1), 0o600))
 	assert.Contains(t, texts(), "prompt 3?", "a file rewritten to the size it had")
 
 	f, err := os.OpenFile(path, os.O_WRONLY, 0o600)

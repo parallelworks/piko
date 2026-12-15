@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/parallelworks/piko/hooks"
+	"github.com/parallelworks/piko/internal/atomicfile"
 	"github.com/parallelworks/piko/permissions"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/textutil"
@@ -778,7 +779,7 @@ func parseArgs[T any](raw json.RawMessage) (T, error) {
 
 // atomicWrite writes via temp-file rename; preserves permission bits because a
 // rename replaces the inode and would otherwise strip +x. The unique temp name
-// inside writeFileAtomic also keeps concurrent subagents writing one path from
+// inside atomicfile.WriteFile also keeps concurrent subagents writing one path from
 // truncating each other's in-flight temp, which a fixed suffix invited. Unique
 // names mean a killed write leaves a scratch file nothing overwrites, and the
 // session-store sweep never walks the user's workspace, so stale ones are
@@ -795,5 +796,5 @@ func atomicWrite(path string, data []byte) error {
 // atomicWriteMode is atomicWrite leaving path at perm whatever mode it had.
 func atomicWriteMode(path string, data []byte, perm os.FileMode) error {
 	reclaimStaleSiblingTemps(path)
-	return writeFileAtomic(path, data, perm)
+	return atomicfile.WriteFile(path, data, perm)
 }

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/hooks"
+	"github.com/parallelworks/piko/internal/atomicfile"
 	"github.com/parallelworks/piko/permissions"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
@@ -439,7 +440,7 @@ func copyPrivateTree(dst, src string) error {
 		if e.IsDir() {
 			return os.MkdirAll(target, 0o700)
 		}
-		if !e.Type().IsRegular() || isWriteTempName(e.Name()) {
+		if !e.Type().IsRegular() || atomicfile.IsTempName(e.Name()) {
 			return nil
 		}
 		data, err := os.ReadFile(path)

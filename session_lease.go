@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/atomicfile"
 	"github.com/parallelworks/piko/internal/process"
 	"github.com/parallelworks/piko/problems"
 )
@@ -347,7 +348,7 @@ func (h *HeldSessionLease) write() error {
 	if err != nil {
 		return fmt.Errorf("marshal lease: %w", err)
 	}
-	if err := writeFileAtomic(h.path, data, 0o600); err != nil {
+	if err := atomicfile.WriteFile(h.path, data, 0o600); err != nil {
 		return fmt.Errorf("publish lease: %w", err)
 	}
 	return nil
