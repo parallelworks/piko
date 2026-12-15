@@ -5455,11 +5455,11 @@ func (a *Agent) deliverBetweenRequests(notes []userNote, emit turnEmitter) {
 // takePendingNotes claims the notes waiting for the model, so none can be taken back while they're handed over.
 func (a *Agent) takePendingNotes() []userNote {
 	a.notesMu.Lock()
-	// Only a person directs the main session, which makes its turn theirs; a child's notes may be the main model's. Told while the
-	// direction still waits, as takePendingSubagentResults tells of the user's work.
-	if a.onUsersWork != nil && a.parentRoot == nil && len(a.pendingNotes) > 0 {
+	// A person's direction makes the turn waiting on it theirs once taken, not as it arrives: they may take it back first. Told
+	// while it still waits, as takePendingSubagentResults tells of the user's work.
+	if slices.ContainsFunc(a.pendingNotes, userNote.byPerson) {
 		a.notesMu.Unlock()
-		a.tookUsersWork()
+		a.subagentRoot().tookPersonsDirection(a)
 		a.notesMu.Lock()
 	}
 	notes := a.pendingNotes
@@ -5486,6 +5486,26 @@ func (a *Agent) tookUsersWork() {
 	if a.onUsersWork != nil {
 		a.onUsersWork()
 	}
+}
+
+// tookPersonsDirection makes the running turn the user's when it waits on agent, which took or left unread a person's direction.
+func (a *Agent) tookPersonsDirection(agent *Agent) {
+	if a.onUsersWork != nil && a.turnWaitsOn(agent) {
+		a.onUsersWork()
+	}
+}
+
+// personsDirectionWaits reports a person's direction that the running turn has yet to take, on the main session or a task it waits on.
+func (a *Agent) personsDirectionWaits() bool {
+	if a.hasPendingNotes() {
+		return true
+	}
+	a.subagentsMu.Lock()
+	children := slices.Collect(maps.Values(a.subagents))
+	a.subagentsMu.Unlock()
+	return slices.ContainsFunc(children, func(c *Agent) bool {
+		return c.takingDirection() && slices.ContainsFunc(c.pendingUserNotes(), userNote.byPerson) && a.turnWaitsOn(c)
+	})
 }
 
 func (a *Agent) deliverPendingUserNotes(emit turnEmitter) int {

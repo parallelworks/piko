@@ -231,7 +231,7 @@ func (n *attentionNotifier) turnEndedLocked(ls *liveSession, kind string, schedu
 			// it leaves the queue. Direction with no turn running to read it waits on you, so this end reports.
 			if current && settled && kind == attentionDone {
 				_, current = ls.agent.pendingWorkQuiet()
-				current = current && !(ls.turnActive && ls.agent.hasPendingNotes())
+				current = current && !(ls.turnActive && ls.agent.personsDirectionWaits())
 			}
 			id = ls.id
 			ls.mu.Unlock()

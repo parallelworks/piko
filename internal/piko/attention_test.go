@@ -184,7 +184,14 @@ func heldModelForEach(t *testing.T, prompts ...string) (url string, releases []f
 // which it holds until release once atLimit fires; it answers every other request at once.
 func stepLimitedModel(t *testing.T, prompt string) (url string, atLimit <-chan struct{}, release func()) {
 	t.Helper()
-	reached, held := make(chan struct{}, 1), make(chan struct{})
+	url, atLimit, release, _ = stepLimitedModelHolding(t, prompt, "")
+	return url, atLimit, release
+}
+
+// stepLimitedModelHolding is stepLimitedModel that also holds the requests carrying hold, when set, until releaseHold.
+func stepLimitedModelHolding(t *testing.T, prompt, hold string) (url string, atLimit <-chan struct{}, release, releaseHold func()) {
+	t.Helper()
+	reached, held, holding := make(chan struct{}, 1), make(chan struct{}), make(chan struct{})
 	var called atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
@@ -201,6 +208,8 @@ func stepLimitedModel(t *testing.T, prompt string) (url string, atLimit <-chan s
 			default:
 			}
 			<-held
+		case hold != "" && strings.Contains(string(body), hold):
+			<-holding
 		case strings.Contains(string(body), prompt) && strings.Contains(string(body), `"tools"`) && called.CompareAndSwap(false, true):
 			fmt.Fprint(w, sseCall(0, "call-1", "ListDir", "{}")+"data: [DONE]\n\n")
 			return
@@ -208,9 +217,10 @@ func stepLimitedModel(t *testing.T, prompt string) (url string, atLimit <-chan s
 		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"on it\"}}]}\n\ndata: [DONE]\n\n")
 	}))
 	t.Cleanup(srv.Close)
-	release = sync.OnceFunc(func() { close(held) })
+	release, releaseHold = sync.OnceFunc(func() { close(held) }), sync.OnceFunc(func() { close(holding) })
 	t.Cleanup(release)
-	return srv.URL, reached, release
+	t.Cleanup(releaseHold)
+	return srv.URL, reached, release, releaseHold
 }
 
 func awaitStepLimit(t *testing.T, atLimit <-chan struct{}) {
@@ -1240,13 +1250,94 @@ func TestAttentionCountsYourDirectionToAScheduledRunsTask(t *testing.T) {
 		}
 		noAttention(t, s, got)
 	})
+	t.Run("a foreground one pushes once, in place of your reply, when you leave as it takes yours", func(t *testing.T) {
+		var leave, awaitTaking, release func()
+		s, ls, got, endRun, endTask, returned := scheduledTask(t, false, func(ls *liveSession) {
+			leave = watchAttention(t, ls)
+			runTurn(t, ls)
+			awaitWaitingForWatchers(t, ls)
+			awaitTaking, release = holdTakingUsersWork(t, ls)
+		})
+		if _, delivered := ls.agent.DirectSubagent("task-1", "skip the vendored code"); !delivered {
+			t.Fatal("the direction did not reach the task")
+		}
+		endTask()
+		awaitTaking()
+		leave()
+		attentionSettled(t, s)
+		if len(got) > 0 {
+			t.Fatalf("pushed %+v while the run you directed still ran", <-got)
+		}
+		release()
+		awaitReturned(t, returned)
+		endRun()
+		waitTurnFlagCleared(t, ls)
+		if req := awaitAttention(t, got); req.Kind != attentionDone {
+			t.Fatalf("push = %+v, want the run you directed done", req)
+		}
+		noAttention(t, s, got)
+	})
+	t.Run("a foreground one you take back leaves the run quiet", func(t *testing.T) {
+		s, ls, got, endRun, endTask, returned := scheduledTask(t, false, nil)
+		id, delivered := ls.agent.DirectSubagent("task-1", "skip the vendored code")
+		if !delivered {
+			t.Fatal("the direction did not reach the task")
+		}
+		if taken := ls.agent.subagentById("task-1").withdrawUserNotes([]string{id}); len(taken) != 1 {
+			t.Fatal("the direction could not be taken back")
+		}
+		endTask()
+		awaitReturned(t, returned)
+		endRun()
+		waitTurnFlagCleared(t, ls)
+		noAttention(t, s, got)
+	})
+	// monitorNews leaves a monitor's events for the wake to deliver.
+	monitorNews := func(ls *liveSession) {
+		ls.agent.subagentsMu.Lock()
+		defer ls.agent.subagentsMu.Unlock()
+		ls.agent.pendingResults = append(ls.agent.pendingResults, subagentOutcome{id: "bash-1", description: "tail the log", monitorBatch: &monitorBatch{lines: []string{"ERROR disk full"}}})
+	}
+	t.Run("a foreground one of a monitor's wake that stops at its step limit with yours unread makes the wake's end push done", func(t *testing.T) {
+		url, atLimit, endTask, endRun := stepLimitedModelHolding(t, "inspect the logs", "the log has news")
+		s, _ := newTestServerFor(t, url)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		ls.agent.subagentMaxTurns = 1
+		monitorNews(ls)
+		if _, err := ls.submit(turnPrompt{text: "the log has news", wake: true, turnId: newTurnId()}); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Within(t, 10*time.Second, "the wake to start", ls.agent.takingDirection)
+		returned := make(chan struct{})
+		go func() {
+			defer close(returned)
+			if _, _, err := ls.agent.runSubagent(t.Context(), SubagentRequest{ID: "task-1", Description: "inspect the logs", Prompt: "inspect the logs"}); err != nil {
+				t.Error(err)
+			}
+		}()
+		awaitStepLimit(t, atLimit)
+		if _, delivered := ls.agent.DirectSubagent("task-1", "skip the vendored code"); !delivered {
+			t.Fatal("the direction did not reach the task")
+		}
+		endTask()
+		awaitReturned(t, returned)
+		if !ls.agent.subagentById("task-1").hasPendingNotes() {
+			t.Fatal("the task read the direction past its step limit")
+		}
+		endRun()
+		waitTurnFlagCleared(t, ls)
+		attentionSettled(t, s)
+		if len(got) != 1 {
+			t.Fatalf("pushed %d times, want the wake you directed done once", len(got))
+		}
+		if req := <-got; req.Kind != attentionDone {
+			t.Fatalf("push = %+v, want the wake you directed done", req)
+		}
+	})
 	t.Run("a foreground one of a monitor's wake makes the wake's end push done", func(t *testing.T) {
 		wake := turnPrompt{text: "the log has news", wake: true, turnId: newTurnId()}
-		s, ls, got, endRun, endTask, returned := taskDuring(t, wake, false, func(ls *liveSession) {
-			ls.agent.subagentsMu.Lock()
-			defer ls.agent.subagentsMu.Unlock()
-			ls.agent.pendingResults = append(ls.agent.pendingResults, subagentOutcome{id: "bash-1", description: "tail the log", monitorBatch: &monitorBatch{lines: []string{"ERROR disk full"}}})
-		})
+		s, ls, got, endRun, endTask, returned := taskDuring(t, wake, false, monitorNews)
 		if _, delivered := ls.agent.DirectSubagent("task-1", "skip the vendored code"); !delivered {
 			t.Fatal("the direction did not reach the task")
 		}

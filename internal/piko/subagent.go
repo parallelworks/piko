@@ -1303,12 +1303,16 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 	child.engine.SetRemoteTurn(child.spawnedRemotely || req.remote)
 	child.scheduledWork.Store(req.scheduled)
 	defer func() {
+		// A person's direction the task ends without reading waits on them, so its work is theirs, as if it had read it.
+		unread := slices.ContainsFunc(child.pendingUserNotes(), userNote.byPerson)
+		if unread {
+			root.tookPersonsDirection(child)
+		}
 		if req.resultRemote != nil {
 			*req.resultRemote = child.engine.RemoteTurn()
 		}
 		if req.resultScheduled != nil {
-			// A person's direction the task ends without reading waits on them, so its work is theirs, as if it had read it.
-			*req.resultScheduled = child.scheduledWork.Load() && !slices.ContainsFunc(child.pendingUserNotes(), userNote.byPerson)
+			*req.resultScheduled = child.scheduledWork.Load() && !unread
 		}
 		child.engine.SetRemoteTurn(child.spawnedRemotely)
 		// A turn the user prompts on the task later is theirs.
@@ -2143,10 +2147,6 @@ func (a *Agent) directSubagent(child *Agent, id string, note userNote) (noteID s
 	noteID, delivered = child.steer(note)
 	if !delivered {
 		return "", false
-	}
-	// A person's direction to a task the running turn waits on makes that turn theirs now, not when the task returns: they may leave first.
-	if a.onUsersWork != nil && note.byPerson() && a.turnWaitsOn(child) {
-		a.tookUsersWork()
 	}
 	a.emitSubagent(AgentStreamEvent{Type: "subagent_action", ID: id, Content: "received direction"})
 	return noteID, true
