@@ -19,7 +19,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/parallelworks/piko/builtinskills"
+	"github.com/parallelworks/piko/internal/builtinskills"
 	"github.com/parallelworks/piko/internal/skillmeta"
 	"github.com/parallelworks/piko/permissions"
 	"github.com/parallelworks/piko/settings"
