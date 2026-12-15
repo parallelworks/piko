@@ -26,6 +26,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/parallelworks/piko/host"
 	"github.com/parallelworks/piko/inference"
+	"github.com/parallelworks/piko/internal/process"
 	"github.com/parallelworks/piko/mcp"
 	"github.com/parallelworks/piko/permissions"
 	"github.com/parallelworks/piko/problems"
@@ -1519,7 +1520,7 @@ func (w *windowReopen) run(ctx context.Context) error {
 		return fmt.Errorf("could not find pw to reopen this window on %s: %w", w.version, err)
 	}
 	fmt.Printf("Reopening on pw %s.\n", w.version)
-	return reopenProcess(ctx, exe, append([]string{os.Args[0]}, w.args...), host.Current().Environ())
+	return process.Reopen(ctx, exe, append([]string{os.Args[0]}, w.args...), host.Current().Environ())
 }
 
 // reopenArgs resume the session the window leaves, or repeat its command line when that session is gone.

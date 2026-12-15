@@ -30,6 +30,7 @@ import (
 	"github.com/parallelworks/foundation/problem/humaproblem"
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/backend"
+	"github.com/parallelworks/piko/internal/process"
 	"github.com/parallelworks/piko/permissions"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
@@ -2142,7 +2143,7 @@ func listenDaemonSocket(ctx context.Context, socketPath string) (net.Listener, e
 	if err := removeStaleSocket(ctx, socketPath); err != nil {
 		return nil, err
 	}
-	restore := restrictiveUmask()
+	restore := process.RestrictiveUmask()
 	ln, err := (&net.ListenConfig{}).Listen(ctx, "unix", socketPath)
 	restore()
 	if err != nil {
@@ -2167,9 +2168,9 @@ func claimDaemonSocket(ctx context.Context, socketPath string) (net.Listener, fu
 	return ln, unlock, nil
 }
 
-// listenOwnerOnly binds a unix socket once sessions run, which the process-wide
-// restrictiveUmask would also clamp the files and subprocesses of; the
-// owner-only state dir covers the moment before the chmod.
+// listenOwnerOnly binds a Unix socket without changing the process-wide umask,
+// which would affect running sessions. The owner-only state directory protects
+// the socket until chmod runs.
 func listenOwnerOnly(ctx context.Context, path string) (net.Listener, error) {
 	ln, err := (&net.ListenConfig{}).Listen(ctx, "unix", path)
 	if err != nil {

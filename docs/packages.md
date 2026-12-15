@@ -36,13 +36,18 @@ embedding program, look in [`host`](../host) first.
 
 ## Extracting code from the root
 
-Moving whole files can introduce import cycles. For example, `NewToolRegistry` registers the
-cron tools, their scheduler queues work on a `liveSession`, and the agent persists the jobs.
-Moving the scheduler as a unit would pull those dependencies with it.
+Follow Go's [mixed library and command layout](https://go.dev/doc/modules/layout). Keep the
+importable `piko` API at the module root and the standalone executable in `cmd/piko`.
+Group private implementations by responsibility under `internal`, with tests beside the
+code they exercise. Import these packages directly rather than leaving private wrappers in
+`piko`. Keep integration tests with the callers that own the behavior.
 
-Instead, move one calculation at a time into a named `internal` package. Pass values in and
-return results; don't pass the agent or import the root. Move unit tests with the calculation
-and keep tests for host interaction and persistence at the call site.
+For example, [`internal/process`](../internal/process) owns the Unix and Windows implementations
+of process liveness, daemon launch settings, socket creation masks and terminal restart.
+The daemon decides when to start or hand off; session leases decide when to reclaim a holder.
+
+Where a whole move would introduce an import cycle, start with the part that can take values
+and return results without importing `piko`:
 
 1. **Cron timing:** `cronspec.Parse`, `Schedule.Next` and `cronspec.Jitter` take expressions, IDs
    and times. [Lint](../.golangci.yaml) limits this package to the standard library. The root

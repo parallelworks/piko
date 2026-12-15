@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/process"
 	"github.com/parallelworks/piko/problems"
 )
 
@@ -78,7 +79,7 @@ func (l *SessionLease) stale() bool {
 	if time.Since(l.HeartbeatAt) > leaseStaleAfter {
 		return true
 	}
-	return l.local() && !pidAlive(l.Pid)
+	return l.local() && !process.Alive(l.Pid)
 }
 
 // local reports whether the holder runs on this machine, where its pid means

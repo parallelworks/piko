@@ -16,6 +16,7 @@ import (
 
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/env"
+	"github.com/parallelworks/piko/internal/process"
 	"github.com/parallelworks/piko/serverapi"
 	"golang.org/x/sys/unix"
 )
@@ -175,7 +176,7 @@ func startSuccessor(ctx context.Context, exe string, ln net.Listener, aliases []
 	cmd.Stderr = logFile
 	cmd.Env = append(os.Environ(), env.DaemonTakeover+"="+takeoverValue(len(aliases)), env.DaemonHostKey+"="+hostKey())
 	cmd.ExtraFiles = append([]*os.File{sockets[0], readyW}, sockets[1:]...)
-	cmd.SysProcAttr = daemonSysProcAttr()
+	cmd.SysProcAttr = process.DaemonSysProcAttr()
 	err = cmd.Start()
 	readyW.Close()
 	if err != nil {
