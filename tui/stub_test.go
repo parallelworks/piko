@@ -157,7 +157,8 @@ type stubAgent struct {
 	slashPrompts       map[string]string
 	resolvedSkills     []string
 	slashValidationErr error
-	paletteCommands    []SlashCommandInfo     // returned by PaletteCommands
+	paletteCommands    []SlashCommandInfo // returned by PaletteCommands
+	branches           int
 	forks              []string               // captures ForkSession prompts
 	forkPastes         [][]serverapi.PasteRef // captures ForkSession pastes
 	forkResult         ForkResult             // returned by ForkSession
@@ -522,6 +523,10 @@ func (s *stubAgent) StartSession() (bool, error) {
 func (s *stubAgent) QueueMessage(text string, _ []serverapi.PasteRef) error {
 	s.handedOff = append(s.handedOff, text)
 	return nil
+}
+func (s *stubAgent) BranchSession() (ForkResult, error) {
+	s.branches++
+	return s.forkResult, s.forkErr
 }
 func (s *stubAgent) ForkSession(prompt string, pastes []serverapi.PasteRef) (ForkResult, error) {
 	s.forks = append(s.forks, prompt)
