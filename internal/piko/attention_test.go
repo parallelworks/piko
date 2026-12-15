@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -1057,9 +1058,41 @@ func TestAttentionCountsAChildsWorkAsItsOwn(t *testing.T) {
 			t.Fatal("the user's task's command counts as a scheduled run's, so its end would never notify the user")
 		}
 	})
+	t.Run("a command it moves in a turn you prompt after a scheduled run's task", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("send now tests need bash")
+		}
+		setTestHome(t)
+		printed := filepath.Join(t.TempDir(), "printed")
+		var called atomic.Bool
+		srv := httptest.NewServer(sseHandler(func(body string) (int, string) {
+			if strings.Contains(body, "build it") && called.CompareAndSwap(false, true) {
+				return http.StatusOK, sseBashCall(fmt.Sprintf("touch %q; sleep 30", printed))
+			}
+			return http.StatusOK, sseText("on it")
+		}))
+		t.Cleanup(srv.Close)
+		root := NewAgent(AgentConfig{Client: parallelworks.NewClient(srv.URL), Model: "m", Workspace: t.TempDir(), Mode: permissions.ModeBypass})
+		root.modelMetadataLoaded = true
+		t.Cleanup(func() { root.shellTasks.KillAllAndWait(t.Context()) })
+		root.scheduledWork.Store(true)
+		if _, _, err := root.runSubagent(t.Context(), SubagentRequest{ID: "task-1", Description: "check the deploy", Prompt: "check the deploy"}); err != nil {
+			t.Fatal(err)
+		}
+		root.scheduledWork.Store(false)
+		moveDuringTurn(t, root.subagentById("task-1"), root, printed)
+		task := root.shellTasks.Get("bash-1")
+		if task == nil {
+			t.Fatal("the command did not move to the main session's background commands")
+		}
+		if task.scheduled {
+			t.Fatal("the command of a turn you prompted counts as the scheduled run's, so its end would never notify you")
+		}
+	})
 	t.Run("a subagent it spawns", func(t *testing.T) {
+		url, release := heldModelFor(t, "inspect the logs")
 		root := NewAgent(AgentConfig{
-			Client: parallelworks.NewClient(newShellTurnServer(t).URL), Model: "glm-4.6",
+			Client: parallelworks.NewClient(url), Model: "glm-4.6",
 			Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits, MaxSubagentDepth: 2,
 		})
 		root.modelMetadataLoaded = true
@@ -1069,11 +1102,25 @@ func TestAttentionCountsAChildsWorkAsItsOwn(t *testing.T) {
 		child := root.subagentById("task-c")
 		// A scheduled run's task, still running once the user has the main session.
 		child.scheduledWork.Store(true)
-		if _, _, err := child.runSubagent(t.Context(), SubagentRequest{ID: "task-g", Description: "grandchild", Prompt: "p"}); err != nil {
-			t.Fatal(err)
+		returned := make(chan error, 1)
+		go func() {
+			_, _, err := child.runSubagent(t.Context(), SubagentRequest{ID: "task-g", Description: "grandchild", Prompt: "inspect the logs"})
+			returned <- err
+		}()
+		var grandchild *Agent
+		testwait.Within(t, 10*time.Second, "the subagent to run", func() bool {
+			grandchild = root.subagentById("task-g")
+			return grandchild != nil && grandchild.takingDirection()
+		})
+		if !grandchild.sendToMain("the logs are clean") {
+			t.Fatal("the subagent's message did not reach the session")
 		}
-		if !root.subagentById("task-g").scheduledWork.Load() {
+		if scheduled, _ := root.pendingWorkQuiet(); !scheduled {
 			t.Fatal("the scheduled run's task's subagent counts as the user's, so what it tells the session would notify the user")
+		}
+		release()
+		if err := <-returned; err != nil {
+			t.Fatal(err)
 		}
 	})
 }
@@ -1113,17 +1160,20 @@ func TestAttentionCountsASubtaskAsTheUsers(t *testing.T) {
 }
 
 func TestAttentionCountsYourDirectionToAScheduledRunsTask(t *testing.T) {
-	// scheduledTask has a scheduled run, held at the model, start a task held there too, as the run's Task call does.
-	scheduledTask := func(t *testing.T, background bool) (s *appServer, ls *liveSession, got <-chan attentionRequest, endRun, endTask func(), returned <-chan struct{}) {
+	// taskDuring has run, held at the model, start a task held there too, as the run's Task call does; before readies the session.
+	taskDuring := func(t *testing.T, run turnPrompt, background bool, before func(*liveSession)) (s *appServer, ls *liveSession, got <-chan attentionRequest, endRun, endTask func(), returned <-chan struct{}) {
 		t.Helper()
-		url, releases := heldModelForEach(t, "check the deploy", "inspect the logs")
+		url, releases := heldModelForEach(t, run.text, "inspect the logs")
 		s, _ = newTestServerFor(t, url)
 		got = recordAttention(s, 0)
 		ls = attentionSession(t, s, true)
-		if _, err := ls.submit(turnPrompt{text: "check the deploy", scheduleID: "sched-1", turnId: newTurnId()}); err != nil {
+		if before != nil {
+			before(ls)
+		}
+		if _, err := ls.submit(run); err != nil {
 			t.Fatal(err)
 		}
-		testwait.Within(t, 10*time.Second, "the scheduled run to start", ls.agent.takingDirection)
+		testwait.Within(t, 10*time.Second, "the run to start", ls.agent.takingDirection)
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
@@ -1137,6 +1187,10 @@ func TestAttentionCountsYourDirectionToAScheduledRunsTask(t *testing.T) {
 		})
 		return s, ls, got, releases[0], releases[1], done
 	}
+	scheduledTask := func(t *testing.T, background bool, before func(*liveSession)) (s *appServer, ls *liveSession, got <-chan attentionRequest, endRun, endTask func(), returned <-chan struct{}) {
+		t.Helper()
+		return taskDuring(t, turnPrompt{text: "check the deploy", scheduleID: "sched-1", turnId: newTurnId()}, background, before)
+	}
 	awaitReturned := func(t *testing.T, returned <-chan struct{}) {
 		t.Helper()
 		select {
@@ -1146,7 +1200,7 @@ func TestAttentionCountsYourDirectionToAScheduledRunsTask(t *testing.T) {
 		}
 	}
 	t.Run("a foreground one makes the run's end push done", func(t *testing.T) {
-		s, ls, got, endRun, endTask, returned := scheduledTask(t, false)
+		s, ls, got, endRun, endTask, returned := scheduledTask(t, false, nil)
 		if _, delivered := ls.agent.DirectSubagent("task-1", "skip the vendored code"); !delivered {
 			t.Fatal("the direction did not reach the task")
 		}
@@ -1161,6 +1215,81 @@ func TestAttentionCountsYourDirectionToAScheduledRunsTask(t *testing.T) {
 			t.Fatal("work the run starts after your direction to its task counts as the scheduled run's")
 		}
 		noAttention(t, s, got)
+	})
+	t.Run("a foreground one pushes once, in place of your reply, when you leave before it returns", func(t *testing.T) {
+		var leave func()
+		s, ls, got, endRun, endTask, returned := scheduledTask(t, false, func(ls *liveSession) {
+			leave = watchAttention(t, ls)
+			runTurn(t, ls)
+			awaitWaitingForWatchers(t, ls)
+		})
+		if _, delivered := ls.agent.DirectSubagent("task-1", "skip the vendored code"); !delivered {
+			t.Fatal("the direction did not reach the task")
+		}
+		leave()
+		attentionSettled(t, s)
+		if len(got) > 0 {
+			t.Fatalf("pushed %+v while the run you directed still ran", <-got)
+		}
+		endTask()
+		awaitReturned(t, returned)
+		endRun()
+		waitTurnFlagCleared(t, ls)
+		if req := awaitAttention(t, got); req.Kind != attentionDone {
+			t.Fatalf("push = %+v, want the run you directed done", req)
+		}
+		noAttention(t, s, got)
+	})
+	t.Run("a foreground one of a monitor's wake makes the wake's end push done", func(t *testing.T) {
+		wake := turnPrompt{text: "the log has news", wake: true, turnId: newTurnId()}
+		s, ls, got, endRun, endTask, returned := taskDuring(t, wake, false, func(ls *liveSession) {
+			ls.agent.subagentsMu.Lock()
+			defer ls.agent.subagentsMu.Unlock()
+			ls.agent.pendingResults = append(ls.agent.pendingResults, subagentOutcome{id: "bash-1", description: "tail the log", monitorBatch: &monitorBatch{lines: []string{"ERROR disk full"}}})
+		})
+		if _, delivered := ls.agent.DirectSubagent("task-1", "skip the vendored code"); !delivered {
+			t.Fatal("the direction did not reach the task")
+		}
+		endTask()
+		awaitReturned(t, returned)
+		endRun()
+		waitTurnFlagCleared(t, ls)
+		attentionSettled(t, s)
+		if len(got) != 1 {
+			t.Fatalf("pushed %d times, want the wake you directed done once", len(got))
+		}
+		if req := <-got; req.Kind != attentionDone {
+			t.Fatalf("push = %+v, want the wake you directed done", req)
+		}
+	})
+	t.Run("a background one that stops at its step limit with yours unread makes its result push done", func(t *testing.T) {
+		url, atLimit, release := stepLimitedModel(t, "inspect the logs")
+		s, _ := newTestServerFor(t, url)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		ls.agent.subagentMaxTurns = 1
+		// As a scheduled run leaves it once it starts the task.
+		ls.agent.scheduledWork.Store(true)
+		if _, _, err := ls.agent.runSubagent(t.Context(), SubagentRequest{ID: "task-1", Description: "inspect the logs", Prompt: "inspect the logs", Background: true}); err != nil {
+			t.Fatal(err)
+		}
+		awaitStepLimit(t, atLimit)
+		if _, delivered := ls.agent.DirectSubagent("task-1", "skip the vendored code"); !delivered {
+			t.Fatal("the direction did not reach the task")
+		}
+		release()
+		testwait.Within(t, 10*time.Second, "the task's result to be read", func() bool { return ls.agent.pendingBackgroundAgents() == 0 })
+		waitTurnFlagCleared(t, ls)
+		if !ls.agent.subagentById("task-1").hasPendingNotes() {
+			t.Fatal("the task read the direction past its step limit")
+		}
+		attentionSettled(t, s)
+		if len(got) != 1 {
+			t.Fatalf("pushed %d times, want the task's wake done once", len(got))
+		}
+		if req := <-got; req.Kind != attentionDone {
+			t.Fatalf("push = %+v, want the task's wake done", req)
+		}
 	})
 	for _, c := range []struct {
 		name   string
@@ -1177,7 +1306,7 @@ func TestAttentionCountsYourDirectionToAScheduledRunsTask(t *testing.T) {
 		}, 0},
 	} {
 		t.Run("direction to a background one: "+c.name, func(t *testing.T) {
-			s, ls, got, endRun, endTask, returned := scheduledTask(t, true)
+			s, ls, got, endRun, endTask, returned := scheduledTask(t, true, nil)
 			awaitReturned(t, returned)
 			endRun()
 			testwait.Within(t, 10*time.Second, "the scheduled run to end with its task still running", func() bool {

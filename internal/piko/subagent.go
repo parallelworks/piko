@@ -161,6 +161,19 @@ func (a *Agent) tookTaskOrigin(req SubagentRequest) {
 	}
 }
 
+// turnWaitsOn reports whether the main session's running turn waits on child: neither it nor any task above it runs in the
+// background or in a turn the user prompted on it.
+func (a *Agent) turnWaitsOn(child *Agent) bool {
+	a.subagentsMu.Lock()
+	defer a.subagentsMu.Unlock()
+	for c := child; c != nil && c != a; c = c.spawnedBy {
+		if a.backgroundRuns[c.taskId] || a.promptedCancels[c.taskId] != nil {
+			return false
+		}
+	}
+	return true
+}
+
 // Markers prefixed to model-authored prompts sent to a child, so the child (and
 // its transcript) can tell the main session's words from the user's own.
 const (
@@ -1294,9 +1307,12 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 			*req.resultRemote = child.engine.RemoteTurn()
 		}
 		if req.resultScheduled != nil {
-			*req.resultScheduled = child.scheduledWork.Load()
+			// A person's direction the task ends without reading waits on them, so its work is theirs, as if it had read it.
+			*req.resultScheduled = child.scheduledWork.Load() && !slices.ContainsFunc(child.pendingUserNotes(), userNote.byPerson)
 		}
 		child.engine.SetRemoteTurn(child.spawnedRemotely)
+		// A turn the user prompts on the task later is theirs.
+		child.scheduledWork.Store(false)
 	}()
 	childCtx, _ = child.withTurnWork(childCtx)
 	touch := func() {}
@@ -2127,6 +2143,10 @@ func (a *Agent) directSubagent(child *Agent, id string, note userNote) (noteID s
 	noteID, delivered = child.steer(note)
 	if !delivered {
 		return "", false
+	}
+	// A person's direction to a task the running turn waits on makes that turn theirs now, not when the task returns: they may leave first.
+	if a.onUsersWork != nil && note.byPerson() && a.turnWaitsOn(child) {
+		a.tookUsersWork()
 	}
 	a.emitSubagent(AgentStreamEvent{Type: "subagent_action", ID: id, Content: "received direction"})
 	return noteID, true
