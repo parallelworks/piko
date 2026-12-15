@@ -1636,6 +1636,20 @@ func eventClient(t *testing.T, ls *liveSession, evType string) string {
 	return ""
 }
 
+func TestRewindNamesTheAskingWindow(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	ls := rig.server.get(id)
+	checkpoint := checkpointEdits(t, ls.agent)
+	runner := rig.runner(t, id)
+	if _, err := runner.Rewind(t.Context(), checkpoint, serverapi.RewindConversation); err != nil {
+		t.Fatal(err)
+	}
+	if got := eventClient(t, ls, serverapi.EventHistoryChanged); got != runner.clientId {
+		t.Fatalf("history change named window %q, want the rewinding window %q", got, runner.clientId)
+	}
+}
+
 // The asking window already shows its /compact; other windows and a resume rebuild it from history.
 func TestCompactNamesTheAskingWindowAndRecordsTheInvocation(t *testing.T) {
 	rig := newClientTestRig(t)
@@ -2046,8 +2060,8 @@ func TestCancelledTurnStillEndsForWatchers(t *testing.T) {
 	ls.mu.Lock()
 	last := ls.events[len(ls.events)-1]
 	ls.mu.Unlock()
-	if last.Type != "done" || last.TurnId != "tn-early" {
-		t.Fatalf("last event = %+v, want a done for tn-early", last)
+	if last.Type != "done" || last.TurnId != "tn-early" || !last.Interrupted {
+		t.Fatalf("last event = %+v, want an interrupted done for tn-early", last)
 	}
 	if got := ls.status(); got != serverapi.SessionStatusIdle {
 		t.Fatalf("status = %q, want idle", got)
@@ -2601,6 +2615,9 @@ func TestForkMidTurnCopiesUpToTheLastReply(t *testing.T) {
 		}
 	}
 
+	if res, err := runner.BranchSession(); err == nil || res.Id != "" {
+		t.Fatalf("/branch during a turn = %+v, %v; want no partial copy", res, err)
+	}
 	res, err := runner.ForkSession("", nil)
 	if err != nil {
 		t.Fatal(err)

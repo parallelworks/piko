@@ -185,12 +185,16 @@ func AppendRetained(sessionId string, records ...SessionRetained) error {
 	if err != nil {
 		return err
 	}
+	return appendJSONL(path, retainedEntries(records)...)
+}
+
+func retainedEntries(records []SessionRetained) []any {
 	now := time.Now()
 	entries := make([]any, len(records))
 	for i := range records {
 		entries[i] = SessionMessage{Type: "retained_context", Retained: &records[i], Timestamp: now}
 	}
-	return appendJSONL(path, entries...)
+	return entries
 }
 
 // AppendDecision records who answered a tool call's approval.
@@ -287,6 +291,8 @@ func loadRetainedAsOf(sessionId string, asOf time.Time) (records []SessionRetain
 
 // SessionCompaction records when a compaction occurred.
 type SessionCompaction struct {
+	// On a timeline switch even the compacted prefix belongs to the incoming conversation.
+	ResetHistory  bool   `json:"resetHistory,omitempty"`
 	Summary       string `json:"summary"`
 	OriginalCount int    `json:"original_count"`
 	// Kept counts the messages after the summary that were already in the
@@ -785,6 +791,10 @@ func SaveSession(session *Session) error {
 // AppendMessagesBulk writes many messages in one file open, for seeding a
 // fork's inherited history without per-message open/close cycles.
 func AppendMessagesBulk(sessionId string, msgs []parallelworks.ChatMessage) error {
+	return appendMessagesAt(sessionId, msgs, nil)
+}
+
+func appendMessagesAt(sessionId string, msgs []parallelworks.ChatMessage, timestamps []time.Time) error {
 	path, err := sessionFilePath(sessionId)
 	if err != nil {
 		return err
@@ -792,12 +802,16 @@ func AppendMessagesBulk(sessionId string, msgs []parallelworks.ChatMessage) erro
 	entries := make([]any, len(msgs))
 	now := time.Now()
 	for i := range msgs {
+		at := now
+		if i < len(timestamps) {
+			at = timestamps[i]
+		}
 		entries[i] = SessionMessage{
 			Type:                  messageEntryType(msgs[i]),
 			DisplayKind:           messageDisplayKind(msgs[i]),
 			TurnId:                messageTerminalTurnId(msgs[i]),
 			Message:               &msgs[i],
-			Timestamp:             now,
+			Timestamp:             at,
 			SkillActivationMarker: skillActivationMessageMarker(msgs[i]),
 			SkillActivationName:   skillActivationMessageName(msgs[i]),
 			SkillActivations:      skillActivationMessageRecords(msgs[i]),
@@ -867,8 +881,25 @@ func appendReplyRecord(sessionId string, msg parallelworks.ChatMessage, replyID 
 // record-first order makes a partial write fail closed: resume ignores an
 // activation whose authenticated envelope never landed.
 func PersistCompaction(sessionId string, compacted []parallelworks.ChatMessage, marker SessionCompaction, activations []SessionSkillActivation) {
+	_ = persistHistory(sessionId, compacted, marker, activations, nil, nil)
+}
+
+func transcriptEntry(msg parallelworks.ChatMessage, originals []SessionMessage, i int) SessionMessage {
+	entry := messageEntry(msg, isCompactSummaryMessage(msg), skillActivationMessageMarker(msg), skillActivationMessageName(msg), skillInvocationMessageText(msg), "")
+	// A branch cuts child transcripts at the original message, not when the parent was restored.
+	if i < len(originals) && entry.DisplayKind == originals[i].DisplayKind && sameKeptMessage(entry, originals[i]) {
+		entry.Timestamp = originals[i].Timestamp
+	}
+	return entry
+}
+
+func persistHistory(sessionId string, compacted []parallelworks.ChatMessage, marker SessionCompaction, activations []SessionSkillActivation, original *savedTimeline, retained []SessionRetained) error {
 	if sessionId == "" {
-		return
+		return nil
+	}
+	path, err := sessionFilePath(sessionId)
+	if err != nil {
+		return err
 	}
 	kept := 0
 	for _, msg := range compacted {
@@ -877,19 +908,26 @@ func PersistCompaction(sessionId string, compacted []parallelworks.ChatMessage, 
 		}
 	}
 	marker.Kept = &kept
-	_ = AppendCompaction(sessionId, marker)
-	for _, act := range activations {
-		appendSkillActivation(sessionId, act)
-	}
-	for _, msg := range compacted {
-		if msg.Role == "system" {
-			continue
+	// A failed append must not leave a new retained set attached to the old history.
+	entries := append(retainedEntries(retained), SessionMessage{Type: "compaction", Compaction: &marker, Timestamp: time.Now()})
+	var originals []SessionMessage
+	if original != nil {
+		originals = original.Transcript
+		if marker.ResetHistory {
+			for _, entry := range original.Prefix {
+				entries = append(entries, entry)
+			}
 		}
-		_ = appendMessageEntry(
-			sessionId, msg, isCompactSummaryMessage(msg),
-			skillActivationMessageMarker(msg), skillActivationMessageName(msg), skillInvocationMessageText(msg), "",
-		)
 	}
+	for i := range activations {
+		entries = append(entries, SessionMessage{Type: "skill_activation", SkillActivation: &activations[i], Timestamp: time.Now()})
+	}
+	for i, msg := range dropLeadingSystem(compacted) {
+		if msg.Role != "system" {
+			entries = append(entries, transcriptEntry(msg, originals, i))
+		}
+	}
+	return appendJSONL(path, entries...)
 }
 
 // appendSkillActivation records a skill activation as a structured entry;
@@ -968,13 +1006,18 @@ func lastSessionHeader(sessionId string) (*Session, error) {
 // compactionLog keeps what each compaction took out of the live conversation, so a transcript still reads from the start.
 type compactionLog struct {
 	spans []compactedSpan
+	// A branch can resume inside an earlier span; ordinary readers only need its visible messages.
+	keepContext bool
+	reset       bool
 	// skip counts the opening summary and kept copies, which the last span already shows.
 	skip int
 }
 
 type compactedSpan struct {
-	messages []SessionMessage
-	marker   SessionCompaction
+	messages    []SessionMessage
+	marker      SessionCompaction
+	lead        []SessionMessage
+	activations []SessionSkillActivation
 }
 
 // readSessionEntries is loadSessionEntries that, given compacted, also fills it in.
@@ -1002,7 +1045,10 @@ func readSessionEntriesAsOf(sessionId string, compacted *compactionLog, asOf tim
 	if compacted != nil {
 		compacted.skip = p.settle(p.messages)
 	}
-	activations := latestActivationsPerName(p.activations)
+	activations := p.activations
+	if compacted == nil || !compacted.keepContext {
+		activations = latestActivationsPerName(activations)
+	}
 
 	session := p.session
 	if session == nil {
@@ -1142,6 +1188,9 @@ func (p *sessionParse) add(line []byte) {
 		// which fails closed: the skill just needs re-invoking.)
 		switch c := entry.Compaction; {
 		case p.compacted == nil || c == nil:
+		case c.ResetHistory:
+			p.compacted.spans, p.compacted.reset = nil, true
+			p.kept, p.keptFrom = 0, nil
 		case c.Summary == rewindCompaction:
 			// A rewind into what the last compaction kept takes those messages out of its span.
 			if c.Kept == nil || len(p.compacted.spans) == 0 {
@@ -1163,7 +1212,12 @@ func (p *sessionParse) add(line []byte) {
 				p.kept = *c.Kept
 			}
 		default:
-			p.compacted.spans = append(p.compacted.spans, compactedSpan{messages: p.messages[p.settle(p.messages):], marker: *c})
+			skip := p.settle(p.messages)
+			span := compactedSpan{messages: p.messages[skip:], marker: *c}
+			if p.compacted.keepContext {
+				span.lead, span.activations = p.messages[:skip], p.activations
+			}
+			p.compacted.spans = append(p.compacted.spans, span)
 			if c.Kept != nil {
 				p.kept, p.keptFrom = *c.Kept, nil
 			} else {
@@ -1442,6 +1496,18 @@ func entriesToMessages(entries []SessionMessage) []parallelworks.ChatMessage {
 }
 
 func entriesToTranscriptMessages(entries []SessionMessage) []parallelworks.ChatMessage {
+	return repairToolCallPairing(transcriptMessages(entries))
+}
+
+func timedTranscript(entries []SessionMessage) ([]parallelworks.ChatMessage, []time.Time) {
+	times := make([]time.Time, len(entries))
+	for i := range entries {
+		times[i] = entries[i].Timestamp
+	}
+	return repairToolCallPairingAt(transcriptMessages(entries), times)
+}
+
+func transcriptMessages(entries []SessionMessage) []parallelworks.ChatMessage {
 	messages := make([]parallelworks.ChatMessage, 0, len(entries))
 	for _, entry := range entries {
 		message := *entry.Message
@@ -1473,11 +1539,16 @@ func entriesToTranscriptMessages(entries []SessionMessage) []parallelworks.ChatM
 		markPasteRecords(&message, entry.Pastes)
 		messages = append(messages, message)
 	}
-	return repairToolCallPairing(messages)
+	return messages
 }
 
 // repairToolCallPairing drops unmatched tool calls and orphaned tool results left by a Ctrl+C interrupt, which would cause the API to reject every subsequent request.
 func repairToolCallPairing(messages []parallelworks.ChatMessage) []parallelworks.ChatMessage {
+	paired, _ := repairToolCallPairingAt(messages, nil)
+	return paired
+}
+
+func repairToolCallPairingAt(messages []parallelworks.ChatMessage, times []time.Time) ([]parallelworks.ChatMessage, []time.Time) {
 	answered := map[string]bool{}
 	for _, m := range messages {
 		if m.Role == "tool" && m.ToolCallID != nil && *m.ToolCallID != "" {
@@ -1496,19 +1567,27 @@ func repairToolCallPairing(messages []parallelworks.ChatMessage) []parallelworks
 					referenced[*tc.ID] = true
 				}
 			}
+			if len(kept) != len(m.ToolCalls) {
+				// Replaying the provider output would put the unmatched calls back.
+				m.ResponsesOutput = nil
+			}
 			m.ToolCalls = kept
 		}
 		pruned = append(pruned, m)
 	}
 
 	out := make([]parallelworks.ChatMessage, 0, len(pruned))
-	for _, m := range pruned {
+	kept := times[:0]
+	for i, m := range pruned {
 		if m.Role == "tool" && (m.ToolCallID == nil || !referenced[*m.ToolCallID]) {
 			continue
 		}
 		out = append(out, m)
+		if times != nil {
+			kept = append(kept, times[i])
+		}
 	}
-	return out
+	return out, kept
 }
 
 // summarizeSession parses one transcript into its listing summary. hidden

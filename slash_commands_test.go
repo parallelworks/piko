@@ -58,6 +58,19 @@ func fileAllowRules(t *testing.T, path string) []string {
 	return s.Rules("allow")
 }
 
+func TestBranchInCommandPalette(t *testing.T) {
+	agent := NewAgent(AgentConfig{})
+	if !slices.ContainsFunc(agent.PaletteCommands(), func(cmd serverapi.SlashCommand) bool {
+		return cmd.Name == "branch" && strings.Contains(cmd.Description, "switch")
+	}) || !claudeCommandSupported("branch") {
+		t.Fatal("/branch is missing from the command palette")
+	}
+	out, err := agent.HandleSlashCommand(t.Context(), "branch", "")
+	if err != nil || !strings.Contains(out, "interactive mode") {
+		t.Fatalf("noninteractive /branch = %q, %v", out, err)
+	}
+}
+
 func TestTheConversationKeepsOnlyBuiltInsWhoseRecordAResumeRebuilds(t *testing.T) {
 	var kept []string
 	for name := range SlashCommands() {

@@ -153,8 +153,8 @@ func TestRemoteRewindRestoresWorkspaceFiles(t *testing.T) {
 	if _, err := os.Stat(created); !os.IsNotExist(err) {
 		t.Fatalf("created file remains: %v", err)
 	}
-	if len(a.ConversationHistory()) != 0 || len(a.RewindCheckpoints()) != 0 {
-		t.Fatal("conversation was not rewound")
+	if points := a.RewindCheckpoints(); len(a.ConversationHistory()) != 0 || len(points) != 1 || !points[0].Timeline {
+		t.Fatal("expected only the saved timeline after rewind")
 	}
 }
 

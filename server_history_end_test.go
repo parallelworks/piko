@@ -49,6 +49,7 @@ func TestTheEndOfARemoteTranscriptIsReadWithoutTheRest(t *testing.T) {
 	assert.Equal(t, whole.History[at:], end.Tail.History)
 	assert.Equal(t, at, end.Tail.HistoryStart)
 	assert.Equal(t, serverapi.HistoryPrefix(whole.History[:at]), end.Tail.HistoryPrefix)
+	assert.Equal(t, serverapi.HistoryPrefix(whole.History), end.Tail.HistoryRevision)
 	assert.Equal(t, serverapi.Earlier(whole.History, at), end.Tail.Earlier)
 	require.NotNil(t, end.Tail.Earlier)
 	assert.Len(t, end.Tail.Earlier.Prompts, 1+at/2, "the prompts before the end")

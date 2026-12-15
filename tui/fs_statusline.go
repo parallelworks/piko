@@ -275,6 +275,8 @@ func (m FSModel) statusHint() string {
 		return exitArmedHint
 	case m.viewedChildWorking():
 		return m.queuedHint(empty)
+	case m.canUndoRewind():
+		return "alt+u undo rewind"
 	case empty:
 		return shortcutHint
 	}

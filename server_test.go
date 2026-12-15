@@ -35,12 +35,17 @@ func newTestServerFor(t testing.TB, modelURL string) (*appServer, *httptest.Serv
 	t.Helper()
 	setTestHome(t)
 	s := newAppServer(t.Context(), parallelworks.NewClient(modelURL), "test")
+	return s, startTestServer(t, s)
+}
+
+func startTestServer(t testing.TB, s *appServer) *httptest.Server {
+	t.Helper()
 	srv := httptest.NewServer(s.handler())
 	t.Cleanup(func() {
 		srv.Close()
 		s.shutdownAll("other")
 	})
-	return s, srv
+	return srv
 }
 
 // do sends one request and returns its status and payload, closing the body.
@@ -1561,7 +1566,11 @@ func TestServerForkMidTurnEndsWithTheLastReply(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	status, body := postJSON(t, srv.URL+"/v1/sessions/"+id+"/fork", nil)
+	status, body := postJSON(t, srv.URL+"/v1/sessions/"+id+"/fork", serverapi.ForkRequest{RequireIdle: true})
+	if status != http.StatusConflict {
+		t.Fatalf("branch mid-turn: status %d, body %s; want 409", status, body)
+	}
+	status, body = postJSON(t, srv.URL+"/v1/sessions/"+id+"/fork", nil)
 	if status != http.StatusOK {
 		t.Fatalf("fork mid-turn: status %d, body %s; want 200", status, body)
 	}

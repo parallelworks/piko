@@ -1,6 +1,6 @@
 //go:build !windows
 
-package piko
+package process
 
 import (
 	"context"
@@ -15,14 +15,14 @@ import (
 	"github.com/rs/zerolog"
 )
 
-// daemonSysProcAttr detaches the daemon into its own session so it survives
+// DaemonSysProcAttr detaches the daemon into its own session so it survives
 // the launching terminal.
-func daemonSysProcAttr() *syscall.SysProcAttr {
+func DaemonSysProcAttr() *syscall.SysProcAttr {
 	return &syscall.SysProcAttr{Setsid: true}
 }
 
-// daemonEnv adds the login shell's PATH entries, which a daemon `pw piko attach` starts over SSH lacks.
-func daemonEnv(ctx context.Context) []string {
+// DaemonEnv appends login PATH entries that may be missing when `pw piko attach` starts a daemon over SSH.
+func DaemonEnv(ctx context.Context) []string {
 	environ := os.Environ()
 	readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -37,5 +37,5 @@ func daemonEnv(ctx context.Context) []string {
 		return environ
 	}
 	path := strings.Join(append(current, missing...), string(os.PathListSeparator))
-	return mergeEnv(environ, func(name string) bool { return name == "PATH" }, map[string]string{"PATH": path})
+	return env.Merge(environ, func(name string) bool { return name == "PATH" }, map[string]string{"PATH": path})
 }

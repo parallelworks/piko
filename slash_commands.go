@@ -202,6 +202,12 @@ func SlashCommands() map[string]SlashCommand {
 			Usage:       "/upgrade",
 			Handler:     handleUpgradeOutsideTheDaemon,
 		},
+		"branch": {
+			Name:        "branch",
+			Description: "Copy this conversation into a new session and switch to it",
+			Usage:       "/branch",
+			Handler:     handleBranch,
+		},
 		"fork": {
 			Name:        "fork",
 			Description: "Continue a copy of this conversation in a new background session while you stay here",
@@ -240,7 +246,7 @@ func SlashCommands() map[string]SlashCommand {
 		},
 		"rewind": {
 			Name:        "rewind",
-			Description: "Restore code or conversation to an earlier prompt",
+			Description: "Restore code or conversation to an earlier prompt or switch to a saved timeline",
 			Usage:       "/rewind",
 			Handler:     handleRewind,
 		},
@@ -523,6 +529,10 @@ func handleRewind(_ context.Context, _ *Agent, _ string) (string, error) {
 // move the mode, answer with the plan, open an editor, or start the turn.
 func handlePlan(_ context.Context, _ *Agent, _ string) (string, error) {
 	return "", errors.New("/plan has its own route; POST /v1/sessions/{id}/plan")
+}
+
+func handleBranch(_ context.Context, _ *Agent, _ string) (string, error) {
+	return "Run /branch in interactive mode to switch to a copy of this session.", nil
 }
 
 // handleFork names where /fork runs: copying needs the daemon, which alone can

@@ -23,6 +23,7 @@ import (
 	"github.com/parallelworks/piko/claudecode"
 	"github.com/parallelworks/piko/hooks"
 	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/internal/prstatus"
 	"github.com/parallelworks/piko/permissions"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
@@ -97,7 +98,6 @@ type appServer struct {
 	previewsByRef     previewsByRef
 	transcripts       keptReads[savedTranscript]
 	compacted         keptReads[*compactedFile]
-	pullRequestStatus *pullRequestStatusCache
 	githubImages      *githubImages
 	ctx               context.Context
 	client            *parallelworks.Client
@@ -143,7 +143,7 @@ type appServer struct {
 	// lists tells /v1/events subscribers which sessions' listing changed.
 	lists listHub
 	// pullRequests looks up the state of the pull requests listed sessions link.
-	pullRequests *pullRequestWatcher
+	pullRequests *prstatus.Watcher
 
 	mu       sync.Mutex
 	sessions map[string]*liveSession
@@ -273,6 +273,10 @@ func (s *appServer) forgetUnload(id string) {
 }
 
 func newAppServer(ctx context.Context, client *parallelworks.Client, version string) *appServer {
+	return newAppServerWithPullRequestLookup(ctx, client, version, lookupPullRequestState)
+}
+
+func newAppServerWithPullRequestLookup(ctx context.Context, client *parallelworks.Client, version string, lookup func(context.Context, string) string) *appServer {
 	s := &appServer{
 		ctx:       ctx,
 		client:    client,
@@ -285,9 +289,8 @@ func newAppServer(ctx context.Context, client *parallelworks.Client, version str
 	}
 	s.lastActivity = time.Now().UnixNano()
 	s.refreshRemotePolicy()
-	s.pullRequestStatus = newPullRequestStatusCache(lookupPullRequestState)
+	s.pullRequests = prstatus.New(ctx, lookup, s.sharePullRequestStates)
 	s.githubImages = newGitHubImages(ghPullRequestBody, fetchSignedAttachment)
-	s.pullRequests = newPullRequestWatcher(ctx, s.pullRequestStatus.state, s.lists.notify)
 	s.claudeUsagePolicy = newClaudeUsagePolicy(s.sdkClient)
 	s.claudeUsage = newClaudeUsageCache(ctx, func(ctx context.Context, name string) claudeUsageRead {
 		return readClaudeAccountUsage(ctx, s.claudeUsagePolicy.allow, name)
@@ -2281,19 +2284,17 @@ func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelCauseF
 	// Emitted before expansion (which can run skill shell) so watchers show the
 	// message as it was typed, at the moment the turn starts. Auto-wake
 	// continuations have no text and echo nothing.
-	settle := func() {}
 	if p.text != "" {
 		shown := p.shown()
 		ev := serverapi.StreamEvent{Type: serverapi.EventUserMessage, TurnId: p.turnId, Content: shown, Pastes: resolvedPasteViews(pastes), Images: ls.agent.echoedImages.previews(p.images), Scheduled: scheduledRun(p.scheduleID)}
 		// Announced before the event is numbered: a detail read in between
 		// replays the event as a duplicate rather than missing the prompt.
-		settle = ls.agent.announcePrompt(serverapi.HistoryItem{Kind: "user", Text: shown, Pastes: ev.Pastes, Images: ev.Images, Scheduled: ev.Scheduled})
+		ls.agent.announcePrompt(serverapi.HistoryItem{Kind: "user", Text: shown, TurnId: ev.TurnId, Pastes: ev.Pastes, Images: ev.Images, Scheduled: ev.Scheduled})
 		ls.emit(ev)
 	}
 	text, records := ls.agent.expandTurnPastes(p.value(ctx), pastes)
 	ch := ls.beginTurnStream(withScheduledTurn(withResumedWait(withUnattendedTurn(withTurnLabel(ctx, p.label), p.unattended), p.resumeWait), p.scheduleID, p.label.text), text, records, p.images)
 	if ch == nil {
-		settle()
 		// A goal turn cancelled before the agent ran still owes its loop the
 		// check every other turn end arms.
 		ls.armGoalCheck()
@@ -2301,12 +2302,17 @@ func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelCauseF
 	}
 	signedOut := false
 	for msg := range ch {
-		if ev, ok := msg.(AgentStreamEvent); ok && ev.SignedOut {
-			signedOut = true
+		if ev, ok := msg.(AgentStreamEvent); ok {
+			signedOut = signedOut || ev.SignedOut
+			if ev.ID == "" && (ev.Type == "done" || ev.Type == "error") {
+				// A detail read past the terminal event must see only the history the turn kept.
+				ls.agent.settleAnnouncedPrompt(p.turnId)
+			}
 		}
 		ls.handleTurnMessage(msg, p.turnId)
 	}
-	settle()
+	// A stream can also close without sending a terminal event.
+	ls.agent.settleAnnouncedPrompt(p.turnId)
 	if signedOut && p.text != "" && p.scheduleID == "" && !p.unattended {
 		ls.mu.Lock()
 		ls.signedOut = &p
@@ -2342,10 +2348,11 @@ func (ls *liveSession) beginTurnStream(ctx context.Context, text string, pastes 
 		if !ls.closed && ls.agent.scheduledPrompt(ctx).id != "" {
 			ls.agent.recordDroppedPrompt(ctx, text, "", pastes, images)
 		}
+		ls.agent.settleAnnouncedPrompt(ls.turnId)
 		ls.turnCancel = nil
 		// Watchers saw the turn start and must see it end before the next one opens,
 		// as one reading the feed without turn ids ends whichever turn is open.
-		ls.emitEventLocked(serverapi.StreamEvent{Type: "done", TurnId: ls.turnId}, true)
+		ls.emitEventLocked(serverapi.StreamEvent{Type: "done", TurnId: ls.turnId, Interrupted: ctx.Err() != nil}, true)
 		if !ls.closed && len(ls.queued) > 0 {
 			next := ls.queued[0]
 			ls.queued = ls.queued[1:]

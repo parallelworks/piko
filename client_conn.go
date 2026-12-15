@@ -349,7 +349,7 @@ func (c *daemonConn) clear(ctx context.Context, id, client string) (string, erro
 
 func (c *daemonConn) rewindCheckpoints(ctx context.Context, id string) ([]serverapi.RewindCheckpoint, error) {
 	var out []serverapi.RewindCheckpoint
-	if err := c.call(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(id)+"/checkpoints", nil, &out); err != nil {
+	if err := c.call(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(id)+"/checkpoints?timelines=true", nil, &out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -397,10 +397,12 @@ func (c *daemonConn) approveReviewDenial(ctx context.Context, id, denialID strin
 	return c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/review-denials/"+url.PathEscape(denialID)+"/approve", nil, nil)
 }
 
-func (c *daemonConn) rewind(ctx context.Context, id, checkpointID string, mode serverapi.RewindMode) (*serverapi.RewindResponse, error) {
+func (c *daemonConn) rewind(ctx context.Context, id, checkpointID string, mode serverapi.RewindMode, client string) (*serverapi.RewindResponse, error) {
 	var out serverapi.RewindResponse
 	request := serverapi.RewindRequest{CheckpointId: checkpointID, Mode: mode}
-	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/rewind", request, &out); err != nil {
+	// Older daemons reject new body fields but ignore the window header.
+	header := http.Header{"X-Piko-Client": {client}}
+	if err := c.callWithHeader(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/rewind", header, request, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

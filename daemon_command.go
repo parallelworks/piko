@@ -21,6 +21,7 @@ import (
 
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/internal/process"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -652,8 +653,8 @@ func StartDaemon(ctx context.Context) (*serverapi.Status, error) {
 	cmd := exec.CommandContext(context.WithoutCancel(ctx), exe, daemonRunArgs()...)
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
-	cmd.Env = daemonEnv(ctx)
-	cmd.SysProcAttr = daemonSysProcAttr()
+	cmd.Env = process.DaemonEnv(ctx)
+	cmd.SysProcAttr = process.DaemonSysProcAttr()
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}

@@ -192,6 +192,9 @@ func (f *compactedFile) unchanged(file *os.File, parsed *maphash.Hash) bool {
 // show shows each span the file's last line left as it is for good, and the last as the file reads now.
 func (f *compactedFile) show() {
 	spans := f.log.spans
+	if f.log.reset {
+		f.settled, f.frozen, f.log.reset = nil, 0, false
+	}
 	for ; f.frozen < len(spans)-1; f.frozen++ {
 		f.settled = append(f.settled, spanHistory(spans[f.frozen], nil)...)
 		spans[f.frozen].messages = nil

@@ -109,20 +109,18 @@ type announcedPrompt struct {
 	held bool
 }
 
-// announcePrompt serves item in the history until settle, which leaves a later
-// turn's prompt alone.
-func (a *Agent) announcePrompt(item serverapi.HistoryItem) (settle func()) {
-	p := &announcedPrompt{item: item}
+func (a *Agent) announcePrompt(item serverapi.HistoryItem) {
 	a.messagesMu.Lock()
-	a.announced = p
+	a.announced = &announcedPrompt{item: item}
 	a.messagesMu.Unlock()
-	return func() {
-		a.messagesMu.Lock()
-		if a.announced == p {
-			a.announced = nil
-		}
-		a.messagesMu.Unlock()
+}
+
+func (a *Agent) settleAnnouncedPrompt(turnId string) {
+	a.messagesMu.Lock()
+	if a.announced != nil && a.announced.item.TurnId == turnId {
+		a.announced = nil
 	}
+	a.messagesMu.Unlock()
 }
 
 // holdAnnouncedLocked is called under messagesMu as the prompt enters or leaves the history, so a read sees it once.

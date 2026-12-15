@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/process"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/permissions"
 	"github.com/stretchr/testify/assert"
@@ -108,7 +109,7 @@ func TestNativeClaudeAgentTaskTiming(t *testing.T) {
 				require.NoError(t, readErr)
 				pid, parseErr := strconv.Atoi(strings.TrimSpace(string(data)))
 				require.NoError(t, parseErr)
-				testwait.For(t, "the stopped task's shell process", func() bool { return !pidAlive(pid) })
+				testwait.For(t, "the stopped task's shell process", func() bool { return !process.Alive(pid) })
 				pending := map[string]bool{}
 				for _, message := range child.Messages() {
 					for _, call := range message.ToolCalls {

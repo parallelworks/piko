@@ -30,6 +30,7 @@ import (
 	"github.com/parallelworks/foundation/problem/humaproblem"
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/backend"
+	"github.com/parallelworks/piko/internal/process"
 	"github.com/parallelworks/piko/permissions"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
@@ -347,6 +348,7 @@ func (s *appServer) daemonStatus() serverapi.Status {
 		SessionWorktreeLeave:    true,
 		ArchiveAfterTurn:        true,
 		ForkMidTurn:             true,
+		BranchMessages:          true,
 		SessionGroups:           true,
 		Directories:             true,
 		SubagentDismiss:         true,
@@ -433,7 +435,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 			slices.SortFunc(out, func(a, b serverapi.Session) int { return b.UpdatedAt.Compare(a.UpdatedAt) })
 		}
 		fillBranches(out)
-		s.pullRequests.watch(out)
+		s.pullRequests.Watch(out)
 		listed := &sessionsOutput{Status: http.StatusOK, Body: out}
 		if remote {
 			listed.DaemonStatus = new(serverapi.EncodeStatusHeader(s.daemonStatus()))
@@ -727,6 +729,15 @@ func (s *appServer) registerRoutes(api huma.API) {
 			return nil, mapSessionErr(err)
 		}
 		return &forkOutput{Body: out}, nil
+	})
+
+	huma.Post(api, "/v1/sessions/{id}/branch", func(ctx context.Context, input *branchInput) (*forkOutput, error) {
+		out, err := s.branchSession(input.Id, input.Body, input.RemoteUser != "")
+		if err != nil {
+			return nil, mapSessionErr(err)
+		}
+		s.lists.notify(out.Id)
+		return &forkOutput{Body: *out}, nil
 	})
 
 	huma.Delete(api, "/v1/sessions/{id}", func(ctx context.Context, input *deleteInput) (*struct{}, error) {
@@ -1101,7 +1112,8 @@ func (s *appServer) readTranscriptEnd(input *transcriptInput) (*serverapi.Sessio
 	at := serverapi.TailFrom(history, input.Tail, input.Since)
 	detail.History = withStartLines(history[at:], detail.Workspace)
 	detail.HistoryStart = at
-	detail.HistoryPrefix = serverapi.HistoryPrefix(history[:at])
+	prefixes := serverapi.HistoryPrefixes(history, at, len(history))
+	detail.HistoryPrefix, detail.HistoryRevision = prefixes[0], prefixes[1]
 	detail.Earlier = serverapi.Earlier(history, at)
 	if input.Previews == serverapi.PreviewsByRef {
 		s.leavePreviewsToRefs(input.Id, detail.History)
@@ -1201,6 +1213,11 @@ type forkInput struct {
 	RemoteUser string `header:"X-PW-User"`
 	// A pointer: huma requires a value-typed body whatever its required tag says.
 	Body *serverapi.ForkRequest
+}
+type branchInput struct {
+	Id         string `path:"id"`
+	RemoteUser string `header:"X-PW-User"`
+	Body       serverapi.BranchRequest
 }
 type forkOutput struct {
 	Body serverapi.ForkResponse
@@ -1390,6 +1407,7 @@ func (s *appServer) sessionDetail(id string) (*serverapi.SessionDetail, error) {
 func (s *appServer) sessionDetailWith(id string, withHistory bool) (*serverapi.SessionDetail, error) {
 	detail, err := s.sessionRead(id, withHistory)
 	if err == nil && withHistory {
+		detail.HistoryRevision = serverapi.HistoryPrefix(detail.History)
 		withStartLines(detail.History, detail.Workspace)
 	}
 	return detail, err
@@ -1438,7 +1456,7 @@ func (s *appServer) sessionRead(id string, withHistory bool) (*serverapi.Session
 	summary.View = readSessionView(id)
 	detail := &serverapi.SessionDetail{Session: s.wireSession(summary, ls, lease), ClaudeAccount: claudeAccount}
 	detail.Branch = workspaceBranch(cmp.Or(detail.Worktree, detail.Workspace))
-	s.pullRequests.watch([]serverapi.Session{detail.Session})
+	s.pullRequests.Watch([]serverapi.Session{detail.Session})
 	if ls != nil {
 		detail.ClaudeAccount = ls.agent.ClaudeAccount()
 		// Seq sampled before the history read: a turn finishing in between then
@@ -2142,7 +2160,7 @@ func listenDaemonSocket(ctx context.Context, socketPath string) (net.Listener, e
 	if err := removeStaleSocket(ctx, socketPath); err != nil {
 		return nil, err
 	}
-	restore := restrictiveUmask()
+	restore := process.RestrictiveUmask()
 	ln, err := (&net.ListenConfig{}).Listen(ctx, "unix", socketPath)
 	restore()
 	if err != nil {
@@ -2167,9 +2185,9 @@ func claimDaemonSocket(ctx context.Context, socketPath string) (net.Listener, fu
 	return ln, unlock, nil
 }
 
-// listenOwnerOnly binds a unix socket once sessions run, which the process-wide
-// restrictiveUmask would also clamp the files and subprocesses of; the
-// owner-only state dir covers the moment before the chmod.
+// listenOwnerOnly binds a Unix socket without changing the process-wide umask,
+// which would affect running sessions. The owner-only state directory protects
+// the socket until chmod runs.
 func listenOwnerOnly(ctx context.Context, path string) (net.Listener, error) {
 	ln, err := (&net.ListenConfig{}).Listen(ctx, "unix", path)
 	if err != nil {

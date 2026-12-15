@@ -17,7 +17,7 @@ import (
 )
 
 var everyBuiltinCommand = []string{
-	"add-dir", "agents", "allocation", "approve", "archive", "auth", "autocompact", "claude-code", "clear", "compact",
+	"add-dir", "agents", "allocation", "approve", "archive", "auth", "autocompact", "branch", "claude-code", "clear", "compact",
 	"cost", "diff", "effort", "fork", "goal", "help", "hooks", "loop", "mcp", "model", "permissions", "plan", "recap",
 	"remote-control", "rename", "resume", "retry", "rewind", "settings", "skills", "status", "subtask", "tasks", "upgrade",
 	"usage", "version", "web",
