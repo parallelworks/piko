@@ -18,6 +18,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/parallelworks/foundation/problem"
 	"github.com/parallelworks/piko/claudecode"
+	"github.com/parallelworks/piko/internal/claudeusage"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -187,7 +188,14 @@ func (s *appServer) readClaudeAccounts(ctx context.Context, namesOnly, cached, r
 			accounts[i] = serverapi.ClaudeAccount{Name: name}
 		}
 	} else {
-		accounts = s.claudeUsage.accounts(ctx, names, !cached, refresh)
+		reads := s.claudeUsage.cache.Accounts(ctx, names, !cached, refresh)
+		accounts = make([]serverapi.ClaudeAccount, len(reads))
+		for i, read := range reads {
+			accounts[i] = read.Account
+			if read.Err != nil {
+				accounts[i].Error, accounts[i].ErrorCode = read.Err.Error(), string(claudeUsageFailure(read.Err).Code)
+			}
+		}
 	}
 	for i := range accounts {
 		if remote && accounts[i].ErrorCode != "" {
@@ -255,9 +263,13 @@ func (s *appServer) moveClaudeAccountSessions(ctx context.Context, from, to, exc
 	return moved, nil
 }
 
-func readClaudeAccountUsage(ctx context.Context, policy claudecode.Policy, name string) claudeUsageRead {
-	read := claudeUsageRead{account: serverapi.ClaudeAccount{Name: name}}
-	entry := &read.account
+func formatClaudeAccountUsage(info *claudecode.UsageInfo) (string, error) {
+	return formatClaudeUsage(info, absoluteReset(time.Local))
+}
+
+func readClaudeAccountUsage(ctx context.Context, policy claudecode.Policy, name string) claudeusage.Read {
+	read := claudeusage.Read{Account: serverapi.ClaudeAccount{Name: name}}
+	entry := &read.Account
 	cfg, err := claudecode.AccountConfig(name, false)
 	cfg.Policy = policy
 	if err == nil {
@@ -270,10 +282,10 @@ func readClaudeAccountUsage(ctx context.Context, policy claudecode.Policy, name 
 		var usage *claudecode.UsageInfo
 		usage, err = claudecode.GetUsage(ctx, cfg)
 		if err == nil {
-			entry.Usage, err = formatClaudeUsage(usage, absoluteReset(time.Local))
+			entry.Usage, err = formatClaudeAccountUsage(usage)
 		}
 		if err == nil {
-			read.info = usage
+			read.Info = usage
 			for _, limit := range usage.RateLimits.Limits {
 				switch limit.Kind {
 				case "session":
@@ -298,10 +310,10 @@ func readClaudeAccountUsage(ctx context.Context, policy claudecode.Policy, name 
 	}
 	switch {
 	case errors.Is(err, claudecode.ErrNoUsageLimits):
-		read.noLimits = true
+		read.NoLimits = true
 		entry.Usage = serverapi.ClaudeUsageLimitsUnavailable
 	case err != nil:
-		read.err = err
+		read.Err = err
 		entry.SignInRequired = errors.Is(err, claudecode.ErrSignInRequired)
 	}
 	return read

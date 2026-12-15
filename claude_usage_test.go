@@ -8,11 +8,13 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/parallelworks/foundation/problem"
 	"github.com/parallelworks/piko/claudecode"
+	"github.com/parallelworks/piko/internal/claudeusage"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/stretchr/testify/require"
@@ -24,6 +26,22 @@ func TestClaudeUsageCommand(t *testing.T) {
 	rig := newClientTestRig(t)
 	installClaudeTestBinary(t)
 	t.Setenv("PW_CLAUDE_USAGE_JSON", claudeUsageFixture)
+	var staleClock atomic.Bool
+	release := make(chan struct{})
+	rig.server.claudeUsage.cache = claudeusage.New(rig.server.ctx, func(ctx context.Context, name string) claudeusage.Read {
+		if staleClock.Load() {
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		}
+		return readClaudeAccountUsage(ctx, rig.server.claudeUsagePolicy.allow, name)
+	}, formatClaudeAccountUsage, func() time.Time {
+		if staleClock.Load() {
+			return time.Now().Add(claudeusage.FreshFor)
+		}
+		return time.Now()
+	})
 	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/default"}, false, false)
 	if err != nil {
 		t.Fatal(err)
@@ -57,13 +75,9 @@ func TestClaudeUsageCommand(t *testing.T) {
 	if headerCopy(ls.agent).ClaudeSessionID != "" {
 		t.Fatal("usage query started a conversation")
 	}
-	cache, release := rig.server.claudeUsage, make(chan struct{})
-	cache.mu.Lock()
-	fetch := cache.fetch
-	cache.fetch = func(ctx context.Context, name string) claudeUsageRead { <-release; return fetch(ctx, name) }
-	cache.now = func() time.Time { return time.Now().Add(claudeUsageFresh) }
-	cache.mu.Unlock()
+	staleClock.Store(true)
 	stale, err := newDaemonConn(rig.dial).command(t.Context(), ls.id, "usage", "")
+	staleClock.Store(false)
 	close(release)
 	if err != nil || !stale.Refreshing || !stale.Cached {
 		t.Fatalf("a stale answer should say it comes from the cache the daemon is reading again: %+v %v", stale, err)
@@ -71,14 +85,11 @@ func TestClaudeUsageCommand(t *testing.T) {
 	if read, err := newDaemonConn(rig.dial).command(t.Context(), ls.id, "usage", "refresh"); err != nil || read.Refreshing {
 		t.Fatalf("a forced read should answer once the read in flight lands: %+v %v", read, err)
 	}
-	cache.mu.Lock()
-	cache.fetch, cache.now = fetch, time.Now
-	cache.mu.Unlock()
 	t.Setenv("PW_CLAUDE_USAGE_JSON", `{"rate_limits_available":true,"rate_limits":null}`)
 	if kept, err := newDaemonConn(rig.dial).command(t.Context(), ls.id, "usage", "refresh"); err != nil || !strings.Contains(kept.Output, "99.0% used") || kept.Note != "" {
 		t.Fatalf("an answer with no limits replaced the last ones: %+v %v", kept, err)
 	}
-	rig.server.claudeUsage.forget("default")
+	rig.server.claudeUsage.cache.Forget("default")
 	if none, err := newDaemonConn(rig.dial).command(t.Context(), ls.id, "usage", ""); err != nil || none.Note != serverapi.ClaudeUsageLimitsUnavailable || strings.Contains(none.Output, none.Note) || none.Usage == nil || len(none.Usage.Limits) != 0 {
 		t.Fatalf("with no limits known the route should carry the note apart from the output, and no limits: %+v %v", none, err)
 	}
@@ -105,7 +116,7 @@ func TestClaudeUsageAnswer(t *testing.T) {
 	leaky := errors.New("Claude Code exited without a get_usage response: sk-ant-secret in /Users/someone/.claude/.credentials.json")
 	for _, tc := range []struct {
 		name    string
-		read    claudeUsageRead
+		read    claudeusage.Read
 		want    []string
 		without []string
 		note    string
@@ -116,31 +127,31 @@ func TestClaudeUsageAnswer(t *testing.T) {
 	}{
 		{
 			name: "fresh",
-			read: claudeUsageRead{account: serverapi.ClaudeAccount{Name: "work", FetchedAt: new(now.Add(-10 * time.Second))}, info: &info},
+			read: claudeusage.Read{Account: serverapi.ClaudeAccount{Name: "work", FetchedAt: new(now.Add(-10 * time.Second))}, Info: &info},
 			want: []string{"Claude Code account: work\n\nProvider usage", "99.0% used\n  Resets in 2d 3h", "Weekly scoped limit (Fable)"},
 		},
 		{
 			name: "cached",
-			read: claudeUsageRead{account: serverapi.ClaudeAccount{Name: "work", FetchedAt: new(now.Add(-5 * time.Minute)), Refreshing: true}, info: &info},
+			read: claudeusage.Read{Account: serverapi.ClaudeAccount{Name: "work", FetchedAt: new(now.Add(-5 * time.Minute)), Refreshing: true}, Info: &info},
 			want: []string{"Claude Code account: work · 5m ago (refreshing)\n", "99.0% used"},
 		},
 		{
 			name:    "no limits known",
-			read:    claudeUsageRead{account: serverapi.ClaudeAccount{Name: "work", FetchedAt: new(now)}, noLimits: true},
+			read:    claudeusage.Read{Account: serverapi.ClaudeAccount{Name: "work", FetchedAt: new(now)}, NoLimits: true},
 			want:    []string{"Claude Code account: work"},
 			without: []string{"Provider usage", serverapi.ClaudeUsageLimitsUnavailable},
 			note:    serverapi.ClaudeUsageLimitsUnavailable,
 		},
 		{
 			name:   "failure on the computer",
-			read:   claudeUsageRead{account: serverapi.ClaudeAccount{Name: "work"}, err: outdated},
+			read:   claudeusage.Read{Account: serverapi.ClaudeAccount{Name: "work"}, Err: outdated},
 			status: http.StatusConflict,
 			code:   problems.ClaudeUpdateRequired.Code,
 			detail: outdated.Error(),
 		},
 		{
 			name:   "failure from the web",
-			read:   claudeUsageRead{account: serverapi.ClaudeAccount{Name: "work"}, err: outdated},
+			read:   claudeusage.Read{Account: serverapi.ClaudeAccount{Name: "work"}, Err: outdated},
 			remote: true,
 			status: http.StatusConflict,
 			code:   problems.ClaudeUpdateRequired.Code,
@@ -148,7 +159,7 @@ func TestClaudeUsageAnswer(t *testing.T) {
 		},
 		{
 			name:   "unknown failure from the web",
-			read:   claudeUsageRead{account: serverapi.ClaudeAccount{Name: "work"}, err: leaky},
+			read:   claudeusage.Read{Account: serverapi.ClaudeAccount{Name: "work"}, Err: leaky},
 			remote: true,
 			status: http.StatusBadGateway,
 			code:   problems.ClaudeUsageUnavailable.Code,
@@ -156,7 +167,7 @@ func TestClaudeUsageAnswer(t *testing.T) {
 		},
 		{
 			name:   "signed out",
-			read:   claudeUsageRead{account: serverapi.ClaudeAccount{Name: "work", SignInRequired: true}, err: claudecode.ErrSignInRequired},
+			read:   claudeusage.Read{Account: serverapi.ClaudeAccount{Name: "work", SignInRequired: true}, Err: claudecode.ErrSignInRequired},
 			remote: true,
 			status: http.StatusConflict,
 			code:   problems.ClaudeSignInRequired.Code,

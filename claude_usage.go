@@ -9,25 +9,29 @@ import (
 
 	"github.com/parallelworks/foundation/problem"
 	"github.com/parallelworks/piko/claudecode"
+	"github.com/parallelworks/piko/internal/claudeusage"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
+// claudeUsageCache keeps the daemon cache opaque in AgentConfig.
+type claudeUsageCache struct{ cache *claudeusage.Cache }
+
 // handleClaudeUsage answers from the daemon's usage cache, which the /claude-code panel shares; refresh waits for a new read.
 func handleClaudeUsage(ctx context.Context, agent *Agent, refresh bool) (string, error) {
 	name := claudecode.AccountName(agent.ClaudeAccount())
-	var read claudeUsageRead
+	var read claudeusage.Read
 	if agent.claudeUsage == nil {
 		read = readClaudeAccountUsage(ctx, claudePolicy(agent.currentClient()), name)
 	} else {
-		read = agent.claudeUsage.usage(ctx, name, refresh)
+		read = agent.claudeUsage.cache.Usage(ctx, name, refresh)
 	}
 	origin, local := ctx.Value(skillCommandOriginKey{}).(skillCommandOrigin)
 	text, note, err := formatClaudeUsageAnswer(read, time.Now(), !local || origin.remote)
 	// A caller with no place for a note gets it printed instead.
 	if answer := commandAnswer(ctx); answer != nil {
-		answer.Note, answer.Refreshing, answer.Cached = note, read.account.Refreshing, agent.claudeUsage != nil
+		answer.Note, answer.Refreshing, answer.Cached = note, read.Account.Refreshing, agent.claudeUsage != nil
 		if err == nil {
 			answer.Usage = claudeUsageReport(read)
 		}
@@ -37,24 +41,24 @@ func handleClaudeUsage(ctx context.Context, agent *Agent, refresh bool) (string,
 	return text, err
 }
 
-func formatClaudeUsageAnswer(read claudeUsageRead, now time.Time, remote bool) (text, note string, err error) {
-	account := read.account
-	if read.err != nil {
-		failure := claudeUsageFailure(read.err)
+func formatClaudeUsageAnswer(read claudeusage.Read, now time.Time, remote bool) (text, note string, err error) {
+	account := read.Account
+	if read.Err != nil {
+		failure := claudeUsageFailure(read.Err)
 		if !remote {
-			failure.Detail = read.err.Error()
+			failure.Detail = read.Err.Error()
 		}
-		return "", "", failure.WithCause(read.err)
+		return "", "", failure.WithCause(read.Err)
 	}
 	header := "Claude Code account: " + account.Name
-	if account.FetchedAt != nil && now.Sub(*account.FetchedAt) >= claudeUsageFresh {
+	if account.FetchedAt != nil && now.Sub(*account.FetchedAt) >= claudeusage.FreshFor {
 		header += " · " + serverapi.FormatUsageWait(now.Sub(*account.FetchedAt)) + " ago"
 	}
 	if account.Refreshing {
 		header += " (refreshing)"
 	}
-	if read.info != nil {
-		if text, err := formatClaudeUsage(read.info, relativeReset(now)); err == nil {
+	if read.Info != nil {
+		if text, err := formatClaudeUsage(read.Info, relativeReset(now)); err == nil {
 			return header + "\n\n" + text, "", nil
 		}
 	}
@@ -110,10 +114,10 @@ func commandAnswer(ctx context.Context) *serverapi.CommandResponse {
 }
 
 // claudeUsageReport is an account's limits as data, with none while Claude Code reports none.
-func claudeUsageReport(read claudeUsageRead) *serverapi.ProviderUsage {
-	report := &serverapi.ProviderUsage{Account: read.account.Name, Plan: read.account.Plan, FetchedAt: read.account.FetchedAt, Limits: []serverapi.UsageLimit{}}
-	if read.info != nil {
-		if usage, named, err := claudeProviderUsage(read.info); err == nil {
+func claudeUsageReport(read claudeusage.Read) *serverapi.ProviderUsage {
+	report := &serverapi.ProviderUsage{Account: read.Account.Name, Plan: read.Account.Plan, FetchedAt: read.Account.FetchedAt, Limits: []serverapi.UsageLimit{}}
+	if read.Info != nil {
+		if usage, named, err := claudeProviderUsage(read.Info); err == nil {
 			report.Limits = usageLimits(usage, named)
 		}
 	}
