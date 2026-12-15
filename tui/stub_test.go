@@ -377,6 +377,7 @@ func (s *stubAgent) EnableExistingRemoteControl() (serverapi.EnableExistingResul
 	return serverapi.EnableExistingResult{}, nil
 }
 func (s *stubAgent) SetRemoteStart(bool)        {}
+func (s *stubAgent) SetRemoteShell(bool)        {}
 func (s *stubAgent) CycleRemoteCeiling() string { return "accept-edits" }
 func (s *stubAgent) SetRemoteCeiling(string)    {}
 func (s *stubAgent) CyclePermissionMode(context.Context) string {
@@ -763,6 +764,7 @@ func (s *stubSettings) EnableExistingRemoteControl() (serverapi.EnableExistingRe
 	return s.enableExisting()
 }
 func (s *stubSettings) SetRemoteStart(v bool) { s.remote.RemoteStart = v }
+func (s *stubSettings) SetRemoteShell(v bool) { s.remote.RemoteShell = v }
 func (s *stubSettings) CycleRemoteCeiling() string {
 	s.ceilingCycles++
 	return s.remote.Ceiling

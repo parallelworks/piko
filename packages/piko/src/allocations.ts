@@ -30,6 +30,18 @@ export function aiAllocations<
   return allocationsForType(allocations, 'ai')
 }
 
+/** `allocations` as `defaultAllocation` chooses among them: those AI usage
+ *  can bill, each disabled while new usage cannot. */
+export function chatAllocations(
+  allocations: readonly Allocation[]
+): { name: string; total: number; disabled: boolean }[] {
+  return aiAllocations(allocations).map(a => ({
+    name: a.name,
+    total: a.total,
+    disabled: allocationProblem(a, false) !== null,
+  }))
+}
+
 /** An organization model, which the platform bills to an allocation; the
  *  gateway refuses one without it. */
 export function billsAllocation(model: string | null | undefined): boolean {

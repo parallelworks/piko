@@ -666,6 +666,7 @@ func (r *ClientRunner) RemoteControlStatus() tui.RemoteControlStatus {
 		URL:         state.RemoteURL,
 		NewSessions: state.RemotePolicy.NewSessions,
 		RemoteStart: state.RemotePolicy.Start,
+		RemoteShell: state.RemotePolicy.Shell,
 		Ceiling:     state.RemotePolicy.MaxPermissionMode,
 		Managed:     state.RemotePolicy.Managed,
 		Tunnel:      state.RemoteTunnel,
@@ -695,6 +696,9 @@ func (r *ClientRunner) SetRemoteControlNewSessions(enabled bool) {
 }
 func (r *ClientRunner) SetRemoteStart(enabled bool) {
 	r.patchRemotePolicy(serverapi.RemotePolicyPatch{Start: &enabled})
+}
+func (r *ClientRunner) SetRemoteShell(enabled bool) {
+	r.patchRemotePolicy(serverapi.RemotePolicyPatch{Shell: &enabled})
 }
 
 // acceptsMode reports whether the daemon takes mode; one older than this client may not know them all.

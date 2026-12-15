@@ -14,7 +14,7 @@ import (
 
 func introModel(t *testing.T, agent *stubAgent, seen func()) FSModel {
 	t.Helper()
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Banner: "piko", IntroducePiko: true, PikoIntroduced: seen})
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Banner: Banner{Note: "piko"}, IntroducePiko: true, PikoIntroduced: seen})
 	return sizedFS(t, m, 80, 24)
 }
 
@@ -213,7 +213,7 @@ func TestPikoIntroHidesTheTranscriptsImagesUnderIt(t *testing.T) {
 }
 
 func TestWindowWithoutTheIntroShowsNone(t *testing.T) {
-	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{}, Banner: "piko"}), 80, 24)
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{}, Banner: Banner{Note: "piko"}}), 80, 24)
 	if m.introShowing() || m.ExitPikoIntroduced() || strings.Contains(screenText(m), "pw code is now piko") {
 		t.Error("a window not asked to introduce piko showed the notice")
 	}

@@ -1,15 +1,12 @@
 package tui
 
 import (
-	"os"
 	"regexp"
 	"strings"
 
 	"charm.land/glamour/v2"
 	"charm.land/glamour/v2/ansi"
 	"charm.land/glamour/v2/styles"
-	"github.com/charmbracelet/colorprofile"
-	uv "github.com/charmbracelet/ultraviolet"
 	xansi "github.com/charmbracelet/x/ansi"
 )
 
@@ -27,25 +24,14 @@ var (
 // trailingPad strips glamour's per-line padding (individually ANSI-wrapped spaces that bleed into adjacent printed lines).
 var trailingPad = regexp.MustCompile(`(?:\x1b\[[0-9;]*m|[ \t])+$`)
 
-// DetectColorScheme reads the terminal's colors for the light/dark theme and the muted text color.
-// Call it once, before anything renders: styles built earlier keep the defaults.
-func DetectColorScheme() {
-	fg, bg := terminalColors(os.Stdin, os.Stdout)
-	mdDark = uv.BackgroundColorEvent{Color: bg}.IsDark()
-	if profile := colorprofile.Detect(os.Stdout, os.Environ()); profile >= colorprofile.ANSI256 {
-		setMutedColor(mutedColor(fg, bg, profile))
-	}
+// resetMarkdownRenderers drops renderers and renders made in the previous terminal colors.
+func resetMarkdownRenderers() {
+	clear(mdCache)
+	mdRenderer, thinkingRenderer = nil, nil
 }
 
-// bandSGR follows the terminal's background so the band never renders dark-on-dark.
-func bandSGR() string {
-	if mdDark {
-		return "\x1b[48;5;237m"
-	}
-	return "\x1b[48;5;253m"
-}
-
-// markdownStyle strips heading hash markers and the document margin from the built-in glamour theme.
+// markdownStyle strips heading hash markers and the document margin from the built-in glamour theme,
+// and takes its neutral colors from the terminal: body text in its foreground, rules in the muted color.
 func markdownStyle(dark bool) ansi.StyleConfig {
 	cfg := styles.LightStyleConfig
 	if dark {
@@ -59,6 +45,11 @@ func markdownStyle(dark bool) ansi.StyleConfig {
 	cfg.H6.Prefix = ""
 	zero := uint(0)
 	cfg.Document.Margin = &zero
+	cfg.Document.Color = nil
+	if mutedFg != nil {
+		muted := hexColor(mutedFg)
+		cfg.HorizontalRule.Color, cfg.ImageText.Color = &muted, &muted
+	}
 
 	// Inline code: color the word instead of glamour's padded background block,
 	// so a `code` span reads as part of its sentence.

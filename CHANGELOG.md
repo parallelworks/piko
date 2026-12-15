@@ -1,5 +1,51 @@
 # Changelog
 
+## [0.10.0](https://github.com/parallelworks/piko/compare/v0.9.1...v0.10.0) (2026-12-15)
+
+
+### ⚠ BREAKING CHANGES
+
+* **client:** each panel's calls load with the panel, not on every page ([#49](https://github.com/parallelworks/piko/issues/49))
+* internalize CLI formatting helpers ([#80](https://github.com/parallelworks/piko/issues/80))
+* internalize pod initialization ([#82](https://github.com/parallelworks/piko/issues/82))
+* internalize bundled skills ([#81](https://github.com/parallelworks/piko/issues/81))
+* internalize config path and JSON helpers ([#79](https://github.com/parallelworks/piko/issues/79))
+* move Piko implementation behind the embedding API ([#77](https://github.com/parallelworks/piko/issues/77))
+
+### Features
+
+* **chrome:** let piko use your Chrome in tab groups you can see and stop ([#29](https://github.com/parallelworks/piko/issues/29)) ([a5c1190](https://github.com/parallelworks/piko/commit/a5c11906e0d8206763071ee43529dff2c3e246fe))
+* **client:** keep image previews and upload progress through Send ([#76](https://github.com/parallelworks/piko/issues/76)) ([bb8685a](https://github.com/parallelworks/piko/commit/bb8685ac113f2d624d2d353f8ad2f4e73b231c15))
+* context usage in live session state, with a gauge for web clients ([#85](https://github.com/parallelworks/piko/issues/85)) ([fd5e991](https://github.com/parallelworks/piko/commit/fd5e991ccebfa4ef880ef8ba60bca40e31d15643))
+* inspect session hooks by event with /hooks ([#11](https://github.com/parallelworks/piko/issues/11)) ([3dc1ce2](https://github.com/parallelworks/piko/commit/3dc1ce2050350f1b532a8e35924457ba7a32f44a))
+* inspect session status, cost and provider limits with /status, /cost and /usage ([#12](https://github.com/parallelworks/piko/issues/12)) ([8f83a7d](https://github.com/parallelworks/piko/commit/8f83a7d52d6a6850f03564b0a8f4bb3804652a76))
+* **preview:** ! commands from the web run only on computers that allow them under /settings ([#62](https://github.com/parallelworks/piko/issues/62)) ([3f39a1b](https://github.com/parallelworks/piko/commit/3f39a1b8a1f0b1f1857e43034b14cef59fd3d00c))
+* **preview:** a session's delete and leave confirms name removing its worktree in every language ([#57](https://github.com/parallelworks/piko/issues/57)) ([6b65f60](https://github.com/parallelworks/piko/commit/6b65f6072d1bfd8621e37dd29316ce2133784275))
+* **preview:** words for the controls a host draws itself, such as Copy and Select text, in every language ([#55](https://github.com/parallelworks/piko/issues/55)) ([4cf5766](https://github.com/parallelworks/piko/commit/4cf5766056d2321de2dc1649606a139ead2ae14f))
+* undo rewinds, switch saved timelines and branch a session ([#61](https://github.com/parallelworks/piko/issues/61)) ([0083bf8](https://github.com/parallelworks/piko/commit/0083bf86b9b3ea0c72d5b152e7e80922d4c4d960))
+
+
+### Bug Fixes
+
+* **client:** Escape does not recall the first unread prompt ([#53](https://github.com/parallelworks/piko/issues/53)) ([6f2235d](https://github.com/parallelworks/piko/commit/6f2235d4accfa7f3ac0c26c4398954b7ccbf7925))
+* hosts whose API takes plan as a session's permission mode fail to type-check against the client ([#51](https://github.com/parallelworks/piko/issues/51)) ([d4d2ba6](https://github.com/parallelworks/piko/commit/d4d2ba6b4528cc23552b4d61910988025ab469d6))
+* **preview:** a session switched to your own provider's model announces an allocation it doesn't bill ([#58](https://github.com/parallelworks/piko/issues/58)) ([edf5971](https://github.com/parallelworks/piko/commit/edf5971564d0cd49af73e8d06ff51e686c3a6d99))
+* **tui:** colors don't follow a terminal theme switch ([#59](https://github.com/parallelworks/piko/issues/59)) ([9e90b80](https://github.com/parallelworks/piko/commit/9e90b809233a5df976a766d8a4ac5e6a49ac1c98))
+
+
+### Performance Improvements
+
+* **client:** each panel's calls load with the panel, not on every page ([#49](https://github.com/parallelworks/piko/issues/49)) ([0de927c](https://github.com/parallelworks/piko/commit/0de927cfc16855d947aabbd3855fbd9a95b178dd))
+
+
+### Code Refactoring
+
+* internalize bundled skills ([#81](https://github.com/parallelworks/piko/issues/81)) ([f7feaf3](https://github.com/parallelworks/piko/commit/f7feaf36f0ba850f0b44797c86569140eb6e1d01))
+* internalize CLI formatting helpers ([#80](https://github.com/parallelworks/piko/issues/80)) ([b4d780a](https://github.com/parallelworks/piko/commit/b4d780afff66ca0039218f025f07e2417343833c))
+* internalize config path and JSON helpers ([#79](https://github.com/parallelworks/piko/issues/79)) ([d65dbde](https://github.com/parallelworks/piko/commit/d65dbde0b55145736af763a977a203dd5c5c358c))
+* internalize pod initialization ([#82](https://github.com/parallelworks/piko/issues/82)) ([d6a05f8](https://github.com/parallelworks/piko/commit/d6a05f8c0d05af6d3e5b949af7b328c68ec4e3c8))
+* move Piko implementation behind the embedding API ([#77](https://github.com/parallelworks/piko/issues/77)) ([c24d45a](https://github.com/parallelworks/piko/commit/c24d45a23e54ebf528ea9a2caf9cc3551234ebf7))
+
 ## [0.9.1](https://github.com/parallelworks/piko/compare/v0.9.0...v0.9.1) (2026-12-14)
 
 

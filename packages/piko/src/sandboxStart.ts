@@ -1,6 +1,7 @@
 import type { EffortLevel, PermissionMode } from '@parallelworks/ui/ai/headless'
 import { useState } from 'react'
 import type { useFormatter } from 'use-intl'
+import { billsAllocation } from './allocations'
 import type { Schemas } from './apiClient'
 import { slashAction } from './command'
 import type { PwCodeApi } from './createPwCodeApi'
@@ -109,7 +110,9 @@ export function useSandboxStart({
       prompt: session.prompt,
       ...(choice.size ? { size: choice.size } : {}),
       ...(sources.length > 0 ? { sources } : {}),
-      ...(session.allocation ? { allocation: session.allocation } : {}),
+      ...(billsAllocation(session.model) && session.allocation
+        ? { allocation: session.allocation }
+        : {}),
       ...(session.effort ? { effort: session.effort } : {}),
       permissionMode: startWireMode(session.permissionMode),
     }

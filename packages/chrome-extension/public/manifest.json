@@ -1,0 +1,35 @@
+{
+  "manifest_version": 3,
+  "name": "Parallel Works",
+  "version": "0.1.0",
+  "description": "Lets piko, the Parallel Works coding agent, use this browser in tab groups you can see and stop.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA6qfTEFzIaCrgqzeEtkAWIui9SfByD3+SEvzbvQj3jiVTEDk1M4NtKF3X++6ZpqCL9eXwiE/+Hf1SBHC1Lc8Vo2ct8b3y/9IW+1Csv/NWt4M+Y3bA3JwEU2+p54MEQE/rWucRz7fBTviVj5BXwXZY9h0G7HHwKvxfVmyOWGy0CM+rbATaUhNbUmtp0TRiqPZqoYpBDLqpGt+tcuQxvpVUtD4TUnxAm/O2CHPyVe+gYhTKuM0KrIT7Wrn5e4/AwPjFEEjmafW9b4fuANo+A6hEQIc0Go36IL8liMYyv0mCGeQSTrjZEz8ltWOJLtTFQMXTRIgrrUyytCH6zsMKjNCXXwIDAQAB",
+  "minimum_chrome_version": "120",
+  "permissions": [
+    "debugger",
+    "nativeMessaging",
+    "tabs",
+    "tabGroups",
+    "scripting",
+    "storage",
+    "alarms",
+    "notifications",
+    "webNavigation",
+    "declarativeNetRequestWithHostAccess",
+    "offscreen",
+    "downloads",
+    "identity"
+  ],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": {
+    "default_popup": "popup.html",
+    "default_icon": { "16": "icons/16.png", "32": "icons/32.png" }
+  },
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  }
+}

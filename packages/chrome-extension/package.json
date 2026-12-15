@@ -1,0 +1,19 @@
+{
+  "name": "@parallelworks/piko-chrome-extension",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vite build && vite build -c vite.content.config.ts",
+    "check-types": "tsc --noEmit",
+    "test": "vitest run src/",
+    "test:browser": "pnpm build && vitest run test/",
+    "zip": "pnpm build && cd dist && rm -f ../piko-chrome-extension.zip && zip -qrX ../piko-chrome-extension.zip ."
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.3.10",
+    "@types/node": "^26.6.12",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2",
+    "vitest": "^5.1.2"
+  }
+}

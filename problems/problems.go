@@ -38,6 +38,8 @@ var (
 		"The session's owner has not turned remote control on for it. Run /rc on the machine hosting it.")
 	RemoteStartOff = define("remote_start_off", http.StatusForbidden, "Remote session start off",
 		"Starting sessions remotely is off on this machine. Run /rc setup in piko there to turn it on.")
+	RemoteShellOff = define("remote_shell_off", http.StatusForbidden, "Remote shell commands off",
+		"Running ! commands remotely is off on this machine. Turn on Allow remote shell commands under /settings in piko there.")
 	HostOnly = define("host_only", http.StatusForbidden, "Only on the hosting machine",
 		"Changing remote control, reauthenticating and stopping the daemon are only available on the machine hosting the session.")
 	MachineManaged = define("machine_managed", http.StatusForbidden, "Set by the machine's administrator",

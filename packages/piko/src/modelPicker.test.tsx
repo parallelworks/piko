@@ -384,6 +384,15 @@ describe('useModelPicker', () => {
     expect(result.current.allocation).toBeNull()
   })
 
+  it("shows no allocation for the reader's own or a shared provider's model, which bills none", () => {
+    for (const value of ['josh:local/qwen', 'ana:lab/llama']) {
+      const { result } = renderPicker({
+        model: { value, onChange: () => {} },
+      })
+      expect(result.current.allocation).toBeNull()
+    }
+  })
+
   it('names the model as the session does, else as its list does, else asks for one', async () => {
     expect(
       renderPicker({ names: { [gpt.id]: 'GPT-5 (session)' } }).result.current

@@ -34,6 +34,12 @@ translator, since that function decides what piko says. A web-only reason
 covers the one line under it, so a hook that navigates still can't hold the
 checks and the request beside the navigation.
 
+A panel's calls get a builder of their own, such as `createPwCodeHooksApi`,
+which takes the API `createPwCodeApi` returns, and the panel's hook takes only
+that builder's API. A host builds it in the module that draws the panel, so a
+page without the panel loads none of it, and `createPwCodeApi` holds only
+what the pages of a session share.
+
 Code moves here only when it runs the same in every host:
 
 - The host owns its API client and its sockets. Requests go through the

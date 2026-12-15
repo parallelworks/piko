@@ -15,6 +15,7 @@ import type { PwCodeApi } from './createPwCodeApi'
 import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
 import type { PwCodePanelTab } from './panels'
 import { isoMillis } from './session'
+import { tokenCount } from './wording'
 
 type CommandOutput = Schemas['AgentCommandOutput']
 type SessionUsage = Schemas['SessionUsage']
@@ -139,14 +140,6 @@ function percentOf(part: number, whole: number): number {
   return Math.min(100, Math.max(0, (part / whole) * 100))
 }
 
-function tokens({ t, format }: Words, count: number, estimated = false) {
-  const value = format.number(count, {
-    notation: 'compact',
-    maximumFractionDigits: 1,
-  })
-  return estimated ? t('statusPanel.approx', { value }) : value
-}
-
 /** A fact named by the messages' `fact` select. */
 function fact(
   w: Words,
@@ -211,7 +204,7 @@ function mcpItem(
 }
 
 function contextItem(u: SessionUsage, w: Words): PwCodeStatusItem {
-  const used = tokens(w, u.contextTokens, u.contextEstimated)
+  const used = tokenCount(w, u.contextTokens, u.contextEstimated)
   if (!u.contextLimit) {
     return fact(w, 'context', used)
   }
@@ -220,7 +213,7 @@ function contextItem(u: SessionUsage, w: Words): PwCodeStatusItem {
     'context',
     w.t('statusPanel.ofTotal', {
       used,
-      total: tokens(w, u.contextLimit, u.contextLimitEstimated),
+      total: tokenCount(w, u.contextLimit, u.contextLimitEstimated),
     }),
     { used: percentOf(u.contextTokens, u.contextLimit) }
   )
@@ -343,8 +336,8 @@ function activitySection(
         w,
         'tokens',
         w.t('statusPanel.tokens', {
-          input: tokens(w, u.inputTokens, u.estimated),
-          output: tokens(w, u.outputTokens, u.estimated),
+          input: tokenCount(w, u.inputTokens, u.estimated),
+          output: tokenCount(w, u.outputTokens, u.estimated),
         })
       ),
       r.backgroundCommands
@@ -357,7 +350,7 @@ function activitySection(
 
 function costSection(u: SessionUsage, w: Words): PwCodeStatusSection {
   const { t, format } = w
-  const input = tokens(w, u.inputTokens, u.estimated)
+  const input = tokenCount(w, u.inputTokens, u.estimated)
   return {
     id: 'cost',
     title: t('statusPanel.section', { section: 'cost' }),
@@ -368,11 +361,11 @@ function costSection(u: SessionUsage, w: Words): PwCodeStatusSection {
         u.cachedTokens
           ? t('statusPanel.withCached', {
               tokens: input,
-              cached: tokens(w, u.cachedTokens),
+              cached: tokenCount(w, u.cachedTokens),
             })
           : input
       ),
-      fact(w, 'output', tokens(w, u.outputTokens, u.estimated)),
+      fact(w, 'output', tokenCount(w, u.outputTokens, u.estimated)),
       fact(w, 'turns', format.number(u.turns)),
       u.cost
         ? fact(
