@@ -474,3 +474,37 @@ func TestARewindAndItsUndoKeepEveryReplysName(t *testing.T) {
 		require.Equal(t, last, id, "the feed and a read draw the turn after the undo in the reply the restored history ends with")
 	}
 }
+
+// A branch copies each item it keeps under the name it had, so a reader of the copy draws the rows above the branch
+// point as the session it came from did.
+func TestABranchKeepsTheNameOfEveryReplyItCopies(t *testing.T) {
+	s := newReplySession(t)
+	s.submit(turnPrompt{text: "map the routes"})
+	s.wake("task-1")
+	s.submit(turnPrompt{text: "now the docs"})
+	detail, err := s.ls.server.sessionDetail(s.ls.id)
+	require.NoError(t, err)
+	names := replyNames(t, s.ls)
+	second := slices.IndexFunc(detail.History, func(item serverapi.HistoryItem) bool {
+		return item.Kind == "user" && item.Text == "now the docs"
+	})
+	require.Greater(t, second, 1)
+	point := slices.IndexFunc(detail.History, func(item serverapi.HistoryItem) bool { return item.Kind == "assistant" })
+	require.GreaterOrEqual(t, point, 0)
+
+	for _, cut := range []struct {
+		kind string
+		at   int
+		kept int
+	}{{"assistant", point, point + 1}, {"user", second, second}} {
+		copied, err := s.ls.server.branchSession(s.ls.id, serverapi.BranchRequest{HistoryIndex: cut.at, Kind: cut.kind, ExpectedTotal: len(detail.History), HistoryRevision: detail.HistoryRevision}, false)
+		require.NoError(t, err)
+		branched, err := s.ls.server.sessionDetail(copied.Id)
+		require.NoError(t, err)
+		var got []string
+		for _, item := range branched.History {
+			got = append(got, item.Kind+" "+item.ReplyId+" "+item.MessageId)
+		}
+		require.Equal(t, names[:cut.kept], got, "a branch at the %s item %d", cut.kind, cut.at)
+	}
+}
