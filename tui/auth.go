@@ -54,7 +54,7 @@ var authPromptCmd = func(ctx context.Context, agent AgentRunner) tea.Cmd {
 	}
 	cmd := exec.Command(pw, PromptSecretCommand)
 	cmd.Stdout = &credential
-	return tea.ExecProcess(cmd, func(err error) tea.Msg {
+	return execProcess(cmd, func(err error) tea.Msg {
 		if promptWasCancelled(err) {
 			return authResultMsg{result: "Re-authentication cancelled."}
 		}

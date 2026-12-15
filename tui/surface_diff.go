@@ -133,6 +133,10 @@ func (t *diffTab) hint() string {
 }
 
 func (t *diffTab) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
+	if _, ok := msg.(fsReflowMsg); ok {
+		t.rendered = ""
+		return surfaceResult{}, nil
+	}
 	k, ok := msg.(tea.KeyPressMsg)
 	if !ok {
 		return surfaceResult{}, nil
