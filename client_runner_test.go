@@ -2046,8 +2046,8 @@ func TestCancelledTurnStillEndsForWatchers(t *testing.T) {
 	ls.mu.Lock()
 	last := ls.events[len(ls.events)-1]
 	ls.mu.Unlock()
-	if last.Type != "done" || last.TurnId != "tn-early" {
-		t.Fatalf("last event = %+v, want a done for tn-early", last)
+	if last.Type != "done" || last.TurnId != "tn-early" || !last.Interrupted {
+		t.Fatalf("last event = %+v, want an interrupted done for tn-early", last)
 	}
 	if got := ls.status(); got != serverapi.SessionStatusIdle {
 		t.Fatalf("status = %q, want idle", got)
