@@ -3120,6 +3120,16 @@ export interface components {
             /** @enum {string} */
             status: "running" | "checking" | "signed_in" | "failed" | "canceled" | "expired";
         };
+        ContextUsage: {
+            /** Format: int64 */
+            compactAt: number;
+            /** Format: int64 */
+            limit: number;
+            limitEstimated?: boolean;
+            /** Format: int64 */
+            tokens: number;
+            tokensEstimated?: boolean;
+        };
         ConversationResponse: {
             /** @description Currently active branch leaf ID */
             activeBranchId: string | null;
@@ -3570,6 +3580,7 @@ export interface components {
             /** Format: int64 */
             backgroundShells?: number;
             claudeAccount?: string;
+            context?: components["schemas"]["ContextUsage"];
             effectiveAllocation?: string;
             effectiveEffort?: string;
             effort?: string;

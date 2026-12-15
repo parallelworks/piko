@@ -297,6 +297,11 @@
       "sockets": "選択された Unix ソケットを許可。"
     }
   },
+  "contextGauge": {
+    "label": "コンテキスト使用率 {percent}",
+    "tokens": "{used} / {total} トークン",
+    "compacts": "{percent} に達すると自動で圧縮します"
+  },
   "machine": {
     "connected": "接続済み",
     "no_daemon": "piko 未実行",

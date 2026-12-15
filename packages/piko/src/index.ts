@@ -4,6 +4,7 @@ export type {
   PwCodeApprovalAnswer,
   PwCodeApprovalRequest,
   PwCodeAskOption,
+  PwCodeContextUsage,
   PwCodeGoalStatus,
   PwCodeHistoryItem,
   PwCodeHistoryKind,
@@ -245,6 +246,11 @@ export {
   offersBackground,
   type SlashDeps,
 } from './commandsApi'
+export {
+  type PwCodeContextGauge,
+  type PwCodeContextLevel,
+  useContextGauge,
+} from './contextGauge'
 export {
   goalElapsed,
   goalFacts,

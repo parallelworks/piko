@@ -1,3 +1,4 @@
+import type { useFormatter } from 'use-intl'
 import { isMachineDown, type PwCodeMachine } from './machine'
 import { nameToEmoji } from './emojiShortcodes'
 import type { PwCodeTranslator } from './messages'
@@ -11,6 +12,19 @@ import {
 import type { PwCodeSessionStatus } from './types'
 
 type Translate = PwCodeTranslator<'agents'>
+
+/** A token count, compact, marked when it is an estimate. */
+export function tokenCount(
+  { t, format }: { t: Translate; format: ReturnType<typeof useFormatter> },
+  count: number,
+  estimated = false
+): string {
+  const value = format.number(count, {
+    notation: 'compact',
+    maximumFractionDigits: 1,
+  })
+  return estimated ? t('statusPanel.approx', { value }) : value
+}
 
 /** How a prompt refers to an image sent with it: `[Image #1]`. */
 export const IMAGE_PLACEHOLDER = /\[Image #(\d+)\]/g
