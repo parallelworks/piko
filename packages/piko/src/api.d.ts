@@ -2988,6 +2988,7 @@ export interface components {
             planPath?: string;
             questions?: components["schemas"]["AskQuestion"][] | null;
             reason?: string;
+            replyId?: string;
             subagentId?: string;
             tool?: string;
         };

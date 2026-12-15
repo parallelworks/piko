@@ -830,7 +830,8 @@ type StreamEvent struct {
 	NoteId string `json:"noteId,omitempty"`
 	// MessageId is set on user_message and user_note, as the message's HistoryItem carries it.
 	MessageId string `json:"messageId,omitempty"`
-	// Before is set on a user_note or subagent_delivered as a turn begins: the MessageId of the prompt it is recorded ahead of.
+	// Before is set on a user_note, a subagent_delivered or an automatic compaction's notice as a turn begins: the
+	// MessageId of the prompt it is recorded ahead of.
 	Before string `json:"before,omitempty"`
 	// ReplyId is the reply the frame is drawn in; the turn's own frames name it only where it changes.
 	ReplyId string `json:"replyId,omitempty"`

@@ -5140,7 +5140,7 @@ type AgentStreamEvent struct {
 	Notice     string // on subagent_delivered: the notice the main conversation recorded
 	NoteID     string // on user_note and subagent_user_note: the id Steer gave the message
 	MessageID  string // on user_note: the id the note is recorded under
-	Before     string // on user_note and subagent_delivered: the prompt it is recorded ahead of, as a turn begins
+	Before     string // on user_note, subagent_delivered and an automatic compaction's notice: the prompt it is recorded ahead of, as a turn begins
 	ReplyID    string // on frames drawn in a reply: the reply, as its record names it
 	StartLine  int    // 1-based file line an EditFile hunk begins at; 0 = unknown
 	CallID     string // on tool_start, tool_update and tool_end: the tool call's id

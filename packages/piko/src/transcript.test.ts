@@ -1721,6 +1721,48 @@ describe('the names of the messages the daemon names', () => {
     ])
   })
 
+  it("keeps a subagent's request asked after a typed command, before its reply drew anything, above a prompt sent since", () => {
+    const status = item('user', {
+      text: '<command-input>/status</command-input>\n<command-stdout>Model: test</command-stdout>',
+      replyId: 'r_next',
+    })
+    const asked = { ...approval, replyId: 'r_next' }
+    const live = apply(read([...shippedRecord, status], { lastSeq: 3 }), [
+      ev(4, 'approval_request', { approval: asked, replyId: 'r_next' }),
+      ev(5, 'user_message', {
+        content: 'more',
+        turnId: 't2',
+        messageId: 'msg_q',
+      }),
+      ev(6, 'chunk', { content: 'Lo', turnId: 't2', replyId: 'msg_q' }),
+    ])
+    const reread = read(
+      [
+        ...shippedRecord,
+        status,
+        item('user', { text: 'more', messageId: 'msg_q', replyId: 'msg_q' }),
+        item('assistant', { text: 'Lo', replyId: 'msg_q', turnId: 't2' }),
+      ],
+      {
+        status: 'awaiting_approval',
+        turnId: 't2',
+        approvals: [asked],
+        replyId: 'msg_q',
+        lastSeq: 6,
+      }
+    )
+    expect(ids(live)).toEqual([
+      'u:msg_p',
+      'a:msg_p',
+      'h-u-3',
+      'a:r_next',
+      'u:msg_q',
+      'a:msg_q',
+    ])
+    expect(ids(reread)).toEqual(ids(live))
+    expect(kinds(reread)).toEqual(kinds(live))
+  })
+
   it("draws a ! run below the reply a read takes for one streaming while a subagent's request waits", () => {
     const waiting = read(shippedRecord, {
       status: 'awaiting_approval',
@@ -5675,6 +5717,39 @@ describe('subagentSessionDetail', () => {
         lastSeq: 40,
       })
     )
+    expect(pendingApprovals(seeded).map(p => p.id)).toEqual(['ap-1'])
+  })
+
+  it('draws an approval it waits on in its own reply, not under the main conversation’s', () => {
+    const asked = {
+      id: 'ap-1',
+      kind: 'confirm' as const,
+      createdAt: '2026-11-13T10:00:00Z',
+      command: 'git push',
+      subagentId: 'task-1',
+      replyId: 'msg_main',
+    }
+    const seeded = initialTranscript(
+      subagentSessionDetail({
+        id: 'task-1',
+        status: 'running',
+        approvals: [asked],
+        lastSeq: 40,
+      })
+    )
+    const own = subagentFrame(
+      ev(41, 'approval_request', { approval: asked, replyId: 'msg_main' }),
+      'task-1'
+    )
+    const live =
+      own && own !== 'refetch'
+        ? applyStreamEvent(
+            initialTranscript({ status: 'running', history: [] }),
+            own
+          ).state
+        : null
+    expect(live?.streaming?.id).not.toBe('a:msg_main')
+    expect(seeded.streaming?.id).not.toBe('a:msg_main')
     expect(pendingApprovals(seeded).map(p => p.id)).toEqual(['ap-1'])
   })
 })

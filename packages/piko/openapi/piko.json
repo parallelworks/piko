@@ -8965,6 +8965,9 @@
           "reason": {
             "type": "string"
           },
+          "replyId": {
+            "type": "string"
+          },
           "subagentId": {
             "type": "string"
           },

@@ -258,7 +258,7 @@ export interface PwCodeStreamEvent {
   turnId?: string
   /** On user_message and user_note: the id its history item carries too. */
   messageId?: string
-  /** On a user_note or subagent_delivered as a turn begins: the messageId of the prompt it is recorded ahead of. */
+  /** On a user_note, a subagent_delivered or an automatic compaction's notice as a turn begins: the messageId of the prompt it is recorded ahead of. */
   before?: string
   /** On a frame drawn in a reply, where it changes: the reply, as its history item names it. */
   replyId?: string

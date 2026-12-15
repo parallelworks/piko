@@ -1089,8 +1089,8 @@ function watched(seed: number) {
         joins('recap', { text: 'Shipped.' })
         return
       case 5:
-        // A background subagent's request, while its reply is drawn.
-        if (reply !== undefined) {
+        // A background subagent's request, in the reply drawn last or the one a command named after it.
+        if (reply !== undefined || next !== undefined) {
           approval({ subagentId: 'task-1' })
         }
         return
