@@ -404,11 +404,11 @@ func TestAWindowOpenedMidReplySeesItsStartedCalls(t *testing.T) {
 	ls.mu.Lock()
 	reply := ls.reply
 	ls.mu.Unlock()
-	history := reply.withStreamedReply(nil, 2, time.Now())
+	history := reply.withStreamedReply(nil, 2, time.Now(), "")
 	require.Len(t, history, 2)
 	require.Equal(t, "Reading it.", history[0].Text)
 	require.Equal(t, "a", history[1].CallId)
-	require.Empty(t, reply.withStreamedReply(nil, 3, time.Now()), "a saved reply showed twice")
+	require.Empty(t, reply.withStreamedReply(nil, 3, time.Now(), ""), "a saved reply showed twice")
 }
 
 // A delegated task starts while the reply streams, beside reads, and holds up no call after it.
@@ -575,7 +575,7 @@ func TestAWindowOpenedMidReplySeesFinishedResults(t *testing.T) {
 	ls.mu.Lock()
 	reply := ls.reply
 	ls.mu.Unlock()
-	history := reply.withStreamedReply(nil, 2, time.Now())
+	history := reply.withStreamedReply(nil, 2, time.Now(), "")
 	require.Len(t, history, 2)
 	require.Equal(t, serverapi.HistoryItem{Kind: "tool_result", Text: "package a", CallId: "a"}, history[1])
 }

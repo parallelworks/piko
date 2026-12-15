@@ -1605,6 +1605,213 @@ describe('the names of the messages the daemon names', () => {
     expect(liveSessionStatus('idle', asked)).toBe('awaiting_approval')
   })
 
+  it('keeps what a turn that goes on with the reply writes and takes back apart from the words before it, read before it streams or as it does', () => {
+    const woken = [
+      ev(4, 'turn_start', { turnId: 't2' }),
+      ev(5, 'chunk', { content: 'step', turnId: 't2' }),
+      ev(6, 'chunk', { content: ' two', turnId: 't2' }),
+      // A retried stream takes back only its own words.
+      ev(7, 'retract', { turnId: 't2' }),
+      ev(8, 'chunk', { content: 'step two', turnId: 't2' }),
+    ]
+    const running = {
+      status: 'running' as const,
+      turnId: 't2',
+      replyId: 'msg_p',
+    }
+    const texts = (state: TranscriptState) =>
+      (state.streaming?.parts ?? []).flatMap(p =>
+        p.kind === 'text' ? [p.text] : []
+      )
+    const live = apply(read(), [...shipped, ...woken])
+    expect(texts(live)).toEqual(['step one', 'step two'])
+    const before = apply(
+      read(shippedRecord, { ...running, lastSeq: 4 }),
+      woken.slice(1)
+    )
+    expect(texts(before)).toEqual(texts(live))
+    const streaming = item('assistant', {
+      text: 'step',
+      replyId: 'msg_p',
+      turnId: 't2',
+    })
+    const during = apply(
+      read([...shippedRecord, streaming], { ...running, lastSeq: 5 }),
+      woken.slice(2)
+    )
+    expect(texts(during)).toEqual(texts(live))
+    expect(ids(during)).toEqual(ids(live))
+  })
+
+  it("keeps a subagent's request waiting above a command run since in the reply its request named, read after read", () => {
+    const status = item('user', {
+      text: '<command-input>/status</command-input>\n<command-stdout>Model: test</command-stdout>',
+      replyId: 'r_next',
+    })
+    const live = apply(read(shippedRecord, { lastSeq: 3 }), [
+      ...shipped.slice(-1),
+      ev(4, 'approval_request', { approval, replyId: 'msg_p' }),
+    ])
+    const detail = {
+      status: 'awaiting_approval' as const,
+      approvals: [approval],
+      replyId: 'msg_p',
+      lastSeq: 4,
+    }
+    const reread = read([...shippedRecord, status], detail)
+    expect(ids(reread)).toEqual(['u:msg_p', 'a:msg_p', 'h-u-3'])
+    expect(reread.messages[1]?.parts).toEqual(live.messages[1]?.parts)
+    expect(ids(read([...shippedRecord, status], detail))).toEqual(ids(reread))
+    expect(pendingApprovals(reread).map(p => p.id)).toEqual(['ap1'])
+  })
+
+  it("keeps a subagent's waiting request in the reply it was asked in when read as a later turn streams, and the turn's words whole", () => {
+    const asked = { ...approval, replyId: 'msg_p' }
+    const words = ev(7, 'chunk', { content: 'oking', turnId: 't2' })
+    const texts = (state: TranscriptState) =>
+      [...state.messages, ...(state.streaming ? [state.streaming] : [])].map(
+        m => [
+          m.id,
+          ...(m.parts ?? []).map(p => ('text' in p ? p.text : p.kind)),
+        ]
+      )
+    const prompted = apply(
+      read(
+        [
+          ...shippedRecord,
+          item('user', { text: 'more', messageId: 'msg_q', replyId: 'msg_q' }),
+          item('assistant', { text: 'Lo', replyId: 'msg_q', turnId: 't2' }),
+        ],
+        {
+          status: 'awaiting_approval',
+          turnId: 't2',
+          approvals: [asked],
+          replyId: 'msg_q',
+          lastSeq: 6,
+        }
+      ),
+      [words]
+    )
+    expect(texts(prompted)).toEqual([
+      ['u:msg_p'],
+      ['a:msg_p', 'step one', 'approval'],
+      ['u:msg_q'],
+      ['a:msg_q', 'Looking'],
+    ])
+    // A wake goes on with the reply the request waits in: the words it streams go on below the request.
+    const woken = apply(
+      read(
+        [
+          ...shippedRecord,
+          item('assistant', { text: 'Lo', replyId: 'msg_p', turnId: 't2' }),
+        ],
+        {
+          status: 'awaiting_approval',
+          turnId: 't2',
+          approvals: [asked],
+          replyId: 'msg_p',
+          lastSeq: 6,
+        }
+      ),
+      [words]
+    )
+    expect(texts(woken)).toEqual([
+      ['u:msg_p'],
+      ['a:msg_p', 'step one', 'approval', 'Looking'],
+    ])
+  })
+
+  it("draws a ! run below the reply a read takes for one streaming while a subagent's request waits", () => {
+    const waiting = read(shippedRecord, {
+      status: 'awaiting_approval',
+      approvals: [{ ...approval, replyId: 'msg_p' }],
+      replyId: 'msg_p',
+      lastSeq: 3,
+    })
+    expect(waiting.streaming?.id).toBe('a:msg_p')
+    const ran = appendShellRun(waiting, 'ls', 'a', 'run_1')
+    expect(ids(ran)).toEqual(['u:msg_p', 'a:msg_p', 'a:run_1'])
+    expect(
+      ids(
+        read([
+          ...shippedRecord,
+          item('user', { text: ranLs, replyId: 'run_1' }),
+        ])
+      )
+    ).toEqual(ids(ran))
+  })
+
+  it("draws the line of a compaction a turn's first request forced in the reply it cut, above the turn's prompt, as a read does", () => {
+    const compacting = (cut: string, lastSeq: number) => [
+      ev(lastSeq + 1, 'user_message', {
+        content: 'and the tests',
+        turnId: 't2',
+        messageId: 'msg_q',
+      }),
+      ev(lastSeq + 2, 'notice', {
+        content: 'Compacted it',
+        recorded: true,
+        turnId: 't2',
+        replyId: cut,
+        before: 'msg_q',
+      }),
+      ev(lastSeq + 3, 'chunk', {
+        content: 'Done.',
+        turnId: 't2',
+        replyId: 'msg_q',
+      }),
+    ]
+    const recordedAfter = (cut: string) => [
+      item('compaction', { text: '# Sum', replyId: cut }),
+      item('user', {
+        text: 'and the tests',
+        messageId: 'msg_q',
+        replyId: 'msg_q',
+      }),
+      item('assistant', { text: 'Done.', replyId: 'msg_q' }),
+    ]
+    const options = {
+      compactionNotice: { command: 'Compacted', automatic: 'Compacted it' },
+    }
+    const parts = (state: TranscriptState) =>
+      [...state.messages, ...(state.streaming ? [state.streaming] : [])].map(
+        m => [m.id, m.parts?.map(p => ('text' in p ? p.text : p.kind))]
+      )
+    const status = item('user', {
+      text: '<command-input>/model small</command-input>\n<command-stdout>Model: small</command-stdout>',
+      replyId: 'r_next',
+    })
+    for (const [before, cut] of [
+      [shippedRecord, 'msg_p'],
+      [[...shippedRecord, status], 'r_next'],
+    ] as const) {
+      const lastSeq = 3
+      const live = apply(
+        initialTranscript(
+          {
+            status: 'idle',
+            history: [...before],
+            lastSeq,
+            replyId: 'msg_p',
+          },
+          options
+        ),
+        compacting(cut, lastSeq)
+      )
+      const reread = initialTranscript(
+        {
+          status: 'running',
+          turnId: 't2',
+          history: [...before, ...recordedAfter(cut)],
+          lastSeq: lastSeq + 3,
+          replyId: 'msg_q',
+        },
+        options
+      )
+      expect(parts(live), cut).toEqual(parts(reread))
+    }
+  })
+
   it("opens the reply a subagent's request names after a typed command, and goes on with it when a turn wakes", () => {
     const goal = item('goal_view', { toolName: '/goal', text: 'Goal: ship' })
     const before = [...shippedRecord, goal]

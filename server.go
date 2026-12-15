@@ -2942,6 +2942,9 @@ func (ls *liveSession) requestApproval(ctx context.Context, req serverapi.Approv
 func (ls *liveSession) awaitApproval(ctx context.Context, req serverapi.ApprovalRequest, done <-chan struct{}) (serverapi.ApprovalAnswer, bool, string) {
 	req.Id = newApprovalId()
 	req.CreatedAt = time.Now()
+	if ls.agent != nil {
+		req.ReplyId = ls.agent.frameReply()
+	}
 	pending := &pendingApproval{
 		req:         req,
 		answer:      make(chan serverapi.ApprovalAnswer, 1),
@@ -2949,10 +2952,6 @@ func (ls *liveSession) awaitApproval(ctx context.Context, req serverapi.Approval
 		selfCancels: done != nil,
 	}
 
-	var replyId string
-	if ls.agent != nil {
-		replyId = ls.agent.frameReply()
-	}
 	ls.mu.Lock()
 	if ls.closed {
 		ls.mu.Unlock()
@@ -2967,7 +2966,7 @@ func (ls *liveSession) awaitApproval(ctx context.Context, req serverapi.Approval
 		turnId = ls.turnId
 	}
 	// Numbered as it starts pending, so a read of the pending approvals at a cursor never holds one the feed past that cursor announces again.
-	ls.emitEventLocked(serverapi.StreamEvent{Type: serverapi.EventApprovalRequest, Approval: &req, TurnId: turnId, ReplyId: replyId}, true)
+	ls.emitEventLocked(serverapi.StreamEvent{Type: serverapi.EventApprovalRequest, Approval: &req, TurnId: turnId, ReplyId: req.ReplyId}, true)
 	ls.mu.Unlock()
 
 	viaAnswer := false
@@ -3120,7 +3119,8 @@ func (ls *liveSession) subagentDetail(subId string) (serverapi.SubagentDetail, b
 	detail.Subagent = subs[i]
 	detail.AwaitingApproval = len(detail.Approvals) > 0
 	live, replies := child.historyAfter(0)
-	detail.History = withStartLines(wireHistory(reply.withStreamedReply(live, replies, time.Now())), child.cwd())
+	// A reader names the turn a subagent runs by the subagent's own id.
+	detail.History = withStartLines(wireHistory(reply.withStreamedReply(live, replies, time.Now(), subId)), child.cwd())
 	return detail, true
 }
 

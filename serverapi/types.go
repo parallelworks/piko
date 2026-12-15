@@ -346,7 +346,8 @@ type HistoryItem struct {
 	ToolName string         `json:"toolName,omitempty"`
 	ToolArgs string         `json:"toolArgs,omitempty"`
 	FromMain bool           `json:"fromMain,omitempty"`
-	TurnId   string         `json:"turnId,omitempty"`
+	// TurnId names the turn an error or a stop ended, and, on the reply still streaming at a read, the turn streaming it.
+	TurnId string `json:"turnId,omitempty"`
 	// PlanBody is a plan_view record's plan as the file reads now. The daemon
 	// resolves it because the file is on its host, not the viewer's.
 	PlanBody string `json:"planBody,omitempty"`
@@ -1067,7 +1068,10 @@ type ApprovalRequest struct {
 	// to the right subagent card.
 	SubagentId string `json:"subagentId,omitempty"`
 	// CallId is the tool call a confirm or a question is for, which its decision names too.
-	CallId    string        `json:"callId,omitempty"`
+	CallId string `json:"callId,omitempty"`
+	// ReplyId is the main conversation's reply the request is drawn in, as its approval_request named it, so a read
+	// finding it still waiting draws it there.
+	ReplyId   string        `json:"replyId,omitempty"`
 	Mode      string        `json:"mode,omitempty"`
 	Questions []AskQuestion `json:"questions,omitempty"`
 	// Plan and PlanPath are set on plan-kind requests: the finished plan body

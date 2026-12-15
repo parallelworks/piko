@@ -193,17 +193,19 @@ const all = (state: TranscriptState) => [
 
 const unsplit = (id: string) => id.replace(/~+$/, '')
 
-/** The end of `items` from `at` as a machine answers it, idle or mid-turn. */
+/** The end of `items` from `at` as a machine answers it, idle or mid-turn, with what else `read` says. */
 const tail = (
   items: PwCodeHistoryItem[],
   at: number,
-  running: boolean
+  running: boolean,
+  read: Partial<PwCodeSessionDetail> = {}
 ): PwCodeSessionDetail => ({
   status: running ? 'running' : 'idle',
   ...(running ? { turnId: 'live' } : {}),
+  lastSeq: 50,
+  ...read,
   history: items.slice(at),
   historyStart: at,
-  lastSeq: 50,
 })
 
 /** The page of `items` from `start` up to `end`, as it is prepended to what follows it. */
@@ -220,11 +222,12 @@ const page = (items: PwCodeHistoryItem[], start: number, end: number) => ({
 function scrolledUp(
   items: PwCodeHistoryItem[],
   boundaries: number[],
-  running: boolean
+  running: boolean,
+  read: Partial<PwCodeSessionDetail> = {}
 ): TranscriptState {
   const starts = [0, ...boundaries]
   let state = initialTranscript(
-    tail(items, starts.at(-1) ?? 0, running),
+    tail(items, starts.at(-1) ?? 0, running, read),
     options
   )
   for (let i = starts.length - 2; i >= 0; i--) {
@@ -240,7 +243,8 @@ function scrolledUp(
 function readUnderPages(
   items: PwCodeHistoryItem[],
   boundaries: number[],
-  running: boolean
+  running: boolean,
+  read: Partial<PwCodeSessionDetail> = {}
 ): TranscriptState {
   const starts = [0, ...boundaries]
   const above = joinHistoryPages(
@@ -248,7 +252,7 @@ function readUnderPages(
       .slice(0, -1)
       .map((start, i) => page(items, start, starts[i + 1] ?? items.length))
   )
-  return initialTranscript(tail(items, starts.at(-1) ?? 0, running), {
+  return initialTranscript(tail(items, starts.at(-1) ?? 0, running, read), {
     ...options,
     above,
   })
@@ -273,7 +277,11 @@ function joined(messages: ChatMessage[]): ChatMessage[] {
   return out
 }
 
-const SEEDS = Array.from({ length: 300 }, (_, i) => i + 1)
+// PROPERTY_SEEDS runs more sessions, as a search for a rare failure does.
+const SEEDS = Array.from(
+  { length: Number(process.env['PROPERTY_SEEDS']) || 300 },
+  (_, i) => i + 1
+)
 
 describe('a history read a page at a time', () => {
   it('reduces, page by page from the end, to the whole history cut where the pages start', () => {
@@ -601,15 +609,22 @@ describe('a history read a page at a time', () => {
 const delivered = (n: number) =>
   `[Background subagent task-${n} (Map routes) completed]\nThere are ${n}.\n(pass task-${n} as task_id for follow-up work in the same context)`
 
+// A stopped agent's notice, which the model is told and no window draws.
+const stopped = (n: number) =>
+  `[Background command b${n} (Map routes) was stopped by the user]\n(use BashOutput with bash_id b${n} to read its output)`
+
 /** A session as a page watching it draws it from the feed, with the history
- *  the machine records, step by step; a read between steps holds every step
- *  before it. The machine names each reply as the daemon does: a prompt, a
- *  note, a ! run or a goal step's hidden prompt begins one, a typed command
- *  ends it, and every other record and the frames drawn with it join the last;
- *  a read mid-batch serves the results it holds naming no reply. The page reads
- *  the session again where it would: after a command, whose record only a read
- *  brings, and now and then besides. History an older pw recorded can come
- *  first. */
+ *  the machine records, step by step. The machine names each reply as the
+ *  daemon does: a prompt, a note, a ! run or a goal step's hidden prompt begins
+ *  one, a typed command ends it, and every other record and the frames drawn
+ *  with it join the last. A request's thought and words are recorded only once
+ *  it ends, so a read while it streams serves them after the history, naming
+ *  the turn streaming them; a line filed meanwhile is recorded ahead of them,
+ *  and a compaction a turn's first request forces, ahead of its prompt. A read
+ *  mid-batch serves the results it holds naming no reply, and a subagent's
+ *  request can wait across reads. The page reads the session again where it
+ *  would: after a command, whose record only a read brings, and now and then
+ *  besides. History an older pw recorded can come first. */
 // The turn's own frames, on which the daemon leaves out a reply the feed named last.
 const turnFrames = new Set([
   'chunk',
@@ -619,8 +634,28 @@ const turnFrames = new Set([
   'tool_end',
 ])
 
+// What a read draws as the feed did: each row's name and the words, lines and calls in it. A request's card is left
+// out, since a read can't say where among the reply's parts the feed drew it, and finds only those still waiting: a
+// reply with nothing else in it is left out once its requests are answered, as is one a retried request took
+// everything back from until it writes again. So is whether a turn's line still waits, which a read knows of turns
+// after it.
+const drawnRows = (messages: ChatMessage[]) =>
+  messages.flatMap(m => {
+    const parts = (m.parts ?? []).flatMap(p =>
+      p.kind === 'approval'
+        ? []
+        : [`${p.kind}:${'text' in p ? p.text.replace(/, waiting$/, '') : ''}`]
+    )
+    const waits = m.parts?.some(p => p.kind === 'approval' && !p.resolved)
+    return m.role === 'assistant' && parts.length === 0 && !waits
+      ? []
+      : [[m.id, ...parts].join(' ')]
+  })
+
 const rows = (state: TranscriptState) =>
-  [...all(state), ...state.notes].map(m => m.id)
+  drawnRows([...all(state), ...state.notes])
+
+const named = (lines: string[]) => lines.map(line => line.split(' ')[0])
 
 function watched(seed: number) {
   const r = random(seed * 17 + 3)
@@ -633,27 +668,54 @@ function watched(seed: number) {
   let calls = 0
   const seen = {
     rereadsMidTurn: 0,
+    rereadsMidReply: 0,
     lateRuns: 0,
     unnamedResults: 0,
     goalSteps: 0,
     compactions: 0,
+    firstRequestCompactions: 0,
+    unlinedEnds: 0,
+    waitingRequests: 0,
   }
   // The reply the feed named last, which, as the daemon does, it leaves out of the frames after it until it changes.
   let feedReply: string | undefined
   // Results the batch running holds until it joins the conversation, which a read meanwhile serves naming no reply.
   const settled = new Set<PwCodeHistoryItem>()
+  // The request streaming: its thought and words so far, which reach the history once it ends, in the reply they named.
+  let thought = ''
+  let words = ''
+  let speaking: string | undefined
+  // A subagent's requests still waiting.
+  const waiting: NonNullable<PwCodeSessionDetail['approvals']> = []
+  const streamed = (): PwCodeHistoryItem[] => {
+    const turnId = running
+    return turnId && speaking
+      ? [
+          ...(thought
+            ? [item('thinking', { text: thought, replyId: speaking, turnId })]
+            : []),
+          ...(words
+            ? [item('assistant', { text: words, replyId: speaking, turnId })]
+            : []),
+        ]
+      : []
+  }
   const detail = (): PwCodeSessionDetail => ({
-    status: running ? 'running' : 'idle',
+    status: waiting.length ? 'awaiting_approval' : running ? 'running' : 'idle',
     ...(running ? { turnId: running } : {}),
     ...(feedReply ? { replyId: feedReply } : {}),
-    history: items.map(it => {
-      if (!settled.has(it)) {
-        return it
-      }
-      seen.unnamedResults++
-      const { replyId: _held, ...result } = it
-      return result
-    }),
+    ...(waiting.length ? { approvals: [...waiting] } : {}),
+    history: [
+      ...items.map(it => {
+        if (!settled.has(it)) {
+          return it
+        }
+        seen.unnamedResults++
+        const { replyId: _held, ...result } = it
+        return result
+      }),
+      ...streamed(),
+    ],
     lastSeq: seq,
   })
   let state = initialTranscript(detail(), options)
@@ -662,8 +724,11 @@ function watched(seed: number) {
     if (running) {
       seen.rereadsMidTurn++
     }
+    if (thought || words) {
+      seen.rereadsMidReply++
+    }
   }
-  // A read with nothing new to bring draws every row the feed drew, under the same names.
+  // A read with nothing new to bring draws every row the feed drew, under the same names and with the same words.
   const sometimesReread = () => {
     if (r.chance(0.1)) {
       const drawn = rows(state)
@@ -681,7 +746,12 @@ function watched(seed: number) {
     next = undefined
     return reply
   }
-  const send = (type: string, rest: Partial<PwCodeStreamEvent> = {}) => {
+  // A frame the session sends outside the turn names none.
+  const send = (
+    type: string,
+    rest: Partial<PwCodeStreamEvent> = {},
+    turnless = false
+  ) => {
     seq += 1
     const { replyId, ...frame } = rest
     const repeated = !frame.id && replyId === feedReply && turnFrames.has(type)
@@ -691,14 +761,17 @@ function watched(seed: number) {
     const ev = {
       seq,
       type,
-      ...(running ? { turnId: running } : {}),
+      ...(running && !turnless ? { turnId: running } : {}),
       ...frame,
       ...(replyId && !repeated ? { replyId } : {}),
     }
     state = applyStreamEvent(state, ev, options).state
   }
-  const drawn = (type: string, rest: Partial<PwCodeStreamEvent> = {}) =>
-    send(type, { ...rest, replyId: current() })
+  const drawn = (
+    type: string,
+    rest: Partial<PwCodeStreamEvent> = {},
+    turnless = false
+  ) => send(type, { ...rest, replyId: current() }, turnless)
   const joins = (
     kind: PwCodeHistoryItem['kind'],
     rest: Partial<PwCodeHistoryItem> = {}
@@ -709,9 +782,43 @@ function watched(seed: number) {
     reply = id
     items.push(item('user', { ...rest, replyId: id }))
   }
-  const line = (type: 'notice' | 'warning') => {
+  // The request ends, and the history records what it said.
+  const recorded = () => {
+    const said = speaking
+    if (said && thought) {
+      items.push(item('thinking', { text: thought, replyId: said }))
+    }
+    if (said && words) {
+      items.push(item('assistant', { text: words, replyId: said }))
+    }
+    thought = ''
+    words = ''
+    speaking = undefined
+  }
+  const streams = (
+    type: 'reasoning' | 'chunk',
+    content: string,
+    reads = true
+  ) => {
+    speaking = current()
+    spoke = true
+    drawn(type, { content })
+    if (type === 'reasoning') {
+      thought += content
+    } else {
+      words += content
+    }
+    if (reads) {
+      sometimesReread()
+    }
+  }
+  // A turn's own line comes between its requests; the session's, which names no turn, can come as one streams.
+  const line = (type: 'notice' | 'warning', session = false) => {
+    if (!session) {
+      recorded()
+    }
     const text = `${type} ${seq}`
-    drawn(type, { content: text, recorded: true })
+    drawn(type, { content: text, recorded: true }, session)
     joins(type, { text })
   }
   const delivery = () => {
@@ -721,23 +828,41 @@ function watched(seed: number) {
   }
   const approval = (rest: { callId?: string; subagentId?: string }) => {
     const id = `ap_${seq}`
-    drawn('approval_request', {
-      approval: {
-        id,
-        kind: 'confirm',
-        createdAt: '2026-12-01T10:00:00Z',
-        tool: 'Bash',
-        command: 'ls',
-        ...rest,
-      },
-    })
+    const request = {
+      id,
+      kind: 'confirm' as const,
+      createdAt: '2026-12-01T10:00:00Z',
+      tool: 'Bash',
+      command: 'ls',
+      ...(rest.subagentId ? { agent: 'Map routes' } : {}),
+      ...rest,
+      replyId: current(),
+    }
+    drawn('approval_request', { approval: request })
+    if (rest.subagentId && r.chance(0.5)) {
+      waiting.push(request)
+      seen.waitingRequests++
+      return
+    }
     send('approval_resolved', { approvalId: id })
   }
+  const answer = () => {
+    const request = waiting.shift()
+    if (request) {
+      send('approval_resolved', { approvalId: request.id })
+    }
+  }
 
+  // A wake that delivers nothing new can end with no line, though not with nothing said; a turn a message started
+  // always gets one.
+  let woken = false
+  let spoke = false
   const begin = () => {
     running = `t${turns++}`
+    woken = false
+    spoke = false
     const id = `msg_${seq}`
-    switch (r.below(9)) {
+    switch (r.below(10)) {
       case 0: {
         const scheduled = { taskId: 'nightly' }
         send('user_message', { content: 'check', messageId: id, scheduled })
@@ -762,6 +887,26 @@ function watched(seed: number) {
         opens({ text: 'ask', messageId: id }, id)
         return
       }
+      case 8: {
+        // The first request overflows, and the compaction that makes room runs before the prompt reaches the history:
+        // its line goes in the reply it cut, ahead of the prompt.
+        send('user_message', { content: `ask ${turns}`, messageId: id })
+        const cut = reply ?? next
+        if (cut) {
+          reply = cut
+          next = undefined
+          send('notice', {
+            content: 'Compacted it',
+            recorded: true,
+            replyId: cut,
+            before: id,
+          })
+          items.push(item('compaction', { text: '# Sum', replyId: cut }))
+          seen.firstRequestCompactions++
+        }
+        opens({ text: `ask ${turns}`, messageId: id }, id)
+        return
+      }
       case 2:
         send('user_message', { content: '/tidy', messageId: id })
         opens({ text: '/tidy', messageId: id }, id)
@@ -773,9 +918,14 @@ function watched(seed: number) {
         // A turn no message started: a wake goes on with the reply before it, and a goal's next step begins its own
         // under a prompt nobody is shown.
         send('turn_start')
+        woken = true
         if (r.chance(0.5)) {
           reply = `goal_${seq}`
           seen.goalSteps++
+          woken = false
+        } else if (r.chance(0.3)) {
+          // Delivered to the model alone, as a stopped agent's notice is.
+          joins('notice', { text: stopped(seq) })
         }
         return
       default:
@@ -785,19 +935,25 @@ function watched(seed: number) {
   }
 
   const step = () => {
-    switch (r.below(10)) {
+    switch (r.below(11)) {
       case 0:
-        drawn('reasoning', { content: 'plan' })
-        joins('thinking', { text: 'plan' })
+        // A thought comes before the words of its request.
+        if (!words) {
+          streams('reasoning', 'plan')
+          streams('reasoning', ' more')
+        }
         return
       case 1:
-        // Taken back and written again, as when a step is retried.
-        drawn('chunk', { content: 'sai' })
+        // Taken back and written again, as when a request is retried: a read meanwhile serves none of it.
+        streams('chunk', 'sai')
         drawn('retract')
-        drawn('chunk', { content: 'said' })
-        joins('assistant', { text: 'said' })
+        thought = ''
+        words = ''
+        sometimesReread()
+        streams('chunk', 'said')
         return
       case 2: {
+        recorded()
         const ids = Array.from({ length: 1 + r.below(3) }, () => `c${calls++}`)
         const args = '{"command":"ls"}'
         for (const callId of ids) {
@@ -827,7 +983,8 @@ function watched(seed: number) {
         return
       }
       case 8:
-        // An automatic compaction, whose line a read draws in the reply it cut, which the turn goes on with.
+        // An automatic compaction between requests, whose line a read draws in the reply it cut, which the turn goes on with.
+        recorded()
         drawn('notice', { content: 'Compacted it', recorded: true })
         joins('compaction', { text: '# Sum' })
         seen.compactions++
@@ -836,21 +993,25 @@ function watched(seed: number) {
         line('notice')
         return
       case 4:
-        line('warning')
+        // Filed while a request streams, the session's line is recorded ahead of what it says.
+        line('warning', true)
         return
       case 5:
+        // Delivered where the next request begins.
+        recorded()
         delivery()
         return
       case 6: {
         // A note steered into the turn, handed to the model where it next asks.
+        recorded()
         const note = `note_${seq}`
         send('user_note', { content: 'and the tests', messageId: note })
         opens({ text: 'and the tests', messageId: note }, note)
         return
       }
       default:
-        drawn('chunk', { content: 'said' })
-        joins('assistant', { text: 'said' })
+        streams('chunk', 'sai')
+        streams('chunk', 'd')
     }
   }
 
@@ -862,23 +1023,34 @@ function watched(seed: number) {
   }
 
   const end = () => {
+    const lined = !woken || r.chance(0.6)
+    if (!lined && !spoke) {
+      streams('chunk', 'nothing new')
+    }
+    recorded()
     if (r.chance(0.85)) {
+      // A turn whose line would repeat the wait the one before it showed ends with none.
       const turnEnd = {
         durationMs: 1,
         endedAt: '2026-12-01T10:00:00Z',
         ...(r.chance(0.3) ? { pendingAgents: 1 } : {}),
       }
-      drawn('done', { turnEnd })
-      joins('turn_end', { turnEnd })
+      drawn('done', lined ? { turnEnd } : {})
+      if (lined) {
+        joins('turn_end', { turnEnd })
+      } else {
+        seen.unlinedEnds++
+      }
     } else {
       drawn('error', { content: 'model unavailable' })
       joins('error', { text: 'model unavailable' })
     }
     running = undefined
+    woken = false
   }
 
   const between = () => {
-    switch (r.below(8)) {
+    switch (r.below(9)) {
       case 0: {
         // A ! run this page ran; the machine records it, then starts the reply that reads its output.
         const run = `run_${items.length}`
@@ -888,11 +1060,10 @@ function watched(seed: number) {
           return
         }
         if (r.chance(0.4)) {
-          // The reply's frames can reach the page before the run's answer.
+          // The reply's frames can reach the page before the run's answer, which a read in between holds already.
           running = `t${turns++}`
           send('turn_start')
-          drawn('chunk', { content: 'one file' })
-          joins('assistant', { text: 'one file' })
+          streams('chunk', 'one file', false)
           state = appendShellRun(state, 'ls', 'a', run)
           seen.lateRuns++
         } else {
@@ -941,6 +1112,9 @@ function watched(seed: number) {
         }
         return
       }
+      case 7:
+        answer()
+        return
       default:
     }
   }
@@ -959,50 +1133,47 @@ function watched(seed: number) {
       sometimesReread()
     }
   }
+  // A read of the end alone can't place a request waiting in a reply above it, so the pages are read with none.
+  while (waiting.length > 0) {
+    answer()
+  }
   return { state, items, running: !!running, detail: detail(), seen }
 }
 
 describe('a session streamed live and read again', () => {
   it('names and orders its rows alike live and read again, whole and a page at a time', () => {
     let split = 0
-    const seen = {
-      rereadsMidTurn: 0,
-      lateRuns: 0,
-      unnamedResults: 0,
-      goalSteps: 0,
-      compactions: 0,
-    }
+    const seen: Record<string, number> = {}
     for (const seed of SEEDS) {
       const session = watched(seed)
-      const named = `seed ${seed}`
+      const label = `seed ${seed}`
       const live = rows(session.state)
-      expect(
-        all(initialTranscript(session.detail, options)).map(m => m.id),
-        named
-      ).toEqual(live)
+      expect(rows(initialTranscript(session.detail, options)), label).toEqual(
+        live
+      )
       // A skill's line hangs under its /name, which a page between the two leaves apart.
       const boundaries = cuts(seed, session.items).filter(
         at => !session.items[at]?.text?.startsWith('⚡')
       )
+      const { history: recorded, historyStart: _, ...read } = session.detail
+      const history = recorded ?? []
       for (const paged of [
-        scrolledUp(session.items, boundaries, session.running),
-        readUnderPages(session.items, boundaries, session.running),
+        scrolledUp(history, boundaries, session.running, read),
+        readUnderPages(history, boundaries, session.running, read),
       ]) {
         split += all(paged).filter(m => m.id.endsWith('~')).length
-        expect(
-          joined(all(paged)).map(m => m.id),
-          named
-        ).toEqual(live)
+        expect(named(drawnRows(joined(all(paged)))), label).toEqual(named(live))
       }
       for (const [key, count] of Object.entries(session.seen)) {
-        seen[key as keyof typeof seen] += count
+        seen[key] = (seen[key] ?? 0) + count
       }
     }
-    // The sessions read pages that split a reply, read again mid-turn, drew a ! run after its reply began, read a
-    // batch's results before it joined the conversation, began goal steps and compacted as a turn ran.
+    // The sessions read pages that split a reply, read again mid-turn and mid-reply, drew a ! run after its reply
+    // began, read a batch's results before it joined the conversation, began goal steps, compacted as a turn ran and
+    // as its first request did, ended turns with no line and read with a subagent's request waiting.
     expect(split).toBeGreaterThan(0)
-    for (const count of Object.values(seen)) {
-      expect(count).toBeGreaterThan(0)
+    for (const [key, count] of Object.entries(seen)) {
+      expect(count, key).toBeGreaterThan(0)
     }
   })
 })

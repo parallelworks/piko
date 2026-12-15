@@ -3,6 +3,7 @@ package piko
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -213,6 +214,46 @@ func TestATurnGoesOnInTheReplyAnAutoCompactionCut(t *testing.T) {
 	require.Equal(t, cut, detail.History[at].ReplyId)
 }
 
+// A compaction the turn's first request forces runs before the prompt reaches the history, which a read draws its line
+// above; its frame names the reply it cut and the prompt it goes ahead of, though the turn's frames name the prompt's.
+func TestAnOverflowCompactionsLineGoesInTheReplyItCut(t *testing.T) {
+	var overflowed atomic.Bool
+	_, ls := workflowRig(t, "native", func(r workflowRequest) workflowReply {
+		switch {
+		case strings.Contains(r.Body, "Summarize the following conversation"):
+			return workflowReply{Text: "Mapped."}
+		case strings.Contains(r.Body, "and the tests") && overflowed.CompareAndSwap(false, true):
+			return workflowReply{Status: http.StatusBadRequest, Text: "prompt is too long"}
+		}
+		return workflowReply{Text: strings.Repeat("a long answer. ", 200)}
+	})
+	for _, text := range []string{"map the routes", "now the docs", "and the specs", "and the tests"} {
+		_, err := ls.submit(turnPrompt{text: text})
+		require.NoError(t, err)
+		awaitTurnsSettled(t, ls)
+	}
+	require.True(t, overflowed.Load())
+
+	var line, prompt serverapi.StreamEvent
+	for _, ev := range feedFrom(t, ls, 0, "") {
+		switch {
+		case ev.Type == "notice" && ev.Recorded && ev.Content == autoCompactNotice:
+			line = ev
+		case ev.Type == serverapi.EventUserMessage:
+			prompt = ev
+		}
+	}
+	require.Equal(t, "and the tests", prompt.Content)
+	detail, err := ls.server.sessionDetail(ls.id)
+	require.NoError(t, err)
+	at := slices.IndexFunc(detail.History, func(item serverapi.HistoryItem) bool { return item.Kind == "compaction" })
+	require.GreaterOrEqual(t, at, 0)
+	require.Less(t, at, slices.IndexFunc(detail.History, func(item serverapi.HistoryItem) bool { return item.MessageId == prompt.MessageId }))
+	require.Equal(t, detail.History[at].ReplyId, line.ReplyId, "the feed draws the line in the reply a read does")
+	require.NotEqual(t, prompt.MessageId, line.ReplyId)
+	require.Equal(t, prompt.MessageId, line.Before, "above the prompt it was drawn under")
+}
+
 // A compaction that kept nothing hands the reply it cut on through its summary.
 func TestACompactionThatKeptNothingHandsItsReplyOn(t *testing.T) {
 	compacted := []parallelworks.ChatMessage{
@@ -255,6 +296,8 @@ func TestARequestWhileThePromptIsHeldNamesThePromptsReply(t *testing.T) {
 		ls.requestApproval(ctx, serverapi.ApprovalRequest{Kind: serverapi.ApprovalKindConfirm, Command: "ls", SubagentId: "task-1"}, nil)
 	}()
 	testwait.For(t, "the request to be sent", func() bool { return len(ls.pendingApprovals()) > 0 })
+	// A read finding it still waiting draws it in that reply too, whatever the feed named since.
+	require.Equal(t, "msg_prompt", ls.pendingApprovals()[0].ReplyId)
 	cancel()
 	<-done
 
@@ -263,6 +306,7 @@ func TestARequestWhileThePromptIsHeldNamesThePromptsReply(t *testing.T) {
 	for _, ev := range ls.events {
 		if ev.Type == serverapi.EventApprovalRequest {
 			require.Equal(t, "msg_prompt", ev.ReplyId)
+			require.Equal(t, "msg_prompt", ev.Approval.ReplyId)
 			return
 		}
 	}

@@ -352,6 +352,11 @@ export function appendShellRun(
       messages: state.messages.map((m, i) => (i === row ? lead(m) : m)),
     }
   }
+  // A run waits for the turn before it, so a reply still streaming is one a read carried over, as it does the last
+  // while a subagent's request waits: the run's row goes below it.
+  if (replyId && state.streaming) {
+    return beginReply(state, replyId, [run])
+  }
   return {
     ...state,
     messages: [...state.messages, assistantMessage([run], named('a', replyId))],
@@ -487,7 +492,17 @@ interface HistoryReadOptions {
   recapNotice?: RecapNotice | undefined
   words?: TranscriptWords | undefined
   imageUrl?: ImageUrl | undefined
+  /** The turn in flight, whose items at the end of the history are the reply it still streams. */
+  streamingTurn?: string | undefined
 }
+
+// The kinds of item a reply still streaming is read as.
+const STREAMED_KINDS = new Set([
+  'thinking',
+  'assistant',
+  'tool_call',
+  'tool_result',
+])
 
 /** Whether a turn in `history` ended with no background agents running. */
 export function settlesTurns(history: readonly PwCodeHistoryItem[]): boolean {
@@ -509,13 +524,21 @@ export function reduceHistoryPage(
   history: PwCodeHistoryItem[],
   options: Omit<HistoryReadOptions, 'finalizeOpen' | 'boundaries'>
 ): Omit<HistoryPageMessages, 'start'> {
-  return reduceHistory(history, options)
+  const { messages, open } = reduceHistory(history, options)
+  return { messages, open }
+}
+
+interface HistoryRead extends Omit<HistoryPageMessages, 'start'> {
+  /** Where the last message's parts from the reply still streaming begin. */
+  streamFrom?: number
+  /** The message each reply opened by a message of the person's begins after, should it draw a row. */
+  openedBy: ReadonlyMap<string, string>
 }
 
 function reduceHistory(
   history: PwCodeHistoryItem[],
   options: HistoryReadOptions
-): Omit<HistoryPageMessages, 'start'> {
+): HistoryRead {
   const finalizeOpen = options.finalizeOpen ?? true
   const start = options.historyStart ?? 0
   const { words } = options
@@ -547,6 +570,15 @@ function reduceHistory(
   let continuing = options.openBefore ?? start > 0
   // Where the messages of the page being read begin: a skill's line never hangs under a message above it.
   let pageStart = 0
+  let streamed = false
+  let streamFrom: number | undefined
+  const openedBy = new Map<string, string>()
+  const person = (message: ChatMessage, replyId: string | undefined) => {
+    messages.push(message)
+    if (replyId) {
+      openedBy.set(replyId, message.id)
+    }
+  }
   const flush = (finalize: boolean) => {
     continuing = false
     if (current) {
@@ -586,6 +618,7 @@ function reduceHistory(
       parts = []
       running.length = 0
       cards.clear()
+      streamFrom = undefined
     }
   }
   const append = (
@@ -594,6 +627,9 @@ function reduceHistory(
     replyId: string | undefined
   ) => {
     open(index, replyId)
+    if (streamed) {
+      streamFrom ??= parts.length
+    }
     return parts.push(part) - 1
   }
   // What the user ran is their message, with its answer hung under it as the
@@ -620,10 +656,13 @@ function reduceHistory(
       return
     }
     flush(true)
-    messages.push({
-      ...userMessage(command, undefined, `h-u-${index}`),
-      commandAnswer: answer,
-    })
+    person(
+      {
+        ...userMessage(command, undefined, `h-u-${index}`),
+        commandAnswer: answer,
+      },
+      replyId
+    )
   }
 
   // Results pair by call id; one without, from an older daemon, pairs in order, so every call takes a slot.
@@ -661,6 +700,10 @@ function reduceHistory(
   history.forEach((item, at) => {
     const index = start + at
     const { replyId } = item
+    streamed =
+      !!options.streamingTurn &&
+      item.turnId === options.streamingTurn &&
+      STREAMED_KINDS.has(item.kind)
     if (at > 0 && boundaries.has(index)) {
       // A reply a page start closes is continued after it; with none open, a
       // page that drew nothing leaves the one above it to say.
@@ -686,7 +729,7 @@ function reduceHistory(
           append(shellRunPart(shell.command, shell.output), index, replyId)
           return
         }
-        messages.push(
+        person(
           userMessage(
             item.text ?? '',
             item.fromMain ? mainConversationAuthor(words) : undefined,
@@ -694,7 +737,8 @@ function reduceHistory(
             item.pastes,
             item.images,
             options.imageUrl
-          )
+          ),
+          replyId
         )
         return
       }
@@ -896,8 +940,14 @@ function reduceHistory(
   })
   dropWaitingAsks()
   const openAtEnd = current !== null || continuing
+  const replying = current !== null
   flush(finalizeOpen)
-  return { messages, open: openAtEnd }
+  return {
+    messages,
+    open: openAtEnd,
+    openedBy,
+    ...(replying && streamFrom !== undefined ? { streamFrom } : {}),
+  }
 }
 
 /** The message a page's start was taken to continue no longer does once the
@@ -1105,12 +1155,18 @@ export function initialTranscript(
   // between goal turns, and just after a done this snapshot already covers.
   const running = detail.status === 'awaiting_approval' || !!detail.turnId
   const { above, now = nowIso, ...read } = options
-  const [first, ...rest] = historyToMessages(detail.history ?? [], {
+  const {
+    messages: drawn,
+    streamFrom,
+    openedBy,
+  } = reduceHistory(detail.history ?? [], {
     ...read,
     historyStart: detail.historyStart,
     openBefore: above?.open,
     finalizeOpen: !running,
+    streamingTurn: detail.turnId,
   })
+  const [first, ...rest] = drawn
   const settled = above
     ? settleGuess(first, above.open, above.messages.at(-1))
     : first
@@ -1120,24 +1176,51 @@ export function initialTranscript(
     : end
   let streaming: ChatMessage | null = null
   let thoughtStartedAt: string | null = null
+  let turnPartsFrom: number | undefined
   // A turn in flight keeps its history-seeded parts so open calls can complete.
   const last = messages[messages.length - 1]
   if (running && last && last.role === 'assistant') {
     streaming = last
     messages.pop()
     thoughtStartedAt = streamingThoughtStart(last, now)
+    // In a reply the daemon named, the turn writes and takes back only what still streams: what the history records is
+    // whole, though it ends with words, as the reply before a wake can.
+    if (last.id.startsWith('a:')) {
+      const length = last.parts?.length ?? 0
+      turnPartsFrom = Math.min(streamFrom ?? length, length)
+    }
   }
-  if (detail.approvals && detail.approvals.length > 0) {
-    const approvals = detail.approvals.map(req =>
-      approvalToPart(req, options.words)
-    )
-    // With nothing streaming, they wait in the reply the feed named last, which their own request named.
-    streaming = streaming
-      ? { ...streaming, parts: [...(streaming.parts ?? []), ...approvals] }
-      : assistantMessage(
-          approvals,
-          namedId('a', detail.replyId, id => messages.some(m => m.id === id))
-        )
+  for (const req of detail.approvals ?? []) {
+    const part = approvalToPart(req, options.words)
+    // A request waits in the reply its approval_request named. A daemon that doesn't say leaves it in the reply
+    // streaming, or with none, in the reply the feed named last; drawn there or not.
+    const id = named('a', req.replyId)
+    if (streaming && (!id || streaming.id === id)) {
+      // A subagent's, asked before the words streaming now, goes ahead of them, so the words that follow join them.
+      streaming = {
+        ...streaming,
+        parts: req.subagentId
+          ? aboveWords(streaming.parts ?? [], turnPartsFrom, part)
+          : [...(streaming.parts ?? []), part],
+      }
+      continue
+    }
+    const replyId = req.replyId ?? (streaming ? undefined : detail.replyId)
+    const reply = named('a', replyId)
+    const row = reply ? messages.findLastIndex(m => m.id === reply) : -1
+    const held = messages[row]
+    // With no row of its own, it begins after the message that opened its reply, as it did when it was asked.
+    const opener = replyId ? openedBy.get(replyId) : undefined
+    const after = opener ? messages.findIndex(m => m.id === opener) : -1
+    if (held) {
+      messages[row] = withPart(held, part)
+    } else if (after !== -1 && (streaming || after < messages.length - 1)) {
+      messages.splice(after + 1, 0, assistantMessage([part], reply))
+    } else {
+      streaming = streaming
+        ? withPart(streaming, part)
+        : assistantMessage([part], reply)
+    }
   }
   const terminal = (streaming ?? messages.at(-1))?.parts?.at(-1)
   const seededTerminalTurnId = detail.history?.findLast(
@@ -1164,6 +1247,7 @@ export function initialTranscript(
         : null,
     seededSeq: detail.lastSeq ?? 0,
     feedReply: detail.replyId,
+    turnPartsFrom,
     thoughtStartedAt,
     todos: todosFromHistory(detail.history ?? [], detail.earlier?.todoArgs),
     ...(detail.historyStart !== undefined || above
@@ -1186,7 +1270,8 @@ export function subagentSessionDetail(
         ? 'running'
         : 'idle',
     history: sub.history ?? [],
-    approvals: sub.approvals ?? [],
+    // They name the main conversation's reply, which this view doesn't draw.
+    approvals: (sub.approvals ?? []).map(({ replyId: _main, ...own }) => own),
     lastSeq: sub.lastSeq ?? 0,
     ...(running ? { turnId: sub.id } : {}),
     ...(running && sub.startedAt ? { turnStartedAt: sub.startedAt } : {}),
@@ -2027,21 +2112,32 @@ function placeSessionNotice(
   if (!state.streaming || replyRow(state, replyId) !== 'streaming') {
     return appendNotice(state, replyId, { kind, text })
   }
-  const parts = state.streaming.parts ?? []
-  let at = parts.length
-  while (
-    at > (state.turnPartsFrom ?? 0) &&
-    ['text', 'reasoning'].includes(parts[at - 1]?.kind ?? '')
-  ) {
-    at--
-  }
   return {
     ...state,
     streaming: {
       ...state.streaming,
-      parts: [...parts.slice(0, at), { kind, text }, ...parts.slice(at)],
+      parts: aboveWords(state.streaming.parts ?? [], state.turnPartsFrom, {
+        kind,
+        text,
+      }),
     },
   }
+}
+
+/** `part` goes ahead of the words and thought still streaming from `from` on, which the history records after it. */
+function aboveWords(
+  parts: MessagePart[],
+  from: number | undefined,
+  part: MessagePart
+): MessagePart[] {
+  let at = parts.length
+  while (
+    at > (from ?? 0) &&
+    ['text', 'reasoning'].includes(parts[at - 1]?.kind ?? '')
+  ) {
+    at--
+  }
+  return [...parts.slice(0, at), part, ...parts.slice(at)]
 }
 
 /** A continuing step opens to its goal and why it isn't met, as the terminal's does; other steps say all there is. */
@@ -2476,6 +2572,26 @@ function leadOff(
   }
 }
 
+/** A reply no row holds yet, recorded ahead of a prompt already drawn, goes above it; null with the prompt not drawn. */
+function replyBefore(
+  state: TranscriptState,
+  replyId: string | undefined,
+  before: string,
+  parts: MessagePart[]
+): TranscriptState | null {
+  const at = promptAt(state, before)
+  return at === -1
+    ? null
+    : {
+        ...state,
+        messages: [
+          ...state.messages.slice(0, at),
+          assistantMessage(parts, named('a', replyId)),
+          ...state.messages.slice(at),
+        ],
+      }
+}
+
 /** A reply recorded ahead of a prompt already drawn goes above it, unless its row is drawn already. */
 function leadReply(
   state: TranscriptState,
@@ -2483,18 +2599,11 @@ function leadReply(
   before: string,
   notice: MessagePart
 ): TranscriptState {
-  const at = promptAt(state, before)
-  if (replyRow(state, replyId) !== null || at === -1) {
-    return appendNotice(state, replyId, notice)
-  }
-  return {
-    ...state,
-    messages: [
-      ...state.messages.slice(0, at),
-      assistantMessage([notice], named('a', replyId)),
-      ...state.messages.slice(at),
-    ],
-  }
+  return (
+    (replyRow(state, replyId) === null &&
+      replyBefore(state, replyId, before, [notice])) ||
+    appendNotice(state, replyId, notice)
+  )
 }
 
 function nowIso(): string {
@@ -2720,13 +2829,22 @@ export function applyStreamEvent(
         ),
       }
     } else {
+      // A compaction a turn's first request forced is recorded in the reply it cut, ahead of the turn's prompt.
+      const led =
+        row === null && ev.before
+          ? replyBefore(next, ev.replyId, ev.before, parts)
+          : null
       next = {
-        ...(row === null
-          ? beginReply(next, ev.replyId, parts)
-          : {
-              ...next,
-              streaming: { ...(next.streaming ?? assistantMessage()), parts },
-            }),
+        ...(led ??
+          (row === null
+            ? beginReply(next, ev.replyId, parts)
+            : {
+                ...next,
+                streaming: {
+                  ...(next.streaming ?? assistantMessage()),
+                  parts,
+                },
+              })),
         turnStartedAt: next.turnStartedAt ?? (opened ? now() : null),
       }
     }

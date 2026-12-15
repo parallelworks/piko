@@ -139,6 +139,8 @@ export interface PwCodeApprovalRequest {
   questions?: PwCodeAskQuestion[] | null
   reason?: string
   subagentId?: string
+  /** The main conversation's reply the request is drawn in, as its approval_request named it. */
+  replyId?: string
   /** The directory "Yes, and allow this directory for the session" would open. */
   allowDir?: PwCodeAllowedDirectory
 }

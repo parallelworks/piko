@@ -92,16 +92,21 @@ func startsStep(eventType string) bool {
 }
 
 // withStreamedReply ends history with the reply still streaming, its thinking timed up to now then its text and
-// calls, unless the history, holding replies, has it.
-func (r streamedReply) withStreamedReply(history []serverapi.HistoryItem, replies int64, now time.Time) []serverapi.HistoryItem {
+// calls, unless the history, holding replies, has it. Each of its items names turnId, the turn streaming it, so a reader
+// tells it from what the history records: the feed past the read goes on with it alone.
+func (r streamedReply) withStreamedReply(history []serverapi.HistoryItem, replies int64, now time.Time, turnId string) []serverapi.HistoryItem {
 	if r.replies != replies {
 		return history
 	}
 	if len(r.thinking) > 0 {
-		history = append(history, serverapi.HistoryItem{Kind: "thinking", Text: string(r.thinking), DurationMs: now.Sub(r.thinkingSince).Milliseconds(), ReplyId: r.replyId})
+		history = append(history, serverapi.HistoryItem{Kind: "thinking", Text: string(r.thinking), DurationMs: now.Sub(r.thinkingSince).Milliseconds(), ReplyId: r.replyId, TurnId: turnId})
 	}
 	if len(r.text) > 0 {
-		history = append(history, serverapi.HistoryItem{Kind: "assistant", Text: string(r.text), ReplyId: r.replyId})
+		history = append(history, serverapi.HistoryItem{Kind: "assistant", Text: string(r.text), ReplyId: r.replyId, TurnId: turnId})
 	}
-	return append(history, r.calls...)
+	for _, call := range r.calls {
+		call.TurnId = turnId
+		history = append(history, call)
+	}
+	return history
 }

@@ -219,9 +219,23 @@ func (a *Agent) turnNotice(kind, text string) AgentStreamEvent {
 	}
 	if text != autoCompactNotice {
 		ev.ReplyID = a.fileNotice(kind, trimmed, true)
+	} else {
+		ev.ReplyID, ev.Before = a.compactedLine()
 	}
 	ev.Recorded = true
 	return ev
+}
+
+// compactedLine is where a read draws the last automatic compaction's line: in the reply it cut, which comes before a
+// prompt still on its way to the history, though the turn's frames name that prompt's reply.
+func (a *Agent) compactedLine() (replyId, before string) {
+	a.messagesMu.Lock()
+	cut := a.compactedReply
+	a.messagesMu.Unlock()
+	if prompt := a.leadingPrompt(); cut != "" && prompt != cut {
+		return cut, prompt
+	}
+	return cut, ""
 }
 
 // fileNotice files a notice, or holds it for a turn's prompt still on its way, and names the reply it is filed in.

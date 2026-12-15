@@ -1472,7 +1472,7 @@ func (s *appServer) sessionRead(id string, withHistory bool) (*serverapi.Session
 				}
 			}
 			live, replies := ls.agent.historyAfter(skip)
-			detail.History = wireHistory(append(history, reply.withStreamedReply(live, replies, time.Now())...))
+			detail.History = wireHistory(append(history, reply.withStreamedReply(live, replies, time.Now(), detail.TurnId)...))
 		}
 		detail.Approvals = ls.pendingApprovals()
 		detail.WorkspaceUntrusted = ls.untrustedDefs

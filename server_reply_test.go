@@ -165,6 +165,11 @@ func TestDetailCarriesTheThoughtStreamingNow(t *testing.T) {
 	require.Equal(t, "**Designing favicon state sync**", last.Text)
 	require.NotEmpty(t, last.ReplyId, "a thought read mid-stream names its reply, or a reader draws the rest of it in another row")
 	require.Equal(t, []string{last.ReplyId}, userMessageIds(detail.History))
+	require.NotEmpty(t, detail.TurnId)
+	require.Equal(t, detail.TurnId, last.TurnId, "a thought read mid-stream names the turn streaming it, which the feed goes on with")
+	for _, item := range detail.History[:len(detail.History)-1] {
+		require.Empty(t, item.TurnId, "what the history records names no turn streaming it")
+	}
 
 	open()
 	awaitTurnsSettled(t, ls)
@@ -235,8 +240,8 @@ func TestStreamedReplyFollowsItsReply(t *testing.T) {
 	require.Equal(t, streamedReply{replies: 3, text: []byte("first reply")}, ls.reply)
 
 	history := []serverapi.HistoryItem{{Kind: "user", Text: "go"}}
-	require.Equal(t, []string{"first reply"}, assistantTexts(ls.reply.withStreamedReply(history, 3, time.Now())))
-	require.Empty(t, assistantTexts(ls.reply.withStreamedReply(history, 4, time.Now())), "a history holding the reply doesn't get it twice")
+	require.Equal(t, []string{"first reply"}, assistantTexts(ls.reply.withStreamedReply(history, 3, time.Now(), "")))
+	require.Empty(t, assistantTexts(ls.reply.withStreamedReply(history, 4, time.Now(), "")), "a history holding the reply doesn't get it twice")
 
 	ls.emitReplyChunk(serverapi.StreamEvent{Type: "chunk", Content: "second"}, 5)
 	require.Equal(t, streamedReply{replies: 5, text: []byte("second")}, ls.reply, "the next reply starts afresh")
@@ -268,11 +273,11 @@ func TestStreamedReplyKeepsItsThinking(t *testing.T) {
 	later := step.Add(3 * time.Minute)
 	history := []serverapi.HistoryItem{{Kind: "user", Text: "go"}}
 	thought := serverapi.HistoryItem{Kind: "thinking", Text: "**Designing** the sync", DurationMs: 180_000}
-	require.Equal(t, []serverapi.HistoryItem{history[0], thought}, ls.reply.withStreamedReply(history, 3, later))
+	require.Equal(t, []serverapi.HistoryItem{history[0], thought}, ls.reply.withStreamedReply(history, 3, later, ""))
 
 	ls.emitReplyChunk(serverapi.StreamEvent{Type: "chunk", Content: "Reading it."}, 3)
-	require.Equal(t, []serverapi.HistoryItem{history[0], thought, {Kind: "assistant", Text: "Reading it."}}, ls.reply.withStreamedReply(history, 3, later))
+	require.Equal(t, []serverapi.HistoryItem{history[0], thought, {Kind: "assistant", Text: "Reading it."}}, ls.reply.withStreamedReply(history, 3, later, ""))
 	ls.emitReplyCall(serverapi.StreamEvent{Type: "tool_start", Name: "ReadFile", CallId: "a"}, 3)
-	require.Equal(t, []serverapi.HistoryItem{history[0], thought, {Kind: "assistant", Text: "Reading it."}, {Kind: "tool_call", ToolName: "ReadFile", CallId: "a"}}, ls.reply.withStreamedReply(history, 3, later))
-	require.Equal(t, history, ls.reply.withStreamedReply(history, 4, later), "a history holding the reply doesn't get its thinking twice")
+	require.Equal(t, []serverapi.HistoryItem{history[0], thought, {Kind: "assistant", Text: "Reading it."}, {Kind: "tool_call", ToolName: "ReadFile", CallId: "a"}}, ls.reply.withStreamedReply(history, 3, later, ""))
+	require.Equal(t, history, ls.reply.withStreamedReply(history, 4, later, ""), "a history holding the reply doesn't get its thinking twice")
 }

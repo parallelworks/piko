@@ -271,6 +271,8 @@ type Agent struct {
 	displayHistory []displayHistoryMessage
 	// nextReply is the reply begun by a frame sent after a command, before anything recorded names it.
 	nextReply string
+	// compactedReply is the reply the last automatic compaction cut, which its record is read in.
+	compactedReply string
 	// settledCalls holds the running batch's finished results by call id, which history reads show before the batch appends them.
 	settledCalls map[string]parallelworks.ChatMessage
 	// inFlight is the reply streaming now whose calls may already run, until the reply joins the conversation.
@@ -3614,10 +3616,14 @@ func (a *Agent) compactConversation(ctx context.Context, trigger, focus string) 
 	if err != nil {
 		return "", false, err
 	}
-	keepReply(compacted, a.endReply(), command != "")
+	cut := a.endReply()
+	keepReply(compacted, cut, command != "")
 	a.messagesMu.Lock()
 	a.messages = compacted
 	a.displayHistory = nil
+	if command == "" {
+		a.compactedReply = cut
+	}
 	a.messagesMu.Unlock()
 	a.historyReplaced()
 	a.usage.SetLiveContextEstimate(estimateMessagesTokens(compacted))
