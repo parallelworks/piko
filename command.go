@@ -26,6 +26,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/parallelworks/piko/host"
 	"github.com/parallelworks/piko/inference"
+	"github.com/parallelworks/piko/internal/oneshot"
 	"github.com/parallelworks/piko/internal/process"
 	"github.com/parallelworks/piko/mcp"
 	"github.com/parallelworks/piko/permissions"
@@ -1000,8 +1001,20 @@ func runOneShot(ctx context.Context, conn *daemonConn, spec sessionSpec) error {
 	stopIndicator := out.animate()
 	// Deferred too, so a panic's output is not drawn over.
 	defer stopIndicator()
-	wait := newOneShotWait(conn, id, LoadSettings(spec.workspace).PromptBackgroundWaitMinutes,
-		flagOutputFormat == "text" && term.IsTerminal(int(os.Stderr.Fd())), out)
+	wait := oneshot.NewWait(oneshot.WaitOptions{
+		Minutes:        LoadSettings(spec.workspace).PromptBackgroundWaitMinutes,
+		Notice:         flagOutputFormat == "text" && term.IsTerminal(int(os.Stderr.Fd())),
+		Diagnostic:     out.diag,
+		FormatDuration: formatLimitWait,
+	}, oneshot.WaitActions{
+		Shells:    func(ctx context.Context) ([]serverapi.Shell, error) { return conn.shells(ctx, id) },
+		Subagents: func(ctx context.Context) ([]serverapi.Subagent, error) { return conn.subagents(ctx, id) },
+		PauseGoal: func(ctx context.Context) { _, _ = conn.goalCommand(ctx, id, "pause", "") },
+		StopShell: func(ctx context.Context, shellID string) error { return conn.stopShell(ctx, id, shellID) },
+		StopSubagent: func(ctx context.Context, subID string) error {
+			return conn.subagentStop(ctx, id, subID)
+		},
+	})
 	done, err := drainOneShot(ctx, conn, ws, id, turnId, goal, wait, out)
 	stopIndicator()
 	if err != nil {
@@ -1040,7 +1053,7 @@ func oneShotAnswer(kind string) serverapi.ApprovalAnswer {
 // the daemon starts the loop's turns, so they are adopted as they appear, and an
 // EventGoal outcome or the goal no longer standing is what ends the run. Between
 // turns it waits on the goal's background work only as long as wait allows.
-func drainOneShot(ctx context.Context, conn *daemonConn, ws *websocket.Conn, id, turnId string, goal *goalFollower, wait *oneShotWait, out *oneShotProgress) (serverapi.StreamEvent, error) {
+func drainOneShot(ctx context.Context, conn *daemonConn, ws *websocket.Conn, id, turnId string, goal *goalFollower, wait *oneshot.Wait, out *oneShotProgress) (serverapi.StreamEvent, error) {
 	var done serverapi.StreamEvent
 	awaitingGoalTurn := goal.following.Load() && turnId == ""
 	betweenTurns := false
@@ -1053,16 +1066,16 @@ func drainOneShot(ctx context.Context, conn *daemonConn, ws *websocket.Conn, id,
 	stop := make(chan struct{})
 	defer close(stop)
 	events := readStreamEvents(ws, stop)
-	ticker := time.NewTicker(oneShotWaitTick)
+	ticker := time.NewTicker(oneshot.WaitTick)
 	defer ticker.Stop()
 	if awaitingGoalTurn {
-		wait.since = time.Now()
+		wait.Start(time.Now())
 	}
 	for {
 		var read streamRead
 		select {
 		case now := <-ticker.C:
-			if goal.following.Load() && wait.tick(ctx, now) {
+			if goal.following.Load() && wait.Tick(ctx, now) {
 				return done, nil
 			}
 			continue
@@ -1111,7 +1124,7 @@ func drainOneShot(ctx context.Context, conn *daemonConn, ws *websocket.Conn, id,
 		// check waited on it: adopt it, since nothing here submitted it.
 		if (awaitingGoalTurn || betweenTurns && ev.Type == serverapi.EventTurnStart) && ev.TurnId != "" && ev.Id == "" {
 			turnId, awaitingGoalTurn, betweenTurns = ev.TurnId, false, false
-			wait.since = time.Time{}
+			wait.Reset()
 		}
 		// Subagents report on the feed under their own ids, on the turn running them. A background
 		// child that outlives its turn reports with no turn id; only a child this run saw start may.
@@ -1194,7 +1207,7 @@ func drainOneShot(ctx context.Context, conn *daemonConn, ws *websocket.Conn, id,
 				return done, nil
 			}
 			betweenTurns = true
-			wait.since = time.Now()
+			wait.Start(time.Now())
 		}
 	}
 }

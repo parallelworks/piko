@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/parallelworks/piko/internal/oneshot"
 	"github.com/parallelworks/piko/serverapi"
 )
 
@@ -54,7 +55,8 @@ func drainFeed(t *testing.T, turnId string, followingGoal bool, events ...server
 	outBuf, errBuf, _ := onBuffers(t, out)
 	goal := &goalFollower{}
 	goal.following.Store(followingGoal)
-	if _, err := drainOneShot(t.Context(), nil, ws, "session-1", turnId, goal, newOneShotWait(nil, "session-1", 0, false, out), out); err != nil {
+	wait := oneshot.NewWait(oneshot.WaitOptions{Minutes: -1}, oneshot.WaitActions{})
+	if _, err := drainOneShot(t.Context(), nil, ws, "session-1", turnId, goal, wait, out); err != nil {
 		t.Fatalf("drainOneShot: %v", err)
 	}
 	return outBuf.String(), errBuf.String()
