@@ -35,7 +35,7 @@ var (
 	// termFg and termBg are the terminal's default colors, nil until it reports them.
 	termFg, termBg color.Color
 	termProfile    colorprofile.Profile
-	// termBand is the band's background drawn from the terminal's colors, empty until they're known.
+	// termBand is the band's background drawn from the terminal's colors, empty until they're known or without truecolor.
 	termBand string
 	// themeReports is the terminal theme reports are on for, nil while they're off.
 	themeReports *os.File
@@ -65,7 +65,8 @@ func useTerminalColors(fg, bg color.Color) bool {
 	}
 	termFg, termBg, mdDark = fg, bg, dark
 	termBand = ""
-	if fg != nil && bg != nil && termProfile >= colorprofile.ANSI256 {
+	// Truecolor only: the 256-color palette's nearest entry to a bluish gray can be a saturated cube color, such as teal.
+	if fg != nil && bg != nil && termProfile == colorprofile.TrueColor {
 		r, g, b, _ := lift(bg, fg, 5, bandContrast, termProfile).RGBA()
 		termBand = fmt.Sprintf("\x1b[48;2;%d;%d;%dm", r>>8, g>>8, b>>8)
 	}

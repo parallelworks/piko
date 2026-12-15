@@ -206,3 +206,64 @@ func TestMutedInkWithoutAColor(t *testing.T) {
 		t.Errorf("a copied style after the muted color is cleared = %q, want mid gray", got)
 	}
 }
+
+// The 256-color palette's nearest entry to a bluish gray like One Dark's is teal, which the band must not take.
+func TestBandStaysGrayOn256Colors(t *testing.T) {
+	useTestColors(t, "#eeeeee", "#1e3a4a")
+	termProfile = colorprofile.ANSI256
+	useTerminalColors(lipgloss.Color("#abb2bf"), lipgloss.Color("#282c34"))
+	got := bandSGR()
+	var drawn color.Color
+	var rgb color.RGBA
+	var idx int
+	if _, err := fmt.Sscanf(got, "\x1b[48;2;%d;%d;%dm", &rgb.R, &rgb.G, &rgb.B); err == nil {
+		rgb.A = 0xff
+		drawn = colorprofile.ANSI256.Convert(rgb)
+	} else if _, err := fmt.Sscanf(got, "\x1b[48;5;%dm", &idx); err == nil {
+		drawn = ansi.IndexedColor(idx)
+	} else {
+		t.Fatalf("band = %q, want a background color", got)
+	}
+	if r, g, b, _ := drawn.RGBA(); r != g || g != b {
+		t.Errorf("a 256-color terminal draws the band on #282c34 in %s, want a gray", hexColor(drawn))
+	}
+}
+
+func TestThemeSwitchRedrawsAViewedDiff(t *testing.T) {
+	useTestColors(t, "#eeeeee", "#1e3a4a")
+	addSGR := func(c color.Color) string {
+		r, g, b, _ := c.RGBA()
+		return fmt.Sprintf("48;2;%d;%d;%d", r>>8, g>>8, b>>8)
+	}
+	scheme := diffSchemes[defaultDiffScheme]
+	darkAdd, lightAdd := addSGR(scheme.dark.add.bg), addSGR(scheme.light.add.bg)
+	m := diffFS(t, testWorkspaceDiff())
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if view := m.View().Content; !strings.Contains(view, darkAdd) {
+		t.Fatalf("the viewed diff lacks the dark palette's added-line background:\n%q", view)
+	}
+	next, _ := m.Update(tea.ForegroundColorMsg{Color: lipgloss.Color("#000000")})
+	next, _ = next.(FSModel).Update(tea.BackgroundColorMsg{Color: lipgloss.Color("#ffffff")})
+	if view := next.(FSModel).View().Content; strings.Contains(view, darkAdd) || !strings.Contains(view, lightAdd) {
+		t.Errorf("after a switch to light, the viewed diff kept the dark palette:\n%q", view)
+	}
+}
+
+// Commands run off the event loop, so under -race this fails if one reads a style a theme switch rewrites.
+func TestCommandsReadNoStylesASwitchRewrites(t *testing.T) {
+	useTestColors(t, "#eeeeee", "#1e3a4a")
+	cmds := []tea.Cmd{
+		openExistingSessions(&stubAgent{}),
+		useClaudeAccountEverywhere(t.Context(), &movingAccountAgent{accountTestAgent: accountFixture()}, "work"),
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for _, cmd := range cmds {
+			cmd()
+		}
+	}()
+	useTerminalColors(lipgloss.Color("#000000"), lipgloss.Color("#ffffff"))
+	<-done
+}
