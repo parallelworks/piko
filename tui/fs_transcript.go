@@ -30,13 +30,13 @@ const (
 )
 
 type bannerItem struct {
-	text string
+	banner Banner
 	// announcement is the startup announcement under the header; unlike the header's own lines, it can be long enough to wrap.
 	announcement string
 }
 
 func (b *bannerItem) render(width int) []string {
-	lines := strings.Split(b.text, "\n")
+	lines := strings.Split(b.banner.render(), "\n")
 	if b.announcement == "" {
 		return lines
 	}

@@ -1790,8 +1790,8 @@ func TestResumingIntoAnotherProjectTakesItsHistoryAndSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resumed.Workspace != elsewhere || !strings.Contains(resumed.Banner, elsewhere) {
-		t.Fatalf("resumed into %q with banner %q, want %s", resumed.Workspace, resumed.Banner, elsewhere)
+	if resumed.Workspace != elsewhere || resumed.Banner.Workspace != elsewhere {
+		t.Fatalf("resumed into %q with banner %+v, want %s", resumed.Workspace, resumed.Banner, elsewhere)
 	}
 	if !runner.ReduceMotionEnabled() {
 		t.Error("reduce motion ignores the resumed project's settings")
@@ -1822,8 +1822,8 @@ func TestResumingIntoAnUnapprovedProjectSaysSo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(resumed.Banner, "not yet approved") {
-		t.Fatalf("the banner leaves out the unapproved configuration: %q", resumed.Banner)
+	if !strings.Contains(resumed.Banner.Note, "not yet approved") {
+		t.Fatalf("the banner leaves out the unapproved configuration: %q", resumed.Banner.Note)
 	}
 }
 

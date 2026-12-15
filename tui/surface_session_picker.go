@@ -57,7 +57,7 @@ type sessionPickerSurface struct {
 	density   sessionDensity
 	expanded  bool
 	workspace string // current cwd, for the Cwd scope
-	banner    string // heads a preview, as it heads a resumed transcript
+	banner    Banner // heads a preview, as it heads a resumed transcript
 	// stacked pickers open over the agents list, which esc goes back to.
 	stacked bool
 	now     time.Time // reference for relative ages, frozen at open
@@ -77,7 +77,7 @@ type sessionPickerSurface struct {
 }
 
 // newSessionPickerSurface's scope is the workspace for `pw piko -r`, the machine for `pw agents`.
-func newSessionPickerSurface(svc SessionService, workspace, banner string, scope sessionScope) *sessionPickerSurface {
+func newSessionPickerSurface(svc SessionService, workspace string, banner Banner, scope sessionScope) *sessionPickerSurface {
 	p := &sessionPickerSurface{
 		picker:    newPickerWithSearch(2),
 		svc:       svc,

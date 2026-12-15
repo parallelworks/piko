@@ -284,7 +284,7 @@ const (
 type agentCenterSurface struct {
 	svc       SessionService
 	workspace string
-	banner    string
+	banner    Banner
 	// hidden is the window's hide set: h drops a session until it is opened
 	// again or the window restarts, as nothing saves it.
 	hidden map[string]bool
@@ -351,7 +351,7 @@ type centerRow struct {
 	sess  SessionInfo
 }
 
-func newAgentCenterSurface(svc SessionService, workspace, banner string, hidden map[string]bool) *agentCenterSurface {
+func newAgentCenterSurface(svc SessionService, workspace string, banner Banner, hidden map[string]bool) *agentCenterSurface {
 	search := baseTextInput()
 	search.Prompt = centerSearchPromptStyle.Render("Search › ")
 	c := &agentCenterSurface{
@@ -809,6 +809,11 @@ func (c *agentCenterSurface) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
 	case centerDetailMsg:
 		delete(c.fetching, msg.id)
 		c.details[msg.id] = centerDetail{updatedAt: msg.updatedAt, lastMessage: msg.lastMessage, err: msg.err}
+	case fsReflowMsg:
+		for id, d := range c.details {
+			d.renderedW = 0
+			c.details[id] = d
+		}
 	case centerWorktreeFailedMsg:
 		c.busy = ""
 		c.notice = "New worktree failed: " + msg.err.Error()

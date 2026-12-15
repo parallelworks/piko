@@ -226,7 +226,7 @@ func (t *claudeAccountsTab) login(name string) tea.Cmd {
 		t.detail = false
 		return nil
 	}
-	return tea.ExecProcess(cmd, func(err error) tea.Msg {
+	return execProcess(cmd, func(err error) tea.Msg {
 		release()
 		return claudeLoginDoneMsg{from: t, name: name, err: err}
 	})

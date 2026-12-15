@@ -55,7 +55,7 @@ func TestResumePickerShowsPullRequestState(t *testing.T) {
 		{Id: "a", Name: "Triage e2e tests", PullRequests: []string{merged, open}, PullRequestStates: map[string]string{merged: serverapi.PullRequestMerged, open: serverapi.PullRequestOpen}},
 		{Id: "b", Name: "Ping volume"},
 		{Id: "c", Name: "Nightly report", PullRequests: []string{"https://github.com/example/repo/pull/23375"}},
-	}}, "", "", scopeAll)
+	}}, "", Banner{}, scopeAll)
 
 	view := ansi.Strip(p.view(120, 20))
 	if !strings.Contains(view, "Triage e2e tests · ✓ example/repo#23272 · ○ parallelworks/foundation#41") {
@@ -85,7 +85,7 @@ func TestResumePickerShowsAGitLabMergeRequest(t *testing.T) {
 	p := newSessionPickerSurface(&stubSessions{sessions: []SessionInfo{
 		{Id: "a", Name: "Refine the mesh", PullRequests: []string{draft}, PullRequestStates: map[string]string{draft: serverapi.PullRequestDraft}},
 		{Id: "b", Name: "Ping volume"},
-	}}, "", "", scopeAll)
+	}}, "", Banner{}, scopeAll)
 
 	if view := ansi.Strip(p.view(120, 20)); !strings.Contains(view, "Refine the mesh · ◌ hpc/solvers/mesh!7") {
 		t.Fatalf("a merge request should show as GitLab writes it:\n%s", view)
