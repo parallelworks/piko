@@ -3,6 +3,11 @@ import { useState } from 'react'
 import type { useFormatter } from 'use-intl'
 import type { Schemas } from './apiClient'
 import type { PwCodeApi } from './createPwCodeApi'
+import {
+  BUILT_IN_SKILLS,
+  DAEMON_COMMANDS,
+  DAEMON_PROMPT_COMMANDS,
+} from './daemonCommands'
 import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
 import {
   type PwCodeSandboxSourceBody,
@@ -28,55 +33,10 @@ const GO_SPACE =
 const INVOCATION = new RegExp(`^[${GO_SPACE}]*\\/([^${GO_SPACE}]+)([\\s\\S]*)$`)
 const COMMAND_NAME = /^[\w:-]+$/
 
-/** The daemon's built-in commands and aliases but /loop, which a session refuses as a message. */
-const BUILT_IN_COMMANDS = new Set([
-  'add-dir',
-  'agents',
-  'allocation',
-  'approve',
-  'archive',
-  'auth',
-  'autocompact',
-  'claude-code',
-  'clear',
-  'compact',
-  'cost',
-  'diff',
-  'effort',
-  'fork',
-  'goal',
-  'help',
-  'hooks',
-  'mcp',
-  'model',
-  'permissions',
-  'plan',
-  'rc',
-  'recap',
-  'remote-control',
-  'rename',
-  'resume',
-  'retry',
-  'rewind',
-  'settings',
-  'skills',
-  'status',
-  'subtask',
-  'tasks',
-  'upgrade',
-  'usage',
-  'version',
-  'web',
-])
+const REFUSED_COMMANDS = new Set(DAEMON_COMMANDS)
 
 /** What a new sandbox's session runs as a command: /loop and the skills compiled into piko. */
-const SANDBOX_COMMANDS = [
-  'loop',
-  'activate',
-  'code-review',
-  'diagnose-run',
-  'security-review',
-]
+const SANDBOX_COMMANDS = [...DAEMON_PROMPT_COMMANDS, ...BUILT_IN_SKILLS]
 
 /** Why a new sandbox's session would refuse a prompt as its first message, said only once its pod runs. */
 export function sandboxPromptRefusal(
@@ -89,7 +49,7 @@ export function sandboxPromptRefusal(
     return undefined
   }
   const command = `/${name}`
-  if (BUILT_IN_COMMANDS.has(name)) {
+  if (REFUSED_COMMANDS.has(name)) {
     return t('start.sandboxNoCommand', { command })
   }
   if (!SANDBOX_COMMANDS.includes(name)) {

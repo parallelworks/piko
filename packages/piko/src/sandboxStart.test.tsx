@@ -1,7 +1,4 @@
 // @vitest-environment jsdom
-import { readFileSync } from 'node:fs'
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { SWRConfig } from 'swr'
@@ -10,7 +7,17 @@ import agents from '../locales/en/agents.json'
 import jaAgents from '../locales/ja/agents.json'
 import { fakeApi, type Reply } from '../test/fakeApi'
 import { createPwCodeApi } from './createPwCodeApi'
+import {
+  BUILT_IN_SKILLS,
+  DAEMON_COMMANDS,
+  DAEMON_PROMPT_COMMANDS,
+} from './daemonCommands'
 import en from './locales/en'
+import es from './locales/es'
+import ja from './locales/ja'
+import ko from './locales/ko'
+import zh from './locales/zh'
+import { pwCodeLocales } from './messages'
 import type { PwCodeSandboxTarget } from './sandboxes'
 import {
   sandboxPromptRefusal,
@@ -33,37 +40,6 @@ const japanese = createTranslator({
   messages: { agents: jaAgents },
   namespace: 'agents',
 })
-
-const repository = path.join(
-  path.dirname(fileURLToPath(import.meta.url)),
-  '../../..'
-)
-const goSource = (file: string) =>
-  readFileSync(path.join(repository, file), 'utf8')
-const goFunction = (file: string, signature: string) =>
-  goSource(file).split(signature)[1]?.split('\n}\n')[0] ?? ''
-
-/** The names and aliases of the daemon's built-in commands, every backend's included. */
-function goBuiltIns(): string[] {
-  const table =
-    goFunction('slash_commands.go', 'func SlashCommands()') +
-    goFunction('claude_commands.go', 'func (claudeCodeBackend) slashCommands()')
-  return [
-    ...table.matchAll(/Name:\s+"([^"]+)"|Aliases:\s+\[\]string\{([^}]*)\}/g),
-  ].flatMap(([, name, aliases]) =>
-    name
-      ? [name]
-      : [...(aliases ?? '').matchAll(/"([^"]+)"/g)].map(
-          ([, alias]) => alias ?? ''
-        )
-  )
-}
-
-/** The skills compiled into piko, by the names they run as. */
-const goSkills = () =>
-  [...goSource('builtinskills/embed.go').matchAll(/^\s+"([\w-]+)":/gm)].map(
-    ([, name]) => `/${name}`
-  )
 
 const format = { list: (values: Iterable<string>) => [...values].join(', ') }
 
@@ -304,30 +280,44 @@ describe('useSandboxStart', () => {
 describe('sandboxPromptRefusal', () => {
   const refusal = (prompt: string) => sandboxPromptRefusal(prompt, english)
 
-  it("refuses each of the daemon's built-ins but /loop as a command it runs itself", () => {
-    const builtIns = goBuiltIns()
-    expect(builtIns).toEqual(
-      expect.arrayContaining(['help', 'rc', 'claude-code', 'retry', 'loop'])
+  it("refuses each of the daemon's built-ins but those it runs as a message", () => {
+    expect(DAEMON_COMMANDS).toEqual(
+      expect.arrayContaining(['help', 'rc', 'claude-code', 'retry'])
     )
-    for (const name of builtIns.filter(name => name !== 'loop')) {
+    for (const name of DAEMON_COMMANDS) {
       expect(refusal(`/${name} now`)).toBe(
         english('start.sandboxNoCommand', { command: `/${name}` })
       )
     }
   })
 
-  it('starts from each skill compiled into piko, which the refusal names', () => {
-    const skills = goSkills()
-    expect(skills).toContain('/code-review')
-    for (const skill of skills) {
-      expect(refusal(`${skill} now`)).toBeUndefined()
+  it('starts from /loop and each skill compiled into piko', () => {
+    expect(DAEMON_PROMPT_COMMANDS).toContain('loop')
+    expect(BUILT_IN_SKILLS).toContain('code-review')
+    for (const name of [...DAEMON_PROMPT_COMMANDS, ...BUILT_IN_SKILLS]) {
+      expect(refusal(`/${name} now`)).toBeUndefined()
     }
-    expect(
-      english('start.sandboxUnsupportedCommand', { command: '/x' }).match(
-        /\/[\w-]+/g
-      )
-    ).toEqual(['/x', '/loop', ...skills.sort()])
   })
+
+  it.each(pwCodeLocales)(
+    'names each command a sandbox can start from in %s',
+    locale => {
+      const t = createTranslator({
+        locale,
+        messages: { en, es, ja, ko, zh }[locale],
+        namespace: 'agents',
+      })
+      expect(
+        t('start.sandboxUnsupportedCommand', { command: '/x' }).match(
+          /\/[\w-]+/g
+        )
+      ).toEqual([
+        '/x',
+        ...DAEMON_PROMPT_COMMANDS.map(name => `/${name}`),
+        ...BUILT_IN_SKILLS.map(name => `/${name}`),
+      ])
+    }
+  )
 
   it.each([
     '/loop 10m check the build',
