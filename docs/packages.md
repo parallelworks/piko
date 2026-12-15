@@ -17,6 +17,7 @@ embedding program, look in [`host`](../host) first.
 | Pull request links and states | [`internal/prdetect`](../internal/prdetect) matches Bash commands to the pull or merge request URLs they print. [`internal/prstatus`](../internal/prstatus) looks up, caches and refreshes states via `gh` or `glab`. [`pull_request.go`](../pull_request.go) records links and shares state changes across sessions. |
 | Client/server protocol | [`serverapi`](../serverapi) defines wire types shared by the daemon and [`tui`](../tui) without importing the agent. Check the [npm client](../packages/piko/CONTRIBUTING.md) for corresponding types and reducers. |
 | Workspace diffs | [`workspace_diff.go`](../workspace_diff.go) reads checkpoints, Git and files on disk. [`internal/filediff`](../internal/filediff) compares file versions, builds hunks and limits the file list. |
+| Git indexes | [`internal/gitindex`](../internal/gitindex) reads indexed submodule paths for the repository guard and finds split-index links for the read-only Git view. |
 | Scheduled prompts | [`cron.go`](../cron.go) owns the scheduler and saved jobs. [`internal/cronspec`](../internal/cronspec) parses expressions and calculates times. |
 
 ## Compatibility checklist
