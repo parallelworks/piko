@@ -2762,6 +2762,17 @@ func TestRemoteShellOffByDefault(t *testing.T) {
 	}
 }
 
+// A remote `!` that waited for the session to settle meets the setting as it stands once the wait ends.
+func TestRemoteShellTurnedOffDuringTheWaitRefuses(t *testing.T) {
+	s, _ := newTestServer(t)
+	ws := t.TempDir()
+	ls := newRemoteShellSession(t, s, ws)
+	noSaveErr(t, settings.SaveCodeRemoteShell(false))
+	if _, err := ls.refuseRemoteShell(t.Context(), "touch remote", remoteCeiling()); !errors.Is(err, errRemoteShellOff) {
+		t.Fatalf("the check after the wait answered %v, want %v", err, errRemoteShellOff)
+	}
+}
+
 // A `!` command typed from a remote origin runs only where that origin could
 // approve the same Bash call one-shot: not on piko's config, and not past
 // what the session's remote-clamped mode allows.

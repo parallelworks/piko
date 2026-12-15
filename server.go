@@ -1508,9 +1508,12 @@ func shellRefused(format string, args ...any) error {
 
 // refuseRemoteShell allows what a remote approval of the same Bash call could; typing it is the approval.
 func (ls *liveSession) refuseRemoteShell(ctx context.Context, command string, ceiling permissions.Mode) (preContext []string, err error) {
-	// The request was let in before the wait; remote control turned off since then still refuses.
+	// The request was let in before the wait; remote control or remote ! commands turned off since then still refuse.
 	if !ls.agent.RemoteControl() {
 		return nil, errRemoteControlOff
+	}
+	if !loadRemotePolicy().remoteShell {
+		return nil, errRemoteShellOff
 	}
 	if err := ls.refuseAboveCeiling(ceiling); err != nil {
 		return nil, err

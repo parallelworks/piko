@@ -83,6 +83,16 @@ func managedRemote(next http.Handler) http.Handler {
 
 func remoteCeiling() permissions.Mode { return loadRemotePolicy().ceiling }
 
+// refusesRemoteShell reports a remote ! command the owner hasn't allowed. It is checked before forwarding one to a
+// peer daemon, as an older build there runs it whatever the setting says.
+func refusesRemoteShell(r *http.Request) bool {
+	if r.Method != http.MethodPost || r.Header.Get(serverapi.UserHeader) == "" {
+		return false
+	}
+	id, ok := sessionPath(r.URL.Path)
+	return ok && r.URL.Path == "/v1/sessions/"+id+"/shell" && !loadRemotePolicy().remoteShell
+}
+
 // applyOwnerSettings re-reads the permission settings only the user's own file sets, so a change applies from the next turn.
 func applyOwnerSettings(engine *permissions.Engine) {
 	engine.SetRemoteCeiling(remoteCeiling())
