@@ -1,20 +1,16 @@
 package piko
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
-	"testing/iotest"
 	"time"
 )
 
@@ -211,14 +207,6 @@ func TestGrepShowsANamedBinaryFile(t *testing.T) {
 				t.Errorf("%s, %s = %q; want %q", how, mode, out, want)
 			}
 		}
-	}
-}
-
-// A file read as a stream gets each NUL as a line break too, wherever its reads fall.
-func TestNulLinesReadsEachNULAsALineBreak(t *testing.T) {
-	r := &nulLines{r: iotest.OneByteReader(strings.NewReader("ab\x00c\x00")), first: -1}
-	if got, err := io.ReadAll(r); err != nil || string(got) != "ab\nc\n" || r.first != 2 {
-		t.Errorf("read %q, %v; first NUL at %d", got, err, r.first)
 	}
 }
 
@@ -502,13 +490,16 @@ func TestGrepFallbackMatchesGlobsAsRipgrepDoes(t *testing.T) {
 	}
 }
 
+// Enough filler lines to exercise streaming reads past 32 MiB.
+const grepLargeFileLines = (32<<20)/len("filler line\n") + 1
+
 // A line of any length is read whole, so a match past a long line is found, both in a file read whole and in one
 // too big to be, which a search no longer passes over.
 func TestGrepFallbackFindsMatchesPastLongLines(t *testing.T) {
 	ws := t.TempDir()
 	long := strings.Repeat("x", 200<<10)
 	writeTestFile(t, filepath.Join(ws, "small.txt"), long+"\nneedle small\n")
-	writeTestFile(t, filepath.Join(ws, "big.txt"), long+"\n"+strings.Repeat("filler line\n", wholeReadMax/12+1)+"needle big\n"+long+" needle at the end")
+	writeTestFile(t, filepath.Join(ws, "big.txt"), long+"\n"+strings.Repeat("filler line\n", grepLargeFileLines)+"needle big\n"+long+" needle at the end")
 	tool := &GrepTool{workspace: ws}
 
 	out, err := tool.executeFallback(t.Context(), grepArgs{Pattern: "needle"}, ws, "count", 250, 0, nil)
@@ -521,28 +512,11 @@ func TestGrepFallbackFindsMatchesPastLongLines(t *testing.T) {
 	}
 }
 
-// A stream's lines are a whole file's, however much longer than its buffer they are.
-func TestLinesFromReadsAsLinesOfDoes(t *testing.T) {
-	collect := func(lines func(func(int, []byte) bool)) []string {
-		var got []string
-		for n, line := range lines {
-			got = append(got, strconv.Itoa(n)+":"+string(line))
-		}
-		return got
-	}
-	for _, text := range []string{"", "\n", "a", "a\n", "short\n" + strings.Repeat("y", 100) + "\n\nlast", strings.Repeat("z", 50) + "\n" + strings.Repeat("w", 40)} {
-		want := collect(linesOf([]byte(text)))
-		if got := collect(linesFrom(bufio.NewReaderSize(strings.NewReader(text), 16))); !slices.Equal(got, want) {
-			t.Errorf("linesFrom(%q) = %q, want %q", text, got, want)
-		}
-	}
-}
-
 // However many files a search reads at once, it shows content in file order and the files that matched the most
 // recently changed first, and it pages either, context and separators counting as rows.
 func TestGrepFallbackOrdersAndPagesResults(t *testing.T) {
 	ws := t.TempDir()
-	const n = 3 * grepLookahead
+	const n = 1536
 	changed := time.Now()
 	for i := range n {
 		path := filepath.Join(ws, fmt.Sprintf("f%04d.txt", i))
@@ -578,46 +552,6 @@ func TestGrepFallbackOrdersAndPagesResults(t *testing.T) {
 		out, err = tool.executeFallback(t.Context(), grepArgs{Pattern: "needle"}, ws, mode, 250, n, nil)
 		if err != nil || out != want {
 			t.Errorf("%s past the last result = %q, %v; want %q", mode, out, err, want)
-		}
-	}
-}
-
-// A large file checked in chunks shows what reading it a line at a time shows, context reaching across a chunk with
-// no match included.
-func TestGrepChunksShowWhatLinesShow(t *testing.T) {
-	layouts := map[string]func(n, at int) bool{
-		"matches throughout": func(n, _ int) bool { return n%997 == 0 },
-		"no match in the middle chunk": func(_, at int) bool {
-			return at >= grepChunk-300 && at < grepChunk-50 || at >= 2*grepChunk+100 && at < 2*grepChunk+400
-		},
-	}
-	for name, needle := range layouts {
-		var b strings.Builder
-		for n := 1; b.Len() < 2*grepChunk+grepChunk/4; n++ {
-			word := "filler"
-			if needle(n, b.Len()) {
-				word = "needle"
-			}
-			fmt.Fprintf(&b, "%s %d\n", word, n)
-		}
-		b.WriteString("needle at the end")
-		data := []byte(b.String())
-		for _, c := range []struct {
-			mode   string
-			around int
-		}{{"content", 0}, {"content", 30}, {"count", 0}, {"files_with_matches", 0}} {
-			m, err := newGrepMatcher(grepArgs{Pattern: "needle", Context: &c.around}, c.mode)
-			if err != nil {
-				t.Fatal(err)
-			}
-			chunked := &grepOutput{m: m, file: grepFile{path: "f"}, need: 1 << 30, binaryAt: -1}
-			chunked.chunks(t.Context(), data)
-			lined := &grepOutput{m: m, file: grepFile{path: "f"}, need: 1 << 30, binaryAt: -1}
-			lined.lines(t.Context(), linesOf(data), nil)
-			got, want := chunked.result(), lined.result()
-			if want.count == 0 || got.count != want.count || !slices.Equal(got.rows, want.rows) {
-				t.Errorf("%s, %s, context %d: chunked finds %d in %d rows, by line %d in %d", name, c.mode, c.around, got.count, len(got.rows), want.count, len(want.rows))
-			}
 		}
 	}
 }
@@ -743,9 +677,9 @@ func TestGrepStopsAtTheBufferANULArrivesIn(t *testing.T) {
 			want: map[string]string{"content": strings.Join(keptWant, "\n")},
 		},
 		"a NUL in a file too big to read whole": {
-			data: "needle\n" + strings.Repeat("filler line\n", wholeReadMax/12+1) + "\x00",
+			data: "needle\n" + strings.Repeat("filler line\n", grepLargeFileLines) + "\x00",
 			args: grepArgs{Pattern: "needle"},
-			want: map[string]string{"content": "f.txt:1:needle\n" + note(7+12*(wholeReadMax/12+1)), "count": noCount},
+			want: map[string]string{"content": "f.txt:1:needle\n" + note(len("needle\n")+len("filler line\n")*grepLargeFileLines), "count": noCount},
 		},
 		"a multiline search skips a file with a NUL anywhere": {
 			data: "foo\nbar\n" + strings.Repeat("z", 90000) + "\x00 foo\nbar\n",
