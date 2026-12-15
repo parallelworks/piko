@@ -35,12 +35,17 @@ func newTestServerFor(t testing.TB, modelURL string) (*appServer, *httptest.Serv
 	t.Helper()
 	setTestHome(t)
 	s := newAppServer(t.Context(), parallelworks.NewClient(modelURL), "test")
+	return s, startTestServer(t, s)
+}
+
+func startTestServer(t testing.TB, s *appServer) *httptest.Server {
+	t.Helper()
 	srv := httptest.NewServer(s.handler())
 	t.Cleanup(func() {
 		srv.Close()
 		s.shutdownAll("other")
 	})
-	return s, srv
+	return srv
 }
 
 // do sends one request and returns its status and payload, closing the body.

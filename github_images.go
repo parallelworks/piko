@@ -36,7 +36,7 @@ func ghPullRequestBody(ctx context.Context, prURL string) (string, error) {
 		return "", fmt.Errorf("not a GitHub pull request URL: %q", prURL)
 	}
 	// Requests share this lookup, so it must outlive the one that started it.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pullRequestLookupTimeout)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "gh", "api", "-H", "Accept: application/vnd.github.html+json", "repos/"+ref.Repo+"/pulls/"+ref.Number, "--jq", ".body_html").Output()
 	return string(out), err

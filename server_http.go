@@ -434,7 +434,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 			slices.SortFunc(out, func(a, b serverapi.Session) int { return b.UpdatedAt.Compare(a.UpdatedAt) })
 		}
 		fillBranches(out)
-		s.pullRequests.watch(out)
+		s.pullRequests.Watch(out)
 		listed := &sessionsOutput{Status: http.StatusOK, Body: out}
 		if remote {
 			listed.DaemonStatus = new(serverapi.EncodeStatusHeader(s.daemonStatus()))
@@ -1439,7 +1439,7 @@ func (s *appServer) sessionRead(id string, withHistory bool) (*serverapi.Session
 	summary.View = readSessionView(id)
 	detail := &serverapi.SessionDetail{Session: s.wireSession(summary, ls, lease), ClaudeAccount: claudeAccount}
 	detail.Branch = workspaceBranch(cmp.Or(detail.Worktree, detail.Workspace))
-	s.pullRequests.watch([]serverapi.Session{detail.Session})
+	s.pullRequests.Watch([]serverapi.Session{detail.Session})
 	if ls != nil {
 		detail.ClaudeAccount = ls.agent.ClaudeAccount()
 		// Seq sampled before the history read: a turn finishing in between then
