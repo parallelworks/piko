@@ -11,7 +11,7 @@ import (
 
 	"github.com/parallelworks/piko/exitstatus"
 	"github.com/parallelworks/piko/host"
-	"github.com/parallelworks/piko/podinit"
+	"github.com/parallelworks/piko/internal/podinit"
 	"github.com/parallelworks/piko/podsources"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/spf13/cobra"
