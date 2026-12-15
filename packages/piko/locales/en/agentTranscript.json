@@ -184,11 +184,13 @@
     "previousImage": "Previous image",
     "nextImage": "Next image",
     "imagePosition": "{position, number} of {total, number}",
-    "fullImageFailed": "Couldn't load the full image. Showing a preview."
+    "fullImageFailed": "Couldn't load the full image. Showing a preview.",
+    "saveFailed": "Couldn't save the image"
   },
   "markdownImage": {
     "untitled": "Image",
-    "open": "Open {name} on GitHub"
+    "open": "Open {name} on GitHub",
+    "unavailable": "Image not available"
   },
   "sidebar": {
     "openSidebar": "Open sidebar",
@@ -213,5 +215,23 @@
   "providerIssue": {
     "keyRejected": "API key rejected",
     "unreachable": "Endpoint unreachable"
+  },
+  "ui": {
+    "copy": "Copy",
+    "copied": "Copied",
+    "copyThing": "Copy {label}",
+    "close": "Close",
+    "back": "Back",
+    "cancel": "Cancel",
+    "showLess": "Show less",
+    "copyAll": "Copy all",
+    "noOptionsFound": "No options found"
+  },
+  "replyActions": {
+    "selectText": "Select text",
+    "text": "Message text"
+  },
+  "markdown": {
+    "copyCode": "Copy code"
   }
 }

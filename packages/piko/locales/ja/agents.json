@@ -65,6 +65,7 @@
     "restore": "復元",
     "archiveTitle": "「{name}」をアーカイブしますか？",
     "archiveBody": "このセッションと子エージェントで実行中の作業が停止し、スケジュールも一時停止します。再び使うには「アーカイブ済み」グループから復元してください。",
+    "noMatches": "一致するセッションはありません",
     "listSettings": "一覧の設定"
   },
   "skills": {
@@ -473,6 +474,9 @@
     "loopWakeup": "✻ /loop のウェイクアップにより開始",
     "expandAll": "すべて展開",
     "collapseAll": "すべて折りたたむ",
+    "earlierMessages": "以前のメッセージ",
+    "attachImage": "画像を添付",
+    "runInBackground": "バックグラウンドで実行",
     "sandboxStoppedTitle": "このセッションのサンドボックスは停止しています",
     "sandboxStoppedBody": "ファイルとセッションは保持され、再び起動しない限り{when}に削除されます。",
     "sandboxStartingTitle": "このセッションのサンドボックスを起動中です",
@@ -626,7 +630,12 @@
     "accountActions": "{account} の操作",
     "continueOnAnother": "別のアカウントで続行",
     "moveOthers": "{count, plural, other {{account} の他の # 件のセッションも移動}}",
-    "movedOthers": "{count, plural, =0 {{account} に移動した他のセッションはありません} other {他の # 件のセッションを {account} に移動しました}}"
+    "movedOthers": "{count, plural, =0 {{account} に移動した他のセッションはありません} other {他の # 件のセッションを {account} に移動しました}}",
+    "signInCode": "ログインページのコード",
+    "signInCodePlaceholder": "ここにコードを貼り付けてください",
+    "keyUp": "上矢印",
+    "keyDown": "下矢印",
+    "keyEnter": "Return"
   },
   "terminal": {
     "title": "ターミナルで続ける",

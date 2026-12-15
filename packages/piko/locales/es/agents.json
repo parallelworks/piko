@@ -65,6 +65,7 @@
     "restore": "Restaurar",
     "archiveTitle": "¿Archivar “{name}”?",
     "archiveBody": "El trabajo en curso de esta sesión y de sus agentes secundarios se detiene, y sus programaciones se pausan. Restáurala desde el grupo Archivadas para volver a usarla.",
+    "noMatches": "Ninguna sesión coincide",
     "listSettings": "Ajustes de la lista"
   },
   "skills": {
@@ -473,6 +474,9 @@
     "loopWakeup": "✻ Iniciado por una reactivación de /loop",
     "expandAll": "Expandir todo",
     "collapseAll": "Contraer todo",
+    "earlierMessages": "Mensajes anteriores",
+    "attachImage": "Adjuntar imagen",
+    "runInBackground": "Ejecutar en segundo plano",
     "sandboxStoppedTitle": "El sandbox de esta sesión está detenido",
     "sandboxStoppedBody": "Conserva sus archivos y sesiones, y se elimina el {when} a menos que se vuelva a iniciar.",
     "sandboxStartingTitle": "El sandbox de esta sesión se está iniciando",
@@ -626,7 +630,12 @@
     "accountActions": "Acciones de {account}",
     "continueOnAnother": "Continuar en otra cuenta",
     "moveOthers": "{count, plural, one {Mover también # sesión más de {account}} other {Mover también # sesiones más de {account}}}",
-    "movedOthers": "{count, plural, =0 {Ninguna otra sesión se movió a {account}} one {Se movió # sesión más a {account}} other {Se movieron # sesiones más a {account}}}"
+    "movedOthers": "{count, plural, =0 {Ninguna otra sesión se movió a {account}} one {Se movió # sesión más a {account}} other {Se movieron # sesiones más a {account}}}",
+    "signInCode": "Código de la página de inicio de sesión",
+    "signInCodePlaceholder": "Pega el código aquí",
+    "keyUp": "Flecha arriba",
+    "keyDown": "Flecha abajo",
+    "keyEnter": "Intro"
   },
   "terminal": {
     "title": "Continuar en una terminal",

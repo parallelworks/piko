@@ -184,11 +184,13 @@
     "previousImage": "Imagen anterior",
     "nextImage": "Imagen siguiente",
     "imagePosition": "{position, number} de {total, number}",
-    "fullImageFailed": "No se pudo cargar la imagen completa. Se muestra una vista previa."
+    "fullImageFailed": "No se pudo cargar la imagen completa. Se muestra una vista previa.",
+    "saveFailed": "No se pudo guardar la imagen"
   },
   "markdownImage": {
     "untitled": "Imagen",
-    "open": "Abrir {name} en GitHub"
+    "open": "Abrir {name} en GitHub",
+    "unavailable": "Imagen no disponible"
   },
   "sidebar": {
     "openSidebar": "Abrir barra lateral",
@@ -213,5 +215,23 @@
   "providerIssue": {
     "keyRejected": "Clave de API rechazada",
     "unreachable": "Endpoint inaccesible"
+  },
+  "ui": {
+    "copy": "Copiar",
+    "copied": "Copiado",
+    "copyThing": "Copiar {label}",
+    "close": "Cerrar",
+    "back": "Atrás",
+    "cancel": "Cancelar",
+    "showLess": "Mostrar menos",
+    "copyAll": "Copiar todo",
+    "noOptionsFound": "No se encontraron opciones"
+  },
+  "replyActions": {
+    "selectText": "Seleccionar texto",
+    "text": "Texto del mensaje"
+  },
+  "markdown": {
+    "copyCode": "Copiar código"
   }
 }

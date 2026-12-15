@@ -184,11 +184,13 @@
     "previousImage": "이전 이미지",
     "nextImage": "다음 이미지",
     "imagePosition": "{position, number}/{total, number}",
-    "fullImageFailed": "전체 이미지를 불러오지 못했습니다. 미리보기를 표시합니다."
+    "fullImageFailed": "전체 이미지를 불러오지 못했습니다. 미리보기를 표시합니다.",
+    "saveFailed": "이미지를 저장하지 못했습니다"
   },
   "markdownImage": {
     "untitled": "이미지",
-    "open": "GitHub에서 {name} 열기"
+    "open": "GitHub에서 {name} 열기",
+    "unavailable": "이미지를 표시할 수 없습니다"
   },
   "sidebar": {
     "openSidebar": "사이드바 열기",
@@ -213,5 +215,23 @@
   "providerIssue": {
     "keyRejected": "API 키가 거부됨",
     "unreachable": "엔드포인트에 연결할 수 없음"
+  },
+  "ui": {
+    "copy": "복사",
+    "copied": "복사됨",
+    "copyThing": "{label} 복사",
+    "close": "닫기",
+    "back": "뒤로",
+    "cancel": "취소",
+    "showLess": "간략히 보기",
+    "copyAll": "모두 복사",
+    "noOptionsFound": "옵션을 찾을 수 없습니다"
+  },
+  "replyActions": {
+    "selectText": "텍스트 선택",
+    "text": "메시지 텍스트"
+  },
+  "markdown": {
+    "copyCode": "코드 복사"
   }
 }
