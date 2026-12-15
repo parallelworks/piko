@@ -88,12 +88,14 @@ describe('usePwCodeHostStrings', () => {
   it.each(pwCodeLocales)(
     "names the prompts sent before apart from the transcript's earlier messages in %s",
     locale => {
-      const { earlierPrompts, earlierFailed } = inLocale(locale, () => ({
+      const { earlierPrompts, messageWord } = inLocale(locale, () => ({
         earlierPrompts: usePwCodeHostStrings().composer.earlierPrompts,
-        earlierFailed: usePwCodeTranslations('agents')('detail.earlierFailed'),
+        messageWord: usePwCodeTranslations('agentTranscript')(
+          'messageMeta.copyLabel'
+        ),
       }))
-      expect(earlierFailed.toLowerCase()).not.toContain(
-        earlierPrompts.toLowerCase()
+      expect(earlierPrompts.toLowerCase()).not.toContain(
+        messageWord.toLowerCase()
       )
     }
   )

@@ -81,7 +81,8 @@ function hostStrings(
 export type PwCodeHostStrings = ReturnType<typeof hostStrings>
 
 /** The words a host that draws a session's screens itself needs, such as a
- *  reply's Select text and markdown's Copy code, in the reader's language. */
+ *  reply's Select text and markdown's "Image not available", in the reader's
+ *  language. */
 export function usePwCodeHostStrings(): PwCodeHostStrings {
   const t = usePwCodeTranslations('agentTranscript')
   const tAgents = usePwCodeTranslations('agents')
