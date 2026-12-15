@@ -349,7 +349,7 @@ func persistFork(id string, session, fork *Session, transcript forkTranscript) (
 		return nil, err
 	}
 	var attachments [][2]string
-	for _, cache := range []string{"code-pastes", "code-images"} {
+	for _, cache := range []string{"code-pastes", "code-images", "code-files"} {
 		fromDir, toDir, err := copySessionAttachments(cache, id, fork.Id, keep)
 		if err != nil {
 			discardForkedSession(fork.Id)

@@ -257,6 +257,8 @@ type Agent struct {
 	// pasteMu serializes paste numbering, so two windows pasting at once never
 	// claim the same number.
 	pasteMu sync.Mutex
+	// fileMu serializes attached file numbering, as pasteMu does pastes'.
+	fileMu sync.Mutex
 	// adoptMu holds a copy of another session's paste start to finish, so two
 	// turns naming it make one copy; it guards adoptedPastes.
 	adoptMu       sync.Mutex

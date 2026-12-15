@@ -86,10 +86,10 @@ func (a *Agent) pasteSession() string {
 	return a.sessionId
 }
 
-// ownsSessionFile reports whether path is a saved paste or image of the root session, which any origin may read.
+// ownsSessionFile reports whether path is a saved paste, image or attached file of the root session, which any origin may read.
 func (a *Agent) ownsSessionFile(path string) bool {
 	session := a.subagentRoot().pasteSession()
-	for _, cache := range []string{"code-pastes", "code-images"} {
+	for _, cache := range []string{"code-pastes", "code-images", "code-files"} {
 		dir, err := appdirs.CachePath(cache, session)
 		if err == nil && pathWithin(canonicalizePath(dir), canonicalizePath(path)) {
 			return true
@@ -493,10 +493,25 @@ func (keep branchAttachments) include(msg parallelworks.ChatMessage) {
 		keep[fmt.Sprintf("paste-%d.txt", paste.Id)] = true
 	}
 	if msg.Role == "user" {
-		for _, path := range droppedImagePaths(promptText(msg)) {
+		text := promptText(msg)
+		for _, path := range droppedImagePaths(text) {
 			keep[path] = true
 		}
+		for _, m := range attachedFilePathRe.FindAllStringSubmatch(text, -1) {
+			keep[m[1]] = true
+		}
 	}
+}
+
+// keptName is the key include records a paste or attached file under; it records images by path.
+func keptName(cache, name string) string {
+	switch cache {
+	case "code-pastes":
+		return name
+	case "code-files":
+		return attachedFileRe.FindString(name)
+	}
+	return ""
 }
 
 func copySessionAttachments(cache, parent, fork string, keep branchAttachments) (fromDir, toDir string, err error) {
@@ -523,11 +538,11 @@ func copySessionAttachments(cache, parent, fork string, keep branchAttachments) 
 			continue
 		}
 		from, to := filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())
-		if keep != nil && !keep[from] && (cache != "code-pastes" || !keep[e.Name()]) {
+		if keep != nil && !keep[from] && !keep[keptName(cache, e.Name())] {
 			continue
 		}
-		// Saved pastes are immutable; image sequence numbers can be reused.
-		if cache == "code-pastes" && os.Link(from, to) == nil {
+		// Saved pastes and files are immutable; image sequence numbers can be reused.
+		if cache != "code-images" && os.Link(from, to) == nil {
 			continue
 		}
 		data, err := os.ReadFile(from)
@@ -557,7 +572,7 @@ func rebasePastes(msg parallelworks.ChatMessage, fromDir, toDir string) (paralle
 		if !prompt || len(records) == 0 {
 			return swap(text, from, to)
 		}
-		text, moved, ok := rebasePointers(text, from, to, records, filepath.Base(filepath.Dir(fromDir)) == "code-images")
+		text, moved, ok := rebasePointers(text, from, to, records, filepath.Base(filepath.Dir(fromDir)) != "code-pastes")
 		if ok {
 			records = moved
 			changed = true

@@ -3,9 +3,11 @@ package piko
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/parallelworks/foundation/problem"
@@ -114,6 +116,24 @@ type textInput struct {
 }
 type textOutput struct {
 	Body serverapi.TextUploadResponse
+}
+type attachmentInput struct {
+	Id         string `path:"id"`
+	Name       string `query:"name" required:"true" minLength:"1" maxLength:"255" doc:"The file's name. The saved file keeps it after a number, so a message can name the file the agent should read."`
+	RemoteUser string `header:"X-PW-User"`
+	body       io.Reader
+}
+
+// Resolve takes the body as it arrives, so a file up to serverapi.MaxFileBytes streams to disk.
+func (in *attachmentInput) Resolve(ctx huma.Context) []error {
+	in.body = ctx.BodyReader()
+	// A connection without deadlines still uploads, only without the bound.
+	_ = ctx.SetReadDeadline(time.Now().Add(serverapi.FileUploadTimeout))
+	return nil
+}
+
+type attachmentOutput struct {
+	Body serverapi.FileUploadResponse
 }
 type shellInput struct {
 	Id         string `path:"id"`
@@ -570,6 +590,30 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 	}, func(op *huma.Operation) {
 		op.MaxBodyBytes = serverapi.MaxPasteBodyBytes
 		op.BodyReadTimeout = serverapi.AttachmentUploadTimeout
+	})
+
+	// Attaching a file is the first half of a message that names it, so it faces the checks a paste does.
+	huma.Post(api, "/v1/sessions/{id}/attachments", func(ctx context.Context, input *attachmentInput) (*attachmentOutput, error) {
+		remote := input.RemoteUser != ""
+		ls, err := s.ensureLive(input.Id, "", remote)
+		if err != nil {
+			return nil, mapSessionErr(err)
+		}
+		if err := ls.refuseRemoteDrive(remote); err != nil {
+			return nil, mapSessionErr(err)
+		}
+		if err := ls.refuseForeignOwner(); err != nil {
+			return nil, mapSessionErr(err)
+		}
+		saved, err := ls.agent.SaveFileAttachment(input.Name, input.body)
+		if err != nil {
+			return nil, mapSessionErr(err)
+		}
+		return &attachmentOutput{Body: saved}, nil
+	}, func(op *huma.Operation) {
+		op.RequestBody = &huma.RequestBody{Required: true, Content: map[string]*huma.MediaType{
+			"application/octet-stream": {Schema: &huma.Schema{Type: huma.TypeString, Format: "binary"}},
+		}}
 	})
 
 	huma.Post(api, "/v1/sessions/{id}/shell", func(ctx context.Context, input *shellInput) (*shellOutput, error) {

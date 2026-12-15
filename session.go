@@ -617,7 +617,7 @@ func leaseHeldNow(dir, id string) bool {
 }
 
 // sessionAttachmentCaches holds per-session cache directories reclaimed with the transcript.
-var sessionAttachmentCaches = []string{"code-images", "code-pastes", "code-claude"}
+var sessionAttachmentCaches = []string{"code-images", "code-pastes", "code-files", "code-claude"}
 
 // unsavedAttachmentsStaleAfter is how long pastes made before a session had an
 // id are kept; nothing resumable refers to them.
