@@ -281,10 +281,11 @@ func (cn *conn) write(msg []byte) error {
 // the file's, and small enough that a message stays under the browser's limit.
 const blobPart = 384 << 10
 
-// sendFiles sends each file of call id in parts, for the call that follows them.
+// sendFiles sends each file of call id in parts, for the call that follows them. An empty file has one empty part, so
+// that the extension counts every file.
 func (cn *conn) sendFiles(id string, files [][]byte) error {
 	for i, data := range files {
-		for start := 0; start < len(data); start += blobPart {
+		for start := 0; start == 0 || start < len(data); start += blobPart {
 			msg, err := marshal(blobMessage{Type: "blob", ID: id, File: i, Data: data[start:min(start+blobPart, len(data))]})
 			if err != nil {
 				return err

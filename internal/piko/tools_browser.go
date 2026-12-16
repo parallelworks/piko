@@ -70,6 +70,8 @@ type browserToolSpec struct {
 	action func(browserInput) string
 	// output turns what the extension returned into the result; nil reads it as text.
 	output func(t *browserTool, ctx context.Context, in browserInput, value json.RawMessage) (browserOutput, error)
+	// forward builds the input and files that the extension gets; nil forwards the call's input.
+	forward func(in browserInput) (json.RawMessage, [][]byte, error)
 }
 
 // browserOutput is a call's result before piko fences the page's words, which Text holds; note is piko's own.
@@ -505,13 +507,13 @@ var browserToolSpecs = []browserToolSpec{
 	},
 	{
 		name:        "BrowserUpload",
-		description: "Put files into a tab's page: into the file input that ref names, or by dropping them at a coordinate, as on a page that takes files by drag and drop. Give paths of files that you may read, up to 10 MB in all, or the number of a recent screenshot. The user sees the files and answers each call. Don't click the page's file button, which opens a file dialog for the user.",
+		description: "Put files into a tab's page: into the file input of the element that ref names, or by dropping them at a coordinate, as on a page that takes files by drag and drop. Give paths of files that you may read, up to 10 MB in all, or the number of a recent screenshot. The user sees the files and answers each call. Don't click the page's file button, which opens a file dialog for the user.",
 		properties: map[string]any{
 			"tabId":      tabIDProperty,
 			"paths":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "The files to put into the page"},
 			"screenshot": map[string]any{"type": "integer", "description": "In place of paths: a screenshot's number, from one of the session's last 5 screenshots"},
 			"filename":   map[string]any{"type": "string", "description": "The name that the page sees for the screenshot"},
-			"ref":        map[string]any{"type": "string", "description": "The file input's ref, which may be hidden"},
+			"ref":        map[string]any{"type": "string", "description": "The ref of the file input, or of the button or label that uploads: piko uses the file input nearest to it, which may be hidden"},
 			"coordinate": pointProperty("[x, y] in page pixels where to drop the files; in place of ref"),
 		},
 		required: []string{"tabId"},
@@ -524,6 +526,8 @@ var browserToolSpecs = []browserToolSpec{
 			}
 			return fmt.Sprintf("upload %s to %s in tab %d", strings.Join(files, ", "), in.target(), in.TabID)
 		},
+		// The extension gets the files that the prompt showed, never a path.
+		forward: uploadInput,
 	},
 	{
 		name:        "BrowserRecord",
@@ -538,6 +542,7 @@ var browserToolSpecs = []browserToolSpec{
 		arg:      "action",
 		action:   func(in browserInput) string { return in.Action + " the recording of the session's tabs" },
 		output:   (*browserTool).recording,
+		forward:  recordInput,
 	},
 	{
 		name: "BrowserBatch",
@@ -752,10 +757,9 @@ func (t *browserTool) call(ctx context.Context, b *browserSession, session chrom
 	ctx, cancel := context.WithTimeoutCause(ctx, browserCallTimeout, errBrowserTimeout)
 	defer cancel()
 	call := chrome.ToolCall{Tool: t.name, Input: raw, TabID: in.TabID, Site: site}
-	// The extension gets the files that the prompt showed, never a path.
-	if in.files != nil {
+	if t.forward != nil {
 		var err error
-		if call.Input, call.Files, err = uploadInput(in); err != nil {
+		if call.Input, call.Files, err = t.forward(in); err != nil {
 			return chrome.Result{}, err
 		}
 	}
@@ -910,15 +914,25 @@ func (t *browserTool) recording(ctx context.Context, in browserInput, value json
 	if json.Unmarshal(value, &gif) != nil || gif.GIF == nil {
 		return t.text(ctx, in, value)
 	}
-	path, err := t.save(recordingPattern(in.Filename), gif.GIF)
+	path, err := t.save(recordingName(in.Filename)+"-*.gif", gif.GIF)
 	if err != nil {
 		return browserOutput{}, fmt.Errorf("piko couldn't save the GIF: %w", err)
 	}
 	return browserOutput{ToolResult: TextResult(gif.Text + " Saved to " + path)}, nil
 }
 
-// recordingPattern names a GIF in piko's tool output folder after filename, in characters that every file system takes.
-func recordingPattern(filename string) string {
+// recordInput forwards a download's name, which the browser saves the GIF under.
+func recordInput(in browserInput) (json.RawMessage, [][]byte, error) {
+	raw, err := json.Marshal(struct {
+		Action   string `json:"action"`
+		Download bool   `json:"download,omitempty"`
+		Filename string `json:"filename"`
+	}{in.Action, in.Download, recordingName(in.Filename) + ".gif"})
+	return raw, nil, err
+}
+
+// recordingName is a GIF's name from filename, in characters that every file system takes.
+func recordingName(filename string) string {
 	name := strings.Map(func(r rune) rune {
 		if r < 0x80 && (unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_') {
 			return r
@@ -926,9 +940,9 @@ func recordingPattern(filename string) string {
 		return '-'
 	}, strings.TrimSuffix(filepath.Base(filename), ".gif"))
 	if strings.Trim(name, "-") == "" {
-		name = "recording"
+		return "recording"
 	}
-	return name + "-*.gif"
+	return name
 }
 
 // maxFoundElements is how many elements BrowserFind returns at most.

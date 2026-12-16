@@ -831,14 +831,21 @@ func TestRecordingSavesTheGIFThatExportReturns(t *testing.T) {
 	assert.Equal(t, gif, data)
 }
 
-func TestRecordingPatternKeepsOnlyASafeName(t *testing.T) {
+func TestRecordingDownloadsUnderASafeName(t *testing.T) {
 	for in, want := range map[string]string{
-		"login.gif":       "login-*.gif",
-		"../../etc/x.gif": "x-*.gif",
-		"":                "recording-*.gif",
-		"日本.gif":          "recording-*.gif",
-		"step_1 of 2":     "step_1-of-2-*.gif",
+		"login.gif":       "login.gif",
+		"../../etc/x.gif": "x.gif",
+		"":                "recording.gif",
+		"日本.gif":          "recording.gif",
+		"step_1 of 2":     "step_1-of-2.gif",
 	} {
-		assert.Equal(t, want, recordingPattern(in), in)
+		rig, x := newBrowserRig(t, permissions.ModeBypass, func(map[string]any) map[string]any {
+			return map[string]any{"result": "Downloaded the GIF."}
+		})
+		input, err := json.Marshal(map[string]any{"action": "export", "download": true, "filename": in})
+		require.NoError(t, err)
+		_, err = rig.run(t, "BrowserRecord", string(input))
+		require.NoError(t, err)
+		assert.Equal(t, map[string]any{"action": "export", "download": true, "filename": want}, x.messages("tool_use")[0]["input"], in)
 	}
 }

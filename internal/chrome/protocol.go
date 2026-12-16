@@ -121,7 +121,7 @@ type toolUseMessage struct {
 }
 
 // blobMessage is one part of a file that a call puts into a page. The parts reach the extension before the call, in
-// order.
+// order, and every file has at least one.
 type blobMessage struct {
 	Type string `json:"type"`
 	ID   string `json:"id"`
