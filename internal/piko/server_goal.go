@@ -410,8 +410,17 @@ func (ls *liveSession) goalCommand(args string, remote bool, client string) (str
 	gen := ls.goalGen
 	ls.mu.Unlock()
 	if !ls.startGoalTurn(gen, prompt) {
-		// The loop waits on the running turn, so the goal counts now, as its own turn would have counted it.
-		ls.tookUsersInput("")
+		ls.goalWaitsOnTurn()
 	}
 	return output, nil
+}
+
+// goalWaitsOnTurn counts a goal waiting on the turn holding the slot, whose end answers it; with none, as in a fork's window, the
+// goal's own turn counts it once it runs.
+func (ls *liveSession) goalWaitsOnTurn() {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	if ls.turnActive || len(ls.queued) > 0 {
+		ls.readUsersInputLocked()
+	}
 }

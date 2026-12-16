@@ -706,6 +706,21 @@ func TestAttentionWhenAGoalEnds(t *testing.T) {
 			noAttention(t, s, got)
 		})
 	}
+	t.Run("one you set as the session is renamed and then clear leaves a later scheduled run quiet", func(t *testing.T) {
+		s, ls, got := goalSession(t)
+		if err := ls.beginHeaderChange(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ls.goalCommand("DONE.md exists", false, ""); err != nil {
+			t.Fatal(err)
+		}
+		ls.endFork()
+		if _, err := ls.goalCommand("clear", false, ""); err != nil {
+			t.Fatal(err)
+		}
+		runPrompt(t, ls, turnPrompt{text: "check the deploy", scheduleID: "sched-1", turnId: newTurnId()})
+		noAttention(t, s, got)
+	})
 	t.Run("a failed turn whose check fails too pushes once", func(t *testing.T) {
 		url, _, _ := failingModel(t, http.StatusBadRequest, []byte(`{"error":{"message":"the model refused"}}`))
 		s, _ := newTestServerFor(t, url)
