@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/stretchr/testify/require"
 )
@@ -114,12 +114,19 @@ func TestWorkspaceFilePreview(t *testing.T) {
 		require.NoError(t, os.Link(outside, filepath.Join(workspace, "hard-link.md")))
 		require.Equal(t, http.StatusNotFound, request(id, "hard-link.md", true).Code)
 	})
-	t.Run("credential directory as workspace", func(t *testing.T) {
-		secretID := NewSessionId()
-		_, err := s.createSession(secretID, serverapi.CreateSessionRequest{Workspace: filepath.Join(workspace, ".docker"), Model: "o:p/m", RemoteControl: new(true)}, false, false)
-		require.NoError(t, err)
-		require.Equal(t, http.StatusForbidden, request(secretID, "config.json", true).Code)
-	})
+	for root, status := range map[string]int{
+		".docker": http.StatusForbidden, ".codex": http.StatusForbidden,
+		"gcloud": http.StatusForbidden, filepath.Join(".config", "gh"): http.StatusForbidden,
+		"gh": http.StatusOK, filepath.Join("tools", "gcloud-fork"): http.StatusOK,
+	} {
+		t.Run("workspace under "+root, func(t *testing.T) {
+			write(filepath.Join(root, "config.json"), "{}")
+			secretID := NewSessionId()
+			_, err := s.createSession(secretID, serverapi.CreateSessionRequest{Workspace: filepath.Join(workspace, root), Model: "o:p/m", RemoteControl: new(true)}, false, false)
+			require.NoError(t, err)
+			require.Equal(t, status, request(secretID, "config.json", true).Code)
+		})
+	}
 	t.Run("separate Git metadata without a working git", func(t *testing.T) {
 		brokenID := NewSessionId()
 		brokenWorkspace := t.TempDir()

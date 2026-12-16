@@ -124,14 +124,19 @@ func (a *Agent) previewDenied(workspace, path, rel string, remote bool) bool {
 }
 
 func workspaceCredentialDirectory(workspace string) bool {
-	slash := filepath.ToSlash(workspace)
-	for part := range strings.SplitSeq(slash, "/") {
+	parts := strings.Split(filepath.ToSlash(workspace), "/")
+	for i, part := range parts {
 		switch strings.ToLower(part) {
 		case ".ssh", ".gnupg", ".aws", ".azure", ".docker", ".kube", ".password-store", ".secrets", ".codex", "gcloud":
 			return true
+		case "gh":
+			// gh stores its login under ~/.config/gh; a bare gh directory is an ordinary name.
+			if i > 0 && strings.EqualFold(parts[i-1], ".config") {
+				return true
+			}
 		}
 	}
-	return strings.Contains(slash, "/.config/gh")
+	return false
 }
 
 func privatePreviewPath(rel string) bool {
