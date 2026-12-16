@@ -226,29 +226,36 @@ func provenanceURL(u *url.URL) string {
 
 // wrapUntrustedWebFetch fences shown, the result as the user reads it, behind an unpredictable per-fetch id.
 func wrapUntrustedWebFetch(p webFetchProvenance, shown string) string {
+	attrs := fmt.Sprintf("requested-url=%s final-url=%s", provenanceValue(p.RequestedURL), provenanceValue(cmp.Or(p.FinalURL, p.RequestedURL)))
+	if p.Status > 0 {
+		attrs += fmt.Sprintf(` status="%d"`, p.Status)
+	}
+	if p.ContentType != "" {
+		attrs += " content-type=" + provenanceValue(p.ContentType)
+	}
+	attrs += fmt.Sprintf(` extraction=%q truncated="%t"`, cmp.Or(p.Extraction, extractionNone), p.Truncated)
+	return fenceUntrusted(attrs, shown)
+}
+
+// fenceUntrusted puts shown behind an unpredictable id, after attrs that say where it came from.
+func fenceUntrusted(attrs, shown string) string {
 	id := rand.Text()
 	var b strings.Builder
 	// Inside the fence the page could claim the same authority as the guidance.
 	b.WriteString(untrustedContentGuide + "\n")
 	// id leads: a later value ending in ` id=` would otherwise complete a decoy
 	// id="..." ahead of the real one.
-	fmt.Fprintf(&b, "<%s id=%q requested-url=%s final-url=%s", untrustedContentTag, id, provenanceValue(p.RequestedURL), provenanceValue(cmp.Or(p.FinalURL, p.RequestedURL)))
-	if p.Status > 0 {
-		fmt.Fprintf(&b, ` status="%d"`, p.Status)
-	}
-	if p.ContentType != "" {
-		fmt.Fprintf(&b, " content-type=%s", provenanceValue(p.ContentType))
-	}
-	fmt.Fprintf(&b, ` extraction=%q truncated="%t">`+"\n", cmp.Or(p.Extraction, extractionNone), p.Truncated)
+	fmt.Fprintf(&b, "<%s id=%q %s>\n", untrustedContentTag, id, attrs)
 	b.WriteString(shown)
 	fmt.Fprintf(&b, "\n</%s id=%q>", untrustedContentTag, id)
 	return b.String()
 }
 
-// shownToolResult is a tool's result as people read it, without the fence wrapUntrustedWebFetch adds for the model.
+// shownToolResult is a tool's result as people read it, without the fence that WebFetch and the browser tools add for
+// the model.
 func shownToolResult(name, result string) string {
 	// Another tool's output, such as curl's, could forge a fence to hide a line from the transcript.
-	if name != "WebFetch" {
+	if name != "WebFetch" && !isBrowserTool(name) {
 		return result
 	}
 	before, rest, ok := strings.Cut(result, untrustedContentGuide+"\n<"+untrustedContentTag+` id="`)

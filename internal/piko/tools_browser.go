@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -127,6 +128,13 @@ var browserToolSpecs = []browserToolSpec{
 		action:      func(in browserInput) string { return fmt.Sprintf("close tab %d", in.TabID) },
 	},
 }
+
+func isBrowserTool(name string) bool {
+	return slices.ContainsFunc(browserToolSpecs, func(s browserToolSpec) bool { return s.name == name })
+}
+
+// fencePage marks the words of a page, such as its title, as data for the model.
+func fencePage(shown string) string { return fenceUntrusted(`source="browser"`, shown) }
 
 // browserTool decides each call by the site it acts on, asking inside Execute as Bash does: the site of a tab is in
 // no argument, so the registry can't decide it.
@@ -285,6 +293,9 @@ func (t *browserTool) result(b *browserSession, session, site string, in browser
 	if t.name == "BrowserClose" {
 		b.setTabSite(session, in.TabID, "")
 	}
+	if res.Tab != nil {
+		return fencePage(strings.Join(lines, "\n")), nil
+	}
 	return strings.Join(lines, "\n"), nil
 }
 
@@ -306,7 +317,8 @@ func (t *browserTool) tabList(b *browserSession, session string, res chrome.Resu
 		out.WriteString("This session has no tabs. Call BrowserOpen to open one.")
 		return out.String(), nil
 	}
-	out.WriteString("Tabs in this session's group:")
+	var list strings.Builder
+	list.WriteString("Tabs in this session's group:")
 	for _, tab := range tabs {
 		site := permissions.URLSite(tab.URL)
 		b.setTabSite(session, tab.ID, site)
@@ -314,9 +326,9 @@ func (t *browserTool) tabList(b *browserSession, session string, res chrome.Resu
 		if tab.Active {
 			line += " (active)"
 		}
-		out.WriteString("\n- " + line)
+		list.WriteString("\n- " + line)
 	}
-	return out.String(), nil
+	return out.String() + fencePage(list.String()), nil
 }
 
 // tabLine shows a tab's page when checked is set or the session may read its site without asking, and only its site
