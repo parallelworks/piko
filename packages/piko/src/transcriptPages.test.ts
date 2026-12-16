@@ -702,6 +702,7 @@ function watched(seed: number) {
     midTurnSubagentRequests: 0,
     rewinds: 0,
     undoneRewinds: 0,
+    retries: 0,
   }
   // The reply the feed named last, which, as the daemon does, it leaves out of the frames after it until it changes.
   let feedReply: string | undefined
@@ -788,6 +789,8 @@ function watched(seed: number) {
   const unopened = new Set<string>()
   // Replies a read draws something in besides a request.
   const visible = new Set<string>()
+  // Replies the history holds something drawn in, which a retry can't take back.
+  const kept = new Set<string>()
   const current = () => {
     if (reply === undefined && next === undefined) {
       unopened.add(`r${fresh}`)
@@ -827,6 +830,7 @@ function watched(seed: number) {
     rest: Partial<PwCodeHistoryItem> = {}
   ) => {
     visible.add(current())
+    kept.add(current())
     items.push(item(kind, { ...rest, replyId: current() }))
   }
   const opens = (rest: Partial<PwCodeHistoryItem>, id: string) => {
@@ -841,6 +845,9 @@ function watched(seed: number) {
     }
     if (said && words) {
       items.push(item('assistant', { text: words, replyId: said }))
+    }
+    if (said && (thought || words)) {
+      kept.add(said)
     }
     thought = ''
     words = ''
@@ -863,6 +870,16 @@ function watched(seed: number) {
     if (reads) {
       sometimesReread()
     }
+  }
+  // A retried request takes back what it said, and only that: the page then draws what a read of the history draws.
+  const retry = () => {
+    drawn('retract')
+    thought = ''
+    words = ''
+    expect(rows(state), `seed ${seed} at ${seq}`).toEqual(
+      rows(initialTranscript(detail(), options))
+    )
+    seen.retries++
   }
   // A turn's own line comes between its requests; the session's, which names no turn, can come as one streams.
   const line = (type: 'notice' | 'warning', session = false) => {
@@ -1053,7 +1070,7 @@ function watched(seed: number) {
   }
 
   const step = () => {
-    switch (r.below(11)) {
+    switch (r.below(12)) {
       case 0:
         // A thought comes before the words of its request.
         if (!words) {
@@ -1064,11 +1081,17 @@ function watched(seed: number) {
       case 1:
         // Taken back and written again, as when a request is retried: a read meanwhile serves none of it.
         streams('chunk', 'sai')
-        drawn('retract')
-        thought = ''
-        words = ''
+        retry()
         sometimesReread()
         streams('chunk', 'said')
+        return
+      case 10:
+        // A request retried wherever the turn is: after a thought, a line or a call, or before it says anything. Taking
+        // back all of a reply no drawn message opens would leave a read nowhere to place a request waiting in it.
+        if (reply && unopened.has(reply) && !kept.has(reply)) {
+          return
+        }
+        retry()
         return
       case 2: {
         recorded()
