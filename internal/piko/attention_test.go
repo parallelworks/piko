@@ -2386,7 +2386,7 @@ func TestAttentionWhenATurnYouPromptOnATaskEnds(t *testing.T) {
 		}
 		noAttention(t, s, got)
 	})
-	t.Run("one you stop holds nothing back", func(t *testing.T) {
+	t.Run("one you stop holds nothing back and leaves a later scheduled run quiet", func(t *testing.T) {
 		url, _ := heldModelFor(t, "inspect the logs")
 		s, _ := newTestServerFor(t, url)
 		got := recordAttention(s, 0)
@@ -2396,9 +2396,32 @@ func TestAttentionWhenATurnYouPromptOnATaskEnds(t *testing.T) {
 		ls.agent.StopSubagent("task-1")
 		awaitTaskTurnEnded(t, ls)
 		noAttention(t, s, got)
+		runPrompt(t, ls, turnPrompt{text: "check the deploy", scheduleID: "sched-1", turnId: newTurnId()})
+		noAttention(t, s, got)
 		runTurn(t, ls)
 		if req := awaitAttention(t, got); req.Kind != attentionDone {
 			t.Fatalf("push = %+v, want your reply done", req)
+		}
+		noAttention(t, s, got)
+	})
+	t.Run("your direction to it while it runs pushes once, with its reply", func(t *testing.T) {
+		url, release := heldModelFor(t, "inspect the logs")
+		s, _ := newTestServerFor(t, url)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		promptTask(t, ls, "inspect the logs")
+		task := ls.agent.subagentById("task-1")
+		testwait.Within(t, 10*time.Second, "the task's turn to start", task.takingDirection)
+		if _, delivered := ls.agent.DirectSubagent("task-1", "and the auth logs"); !delivered {
+			t.Fatal("the direction did not reach the task")
+		}
+		release()
+		awaitTaskTurnEnded(t, ls)
+		if task.hasPendingNotes() {
+			t.Fatal("the task's turn ended without reading your direction")
+		}
+		if req := awaitAttention(t, got); req.Kind != attentionDone {
+			t.Fatalf("push = %+v, want done", req)
 		}
 		noAttention(t, s, got)
 	})
