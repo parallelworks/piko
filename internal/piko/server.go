@@ -510,6 +510,8 @@ type pendingApproval struct {
 	answered    bool
 	// resolved closes once the request leaves ls.approvals, however it ended.
 	resolved chan struct{}
+	// notified is set once the request's push went out, or gave up on a watcher who stayed.
+	notified bool
 	// stopped is why a stop no person made took the request down.
 	stopped string
 }

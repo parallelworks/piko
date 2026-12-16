@@ -1903,6 +1903,55 @@ func TestAttentionSkipsATurnYouStopAndWhatYouReadBeforeIt(t *testing.T) {
 	noAttention(t, s, got)
 }
 
+// An approval's own push goes in place of a turn end's push due with it; once it has gone, later ends push again.
+func TestAttentionGivesWayToAnApprovalsOwnPush(t *testing.T) {
+	t.Run("a reply after it pushes too", func(t *testing.T) {
+		s, _ := newTestServerFor(t, newShellTurnServer(t).URL)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		askApproval(t, ls, serverapi.ApprovalKindConfirm)
+		if req := awaitAttention(t, got); req.Kind != attentionApproval {
+			t.Fatalf("push = %+v, want the approval", req)
+		}
+		runTurn(t, ls)
+		if req := awaitAttention(t, got); req.Kind != attentionDone {
+			t.Fatalf("push = %+v, want your reply done", req)
+		}
+	})
+	t.Run("a reply after one watched past its cap pushes", func(t *testing.T) {
+		s, _ := newTestServerFor(t, newShellTurnServer(t).URL)
+		got := recordAttention(s, 0)
+		s.attention.approvalGiveUp = 0
+		ls := attentionSession(t, s, true)
+		leave := watchAttention(t, ls)
+		askApproval(t, ls, serverapi.ApprovalKindConfirm)
+		attentionSettled(t, s)
+		runTurn(t, ls)
+		awaitWaitingForWatchers(t, ls)
+		leave()
+		if req := awaitAttention(t, got); req.Kind != attentionDone {
+			t.Fatalf("push = %+v, want your reply done", req)
+		}
+		noAttention(t, s, got)
+	})
+	t.Run("a reply that gives way to it goes with it", func(t *testing.T) {
+		s, _ := newTestServerFor(t, newShellTurnServer(t).URL)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		leave := watchAttention(t, ls)
+		askApproval(t, ls, serverapi.ApprovalKindConfirm)
+		runTurn(t, ls)
+		awaitWaitingForWatchers(t, ls)
+		leave()
+		if req := awaitAttention(t, got); req.Kind != attentionApproval {
+			t.Fatalf("push = %+v, want the approval", req)
+		}
+		noAttention(t, s, got)
+		runPrompt(t, ls, turnPrompt{text: "check the deploy", scheduleID: "sched-1", turnId: newTurnId()})
+		noAttention(t, s, got)
+	})
+}
+
 func TestAttentionPostsTheSessionToThePlatform(t *testing.T) {
 	type posted struct {
 		method, contentType string

@@ -181,6 +181,9 @@ func (n *attentionNotifier) approvalRequestedLocked(ls *liveSession, pending *pe
 			ls.mu.Lock()
 			waiting := !pending.answered && !ls.closed && ls.approvals[pending.req.Id] == pending
 			settled := n.settledLocked(ls)
+			if waiting && settled {
+				ls.approvalPushedLocked(pending)
+			}
 			id := ls.id
 			ls.mu.Unlock()
 			if !waiting {
@@ -190,11 +193,28 @@ func (n *attentionNotifier) approvalRequestedLocked(ls *liveSession, pending *pe
 				n.push(ls, id, attentionKind(pending.req))
 				return
 			}
-			if settled, _ := n.awaitUnwatched(ls, pending.resolved, giveUp); !settled {
-				return
+			settled, over := n.awaitUnwatched(ls, pending.resolved, giveUp)
+			if settled {
+				continue
 			}
+			if !over {
+				// Watched past the cap, unless it was answered meanwhile.
+				ls.mu.Lock()
+				if !pending.answered && ls.approvals[pending.req.Id] == pending {
+					ls.approvalPushedLocked(pending)
+				}
+				ls.mu.Unlock()
+			}
+			return
 		}
 	})
+}
+
+// approvalPushedLocked lets turn ends push again once pending's own push goes out, or gives up on a watcher who stayed: that
+// push, or the watching, takes the place of what ended turns answered. The caller holds ls.mu.
+func (ls *liveSession) approvalPushedLocked(pending *pendingApproval) {
+	pending.notified = true
+	ls.reportedLocked()
 }
 
 // readUsersInputLocked counts input of the user's that a turn has read; a failure before it gives way to the end of the turn
@@ -233,6 +253,11 @@ func (ls *liveSession) mainTurnEndedLocked() {
 // turnStoppedLocked counts everything read so far as reported: whoever stopped the turn has the session in front of them.
 func (ls *liveSession) turnStoppedLocked() {
 	ls.answeredInput = ls.usersInput
+	ls.reportedLocked()
+}
+
+// reportedLocked counts what ended turns answered as reported; the caller holds ls.mu.
+func (ls *liveSession) reportedLocked() {
 	ls.reportedInput, ls.pushFailed = ls.answeredInput, false
 }
 
@@ -273,7 +298,7 @@ func (n *attentionNotifier) awaitTurnEndPush(ls *liveSession) (id, kind string) 
 			case settled:
 				kind = ls.pushDueLocked()
 			default:
-				ls.reportedInput, ls.pushFailed = ls.answeredInput, false
+				ls.reportedLocked()
 			}
 			id = ls.id
 			ls.mu.Unlock()
@@ -289,9 +314,9 @@ func (n *attentionNotifier) awaitTurnEndPush(ls *liveSession) (id, kind string) 
 func (ls *liveSession) pushDueLocked() string {
 	failed := ls.pushFailed
 	ls.pushFailed = false
-	// An approval still waiting gets its own push. A turn still answering the user's input, or a message of theirs queued for one,
-	// reports at its own end.
-	if ls.awaitingApprovalLocked() || ls.usersInput > ls.answeredInput || slices.ContainsFunc(ls.queued, turnPrompt.readsUsersInput) {
+	// An approval's own push still to come goes in this one's place. A turn still answering the user's input, or a message of
+	// theirs queued for one, reports at its own end.
+	if ls.approvalPushDueLocked() || ls.usersInput > ls.answeredInput || slices.ContainsFunc(ls.queued, turnPrompt.readsUsersInput) {
 		return ""
 	}
 	kind := attentionFailed
@@ -311,9 +336,10 @@ func (ls *liveSession) usersWorkWaitsLocked() bool {
 	return ls.agent.pendingUsersWork() || ls.turnActive && ls.agent.personsDirectionWaits() || ls.agent.usersGoalPursued()
 }
 
-func (ls *liveSession) awaitingApprovalLocked() bool {
+// approvalPushDueLocked reports an approval whose own push is still to come.
+func (ls *liveSession) approvalPushDueLocked() bool {
 	for _, p := range ls.approvals {
-		if !p.answered {
+		if !p.answered && !p.notified {
 			return true
 		}
 	}
