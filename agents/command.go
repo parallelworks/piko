@@ -6,9 +6,8 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/parallelworks/piko/format"
-
 	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/internal/format"
 	pikoapp "github.com/parallelworks/piko/internal/piko"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/templates"

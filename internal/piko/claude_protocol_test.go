@@ -19,13 +19,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/parallelworks/piko/claudecode"
-	"github.com/parallelworks/piko/hooks"
 	"github.com/parallelworks/piko/host"
 	"github.com/parallelworks/piko/host/hosttest"
+	"github.com/parallelworks/piko/internal/claudecode"
+	"github.com/parallelworks/piko/internal/hooks"
+	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testrace"
 	"github.com/parallelworks/piko/ossandbox"
-	"github.com/parallelworks/piko/permissions"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

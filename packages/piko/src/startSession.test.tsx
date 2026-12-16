@@ -1156,6 +1156,15 @@ describe('useStartSession', () => {
     })
   })
 
+  it("bills no allocation to the reader's own provider", async () => {
+    const { result, posts } = renderStart({
+      model: 'josh:local/qwen',
+      allocation: 'research',
+    })
+    await act(() => result.current.start(''))
+    expect(posts()[0]?.body).not.toHaveProperty('allocation')
+  })
+
   it('labels the new session with what was sent until its machine lists it', async () => {
     const { result } = renderStart()
     await act(() => result.current.start('Fix the\nflaky build'))

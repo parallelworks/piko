@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"github.com/parallelworks/foundation/problem"
-	"github.com/parallelworks/piko/backend"
-	"github.com/parallelworks/piko/claudecode"
+	"github.com/parallelworks/piko/internal/backend"
+	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/problems"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"

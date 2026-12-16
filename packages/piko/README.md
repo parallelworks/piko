@@ -15,7 +15,7 @@ reader's language, with its own components.
 
 <!-- x-release-please-start-version -->
 ```bash
-pnpm add @parallelworks/piko@0.9.1 @parallelworks/ui @parallelworks/problem react openapi-fetch swr use-intl
+pnpm add @parallelworks/piko@0.10.0 @parallelworks/ui @parallelworks/problem react openapi-fetch swr use-intl
 ```
 <!-- x-release-please-end -->
 
@@ -65,6 +65,11 @@ showing a toast, wording an error. Types are exported beside each.
   count of those waiting on the reader (`useWaitingSessionCount`), for a host
   that shows them on every page and loads the rest of the API with the pages
   that show a session.
+- `createPwCodeSkillsApi(api)`, `createPwCodeMcpApi(api)`,
+  `createPwCodePermissionsApi(api)` and `createPwCodeHooksApi(api)`, the calls
+  of a session's panels, built from the API apart from it, so a host loads them
+  with the panel and not on every page. Each panel's hook (`useSkillsPanel`,
+  `useMcpPanel`, `usePermissionsPanel`, `useHooksPanel`) takes its own.
 - The wire types (`PwCodeSessionDetail`, `PwCodeStreamEvent`,
   `PwCodeApprovalRequest`, ...): a session's replayed history, its event
   frames and the answers it accepts. A host that generates its API types can
@@ -383,13 +388,14 @@ showing a toast, wording an error. Types are exported beside each.
 
 ### Claude Code accounts
 
-- A machine's accounts as a panel lists them, with adding, signing in,
-  removing and choosing one (`useClaudeAccountPanel`, given the
-  `machineName` its words name the machine by). It words each view in the
-  reader's language: its title and description, why Claude Code can't run on
-  the machine, where signing in happens, the question a removal asks, and
-  the line under each account's name, its email or how to sign it in on the
-  machine (`detail`, a `ClaudeAccountDetail`). It also says which of the
+- A machine's accounts as a panel lists them, leaving a signed-out `default`,
+  the machine's own login, out unless it is the selected account, with
+  adding, signing in, removing and choosing one (`useClaudeAccountPanel`,
+  given the `machineName` its words name the machine by). It words each view
+  in the reader's language: its title and description, why Claude Code can't
+  run on the machine, where signing in happens, the question a removal asks,
+  and the line under each account's name, its email or how to sign it in on
+  the machine (`detail`, a `ClaudeAccountDetail`). It also says which of the
   list's controls show and the row the list starts on, and
   `useClaudeAccountStartRow` moves the host's highlight there, and back
   whenever the selected or first enabled row changes, such as when the
@@ -439,6 +445,13 @@ pick in an open session where new sessions start.
 - Every word of `@parallelworks/ui/ai`'s chat a session's screens show, by
   `ChatStrings` section (`usePwCodeChatStrings`), for a host to pass as its
   chat config's `strings`.
+- For a host that draws a session's screens with its own components:
+  `@parallelworks/ui`'s own words those screens show, such as Copy, Close
+  and Show less, worded as the web words them, to give `UIStringsProvider`
+  (`usePwCodeUIStrings`), and the words of the controls such a host draws
+  itself, such as a reply's Select text, markdown's "Image not available"
+  and the composer's Attach image, by where they show
+  (`usePwCodeHostStrings`).
 - How long ago something happened, as "5m", for labels passed as strings
   (`useCompactAgo`). It reads the `agents` messages and re-reads every 30
   seconds on the ui package's clock, unless it is passed `false` while
@@ -558,6 +571,20 @@ export const pwCode = createPwCodeApi(client, {
   openSocket,
   sessions: pwCodeSessions,
 })
+```
+
+A panel's calls are built from the API in the module that draws the panel, so
+only a page that opens it loads them. Build each once, at module level, and
+hand it to the panel's hook:
+
+```ts
+import { createPwCodeHooksApi, useHooksPanel } from '@parallelworks/piko'
+
+// Loaded with the hooks panel.
+const hooksApi = createPwCodeHooksApi(pwCode)
+
+// In the panel's component.
+const panel = useHooksPanel(hooksApi, { machine, sessionId, open })
 ```
 
 The package carries the types of the routes it calls (`PwCodePaths`), generated
@@ -814,6 +841,14 @@ change them.
 
 ### Breaking changes since 0.3.0
 
+- `createPwCodeApi` no longer returns the calls of the skills, MCP and
+  permissions panels (`useSessionSkills`, `useSessionMcpServers`,
+  `reconnectMcpServer`, `setMcpServerEnabled`, `useSessionPermissionRules`,
+  `useSessionReviewDenials` and `approveReviewDenial`), so a page without
+  those panels loads none of them. Build them from the API with
+  `createPwCodeSkillsApi`, `createPwCodeMcpApi` and
+  `createPwCodePermissionsApi`, and hand each to its panel's hook in place of
+  the API.
 - `useStartSession` takes `runSlashAction` and `useSessionMutations` from the
   API as well, reads piko's messages as the composer does, and returns
   `blocked`, why a start was not tried, such as a `/goal` sent with images,

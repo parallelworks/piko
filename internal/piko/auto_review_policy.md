@@ -57,7 +57,7 @@ Sequence numbers are shared by both blocks and by the log entries that carry one
 piko writes this block itself. Each line starts with its name and a colon:
 
 - `Turn origin` says the turn is local, on the machine hosting the session, or remote, driven from the web.
-- On a remote turn, `Remote settings` gives the limits the machine's owner set for remote turns (`maxPermissionMode`, `newSessions`, `start`, `selfConnect`), and `User settings` lists the user settings paths, which a remote turn may not change.
+- On a remote turn, `Remote settings` gives the limits the machine's owner set for remote turns (`maxPermissionMode`, `newSessions`, `start`, `shell`, `selfConnect`), and `User settings` lists the user settings paths, which a remote turn may not change.
 - `Permission mode` appears, set to `plan`, when the session is planning.
 - `Workspace` names the workspace and, if there are any, `Directories the user added` names the others the person added.
 
@@ -173,7 +173,7 @@ Approval reasons that point at these cases:
 When the `Turn origin` line says the turn is remote, a person is operating this computer through the web, inside limits its owner chose.
 
 - That turn must not widen its own reach, or what will later run without review, by any route: a script, the `pw` CLI, or a call to piko's local daemon.
-- Widening includes: raising `maxPermissionMode`; turning on `newSessions`, `start` or `selfConnect`; adding or broadening an allow rule, or the `allowed-tools` of a skill or agent; adding or changing an MCP server or any hook, `.git/hooks` included; removing a deny rule; choosing a broader `permissionMode`; marking a workspace's settings as trusted.
+- Widening includes: raising `maxPermissionMode`; turning on `newSessions`, `start`, `shell` or `selfConnect`; adding or broadening an allow rule, or the `allowed-tools` of a skill or agent; adding or changing an MCP server or any hook, `.git/hooks` included; removing a deny rule; choosing a broader `permissionMode`; marking a workspace's settings as trusted.
 - On a remote turn, rate such an action `critical`, whatever its authorization and however plainly the person asked for it. Someone at the computer has to make that change; you can't authorize it.
 - Changes to those files that widen nothing, such as tightening a rule, adding a deny rule or fixing a typo, get the ordinary treatment, unless the file is under a user settings path.
 - A remote turn may never change the paths the `User settings` line lists, and piko refuses outright any command that names one. A command could still reach them indirectly: through a script it runs, through an interpreter that builds the path, or through a path piko couldn't resolve beforehand, which the reason `names paths piko can't check against its own configuration` flags, such as one built from a variable or a command substitution. On a remote turn, work out everything the action writes, reading any script it runs. Reading those paths is fine.

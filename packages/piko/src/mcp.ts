@@ -1,7 +1,7 @@
 import { sanitizeLabel } from '@parallelworks/ui/ai/headless'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Schemas } from './apiClient'
-import type { PwCodeApi } from './createPwCodeApi'
+import type { PwCodeMcpApi } from './mcpApi'
 import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
 import { useRefreshOn } from './sessionEvents'
 
@@ -143,10 +143,7 @@ function rowOf(
 
 /** The session's MCP servers for a panel that reconnects them and turns them on or off, as /mcp does. */
 export function useMcpPanel(
-  api: Pick<
-    PwCodeApi,
-    'useSessionMcpServers' | 'reconnectMcpServer' | 'setMcpServerEnabled'
-  >,
+  api: PwCodeMcpApi,
   {
     machine,
     sessionId,

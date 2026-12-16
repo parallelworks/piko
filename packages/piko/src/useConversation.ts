@@ -284,6 +284,7 @@ export function usePwCodeConversation({
   /** The listing, as `api.useSessions` reads it. */
   sessions: {
     data: SessionsResponse | undefined
+    error?: unknown
     mutate: KeyedMutator<SessionsResponse>
   }
   /** The session, as `api.useSessionDetail` reads it. */
@@ -656,6 +657,20 @@ export function usePwCodeConversation({
     words,
     imageUrl,
   })
+  // Once it shows, as a host may draw the composer anew then, and the listing has answered:
+  // a session a shared store moved leaves it for the copy shown in its place.
+  const listingAnswered = !!list || sessions.error !== undefined
+  const takesBranchDraft =
+    (!!detail || early !== null) && listingAnswered && !moved
+  useEffect(() => {
+    if (!takesBranchDraft) {
+      return
+    }
+    const draft = api.takeBranchDraft(sessionId)
+    if (draft) {
+      restorePrompt(draft)
+    }
+  }, [api, takesBranchDraft, sessionId, restorePrompt])
   // As in the terminal, the last turn's line says what it left running, until another turn starts.
   const shown = useShellsNoted(
     early ?? transcriptMessages(transcript),

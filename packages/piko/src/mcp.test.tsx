@@ -8,6 +8,7 @@ import type { Schemas } from './apiClient'
 import { createPwCodeApi } from './createPwCodeApi'
 import en from './locales/en'
 import { useMcpPanel } from './mcp'
+import { createPwCodeMcpApi } from './mcpApi'
 
 const serversPath = '/api/code/machines/m1/sessions/s1/mcp'
 const words = en.agents.mcp
@@ -48,7 +49,7 @@ function renderMcp(
   const fake = fakeApi(call =>
     call.path === serversPath ? read() : action(call)
   )
-  const api = createPwCodeApi(fake.client)
+  const api = createPwCodeMcpApi(createPwCodeApi(fake.client))
   const events = feed()
   const hook = renderHook(
     props =>

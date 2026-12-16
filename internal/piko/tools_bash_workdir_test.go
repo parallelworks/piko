@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/internal/permissions"
 )
 
 func executeBash(t *testing.T, tool *BashTool, args bashArgs) string {

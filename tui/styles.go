@@ -76,7 +76,7 @@ func init() { setMutedColor(nil) }
 func setMutedColor(c color.Color) {
 	text, border := lipgloss.NewStyle().Faint(true), lipgloss.Color("8") // a border can't be faint
 	if c != nil {
-		text, border = lipgloss.NewStyle().Foreground(c), c
+		text, border = lipgloss.NewStyle().Foreground(mutedInk{}), mutedInk{}
 	}
 	mutedFg = c
 	dimStyle, toolGutterStyle, toolResultStyle, statusBarStyle = text, text, text, text
@@ -84,6 +84,16 @@ func setMutedColor(c color.Color) {
 	todoDoneStyle = text.Strikethrough(true) // label only; the tick stays unscored
 	searchBoxStyle = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(border).Padding(0, 1)
 	signInCodeStyle = searchBoxStyle.Inherit(accentStyle).Bold(true).Padding(0, 2)
+}
+
+// mutedInk is the muted color as of each render, so a style copied before a theme change, such as a notice's, follows it.
+type mutedInk struct{}
+
+func (mutedInk) RGBA() (r, g, b, a uint32) {
+	if mutedFg == nil {
+		return color.Gray{Y: 0x80}.RGBA() // mid gray reads on black and on white
+	}
+	return mutedFg.RGBA()
 }
 
 // rowMarker is a list row's cursor marker, blank on the other rows to keep them aligned.

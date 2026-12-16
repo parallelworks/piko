@@ -1,8 +1,10 @@
 // biome-ignore-all lint/correctness/noComponentHookFactories: a host builds these hooks once per API client, at module level
-import type { PwCodeClient, PwCodeResult } from './apiClient'
+import type { PwCodeResult } from './apiClient'
+import type { PwCodeApi } from './createPwCodeApi'
 import { createQuery } from './query'
 
-export function mcpApi(client: PwCodeClient) {
+/** The MCP panel's calls, built apart from `createPwCodeApi` so a host loads them with the panel. */
+export function createPwCodeMcpApi({ client }: Pick<PwCodeApi, 'client'>) {
   const useQuery = createQuery(client)
 
   /** What /mcp shows in the session, read when `enabled`. */
@@ -40,3 +42,5 @@ export function mcpApi(client: PwCodeClient) {
 
   return { useSessionMcpServers, reconnectMcpServer, setMcpServerEnabled }
 }
+
+export type PwCodeMcpApi = ReturnType<typeof createPwCodeMcpApi>

@@ -10,7 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/parallelworks/piko/host"
-	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
@@ -288,6 +288,8 @@ type SettingsService interface {
 	EnableExistingRemoteControl() (serverapi.EnableExistingResult, error)
 	// SetRemoteStart sets whether the web app may start sessions here.
 	SetRemoteStart(enabled bool)
+	// SetRemoteShell sets whether the web app may run ! commands in sessions here.
+	SetRemoteShell(enabled bool)
 	// CycleRemoteCeiling advances the widest mode the web app may drive and returns its name.
 	CycleRemoteCeiling() string
 	// SetRemoteCeiling sets the widest mode the web app may drive, by its name.
@@ -474,7 +476,7 @@ type Config struct {
 	Commands         []SlashCommandInfo // for the slash palette, pre-sorted by name
 	ResumePicker     bool               // start in the session-resume picker
 	ResumeHistory    bool               // render the agent's loaded conversation on start
-	Banner           string             // re-shown on /clear
+	Banner           Banner             // re-shown on /clear
 	Workspace        string             // where this window starts new sessions and moves resumed ones
 	SessionWorkspace string             // where the launch's session runs, which `pw piko -r` leaves in place
 	InitialPrompt    string             // auto-submitted as the first user turn (--agent initialPrompt)
@@ -501,7 +503,7 @@ type Config struct {
 // ResumedSession is what the window needs to show a session it resumed.
 type ResumedSession struct {
 	Workspace string
-	Banner    string
+	Banner    Banner
 	// StartFeed sends the session's waiting prompts and events, which the window takes once it shows the session.
 	StartFeed func()
 }

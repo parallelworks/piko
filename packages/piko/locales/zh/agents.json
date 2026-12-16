@@ -26,6 +26,8 @@
     "keepWorktreeBody": "它会连同其分支留在电脑上，可以继续在其中工作，或以后再移除。",
     "removeWorktree": "移除工作树",
     "removeWorktreeBody": "删除工作树及其分支，以及其中的所有内容。",
+    "deleteAndRemoveWorktree": "删除并移除工作树",
+    "leaveAndRemoveWorktree": "离开并移除工作树",
     "worktreeStays": "此工作树会留在电脑上。如果不再需要，请在电脑上移除它。",
     "worktreeUnchecked": "git 无法检查工作树中的工作，因此移除它可能会删除更改。",
     "worktreeFiles": "移除它会删除 {count, plural, other {# 个}}未提交的文件：",
@@ -65,6 +67,7 @@
     "restore": "恢复",
     "archiveTitle": "归档“{name}”？",
     "archiveBody": "此会话及其子智能体正在运行的工作将停止，其计划任务也会暂停。要再次使用，请从“已归档”分组中恢复。",
+    "noMatches": "没有匹配的会话",
     "listSettings": "列表设置"
   },
   "skills": {
@@ -295,6 +298,11 @@
       "sockets": "允许选定的 Unix 套接字。"
     }
   },
+  "contextGauge": {
+    "label": "上下文已用 {percent}",
+    "tokens": "{used} / {total} 个令牌",
+    "compacts": "达到 {percent} 时自动压缩"
+  },
   "machine": {
     "connected": "已连接",
     "no_daemon": "piko 未运行",
@@ -479,6 +487,9 @@
     "loopWakeup": "✻ 由 /loop 唤醒启动",
     "expandAll": "全部展开",
     "collapseAll": "全部折叠",
+    "earlierPrompts": "之前的提示词",
+    "attachImage": "附加图片",
+    "runInBackground": "在后台运行",
     "sandboxStoppedTitle": "此会话的沙箱已停止",
     "sandboxStoppedBody": "它会保留文件和会话，除非重新启动，否则将于{when}删除。",
     "sandboxStartingTitle": "此会话的沙箱正在启动",
@@ -634,7 +645,12 @@
     "accountActions": "{account} 的操作",
     "continueOnAnother": "改用其他账户继续",
     "moveOthers": "{count, plural, other {同时移动 {account} 上的其他 # 个会话}}",
-    "movedOthers": "{count, plural, =0 {没有其他会话移至 {account}} other {已将其他 # 个会话移至 {account}}}"
+    "movedOthers": "{count, plural, =0 {没有其他会话移至 {account}} other {已将其他 # 个会话移至 {account}}}",
+    "signInCode": "登录页面上的代码",
+    "signInCodePlaceholder": "将代码粘贴到这里",
+    "keyUp": "上箭头",
+    "keyDown": "下箭头",
+    "keyEnter": "Return"
   },
   "terminal": {
     "title": "在终端中继续",

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useFormatter } from 'use-intl'
 import type { Schemas } from './apiClient'
-import type { PwCodeApi } from './createPwCodeApi'
+import type { PwCodeSkillsApi } from './skillsApi'
 import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
 import { useRefreshOn } from './sessionEvents'
 
@@ -326,7 +326,7 @@ function rowOf(
 
 /** The session's skills for a panel that lists them and turns them on or off, as /skills does. */
 export function useSkillsPanel(
-  api: Pick<PwCodeApi, 'useSessionSkills' | 'runSlashAction'>,
+  api: PwCodeSkillsApi,
   {
     machine,
     sessionId,

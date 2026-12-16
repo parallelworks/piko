@@ -8,7 +8,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/parallelworks/piko/hooks"
+	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/serverapi"
 )
 

@@ -14,7 +14,7 @@ import (
 	"testing"
 
 	"github.com/gofrs/flock"
-	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/settings"
 	"github.com/parallelworks/piko/tui"
 	"github.com/rs/zerolog"

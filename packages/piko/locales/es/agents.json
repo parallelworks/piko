@@ -26,6 +26,8 @@
     "keepWorktreeBody": "Se queda en el equipo con su rama, para seguir trabajando en él o quitarlo más tarde.",
     "removeWorktree": "Quitar el worktree",
     "removeWorktreeBody": "Elimina el worktree y su rama, con todo lo que contienen.",
+    "deleteAndRemoveWorktree": "Eliminar y quitar el worktree",
+    "leaveAndRemoveWorktree": "Salir y quitar el worktree",
     "worktreeStays": "Este worktree se queda en el equipo. Quítalo allí si ya no lo necesitas.",
     "worktreeUnchecked": "git no pudo comprobar si el worktree tiene trabajo, así que quitarlo puede eliminar cambios.",
     "worktreeFiles": "Quitarlo elimina {count, plural, one {# archivo sin confirmar} other {# archivos sin confirmar}}:",
@@ -65,6 +67,7 @@
     "restore": "Restaurar",
     "archiveTitle": "¿Archivar “{name}”?",
     "archiveBody": "El trabajo en curso de esta sesión y de sus agentes secundarios se detiene, y sus programaciones se pausan. Restáurala desde el grupo Archivadas para volver a usarla.",
+    "noMatches": "Ninguna sesión coincide",
     "listSettings": "Ajustes de la lista"
   },
   "skills": {
@@ -295,6 +298,11 @@
       "sockets": "Sockets Unix seleccionados permitidos."
     }
   },
+  "contextGauge": {
+    "label": "Contexto al {percent}",
+    "tokens": "{used} de {total} tokens",
+    "compacts": "Se compacta automáticamente al {percent}"
+  },
   "machine": {
     "connected": "conectada",
     "no_daemon": "piko no está en ejecución",
@@ -479,6 +487,9 @@
     "loopWakeup": "✻ Iniciado por una reactivación de /loop",
     "expandAll": "Expandir todo",
     "collapseAll": "Contraer todo",
+    "earlierPrompts": "Prompts anteriores",
+    "attachImage": "Adjuntar imagen",
+    "runInBackground": "Ejecutar en segundo plano",
     "sandboxStoppedTitle": "El sandbox de esta sesión está detenido",
     "sandboxStoppedBody": "Conserva sus archivos y sesiones, y se elimina el {when} a menos que se vuelva a iniciar.",
     "sandboxStartingTitle": "El sandbox de esta sesión se está iniciando",
@@ -634,7 +645,12 @@
     "accountActions": "Acciones de {account}",
     "continueOnAnother": "Continuar en otra cuenta",
     "moveOthers": "{count, plural, one {Mover también # sesión más de {account}} other {Mover también # sesiones más de {account}}}",
-    "movedOthers": "{count, plural, =0 {Ninguna otra sesión se movió a {account}} one {Se movió # sesión más a {account}} other {Se movieron # sesiones más a {account}}}"
+    "movedOthers": "{count, plural, =0 {Ninguna otra sesión se movió a {account}} one {Se movió # sesión más a {account}} other {Se movieron # sesiones más a {account}}}",
+    "signInCode": "Código de la página de inicio de sesión",
+    "signInCodePlaceholder": "Pega el código aquí",
+    "keyUp": "Flecha arriba",
+    "keyDown": "Flecha abajo",
+    "keyEnter": "Intro"
   },
   "terminal": {
     "title": "Continuar en una terminal",

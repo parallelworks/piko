@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/parallelworks/piko/backend"
 	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/internal/backend"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"

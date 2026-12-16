@@ -19,10 +19,10 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/parallelworks/piko/claudecode"
-	"github.com/parallelworks/piko/hooks"
+	"github.com/parallelworks/piko/internal/claudecode"
+	"github.com/parallelworks/piko/internal/hooks"
+	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testwait"
-	"github.com/parallelworks/piko/permissions"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"

@@ -25,16 +25,16 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/gorilla/websocket"
 	"github.com/parallelworks/piko/host"
-	"github.com/parallelworks/piko/inference"
+	"github.com/parallelworks/piko/internal/inference"
+	"github.com/parallelworks/piko/internal/mcp"
 	"github.com/parallelworks/piko/internal/oneshot"
+	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/process"
-	"github.com/parallelworks/piko/mcp"
-	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 	"github.com/parallelworks/piko/templates"
-	"github.com/parallelworks/piko/textutil"
 	"github.com/parallelworks/piko/tui"
 	parallelworks "github.com/parallelworks/sdk/go/v8" //nolint:revive // needed for ChatMessage type
 	"github.com/spf13/cobra"
@@ -1322,20 +1322,18 @@ func waitForMCPSettled(ctx context.Context, conn *daemonConn, id, workspace stri
 }
 
 // sessionBanner heads a session's transcript; hook and MCP startup output arrive as feed notices instead.
-func sessionBanner(workspace, machine string, untrusted, remote bool) string {
-	var b strings.Builder
-	fmt.Fprintln(&b, tui.SessionHeader(runningPw().release, workspace, machine))
+func sessionBanner(workspace, machine string, untrusted, remote bool) tui.Banner {
+	b := tui.Banner{Version: runningPw().release, Workspace: workspace, Host: machine}
 	if untrusted {
-		fmt.Fprintln(&b)
 		// The trust prompt only ever runs where piko launches, so the remedy
 		// differs for attach: the store lives on the resource.
 		if remote {
-			fmt.Fprintln(&b, "Workspace configuration files are not yet approved and stay unloaded; run pw piko interactively in this workspace on the resource to decide.")
+			b.Note = "Workspace configuration files are not yet approved and stay unloaded; run pw piko interactively in this workspace on the resource to decide."
 		} else {
-			fmt.Fprintln(&b, "Workspace configuration files are not yet approved and stay unloaded; restart "+host.Current().PikoCommand()+" in this workspace to decide.")
+			b.Note = "Workspace configuration files are not yet approved and stay unloaded; restart " + host.Current().PikoCommand() + " in this workspace to decide."
 		}
 	}
-	return strings.TrimRight(b.String(), "\n")
+	return b
 }
 
 // connect gives the launch its runner: on the session it opens, or on none yet.
@@ -1414,7 +1412,7 @@ func runWindow(ctx context.Context, dial DaemonDialer, sdkClient *parallelworks.
 		untrusted = workspaceUntrusted(spec.workspace, definitionWorkspace(spec.workspace))
 	}
 
-	tui.DetectColorScheme() // the banner below is styled once, in the detected colors
+	tui.DetectColorScheme() // before the model, whose composer and splash start in the detected colors
 	imageOutput := tui.NewImageOutput(os.Stdout)
 	conn := newDaemonConn(dial)
 	cfg := tui.Config{
@@ -1459,6 +1457,7 @@ func runWindow(ctx context.Context, dial DaemonDialer, sdkClient *parallelworks.
 	prog := tea.NewProgram(m, tea.WithContext(ctx), tea.WithOutput(imageOutput))
 	restoreTabIcon := tui.SetTabIcon(os.Stdout)
 	defer restoreTabIcon()
+	stopThemeReports := tui.ReportThemeChanges(os.Stdout)
 
 	// Forward the runner's out-of-band traffic (approvals, subagent events,
 	// foreign turns, notices) in order onto the program. Exits when ctx is done
@@ -1475,6 +1474,8 @@ func runWindow(ctx context.Context, dial DaemonDialer, sdkClient *parallelworks.
 	}()
 
 	final, err := prog.Run()
+	// Off before the exit work below: a report reaching the restored terminal would land in the shell's input.
+	stopThemeReports()
 	// Kept even when the window failed, so a crash after the notice doesn't show it at every launch.
 	if fm, ok := final.(tui.FSModel); ok && fm.ExitPikoIntroduced() {
 		markPikoIntroduced()

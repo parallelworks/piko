@@ -21,7 +21,7 @@ import (
 
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/atomicfile"
-	"github.com/parallelworks/piko/jsonkeep"
+	"github.com/parallelworks/piko/internal/jsonkeep"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )

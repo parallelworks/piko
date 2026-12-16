@@ -11,9 +11,7 @@ import type {
 import { claudeApi } from './claudeApi'
 import { commandsApi } from './commandsApi'
 import { directoriesApi } from './directories'
-import { hooksApi } from './hooksApi'
 import { keptTranscripts, TRANSCRIPTS_KEPT } from './keptTranscripts'
-import { permissionsApi } from './permissionsApi'
 import { createQuery } from './query'
 import { sandboxesApi } from './sandboxes'
 import {
@@ -21,7 +19,6 @@ import {
   reachedByFeed,
   sessionEvents,
 } from './sessionEvents'
-import { mcpApi } from './mcpApi'
 import { type PwCodeSessionOptions, sessionsApi } from './sessionsApi'
 import {
   createPwCodeSessions,
@@ -29,7 +26,6 @@ import {
   whenListed,
 } from './sessionsListing'
 import { settingsApi } from './settingsApi'
-import { skillsApi } from './skillsApi'
 
 export type PwCodeApiOptions = PwCodeSocketOptions &
   PwCodeAccountOptions &
@@ -57,6 +53,7 @@ export function createPwCodeApi<P extends {}>(
   const listing = options.sessions ?? createPwCodeSessions(routes, options)
   whenListed(listing, listed)
   const sessions = sessionsApi(routes, options, listing, kept)
+  const account = accountApi(routes, options)
 
   /** The AI chat a new session is to carry on, for `chatHandoffStart`;
    *  undefined without one. */
@@ -83,17 +80,15 @@ export function createPwCodeApi<P extends {}>(
   }
 
   return {
+    /** The host's client, for a panel's calls built apart, as `createPwCodeHooksApi` builds them. */
+    client: routes,
     ...sessions,
     ...commandsApi(routes),
     ...directoriesApi(routes),
     ...claudeApi(routes),
-    ...settingsApi(routes),
-    ...accountApi(routes, options),
+    ...settingsApi(routes, account),
+    ...account,
     ...sandboxesApi(routes),
-    ...skillsApi(routes),
-    ...hooksApi(routes),
-    ...mcpApi(routes),
-    ...permissionsApi(routes),
     useMachines,
     useSessionEvents,
     useChatHandoff,

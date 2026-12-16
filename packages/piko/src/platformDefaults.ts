@@ -1,11 +1,7 @@
 import { defaultAllocation, defaultModel } from '@parallelworks/ui/ai/headless'
 import { useMemo } from 'react'
 import type { PwCodePlatformModels } from './accountApi'
-import {
-  aiAllocations,
-  allocationProblem,
-  billsAllocation,
-} from './allocations'
+import { billsAllocation, chatAllocations } from './allocations'
 import type { Schemas } from './apiClient'
 import type { PwCodeApi } from './createPwCodeApi'
 
@@ -43,14 +39,7 @@ export function usePlatformDefaults(
   })
   const { data } = api.useAllocations(billsAllocation(model))
   const allocations = useMemo(
-    () =>
-      data
-        ? aiAllocations(data).map(a => ({
-            name: a.name,
-            total: a.total,
-            disabled: allocationProblem(a, false) !== null,
-          }))
-        : undefined,
+    () => (data ? chatAllocations(data) : undefined),
     [data]
   )
   return {

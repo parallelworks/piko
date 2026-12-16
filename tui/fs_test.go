@@ -19,9 +19,9 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/serverapi"
-	"github.com/parallelworks/piko/textutil"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
@@ -5376,13 +5376,13 @@ func TestResumeStartsTheResumedSessionsFeed(t *testing.T) {
 // its input history, and its settings.
 func TestResumeShowsTheResumedSessionsProject(t *testing.T) {
 	agent := &stubAgent{mode: "accept-edits", history: []string{"deploy here"}}
-	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Workspace: "/launch", Banner: "launch banner"}), 120, 24)
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Workspace: "/launch", Banner: Banner{Note: "launch banner"}}), 120, 24)
 	next, _ := m.resumeSelected(SessionInfo{Id: "20240101-000000-abcd", Workspace: "/elsewhere"}, false)
 	m = next.(FSModel)
 	switching := requireSurface[*switchSpinner](t, m)
 	agent.history, agent.reduceMotion, agent.mouseClicks = []string{"deploy elsewhere"}, true, true
 	next, _ = m.Update(resumeSessionResultMsg{from: switching, sel: SessionInfo{Id: "20240101-000000-abcd", Workspace: "/elsewhere"},
-		resumed: ResumedSession{Workspace: "/elsewhere", Banner: "elsewhere banner", StartFeed: func() {}}})
+		resumed: ResumedSession{Workspace: "/elsewhere", Banner: Banner{Note: "elsewhere banner"}, StartFeed: func() {}}})
 	m = next.(FSModel)
 
 	if !transcriptHas(m.cur().items, "elsewhere banner") || transcriptHas(m.cur().items, "launch banner") {

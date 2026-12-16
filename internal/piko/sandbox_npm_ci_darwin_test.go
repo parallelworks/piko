@@ -12,8 +12,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/registrybroker"
+	"github.com/parallelworks/piko/internal/sandboxbroker"
 	"github.com/parallelworks/piko/ossandbox"
-	"github.com/parallelworks/piko/registrybroker"
 	"github.com/spf13/cobra"
 )
 
@@ -28,7 +29,7 @@ func TestSandboxNpmCi(t *testing.T) {
 	if exec.CommandContext(t.Context(), "node", "--input-type=module-typescript", "--eval", "const ok: boolean = true").Run() != nil {
 		t.Skip("this node can't run TypeScript")
 	}
-	fixture, err := os.ReadFile(filepath.Join("..", "..", "registrybroker", "npmci", "testdata", "is-number-7.0.0.tgz"))
+	fixture, err := os.ReadFile(filepath.Join("..", "registrybroker", "npmci", "testdata", "is-number-7.0.0.tgz"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +57,7 @@ func TestSandboxNpmCi(t *testing.T) {
 			}
 			var reads int
 			cmd := newSandboxNpmCiCmd(func() *cobra.Command {
-				return newSandboxCmdWithBroker(func(p registrybroker.Policy) sandboxBrokerHandler {
+				return newSandboxCmdWithBroker(func(p registrybroker.Policy) sandboxbroker.Handler {
 					if !p.Registries || p.GitHub {
 						t.Errorf("broker policy %+v, want registries only", p)
 					}

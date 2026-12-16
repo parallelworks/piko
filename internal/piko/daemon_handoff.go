@@ -26,7 +26,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/parallelworks/foundation/problem"
 	"github.com/parallelworks/piko/appdirs"
-	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/rs/zerolog"
@@ -320,6 +320,10 @@ func (s *appServer) peerMiddleware(next http.Handler) http.Handler {
 		if !forwarded && checkSessionId(id) == nil && s.get(id) == nil {
 			if lease, ok := ReadSessionLease(id); ok {
 				if socket, ok := s.leasePeer(lease); ok {
+					if refusesRemoteShell(r) {
+						writeStatusError(w, errRemoteShellOff)
+						return
+					}
 					forwardToDaemon(socket, w, r)
 					return
 				}

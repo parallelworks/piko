@@ -28,7 +28,7 @@ pnpm -F @parallelworks/piko verify:pack
 pnpm -F @parallelworks/piko lint:package
 ```
 
-`verify:pack` builds and installs a tarball in a temporary consumer. It needs registry access but does not publish. If you change the registry broker, also run `node --test registrybroker/npmci/*.test.ts`.
+`verify:pack` builds and installs a tarball in a temporary consumer. It needs registry access but does not publish. If you change the registry broker, also run `node --test internal/registrybroker/npmci/*.test.ts`.
 
 ## Pull requests
 

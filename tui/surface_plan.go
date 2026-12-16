@@ -17,7 +17,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/parallelworks/piko/internal/env"
-	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/internal/permissions"
 )
 
 var (
@@ -570,7 +570,7 @@ var editPlanCmd = func(path string, reply func(planEditedMsg) tea.Msg) (tea.Cmd,
 	}
 	cmd := exec.Command(argv[0], argv[1:]...)
 	if !gui {
-		return tea.ExecProcess(cmd, edited), false
+		return execProcess(cmd, edited), false
 	}
 	// The TUI keeps the terminal, so stderr is kept for the error rather than drawn over the plan.
 	var stderr bytes.Buffer

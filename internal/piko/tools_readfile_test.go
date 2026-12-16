@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/internal/permissions"
 )
 
 // TestReadFileReturnsImage verifies ReadFile returns an image file as viewable

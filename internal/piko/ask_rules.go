@@ -4,8 +4,8 @@ import (
 	"context"
 	"encoding/json"
 
-	"github.com/parallelworks/piko/hooks"
-	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/internal/hooks"
+	"github.com/parallelworks/piko/internal/permissions"
 )
 
 // uncheckedAskPathsReason confirms a command whose paths piko can't all read while an ask rule on paths could cover one.

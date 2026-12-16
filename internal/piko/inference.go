@@ -11,7 +11,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/parallelworks/piko/host"
-	"github.com/parallelworks/piko/inference"
+	"github.com/parallelworks/piko/internal/inference"
 	"github.com/parallelworks/piko/problems"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )

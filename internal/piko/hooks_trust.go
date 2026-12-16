@@ -7,8 +7,8 @@ import (
 	"os"
 
 	"github.com/parallelworks/piko/appdirs"
-	"github.com/parallelworks/piko/hooks"
 	"github.com/parallelworks/piko/internal/atomicfile"
+	"github.com/parallelworks/piko/internal/hooks"
 )
 
 // Project settings ship with the repo, so their hooks are arbitrary code from
