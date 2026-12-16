@@ -351,3 +351,43 @@ func TestBranchKeepsTheFilesItsMessagesName(t *testing.T) {
 	require.NotEmpty(t, msgs)
 	assert.Contains(t, promptText(msgs[0]), forked)
 }
+
+// A command's record hands back the command as typed, so a branch at one keeps the files its invocation names.
+func TestBranchKeepsTheFilesACommandHandsBackNames(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		record func(t *testing.T, id, path string)
+		index  int
+	}{
+		{"goal", func(t *testing.T, id, path string) {
+			require.NoError(t, AppendMessagesBulk(id, []parallelworks.ChatMessage{{
+				Role: "user", Content: `<command-input>/goal watch <video path="` + path + `"></command-input>` + "\n<command-stdout>Goal set.</command-stdout>",
+			}}))
+		}, 0},
+		{"compact", func(t *testing.T, id, path string) {
+			require.NoError(t, AppendMessageAs(id, parallelworks.ChatMessage{Role: "user", Content: "first"}, ""))
+			PersistCompaction(id, []parallelworks.ChatMessage{{Role: "user", Content: compactSummaryMarker + "first"}}, SessionCompaction{Summary: "one", Command: "/compact keep " + path}, nil)
+		}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setTestHome(t)
+			s := newAppServer(t.Context(), parallelworks.NewClient("http://localhost:0"), "test")
+			defer s.shutdownAll("test")
+			id := NewSessionId()
+			a := &Agent{sessionId: id}
+			require.NoError(t, SaveSession(&Session{Id: id, Model: "m", Workspace: t.TempDir(), CreatedAt: time.Now(), UpdatedAt: time.Now()}))
+			saved, err := a.SaveFileAttachment("clip.mov", strings.NewReader("frames"))
+			require.NoError(t, err)
+			tc.record(t, id, saved.Path)
+			history, err := s.readSavedTranscript(id, true)
+			require.NoError(t, err)
+			require.Contains(t, history.history[tc.index].ToolName, saved.Path)
+
+			fork, err := s.branchSession(id, serverapi.BranchRequest{HistoryIndex: tc.index, Kind: "user", ExpectedTotal: len(history.history), HistoryRevision: branchRevision(t, s, id)}, false)
+			require.NoError(t, err)
+			dir, err := appdirs.CachePath("code-files", fork.Id)
+			require.NoError(t, err)
+			assert.FileExists(t, filepath.Join(dir, "file-1-clip.mov"), "the branch keeps the file the command it hands back names")
+		})
+	}
+}
