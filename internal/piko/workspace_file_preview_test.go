@@ -39,6 +39,8 @@ func TestWorkspaceFilePreview(t *testing.T) {
 	write("keys/id_ed25519", "not for preview")
 	write("keys/notes.txt", "-----BEGIN OPENSSH PRIVATE KEY-----\nexample\n-----END OPENSSH PRIVATE KEY-----\n")
 	write("keys/export.asc", "-----BEGIN PGP PRIVATE KEY BLOCK-----\nexample\n-----END PGP PRIVATE KEY BLOCK-----\n")
+	write("keys/deploy.ppk", "PuTTY-User-Key-File-3: ssh-ed25519")
+	write("keys/deploy.txt", "PuTTY-User-Key-File-3: ssh-ed25519\nPrivate-Lines: 1\nAAAA\n")
 	write(".docker/config.json", "{}")
 	write("large.go", strings.Repeat("x", maxWorkspacePreviewBytes+1))
 	write("binary.go", "text\x00")
@@ -89,6 +91,7 @@ func TestWorkspaceFilePreview(t *testing.T) {
 		"keys/signing.PEM": http.StatusForbidden, "keys/id_ed25519": http.StatusForbidden,
 		"keys/notes.txt":  http.StatusForbidden,
 		"keys/export.asc": http.StatusForbidden,
+		"keys/deploy.ppk": http.StatusForbidden, "keys/deploy.txt": http.StatusForbidden,
 		"invalid-utf8.md": http.StatusUnsupportedMediaType, "private.md": http.StatusForbidden,
 		"approval.md": http.StatusForbidden, ".git/notes.md": http.StatusForbidden,
 		".agents/worktrees/other/README.md": http.StatusForbidden,
@@ -116,6 +119,31 @@ func TestWorkspaceFilePreview(t *testing.T) {
 		_, err := s.createSession(secretID, serverapi.CreateSessionRequest{Workspace: filepath.Join(workspace, ".docker"), Model: "o:p/m", RemoteControl: new(true)}, false, false)
 		require.NoError(t, err)
 		require.Equal(t, http.StatusForbidden, request(secretID, "config.json", true).Code)
+	})
+	t.Run("separate Git metadata without a working git", func(t *testing.T) {
+		brokenID := NewSessionId()
+		brokenWorkspace := t.TempDir()
+		metadata := filepath.Join(brokenWorkspace, "broken-metadata")
+		runGit(t, brokenWorkspace, "init", "--separate-git-dir", metadata)
+		writeTestFile(t, filepath.Join(metadata, "notes.txt"), "Git metadata")
+		require.NoError(t, os.Remove(filepath.Join(metadata, "HEAD")))
+		_, err := s.createSession(brokenID, serverapi.CreateSessionRequest{Workspace: brokenWorkspace, Model: "o:p/m", RemoteControl: new(true)}, false, false)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusForbidden, request(brokenID, "broken-metadata/notes.txt", true).Code)
+	})
+	t.Run("bypass mode follows the engine's remote decision", func(t *testing.T) {
+		bypassID := NewSessionId()
+		ls, err := s.createSession(bypassID, serverapi.CreateSessionRequest{Workspace: workspace, Model: "o:p/m", RemoteControl: new(true)}, false, false)
+		require.NoError(t, err)
+		ls.agent.engine.SetMode(permissions.ModeBypass)
+		t.Cleanup(func() { ls.agent.engine.SetMode(permissions.ModeAuto) })
+		out := request(bypassID, "AGENTS.md", true)
+		decision := ls.agent.engine.DecideForOrigin("ReadFile", json.RawMessage(`{"Path":"AGENTS.md"}`), true, remoteCeiling())
+		if decision.Allow && !decision.NeedsConfirm {
+			require.Equal(t, http.StatusOK, out.Code, out.Body.String())
+		} else {
+			require.Equal(t, http.StatusForbidden, out.Code, out.Body.String())
+		}
 	})
 	t.Run("active worktree with separate Git metadata", func(t *testing.T) {
 		metadata := filepath.Join(workspace, "repository-metadata")

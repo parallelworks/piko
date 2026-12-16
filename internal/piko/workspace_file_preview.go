@@ -47,12 +47,6 @@ func (s *appServer) workspaceFilePreview(ctx context.Context, input *workspaceFi
 		if !a.RemoteControl() {
 			return nil, mapSessionErr(errRemoteControlOff)
 		}
-		if err := ls.refuseRemoteDrive(true); err != nil {
-			return nil, mapSessionErr(err)
-		}
-		if err := ls.refuseForeignOwner(); err != nil {
-			return nil, mapSessionErr(err)
-		}
 	}
 	content, err := a.readWorkspacePreview(ctx, input.Path, remote)
 	if err != nil {
@@ -74,14 +68,16 @@ func (a *Agent) readWorkspacePreview(ctx context.Context, name string, remote bo
 	if !filepath.IsAbs(workspace) {
 		return "", unavailable
 	}
-	metadata := workspacePreviewGitRoots(ctx, workspace)
+	// Git names the metadata directories; reading the .git entry covers a separate git-dir when git itself fails.
+	roots := workspacePreviewGitRoots(ctx, workspace)
+	metadata := append(roots, gitMetadataRoots(filepath.Join(workspace, ".git"))...)
 	if wt := a.worktree.Load(); wt != nil {
 		if !pathWithin(wt.Root, workspace) || lostWorktree(ctx, wt.SessionWorktree, a.workspace) != "" {
 			return "", unavailable
 		}
 		if !wt.Hook {
 			original := workspacePreviewGitRoots(ctx, a.workspace)
-			if len(original) != 2 || len(metadata) != 2 || gitRoot(ctx, workspace) != wt.Root || original[1] != metadata[1] {
+			if len(original) != 2 || len(roots) != 2 || gitRoot(ctx, workspace) != wt.Root || original[1] != roots[1] {
 				return "", unavailable
 			}
 		}
@@ -128,13 +124,14 @@ func (a *Agent) previewDenied(workspace, path, rel string, remote bool) bool {
 }
 
 func workspaceCredentialDirectory(workspace string) bool {
-	for part := range strings.SplitSeq(filepath.ToSlash(workspace), "/") {
+	slash := filepath.ToSlash(workspace)
+	for part := range strings.SplitSeq(slash, "/") {
 		switch strings.ToLower(part) {
-		case ".ssh", ".gnupg", ".aws", ".azure", ".docker", ".kube", ".password-store", ".secrets":
+		case ".ssh", ".gnupg", ".aws", ".azure", ".docker", ".kube", ".password-store", ".secrets", ".codex", "gcloud":
 			return true
 		}
 	}
-	return false
+	return strings.Contains(slash, "/.config/gh")
 }
 
 func privatePreviewPath(rel string) bool {
@@ -144,7 +141,7 @@ func privatePreviewPath(rel string) bool {
 		}
 	}
 	switch strings.ToLower(filepath.Ext(rel)) {
-	case ".key", ".pem", ".p12", ".pfx", ".jks", ".kdbx":
+	case ".key", ".pem", ".p12", ".pfx", ".jks", ".kdbx", ".ppk":
 		return true
 	}
 	switch strings.ToLower(filepath.Base(rel)) {
@@ -241,7 +238,7 @@ func readWorkspacePreviewFile(root *os.Root, rel string, unavailable error) (str
 	}
 	for line := range bytes.Lines(data) {
 		line = bytes.TrimSpace(line)
-		if bytes.HasPrefix(line, []byte("-----BEGIN ")) && (bytes.HasSuffix(line, []byte("PRIVATE KEY-----")) || bytes.Equal(line, []byte("-----BEGIN PGP PRIVATE KEY BLOCK-----"))) {
+		if bytes.HasPrefix(line, []byte("-----BEGIN ")) && (bytes.HasSuffix(line, []byte("PRIVATE KEY-----")) || bytes.Equal(line, []byte("-----BEGIN PGP PRIVATE KEY BLOCK-----"))) || bytes.HasPrefix(line, []byte("PuTTY-User-Key-File-")) {
 			return "", problem.Status(http.StatusForbidden, "private keys cannot be previewed")
 		}
 	}
