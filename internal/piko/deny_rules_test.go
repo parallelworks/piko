@@ -276,7 +276,7 @@ func TestClaudeSessionMeetsDenyRules(t *testing.T) {
 // A deny rule naming a tool piko has must not warn that it matches none, so the names the rules know track the registry.
 func TestDenyRulesKnowEveryToolName(t *testing.T) {
 	setTestHome(t)
-	root := NewAgent(AgentConfig{Model: "m", Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits, Notebook: &serverapi.NotebookPairing{Path: "a.ipynb"}})
+	root := NewAgent(AgentConfig{Model: "m", Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits, Notebook: &serverapi.NotebookPairing{Path: "a.ipynb"}, Browser: &browserSession{}})
 	child := root.newChildAgent(root, childSpec{taskId: "task-1", model: "m", workspace: root.workspace, mode: permissions.ModeAcceptEdits, ceiling: permissions.ModeBypass})
 	for _, a := range []*Agent{root, child} {
 		for _, tool := range a.currentTools().snapshot() {

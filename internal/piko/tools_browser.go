@@ -477,7 +477,7 @@ const maxFoundElements = 20
 
 var (
 	elementRef = regexp.MustCompile(`\[(e\d+)\]$`)
-	foundRef   = regexp.MustCompile(`^[\s*•-]*\[?(e\d+)\]?\s*[:\-–—]\s*(.*)$`)
+	foundRef   = regexp.MustCompile(`^(?:\d+[.)])?[\s*•\x60-]*\[?(e\d+)\]?[\s*\x60]*[:\-–—]\s*(.*)$`)
 )
 
 // found asks a small model which of the page's elements match the query, and keeps only elements that the page has.

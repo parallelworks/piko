@@ -68,6 +68,12 @@ describe('renderSnapshot', () => {
     )
   })
 
+  it('takes a ref with the brackets that the snapshot shows', () => {
+    expect(renderSnapshot(page, { ...defaultSnapshot, ref: '[e40]' })).toBe(
+      '- link "Sign in" [e40]'
+    )
+  })
+
   it('says when an element is gone', () => {
     expect(() =>
       renderSnapshot(page, { ...defaultSnapshot, ref: 'e990' })

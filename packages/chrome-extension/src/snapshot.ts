@@ -76,11 +76,11 @@ export function renderSnapshot(
 ): string {
   let root = nodes[0]
   if (options.ref !== undefined) {
-    root = nodes.find(n => refOf(n) === options.ref)
+    // The snapshot shows a ref in brackets, so a call may copy them.
+    const ref = options.ref.replace(/^\[(.*)\]$/, '$1')
+    root = nodes.find(n => refOf(n) === ref)
     if (!root) {
-      throw new Error(
-        `${options.ref} is gone from the page. Take a new snapshot.`
-      )
+      throw new Error(`${ref} is gone from the page. Take a new snapshot.`)
     }
   }
   const walk: Walk = {

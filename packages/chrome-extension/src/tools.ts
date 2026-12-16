@@ -320,7 +320,24 @@ async function pageTree(tabId: number): Promise<AXNode[]> {
     cdp<{ nodes: AXNode[] }>(tabId, 'Accessibility.getFullAXTree'),
     indicatorNodes(tabId),
   ])
-  return nodes.filter(n => !ours.has(n.backendDOMNodeId ?? -1))
+  const byId = new Map(nodes.map(n => [n.nodeId, n]))
+  // A ref inside the indicator would still find its buttons.
+  const dropped = new Set<string>()
+  const drop = (n: AXNode) => {
+    dropped.add(n.nodeId)
+    for (const id of n.childIds ?? []) {
+      const child = byId.get(id)
+      if (child && !dropped.has(id)) {
+        drop(child)
+      }
+    }
+  }
+  for (const n of nodes) {
+    if (ours.has(n.backendDOMNodeId ?? -1)) {
+      drop(n)
+    }
+  }
+  return nodes.filter(n => !dropped.has(n.nodeId))
 }
 
 // The tree has no node for the indicator's element: the children of its

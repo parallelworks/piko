@@ -7,6 +7,7 @@ interface ConsoleEntry {
 
 interface NetworkEntry {
   id: string
+  loaderId?: string | undefined
   method: string
   url: string
   type: string
@@ -106,10 +107,12 @@ export class Logs {
     // A move also starts a log: only attached tabs send events, and a log
     // that watch started before the move would name the site it left.
     if (method === 'Page.frameNavigated') {
-      const { frame } = params as { frame: { parentId?: string; url: string } }
+      const { frame } = params as {
+        frame: { parentId?: string; url: string; loaderId?: string }
+      }
       const site = siteOf(frame.url)
       if (!frame.parentId && site !== log?.site) {
-        this.tabs.set(tabId, emptyLog(site))
+        this.tabs.set(tabId, movedLog(site, log, frame.loaderId))
       }
       return
     }
@@ -175,6 +178,22 @@ function emptyLog(site: string | undefined): TabLog {
   return { site, console: [], network: [], requests: new Map() }
 }
 
+// The new page's own request, and its redirects, come before the move.
+function movedLog(
+  site: string | undefined,
+  before: TabLog | undefined,
+  loaderId: string | undefined
+): TabLog {
+  const log = emptyLog(site)
+  for (const e of before?.network ?? []) {
+    if (loaderId !== undefined && e.loaderId === loaderId) {
+      log.network.push(e)
+      log.requests.set(e.id, e)
+    }
+  }
+  return log
+}
+
 function addEvent(log: TabLog, method: string, params: unknown): void {
   switch (method) {
     case 'Runtime.consoleAPICalled': {
@@ -210,6 +229,7 @@ function addEvent(log: TabLog, method: string, params: unknown): void {
         log,
         params as {
           requestId: string
+          loaderId?: string
           request: { url: string; method: string }
           type?: string
           redirectResponse?: { status: number }
@@ -246,6 +266,7 @@ function addRequest(
   log: TabLog,
   p: {
     requestId: string
+    loaderId?: string
     request: { url: string; method: string }
     type?: string
     redirectResponse?: { status: number }
@@ -258,6 +279,7 @@ function addRequest(
   }
   const entry: NetworkEntry = {
     id: p.requestId,
+    loaderId: p.loaderId,
     method: p.request.method,
     url: redactUrl(p.request.url),
     type: p.type ?? 'Other',

@@ -461,6 +461,7 @@ func TestPickFoundReadsTheSmallModelsAnswer(t *testing.T) {
 		name, elements, answer, want string
 	}{
 		{"formats", "- link \"A\" [e1]\n- link \"B\" [e2]", "- [e2] — second\n* e1 - first", "Elements that match \"q\":\n- link \"B\" [e2]: second\n- link \"A\" [e1]: first"},
+		{"numbered and marked up", "- link \"A\" [e1]\n- link \"B\" [e2]", "1. **e2**: second\n2) `e1` - first", "Elements that match \"q\":\n- link \"B\" [e2]: second\n- link \"A\" [e1]: first"},
 		{"none", "- link \"A\" [e1]", "none", "No element matches \"q\". Call BrowserSnapshot to read the page."},
 		{"only refs on the page", "- link \"A\" [e1]", "e7: made up", "No element matches \"q\". Call BrowserSnapshot to read the page."},
 		{"at most 20", many.String(), answer.String(), ""},

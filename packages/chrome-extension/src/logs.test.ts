@@ -132,6 +132,30 @@ describe('Logs', () => {
     )
   })
 
+  it('keeps the request that loaded the page on another site', () => {
+    const logs = new Logs()
+    logs.watch(1, 'example.com')
+    logs.record(1, 'Network.requestWillBeSent', {
+      ...request('2', 'https://example.com/api'),
+      loaderId: 'old',
+    })
+    logs.record(1, 'Network.requestWillBeSent', {
+      ...request('3', 'https://other.example/'),
+      loaderId: 'new',
+      type: 'Document',
+    })
+    logs.record(1, 'Network.responseReceived', {
+      requestId: '3',
+      response: { status: 500 },
+    })
+    logs.record(1, 'Page.frameNavigated', {
+      frame: { url: 'https://other.example/', loaderId: 'new' },
+    })
+    expect(logs.network(1, 'other.example', {})).toBe(
+      'GET 500 Document https://other.example/'
+    )
+  })
+
   it('names a log by the page that a move went to before piko watched the tab', () => {
     const logs = new Logs()
     logs.record(1, 'Page.frameNavigated', {

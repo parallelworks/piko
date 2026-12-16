@@ -96,7 +96,8 @@ export async function attachDebugger(tabId: number): Promise<chrome.tabs.Tab> {
   ] as const) {
     await cdp(tabId, domain)
   }
-  return tab
+  // Page.enable reports only later moves: read the page that the tab shows now.
+  return chrome.tabs.get(tabId)
 }
 
 /**
