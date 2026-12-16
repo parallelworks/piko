@@ -388,13 +388,14 @@ showing a toast, wording an error. Types are exported beside each.
 
 ### Claude Code accounts
 
-- A machine's accounts as a panel lists them, with adding, signing in,
-  removing and choosing one (`useClaudeAccountPanel`, given the
-  `machineName` its words name the machine by). It words each view in the
-  reader's language: its title and description, why Claude Code can't run on
-  the machine, where signing in happens, the question a removal asks, and
-  the line under each account's name, its email or how to sign it in on the
-  machine (`detail`, a `ClaudeAccountDetail`). It also says which of the
+- A machine's accounts as a panel lists them, leaving a signed-out `default`,
+  the machine's own login, out unless it is the selected account, with
+  adding, signing in, removing and choosing one (`useClaudeAccountPanel`,
+  given the `machineName` its words name the machine by). It words each view
+  in the reader's language: its title and description, why Claude Code can't
+  run on the machine, where signing in happens, the question a removal asks,
+  and the line under each account's name, its email or how to sign it in on
+  the machine (`detail`, a `ClaudeAccountDetail`). It also says which of the
   list's controls show and the row the list starts on, and
   `useClaudeAccountStartRow` moves the host's highlight there, and back
   whenever the selected or first enabled row changes, such as when the
