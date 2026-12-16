@@ -411,9 +411,10 @@ type liveSession struct {
 	reply streamedReply
 	// stepStartedAt is when the main conversation's model request under way began, which its thought is timed from.
 	stepStartedAt time.Time
-	// pumps counts live turn pumps. The agent releases its turn slot when the
-	// event channel closes, but the pump keeps running past that to release the
-	// slot and emit the boundary state event, which reads settings off disk.
+	// pumps counts live turn pumps and metadata loads. The agent releases its
+	// turn slot when the event channel closes, but the pump keeps running past
+	// that to release the slot and emit the boundary state event, which reads
+	// settings off disk.
 	pumps sync.WaitGroup
 	// forking holds new turns off while the fork route copies the session's
 	// files: messages queue behind it exactly as behind a turn, and endFork
@@ -1296,11 +1297,19 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 }
 
 func (ls *liveSession) loadModelMetadata() {
-	go func() {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	if ls.closed {
+		return
+	}
+	// Counted under the session lock like a turn pump, so the teardown that
+	// interrupts the query waits for it: the CLI keeps writing its config
+	// directory while it unwinds.
+	ls.pumps.Go(func() {
 		ls.agent.ensureModelMetadata(ls.ctx)
 		ls.agent.resolveClaudeContextWindow(ls.ctx)
 		ls.maybeEmitState()
-	}()
+	})
 }
 
 // checkSessionId rejects anything that is not a concrete stored session id;
@@ -3900,7 +3909,9 @@ func (ls *liveSession) teardown(reason string) {
 		// The agent's slot frees when the turn's channel closes, while the pump
 		// runs on to release the session slot and emit the turn-boundary state,
 		// which reads the settings files. Without this the daemon reports a
-		// session down with a writer still live in it.
+		// session down with a writer still live in it. A metadata load counts
+		// as well: the cancel above only interrupts its Claude Code process,
+		// which writes its config directory while it unwinds.
 		ls.waitPumpsSettled(dropSettleWait)
 		_ = ls.agent.Close(context.WithoutCancel(ls.server.ctx))
 		if ls.agent.Hooks() != nil {
@@ -3915,8 +3926,8 @@ func (ls *liveSession) teardown(reason string) {
 	}
 }
 
-// waitPumpsSettled waits out the turn pumps this session still has in flight,
-// bounded so a wedged pump delays a shutdown rather than hanging it.
+// waitPumpsSettled waits out the pumps and metadata loads this session still
+// has in flight, bounded so a wedged one delays a shutdown rather than hanging it.
 func (ls *liveSession) waitPumpsSettled(timeout time.Duration) bool {
 	done := make(chan struct{})
 	go func() {

@@ -149,6 +149,20 @@ func Main(ctx context.Context) {
 		if json.NewDecoder(os.Stdin).Decode(&request) != nil {
 			os.Exit(3)
 		}
+		// A gated query reports the interrupt a teardown sends and holds its answer until the test
+		// releases it, as the real CLI keeps writing its config directory while it unwinds.
+		if gate := env["PW_CLAUDE_METADATA_GATE"]; gate != "" {
+			interrupted, stop := signal.NotifyContext(ctx, os.Interrupt)
+			defer stop()
+			if os.WriteFile(filepath.Join(gate, "started"), nil, 0600) != nil {
+				os.Exit(22)
+			}
+			<-interrupted.Done()
+			if os.WriteFile(filepath.Join(gate, "interrupted"), nil, 0600) != nil {
+				os.Exit(23)
+			}
+			awaitFile(filepath.Join(gate, "release"))
+		}
 		if path := env["PW_CLAUDE_MODELS_COUNT"]; path != "" {
 			f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 			if err != nil {
