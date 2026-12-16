@@ -17,7 +17,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/parallelworks/piko/internal/env"
-	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/internal/permissions"
 )
 
 var (

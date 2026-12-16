@@ -43,7 +43,7 @@ jobs:
       - name: Lint the package manifest
         run: pnpm -F @parallelworks/piko lint:package
       - name: Test the npm ci registry broker's lock reader
-        run: node --test registrybroker/npmci/*.test.ts
+        run: node --test internal/registrybroker/npmci/*.test.ts
   chrome-extension:
     name: Chrome extension
     runs-on: ubuntu-24.04

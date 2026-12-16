@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/parallelworks/piko/claudecode"
+	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/stretchr/testify/require"
 )

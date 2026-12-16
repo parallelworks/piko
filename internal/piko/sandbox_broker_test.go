@@ -5,8 +5,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/registrybroker"
 	"github.com/parallelworks/piko/internal/sandboxbroker"
-	"github.com/parallelworks/piko/registrybroker"
 )
 
 func TestSandboxBrokerFlagsBelongToChildAfterCommand(t *testing.T) {

@@ -18,10 +18,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/parallelworks/piko/appdirs"
-	"github.com/parallelworks/piko/backend"
-	"github.com/parallelworks/piko/claudecode"
 	"github.com/parallelworks/piko/host"
-	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/internal/backend"
+	"github.com/parallelworks/piko/internal/claudecode"
+	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -850,6 +850,7 @@ func (a *Agent) waitOutClaudeOutage(ctx context.Context, emit turnEmitter, accou
 func (a *Agent) keepClaudePrompt(message parallelworks.ChatMessage, emit turnEmitter) {
 	a.promptDropped = false
 	a.messagesMu.Lock()
+	a.joinReplyLocked(&message)
 	a.messages = append(a.messages, message)
 	a.holdAnnouncedLocked(true)
 	a.messagesMu.Unlock()
@@ -1101,6 +1102,7 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 			mu.Lock()
 			mirrored = append(mirrored, *userMessage)
 			a.messagesMu.Lock()
+			a.joinReplyLocked(userMessage)
 			a.messages = append(a.messages, *userMessage)
 			a.holdAnnouncedLocked(true)
 			a.messagesMu.Unlock()

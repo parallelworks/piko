@@ -9,7 +9,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/parallelworks/foundation/problem"
-	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 )
@@ -312,6 +312,8 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 		}
 		return &filesOutput{Body: matches}, nil
 	})
+
+	huma.Get(api, "/v1/sessions/{id}/workspace-file", s.workspaceFilePreview)
 
 	huma.Get(api, "/v1/sessions/{id}/subagents", func(ctx context.Context, input *sessionIdPath) (*subagentsOutput, error) {
 		ls, err := s.liveOnly(input.Id)

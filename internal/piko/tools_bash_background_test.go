@@ -13,8 +13,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testwait"
-	"github.com/parallelworks/piko/permissions"
 )
 
 func waitShellExit(t *testing.T, exited chan *shellTask) *shellTask {

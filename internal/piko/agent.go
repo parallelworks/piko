@@ -24,14 +24,14 @@ import (
 	"github.com/parallelworks/piko/internal/clipimage"
 
 	"github.com/parallelworks/piko/appdirs"
-	"github.com/parallelworks/piko/backend"
-	"github.com/parallelworks/piko/hooks"
 	"github.com/parallelworks/piko/host"
-	"github.com/parallelworks/piko/inference"
+	"github.com/parallelworks/piko/internal/backend"
 	"github.com/parallelworks/piko/internal/env"
+	"github.com/parallelworks/piko/internal/hooks"
+	"github.com/parallelworks/piko/internal/inference"
+	"github.com/parallelworks/piko/internal/mcpclient"
+	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/sleep"
-	"github.com/parallelworks/piko/mcpclient"
-	"github.com/parallelworks/piko/permissions"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -269,6 +269,10 @@ type Agent struct {
 	// ConversationHistory while a subagent's turn goroutine appends to it.
 	messagesMu     sync.Mutex
 	displayHistory []displayHistoryMessage
+	// nextReply is the reply begun by a frame sent after a command, before anything recorded names it.
+	nextReply string
+	// compactedReply is the reply the last automatic compaction cut, which its record is read in.
+	compactedReply string
 	// settledCalls holds the running batch's finished results by call id, which history reads show before the batch appends them.
 	settledCalls map[string]parallelworks.ChatMessage
 	// inFlight is the reply streaming now whose calls may already run, until the reply joins the conversation.
@@ -281,6 +285,8 @@ type Agent struct {
 	noticesMu   sync.Mutex
 	noticesHeld bool
 	heldNotices []heldNotice
+	// heldPrompt is the turn's prompt the held notices wait for, recorded after what leads the turn off.
+	heldPrompt string
 	// echoedImages holds the originals of images watchers were shown.
 	echoedImages echoedImages
 	// hibernated (guarded by messagesMu) marks a finished child whose
@@ -1259,6 +1265,7 @@ func (a *Agent) setInFlight(r *replyCalls) {
 // appendReply appends a reply whose earlier parts its calls already wrote to the session file.
 func (a *Agent) appendReply(msg parallelworks.ChatMessage, r *replyCalls) {
 	a.messagesMu.Lock()
+	a.joinReplyLocked(&msg)
 	a.messages = append(a.messages, msg)
 	a.replies.Add(1)
 	if a.inFlight == r {
@@ -2656,6 +2663,7 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 		}
 		a.messagesMu.Lock()
 		userMsgIndex = len(a.messages)
+		a.joinReplyLocked(&userMsg)
 		a.messages = append(a.messages, userMsg)
 		a.holdAnnouncedLocked(true)
 		a.messagesMu.Unlock()
@@ -3608,9 +3616,14 @@ func (a *Agent) compactConversation(ctx context.Context, trigger, focus string) 
 	if err != nil {
 		return "", false, err
 	}
+	cut := a.endReply()
+	keepReply(compacted, cut, command != "")
 	a.messagesMu.Lock()
 	a.messages = compacted
 	a.displayHistory = nil
+	if command == "" {
+		a.compactedReply = cut
+	}
 	a.messagesMu.Unlock()
 	a.historyReplaced()
 	a.usage.SetLiveContextEstimate(estimateMessagesTokens(compacted))
@@ -5130,6 +5143,9 @@ type AgentStreamEvent struct {
 	AgentType  string // custom agent type (subagent_type) the child runs as
 	Notice     string // on subagent_delivered: the notice the main conversation recorded
 	NoteID     string // on user_note and subagent_user_note: the id Steer gave the message
+	MessageID  string // on user_note: the id the note is recorded under
+	Before     string // on user_note, subagent_delivered and an automatic compaction's notice: the prompt it is recorded ahead of, as a turn begins
+	ReplyID    string // on frames drawn in a reply: the reply, as its record names it
 	StartLine  int    // 1-based file line an EditFile hunk begins at; 0 = unknown
 	CallID     string // on tool_start, tool_update and tool_end: the tool call's id
 	Blocked    string // on "done": the reason a UserPromptSubmit/Expansion hook rejected the prompt
@@ -5370,6 +5386,7 @@ func (n userNote) message() parallelworks.ChatMessage {
 	if n.messageId != "" {
 		m.AdditionalProperties = map[string]any{messageIdProperty: n.messageId}
 	}
+	opensReply(&m, n.messageId)
 	markPasteRecords(&m, n.pastes)
 	return m
 }
@@ -5378,9 +5395,7 @@ func (n userNote) message() parallelworks.ChatMessage {
 // clean model-call boundary; undelivered notes lead off the agent's next turn.
 func (a *Agent) queueUserNote(note userNote) userNote {
 	if a.parentRoot == nil {
-		m := userNote{messageId: note.messageId}.message()
-		markMessageId(&m)
-		note.messageId = messageId(m)
+		note.messageId = cmp.Or(note.messageId, newMessageId())
 	}
 	a.notesMu.Lock()
 	defer a.notesMu.Unlock()
@@ -5558,7 +5573,8 @@ func (a *Agent) runTurnStreamingForOrigin(ctx context.Context, userPrompt string
 			a.handedOffWait.Store(nil)
 		}
 		if a.parentRoot == nil && (userPrompt != "" || len(images) > 0) {
-			a.holdNotices()
+			ctx = withPromptMessageId(ctx, cmp.Or(promptMessageId(ctx), newMessageId()))
+			a.holdNotices(promptMessageId(ctx))
 			// A panic skips the settling below; nothing may stay held past the turn.
 			defer a.releaseNotices(true)
 		}
@@ -5582,6 +5598,15 @@ func (a *Agent) runTurnStreamingForOrigin(ctx context.Context, userPrompt string
 		a.toolUpdateSink.Store(&sendToolUpdate)
 		defer a.toolUpdateSink.Store(nil)
 		send := func(ev AgentStreamEvent) bool {
+			switch {
+			case ev.ReplyID != "" || !drawnInReply(ev.Type):
+			// No record holds a line nothing filed, as a subagent's own are: a reader draws it where the turn streams.
+			case (ev.Type == "notice" || ev.Type == "warning") && !ev.Recorded:
+			case ev.Type == "done":
+				ev.ReplyID = a.endReply()
+			default:
+				ev.ReplyID = a.frameReply()
+			}
 			// Room in the buffer means delivery, cancelled or not: a select
 			// with both cases ready picks at random, which dropped the terminal
 			// event of an interrupted turn half the time and left every watcher
@@ -5729,7 +5754,12 @@ func (a *Agent) runTurnStreamingForOrigin(ctx context.Context, userPrompt string
 			}
 			a.releaseNotices(!a.promptDropped)
 			signedOut := !interrupted && a.promptDropped && backend.IsSignInRequired(err)
-			send(a.withTurnEnd(AgentStreamEvent{Type: "error", Content: turnErrorText(err), Interrupted: interrupted, SignedOut: signedOut}))
+			closing := a.withTurnEnd(AgentStreamEvent{Type: "error", Content: turnErrorText(err), Interrupted: interrupted, SignedOut: signedOut})
+			// A prompt handed back takes its turn's stop with it, which a reader removes along with the prompt.
+			if a.promptDropped {
+				closing.ReplyID = promptMessageId(ctx)
+			}
+			send(closing)
 			return
 		}
 		send(a.withTurnEnd(AgentStreamEvent{Type: "done", Content: content, Iters: a.iterations, Blocked: blockedReason}))
@@ -5821,31 +5851,38 @@ func (a *Agent) recordStop(toolResult func(name string) string, marker, turnId s
 	a.appendMessage(message)
 }
 
-func (a *Agent) appendMessage(msg parallelworks.ChatMessage) {
-	a.rememberMessage(msg)
+func (a *Agent) appendMessage(msg parallelworks.ChatMessage) string {
+	msg = a.rememberMessage(msg)
 	if a.sessionId != "" {
 		a.ensureSessionHeader()
 		_ = AppendMessageAs(a.sessionId, msg, a.messageAuthor(msg))
 	}
+	return messageReplyId(msg)
 }
 
-// rememberMessage adds a message the session file already holds to the conversation.
-func (a *Agent) rememberMessage(msg parallelworks.ChatMessage) {
+// rememberMessage adds a message the session file already holds to the conversation, named for the reply it joins.
+func (a *Agent) rememberMessage(msg parallelworks.ChatMessage) parallelworks.ChatMessage {
 	a.messagesMu.Lock()
+	a.joinReplyLocked(&msg)
 	a.messages = append(a.messages, msg)
 	if msg.Role == "assistant" {
 		a.replies.Add(1)
 	}
 	a.messagesMu.Unlock()
+	return msg
 }
 
 // writeResult writes a call's result as the call finishes, for a hook reading the file; a result naming no call waits.
-func (a *Agent) writeResult(msg parallelworks.ChatMessage) bool {
+// It names the result's reply first, so the file and the conversation it joins later agree on it.
+func (a *Agent) writeResult(msg *parallelworks.ChatMessage) bool {
 	if a.sessionId == "" || msg.ToolCallID == nil || *msg.ToolCallID == "" {
 		return false
 	}
+	if messageReplyId(*msg) == "" {
+		setMessageProperty(msg, replyIdProperty, a.currentReply())
+	}
 	a.ensureSessionHeader()
-	_ = AppendMessageAs(a.sessionId, msg, a.messageAuthor(msg))
+	_ = AppendMessageAs(a.sessionId, *msg, a.messageAuthor(*msg))
 	return true
 }
 
@@ -6530,12 +6567,16 @@ func appendMessageHistory(items []serverapi.HistoryItem, msg parallelworks.ChatM
 	for _, tc := range msg.ToolCalls {
 		toolNames[toolUseID(tc)] = tc.Function.Name
 	}
-	items = append(items, messageHistory(msg, decisions, toolNames)...)
+	replyId := messageReplyId(msg)
+	for _, item := range messageHistory(msg, decisions, toolNames) {
+		item.ReplyId = replyId
+		items = append(items, item)
+	}
 	if te := messageTurnEnd(msg); te != nil {
-		items = append(items, serverapi.HistoryItem{Kind: "turn_end", TurnEnd: te})
+		items = append(items, serverapi.HistoryItem{Kind: "turn_end", TurnEnd: te, ReplyId: replyId})
 	}
 	if text := messageRecap(msg); text != "" {
-		items = append(items, serverapi.HistoryItem{Kind: "recap", Text: text})
+		items = append(items, serverapi.HistoryItem{Kind: "recap", Text: text, ReplyId: replyId})
 	}
 	return items
 }
@@ -6576,7 +6617,7 @@ func messageHistory(msg parallelworks.ChatMessage, decisions map[string]serverap
 			return []serverapi.HistoryItem{item}
 		}
 		text, fromMain := splitMainMarker(text)
-		return []serverapi.HistoryItem{{Kind: "user", Text: text, FromMain: fromMain, Pastes: userMessagePastes(msg), Images: contentImagePreviews(msg.Content), Scheduled: messageScheduledRun(msg)}}
+		return []serverapi.HistoryItem{{Kind: "user", Text: text, FromMain: fromMain, Pastes: userMessagePastes(msg), Images: contentImagePreviews(msg.Content), Scheduled: messageScheduledRun(msg), MessageId: messageId(msg)}}
 	case "assistant":
 		var items []serverapi.HistoryItem
 		if msg.ReasoningContent != nil && strings.TrimSpace(*msg.ReasoningContent) != "" {
@@ -6727,6 +6768,7 @@ type shortcutResult struct {
 	output   string
 	recorded bool
 	movedTo  string
+	replyId  string
 }
 
 // MoveToBackground moves every running Bash call to the background, and the running `!` when client is the window that ran it.
@@ -6826,10 +6868,12 @@ func (a *Agent) runShortcut(ctx context.Context, command string, run shortcutRun
 	if run.after != nil {
 		res.output = run.after(res.output)
 	}
-	a.appendMessage(parallelworks.ChatMessage{
+	record := parallelworks.ChatMessage{
 		Role:    "user",
 		Content: fmt.Sprintf("<shell-input>%s</shell-input>\n<shell-stdout>%s</shell-stdout>", command, res.output),
-	})
+	}
+	res.replyId = opensReply(&record, "")
+	a.appendMessage(record)
 	a.unsentShellRecord.Store(true)
 	res.recorded = true
 	return res, nil

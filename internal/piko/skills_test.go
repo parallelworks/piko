@@ -12,7 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/parallelworks/piko/internal/builtinskills"
-	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/internal/permissions"
 )
 
 func loadSkills(workspace string) map[string]Skill {

@@ -257,9 +257,14 @@ export function usePwCodeComposer({
 
   // The machine starts the model's reply to a `!` run itself, unless the owner's hook stopped it.
   const onShellRun = useCallback(
-    (command: string, output: string, stop: string | undefined) => {
+    (
+      command: string,
+      output: string,
+      stop: string | undefined,
+      replyId: string | undefined
+    ) => {
       commandOutputs.clear()
-      noteShellRun(command, output)
+      noteShellRun(command, output, replyId)
       if (stop) {
         warn(t('detail.shellStopped', { reason: stop }))
       }
@@ -477,6 +482,7 @@ export function usePwCodeComposer({
   const branch = useBranch({
     conversation,
     forkSession,
+    holdDraft: api.holdBranchDraft,
     ready,
     supported: !!machineInfo?.branchMessages,
     onBranched,

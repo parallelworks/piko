@@ -44,6 +44,11 @@ function hostStrings(
       /** Names the field that holds a reply's text to select. */
       text: t('replyActions.text'),
     },
+    sentMessage: {
+      /** Heads what a long press on a sent message offers, beside ui's Copy and Cancel. */
+      actionsTitle: t('messageActions.title'),
+      selectText: t('replyActions.selectText'),
+    },
     markdown: {
       /** In place of a picture in a reply that loads from nowhere. */
       imageUnavailable: t('markdownImage.unavailable'),
@@ -61,6 +66,33 @@ function hostStrings(
       attachImage: tAgents('detail.attachImage'),
       /** Moves the running commands to the background, as the terminal's key does. */
       runInBackground: tAgents('detail.runInBackground'),
+      /** Under a composer whose send waits on the conversation to load. */
+      sendWaitsOnLoad: tAgents('detail.sendWaitsOnLoad'),
+      /** In its place once the conversation's read has failed. */
+      sendLoadFailed: tAgents('detail.sendLoadFailed'),
+    },
+    agentComposer: {
+      /** A subagent waiting on the reader when the session's requests don't say on what. */
+      awaiting: {
+        placeholder: tAgents('switcher.composerAwaiting'),
+        hint: tAgents('switcher.footerAwaiting'),
+      },
+      /** A subagent whose session its machine no longer has loaded. */
+      notLoaded: {
+        placeholder: tAgents('switcher.composerNotLoaded'),
+        hint: tAgents('switcher.footerNotLoaded'),
+      },
+    },
+    /** Over a session drawn as the reader last left it while it's read again. */
+    lastLeft: {
+      loading: tAgents('detail.lastLeftLoading'),
+      failed: tAgents('detail.lastLeftFailed'),
+      /** On a request in it, which can be answered once the read has arrived. */
+      answerLater: tAgents('detail.lastLeftAnswerLater'),
+    },
+    sandboxSources: {
+      adding: (folder: string) => tAgents('sources.adding', { folder }),
+      addFailed: (folder: string) => tAgents('sources.addFailed', { folder }),
     },
     claudeSignIn: {
       /** Names the field for the code Claude's sign-in page gives. */

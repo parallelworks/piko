@@ -13,7 +13,7 @@ go vet ./...
 GOFIPS140=v1.26.0 GOFLAGS=-trimpath go test -race -count=1 -p 4 -timeout 40m ./...
 ```
 
-`gofmt -l .` should print nothing. If you change the emoji source, run `go generate ./tui` and commit both generated tables. For workflow edits, run `actionlint`.
+`gofmt -l .` should print nothing. If you change the emoji source, run `go generate ./tui` and commit both generated tables. If you add, rename or remove a built-in command or skill, run `go test -run TestPackageDaemonCommandsAreCurrent ./internal/piko -args -update` and commit `packages/piko/src/daemonCommands.ts`. For workflow edits, run `actionlint`.
 
 For the shared client, use Node.js 26 and the pnpm version in the root `package.json`. From the repository root:
 
@@ -28,7 +28,7 @@ pnpm -F @parallelworks/piko verify:pack
 pnpm -F @parallelworks/piko lint:package
 ```
 
-`verify:pack` builds and installs a tarball in a temporary consumer. It needs registry access but does not publish. If you change the registry broker, also run `node --test registrybroker/npmci/*.test.ts`.
+`verify:pack` builds and installs a tarball in a temporary consumer. It needs registry access but does not publish. If you change the registry broker, also run `node --test internal/registrybroker/npmci/*.test.ts`.
 
 ## Pull requests
 

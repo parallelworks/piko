@@ -219,7 +219,7 @@ describe('resolveTyped', () => {
   it('runs a ! line on the machine instead of sending it to the model', async () => {
     const refused = { message: 'not from here', code: 'forbidden' }
     const { api, calls } = answering(
-      { body: { output: 'a.txt\n' } },
+      { body: { output: 'a.txt\n', replyId: 'msg_r' } },
       { status: 403, body: refused }
     )
     const d = deps()
@@ -232,7 +232,8 @@ describe('resolveTyped', () => {
     expect(d.onShellRun).toHaveBeenCalledWith(
       'ls | grep a',
       'a.txt\n',
-      undefined
+      undefined,
+      'msg_r'
     )
 
     await api.resolveTyped('!rm -rf build', d)
@@ -244,7 +245,12 @@ describe('resolveTyped', () => {
     const { api } = answering({ body: { output: 'x\n', stop: 'audit hold' } })
     const d = deps()
     await api.resolveTyped('!echo x', d)
-    expect(d.onShellRun).toHaveBeenCalledWith('echo x', 'x\n', 'audit hold')
+    expect(d.onShellRun).toHaveBeenCalledWith(
+      'echo x',
+      'x\n',
+      'audit hold',
+      undefined
+    )
   })
 
   it('runs nothing for a bare !', async () => {

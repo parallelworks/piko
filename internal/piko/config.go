@@ -11,10 +11,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/parallelworks/piko/hooks"
 	"github.com/parallelworks/piko/internal/configdirs"
+	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/orgsettings"
-	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/settings"
 )
 

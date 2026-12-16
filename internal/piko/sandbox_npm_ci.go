@@ -3,7 +3,7 @@ package piko
 import (
 	"errors"
 
-	"github.com/parallelworks/piko/registrybroker/npmci"
+	"github.com/parallelworks/piko/internal/registrybroker/npmci"
 	"github.com/parallelworks/piko/templates"
 	"github.com/spf13/cobra"
 )

@@ -1039,7 +1039,9 @@ describe('usePwCodeConversation drawing the reply apart', () => {
 
     frames({ seq: 4, type: 'recap', content: 'You asked for a greeting.' })
 
+    // A line between turns goes on the reply before it, as a read of the history draws it.
     expect(conversation(open).messages.at(-1)?.parts).toMatchObject([
+      { kind: 'text', text: 'Hello' },
       { kind: 'notice', text: 'Recap: You asked for a greeting.' },
     ])
   })

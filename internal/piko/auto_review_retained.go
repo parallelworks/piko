@@ -451,12 +451,8 @@ func retainedSources(r *retainedContext) map[string]int {
 
 const messageIdProperty = "pw_message_id"
 
-// markMessageId gives m an id of its own, as the retained record of what it says points at it.
-func markMessageId(m *parallelworks.ChatMessage) {
-	if messageId(*m) != "" {
-		return
-	}
-	setMessageProperty(m, messageIdProperty, "msg_"+uuid.NewV7().String())
+func newMessageId() string {
+	return "msg_" + uuid.NewV7().String()
 }
 
 func messageId(m parallelworks.ChatMessage) string {

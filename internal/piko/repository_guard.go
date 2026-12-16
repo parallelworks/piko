@@ -10,8 +10,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/regularfile"
-	"github.com/parallelworks/piko/permissions"
 )
 
 // unprotectedRepositoryReason confirms a git call that would use a repository outside any .git directory, whose config could name a program to run that no review saw written.

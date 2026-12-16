@@ -23,8 +23,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testwait"
-	"github.com/parallelworks/piko/permissions"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -531,6 +531,31 @@ func TestRunTurnLeavesNothingForAPromptStoppedUnread(t *testing.T) {
 			assert.False(t, slices.ContainsFunc(agent.Messages(), func(m parallelworks.ChatMessage) bool { return m.Role == "user" }), "the conversation kept the stopped prompt")
 		})
 	}
+}
+
+// A stop that hands a prompt back closes in the prompt's own reply, which goes with it, not in the answer before it.
+func TestAPromptStoppedUnreadClosesInItsOwnReply(t *testing.T) {
+	setTestHome(t)
+	srv, arrived := stopOnRequest(t)
+	agent := NewAgent(AgentConfig{Client: parallelworks.NewClient(srv.URL), Model: "test", SessionId: NewSessionId(), DisableTools: true})
+	agent.modelMetadataLoaded = true
+	suppressAutoName(agent)
+	earlier := parallelworks.ChatMessage{Role: "user", Content: "map the routes"}
+	opensReply(&earlier, "msg_earlier")
+	agent.appendMessage(earlier)
+	agent.appendMessage(parallelworks.ChatMessage{Role: "assistant", Content: "There are 21."})
+
+	ctx, cancel := context.WithCancelCause(withPromptMessageId(t.Context(), "msg_prompt"))
+	events := agent.RunTurnStreaming(ctx, "now the docs")
+	<-arrived
+	cancel(nil)
+	var closing []string
+	for event := range events {
+		if e, ok := event.(AgentStreamEvent); ok && e.Type == "error" {
+			closing = append(closing, e.ReplyID)
+		}
+	}
+	assert.Equal(t, []string{"msg_prompt"}, closing)
 }
 
 // Clients learn the read from the turn's stream: at the first output, or once a skill's invocation is accepted.
@@ -4596,22 +4621,27 @@ func TestRebuiltUserMessageMatchesTheLiveEcho(t *testing.T) {
 	}
 
 	ls.mu.Lock()
-	var echoed []string
+	var echoed, echoedIds []string
 	for _, ev := range ls.events {
 		if ev.Type == serverapi.EventUserMessage {
 			echoed = append(echoed, ev.Content)
+			echoedIds = append(echoedIds, ev.MessageId)
 		}
 	}
 	ls.mu.Unlock()
 
-	var rebuilt []string
+	var rebuilt, rebuiltIds []string
 	for _, it := range messagesToHistory(ls.agent.Messages(), nil) {
 		if it.Kind == "user" {
 			rebuilt = append(rebuilt, it.Text)
+			rebuiltIds = append(rebuiltIds, it.MessageId)
 		}
 	}
 	assert.Equal(t, []string{"hi"}, echoed)
 	assert.Equal(t, echoed, rebuilt, "the rebuilt transcript disagrees with what the live watcher was shown")
+	require.Len(t, echoedIds, 1)
+	assert.NotEmpty(t, echoedIds[0])
+	assert.Equal(t, echoedIds, rebuiltIds, "a reader of the rebuilt transcript would name the message anew")
 }
 
 func TestRunTurnSkipsImageOnKnownNonVisionModel(t *testing.T) {
@@ -4712,6 +4742,83 @@ func TestRunTurnBadRequestOnVisionModelIsNotAnImageRejection(t *testing.T) {
 	}
 }
 
+// A note left from the turn before is recorded ahead of the next prompt, so its user_note names that prompt.
+func TestANoteLeadingOffATurnNamesThePromptItPrecedes(t *testing.T) {
+	setTestHome(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"on it\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	agent := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient(srv.URL), Model: "test", SessionId: NewSessionId(), DisableTools: true,
+		Workspace: t.TempDir(),
+	})
+	agent.modelMetadataLoaded = true
+	agent.queueUserNote(userNote{text: "and the docs", messageId: "msg_note"})
+
+	var before []string
+	for msg := range agent.RunTurnStreaming(withPromptMessageId(t.Context(), "msg_prompt"), "now the tests") {
+		if ev, ok := msg.(AgentStreamEvent); ok && ev.Type == "user_note" {
+			before = append(before, ev.Before)
+		}
+	}
+
+	assert.Equal(t, []string{"msg_prompt"}, before)
+	users := userItems(agent.ConversationHistory())
+	require.Len(t, users, 2)
+	assert.Equal(t, []string{"msg_note", "msg_prompt"}, []string{users[0].MessageId, users[1].MessageId})
+
+	// A turn with no prompt of its own, as one the notes alone start, has nothing for them to go ahead of.
+	agent.queueUserNote(userNote{text: "and the changelog", messageId: "msg_note2"})
+	before = nil
+	for msg := range agent.RunTurnStreaming(t.Context(), "") {
+		if ev, ok := msg.(AgentStreamEvent); ok && ev.Type == "user_note" {
+			before = append(before, ev.Before)
+		}
+	}
+	assert.Equal(t, []string{""}, before)
+}
+
+func TestAResultDeliveredAsATurnBeginsIsDrawnInTheReplyItIsRecordedIn(t *testing.T) {
+	setTestHome(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"on it\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	agent := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient(srv.URL), Model: "test", SessionId: NewSessionId(), DisableTools: true,
+		Workspace: t.TempDir(),
+	})
+	agent.modelMetadataLoaded = true
+	agent.subagents = map[string]*Agent{"task-1": {}}
+	agent.queueSubagentOutcome(subagentOutcome{id: "task-1", description: "probe", content: "438 Go files"}, agent.currentSubagentEpoch())
+
+	var delivered, ahead, reply []string
+	for msg := range agent.RunTurnStreaming(withPromptMessageId(t.Context(), "msg_prompt"), "now the tests") {
+		if ev, ok := msg.(AgentStreamEvent); ok && ev.Type == "subagent_delivered" {
+			delivered = append(delivered, ev.ReplyID)
+			ahead = append(ahead, ev.Before)
+		} else if ok && ev.Type == "chunk" {
+			reply = append(reply, ev.ReplyID)
+		}
+	}
+
+	history := messagesToHistory(agent.snapshotMessages(), nil)
+	var recorded []string
+	for _, item := range history {
+		if item.Kind == "notice" {
+			recorded = append(recorded, item.ReplyId)
+		}
+	}
+	require.Len(t, delivered, 1)
+	assert.NotEqual(t, "msg_prompt", delivered[0], "the result is recorded ahead of the prompt")
+	assert.Equal(t, []string{"msg_prompt"}, ahead)
+	assert.Equal(t, recorded, delivered)
+	assert.Equal(t, []string{"msg_prompt"}, reply)
+}
+
 // Direction typed while the model writes its final text has no later model
 // call to ride; the turn must run one for it rather than hold it for the next
 // prompt, and tell watchers where it landed.
@@ -4753,6 +4860,7 @@ func TestSteerDuringFinalAnswerIsDeliveredAndReported(t *testing.T) {
 	close(release)
 
 	var seen []string
+	var noteId string
 	for msg := range events {
 		ev, ok := msg.(AgentStreamEvent)
 		if !ok {
@@ -4761,6 +4869,9 @@ func TestSteerDuringFinalAnswerIsDeliveredAndReported(t *testing.T) {
 		switch ev.Type {
 		case "chunk", "user_note":
 			seen = append(seen, ev.Type+":"+ev.Content)
+			if ev.Type == "user_note" {
+				noteId = ev.MessageID
+			}
 		case "error":
 			t.Fatalf("turn failed: %s", ev.Content)
 		}
@@ -4779,7 +4890,8 @@ func TestSteerDuringFinalAnswerIsDeliveredAndReported(t *testing.T) {
 		}
 	}
 	require.Len(t, users, 2)
-	assert.Equal(t, serverapi.HistoryItem{Kind: "user", Text: "also check the tests"}, users[1])
+	require.NotEmpty(t, noteId)
+	assert.Equal(t, serverapi.HistoryItem{Kind: "user", Text: "also check the tests", MessageId: noteId, ReplyId: noteId}, users[1])
 }
 
 func TestRewindFollowsCompaction(t *testing.T) {

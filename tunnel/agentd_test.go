@@ -183,7 +183,10 @@ func TestServeAgentdServesHTTPAndStopsOnExit(t *testing.T) {
 	assert.Equal(t, "pong /v1/status", string(body))
 
 	control := <-platform.controls
-	require.NoError(t, json.NewEncoder(control).Encode(TunnelExitCommand{Type: MessageTypeTunnelExit, Reason: TunnelExitReasonReplaced}))
+	// The receiver can close the session before yamux acknowledges the delivered write.
+	if err := json.NewEncoder(control).Encode(TunnelExitCommand{Type: MessageTypeTunnelExit, Reason: TunnelExitReasonReplaced}); err != nil {
+		require.ErrorIs(t, err, yamux.ErrSessionShutdown)
+	}
 
 	select {
 	case r := <-done:

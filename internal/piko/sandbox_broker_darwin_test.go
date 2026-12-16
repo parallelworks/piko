@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/registrybroker"
 	"github.com/parallelworks/piko/internal/sandboxbroker"
 	"github.com/parallelworks/piko/ossandbox"
-	"github.com/parallelworks/piko/registrybroker"
 )
 
 type fixtureBroker struct {

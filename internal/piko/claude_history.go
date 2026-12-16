@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/parallelworks/piko/claudecode"
+	"github.com/parallelworks/piko/internal/claudecode"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
@@ -91,12 +91,13 @@ func claudeHistoryDigest(messages []parallelworks.ChatMessage) string {
 			continue
 		}
 		message.ResponsesOutput, message.ReasoningContent = nil, nil
-		// A turn's end line and recap land on its last message after the digest is recorded.
+		// A turn's end line and recap land on its last message after the digest is recorded; the reply a message is drawn in is pw's alone.
 		if message.AdditionalProperties != nil {
 			message.AdditionalProperties = maps.Clone(message.AdditionalProperties)
 			delete(message.AdditionalProperties, turnEndProperty)
 			delete(message.AdditionalProperties, recapProperty)
 			delete(message.AdditionalProperties, reasoningMsProperty)
+			delete(message.AdditionalProperties, replyIdProperty)
 		}
 		portable = append(portable, message)
 	}

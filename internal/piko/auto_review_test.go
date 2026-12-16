@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/fakeclaude"
-	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -1438,6 +1438,13 @@ func TestTakingBackANoteDropsWhatItSaid(t *testing.T) {
 	agent.withdrawUserNotes([]string{unrecorded.id})
 	if agent.authorizationRevision.Load() != before || agent.reviewerKey(t.Context()) != key {
 		t.Error("taking back a note nothing recorded changes no review")
+	}
+}
+
+// markMessageId gives m an id of its own, as the session does a prompt or note.
+func markMessageId(m *parallelworks.ChatMessage) {
+	if messageId(*m) == "" {
+		setMessageProperty(m, messageIdProperty, newMessageId())
 	}
 }
 

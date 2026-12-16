@@ -20,11 +20,11 @@ import (
 
 	"github.com/parallelworks/foundation/xdg"
 	"github.com/parallelworks/piko/appdirs"
-	"github.com/parallelworks/piko/hooks"
 	"github.com/parallelworks/piko/host"
 	"github.com/parallelworks/piko/internal/configdirs"
 	"github.com/parallelworks/piko/internal/env"
-	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/internal/hooks"
+	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 	"mvdan.cc/sh/v3/expand"

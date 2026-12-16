@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/parallelworks/piko/claudecode"
+	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/stretchr/testify/require"
@@ -85,6 +85,7 @@ var daemonRoutes = []string{
 	"GET /v1/sessions/{id}/subagents/{subId} get-v1-sessions-by-id-subagents-by-sub-id",
 	"GET /v1/sessions/{id}/subagents/{subId}/history list-v1-sessions-by-id-subagents-by-sub-id-history",
 	"GET /v1/sessions/{id}/transcript get-v1-sessions-by-id-transcript",
+	"GET /v1/sessions/{id}/workspace-file get-v1-sessions-by-id-workspace-file",
 	"GET /v1/sessions/{id}/worktree get-v1-sessions-by-id-worktree",
 	"GET /v1/status get-v1-status",
 	"PATCH /v1/remote-policy patch-v1-remote-policy",

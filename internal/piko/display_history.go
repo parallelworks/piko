@@ -130,9 +130,10 @@ func (a *Agent) holdAnnouncedLocked(held bool) {
 	}
 }
 
-func (a *Agent) appendDisplayMessage(message parallelworks.ChatMessage, kind string) {
+func (a *Agent) appendDisplayMessage(message parallelworks.ChatMessage, kind string) string {
 	setMessageProperty(&message, displayKindProperty, kind)
 	a.messagesMu.Lock()
+	a.joinReplyLocked(&message)
 	a.displayHistory = append(a.displayHistory, displayHistoryMessage{After: len(dropLeadingSystem(a.messages)), Message: message})
 	if kind == "user" {
 		// Only a turn's dropped prompt is recorded this way.
@@ -143,12 +144,14 @@ func (a *Agent) appendDisplayMessage(message parallelworks.ChatMessage, kind str
 		a.ensureSessionHeader()
 		_ = AppendMessageAs(a.sessionId, message, a.messageAuthor(message))
 	}
+	return messageReplyId(message)
 }
 
 // sessionNoticeMsg carries a line the session filed, for the daemon to send every window.
 type sessionNoticeMsg struct {
-	text string
-	warn bool
+	text    string
+	warn    bool
+	replyId string
 }
 
 // heldNotice waits for a turn's prompt to reach the file; a turn's own leaves with a prompt handed back.
@@ -174,9 +177,9 @@ func (a *Agent) announceAs(kind, text string) {
 	if text == "" {
 		return
 	}
-	a.fileNotice(kind, text, false)
+	replyId := a.fileNotice(kind, text, false)
 	if a.uiSend != nil {
-		a.uiSend(sessionNoticeMsg{text: text, warn: kind == "warning"})
+		a.uiSend(sessionNoticeMsg{text: text, warn: kind == "warning", replyId: replyId})
 	}
 }
 
@@ -213,26 +216,40 @@ func (a *Agent) turnNotice(kind, text string) AgentStreamEvent {
 		return ev
 	}
 	if text != autoCompactNotice {
-		a.fileNotice(kind, trimmed, true)
+		ev.ReplyID = a.fileNotice(kind, trimmed, true)
+	} else {
+		ev.ReplyID, ev.Before = a.compactedLine()
 	}
 	ev.Recorded = true
 	return ev
 }
 
-// fileNotice files a notice in the history, or holds it to file under a turn's prompt still on its way there.
-func (a *Agent) fileNotice(kind, text string, turn bool) {
+// compactedLine is where a read draws the last automatic compaction's line: in the reply it cut, which comes before a
+// prompt still on its way to the history, though the turn's frames name that prompt's reply.
+func (a *Agent) compactedLine() (replyId, before string) {
+	a.messagesMu.Lock()
+	cut := a.compactedReply
+	a.messagesMu.Unlock()
+	if prompt := a.leadingPrompt(); cut != "" && prompt != cut {
+		return cut, prompt
+	}
+	return cut, ""
+}
+
+// fileNotice files a notice, or holds it for a turn's prompt still on its way, and names the reply it is filed in.
+func (a *Agent) fileNotice(kind, text string, turn bool) string {
 	a.noticesMu.Lock()
 	defer a.noticesMu.Unlock()
 	if a.noticesHeld {
 		a.heldNotices = append(a.heldNotices, heldNotice{kind: kind, text: text, turn: turn})
-		return
+		return a.heldPrompt
 	}
-	a.appendDisplayMessage(parallelworks.ChatMessage{Role: "assistant", Content: text}, kind)
+	return a.appendDisplayMessage(parallelworks.ChatMessage{Role: "assistant", Content: text}, kind)
 }
 
-func (a *Agent) holdNotices() {
+func (a *Agent) holdNotices(prompt string) {
 	a.noticesMu.Lock()
-	a.noticesHeld = true
+	a.noticesHeld, a.heldPrompt = true, prompt
 	a.noticesMu.Unlock()
 }
 
@@ -240,11 +257,15 @@ func (a *Agent) holdNotices() {
 func (a *Agent) releaseNotices(promptFiled bool) {
 	a.noticesMu.Lock()
 	defer a.noticesMu.Unlock()
-	held := a.heldNotices
-	a.noticesHeld, a.heldNotices = false, nil
+	held, prompt := a.heldNotices, a.heldPrompt
+	a.noticesHeld, a.heldNotices, a.heldPrompt = false, nil, ""
 	for _, n := range held {
 		if promptFiled || !n.turn {
-			a.appendDisplayMessage(parallelworks.ChatMessage{Role: "assistant", Content: n.text}, n.kind)
+			notice := parallelworks.ChatMessage{Role: "assistant", Content: n.text}
+			if prompt != "" {
+				setMessageProperty(&notice, replyIdProperty, prompt)
+			}
+			a.appendDisplayMessage(notice, n.kind)
 		}
 	}
 }
@@ -255,7 +276,11 @@ func (a *Agent) recordDroppedPrompt(ctx context.Context, prompt, invocation stri
 		return
 	}
 	message := parallelworks.ChatMessage{Role: "user", Content: multimodalContent(prompt, images)}
+	if id := promptMessageId(ctx); id != "" && a.parentRoot == nil {
+		setMessageProperty(&message, messageIdProperty, id)
+	}
 	markSkillInvocationMessage(&message, invocation)
+	opensReply(&message, messageId(message))
 	markPasteRecords(&message, pastes)
 	a.markScheduledPrompt(ctx, &message)
 	a.appendDisplayMessage(message, "user")

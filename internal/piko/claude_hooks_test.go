@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parallelworks/piko/claudecode"
+	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/internal/fakeclaude"
 	"github.com/stretchr/testify/require"
 )

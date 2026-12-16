@@ -11,11 +11,11 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/parallelworks/piko/hooks"
 	"github.com/parallelworks/piko/internal/atomicfile"
-	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/internal/hooks"
+	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/serverapi"
-	"github.com/parallelworks/piko/textutil"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 

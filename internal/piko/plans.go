@@ -11,8 +11,8 @@ import (
 	"strings"
 
 	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/slug"
-	"github.com/parallelworks/piko/permissions"
 	"github.com/parallelworks/piko/serverapi"
 )
 

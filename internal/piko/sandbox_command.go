@@ -11,9 +11,9 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/exitstatus"
+	"github.com/parallelworks/piko/internal/registrybroker"
 	"github.com/parallelworks/piko/internal/sandboxbroker"
 	"github.com/parallelworks/piko/ossandbox"
-	"github.com/parallelworks/piko/registrybroker"
 	"github.com/parallelworks/piko/templates"
 	"github.com/spf13/cobra"
 )

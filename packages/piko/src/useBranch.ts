@@ -7,10 +7,9 @@ import type { PwCodeConversation } from './useConversation'
 import { useMounted } from './useMounted'
 import type { PwCodeTakenBack } from './useTranscript'
 
-export type OnBranched = (
-  copy: Schemas['AgentSessionForked'],
-  draft?: PwCodeTakenBack
-) => void
+/** Navigates to the copy a branch made. The copy's conversation takes what the branch left for its
+ *  composer from this API, so the copy opens in the same app. */
+export type OnBranched = (copy: Schemas['AgentSessionForked']) => void
 
 function isBranch(typed: string) {
   return invocationName(typed) === 'branch'
@@ -19,12 +18,17 @@ function isBranch(typed: string) {
 export function useBranch({
   conversation: { session, transcript, showError, warn, refetch },
   forkSession,
+  holdDraft,
   onBranched,
   ready,
   supported,
 }: {
-  conversation: PwCodeConversation
+  conversation: Pick<
+    PwCodeConversation,
+    'session' | 'transcript' | 'showError' | 'warn' | 'refetch'
+  >
   forkSession: ReturnType<PwCodeApi['useSessionMutations']>['forkSession']
+  holdDraft: PwCodeApi['holdBranchDraft']
   onBranched: OnBranched | undefined
   ready: boolean
   supported: boolean
@@ -130,23 +134,26 @@ export function useBranch({
         }
         const { draftImages, ...copy } = forked
         const draft = point?.draft
-        current.current(
-          copy,
-          draft && draftImages?.length
-            ? {
-                ...draft,
-                images: draftImages.map(({ placeholder, path, mime }) => ({
-                  placeholder,
-                  path,
-                  mime,
-                })),
-                previews: draftImages.map(({ previewMime, preview }) => ({
-                  mime: previewMime,
-                  data: preview,
-                })),
-              }
-            : draft
-        )
+        if (draft) {
+          holdDraft(
+            copy.id,
+            draftImages?.length
+              ? {
+                  ...draft,
+                  images: draftImages.map(({ placeholder, path, mime }) => ({
+                    placeholder,
+                    path,
+                    mime,
+                  })),
+                  previews: draftImages.map(({ previewMime, preview }) => ({
+                    mime: previewMime,
+                    data: preview,
+                  })),
+                }
+              : draft
+          )
+        }
+        current.current(copy)
         return true
       } catch (error) {
         if (mounted.current) {
@@ -163,6 +170,7 @@ export function useBranch({
     [
       enabled,
       forkSession,
+      holdDraft,
       mounted,
       points,
       ready,
@@ -173,13 +181,33 @@ export function useBranch({
       warn,
     ]
   )
+  // Through a ref: branch changes as the listing does, and each new actionFor redraws every message.
+  const branchNow = useRef(branch)
+  branchNow.current = branch
+  const actionFor = useCallback(
+    (id: string) => {
+      const point = points?.get(id)
+      return (
+        point && {
+          label:
+            point.body.kind === 'user'
+              ? t('detail.branchUser')
+              : t('detail.branchAssistant'),
+          disabled: busy,
+          onClick: () => void branchNow.current(id),
+        }
+      )
+    },
+    [points, busy, t]
+  )
   return onBranched
     ? {
         enabled,
         matches: isBranch,
         branch,
         busy,
-        points,
+        /** The branch a message offers, for the host to draw among its actions. */
+        actionFor,
       }
     : undefined
 }
