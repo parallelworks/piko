@@ -98,7 +98,7 @@ function firstTarget(start: { targets: PwCodeSandboxTarget[] }) {
 
 const session = {
   prompt: 'fix the build',
-  model: 'dev:openai/gpt-5',
+  model: 'org:openai/gpt-5',
   effort: '' as const,
   allocation: undefined,
   permissionMode: 'auto' as const,
@@ -167,13 +167,28 @@ describe('useSandboxStart', () => {
       cluster: 'kind-dev',
       namespace: 'team-a',
       size: 'large',
-      model: 'dev:openai/gpt-5',
+      model: 'org:openai/gpt-5',
       prompt: 'fix the build',
       allocation: 'alloc-1',
       effort: 'high',
       permissionMode: 'auto',
     })
     expect(onStarted).toHaveBeenCalledWith(started)
+  })
+
+  it("bills no allocation to the reader's own provider", async () => {
+    const { result, fake } = await renderStart()
+    act(() => result.current.choose(firstTarget(result.current)))
+    await act(async () => {
+      await result.current.start({
+        ...session,
+        model: 'josh:local/qwen',
+        allocation: 'alloc-1',
+      })
+    })
+    expect(fake.calls.find(c => c.method === 'POST')?.body).not.toHaveProperty(
+      'allocation'
+    )
   })
 
   it('uses read-only when the composer hands it an unsupported plan mode', async () => {

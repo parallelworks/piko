@@ -3522,6 +3522,7 @@ export interface components {
             managed?: boolean;
             maxPermissionMode: string;
             newSessions: boolean;
+            shell: boolean;
             start: boolean;
         };
         RemoteTunnel: {

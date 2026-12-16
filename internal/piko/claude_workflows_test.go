@@ -387,6 +387,7 @@ func TestWorkflowShellShortcutRepliesAndKeepsRemoteCeiling(t *testing.T) {
 			awaitTurnsSettled(t, ls)
 			ls.agent.engine.SetMode(permissions.ModeAcceptEdits)
 			ls.agent.SetRemoteControl(true)
+			require.NoError(t, settings.SaveCodeRemoteShell(true))
 			status, body := remoteRequest(t, rig, http.MethodPost, "/v1/sessions/"+ls.id+"/shell", serverapi.ShellRequest{Command: "printf shortcut-workflow-evidence"})
 			require.Equal(t, http.StatusOK, status, "%s", body)
 			testwait.Within(t, 15*time.Second, "the remote shell reply to settle", func() bool { return turns.Load() == 2 && !ls.goalBusy() })

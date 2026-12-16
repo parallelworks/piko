@@ -1,8 +1,9 @@
 import type { BoundSetting } from '@parallelworks/ui/ai/headless'
 import type { Schemas } from './apiClient'
+import { billsAllocation } from './allocations'
 import type { PwCodeApi } from './createPwCodeApi'
 import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
-import { isClaudeModel, modelLabel, useModelCatalog } from './models'
+import { modelLabel, useModelCatalog } from './models'
 
 type PlatformModel = Pick<
   Schemas['ModelEntry'],
@@ -137,7 +138,7 @@ export interface PwCodeModelPicker {
   /** Picks a choice from `entries`. */
   pick: (value: string) => void
   /** The allocation the model bills, remembered with it as it is picked;
-   *  null for a Claude model, which bills none. */
+   *  null for a model that bills none, such as a Claude one. */
   allocation: BoundSetting | null
 }
 
@@ -253,7 +254,7 @@ export function useModelPicker(
         model.onChange(value)
       }
     },
-    allocation: isClaudeModel(model.value)
+    allocation: !billsAllocation(model.value)
       ? null
       : {
           ...allocation,

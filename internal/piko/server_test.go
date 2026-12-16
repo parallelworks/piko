@@ -21,6 +21,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testwait"
+	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -2742,6 +2743,45 @@ func TestAttachReloadsAllowRulesFromSettings(t *testing.T) {
 	}
 }
 
+// A remote `!` command runs only once the owner turns on Allow remote shell commands; the terminal's own `!` needs no setting.
+func TestRemoteShellOffByDefault(t *testing.T) {
+	s, srv := newAnsweringShellServer(t)
+	ws := t.TempDir()
+	ls := newRemoteShellSession(t, s, ws)
+	noSaveErr(t, settings.SaveCodeRemoteControl(func(rc *settings.RemoteControlSettings) { rc.Shell = nil }))
+	id := ls.agent.sessionId
+
+	status, body := postShell(t, srv.URL, id, "touch remote", true)
+	if status != http.StatusForbidden || !strings.Contains(body, `"code":"`+string(problems.RemoteShellOff.Code)+`"`) {
+		t.Fatalf("remote shell with the setting unset: %d %s, want 403 %s", status, body, problems.RemoteShellOff.Code)
+	}
+	if _, err := os.Stat(filepath.Join(ws, "remote")); !os.IsNotExist(err) {
+		t.Fatalf("refused command still ran: %v", err)
+	}
+	if status, body := postShell(t, srv.URL, id, "touch local", false); status != http.StatusOK {
+		t.Fatalf("local shell with the setting unset: %d %s", status, body)
+	}
+
+	noSaveErr(t, settings.SaveCodeRemoteShell(true))
+	if status, body := postShell(t, srv.URL, id, "touch remote", true); status != http.StatusOK {
+		t.Fatalf("remote shell with the setting on: %d %s", status, body)
+	}
+	if _, err := os.Stat(filepath.Join(ws, "remote")); err != nil {
+		t.Fatalf("the allowed command did not run: %v", err)
+	}
+}
+
+// A remote `!` that waited for the session to settle meets the setting as it stands once the wait ends.
+func TestRemoteShellTurnedOffDuringTheWaitRefuses(t *testing.T) {
+	s, _ := newTestServer(t)
+	ws := t.TempDir()
+	ls := newRemoteShellSession(t, s, ws)
+	noSaveErr(t, settings.SaveCodeRemoteShell(false))
+	if _, err := ls.refuseRemoteShell(t.Context(), "touch remote", remoteCeiling()); !errors.Is(err, errRemoteShellOff) {
+		t.Fatalf("the check after the wait answered %v, want %v", err, errRemoteShellOff)
+	}
+}
+
 // A `!` command typed from a remote origin runs only where that origin could
 // approve the same Bash call one-shot: not on piko's config, and not past
 // what the session's remote-clamped mode allows.
@@ -2802,9 +2842,10 @@ func TestRemoteShellRefusedMidTurn(t *testing.T) {
 	}
 }
 
-// newRemoteShellSession is a session a remote origin may drive, in accept-edits.
+// newRemoteShellSession is a session a remote origin may drive and run ! commands in, in accept-edits.
 func newRemoteShellSession(t *testing.T, s *appServer, ws string) *liveSession {
 	t.Helper()
+	noSaveErr(t, settings.SaveCodeRemoteShell(true))
 	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{
 		Workspace: ws, Model: "o:p/m", PermissionMode: "accept-edits",
 	}, false, true)

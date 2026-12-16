@@ -2,7 +2,7 @@ import { sanitizeLabel, sanitizePanelText } from '@parallelworks/ui/ai/headless'
 import { useMemo } from 'react'
 import { useFormatter } from 'use-intl'
 import type { Schemas } from './apiClient'
-import type { PwCodeApi } from './createPwCodeApi'
+import type { PwCodeHooksApi } from './hooksApi'
 import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
 
 type Hook = Schemas['AgentHook']
@@ -195,7 +195,7 @@ function matchersOf(
 
 /** The session's hooks for a panel that lists them by event, as /hooks does; trusting them is a terminal's. */
 export function useHooksPanel(
-  api: Pick<PwCodeApi, 'useSessionHooks'>,
+  api: PwCodeHooksApi,
   {
     machine,
     sessionId,

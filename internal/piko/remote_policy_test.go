@@ -64,6 +64,7 @@ func TestManagedMachineRefusesRemotePolicyChanges(t *testing.T) {
 	}
 	agent := &Agent{}
 	agent.SetRemoteStart(false)
+	agent.SetRemoteShell(true)
 	if got := agent.CycleRemoteCeiling(); got != permissions.ModeAuto.String() {
 		t.Fatalf("the ceiling cycled to %s on a managed machine", got)
 	}
@@ -99,7 +100,7 @@ func TestManagedMachineHoldsEveryRequestToTheRemoteGate(t *testing.T) {
 
 func TestLoadRemotePolicyDefaultsClosed(t *testing.T) {
 	setTestHome(t)
-	if got := loadRemotePolicy(); got.newSessionsOn || got.remoteStart || got.ceiling != permissions.DefaultRemoteCeiling {
+	if got := loadRemotePolicy(); got.newSessionsOn || got.remoteStart || got.remoteShell || got.ceiling != permissions.DefaultRemoteCeiling {
 		t.Fatalf("default policy = %+v, want closed at the default ceiling", got)
 	}
 	noSaveErr(t, settings.SaveCodeRemoteMaxPermissionMode("not-a-mode"))
@@ -107,9 +108,10 @@ func TestLoadRemotePolicyDefaultsClosed(t *testing.T) {
 		t.Fatalf("an unparsable ceiling must fall back to the default, got %s", got)
 	}
 	noSaveErr(t, settings.SaveCodeRemoteNewSessions(true))
+	noSaveErr(t, settings.SaveCodeRemoteShell(true))
 	noSaveErr(t, settings.SaveCodeRemoteMaxPermissionMode("bypass-permissions"))
-	if got := loadRemotePolicy(); !got.newSessionsOn || got.ceiling != permissions.ModeBypass {
-		t.Fatalf("saved policy = %+v, want always on at bypass", got)
+	if got := loadRemotePolicy(); !got.newSessionsOn || !got.remoteShell || got.ceiling != permissions.ModeBypass {
+		t.Fatalf("saved policy = %+v, want always on with shell at bypass", got)
 	}
 }
 
@@ -167,7 +169,7 @@ func TestWorkspaceSettingsCannotSetRemotePolicy(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte(`{"remoteControl":{"newSessions":true,"start":true,"maxPermissionMode":"bypass-permissions"},"permissionMode":"read-only"}`), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(`{"remoteControl":{"newSessions":true,"start":true,"shell":true,"maxPermissionMode":"bypass-permissions"},"permissionMode":"read-only"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
@@ -176,7 +178,7 @@ func TestWorkspaceSettingsCannotSetRemotePolicy(t *testing.T) {
 	} else if got.RemoteControl != nil {
 		t.Fatalf("workspace remote policy leaked into the merge: %+v", got)
 	}
-	if got := loadRemotePolicy(); got.newSessionsOn || got.remoteStart || got.ceiling != permissions.DefaultRemoteCeiling {
+	if got := loadRemotePolicy(); got.newSessionsOn || got.remoteStart || got.remoteShell || got.ceiling != permissions.DefaultRemoteCeiling {
 		t.Fatalf("policy = %+v, want the user default untouched by the workspace file", got)
 	}
 }

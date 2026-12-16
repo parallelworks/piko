@@ -19,7 +19,7 @@ func shownTranscript(rows int, text string) transcriptView {
 }
 
 func showText(v *transcriptView, text string) {
-	v.rebuild([]transcriptItem{&bannerItem{text: text}}, 80, 80, func(int) []string { return nil })
+	v.rebuild([]transcriptItem{&bannerItem{banner: Banner{Note: text}}}, 80, 80, func(int) []string { return nil })
 }
 
 func typeQuery(v *transcriptView, query string) {
@@ -111,7 +111,7 @@ func TestTranscriptReleaseReturnsWhatTheDragCovered(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			v := transcriptView{vp: viewport.New()}
 			v.resize(20, 10)
-			v.rebuild([]transcriptItem{&bannerItem{text: long + "\nband row    \nend\n\n"}}, 80, 20, func(int) []string { return nil })
+			v.rebuild([]transcriptItem{&bannerItem{banner: Banner{Note: long + "\nband row    \nend\n\n"}}}, 80, 20, func(int) []string { return nil })
 			if !v.press(tc.from.col, tc.from.row) {
 				t.Fatal("a press on the transcript's rows started no drag")
 			}
@@ -146,7 +146,7 @@ func TestTranscriptTailRepaintsInPlaceUntilItsHeightChanges(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			v := transcriptView{vp: viewport.New()}
 			v.resize(80, 10)
-			v.rebuild([]transcriptItem{&bannerItem{text: "reply"}}, 80, 80, func(int) []string { return []string{"", "working"} })
+			v.rebuild([]transcriptItem{&bannerItem{banner: Banner{Note: "reply"}}}, 80, 80, func(int) []string { return []string{"", "working"} })
 			if tc.searching {
 				v.openSearch()
 			}
