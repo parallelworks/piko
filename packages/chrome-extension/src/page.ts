@@ -141,6 +141,33 @@ export async function checkHit(
   }
 }
 
+/** Runs fn, piko's own function, in the page on node, and returns its value. */
+export async function callOnNode(
+  tabId: number,
+  node: number,
+  fn: string,
+  args: unknown[]
+): Promise<unknown> {
+  const { object } = await cdp<{ object: { objectId: string } }>(
+    tabId,
+    'DOM.resolveNode',
+    { backendNodeId: node }
+  ).catch(() => {
+    throw refGone(node)
+  })
+  const { result } = await cdp<{ result: { value?: unknown } }>(
+    tabId,
+    'Runtime.callFunctionOn',
+    {
+      objectId: object.objectId,
+      functionDeclaration: fn,
+      arguments: args.map(value => ({ value })),
+      returnByValue: true,
+    }
+  )
+  return result.value
+}
+
 /** Scrolls the element that ref names into view, and returns its node. */
 export async function showElement(tabId: number, ref: string): Promise<number> {
   const node = nodeOf(ref)
@@ -181,10 +208,38 @@ function area(q: number[]): number {
   return Math.abs(twice) / 2
 }
 
+/** The tab's view in CSS pixels, where its page scrolled to. */
+export interface View {
+  pageX: number
+  pageY: number
+  width: number
+  height: number
+  /** Device pixels in a CSS pixel. */
+  deviceScale: number
+}
+
+export async function viewOf(tabId: number): Promise<View> {
+  const m = await cdp<{
+    cssVisualViewport: {
+      pageX: number
+      pageY: number
+      clientWidth: number
+      clientHeight: number
+    }
+    visualViewport: { clientWidth: number }
+  }>(tabId, 'Page.getLayoutMetrics')
+  const view = m.cssVisualViewport
+  return {
+    pageX: view.pageX,
+    pageY: view.pageY,
+    width: view.clientWidth,
+    height: view.clientHeight,
+    deviceScale: m.visualViewport.clientWidth / view.clientWidth || 1,
+  }
+}
+
 /** The middle of the tab's view. */
 export async function viewCenter(tabId: number): Promise<Point> {
-  const { cssVisualViewport: view } = await cdp<{
-    cssVisualViewport: { clientWidth: number; clientHeight: number }
-  }>(tabId, 'Page.getLayoutMetrics')
-  return [view.clientWidth / 2, view.clientHeight / 2]
+  const { width, height } = await viewOf(tabId)
+  return [width / 2, height / 2]
 }

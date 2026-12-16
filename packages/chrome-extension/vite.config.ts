@@ -14,6 +14,7 @@ export default defineConfig({
         background: 'src/background.ts',
         popup: 'popup.html',
         picker: 'picker.html',
+        offscreen: 'offscreen.html',
       },
       output: {
         entryFileNames: '[name].js',

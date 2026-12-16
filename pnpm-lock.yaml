@@ -190,6 +190,10 @@ importers:
         version: 2.6.11
 
   packages/chrome-extension:
+    dependencies:
+      gifenc:
+        specifier: 1.0.3
+        version: 1.0.3
     devDependencies:
       '@types/chrome':
         specifier: ^0.3.10
@@ -1160,6 +1164,9 @@ packages:
   get-caller-file@2.0.5:
     resolution: {integrity: sha512-DyFP3BM/3YHTQOCUL/w0OZHR0lpKeGrxotcHWcqNEdnltqFwXVfhEBQ94eIo34AfQpo0rGki4cyIiftY06h2Fg==}
     engines: {node: 6.* || 8.* || >= 10.*}
+
+  gifenc@1.0.3:
+    resolution: {integrity: sha512-xdr6AdrfGBcfzncONUOlXMBuc5wJDtOueE3c5rdG0oNgtINLD+f2iFZltrBRZYzACRbKr+mSVU/x98zv2u3jmw==}
 
   has-flag@4.0.0:
     resolution: {integrity: sha512-EykJT/Q1KjTWctppgIAgfSO0tKVuZUjhgMr17kqTumMl6Afv3EISleU7qZUzoXDFTAHTDC4NOoG/ZxU3EvlMPQ==}
@@ -2745,6 +2752,8 @@ snapshots:
     optional: true
 
   get-caller-file@2.0.5: {}
+
+  gifenc@1.0.3: {}
 
   has-flag@4.0.0: {}
 

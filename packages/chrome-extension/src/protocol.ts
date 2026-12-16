@@ -57,6 +57,18 @@ export interface ToolUseMessage {
   site?: string
 }
 
+/**
+ * One part of a file that the next call with this id puts into a page. Every
+ * file has at least one part, and the parts' base64 joins into the file's.
+ */
+export interface BlobMessage {
+  type: 'blob'
+  client: number
+  id: string
+  file: number
+  data: string
+}
+
 /** Stops a call that still waits, such as one for a page to load. */
 interface CancelMessage {
   type: 'cancel'
@@ -80,6 +92,7 @@ export type Incoming =
   | SessionMessage
   | SessionEndMessage
   | ToolUseMessage
+  | BlobMessage
   | CancelMessage
   | HelperMessage
   | ClientClosedMessage
