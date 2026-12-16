@@ -30,8 +30,18 @@ func TestWorkspaceFilePreview(t *testing.T) {
 	write("AGENTS.md", "# Documentation\n\nUncommitted text.")
 	write("docs/Package map #1.MARKDOWN", "# Go packages")
 	write("empty.md", "")
-	write("large.md", strings.Repeat("x", maxWorkspacePreviewBytes+1))
-	write("binary.md", "text\x00")
+	write("src/main.go", "package main\n\nfunc main() {}\n")
+	write("Makefile", "check:\n\tgo test ./...\n")
+	write(".github/workflows/lint.yml", "name: lint\n")
+	write(".env", "TOKEN=not-for-preview")
+	write(".ssh/config", "Host test")
+	write("keys/signing.PEM", "not for preview")
+	write("keys/id_ed25519", "not for preview")
+	write("keys/notes.txt", "-----BEGIN OPENSSH PRIVATE KEY-----\nexample\n-----END OPENSSH PRIVATE KEY-----\n")
+	write("keys/export.asc", "-----BEGIN PGP PRIVATE KEY BLOCK-----\nexample\n-----END PGP PRIVATE KEY BLOCK-----\n")
+	write(".docker/config.json", "{}")
+	write("large.go", strings.Repeat("x", maxWorkspacePreviewBytes+1))
+	write("binary.go", "text\x00")
 	write("invalid-utf8.md", "\xff")
 	write("private.md", "Private")
 	write("approval.md", "Requires approval")
@@ -58,6 +68,9 @@ func TestWorkspaceFilePreview(t *testing.T) {
 		{"AGENTS.md", "# Documentation\n\nUncommitted text."},
 		{"docs/Package map #1.MARKDOWN", "# Go packages"},
 		{"empty.md", ""},
+		{"src/main.go", "package main\n\nfunc main() {}\n"},
+		{"Makefile", "check:\n\tgo test ./...\n"},
+		{".github/workflows/lint.yml", "name: lint\n"},
 	} {
 		out := request(id, tc.path, true)
 		require.Equal(t, http.StatusOK, out.Code, out.Body.String())
@@ -69,9 +82,13 @@ func TestWorkspaceFilePreview(t *testing.T) {
 	for path, status := range map[string]int{
 		"": http.StatusUnprocessableEntity, "../outside.md": http.StatusUnprocessableEntity,
 		"/absolute.md": http.StatusUnprocessableEntity, "docs/../AGENTS.md": http.StatusUnprocessableEntity,
-		`C:\absolute.md`: http.StatusUnprocessableEntity, "example.go": http.StatusUnprocessableEntity,
-		"directory.md": http.StatusNotFound, "missing.md": http.StatusNotFound,
-		"large.md": http.StatusRequestEntityTooLarge, "binary.md": http.StatusUnsupportedMediaType,
+		`C:\absolute.md`: http.StatusUnprocessableEntity, ".": http.StatusUnprocessableEntity,
+		"directory.md": http.StatusNotFound, "missing.go": http.StatusNotFound,
+		"large.go": http.StatusRequestEntityTooLarge, "binary.go": http.StatusUnsupportedMediaType,
+		".env": http.StatusForbidden, ".ssh/config": http.StatusForbidden,
+		"keys/signing.PEM": http.StatusForbidden, "keys/id_ed25519": http.StatusForbidden,
+		"keys/notes.txt":  http.StatusForbidden,
+		"keys/export.asc": http.StatusForbidden,
 		"invalid-utf8.md": http.StatusUnsupportedMediaType, "private.md": http.StatusForbidden,
 		"approval.md": http.StatusForbidden, ".git/notes.md": http.StatusForbidden,
 		".agents/worktrees/other/README.md": http.StatusForbidden,
@@ -94,13 +111,22 @@ func TestWorkspaceFilePreview(t *testing.T) {
 		require.NoError(t, os.Link(outside, filepath.Join(workspace, "hard-link.md")))
 		require.Equal(t, http.StatusNotFound, request(id, "hard-link.md", true).Code)
 	})
-	t.Run("active worktree", func(t *testing.T) {
-		gitInit(t, workspace)
+	t.Run("credential directory as workspace", func(t *testing.T) {
+		secretID := NewSessionId()
+		_, err := s.createSession(secretID, serverapi.CreateSessionRequest{Workspace: filepath.Join(workspace, ".docker"), Model: "o:p/m", RemoteControl: new(true)}, false, false)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusForbidden, request(secretID, "config.json", true).Code)
+	})
+	t.Run("active worktree with separate Git metadata", func(t *testing.T) {
+		metadata := filepath.Join(workspace, "repository-metadata")
+		runGit(t, workspace, "init", "--separate-git-dir", metadata)
+		writeTestFile(t, filepath.Join(metadata, "notes.txt"), "Git metadata")
+		require.Equal(t, http.StatusForbidden, request(id, "repository-metadata/notes.txt", true).Code)
 		commitEmpty(t, workspace, "initial commit")
 		worktree := filepath.Join(canonicalizePath(t.TempDir()), "worktree")
 		runGit(t, workspace, "worktree", "add", "--detach", worktree)
 		writeTestFile(t, filepath.Join(worktree, "AGENTS.md"), "worktree version")
-		ls.agent.worktree.Store(&activeWorktree{SessionWorktree: SessionWorktree{Dir: worktree, Root: worktree}})
+		ls.agent.worktree.Store(&activeWorktree{Dir: worktree, Root: worktree})
 		t.Cleanup(func() { ls.agent.worktree.Store(nil) })
 		out := request(id, "AGENTS.md", true)
 		require.Equal(t, http.StatusOK, out.Code, out.Body.String())

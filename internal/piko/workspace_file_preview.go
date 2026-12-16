@@ -1,6 +1,7 @@
 package piko
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -65,28 +66,28 @@ func (s *appServer) workspaceFilePreview(ctx context.Context, input *workspaceFi
 
 func (a *Agent) readWorkspacePreview(ctx context.Context, name string, remote bool) (string, error) {
 	rel, err := filepath.Localize(name)
-	ext := strings.ToLower(filepath.Ext(rel))
-	if err != nil || strings.ContainsAny(name, `\:`) || strings.ContainsFunc(name, unicode.IsControl) || (ext != ".md" && ext != ".markdown") {
-		return "", problem.Status(http.StatusUnprocessableEntity, "expected a relative Markdown file path")
+	if err != nil || rel == "." || strings.ContainsAny(name, `\:`) || strings.ContainsFunc(name, unicode.IsControl) {
+		return "", problem.Status(http.StatusUnprocessableEntity, "expected a relative workspace file path")
 	}
 	workspace := a.cwd()
-	unavailable := problem.Status(http.StatusNotFound, "no readable Markdown file at that path in this session")
+	unavailable := problem.Status(http.StatusNotFound, "no readable file at that path in this session")
 	if !filepath.IsAbs(workspace) {
 		return "", unavailable
 	}
+	metadata := workspacePreviewGitRoots(ctx, workspace)
 	if wt := a.worktree.Load(); wt != nil {
 		if !pathWithin(wt.Root, workspace) || lostWorktree(ctx, wt.SessionWorktree, a.workspace) != "" {
 			return "", unavailable
 		}
 		if !wt.Hook {
-			main := mainCheckoutRoot(ctx, a.workspace)
-			if main == "" || gitRoot(ctx, workspace) != wt.Root || mainCheckoutRoot(ctx, workspace) != main {
+			original := workspacePreviewGitRoots(ctx, a.workspace)
+			if len(original) != 2 || len(metadata) != 2 || gitRoot(ctx, workspace) != wt.Root || original[1] != metadata[1] {
 				return "", unavailable
 			}
 		}
 	}
 	path := filepath.Join(workspace, rel)
-	if a.previewDenied(workspace, path, rel, remote) {
+	if underAnyRoot(path, metadata) || a.previewDenied(workspace, path, rel, remote) {
 		return "", problem.Status(http.StatusForbidden, "the session does not allow previewing this file")
 	}
 	root, err := os.OpenRoot(workspace)
@@ -100,14 +101,22 @@ func (a *Agent) readWorkspacePreview(ctx context.Context, name string, remote bo
 	return readWorkspacePreviewFile(root, rel, unavailable)
 }
 
-func (a *Agent) previewDenied(workspace, path, rel string, remote bool) bool {
-	if a.isolation().blocks(path) || inGitDir(path) || underAnyRoot(path, userSettingsRoots("")) {
-		return true
+func workspacePreviewGitRoots(ctx context.Context, workspace string) []string {
+	out, err := runGitCmd(ctx, workspace, "rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir")
+	if err != nil {
+		return nil
 	}
-	for part := range strings.SplitSeq(filepath.ToSlash(rel), "/") {
-		if strings.EqualFold(strings.TrimRight(part, ". "), ".agents") {
-			return true
-		}
+	dir, common, ok := strings.Cut(strings.TrimRight(out, "\r\n"), "\n")
+	dir = strings.TrimSuffix(dir, "\r")
+	if !ok || !filepath.IsAbs(dir) || !filepath.IsAbs(common) {
+		return nil
+	}
+	return []string{canonicalizeAncestor(dir), canonicalizeAncestor(common)}
+}
+
+func (a *Agent) previewDenied(workspace, path, rel string, remote bool) bool {
+	if a.isolation().blocks(path) || inGitDir(path) || underAnyRoot(path, userSettingsRoots("")) || privatePreviewPath(rel) || workspaceCredentialDirectory(workspace) {
+		return true
 	}
 	rules := append(newPathDenials(a.engine, workspace), newPathAsks(a.engine, workspace)...)
 	if _, _, found := rules.match(accessRead, path, path); found {
@@ -116,6 +125,33 @@ func (a *Agent) previewDenied(workspace, path, rel string, remote bool) bool {
 	args, _ := json.Marshal(readFileArgs{Path: rel})
 	decision := a.engine.DecideForOrigin("ReadFile", args, remote, remoteCeiling())
 	return !decision.Allow || decision.NeedsConfirm
+}
+
+func workspaceCredentialDirectory(workspace string) bool {
+	for part := range strings.SplitSeq(filepath.ToSlash(workspace), "/") {
+		switch strings.ToLower(part) {
+		case ".ssh", ".gnupg", ".aws", ".azure", ".docker", ".kube", ".password-store", ".secrets":
+			return true
+		}
+	}
+	return false
+}
+
+func privatePreviewPath(rel string) bool {
+	for part := range strings.SplitSeq(filepath.ToSlash(rel), "/") {
+		if strings.HasPrefix(part, ".") && !strings.EqualFold(part, ".github") {
+			return true
+		}
+	}
+	switch strings.ToLower(filepath.Ext(rel)) {
+	case ".key", ".pem", ".p12", ".pfx", ".jks", ".kdbx":
+		return true
+	}
+	switch strings.ToLower(filepath.Base(rel)) {
+	case "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "id_ecdsa_sk", "id_ed25519_sk":
+		return true
+	}
+	return false
 }
 
 func openPreviewParent(root *os.Root, dir string, unavailable error) (_ *os.Root, err error) {
@@ -164,7 +200,7 @@ func readWorkspacePreviewFile(root *os.Root, rel string, unavailable error) (str
 	if err != nil || !info.Mode().IsRegular() {
 		return "", unavailable
 	}
-	tooLarge := problem.Status(http.StatusRequestEntityTooLarge, "the Markdown file is too large to preview")
+	tooLarge := problem.Status(http.StatusRequestEntityTooLarge, "the file is too large to preview")
 	if info.Size() > maxWorkspacePreviewBytes {
 		return "", tooLarge
 	}
@@ -201,7 +237,13 @@ func readWorkspacePreviewFile(root *os.Root, rel string, unavailable error) (str
 		return "", tooLarge
 	}
 	if !utf8.Valid(data) || isBinary(data) {
-		return "", problem.Status(http.StatusUnsupportedMediaType, "the Markdown file is not UTF-8 text")
+		return "", problem.Status(http.StatusUnsupportedMediaType, "the file is not UTF-8 text")
+	}
+	for line := range bytes.Lines(data) {
+		line = bytes.TrimSpace(line)
+		if bytes.HasPrefix(line, []byte("-----BEGIN ")) && (bytes.HasSuffix(line, []byte("PRIVATE KEY-----")) || bytes.Equal(line, []byte("-----BEGIN PGP PRIVATE KEY BLOCK-----"))) {
+			return "", problem.Status(http.StatusForbidden, "private keys cannot be previewed")
+		}
 	}
 	return string(data), nil
 }
