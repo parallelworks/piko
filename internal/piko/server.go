@@ -2932,7 +2932,7 @@ func (ls *liveSession) pumpChildTurn(ctx context.Context, cancel context.CancelF
 		ls.agent.endPromptedTurn(subId)
 		cancel()
 		ls.mu.Lock()
-		ls.taskTurnEndedLocked(subId, child, outcome)
+		ls.taskTurnEndedLocked(subId, outcome)
 		delete(ls.childTurns, subId)
 		ls.mu.Unlock()
 	}()

@@ -270,11 +270,7 @@ func (ls *liveSession) mainAnsweredLocked() {
 
 // taskTurnEndedLocked answers what the turn the user prompted on task read and arms the session's push for it, kind being what its
 // end calls for, empty for a turn someone stopped; the caller holds ls.mu.
-func (ls *liveSession) taskTurnEndedLocked(task string, child *Agent, kind string) {
-	// Direction the turn ends without reading waits on the user, as if it had read it.
-	if slices.ContainsFunc(child.pendingUserNotes(), userNote.byPerson) {
-		ls.readTaskInputLocked(task)
-	}
+func (ls *liveSession) taskTurnEndedLocked(task, kind string) {
 	ls.answeredInput += ls.taskInput[task]
 	delete(ls.taskInput, task)
 	switch {
@@ -377,21 +373,19 @@ func (n *attentionNotifier) awaitTurnEndPush(ls *liveSession) (id, kind string) 
 // pushDueLocked is the push the session's ends call for once nobody watches, if any, and marks what it reports; the caller holds
 // ls.mu.
 func (ls *liveSession) pushDueLocked() string {
-	failed := ls.pushFailed
-	ls.pushFailed = false
 	// An approval's own push still to come goes in this one's place. A turn still answering the user's input, or a message of
-	// theirs queued for one, reports at its own end.
+	// theirs queued for one, reports at its own end, and a failure waits for that end unless input read since takes its place.
 	if ls.approvalPushDueLocked() || ls.usersInput > ls.answeredInput || slices.ContainsFunc(ls.queued, turnPrompt.readsUsersInput) {
 		return ""
 	}
 	kind := attentionFailed
-	if !failed {
+	if !ls.pushFailed {
 		if ls.answeredInput <= ls.reportedInput || ls.usersWorkWaitsLocked() {
 			return ""
 		}
 		kind = attentionDone
 	}
-	ls.reportedInput = ls.answeredInput
+	ls.reportedLocked()
 	return kind
 }
 
