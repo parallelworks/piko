@@ -402,6 +402,8 @@ type liveSession struct {
 	usersInput, answeredInput, reportedInput int64
 	// taskInput is the part of usersInput that each turn the user prompted on a task has read and is yet to answer.
 	taskInput map[string]int64
+	// leftDirection names the direction the last main turn ended without reading, which a window takes back on its own.
+	leftDirection []string
 	// pushArmed is set while a push waits for the session to go unwatched, until pushDeadline; pushFailed is a failure it reports.
 	pushArmed    bool
 	pushFailed   bool
@@ -2844,12 +2846,6 @@ func (ls *liveSession) replyToShell(remote bool, turnId string) string {
 		ls.readUsersInputLocked()
 	}
 	return ""
-}
-
-func (ls *liveSession) turnRunning() bool {
-	ls.mu.Lock()
-	defer ls.mu.Unlock()
-	return ls.turnRunningLocked()
 }
 
 // turnRunningLocked reports a main turn whose last event is still to come; the caller holds ls.mu.

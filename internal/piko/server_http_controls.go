@@ -822,8 +822,8 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
-		running := ls.turnRunning()
-		return ls.withdrawn(running, ls.agent.withdrawUserNotes(input.Body.Ids)), nil
+		toRunningTurn := ls.directionToRunningTurn()
+		return ls.withdrawn(toRunningTurn, ls.agent.withdrawUserNotes(input.Body.Ids)), nil
 	})
 
 	huma.Post(api, "/v1/sessions/{id}/direction/now", func(ctx context.Context, input *clearInput) (*struct{}, error) {
@@ -871,7 +871,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 			return nil, problem.Status(http.StatusNotFound, "no such subagent")
 		}
 		running := ls.agent.taskRunning(input.SubId)
-		return ls.withdrawn(running, child.withdrawUserNotes(input.Body.Ids)), nil
+		return ls.withdrawn(func(string) bool { return running }, child.withdrawUserNotes(input.Body.Ids)), nil
 	})
 
 	huma.Post(api, "/v1/sessions/{id}/subagents/{subId}/direction/now", func(ctx context.Context, input *childStopInput) (*struct{}, error) {
@@ -1091,10 +1091,10 @@ func (ls *liveSession) emitMCPStatus(name string) {
 	}
 }
 
-// withdrawn answers a take-back. Only one that took back direction from a turn still running counts as the person acting: as a turn
-// ends, a window also takes back direction the turn left unread, or asks for direction the model already has.
-func (ls *liveSession) withdrawn(running bool, withdrawn []string) *directionWithdrawOutput {
-	if running && len(withdrawn) > 0 {
+// withdrawn answers a take-back. Only one that took back direction from the turn it went to, still running, counts as the person
+// acting: as a turn ends, a window also takes back direction the turn left unread, or asks for direction the model already has.
+func (ls *liveSession) withdrawn(toRunningTurn func(id string) bool, withdrawn []string) *directionWithdrawOutput {
+	if slices.ContainsFunc(withdrawn, toRunningTurn) {
 		ls.usersActed()
 	}
 	return &directionWithdrawOutput{Body: serverapi.DirectionWithdrawResponse{Withdrawn: append([]string{}, withdrawn...)}}

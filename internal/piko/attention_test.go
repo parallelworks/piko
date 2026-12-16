@@ -2012,6 +2012,81 @@ func TestAttentionWhenTheMainTurnEnds(t *testing.T) {
 		}
 		noAttention(t, s, got)
 	})
+	t.Run("one that fails with your direction unread pushes failed once you leave, though your window takes the direction back as a scheduled run starts", func(t *testing.T) {
+		came, held := make(chan struct{}, 1), make(chan struct{})
+		release := sync.OnceFunc(func() { close(held) })
+		t.Cleanup(release)
+		model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, `{"data":[]}`)
+				return
+			}
+			body, _ := io.ReadAll(r.Body)
+			// Only your turn fails: the scheduled run's requests carry your prompt too.
+			if strings.Contains(string(body), "fix the build") && !strings.Contains(string(body), "check the deploy") {
+				select {
+				case came <- struct{}{}:
+				default:
+				}
+				<-held
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				fmt.Fprint(w, `{"error":{"message":"the model refused"}}`)
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"on it\"}}]}\n\ndata: [DONE]\n\n")
+		}))
+		t.Cleanup(model.Close)
+		arrived := (<-chan struct{})(came)
+		s, srv := newTestServerFor(t, model.URL)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		leave := watchAttention(t, ls)
+		if _, err := ls.submit(turnPrompt{text: "fix the build", turnId: newTurnId()}); err != nil {
+			t.Fatal(err)
+		}
+		awaitArrived(t, arrived)
+		id, delivered := ls.agent.Steer("and check the logs")
+		if !delivered {
+			t.Fatal("the direction did not reach your turn")
+		}
+		// As a scheduled command, which starts its run as yours ends and expands before the run reads anything.
+		expanding, expanded := make(chan struct{}), make(chan struct{})
+		expand := sync.OnceFunc(func() { close(expanded) })
+		t.Cleanup(expand)
+		scheduled := turnPrompt{text: "/check-deploy", scheduleID: "sched-1", turnId: newTurnId(), resolve: func(context.Context) string {
+			close(expanding)
+			<-expanded
+			return "check the deploy"
+		}}
+		if queued, err := ls.submit(scheduled); err != nil || !queued {
+			t.Fatalf("submit = %v, %v; want the scheduled run queued behind your turn", queued, err)
+		}
+		release()
+		select {
+		case <-expanding:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the scheduled run never started")
+		}
+		if !ls.agent.hasPendingNotes() {
+			t.Fatal("your turn was meant to end with your direction unread")
+		}
+		awaitWaitingForWatchers(t, ls)
+		// As the terminal hands back to your input the direction your failed turn left unread.
+		status, body := postJSON(t, srv.URL+"/v1/sessions/"+ls.id+"/direction/withdraw", serverapi.DirectionWithdrawRequest{Ids: []string{id}})
+		if status != http.StatusOK || !strings.Contains(string(body), id) {
+			t.Fatalf("withdraw = %d %s", status, body)
+		}
+		leave()
+		if req := awaitAttention(t, got); req.Kind != attentionFailed {
+			t.Fatalf("push = %+v, want failed", req)
+		}
+		expand()
+		waitTurnFlagCleared(t, ls)
+		noAttention(t, s, got)
+	})
 	t.Run("failed", func(t *testing.T) {
 		url, _, _ := failingModel(t, http.StatusBadRequest, []byte(`{"error":{"message":"the model refused"}}`))
 		s, _ := newTestServerFor(t, url)

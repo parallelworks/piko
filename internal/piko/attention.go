@@ -286,7 +286,11 @@ func (ls *liveSession) taskTurnEndedLocked(task, kind string) {
 func (ls *liveSession) mainTurnEndedLocked() {
 	// Direction the turn ends without reading waits on the user, as if it had read it. This end answers it, so a failure that waited
 	// for this end still pushes.
-	if ls.agent.hasPendingNotes() {
+	ls.leftDirection = nil
+	for _, n := range ls.agent.pendingUserNotes() {
+		ls.leftDirection = append(ls.leftDirection, n.id)
+	}
+	if len(ls.leftDirection) > 0 {
 		failed := ls.pushFailed
 		ls.readUsersInputLocked()
 		ls.pushFailed = failed
@@ -314,6 +318,15 @@ func (ls *liveSession) turnStoppedLocked() {
 // reportedLocked counts what ended turns answered as reported; the caller holds ls.mu.
 func (ls *liveSession) reportedLocked() {
 	ls.reportedInput, ls.pushFailed = ls.answeredInput, false
+}
+
+// directionToRunningTurn reports whether direction a take-back names went to the main turn still running, not to one that ended
+// without reading it.
+func (ls *liveSession) directionToRunningTurn() func(id string) bool {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	running, left := ls.turnRunningLocked(), slices.Clone(ls.leftDirection)
+	return func(id string) bool { return running && !slices.Contains(left, id) }
 }
 
 // usersActed counts what ended turns answered as reported for a person who answered an approval, stopped or cleared tasks, took back
