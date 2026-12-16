@@ -31,7 +31,7 @@ func (r *ToolRegistry) limitToolResult(name string, result ToolResult) ToolResul
 		return result
 	}
 
-	path, err := r.writeToolOutput(result.Text)
+	path, err := r.writeToolOutput("tool-*.txt", []byte(result.Text))
 	hint := "Use a narrower tool call to inspect the omitted content."
 	if err == nil {
 		hint = fmt.Sprintf("Full output saved to: %s\nUse ReadFile with offset/limit to inspect it.", path)
@@ -54,7 +54,8 @@ func (r *ToolRegistry) limitToolResult(name string, result ToolResult) ToolResul
 	return result
 }
 
-func (r *ToolRegistry) writeToolOutput(content string) (string, error) {
+// writeToolOutput writes content to a new file named by pattern, which starts with "tool-" so the cleanup finds it.
+func (r *ToolRegistry) writeToolOutput(pattern string, content []byte) (string, error) {
 	r.toolOutputMu.Lock()
 	defer r.toolOutputMu.Unlock()
 
@@ -77,7 +78,7 @@ func (r *ToolRegistry) writeToolOutput(content string) (string, error) {
 		r.toolOutputDir = outputDir
 	}
 
-	f, err := os.CreateTemp(r.toolOutputDir, "tool-*.txt")
+	f, err := os.CreateTemp(r.toolOutputDir, pattern)
 	if err != nil {
 		return "", err
 	}
@@ -89,7 +90,7 @@ func (r *ToolRegistry) writeToolOutput(content string) (string, error) {
 		_ = os.Remove(path)
 		return "", err
 	}
-	if _, err := f.WriteString(content); err != nil {
+	if _, err := f.Write(content); err != nil {
 		_ = os.Remove(path)
 		return "", err
 	}

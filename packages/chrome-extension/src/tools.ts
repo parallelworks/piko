@@ -9,12 +9,22 @@ import {
   pickColor,
 } from './groups'
 import type { TabState, ToolOutput, ToolUseMessage } from './protocol'
+import type { Logs } from './logs'
 import type { Session, Sessions } from './sessions'
+import {
+  type AXNode,
+  cut,
+  defaultSnapshot,
+  renderSnapshot,
+  renderText,
+  type SnapshotOptions,
+} from './snapshot'
 
 interface ToolContext {
   sessions: Sessions
   /** Covers the tabs now in sessions' groups with the sites they deny. */
   syncBlocking(): Promise<void>
+  logs: Logs
   /** Aborts when piko cancels the call. */
   signal: AbortSignal
 }
@@ -62,6 +72,42 @@ export async function runTool(
       )
     case 'BrowserClose':
       return { result: await close(session, tabOf(msg)) }
+    case 'BrowserSnapshot':
+      return readTab(session, msg, ctx, tabId =>
+        snapshot(tabId, snapshotOptions(msg))
+      )
+    case 'BrowserFind':
+      // piko picks the matches from the elements that take input.
+      return readTab(session, msg, ctx, tabId =>
+        snapshot(tabId, {
+          ...defaultSnapshot,
+          filter: 'interactive',
+          maxChars: 60_000,
+        })
+      )
+    case 'BrowserPageText':
+      return readTab(session, msg, ctx, tabId =>
+        pageText(tabId, numberInput(msg, 'maxChars', 40_000))
+      )
+    case 'BrowserScreenshot':
+      return readTab(session, msg, ctx, tabId => screenshot(tabId, msg))
+    case 'BrowserConsole':
+      return readTab(session, msg, ctx, (tabId, site) =>
+        ctx.logs.console(tabId, site, {
+          pattern: optionalString(msg, 'pattern'),
+          onlyErrors: boolInput(msg, 'onlyErrors'),
+          clear: boolInput(msg, 'clear'),
+          limit: numberInput(msg, 'limit', 100),
+        })
+      )
+    case 'BrowserNetwork':
+      return readTab(session, msg, ctx, (tabId, site) =>
+        ctx.logs.network(tabId, site, {
+          urlPattern: optionalString(msg, 'urlPattern'),
+          clear: boolInput(msg, 'clear'),
+          limit: numberInput(msg, 'limit', 100),
+        })
+      )
     default:
       throw new Error(
         `This version of the extension doesn't run ${msg.tool}. Update the extension.`
@@ -131,7 +177,7 @@ async function open(
     nextNavigation(tabId, url, ctx.signal),
     chrome.tabs.update(tabId, { url, active: true }),
   ])
-  await attachDebugger(tabId)
+  await debugTab(tabId, ctx)
   return { tab: await tabState(tabId, site) }
 }
 
@@ -143,7 +189,7 @@ async function navigate(
   ctx: ToolContext
 ): Promise<ToolOutput> {
   if (url === 'back' || url === 'forward') {
-    await attachDebugger(tabId)
+    await debugTab(tabId, ctx)
     const history = await cdp<{
       currentIndex: number
       entries: { id: number; url: string }[]
@@ -176,8 +222,14 @@ async function navigate(
       chrome.tabs.update(tabId, { url }),
     ])
   }
-  await attachDebugger(tabId)
+  await debugTab(tabId, ctx)
   return { tab: await tabState(tabId, site) }
+}
+
+/** Attaches the debugger, and keeps a log of the page that the tab shows. */
+async function debugTab(tabId: number, ctx: ToolContext): Promise<void> {
+  const tab = await attachDebugger(tabId)
+  ctx.logs.watch(tabId, siteOf(tab.url ?? ''))
 }
 
 /** Refuses a URL that isn't on the site piko checked, or that piko denies. */
@@ -203,6 +255,234 @@ async function tabState(tabId: number, site: string): Promise<TabState> {
     throw new SiteChanged(tabId, host ?? '')
   }
   return { tabId, url, title: tab.title ?? '' }
+}
+
+/**
+ * Reads a session's tab while it shows the site that piko checked. A page that
+ * left the site during the read gives back only its host.
+ */
+async function readTab(
+  session: Session,
+  msg: ToolUseMessage,
+  ctx: ToolContext,
+  read: (tabId: number, site: string) => unknown
+): Promise<ToolOutput> {
+  const tabId = await sessionTab(session, tabOf(msg))
+  const site = checkedSite(msg)
+  await tabState(tabId, site)
+  await debugTab(tabId, ctx)
+  const result = await read(tabId, site)
+  return { result, tab: await tabState(tabId, site) }
+}
+
+function snapshotOptions(msg: ToolUseMessage): SnapshotOptions {
+  const filter = optionalString(msg, 'filter') ?? defaultSnapshot.filter
+  if (filter !== 'all' && filter !== 'interactive') {
+    throw new Error('filter is "interactive" or "all".')
+  }
+  const ref = optionalString(msg, 'ref')
+  return {
+    filter,
+    depth: numberInput(msg, 'depth', defaultSnapshot.depth),
+    maxChars: numberInput(msg, 'maxChars', defaultSnapshot.maxChars),
+    ...(ref === undefined ? {} : { ref }),
+  }
+}
+
+async function snapshot(
+  tabId: number,
+  options: SnapshotOptions
+): Promise<string> {
+  return renderSnapshot(await pageTree(tabId), options)
+}
+
+async function pageText(tabId: number, maxChars: number): Promise<string> {
+  return cut(
+    renderText(await pageTree(tabId)),
+    maxChars,
+    'Pass a larger maxChars.'
+  )
+}
+
+interface DomNode {
+  nodeName: string
+  backendNodeId: number
+  children?: DomNode[]
+  shadowRoots?: DomNode[]
+}
+
+/**
+ * The page's accessibility tree without piko's indicator, whose buttons are
+ * the user's to press.
+ */
+async function pageTree(tabId: number): Promise<AXNode[]> {
+  const [{ nodes }, ours] = await Promise.all([
+    cdp<{ nodes: AXNode[] }>(tabId, 'Accessibility.getFullAXTree'),
+    indicatorNodes(tabId),
+  ])
+  const byId = new Map(nodes.map(n => [n.nodeId, n]))
+  // A ref inside the indicator would still find its buttons.
+  const dropped = new Set<string>()
+  const drop = (n: AXNode) => {
+    dropped.add(n.nodeId)
+    for (const id of n.childIds ?? []) {
+      const child = byId.get(id)
+      if (child && !dropped.has(id)) {
+        drop(child)
+      }
+    }
+  }
+  for (const n of nodes) {
+    if (ours.has(n.backendDOMNodeId ?? -1)) {
+      drop(n)
+    }
+  }
+  return nodes.filter(n => !dropped.has(n.nodeId))
+}
+
+// The tree has no node for the indicator's element: the children of its
+// shadow root stand in its place.
+async function indicatorNodes(tabId: number): Promise<Set<number>> {
+  const { root } = await cdp<{ root: DomNode }>(tabId, 'DOM.getDocument', {
+    depth: 2,
+  })
+  const hosts = (root.children ?? [])
+    .flatMap(html => html.children ?? [])
+    .filter(n => n.nodeName === 'PIKO-INDICATOR')
+  const described = await Promise.all(
+    hosts.map(host =>
+      cdp<{ node: DomNode }>(tabId, 'DOM.describeNode', {
+        backendNodeId: host.backendNodeId,
+        depth: 2,
+        pierce: true,
+      })
+    )
+  )
+  return new Set(
+    described
+      .flatMap(({ node }) => node.shadowRoots ?? [])
+      .flatMap(shadow => shadow.children ?? [])
+      .map(n => n.backendNodeId)
+  )
+}
+
+interface LayoutMetrics {
+  cssVisualViewport: {
+    pageX: number
+    pageY: number
+    clientWidth: number
+    clientHeight: number
+  }
+  /** In device pixels. */
+  visualViewport: { clientWidth: number }
+}
+
+// The model takes an image up to 2000 pixels a side and 3.75 MiB. piko never
+// resizes one, so that its coordinates hold.
+const maxImageSide = 2000
+const maxImageBytes = 3_932_160
+
+/**
+ * What the tab shows, or a region of it, at scale image pixels for each page
+ * pixel: 1 by default, 2 for a region, and less when the size limit says so.
+ */
+async function screenshot(
+  tabId: number,
+  msg: ToolUseMessage
+): Promise<{ image: string; text: string }> {
+  // A tab in the background may not paint.
+  await chrome.tabs.update(tabId, { active: true })
+  const m = await cdp<LayoutMetrics>(tabId, 'Page.getLayoutMetrics')
+  const view = m.cssVisualViewport
+  const deviceScale = m.visualViewport.clientWidth / view.clientWidth || 1
+  const region = regionInput(msg, 'region', view.clientWidth, view.clientHeight)
+  const [x0, y0, x1, y1] = region ?? [0, 0, view.clientWidth, view.clientHeight]
+  const width = x1 - x0
+  const height = y1 - y0
+  const wanted = numberInput(msg, 'scale', region ? 2 : 1)
+  if (wanted < 0.1 || wanted > 4) {
+    throw new Error('scale is from 0.1 to 4.')
+  }
+  const scale = Math.min(wanted, maxImageSide / width, maxImageSide / height)
+  const clip = {
+    x: view.pageX + x0,
+    y: view.pageY + y0,
+    width,
+    height,
+    scale: scale / deviceScale,
+  }
+  return {
+    image: await capture(tabId, clip),
+    text: screenshotText(tabId, region, width, height, scale),
+  }
+}
+
+/** A PNG, or a JPEG when the PNG is too large for the model. */
+async function capture(tabId: number, clip: object): Promise<string> {
+  for (const format of ['png', 'jpeg'] as const) {
+    const { data } = await cdp<{ data: string }>(
+      tabId,
+      'Page.captureScreenshot',
+      { format, clip, ...(format === 'jpeg' ? { quality: 80 } : {}) }
+    )
+    if ((data.length / 4) * 3 <= maxImageBytes) {
+      return data
+    }
+  }
+  throw new Error(
+    'The screenshot is too large for the model. Pass a smaller scale or a region.'
+  )
+}
+
+function screenshotText(
+  tabId: number,
+  region: Region | undefined,
+  width: number,
+  height: number,
+  scale: number
+): string {
+  const s = Number(scale.toFixed(2))
+  if (region) {
+    const [x0, y0, x1, y1] = region
+    return `Region (${x0}, ${y0}) to (${x1}, ${y1}) of tab ${tabId}, shown at ${s}×: page x = ${x0} + image x ÷ ${s}, page y = ${y0} + image y ÷ ${s}.`
+  }
+  const size = `Screenshot of tab ${tabId}: ${Math.round(width)}×${Math.round(height)} page pixels`
+  return s === 1
+    ? `${size}, one image pixel for each.`
+    : `${size}, shown at ${s}×: divide image coordinates by ${s} for the action tools.`
+}
+
+type Region = [x0: number, y0: number, x1: number, y1: number]
+
+/** The [x0, y0, x1, y1] that the call names, within the view. */
+function regionInput(
+  msg: ToolUseMessage,
+  name: string,
+  width: number,
+  height: number
+): Region | undefined {
+  const value = msg.input[name]
+  if (value === undefined) {
+    return undefined
+  }
+  if (
+    !Array.isArray(value) ||
+    value.length !== 4 ||
+    !value.every(v => typeof v === 'number' && Number.isFinite(v))
+  ) {
+    throw new Error(`${name} is [x0, y0, x1, y1] in page pixels.`)
+  }
+  const [a, b, c, d] = value as Region
+  const region: Region = [
+    Math.max(0, a),
+    Math.max(0, b),
+    Math.min(width, c),
+    Math.min(height, d),
+  ]
+  if (region[2] <= region[0] || region[3] <= region[1]) {
+    throw new Error(`${name} has no area inside the view.`)
+  }
+  return region
 }
 
 async function newTabIn(
@@ -332,6 +612,34 @@ function tabOf(msg: ToolUseMessage): number {
     throw new Error(`piko sent ${msg.tool} without its tab.`)
   }
   return msg.tabId
+}
+
+function optionalString(msg: ToolUseMessage, name: string): string | undefined {
+  const value = msg.input[name]
+  return value === undefined ? undefined : stringInput(msg, name)
+}
+
+function boolInput(msg: ToolUseMessage, name: string): boolean {
+  const value = msg.input[name]
+  if (value !== undefined && typeof value !== 'boolean') {
+    throw new Error(`${msg.tool} needs true or false for ${name}.`)
+  }
+  return value === true
+}
+
+function numberInput(
+  msg: ToolUseMessage,
+  name: string,
+  fallback: number
+): number {
+  const value = msg.input[name]
+  if (value === undefined) {
+    return fallback
+  }
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    throw new Error(`${msg.tool} needs a positive number ${name}.`)
+  }
+  return value
 }
 
 function stringInput(msg: ToolUseMessage, name: string): string {
