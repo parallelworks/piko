@@ -8,6 +8,7 @@ import type { Schemas } from '../src/apiClient'
 import { createPwCodeApi } from '../src/createPwCodeApi'
 import { isSession } from '../src/session'
 import type { PwCodeImageRef } from '../src/types'
+import type { OnBranched } from '../src/useBranch'
 import { usePwCodeComposer } from '../src/useComposer'
 import {
   type PwCodeImageFile,
@@ -194,7 +195,8 @@ function useHostSession(
   callbacks: ReturnType<typeof hostCallbacks>,
   handleLocally: ((typed: string) => boolean) | undefined,
   numbering?: { current: number },
-  replyApart?: boolean
+  replyApart?: boolean,
+  onBranched?: OnBranched
 ) {
   const { notify, onCleared, onArchived, onMoved } = callbacks
   const sessions = api.useSessions()
@@ -244,6 +246,7 @@ function useHostSession(
     notify,
     onCleared,
     onArchived,
+    onBranched,
   })
   return { conversation, composer, images, feed }
 }
@@ -255,6 +258,7 @@ export function openSession(
     /** Handed the view on every render, for what must hold between two states. */
     onRender?: (view: ReturnType<typeof useHostSession>) => void
     replyApart?: boolean
+    onBranched?: OnBranched
   } = {}
 ) {
   FakeSocket.all = []
@@ -268,7 +272,8 @@ export function openSession(
         callbacks,
         options.handleLocally,
         undefined,
-        options.replyApart
+        options.replyApart,
+        options.onBranched
       )
       options.onRender?.(view)
       return view
