@@ -53,10 +53,6 @@ const refusals: Record<string, (ref: string) => string> = {
   one_file: ref => `The file input at ${ref} takes one file.`,
 }
 
-/**
- * Puts the files that piko sent into the file input that ref names, or drops
- * them at a coordinate, as a person drags files onto a page.
- */
 export async function upload(
   tabId: number,
   msg: ToolUseMessage,

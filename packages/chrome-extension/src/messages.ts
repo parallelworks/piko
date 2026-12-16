@@ -60,10 +60,6 @@ export function indicatorText(state: SessionState): string {
   }
 }
 
-/**
- * The worker's requests to the offscreen document: make a recording's GIF, or
- * free one that the browser downloaded.
- */
 export type OffscreenRequest =
   | {
       type: 'gif'

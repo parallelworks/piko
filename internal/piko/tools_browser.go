@@ -928,7 +928,6 @@ func (t *browserTool) screenshot(_ context.Context, in browserInput, value json.
 	return out, nil
 }
 
-// recording saves the GIF that an export returns, and reads any other answer as text.
 func (t *browserTool) recording(ctx context.Context, in browserInput, value json.RawMessage) (browserOutput, error) {
 	var gif struct {
 		GIF  []byte `json:"gif"`
@@ -944,7 +943,6 @@ func (t *browserTool) recording(ctx context.Context, in browserInput, value json
 	return browserOutput{ToolResult: TextResult(gif.Text + " Saved to " + path)}, nil
 }
 
-// recordInput forwards a download's name, which the browser saves the GIF under.
 func recordInput(in browserInput) (json.RawMessage, [][]byte, error) {
 	raw, err := json.Marshal(struct {
 		Action   string `json:"action"`

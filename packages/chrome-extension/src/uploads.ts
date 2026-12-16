@@ -1,9 +1,5 @@
 import type { BlobMessage } from './protocol'
 
-/**
- * The files that piko sends before an upload call, in base64 parts that join
- * into each file's base64, kept until the call ends.
- */
 export class Uploads {
   private readonly parts = new Map<string, string[][]>()
 

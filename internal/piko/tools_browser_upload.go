@@ -14,19 +14,15 @@ import (
 	"strings"
 )
 
-// uploadFile is a file that BrowserUpload puts into a page.
 type uploadFile struct {
 	name string
-	// from is where the file comes from, as the prompt shows it.
 	from string
 	data []byte
 }
 
-// maxUploadBytes is the most that one BrowserUpload puts into a page.
 const maxUploadBytes = 10 << 20
 
-// uploadFiles reads the files that the call names: paths with the checks that reading a file has, or a screenshot that
-// piko keeps. The model reads a denial; an error refuses the call.
+// uploadFiles returns the call's files, or a denial that the model reads; an error refuses the call.
 func (t *browserTool) uploadFiles(ctx context.Context, b *browserSession, session string, raw json.RawMessage, in browserInput) ([]uploadFile, string, error) {
 	switch {
 	case t.host.browserSubagent():
@@ -68,8 +64,7 @@ func (t *browserTool) uploadFiles(ctx context.Context, b *browserSession, sessio
 	return files, "", nil
 }
 
-// readablePath resolves path, and checks it as ReadFile does: deny rules, ask rules, and a folder outside the
-// workspace that the session may read.
+// readablePath resolves path and checks it as ReadFile does.
 func (t *browserTool) readablePath(ctx context.Context, raw json.RawMessage, path string) (resolved, deny string, err error) {
 	resolved, err = ResolveSandboxedPath(t.workspace, path)
 	if deny := t.readAccess.denyPath(t.workspace, accessRead, path, resolved); deny != "" {
@@ -87,7 +82,6 @@ func (t *browserTool) readablePath(ctx context.Context, raw json.RawMessage, pat
 	return resolved, "", nil
 }
 
-// readUpload reads the regular file at resolved, if it holds at most room bytes.
 func readUpload(workspace, resolved string, room int) ([]byte, error) {
 	f, err := openReadFile(workspace, "", resolved)
 	if err != nil {
@@ -107,7 +101,6 @@ func readUpload(workspace, resolved string, room int) ([]byte, error) {
 	return data, nil
 }
 
-// credentialPath reports whether path names a file that holds credentials, which no upload sends.
 func credentialPath(path string) bool {
 	lower := strings.ToLower(filepath.ToSlash(path))
 	base := filepath.Base(lower)
@@ -128,8 +121,7 @@ var (
 	credentialDirs  = []string{".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", "gcloud"}
 )
 
-// uploadInput is what the extension reads for an upload: the target that the prompt showed, and each file's name and
-// type, in the order that the call sends their contents.
+// uploadInput lists each file's name and type in the order that the call sends their contents.
 func uploadInput(in browserInput) (json.RawMessage, [][]byte, error) {
 	type file struct {
 		Name string `json:"name"`
@@ -150,7 +142,6 @@ func uploadInput(in browserInput) (json.RawMessage, [][]byte, error) {
 	return raw, contents, err
 }
 
-// sizeText is n bytes as a person reads them.
 func sizeText(n int) string {
 	switch {
 	case n >= 1<<20:

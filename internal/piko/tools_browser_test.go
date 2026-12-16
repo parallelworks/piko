@@ -110,15 +110,14 @@ type prompt struct{ tool, command, reason string }
 
 // browserRig runs the browser tools of one session, as the session "s1", against an extension.
 type browserRig struct {
-	agent   *Agent
-	host    browserHost
-	engine  *permissions.Engine
-	outputs *ToolRegistry
-	prompts []prompt
-	answer  func(prompt) ConfirmResult
-	review  reviewFunc
-	hooks   *hooks.Engine
-	// workspace holds the files that an upload may read.
+	agent     *Agent
+	host      browserHost
+	engine    *permissions.Engine
+	outputs   *ToolRegistry
+	prompts   []prompt
+	answer    func(prompt) ConfirmResult
+	review    reviewFunc
+	hooks     *hooks.Engine
 	workspace string
 }
 
@@ -798,7 +797,6 @@ func shotRig(t *testing.T, mode permissions.Mode, png []byte) (*browserRig, *ext
 	return rig, x
 }
 
-// shotID is the ID that a result gives its screenshot.
 func shotID(t *testing.T, text string) string {
 	t.Helper()
 	m := regexp.MustCompile(`as screenshot (\w+)\.`).FindStringSubmatch(text)

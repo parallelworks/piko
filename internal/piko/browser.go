@@ -167,18 +167,15 @@ type browserSession struct {
 	// tabs is the site each tab was on at its last call, the only record of which site a tab is on.
 	tabs   map[int]string
 	grants map[string]permissions.SiteGrant
-	// shots are the session's last screenshots, which BrowserUpload names by ID.
-	shots []browserShot
+	shots  []browserShot
 }
 
-// browserShot is a screenshot that piko returned, and the site that it shows.
 type browserShot struct {
 	id   string
 	site string
 	data []byte
 }
 
-// keptShots is how many of a session's screenshots piko keeps for BrowserUpload.
 const keptShots = 5
 
 // forLocked drops what the session knew when the root session's ID changed.
@@ -189,7 +186,6 @@ func (b *browserSession) forLocked(id string) {
 	}
 }
 
-// addShot keeps a screenshot of site, in place of the oldest that the session keeps, and returns its ID.
 func (b *browserSession) addShot(id, site string, data []byte) string {
 	b.mu.Lock()
 	defer b.mu.Unlock()

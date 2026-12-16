@@ -4,14 +4,12 @@ import type { GifReply, OffscreenRequest } from './messages'
 import { viewOf } from './page'
 import type { ToolUseMessage } from './protocol'
 
-/** What an action did, which a recording draws on its frame. */
 export interface Mark {
   label: string
   point?: Point
   to?: Point
 }
 
-/** An action's result: its text, and its mark for a recording. */
 export class Acted {
   constructor(
     readonly text: string,
@@ -19,7 +17,7 @@ export class Acted {
   ) {}
 }
 
-/** One frame of a recording: a JPEG of the view, with its mark in its pixels. */
+/** A JPEG of the view, with its mark in the JPEG's pixels. */
 export interface Frame {
   image: string
   width: number
@@ -36,13 +34,11 @@ interface Recording {
 /** The most frames that a recording keeps, so that its GIF stays small. */
 const maxFrames = 100
 
-/** The widest that a frame is, in pixels. */
 const frameWidth = 800
 
 // The helper reads at most 64 MiB from the extension.
 const maxGifChars = 48 << 20
 
-/** Each session's recording, in memory only. */
 export class Recorder {
   private readonly recordings = new Map<string, Recording>()
 
@@ -54,7 +50,6 @@ export class Recorder {
     this.of(session).on = false
   }
 
-  /** Drops the frames, and ends the recording. */
   clear(session: string): void {
     this.recordings.delete(session)
   }
@@ -63,7 +58,6 @@ export class Recorder {
     return this.recordings.get(session)?.on ?? false
   }
 
-  /** Keeps frame, unless the recording is full. */
   add(session: string, frame: Frame): void {
     const recording = this.of(session)
     if (recording.frames.length >= maxFrames) {
@@ -87,7 +81,6 @@ export class Recorder {
   }
 }
 
-/** A small JPEG of the tab's view, with mark scaled to it. */
 export async function captureFrame(tabId: number, mark?: Mark): Promise<Frame> {
   // A tab in the background may not paint.
   await chrome.tabs.update(tabId, { active: true })
@@ -123,7 +116,6 @@ export async function captureFrame(tabId: number, mark?: Mark): Promise<Frame> {
   }
 }
 
-/** BrowserRecord: starts, stops, exports or clears the session's recording. */
 export async function record(
   msg: ToolUseMessage,
   recorder: Recorder
@@ -197,7 +189,6 @@ async function exportGif(
 
 let opening: Promise<void> | undefined
 
-/** Opens the document that makes GIFs, unless it is open. */
 async function openOffscreen(): Promise<void> {
   const open = await chrome.runtime.getContexts({
     contextTypes: [chrome.runtime.ContextType.OFFSCREEN_DOCUMENT],
@@ -217,7 +208,6 @@ async function openOffscreen(): Promise<void> {
   await opening
 }
 
-/** Frees a downloaded GIF in the offscreen document when its download ends. */
 function freeWhenDone(id: number, url: string): void {
   const ended = (delta: chrome.downloads.DownloadDelta) => {
     const state = delta.state?.current

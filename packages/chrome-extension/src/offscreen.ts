@@ -42,7 +42,6 @@ chrome.runtime.onMessage.addListener(
   }
 )
 
-/** Each frame shows for a second, and the last for three. */
 const frameDelay = 1000
 const lastDelay = 3000
 
@@ -86,7 +85,6 @@ async function makeGif(
   return new Uint8Array(gif.bytes())
 }
 
-/** A circle where an action pressed, an arrow for a drag, and a label. */
 function drawMark(
   ctx: OffscreenCanvasRenderingContext2D,
   mark: Mark,

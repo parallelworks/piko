@@ -255,7 +255,6 @@ async function step(
   return result instanceof Acted ? result.text : result
 }
 
-/** Adds a frame of the tab, unless the tab left the site that piko checked. */
 async function addFrame(
   tabId: number,
   site: string,
