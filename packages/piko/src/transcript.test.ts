@@ -5570,6 +5570,27 @@ describe('session notices', () => {
       ]).at(-1)?.parts
     ).toEqual([{ kind: 'warning', text: 'hooks: bad matcher' }])
   })
+
+  // An older daemon names no reply, so what the model says after a note is a reply of its own from its first word.
+  it('keeps the words after a note whole under an older daemon, after a line filed while a retry had taken all back', () => {
+    let state = idleState()
+    for (const frame of [
+      ev(1, 'user_message', { content: 'map the routes', turnId: 't1' }),
+      ev(2, 'chunk', { content: 'The rou', turnId: 't1' }),
+      ev(3, 'retract', { turnId: 't1' }),
+      ev(4, 'notice', { content: 'Model changed to: large', recorded: true }),
+      ev(5, 'user_note', { content: 'and the tests', turnId: 't1' }),
+      ev(6, 'chunk', { content: 'There are', turnId: 't1' }),
+      ev(7, 'chunk', { content: ' 21.', turnId: 't1' }),
+    ]) {
+      state = applyStreamEvent(state, frame).state
+    }
+    expect(state.streaming?.parts).toEqual([
+      { kind: 'text', text: 'There are 21.' },
+    ])
+    state = applyStreamEvent(state, ev(8, 'retract', { turnId: 't1' })).state
+    expect(state.streaming?.parts).toEqual([])
+  })
 })
 
 describe('a skill started with /name', () => {

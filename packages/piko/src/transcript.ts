@@ -2419,6 +2419,7 @@ function placeNotes(state: TranscriptState): TranscriptState {
     ],
     notes: [],
     streaming: null,
+    turnPartsFrom: undefined,
   }
 }
 
