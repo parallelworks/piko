@@ -9,7 +9,13 @@ import {
 import { siteOf } from './blocking'
 import { cdp } from './debugger'
 import { type KeyPress, parseKeys } from './keys'
-import { checkPoint, elementPoint, showElement, viewCenter } from './page'
+import {
+  checkHit,
+  checkPoint,
+  elementPoint,
+  showElement,
+  viewCenter,
+} from './page'
 import type { ToolUseMessage } from './protocol'
 import { cut, nodeOf, refGone } from './snapshot'
 
@@ -29,8 +35,11 @@ export async function click(
 ): Promise<string> {
   const kind = choiceInput(msg, 'click', ['left', 'right', 'double', 'triple'])
   const modifiers = modifiersInput(msg, 'modifiers')
-  const { point, at } = await target(tabId, msg)
-  await checkPoint(tabId, point)
+  const { point, at, node } = await target(tabId, msg)
+  const hit = await checkPoint(tabId, point)
+  if (node !== undefined) {
+    await checkHit(tabId, node, hit)
+  }
   const button = kind === 'right' ? 'right' : 'left'
   const [done, count] = clicks[kind]
   await mouse(tabId, 'mouseMoved', point, { modifiers })
@@ -258,10 +267,15 @@ export async function fill(
   return `Set ${ref} to ${JSON.stringify(value)}.`
 }
 
+/** The page's words: a single call returns them as its result; a batch stops. */
+export class CodeThrew extends Error {}
+
 interface Evaluation {
   result: { type: string; value?: unknown; description?: string }
   exceptionDetails?: { text: string; exception?: { description?: string } }
 }
+
+const codeTime = 30_000
 
 /**
  * Runs the call's code in the page, as the browser's console does: the last
@@ -277,18 +291,22 @@ export async function evaluate(
     replMode: true,
     awaitPromise: true,
     returnByValue: true,
+    // A loop that never yields holds the page, and every later call on it.
+    // The browser stops it after piko gives up, which words the error.
+    timeout: codeTime + 1_000,
   })
   const stop = new AbortController()
-  const late = sleep(30_000, AbortSignal.any([signal, stop.signal])).then(
+  const late = sleep(codeTime, AbortSignal.any([signal, stop.signal])).then(
     () => {
       throw new Error("The code didn't finish within 30 seconds.")
     }
   )
   try {
     const { result, exceptionDetails } = await Promise.race([run, late])
-    // The page's words, so piko shows them as the page's, not as its error.
     if (exceptionDetails) {
-      return `The code threw: ${exceptionDetails.exception?.description ?? exceptionDetails.text}`
+      throw new CodeThrew(
+        `The code threw: ${exceptionDetails.exception?.description ?? exceptionDetails.text}`
+      )
     }
     return cut(valueText(result), 40_000, 'Return a smaller value.')
   } finally {
@@ -338,12 +356,12 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 async function target(
   tabId: number,
   msg: ToolUseMessage
-): Promise<{ point: Point; at: string }> {
+): Promise<{ point: Point; at: string; node?: number }> {
   const ref = optionalString(msg, 'ref')
   const coordinate = pointInput(msg, 'coordinate')
   if (ref !== undefined && coordinate === undefined) {
     const point = await elementPoint(tabId, ref)
-    return { point, at: `${ref} at ${shown(point)}` }
+    return { point, at: `${ref} at ${shown(point)}`, node: nodeOf(ref) }
   }
   if (coordinate !== undefined && ref === undefined) {
     return { point: coordinate, at: shown(coordinate) }

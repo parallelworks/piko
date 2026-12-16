@@ -794,6 +794,22 @@ describe.skipIf(!CI && !existsSync(chromePath))(
       expect(await pageLog()).toBe('click 1;click 1 shift;click 2 shift;menu;')
     })
 
+    it('refuses a click by ref on an element that another one covers', async () => {
+      const save = await refOf('Save')
+      await devtools.evaluate(
+        actPage,
+        "(document.body.append(Object.assign(document.createElement('div'), { id: 'cover', style: 'position:fixed;inset:0' })), true)"
+      )
+      const refused = await act('a14', 'BrowserClick', { ref: save })
+      await devtools.evaluate(actPage, '(cover.remove(), true)')
+      expect(refused.error).toBe(
+        `${save} is under another element, such as a dialog or a banner. Take a screenshot to see what covers it.`
+      )
+      expect(await pageLog()).not.toContain(
+        'click 1;click 1 shift;click 2 shift;menu;click'
+      )
+    })
+
     it("refuses a click on piko's indicator", async () => {
       const [x, y] = await vi.waitFor(async () => {
         const { root } = await devtools.send<{ root: DomNode }>(
@@ -933,6 +949,24 @@ describe.skipIf(!CI && !existsSync(chromePath))(
       expect(await pageLog()).not.toContain('click 1;click 1;click 1;')
     })
 
+    it('stops a batch at code that throws', async () => {
+      const ran = await act('b3', 'BrowserBatch', {
+        actions: [
+          {
+            tool: 'BrowserEval',
+            input: { code: "throw new Error('not ready')" },
+          },
+          { tool: 'BrowserClick', input: { ref: await refOf('Save') } },
+        ],
+      })
+      expect(ran.result).toEqual([
+        {
+          tool: 'BrowserEval',
+          error: expect.stringMatching(/^The code threw: Error: not ready/),
+        },
+      ])
+    })
+
     it('resizes only a window that holds no other tabs', async () => {
       const resized = await act('r1', 'BrowserResize', {
         width: 900,
@@ -1051,6 +1085,50 @@ describe.skipIf(!CI && !existsSync(chromePath))(
         type: 'session_end',
         client: 1,
         session: 's4',
+        reason: 'clear',
+      })
+    })
+
+    it('returns what a batch did when it closes its tab', async () => {
+      piko.send({
+        type: 'session',
+        client: 1,
+        session: 's6',
+        name: 's6',
+        state: 'working',
+      })
+      const opened = await piko.tool(
+        's6',
+        'c1',
+        'BrowserOpen',
+        { url: `${site}/act.html` },
+        { site: '127.0.0.1' }
+      )
+      const tabId = opened.tab!.tabId
+      await inWorker(
+        `(chrome.tabs.onUpdated.addListener(function closer(id, change) { if (id === ${tabId} && change.title === 'close me') { chrome.tabs.onUpdated.removeListener(closer); void chrome.tabs.remove(id) } }), true)`
+      )
+      const ran = await piko.tool(
+        's6',
+        'c2',
+        'BrowserBatch',
+        {
+          actions: [
+            {
+              tool: 'BrowserEval',
+              input: { code: "document.title = 'close me'" },
+            },
+            { tool: 'BrowserWait', input: { seconds: 2 } },
+          ],
+        },
+        { tabId, site: '127.0.0.1' }
+      )
+      expect(ran.error).toBeUndefined()
+      expect(ran.moved).toEqual({ tabId, host: '' })
+      piko.send({
+        type: 'session_end',
+        client: 1,
+        session: 's6',
         reason: 'clear',
       })
     })

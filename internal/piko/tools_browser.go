@@ -493,7 +493,7 @@ var browserToolSpecs = []browserToolSpec{
 	},
 	{
 		name: "BrowserBatch",
-		description: "Run several steps on one tab in one call, in order. Each step is {tool, input}, with the input that the tool takes, without tabId. piko asks once for the steps that need it. The batch stops at the first step that fails, or when the tab leaves the site. The steps can use " +
+		description: "Run several steps on one tab in one call, in order. Each step is {tool, input}, with the input that the tool takes, without tabId. piko asks once for the steps that need it. The batch stops at the first step that fails, when the tab leaves the site, or after 45 seconds. The steps can use " +
 			strings.Join(batchTools, ", ") + ".",
 		properties: map[string]any{
 			"tabId": tabIDProperty,
@@ -570,11 +570,15 @@ func (t *browserTool) ExecuteResult(ctx context.Context, raw json.RawMessage) (T
 		return ToolResult{}, fmt.Errorf("invalid arguments: %w", err)
 	}
 	for i := range in.Actions {
-		step := &in.Actions[i].in
-		if step.TabID != 0 && step.TabID != in.TabID {
-			return ToolResult{}, fmt.Errorf("every step acts on the batch's tab %d, not tab %d", in.TabID, step.TabID)
+		step := &in.Actions[i]
+		if step.in.TabID != 0 && step.in.TabID != in.TabID {
+			return ToolResult{}, fmt.Errorf("every step acts on the batch's tab %d, not tab %d", in.TabID, step.in.TabID)
 		}
-		step.TabID = in.TabID
+		step.in.TabID = in.TabID
+		// Hooks run once, for the batch, so one that a step's tool has to itself would never see the step.
+		if t.hooks.MissesInside(step.spec.name, t.name) {
+			return ToolResult{}, fmt.Errorf("a hook watches %s, so call it on its own, not in a batch", step.spec.name)
+		}
 	}
 	b := t.host.browserUse()
 	if err := b.service.register(); err != nil {
@@ -744,7 +748,7 @@ func (t *browserTool) read(ctx context.Context, in browserInput, value json.RawM
 
 func movedNote(m chrome.MovedTab) string {
 	if m.Host == "" {
-		return fmt.Sprintf("Tab %d shows no web page now.", m.TabID)
+		return fmt.Sprintf("Tab %d closed, or shows no web page now.", m.TabID)
 	}
 	return fmt.Sprintf("Tab %d is on %s now: piko checks %s before the next call there.", m.TabID, m.Host, m.Host)
 }
@@ -783,7 +787,12 @@ func (t *browserTool) batched(ctx context.Context, in browserInput, value json.R
 		}
 	}
 	if left := len(in.Actions) - len(ran); left > 0 {
-		lines = append(lines, fmt.Sprintf("The batch stopped there: %d of its %d steps didn't run.", left, len(in.Actions)))
+		// The extension stops a batch early at a step that failed, or at its time limit.
+		why := "stopped"
+		if len(ran) > 0 && ran[len(ran)-1].Error == "" {
+			why = "ran out of time"
+		}
+		lines = append(lines, fmt.Sprintf("The batch %s there: %d of its %d steps didn't run.", why, left, len(in.Actions)))
 	}
 	out.Text = strings.Join(lines, "\n")
 	out.note = strings.Join(notes, "\n")

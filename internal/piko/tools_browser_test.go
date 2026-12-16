@@ -18,6 +18,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/parallelworks/piko/hooks"
 	"github.com/parallelworks/piko/internal/chrome"
 	"github.com/parallelworks/piko/permissions"
 	"github.com/stretchr/testify/assert"
@@ -115,6 +116,7 @@ type browserRig struct {
 	prompts []prompt
 	answer  func(prompt) ConfirmResult
 	review  reviewFunc
+	hooks   *hooks.Engine
 }
 
 func newBrowserRig(t *testing.T, mode permissions.Mode, reply func(call map[string]any) map[string]any) (*browserRig, *extension) {
@@ -148,6 +150,7 @@ func (r *browserRig) execute(t *testing.T, tool string, input string) (ToolResul
 		host:            r.host,
 		engine:          r.engine,
 		review:          &autoReviewer{engine: r.engine, review: r.review},
+		hooks:           r.hooks,
 		confirm: func(_ context.Context, tool, command, reason string) ConfirmResult {
 			p := prompt{tool, command, reason}
 			r.prompts = append(r.prompts, p)
@@ -608,6 +611,29 @@ func TestBatchStepsAreToolsThatActOnItsTab(t *testing.T) {
 	assert.Len(t, x.messages("tool_use"), 1, "only the rig's BrowserTabs reached the browser")
 }
 
+func TestBatchRefusesAStepThatOnlyItsOwnHookWatches(t *testing.T) {
+	rig, x := readRig(t, permissions.ModeBypass, []any{})
+	hookOn := func(matcher string) {
+		t.Helper()
+		group, err := json.Marshal(map[string]any{"matcher": matcher, "hooks": []map[string]string{{"command": "true"}}})
+		require.NoError(t, err)
+		cfg, warns := hooks.ParseConfig([]hooks.Layer{{Source: "test", UserLevel: true, Hooks: map[string][]json.RawMessage{"PreToolUse": {group}}}})
+		require.Empty(t, warns)
+		rig.hooks = hooks.NewEngine(t.Context(), cfg, hooks.Deps{Workspace: t.TempDir()})
+	}
+	batch := `{"tabId":5,"actions":[{"tool":"BrowserScroll"},{"tool":"BrowserEval","input":{"code":"document.cookie"}}]}`
+
+	hookOn("BrowserEval")
+	sent := len(x.messages("tool_use"))
+	_, err := rig.run(t, "BrowserBatch", batch)
+	require.EqualError(t, err, "a hook watches BrowserEval, so call it on its own, not in a batch")
+	assert.Len(t, x.messages("tool_use"), sent)
+
+	hookOn("Browser.*")
+	_, err = rig.run(t, "BrowserBatch", batch)
+	require.NoError(t, err, "a hook that matches the batch sees its steps in its input")
+}
+
 func TestBatchResultReadsEachStepAsItsToolDoes(t *testing.T) {
 	var png bytes.Buffer
 	require.NoError(t, imagepng.Encode(&png, image.NewRGBA(image.Rect(0, 0, 2, 2))))
@@ -626,6 +652,15 @@ func TestBatchResultReadsEachStepAsItsToolDoes(t *testing.T) {
 		"The batch stopped there: 1 of its 4 steps didn't run.\n"+
 		"tab 5: https://example.com/ \"Example\"", shownToolResult("BrowserBatch", res.Text))
 	assert.True(t, strings.HasPrefix(res.Text, untrustedContentGuide), "the steps' results are the page's words")
+}
+
+func TestBatchThatStoppedAfterAStepThatWorkedRanOutOfTime(t *testing.T) {
+	rig, _ := readRig(t, permissions.ModeBypass, []map[string]any{{"tool": "BrowserWait", "result": "Waited 10 seconds."}})
+	out, err := rig.run(t, "BrowserBatch", `{"tabId":5,"actions":[{"tool":"BrowserWait","input":{"seconds":10}},{"tool":"BrowserClick","input":{"ref":"e1"}}]}`)
+	require.NoError(t, err)
+	assert.Equal(t, "1. BrowserWait: Waited 10 seconds.\n"+
+		"The batch ran out of time there: 1 of its 2 steps didn't run.\n"+
+		"tab 5: https://example.com/ \"Example\"", out)
 }
 
 func TestActionThatLeftTheSiteNamesOnlyTheNewHost(t *testing.T) {

@@ -72,7 +72,7 @@ async function indicatorNodes(tabId: number): Promise<Set<number>> {
  * Refuses a press at point that would land on piko's indicator: the page can
  * put an element under it, but its buttons are the user's.
  */
-export async function checkPoint(tabId: number, point: Point): Promise<void> {
+export async function checkPoint(tabId: number, point: Point): Promise<number> {
   const [x, y] = point.map(Math.round) as Point
   const [hit, ours] = await Promise.all([
     cdp<{ backendNodeId: number }>(tabId, 'DOM.getNodeForLocation', {
@@ -87,6 +87,57 @@ export async function checkPoint(tabId: number, point: Point): Promise<void> {
     throw new Error(
       `(${x}, ${y}) is on piko's indicator, which only the user presses. Scroll the page so that the element is elsewhere.`
     )
+  }
+  return hit.backendNodeId
+}
+
+// Runs in the page, on the element that the call names: piko's own code. A
+// press reaches the element through its label, a child or a parent that hit
+// testing passes through.
+const receivesPress = `function (hit) {
+  const up = n => (n instanceof ShadowRoot ? n.host : n.parentNode)
+  for (let n = hit; n; n = up(n)) {
+    if (n === this || (n instanceof HTMLLabelElement && n.control === this)) return true
+  }
+  for (let n = this; n; n = up(n)) {
+    if (n === hit) return true
+  }
+  return false
+}`
+
+/** Refuses a press meant for node that hit, such as a dialog over it, would take. */
+export async function checkHit(
+  tabId: number,
+  node: number,
+  hit: number
+): Promise<void> {
+  if (hit === node) {
+    return
+  }
+  const covered = new Error(
+    `e${node} is under another element, such as a dialog or a banner. Take a screenshot to see what covers it.`
+  )
+  const [target, top] = await Promise.all(
+    [node, hit].map(id =>
+      cdp<{ object: { objectId: string } }>(tabId, 'DOM.resolveNode', {
+        backendNodeId: id,
+      })
+    )
+  ).catch(() => {
+    throw covered
+  })
+  const { result } = await cdp<{ result: { value?: unknown } }>(
+    tabId,
+    'Runtime.callFunctionOn',
+    {
+      objectId: target!.object.objectId,
+      functionDeclaration: receivesPress,
+      arguments: [{ objectId: top!.object.objectId }],
+      returnByValue: true,
+    }
+  ).catch(() => ({ result: { value: false } }))
+  if (result.value !== true) {
+    throw covered
   }
 }
 

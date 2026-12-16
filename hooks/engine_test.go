@@ -605,3 +605,28 @@ func TestCommandHooksInheritDepsEnv(t *testing.T) {
 		t.Fatalf("hook saw %q, want term=client", got)
 	}
 }
+
+func TestMissesInsideOnlyForAToolHookThatSkipsTheWrapper(t *testing.T) {
+	for _, tc := range []struct {
+		event   Event
+		matcher string
+		want    bool
+	}{
+		{PreToolUse, "BrowserEval", true},
+		{PermissionRequest, "BrowserClick|BrowserEval", true},
+		{PreToolUse, "Browser.*", false},
+		{PostToolUse, "", false},
+		{PreToolUse, "Bash", false},
+		{UserPromptSubmit, "BrowserEval", false},
+	} {
+		t.Run(string(tc.event)+" "+tc.matcher, func(t *testing.T) {
+			e := engineFor(t, t.TempDir(), tc.event, tc.matcher, HookDef{Command: "true"})
+			if got := e.MissesInside("BrowserEval", "BrowserBatch"); got != tc.want {
+				t.Errorf("MissesInside = %v, want %v", got, tc.want)
+			}
+		})
+	}
+	if (*Engine)(nil).MissesInside("BrowserEval", "BrowserBatch") {
+		t.Error("a nil engine has no hooks")
+	}
+}

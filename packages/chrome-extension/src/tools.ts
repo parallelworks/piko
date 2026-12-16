@@ -1,4 +1,5 @@
 import {
+  CodeThrew,
   click,
   drag,
   evaluate,
@@ -195,7 +196,12 @@ export async function runTool(
   }
   const tabId = await sessionTab(session, tabOf(msg))
   const site = checkedSite(msg)
-  const result = await step(tabId, site, msg, ctx, tool)
+  const result = await step(tabId, site, msg, ctx, tool).catch((e: unknown) => {
+    if (e instanceof CodeThrew) {
+      return e.message
+    }
+    throw e
+  })
   return { result, ...(await tabAfter(tabId, site)) }
 }
 
@@ -212,12 +218,20 @@ async function step(
 ): Promise<unknown> {
   await tabState(tabId, site)
   await debugTab(tabId, ctx)
-  const result = await tool.run(tabId, msg, ctx, site)
+  const result = await tool
+    .run(tabId, msg, ctx, site)
+    .catch((e: unknown) => (e instanceof CodeThrew ? e : Promise.reject(e)))
   if (tool.reads) {
     await tabState(tabId, site)
   }
+  if (result instanceof CodeThrew) {
+    throw result
+  }
   return result
 }
+
+// piko waits 90 seconds for a call, and one step can take 30.
+const batchTime = 45_000
 
 interface BatchStep {
   tool: string
@@ -237,9 +251,13 @@ async function batch(
   const tabId = await sessionTab(session, tabOf(msg))
   const site = checkedSite(msg)
   const steps: BatchStep[] = []
+  const started = Date.now()
   for (const action of actionsInput(msg, 'actions')) {
     if (ctx.signal.aborted) {
       throw new Error('piko canceled the call.')
+    }
+    if (Date.now() - started > batchTime) {
+      break
     }
     const call = { ...msg, tool: action.tool, input: action.input }
     try {
@@ -424,7 +442,16 @@ async function tabAfter(
   tabId: number,
   site: string
 ): Promise<{ tab: TabState } | { moved: MovedTab }> {
-  const tab = await chrome.tabs.get(tabId)
+  // A click can close its tab, as a page's pop-up closes itself.
+  const tab = await chrome.tabs.get(tabId).catch(() => undefined)
+  return tab ? placed(tabId, tab, site) : { moved: { tabId, host: '' } }
+}
+
+function placed(
+  tabId: number,
+  tab: chrome.tabs.Tab,
+  site: string
+): { tab: TabState } | { moved: MovedTab } {
   const url = tab.url ?? ''
   const host = siteOf(url) ?? ''
   return host === site
@@ -434,7 +461,7 @@ async function tabAfter(
 
 /** The tab, which must show the site that piko checked. */
 async function tabState(tabId: number, site: string): Promise<TabState> {
-  const after = await tabAfter(tabId, site)
+  const after = placed(tabId, await chrome.tabs.get(tabId), site)
   if ('moved' in after) {
     throw new SiteChanged(tabId, after.moved.host)
   }
