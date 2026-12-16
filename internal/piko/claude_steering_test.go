@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/parallelworks/piko/hooks"
+	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/stretchr/testify/require"

@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
 )
 

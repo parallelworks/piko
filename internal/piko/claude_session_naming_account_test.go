@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/parallelworks/piko/claudecode"
+	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/stretchr/testify/assert"

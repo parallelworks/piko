@@ -11,7 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/parallelworks/piko/textutil"
+	"github.com/parallelworks/piko/internal/textutil"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 

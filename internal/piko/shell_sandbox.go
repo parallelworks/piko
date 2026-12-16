@@ -16,9 +16,9 @@ import (
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/host"
 	"github.com/parallelworks/piko/internal/env"
+	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/ossandbox"
 	"github.com/parallelworks/piko/owngit"
-	"github.com/parallelworks/piko/permissions"
 	"github.com/parallelworks/piko/settings"
 )
 

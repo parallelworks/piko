@@ -11,8 +11,8 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/serverapi"
-	"github.com/parallelworks/piko/textutil"
 )
 
 // TaskTool delegates an independent sub-task to a subagent that runs its own

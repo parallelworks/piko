@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/parallelworks/foundation/problem"
-	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/internal/permissions"
 )
 
 // Reading a nested repository's config asks only about a setting git runs a program from, not the ordinary ones a write is still asked about.

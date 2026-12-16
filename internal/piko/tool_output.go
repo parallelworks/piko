@@ -9,7 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/parallelworks/piko/appdirs"
-	"github.com/parallelworks/piko/textutil"
+	"github.com/parallelworks/piko/internal/textutil"
 )
 
 const (

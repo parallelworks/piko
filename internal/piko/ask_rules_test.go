@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/parallelworks/piko/claudecode"
-	"github.com/parallelworks/piko/hooks"
+	"github.com/parallelworks/piko/internal/claudecode"
+	"github.com/parallelworks/piko/internal/hooks"
+	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/ossandbox"
-	"github.com/parallelworks/piko/permissions"
 )
 
 func askRule(raw string) permissions.Rule {

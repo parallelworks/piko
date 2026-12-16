@@ -26,7 +26,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/parallelworks/piko/appdirs"
-	"github.com/parallelworks/piko/claudecode"
+	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
