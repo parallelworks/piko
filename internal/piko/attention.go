@@ -284,9 +284,12 @@ func (ls *liveSession) taskTurnEndedLocked(task, kind string) {
 // mainTurnEndedLocked counts what the main turn that just ended answered and arms the session's push for it, before the next turn
 // starts; the caller holds ls.mu.
 func (ls *liveSession) mainTurnEndedLocked() {
-	// Direction the turn ends without reading waits on the user, as if it had read it.
+	// Direction the turn ends without reading waits on the user, as if it had read it. This end answers it, so a failure that waited
+	// for this end still pushes.
 	if ls.agent.hasPendingNotes() {
+		failed := ls.pushFailed
 		ls.readUsersInputLocked()
+		ls.pushFailed = failed
 	}
 	switch {
 	case ls.agent.handedOffWait.Load() != nil:

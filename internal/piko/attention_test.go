@@ -2667,6 +2667,66 @@ func TestAttentionWhenATurnYouPromptOnATaskEnds(t *testing.T) {
 		}
 		noAttention(t, s, got)
 	})
+	t.Run("one that fails while your turn runs pushes failed, though yours ends with your direction unread", func(t *testing.T) {
+		atLimit, held := make(chan struct{}, 1), make(chan struct{})
+		var called atomic.Bool
+		model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, `{"data":[]}`)
+				return
+			}
+			body, _ := io.ReadAll(r.Body)
+			switch {
+			case strings.Contains(string(body), "inspect the logs"):
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				fmt.Fprint(w, `{"error":{"message":"the model refused"}}`)
+				return
+			case strings.Contains(string(body), limitSummaryInstruction):
+				select {
+				case atLimit <- struct{}{}:
+				default:
+				}
+				<-held
+			case strings.Contains(string(body), `"tools"`) && called.CompareAndSwap(false, true):
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprint(w, sseCall(0, "call-1", "ListDir", "{}")+"data: [DONE]\n\n")
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"on it\"}}]}\n\ndata: [DONE]\n\n")
+		}))
+		t.Cleanup(model.Close)
+		release := sync.OnceFunc(func() { close(held) })
+		t.Cleanup(release)
+		s, _ := newTestServerFor(t, model.URL)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		ls.agent.maxTurns = 1
+		if _, err := ls.submit(turnPrompt{text: "fix the build", turnId: newTurnId()}); err != nil {
+			t.Fatal(err)
+		}
+		awaitStepLimit(t, atLimit)
+		promptTask(t, ls, "inspect the logs")
+		awaitTaskTurnEnded(t, ls)
+		attentionSettled(t, s)
+		if len(got) > 0 {
+			t.Fatalf("pushed %+v while your turn still ran", <-got)
+		}
+		if _, delivered := ls.agent.Steer("and check the logs"); !delivered {
+			t.Fatal("the direction did not reach your turn")
+		}
+		release()
+		waitTurnFlagCleared(t, ls)
+		if !ls.agent.hasPendingNotes() {
+			t.Fatal("your turn read your direction past its step limit")
+		}
+		if req := awaitAttention(t, got); req.Kind != attentionFailed {
+			t.Fatalf("push = %+v, want the task's failure", req)
+		}
+		noAttention(t, s, got)
+	})
 	t.Run("a scheduled run's task turn stays quiet", func(t *testing.T) {
 		s, _ := newTestServerFor(t, newShellTurnServer(t).URL)
 		got := recordAttention(s, 0)
