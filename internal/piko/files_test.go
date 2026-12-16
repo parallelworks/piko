@@ -2,6 +2,8 @@ package piko
 
 import (
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -76,6 +78,122 @@ func TestSaveFileAttachmentRefusals(t *testing.T) {
 	entries, err := os.ReadDir(dir)
 	require.NoError(t, err)
 	require.Len(t, entries, 1, "a refused upload leaves no file behind")
+}
+
+// Uploads at once share the session's room, so together they never pass its quota.
+func TestSaveFileAttachmentSharesTheQuotaAcrossUploads(t *testing.T) {
+	setTestHome(t)
+	a := &Agent{sessionId: NewSessionId()}
+	held, err := appdirs.CacheFile("code-files", a.sessionId, "file-1-big.mov")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(held, nil, 0o600))
+	require.NoError(t, os.Truncate(held, maxSessionFileBytes-10))
+
+	body, sending := io.Pipe()
+	first := make(chan error, 1)
+	go func() {
+		_, err := a.SaveFileAttachment("first.mov", body)
+		first <- err
+	}()
+	_, err = sending.Write([]byte("1"))
+	require.NoError(t, err)
+	second, err := a.SaveFileAttachment("second.mov", strings.NewReader("12345"))
+	require.NoError(t, err)
+	_, err = sending.Write([]byte("234567890"))
+	require.NoError(t, err)
+	require.NoError(t, sending.Close())
+	require.ErrorIs(t, <-first, errFileQuota, "the first upload stops at the room the second left it")
+
+	dir := filepath.Dir(held)
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	total := int64(0)
+	for _, e := range entries {
+		info, err := e.Info()
+		require.NoError(t, err)
+		total += info.Size()
+	}
+	assert.Equal(t, int64(maxSessionFileBytes-10+5), total)
+	assert.FileExists(t, second.Path)
+}
+
+// Files arriving at once hold only what they have written, so small ones never crowd each other out.
+func TestSaveFileAttachmentsArriveTogether(t *testing.T) {
+	setTestHome(t)
+	a := &Agent{sessionId: NewSessionId()}
+	done := make(chan error, 5)
+	var sending []*io.PipeWriter
+	for i := range cap(done) {
+		body, w := io.Pipe()
+		sending = append(sending, w)
+		go func() {
+			_, err := a.SaveFileAttachment(fmt.Sprintf("clip-%d.mov", i), body)
+			_ = body.CloseWithError(err)
+			done <- err
+		}()
+		_, err := w.Write([]byte("frame"))
+		require.NoError(t, err)
+	}
+	for _, w := range sending {
+		require.NoError(t, w.Close())
+	}
+	for range sending {
+		require.NoError(t, <-done)
+	}
+}
+
+// A file takes the name its message names only once whole, so a daemon stopping mid-upload leaves nothing that passes
+// for it, and what such an upload left is cleared once its time is up.
+func TestSaveFileAttachmentNamesTheFileOnceWhole(t *testing.T) {
+	setTestHome(t)
+	a := &Agent{sessionId: NewSessionId()}
+	require.NoError(t, SaveSession(&Session{Id: a.sessionId, Model: "m", Workspace: t.TempDir(), CreatedAt: time.Now(), UpdatedAt: time.Now()}))
+	cut, err := appdirs.CacheFile("code-files", a.sessionId, ".file-1-cut.mov.part")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(cut, []byte("cut short"), 0o600))
+	expired := time.Now().Add(-serverapi.FileUploadTimeout - time.Minute)
+	require.NoError(t, os.Chtimes(cut, expired, expired))
+	elsewhere := filepath.Join(filepath.Dir(cut), ".file-2-elsewhere.mov.part")
+	require.NoError(t, os.WriteFile(elsewhere, []byte("still uploading"), 0o600))
+	names := func(session string) []string {
+		dir, err := appdirs.CachePath("code-files", session)
+		require.NoError(t, err)
+		entries, err := os.ReadDir(dir)
+		require.NoError(t, err)
+		var out []string
+		for _, e := range entries {
+			out = append(out, e.Name())
+		}
+		return out
+	}
+
+	body, sending := io.Pipe()
+	type result struct {
+		saved serverapi.FileUploadResponse
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		saved, err := a.SaveFileAttachment("clip.mov", body)
+		done <- result{saved, err}
+	}()
+	_, err = sending.Write([]byte("half"))
+	require.NoError(t, err)
+	assert.Equal(t, []string{".file-2-elsewhere.mov.part", ".file-3-clip.mov.part"}, names(a.sessionId), "an upload another daemon is still making keeps its number")
+	fork, err := forkSavedSession(a.sessionId, "")
+	require.NoError(t, err)
+	assert.Empty(t, names(fork.Id), "a fork takes whole files only")
+
+	_, err = sending.Write([]byte(" and the rest"))
+	require.NoError(t, err)
+	require.NoError(t, sending.Close())
+	r := <-done
+	require.NoError(t, r.err)
+	assert.Equal(t, "file-3-clip.mov", filepath.Base(r.saved.Path))
+	assert.Equal(t, []string{".file-2-elsewhere.mov.part", "file-3-clip.mov"}, names(a.sessionId))
+	data, err := os.ReadFile(r.saved.Path)
+	require.NoError(t, err)
+	assert.Equal(t, "half and the rest", string(data))
 }
 
 // A web upload streams to the session's files, and is held to the remote ceiling as a paste is.

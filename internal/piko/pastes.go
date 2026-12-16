@@ -541,6 +541,10 @@ func copySessionAttachments(cache, parent, fork string, keep branchAttachments) 
 		if keep != nil && !keep[from] && !keep[keptName(cache, e.Name())] {
 			continue
 		}
+		// A partial file is still arriving, or was cut short.
+		if cache == "code-files" && !attachedFileRe.MatchString(e.Name()) {
+			continue
+		}
 		// Saved pastes and files are immutable; image sequence numbers can be reused.
 		if cache != "code-images" && os.Link(from, to) == nil {
 			continue

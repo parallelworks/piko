@@ -8,9 +8,11 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/parallelworks/foundation/problem"
@@ -21,7 +23,7 @@ import (
 const (
 	maxSessionFileBytes = 2 << 30
 	maxFileNameRunes    = 100
-	// maxFileNameBytes leaves room for the number in the 255 bytes Linux allows a name.
+	// maxFileNameBytes leaves room in the 255 bytes Linux allows a name for the number and the partial file's marks.
 	maxFileNameBytes = 200
 )
 
@@ -30,6 +32,8 @@ var (
 	errFileTooLarge = problem.Status(http.StatusRequestEntityTooLarge, fmt.Sprintf("file exceeds the %dMiB attachment limit", serverapi.MaxFileBytes>>20)).WithCause(errInvalidRequest)
 	errFileEmpty    = pasteRefused("file data is required")
 	attachedFileRe  = regexp.MustCompile(`^file-(\d+)-`)
+	// partialFileRe is a file still arriving, kept apart from the name its message will use until it is whole.
+	partialFileRe = regexp.MustCompile(`^\.file-(\d+)-.*\.part$`)
 	// attachedFilePathRe finds the file-N- of a saved file a message names by path.
 	attachedFilePathRe = regexp.MustCompile(`code-files[/\\][^/\\\s"]+[/\\](file-\d+-)`)
 )
@@ -64,69 +68,126 @@ func attachedFileName(name string) string {
 	return stem[:end] + ext
 }
 
+// attachedFileUpload is a file arriving under its partial name.
+type attachedFileUpload struct {
+	a       *Agent
+	f       *os.File
+	partial string
+	saved   string
+}
+
+// Write counts p against the session's quota before writing it, so files arriving at once share the room.
+func (up *attachedFileUpload) Write(p []byte) (int, error) {
+	a := up.a
+	a.fileMu.Lock()
+	if a.fileHeld+int64(len(p)) > maxSessionFileBytes {
+		a.fileMu.Unlock()
+		return 0, errFileQuota
+	}
+	a.fileHeld += int64(len(p))
+	a.fileUploads[up.partial] += int64(len(p))
+	a.fileMu.Unlock()
+	return up.f.Write(p)
+}
+
 // SaveFileAttachment streams body into the session's next numbered file, which the agent's tools read without asking.
 func (a *Agent) SaveFileAttachment(name string, body io.Reader) (serverapi.FileUploadResponse, error) {
-	f, saved, room, err := a.reserveAttachedFile(attachedFileName(name))
+	up, err := a.reserveAttachedFile(attachedFileName(name))
 	if err != nil {
 		return serverapi.FileUploadResponse{}, err
 	}
-	limit := min(int64(serverapi.MaxFileBytes), room)
-	n, err := io.Copy(f, io.LimitReader(body, limit+1))
-	if closeErr := f.Close(); err == nil {
+	n, err := io.Copy(up, io.LimitReader(body, serverapi.MaxFileBytes+1))
+	if closeErr := up.f.Close(); err == nil {
 		err = closeErr
 	}
 	switch {
 	case err != nil:
 	case n == 0:
 		err = errFileEmpty
-	case n > limit && limit < serverapi.MaxFileBytes:
-		err = errFileQuota
-	case n > limit:
+	case n > serverapi.MaxFileBytes:
 		err = errFileTooLarge
 	}
-	if err != nil {
-		_ = os.Remove(saved)
+	if err := a.finishAttachedFile(up, err); err != nil {
 		return serverapi.FileUploadResponse{}, err
 	}
-	return serverapi.FileUploadResponse{Path: saved, Bytes: n}, nil
+	return serverapi.FileUploadResponse{Path: up.saved, Bytes: n}, nil
 }
 
-// reserveAttachedFile creates the session's next file-N-name and reports how much more its files may hold.
-func (a *Agent) reserveAttachedFile(name string) (*os.File, string, int64, error) {
+// reserveAttachedFile creates the session's next file under its partial name and measures what the session's files hold.
+func (a *Agent) reserveAttachedFile(name string) (*attachedFileUpload, error) {
 	a.fileMu.Lock()
 	defer a.fileMu.Unlock()
 	session := a.pasteSession()
 	dir, err := appdirs.CachePath("code-files", session)
 	if err != nil {
-		return nil, "", 0, err
+		return nil, err
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, "", 0, err
+		return nil, err
 	}
 	last, held := 0, int64(0)
 	for _, e := range entries {
 		m := attachedFileRe.FindStringSubmatch(e.Name())
+		partial := m == nil
+		if partial {
+			m = partialFileRe.FindStringSubmatch(e.Name())
+		}
 		if m == nil {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		file := filepath.Join(dir, e.Name())
+		_, arriving := a.fileUploads[file]
+		// Every upload ends within FileUploadTimeout, so an older partial file is what a stopped daemon left.
+		if partial && !arriving && time.Since(info.ModTime()) > serverapi.FileUploadTimeout {
+			_ = os.Remove(file)
 			continue
 		}
 		if n, _ := strconv.Atoi(m[1]); n > last {
 			last = n
 		}
-		if info, err := e.Info(); err == nil {
+		if !arriving {
 			held += info.Size()
 		}
 	}
+	for _, written := range a.fileUploads {
+		held += written
+	}
 	if held >= maxSessionFileBytes {
-		return nil, "", 0, errFileQuota
+		return nil, errFileQuota
 	}
-	saved, err := appdirs.CacheFile("code-files", session, fmt.Sprintf("file-%d-%s", last+1, name))
+	base := fmt.Sprintf("file-%d-%s", last+1, name)
+	saved, err := appdirs.CacheFile("code-files", session, base)
 	if err != nil {
-		return nil, "", 0, err
+		return nil, err
 	}
-	f, err := os.OpenFile(saved, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	up := &attachedFileUpload{a: a, partial: filepath.Join(dir, "."+base+".part"), saved: saved}
+	if up.f, err = os.OpenFile(up.partial, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600); err != nil {
+		return nil, err
+	}
+	if a.fileUploads == nil {
+		a.fileUploads = map[string]int64{}
+	}
+	a.fileUploads[up.partial] = 0
+	a.fileHeld = held
+	return up, nil
+}
+
+// finishAttachedFile gives a whole file the name its message will use, or removes what arrived of one refused.
+func (a *Agent) finishAttachedFile(up *attachedFileUpload, err error) error {
+	a.fileMu.Lock()
+	defer a.fileMu.Unlock()
+	if err == nil {
+		err = os.Rename(up.partial, up.saved)
+	}
 	if err != nil {
-		return nil, "", 0, err
+		_ = os.Remove(up.partial)
+		a.fileHeld -= a.fileUploads[up.partial]
 	}
-	return f, saved, maxSessionFileBytes - held, nil
+	delete(a.fileUploads, up.partial)
+	return err
 }
