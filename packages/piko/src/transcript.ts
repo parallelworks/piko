@@ -1233,12 +1233,14 @@ export function initialTranscript(
     // streaming, or with none, in the reply the feed named last; drawn there or not.
     const id = named('a', req.replyId)
     if (streaming && (!id || streaming.id === id)) {
-      // A subagent's, asked before the words streaming now, goes ahead of them, so the words that follow join them.
+      // A subagent's, asked before the words streaming now, goes ahead of them, so the words that follow join them. A
+      // daemon that names no reply doesn't say which words still stream: those it recorded before the request stay above.
       streaming = {
         ...streaming,
-        parts: req.subagentId
-          ? aboveWords(streaming.parts ?? [], turnPartsFrom, part)
-          : [...(streaming.parts ?? []), part],
+        parts:
+          req.subagentId && turnPartsFrom !== undefined
+            ? aboveWords(streaming.parts ?? [], turnPartsFrom, part)
+            : [...(streaming.parts ?? []), part],
       }
       continue
     }

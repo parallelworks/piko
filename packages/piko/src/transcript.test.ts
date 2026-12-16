@@ -5591,6 +5591,85 @@ describe('session notices', () => {
     state = applyStreamEvent(state, ev(8, 'retract', { turnId: 't1' })).state
     expect(state.streaming?.parts).toEqual([])
   })
+
+  // A wake that leaves the wait as it was ends with no line, so the reply ends with its words.
+  it('keeps a request a subagent asks between turns, and a line filed after it, below the words of the reply they follow under an older daemon', () => {
+    const approval = {
+      id: 'ap1',
+      kind: 'confirm' as const,
+      createdAt: '2026-12-01T10:00:00Z',
+      tool: 'Bash',
+      command: 'ls',
+      agent: 'Map routes',
+      subagentId: 'task-2',
+    }
+    const history = [
+      item('user', { text: 'map the routes' }),
+      item('assistant', { text: 'Started two agents.' }),
+      item('notice', { text: 'checked in' }),
+      item('assistant', { text: 'Still waiting on both.' }),
+    ]
+    const read = initialTranscript({
+      status: 'awaiting_approval',
+      lastSeq: 5,
+      history,
+      approvals: [approval],
+    })
+    const line = { kind: 'notice', text: 'Model changed to: large' }
+    const after = applyStreamEvent(
+      read,
+      ev(6, 'notice', { content: line.text, recorded: true })
+    ).state
+    expect(after.streaming?.parts).toEqual([
+      { kind: 'text', text: 'Started two agents.' },
+      { kind: 'notice', text: 'checked in' },
+      { kind: 'text', text: 'Still waiting on both.' },
+      expect.objectContaining({ kind: 'approval', id: 'ap1' }),
+      line,
+    ])
+    const lines = (state: TranscriptState) =>
+      state.streaming?.parts?.filter(p => p.kind !== 'approval')
+    expect(
+      lines(
+        initialTranscript({
+          status: 'awaiting_approval',
+          lastSeq: 6,
+          history: [...history, item('notice', { text: line.text })],
+          approvals: [approval],
+        })
+      )
+    ).toEqual(lines(after))
+  })
+
+  it("keeps the words of the reply a wake goes on with when the wake's first words are taken back, read as it starts while a subagent's request waits, under an older daemon", () => {
+    const read = initialTranscript({
+      status: 'awaiting_approval',
+      turnId: 't2',
+      lastSeq: 5,
+      history: [
+        item('user', { text: 'map the routes' }),
+        item('assistant', { text: 'Still waiting on both.' }),
+      ],
+      approvals: [
+        {
+          id: 'ap1',
+          kind: 'confirm',
+          createdAt: '2026-12-01T10:00:00Z',
+          agent: 'Map routes',
+          subagentId: 'task-2',
+        },
+      ],
+    })
+    let state = applyStreamEvent(
+      read,
+      ev(6, 'chunk', { content: 'One is', turnId: 't2' })
+    ).state
+    state = applyStreamEvent(state, ev(7, 'retract', { turnId: 't2' })).state
+    expect(state.streaming?.parts).toEqual([
+      { kind: 'text', text: 'Still waiting on both.' },
+      expect.objectContaining({ kind: 'approval', id: 'ap1' }),
+    ])
+  })
 })
 
 describe('a skill started with /name', () => {
