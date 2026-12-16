@@ -822,7 +822,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
-		return withdrawnOutput(ls.agent.withdrawUserNotes(input.Body.Ids)), nil
+		return ls.withdrawn(ls.agent.withdrawUserNotes(input.Body.Ids)), nil
 	})
 
 	huma.Post(api, "/v1/sessions/{id}/direction/now", func(ctx context.Context, input *clearInput) (*struct{}, error) {
@@ -869,7 +869,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if child == nil {
 			return nil, problem.Status(http.StatusNotFound, "no such subagent")
 		}
-		return withdrawnOutput(child.withdrawUserNotes(input.Body.Ids)), nil
+		return ls.withdrawn(child.withdrawUserNotes(input.Body.Ids)), nil
 	})
 
 	huma.Post(api, "/v1/sessions/{id}/subagents/{subId}/direction/now", func(ctx context.Context, input *childStopInput) (*struct{}, error) {
@@ -971,6 +971,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		}
 		defer release()
 		ls.agent.StopAllSubagents()
+		ls.usersActed()
 		return &struct{}{}, nil
 	})
 
@@ -984,6 +985,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 			return nil, mapSessionErr(err)
 		}
 		ls.agent.ClearSubagents(ctx)
+		ls.usersActed()
 		ls.maybeEmitState()
 		return &struct{}{}, nil
 	})
@@ -1085,15 +1087,20 @@ func (ls *liveSession) emitMCPStatus(name string) {
 	}
 }
 
+// withdrawn answers a take-back. Only one that took something back counts as the person acting: a window also asks at a turn's
+// end for direction the model already has.
+func (ls *liveSession) withdrawn(withdrawn []string) *directionWithdrawOutput {
+	if len(withdrawn) > 0 {
+		ls.usersActed()
+	}
+	return &directionWithdrawOutput{Body: serverapi.DirectionWithdrawResponse{Withdrawn: append([]string{}, withdrawn...)}}
+}
+
 // steeredSession resolves the live session a steering route acts on, refusing a
 // remote origin above the ceiling and a foreign owner exactly as /compact does.
 // A remote origin at or below the ceiling is accepted; the turns those commands
 // lead to carry that origin (see goalRemote), so authority is clamped per turn
 // rather than at the route.
-func withdrawnOutput(withdrawn []string) *directionWithdrawOutput {
-	return &directionWithdrawOutput{Body: serverapi.DirectionWithdrawResponse{Withdrawn: append([]string{}, withdrawn...)}}
-}
-
 func (s *appServer) steeredSession(id string, remote bool) (*liveSession, error) {
 	ls, err := s.liveOnly(id)
 	if err != nil {

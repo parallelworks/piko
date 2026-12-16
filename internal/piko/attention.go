@@ -317,8 +317,9 @@ func (ls *liveSession) reportedLocked() {
 	ls.reportedInput, ls.pushFailed = ls.answeredInput, false
 }
 
-// usersActed counts what ended turns answered as reported for a person who answered an approval, stopped a task, or paused or
-// cleared a goal: they have the session in front of them, and what held its push back may go with no end left to report it.
+// usersActed counts what ended turns answered as reported for a person who answered an approval, stopped or cleared tasks, took back
+// direction or a queued message, or paused or cleared a goal: they have the session in front of them, and what held its push back
+// may go with no end left to report it.
 func (ls *liveSession) usersActed() {
 	ls.mu.Lock()
 	defer ls.mu.Unlock()

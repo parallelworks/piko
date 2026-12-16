@@ -2124,6 +2124,110 @@ func TestAttentionCountsWhatYouActOnAsReported(t *testing.T) {
 		leave()
 		scheduledRunStaysQuiet(t, s, ls, got)
 	})
+	t.Run("stopping every task", func(t *testing.T) {
+		s, srv := newTestServerFor(t, newShellTurnServer(t).URL)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		leave := watchAttention(t, ls)
+		runTurn(t, ls)
+		awaitWaitingForWatchers(t, ls)
+		if status, body := do(t, http.MethodPost, srv.URL+"/v1/sessions/"+ls.id+"/subagents/stop-all", nil); status != http.StatusNoContent {
+			t.Fatalf("stop all = %d %s", status, body)
+		}
+		leave()
+		scheduledRunStaysQuiet(t, s, ls, got)
+	})
+	t.Run("clearing the tasks your work waits in", func(t *testing.T) {
+		s, srv := newTestServerFor(t, newShellTurnServer(t).URL)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		leave := watchAttention(t, ls)
+		runTurn(t, ls)
+		awaitWaitingForWatchers(t, ls)
+		ls.agent.subagentsMu.Lock()
+		ls.agent.pendingResults = append(ls.agent.pendingResults, subagentOutcome{id: "task-1", description: "check the deploy", content: "healthy"})
+		ls.agent.subagentsMu.Unlock()
+		leave()
+		noAttention(t, s, got)
+		if status, body := do(t, http.MethodPost, srv.URL+"/v1/sessions/"+ls.id+"/subagents/clear", nil); status != http.StatusNoContent {
+			t.Fatalf("clear tasks = %d %s", status, body)
+		}
+		scheduledRunStaysQuiet(t, s, ls, got)
+	})
+	// scheduledRunHeld runs a scheduled run, held at the model, after your reply whose push waits for you to leave.
+	scheduledRunHeld := func(t *testing.T, held ...string) (s *appServer, srv *httptest.Server, ls *liveSession, got <-chan attentionRequest, leave func(), releases []func()) {
+		t.Helper()
+		url, releases := heldModelForEach(t, append([]string{"check the deploy"}, held...)...)
+		s, srv = newTestServerFor(t, url)
+		got = recordAttention(s, 0)
+		ls = attentionSession(t, s, true)
+		leave = watchAttention(t, ls)
+		runTurn(t, ls)
+		awaitWaitingForWatchers(t, ls)
+		if _, err := ls.submit(turnPrompt{text: "check the deploy", scheduleID: "sched-1", turnId: newTurnId()}); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Within(t, 10*time.Second, "the scheduled run to start", ls.agent.takingDirection)
+		return s, srv, ls, got, leave, releases
+	}
+	takeBack := func(t *testing.T, url, id string) {
+		t.Helper()
+		status, body := postJSON(t, url, serverapi.DirectionWithdrawRequest{Ids: []string{id}})
+		if status != http.StatusOK || !strings.Contains(string(body), id) {
+			t.Fatalf("withdraw = %d %s", status, body)
+		}
+	}
+	t.Run("taking back your direction", func(t *testing.T) {
+		s, srv, ls, got, leave, releases := scheduledRunHeld(t)
+		id, delivered := ls.agent.Steer("and check the logs")
+		if !delivered {
+			t.Fatal("the direction did not reach the scheduled run")
+		}
+		takeBack(t, srv.URL+"/v1/sessions/"+ls.id+"/direction/withdraw", id)
+		leave()
+		releases[0]()
+		waitTurnFlagCleared(t, ls)
+		noAttention(t, s, got)
+	})
+	t.Run("taking back your direction to a task", func(t *testing.T) {
+		s, srv, ls, got, leave, releases := scheduledRunHeld(t, "inspect the logs")
+		returned := make(chan struct{})
+		go func() {
+			defer close(returned)
+			if _, _, err := ls.agent.runSubagent(t.Context(), SubagentRequest{ID: "task-1", Description: "inspect the logs", Prompt: "inspect the logs"}); err != nil {
+				t.Error(err)
+			}
+		}()
+		testwait.Within(t, 10*time.Second, "the task to take direction", func() bool {
+			child := ls.agent.subagentById("task-1")
+			return child != nil && child.takingDirection()
+		})
+		id, delivered := ls.agent.DirectSubagent("task-1", "skip the vendored code")
+		if !delivered {
+			t.Fatal("the direction did not reach the task")
+		}
+		takeBack(t, srv.URL+"/v1/sessions/"+ls.id+"/subagents/task-1/direction/withdraw", id)
+		leave()
+		releases[1]()
+		<-returned
+		releases[0]()
+		waitTurnFlagCleared(t, ls)
+		noAttention(t, s, got)
+	})
+	t.Run("taking back a queued message", func(t *testing.T) {
+		s, srv, ls, got, leave, releases := scheduledRunHeld(t)
+		queued := turnPrompt{text: "and update the docs", turnId: newTurnId()}
+		if ok, err := ls.submit(queued); err != nil || !ok {
+			t.Fatalf("submit = %v, %v; want your message queued behind the scheduled run", ok, err)
+		}
+		if status, body := do(t, http.MethodDelete, srv.URL+"/v1/sessions/"+ls.id+"/queued/"+queued.turnId, nil); status != http.StatusNoContent {
+			t.Fatalf("withdraw = %d %s", status, body)
+		}
+		leave()
+		releases[0]()
+		waitTurnFlagCleared(t, ls)
+		noAttention(t, s, got)
+	})
 }
 
 // promptTask registers an idle task on ls and prompts it as the agent switcher does.
