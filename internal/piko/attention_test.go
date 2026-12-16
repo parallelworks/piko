@@ -1896,6 +1896,35 @@ func TestAttentionWhenTheMainTurnEnds(t *testing.T) {
 		}
 		noAttention(t, s, got)
 	})
+	t.Run("a turn whose archive fails pushes done", func(t *testing.T) {
+		url, release := heldModelFor(t, "fix the build")
+		s, _ := newTestServerFor(t, url)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		if _, err := ls.submit(turnPrompt{text: "fix the build", turnId: newTurnId()}); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Within(t, 10*time.Second, "your turn to start", ls.agent.takingDirection)
+		// A directory where the session's view goes fails the archive the turn's end carries out.
+		view, err := sessionViewPath(ls.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(view, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if !ls.deferArchive(archiveAgent) {
+			t.Fatal("no turn to archive the session after")
+		}
+		release()
+		if req := awaitAttention(t, got); req.Kind != attentionDone {
+			t.Fatalf("push = %+v, want done", req)
+		}
+		waitTurnFlagCleared(t, ls)
+		noAttention(t, s, got)
+		runPrompt(t, ls, turnPrompt{text: "check the deploy", scheduleID: "sched-1", turnId: newTurnId()})
+		noAttention(t, s, got)
+	})
 	t.Run("failed", func(t *testing.T) {
 		url, _, _ := failingModel(t, http.StatusBadRequest, []byte(`{"error":{"message":"the model refused"}}`))
 		s, _ := newTestServerFor(t, url)
