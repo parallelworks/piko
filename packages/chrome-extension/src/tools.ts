@@ -271,18 +271,26 @@ function nextNavigation(
         resolve()
       }
     }
-    // An abort ends this load only when it is for url, such as a download:
-    // the load that this one replaces, such as the new tab page's or one
-    // that piko canceled, aborts as this one starts.
+    // An abort can be the load that this one replaces, such as the new tab
+    // page's or one that piko canceled. It ends this one only when the tab no
+    // longer loads anything, as after a download, even one after a redirect.
     const failed = (d: Moved & { error: string }) => {
-      if (
-        d.tabId === tabId &&
-        d.frameId === 0 &&
-        (d.error !== 'net::ERR_ABORTED' || d.url === target)
-      ) {
+      if (d.tabId !== tabId || d.frameId !== 0) {
+        return
+      }
+      const fail = () => {
         stop()
         reject(new Error(pageError(d.error)))
       }
+      if (d.error !== 'net::ERR_ABORTED') {
+        fail()
+        return
+      }
+      void chrome.tabs.get(tabId).then(tab => {
+        if (tab.pendingUrl === undefined) {
+          fail()
+        }
+      }, fail)
     }
     const canceled = () => {
       stop()

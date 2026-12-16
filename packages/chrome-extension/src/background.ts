@@ -17,7 +17,7 @@ import {
 } from './groups'
 import type { IndicatorCommand, PopupState, WorkerRequest } from './messages'
 import { notifyState, sessionNotification } from './notify'
-import type { Incoming, SessionState } from './protocol'
+import type { Incoming, SessionState, ToolUseMessage } from './protocol'
 import { type Session, Sessions } from './sessions'
 import { runTool, SiteChanged } from './tools'
 
@@ -29,10 +29,16 @@ const loaded = sessions.load()
 // Each session's messages run one at a time, so parallel tool calls don't each
 // open a group or load into the same new tab.
 const queues = new Map<string, Promise<void>>()
-// The calls that run, by piko connection and call, so piko can cancel one.
+// The calls that wait or run, by piko connection and call, so piko can cancel
+// one before it reaches the front of its session's queue.
 const running = new Map<string, AbortController>()
 const connection = new HelperConnection(
-  msg => enqueue('session' in msg ? msg.session : '', () => handle(msg)),
+  msg => {
+    if (msg.type === 'tool_use') {
+      running.set(callKey(msg), new AbortController())
+    }
+    enqueue('session' in msg ? msg.session : '', () => handle(msg))
+  },
   describeBrowser,
   // Every piko reached the extension through the helper.
   () => enqueue('', () => showStopped(sessions.stop(() => true)))
@@ -45,6 +51,10 @@ chrome.alarms.onAlarm.addListener(alarm => {
     connection.connect()
   }
 })
+
+function callKey(msg: { client: number; id: string }): string {
+  return `${msg.client}:${msg.id}`
+}
 
 function enqueue(key: string, work: () => Promise<void>): void {
   const run = (queues.get(key) ?? loaded).then(work).catch(console.error)
@@ -69,48 +79,46 @@ async function handle(msg: Incoming): Promise<void> {
     case 'session_end':
       await endSession(msg.session, msg.reason)
       return
-    case 'tool_use': {
-      const reply = {
-        type: 'tool_result',
-        client: msg.client,
-        id: msg.id,
-      } as const
-      const call = `${msg.client}:${msg.id}`
-      const abort = new AbortController()
-      running.set(call, abort)
-      try {
-        // A tool fails closed if the browser refuses the rules.
-        const { result, tab } = await runTool(msg, {
-          sessions,
-          syncBlocking: rebuildBlocking,
-          signal: abort.signal,
-        })
-        connection.send({
-          ...reply,
-          result: result ?? null,
-          ...(tab && { tab }),
-        })
-      } catch (e) {
-        if (e instanceof SiteChanged) {
-          const { message: error, code, tabId, host } = e
-          connection.send({ ...reply, error, code, tabId, host })
-        } else {
-          const error = e instanceof Error ? e.message : String(e)
-          connection.send({ ...reply, error })
-        }
-      } finally {
-        running.delete(call)
-      }
+    case 'tool_use':
+      await runCall(msg)
       return
-    }
     case 'cancel':
-      running.get(`${msg.client}:${msg.id}`)?.abort()
+      running.get(callKey(msg))?.abort()
       return
     case 'client_closed':
       await showStopped(sessions.stop(s => s.client === msg.client))
       return
     case 'helper':
       return
+  }
+}
+
+/** Runs a tool call and sends piko its result, unless piko canceled it first. */
+async function runCall(msg: ToolUseMessage): Promise<void> {
+  const reply = { type: 'tool_result', client: msg.client, id: msg.id } as const
+  const call = callKey(msg)
+  const abort = running.get(call) ?? new AbortController()
+  try {
+    if (abort.signal.aborted) {
+      throw new Error('piko canceled the call.')
+    }
+    // A tool fails closed if the browser refuses the rules.
+    const { result, tab } = await runTool(msg, {
+      sessions,
+      syncBlocking: rebuildBlocking,
+      signal: abort.signal,
+    })
+    connection.send({ ...reply, result: result ?? null, ...(tab && { tab }) })
+  } catch (e) {
+    if (e instanceof SiteChanged) {
+      const { message: error, code, tabId, host } = e
+      connection.send({ ...reply, error, code, tabId, host })
+    } else {
+      const error = e instanceof Error ? e.message : String(e)
+      connection.send({ ...reply, error })
+    }
+  } finally {
+    running.delete(call)
   }
 }
 

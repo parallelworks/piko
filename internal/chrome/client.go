@@ -78,7 +78,13 @@ func (c *Client) Call(ctx context.Context, s Session, call ToolCall) (Result, er
 	case m := <-answer:
 		return m.answer()
 	case <-cn.closed:
-		return Result{}, ErrClosed
+		// The reader hands over an answer before it closes, and select picks at random when both are ready.
+		select {
+		case m := <-answer:
+			return m.answer()
+		default:
+			return Result{}, ErrClosed
+		}
 	case <-ctx.Done():
 		if msg, err := marshal(cancelMessage{Type: "cancel", ID: id}); err == nil {
 			_ = cn.write(msg)

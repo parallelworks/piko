@@ -264,6 +264,19 @@ describe.skipIf(!CI && !existsSync(chromePath))(
         if (req.url === '/hang') {
           return
         }
+        if (req.url === '/to-file') {
+          res.writeHead(302, { location: '/file.txt' })
+          res.end()
+          return
+        }
+        if (req.url === '/file.txt') {
+          res.writeHead(200, {
+            'content-type': 'text/plain',
+            'content-disposition': 'attachment; filename="file.txt"',
+          })
+          res.end('file')
+          return
+        }
         if (req.url === '/to-denied') {
           res.writeHead(302, {
             location: `http://localhost:${port}/page2.html`,
@@ -473,11 +486,45 @@ describe.skipIf(!CI && !existsSync(chromePath))(
       expect(back.tab).toMatchObject({ url: `${site}/index.html` })
     })
 
+    it('never runs a call that piko canceled while it waited in the queue', async () => {
+      const navigate = (id: string, url: string) =>
+        piko.send({
+          type: 'tool_use',
+          client: 1,
+          id,
+          session: 's1',
+          tool: 'BrowserNavigate',
+          input: { url },
+          tabId: pageTab,
+          site: '127.0.0.1',
+        })
+      navigate('6c', `${site}/hang`)
+      navigate('6d', `${site}/page2.html`)
+      piko.send({ type: 'cancel', client: 1, id: '6d' })
+      piko.send({ type: 'cancel', client: 1, id: '6c' })
+      for (const id of ['6c', '6d']) {
+        expect(
+          (await piko.next(m => m.type === 'tool_result' && m.id === id)).error
+        ).toBe('piko canceled the call.')
+      }
+      expect(
+        await inWorker(`chrome.tabs.get(${pageTab}).then(t => t.url)`)
+      ).not.toBe(`${site}/page2.html`)
+      const back = await piko.tool(
+        's1',
+        '6e',
+        'BrowserNavigate',
+        { url: `${site}/index.html` },
+        { tabId: pageTab, site: '127.0.0.1' }
+      )
+      expect(back.tab).toMatchObject({ url: `${site}/index.html` })
+    })
+
     it('lists the page that a tab shows, not one that it still loads', async () => {
       await inWorker(
         `chrome.tabs.update(${pageTab}, { url: '${site}/hang' }).then(() => null)`
       )
-      const tabs = await piko.tool('s1', '6c', 'BrowserTabs')
+      const tabs = await piko.tool('s1', '6f', 'BrowserTabs')
       expect(tabs.result).toContainEqual(
         expect.objectContaining({
           tabId: pageTab,
@@ -487,11 +534,22 @@ describe.skipIf(!CI && !existsSync(chromePath))(
       )
       await piko.tool(
         's1',
-        '6d',
+        '6g',
         'BrowserNavigate',
         { url: `${site}/index.html` },
         { tabId: pageTab, site: '127.0.0.1' }
       )
+    })
+
+    it('ends a load that a redirect turns into a download', async () => {
+      const load = await piko.tool(
+        's1',
+        '6h',
+        'BrowserNavigate',
+        { url: `${site}/to-file` },
+        { tabId: pageTab, site: '127.0.0.1' }
+      )
+      expect(load.error).toBe("The page didn't load: net::ERR_ABORTED.")
     })
 
     it("sends Stop on the page's indicator to piko", async () => {

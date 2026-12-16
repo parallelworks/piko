@@ -2,6 +2,7 @@ package piko
 
 import (
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/parallelworks/piko/internal/testwait"
@@ -85,4 +86,19 @@ func TestClearClosesTheSessionsTabsAndArchiveLeavesThem(t *testing.T) {
 	testwait.For(t, "the browser hears of the archive", func() bool { return len(x.messages("session_end")) == 2 })
 	ends = x.messages("session_end")
 	assert.Equal(t, []any{newId, "leave"}, []any{ends[1]["session"], ends[1]["reason"]})
+}
+
+func TestBrowserHelperRegistrationRetriesAfterAFailure(t *testing.T) {
+	calls := 0
+	register := untilSuccess(func() error {
+		calls++
+		if calls == 1 {
+			return errors.New("disk full")
+		}
+		return nil
+	})
+	require.Error(t, register())
+	require.NoError(t, register())
+	require.NoError(t, register())
+	assert.Equal(t, 2, calls, "a registration that worked doesn't run again")
 }

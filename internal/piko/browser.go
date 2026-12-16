@@ -15,8 +15,9 @@ import (
 // browserService links the daemon to the browser extension. Every session with the browser tools shares it.
 type browserService struct {
 	client *chrome.Client
-	// register makes this computer's browsers start this piko's helper when the extension connects. It runs once for
-	// each daemon, at the first session that turns the tools on, so the extension can connect before the first call.
+	// register makes this computer's browsers start this piko's helper when the extension connects. It runs at the
+	// first session that turns the tools on, so the extension can connect before the first call, and at each call
+	// until it works.
 	register func() error
 	// follow starts keeping the extension's view of the sessions current, once for each daemon.
 	follow func()
@@ -25,8 +26,24 @@ type browserService struct {
 func newBrowserService(s *appServer) *browserService {
 	return &browserService{
 		client:   chrome.NewClient(browserHelperDirs(), hostKey(), s.stopFromBrowser),
-		register: sync.OnceValue(registerBrowserHelper),
+		register: untilSuccess(registerBrowserHelper),
 		follow:   sync.OnceFunc(func() { go s.followBrowserSessions() }),
+	}
+}
+
+// untilSuccess runs f at each call until it succeeds once, so a failure the user fixes needs no daemon restart.
+func untilSuccess(f func() error) func() error {
+	var mu sync.Mutex
+	done := false
+	return func() error {
+		mu.Lock()
+		defer mu.Unlock()
+		if done {
+			return nil
+		}
+		err := f()
+		done = err == nil
+		return err
 	}
 }
 
