@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"net/http"
@@ -146,11 +147,15 @@ func (a *Agent) SaveTextAttachment(text string) (tui.TextAttachment, error) {
 }
 
 func writeNewFile(path string, data []byte) error {
+	return writeNewFileFrom(path, bytes.NewReader(data))
+}
+
+func writeNewFileFrom(path string, r io.Reader) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
-	_, err = f.Write(data)
+	_, err = io.Copy(f, r)
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}
@@ -549,15 +554,21 @@ func copySessionAttachments(cache, parent, fork string, keep branchAttachments) 
 		if cache != "code-images" && os.Link(from, to) == nil {
 			continue
 		}
-		data, err := os.ReadFile(from)
-		if err != nil {
-			return "", "", err
-		}
-		if err := writeNewFile(to, data); err != nil {
+		if err := copyNewFile(from, to); err != nil {
 			return "", "", err
 		}
 	}
 	return src, dst, nil
+}
+
+// copyNewFile streams from into a new file at to, so an attached file is never held in memory whole.
+func copyNewFile(from, to string) error {
+	src, err := os.Open(from)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	return writeNewFileFrom(to, src)
 }
 
 // rebasePastes points msg's paths under fromDir at toDir and reports whether any moved, leaving a prompt's typed text alone.
