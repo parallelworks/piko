@@ -1853,6 +1853,32 @@ func TestAttentionWhenTheMainTurnEnds(t *testing.T) {
 		}
 		noAttention(t, s, got)
 	})
+	t.Run("a scheduled run you direct as you take the direction back reads it and pushes done", func(t *testing.T) {
+		url, release := heldModel(t)
+		s, _ := newTestServerFor(t, url)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		if _, err := ls.submit(turnPrompt{text: "check the deploy", scheduleID: "sched-1", turnId: newTurnId()}); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Within(t, 10*time.Second, "the scheduled run to take direction", ls.agent.takingDirection)
+		id, delivered := ls.agent.Steer("and check the logs")
+		if !delivered {
+			t.Fatal("the direction did not reach the scheduled run")
+		}
+		awaitTaking, taken := holdTakingUsersWork(t, ls)
+		release()
+		awaitTaking()
+		if withdrawn := ls.agent.withdrawUserNotes([]string{id}); len(withdrawn) > 0 {
+			t.Fatal("direction the run had counted as read was taken back")
+		}
+		taken()
+		waitTurnFlagCleared(t, ls)
+		if req := awaitAttention(t, got); req.Kind != attentionDone {
+			t.Fatalf("push = %+v, want the run you directed done", req)
+		}
+		noAttention(t, s, got)
+	})
 	t.Run("failed", func(t *testing.T) {
 		url, _, _ := failingModel(t, http.StatusBadRequest, []byte(`{"error":{"message":"the model refused"}}`))
 		s, _ := newTestServerFor(t, url)

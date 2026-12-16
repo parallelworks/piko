@@ -363,6 +363,8 @@ type Agent struct {
 	// pendingNotes holds direction sent to this agent mid-turn, injected as user
 	// messages at the next clean model-call boundary so tool pairing stays valid.
 	pendingNotes []userNote
+	// notesClaimed is set while takePendingNotes counts the direction it is about to take, which can't be taken back meanwhile.
+	notesClaimed bool
 	noteSeq      int
 	// pendingCommandRecords holds slash-command records taken mid-turn, delivered
 	// at the turn's own boundary.
@@ -5420,6 +5422,10 @@ func (a *Agent) queueUserNote(note userNote) userNote {
 // withdrawUserNotes takes back the pending notes named, returning the ids of those the model didn't have yet.
 func (a *Agent) withdrawUserNotes(ids []string) []string {
 	a.notesMu.Lock()
+	if a.notesClaimed {
+		a.notesMu.Unlock()
+		return nil
+	}
 	var withdrawn, messages []string
 	a.pendingNotes = slices.DeleteFunc(a.pendingNotes, func(n userNote) bool {
 		if !slices.Contains(ids, n.id) {
@@ -5475,11 +5481,13 @@ func (a *Agent) deliverBetweenRequests(notes []userNote, emit turnEmitter) {
 func (a *Agent) takePendingNotes() []userNote {
 	a.notesMu.Lock()
 	// A person's direction counts once read, not as it arrives: they may take it back first. Counted while it still waits, so a
-	// push deciding meanwhile finds it either waiting or read.
+	// push deciding meanwhile finds it either waiting or read, and claimed, so what is counted is what the model reads.
 	if slices.ContainsFunc(a.pendingNotes, userNote.byPerson) {
+		a.notesClaimed = true
 		a.notesMu.Unlock()
 		a.subagentRoot().tookPersonsDirection(a)
 		a.notesMu.Lock()
+		a.notesClaimed = false
 	}
 	notes := a.pendingNotes
 	// Direction that outlived its original turn still runs at its sender's ceiling.
