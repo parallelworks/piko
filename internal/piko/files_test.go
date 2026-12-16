@@ -84,10 +84,12 @@ func TestSaveFileAttachmentRefusals(t *testing.T) {
 	require.Len(t, entries, 1, "a refused upload leaves no file behind")
 }
 
-// Uploads at once share the session's room, so together they never pass its quota.
+// Uploads at once share the session's room, so together they never pass its quota, even through a second agent the
+// daemon runs on the session, as when it adopts an evicted session again.
 func TestSaveFileAttachmentSharesTheQuotaAcrossUploads(t *testing.T) {
 	setTestHome(t)
 	a := &Agent{sessionId: NewSessionId()}
+	other := &Agent{sessionId: a.sessionId}
 	held, err := appdirs.CacheFile("code-files", a.sessionId, "file-1-big.mov")
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(held, nil, 0o600))
@@ -101,7 +103,7 @@ func TestSaveFileAttachmentSharesTheQuotaAcrossUploads(t *testing.T) {
 	}()
 	_, err = sending.Write([]byte("1"))
 	require.NoError(t, err)
-	second, err := a.SaveFileAttachment("second.mov", strings.NewReader("12345"))
+	second, err := other.SaveFileAttachment("second.mov", strings.NewReader("12345"))
 	require.NoError(t, err)
 	_, err = sending.Write([]byte("234567890"))
 	require.NoError(t, err)
@@ -119,6 +121,36 @@ func TestSaveFileAttachmentSharesTheQuotaAcrossUploads(t *testing.T) {
 	}
 	assert.Equal(t, int64(maxSessionFileBytes-10+5), total)
 	assert.FileExists(t, second.Path)
+}
+
+// An upload under way when /clear moves its agent to a new session stays held to the session it arrives in.
+func TestSaveFileAttachmentKeepsItsSessionsQuotaAcrossAClear(t *testing.T) {
+	setTestHome(t)
+	a := &Agent{sessionId: NewSessionId()}
+	cleared := a.sessionId
+	held, err := appdirs.CacheFile("code-files", cleared, "file-1-big.mov")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(held, nil, 0o600))
+	require.NoError(t, os.Truncate(held, maxSessionFileBytes-10))
+
+	body, sending := io.Pipe()
+	first := make(chan error, 1)
+	go func() {
+		_, err := a.SaveFileAttachment("first.mov", body)
+		first <- err
+	}()
+	_, err = sending.Write([]byte("1"))
+	require.NoError(t, err)
+	a.sessionId = NewSessionId()
+	_, err = a.SaveFileAttachment("fresh.mov", strings.NewReader("12345"))
+	require.NoError(t, err)
+	_, err = sending.Write([]byte("2345678901"))
+	require.NoError(t, err)
+	require.NoError(t, sending.Close())
+	require.ErrorIs(t, <-first, errFileQuota, "the cleared session's files stay within its quota")
+	entries, err := os.ReadDir(filepath.Dir(held))
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
 }
 
 // Files arriving at once hold only what they have written, so small ones never crowd each other out.

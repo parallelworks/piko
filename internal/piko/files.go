@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -70,9 +71,23 @@ func attachedFileName(name string) string {
 	return stem[:end] + ext
 }
 
+// attachedFileRoom is what one session's files hold while files arrive into it, counting what each has written.
+type attachedFileRoom struct {
+	dir     string
+	held    int64
+	writing map[string]int64
+}
+
+// attachedFileRooms is keyed by session folder, not kept on an agent: /clear moves an agent to a new session
+// mid-upload, and a session adopted again after eviction gets a second agent. Its lock also numbers the files.
+var attachedFileRooms = struct {
+	sync.Mutex
+	rooms map[string]*attachedFileRoom
+}{rooms: map[string]*attachedFileRoom{}}
+
 // attachedFileUpload is a file arriving under its partial name.
 type attachedFileUpload struct {
-	a       *Agent
+	room    *attachedFileRoom
 	f       *os.File
 	partial string
 	saved   string
@@ -80,15 +95,14 @@ type attachedFileUpload struct {
 
 // Write counts p against the session's quota before writing it, so files arriving at once share the room.
 func (up *attachedFileUpload) Write(p []byte) (int, error) {
-	a := up.a
-	a.fileMu.Lock()
-	if a.fileHeld+int64(len(p)) > maxSessionFileBytes {
-		a.fileMu.Unlock()
+	attachedFileRooms.Lock()
+	if up.room.held+int64(len(p)) > maxSessionFileBytes {
+		attachedFileRooms.Unlock()
 		return 0, errFileQuota
 	}
-	a.fileHeld += int64(len(p))
-	a.fileUploads[up.partial] += int64(len(p))
-	a.fileMu.Unlock()
+	up.room.held += int64(len(p))
+	up.room.writing[up.partial] += int64(len(p))
+	attachedFileRooms.Unlock()
 	return up.f.Write(p)
 }
 
@@ -127,7 +141,7 @@ func (a *Agent) SaveFileAttachment(name string, body io.Reader) (serverapi.FileU
 	case n > serverapi.MaxFileBytes:
 		err = errFileTooLarge
 	}
-	if err := a.finishAttachedFile(up, err); err != nil {
+	if err := up.finish(err); err != nil {
 		return serverapi.FileUploadResponse{}, err
 	}
 	return serverapi.FileUploadResponse{Path: up.saved, Bytes: n}, nil
@@ -135,12 +149,16 @@ func (a *Agent) SaveFileAttachment(name string, body io.Reader) (serverapi.FileU
 
 // reserveAttachedFile creates the session's next file under its partial name and measures what the session's files hold.
 func (a *Agent) reserveAttachedFile(name string) (*attachedFileUpload, error) {
-	a.fileMu.Lock()
-	defer a.fileMu.Unlock()
 	session := a.pasteSession()
 	dir, err := appdirs.CachePath("code-files", session)
 	if err != nil {
 		return nil, err
+	}
+	attachedFileRooms.Lock()
+	defer attachedFileRooms.Unlock()
+	room := attachedFileRooms.rooms[dir]
+	if room == nil {
+		room = &attachedFileRoom{dir: dir, writing: map[string]int64{}}
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -161,7 +179,7 @@ func (a *Agent) reserveAttachedFile(name string) (*attachedFileUpload, error) {
 			continue
 		}
 		file := filepath.Join(dir, e.Name())
-		_, arriving := a.fileUploads[file]
+		_, arriving := room.writing[file]
 		// Every upload ends within FileUploadTimeout, so an older partial file is what a stopped daemon left.
 		if partial && !arriving && time.Since(info.ModTime()) > serverapi.FileUploadTimeout {
 			_ = os.Remove(file)
@@ -174,7 +192,7 @@ func (a *Agent) reserveAttachedFile(name string) (*attachedFileUpload, error) {
 			held += info.Size()
 		}
 	}
-	for _, written := range a.fileUploads {
+	for _, written := range room.writing {
 		held += written
 	}
 	if held >= maxSessionFileBytes {
@@ -185,29 +203,30 @@ func (a *Agent) reserveAttachedFile(name string) (*attachedFileUpload, error) {
 	if err != nil {
 		return nil, err
 	}
-	up := &attachedFileUpload{a: a, partial: filepath.Join(dir, "."+base+".part"), saved: saved}
+	up := &attachedFileUpload{room: room, partial: filepath.Join(dir, "."+base+".part"), saved: saved}
 	if up.f, err = os.OpenFile(up.partial, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600); err != nil {
 		return nil, err
 	}
-	if a.fileUploads == nil {
-		a.fileUploads = map[string]int64{}
-	}
-	a.fileUploads[up.partial] = 0
-	a.fileHeld = held
+	room.held = held
+	room.writing[up.partial] = 0
+	attachedFileRooms.rooms[dir] = room
 	return up, nil
 }
 
-// finishAttachedFile gives a whole file the name its message will use, or removes what arrived of one refused.
-func (a *Agent) finishAttachedFile(up *attachedFileUpload, err error) error {
-	a.fileMu.Lock()
-	defer a.fileMu.Unlock()
+// finish gives a whole file the name its message will use, or removes what arrived of one refused.
+func (up *attachedFileUpload) finish(err error) error {
+	attachedFileRooms.Lock()
+	defer attachedFileRooms.Unlock()
 	if err == nil {
 		err = os.Rename(up.partial, up.saved)
 	}
 	if err != nil {
 		_ = os.Remove(up.partial)
-		a.fileHeld -= a.fileUploads[up.partial]
+		up.room.held -= up.room.writing[up.partial]
 	}
-	delete(a.fileUploads, up.partial)
+	delete(up.room.writing, up.partial)
+	if len(up.room.writing) == 0 {
+		delete(attachedFileRooms.rooms, up.room.dir)
+	}
 	return err
 }
