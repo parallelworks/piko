@@ -3,8 +3,12 @@ import { useState } from 'react'
 import type { useFormatter } from 'use-intl'
 import { billsAllocation } from './allocations'
 import type { Schemas } from './apiClient'
-import { slashAction } from './command'
 import type { PwCodeApi } from './createPwCodeApi'
+import {
+  BUILT_IN_SKILLS,
+  DAEMON_COMMANDS,
+  DAEMON_PROMPT_COMMANDS,
+} from './daemonCommands'
 import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
 import { startWireMode } from './permissions'
 import {
@@ -24,6 +28,46 @@ import type { PwCodeStartControls } from './startSession'
 
 type Translate = PwCodeTranslator<'agents'>
 type ListFormat = Pick<ReturnType<typeof useFormatter>, 'list'>
+
+// Go's unicode.IsSpace, which the daemon splits a command from its words on: \s without U+FEFF, and with U+0085.
+const GO_SPACE =
+  '\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000'
+const INVOCATION = new RegExp(`^[${GO_SPACE}]*\\/([^${GO_SPACE}]+)([\\s\\S]*)$`)
+const COMMAND_NAME = /^[\w:-]+$/
+
+const REFUSED_COMMANDS = new Set(DAEMON_COMMANDS)
+
+/** What a new sandbox's session runs as a command: /loop and the skills compiled into piko. */
+const SANDBOX_COMMANDS = [...DAEMON_PROMPT_COMMANDS, ...BUILT_IN_SKILLS]
+
+/** Why a new sandbox's session would refuse a prompt as its first message, said only once its pod runs. */
+export function sandboxPromptRefusal(
+  prompt: string,
+  t: Translate
+): string | undefined {
+  const sent = INVOCATION.exec(prompt)
+  const name = sent?.[1] ?? ''
+  if (!(COMMAND_NAME.test(name) || name.startsWith('mcp__'))) {
+    return undefined
+  }
+  const command = `/${name}`
+  if (REFUSED_COMMANDS.has(name)) {
+    return t('start.sandboxNoCommand', { command })
+  }
+  if (!SANDBOX_COMMANDS.includes(name)) {
+    return t('start.sandboxUnsupportedCommand', { command })
+  }
+  const rest = sent?.[2] ?? ''
+  const next = INVOCATION.exec(rest)?.[1]
+  if (next !== undefined && SANDBOX_COMMANDS.includes(next)) {
+    return t('start.sandboxSecondCommand', { command, next: `/${next}` })
+  }
+  // A session the platform starts is driven remotely, and the daemon runs no shell given to a command remotely.
+  if (rest.includes('!`') || rest.includes('```!')) {
+    return t('start.sandboxNoShell', { command })
+  }
+  return undefined
+}
 
 /** A namespace picked for a new sandbox, and the size it starts at. */
 export interface PwCodeSandboxChoice extends PwCodeSandboxTarget {
@@ -92,10 +136,9 @@ export function useSandboxStart({
       setRefusal(t('start.sandboxNoImages'))
       return false
     }
-    // The daemon refuses a command as a session's first message, which a sandbox would only say once its pod runs.
-    const command = slashAction(session.prompt, {})
-    if (command.kind !== 'message') {
-      setRefusal(t('start.sandboxNoCommand', { command: `/${command.kind}` }))
+    const promptRefusal = sandboxPromptRefusal(session.prompt, t)
+    if (promptRefusal) {
+      setRefusal(promptRefusal)
       return false
     }
     if (!session.model?.includes('/')) {

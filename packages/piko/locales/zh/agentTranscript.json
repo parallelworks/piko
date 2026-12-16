@@ -237,5 +237,8 @@
   "replyActions": {
     "selectText": "选择文本",
     "text": "消息文本"
+  },
+  "messageActions": {
+    "title": "消息"
   }
 }

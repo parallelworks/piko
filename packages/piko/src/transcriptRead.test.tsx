@@ -312,7 +312,7 @@ describe('a transcript read from a machine that reads history a page at a time',
     expect(again).toBe(first)
     expect(first).toEqual({ start: 400, items: items(400, 800) })
     expect(told).toHaveBeenCalledExactlyOnceWith({ type: 'page', page: first })
-    await history.loadPage()
+    expect(await history.loadPage()).toEqual({ start: 0, items: items(0, 400) })
     expect(history.start()).toBe(0)
     expect(await history.loadPage()).toBeNull()
     expect(machine.asked('/history')).toEqual([

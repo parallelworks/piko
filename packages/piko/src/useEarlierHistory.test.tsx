@@ -62,6 +62,48 @@ describe('a long session read from its end', () => {
     expect(asked('history')).toEqual([{ before: '10', prefix: 'e0:10' }])
   })
 
+  it('names the rows of each page by the replies their items name, the half of a reply above a page start apart, and by place where an older pw named none', async () => {
+    const asked = (i: number): PwCodeHistoryItem => ({
+      kind: 'user',
+      text: `ask ${i}`,
+      messageId: `msg_${i}`,
+      replyId: `msg_${i}`,
+    })
+    const answered = (i: number, reply: number): PwCodeHistoryItem => ({
+      kind: 'assistant',
+      text: `answer ${i}`,
+      replyId: `msg_${reply}`,
+    })
+    const history: PwCodeHistoryItem[] = [
+      ...talk(2),
+      asked(2),
+      answered(3, 2),
+      answered(4, 2),
+      asked(5),
+      answered(6, 5),
+      answered(7, 5),
+    ]
+    const { host } = pagedHost(history, { tail: 4, page: 3 })
+    const open = await opened(openSession(host))
+    expect(ids(open)).toEqual(['a:msg_2', 'u:msg_5', 'a:msg_5'])
+    const end = conversation(open).messages
+
+    act(() => conversation(open).earlier.onReachStart?.())
+    await waitFor(() => expect(ids(open)).toHaveLength(6))
+    act(() => conversation(open).earlier.onReachStart?.())
+    await waitFor(() => expect(ids(open)).toHaveLength(7))
+    expect(ids(open)).toEqual([
+      'h-u-0',
+      'h-a-1',
+      'u:msg_2',
+      'a:msg_2~',
+      'a:msg_2',
+      'u:msg_5',
+      'a:msg_5',
+    ])
+    end.forEach((m, i) => expect(conversation(open).messages[4 + i]).toBe(m))
+  })
+
   it('reads the end again from where it starts after a gap in the feed, keeping the pages above it', async () => {
     const { host, asked } = pagedHost(talk(14), { tail: 4, page: 3 })
     const open = await opened(openSession(host))

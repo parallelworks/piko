@@ -408,6 +408,31 @@ func TestSteeredPasteReachesWatchersAsTyped(t *testing.T) {
 	assert.Equal(t, []tui.PasteView{{Placeholder: "[Pasted text #1 +2 lines]", Id: 1, Lines: 2, Bytes: 4, Inline: true, Text: "a\nb\n"}}, handed[0].Pastes)
 }
 
+// A watcher shown a note as it was handed over, and one reading the history after, name it alike.
+func TestASteeredNoteIsNamedOnTheFeedAsInTheHistory(t *testing.T) {
+	s, _ := newTestServer(t)
+	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}, false, false)
+	require.NoError(t, err)
+	ls.agent.queueUserNote(userNote{text: "and the tests"})
+	ls.agent.deliverPendingUserNotes(turnEmitter{onUserNote: func(n userNote) {
+		ls.handleTurnMessage(ls.agent.userNoteEvent(n), "t1")
+	}})
+
+	ls.mu.Lock()
+	var named []string
+	for _, ev := range ls.events {
+		if ev.Type == serverapi.EventUserNote {
+			named = append(named, ev.MessageId)
+		}
+	}
+	ls.mu.Unlock()
+	users := userItems(ls.agent.ConversationHistory())
+	require.Len(t, users, 1)
+	require.Len(t, named, 1)
+	assert.NotEmpty(t, named[0])
+	assert.Equal(t, named[0], users[0].MessageId)
+}
+
 // A web paste is held to the same checks as a web message: a session running
 // above the remote ceiling takes pastes only from the machine hosting it.
 func TestRemotePasteUploadIsHeldToTheRemoteCeiling(t *testing.T) {

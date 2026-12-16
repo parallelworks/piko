@@ -332,8 +332,8 @@ func (ls *liveSession) resetGoalOutage() {
 // emitGoal records as well as sends, and from one place so the two cannot
 // diverge: a window attaching later rebuilds the same steps a live one was shown.
 func (ls *liveSession) emitGoal(progress serverapi.GoalProgress) {
-	ls.agent.recordGoalProgress(progress)
-	ls.emit(serverapi.StreamEvent{Type: serverapi.EventGoal, Goal: &progress})
+	replyId := ls.agent.recordGoalProgress(progress)
+	ls.emit(serverapi.StreamEvent{Type: serverapi.EventGoal, Goal: &progress, ReplyId: replyId})
 }
 
 // goalCheckArmed reports whether this check is still the one the session is

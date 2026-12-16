@@ -223,6 +223,8 @@ func TestDisplayHistoryServesTheAnnouncedPromptUntilClaudeReadsIt(t *testing.T) 
 			} else {
 				require.Equal(t, announced.TurnId, users[0].TurnId)
 			}
+			require.Equal(t, []string{echoedMessageId(t, ls)}, userMessageIds(detail.History))
+			require.Equal(t, userMessageIds(detail.History), userReplyIds(detail.History), "the announced prompt opens its own reply")
 
 			ls.interrupt()
 			ended := await("error")
@@ -233,6 +235,7 @@ func TestDisplayHistoryServesTheAnnouncedPromptUntilClaudeReadsIt(t *testing.T) 
 			require.Empty(t, detail.TurnId)
 			if read {
 				require.Equal(t, []string{"thats merged."}, userTexts(detail.History))
+				require.Equal(t, []string{echoedMessageId(t, ls)}, userMessageIds(detail.History))
 			} else {
 				require.Empty(t, userTexts(detail.History), "a prompt stopped before Claude read it is not kept")
 			}
@@ -262,12 +265,84 @@ func TestDisplayHistoryServesAStagedPromptOnce(t *testing.T) {
 	require.NoError(t, err)
 	require.GreaterOrEqual(t, detail.LastSeq, announced.Seq)
 	require.Equal(t, []string{"thats merged."}, userTexts(detail.History))
+	require.Equal(t, []string{echoedMessageId(t, ls)}, userMessageIds(detail.History))
 
 	open()
 	awaitTurnsSettled(t, ls)
 	detail, err = ls.server.sessionDetail(ls.id)
 	require.NoError(t, err)
 	require.Equal(t, []string{"thats merged."}, userTexts(detail.History))
+	require.Equal(t, []string{echoedMessageId(t, ls)}, userMessageIds(detail.History))
+}
+
+// An image sent without words is the turn's message, which watchers see named as the history names it.
+func TestAnImageSentAloneIsTheTurnsMessage(t *testing.T) {
+	_, ls := workflowRig(t, "native", func(workflowRequest) workflowReply { return workflowReply{Text: "a cat"} })
+	image := ImageAttachment{Placeholder: "[Image #1]", Mime: "image/png", Data: []byte("fakepng")}
+	if _, err := ls.submit(turnPrompt{images: []ImageAttachment{image}}); err != nil {
+		t.Fatal(err)
+	}
+	awaitTurnsSettled(t, ls)
+
+	ls.mu.Lock()
+	var opened []string
+	for _, ev := range ls.events {
+		if ev.Type == serverapi.EventUserMessage || ev.Type == serverapi.EventTurnStart {
+			opened = append(opened, ev.Type)
+		}
+	}
+	ls.mu.Unlock()
+	require.Equal(t, []string{serverapi.EventUserMessage}, opened)
+	detail, err := ls.server.sessionDetail(ls.id)
+	require.NoError(t, err)
+	require.Equal(t, []string{echoedMessageId(t, ls)}, userMessageIds(detail.History))
+}
+
+// echoedMessageId is what the turn's user_message named its prompt.
+func echoedMessageId(t *testing.T, ls *liveSession) string {
+	t.Helper()
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	for _, ev := range ls.events {
+		if ev.Type == serverapi.EventUserMessage {
+			require.NotEmpty(t, ev.MessageId)
+			return ev.MessageId
+		}
+	}
+	t.Fatal("the turn echoed no user_message")
+	return ""
+}
+
+func userReplyIds(items []serverapi.HistoryItem) []string {
+	var ids []string
+	for _, item := range items {
+		if item.Kind == "user" {
+			ids = append(ids, item.ReplyId)
+		}
+	}
+	return ids
+}
+
+func userMessageIds(items []serverapi.HistoryItem) []string {
+	var ids []string
+	for _, item := range items {
+		if item.Kind == "user" {
+			ids = append(ids, item.MessageId)
+		}
+	}
+	return ids
+}
+
+// A prompt the turn kept out of the conversation reads back named as its user_message named it.
+func TestDisplayHistoryNamesADroppedPromptAsItsEcho(t *testing.T) {
+	ctx := withPromptMessageId(t.Context(), "msg_typed")
+	a := &Agent{}
+	a.recordDroppedPrompt(ctx, "typed", "", nil, nil)
+	require.Equal(t, []string{"msg_typed"}, userMessageIds(messagesToHistory(a.snapshotTranscript(), nil)))
+
+	child := &Agent{parentRoot: a}
+	child.recordDroppedPrompt(ctx, "the main session's task", "", nil, nil)
+	require.Equal(t, []string{""}, userMessageIds(messagesToHistory(child.snapshotTranscript(), nil)), "the main session's prompt names no message of a child's")
 }
 
 func TestDisplayHistoryRejectedTurnStaysBeforeLaterMessages(t *testing.T) {
@@ -450,7 +525,7 @@ func TestDisplayHistoryCompactedRewindDropsProviderTurnsWithTrailingErrors(t *te
 
 			_, err = a.Rewind(t.Context(), checkpointFor(t, a, "kept accepted prompt"), serverapi.RewindConversation)
 			require.NoError(t, err)
-			expected = append(expected, serverapi.HistoryItem{Kind: "compaction", Text: "summary"})
+			expected = append(expected, serverapi.HistoryItem{Kind: "compaction", Text: "summary", ReplyId: expected[len(expected)-1].ReplyId})
 			requireDisplayHistoryRefetch(t, a, expected)
 			_, messages, _, err = LoadSession(a.SessionId())
 			require.NoError(t, err)
@@ -474,7 +549,7 @@ func TestDisplayHistoryCompactedRewindKeepsNewRejectedTurnOnce(t *testing.T) {
 	a.SeedSessionHeader(header)
 	rejectedDisplayTurn(t, a)
 	rejected := a.ConversationHistory()[len(expected):]
-	expected = append(expected, serverapi.HistoryItem{Kind: "compaction", Text: "summary"})
+	expected = append(expected, serverapi.HistoryItem{Kind: "compaction", Text: "summary", ReplyId: expected[len(expected)-1].ReplyId})
 	expected = append(expected, rejected...)
 	t.Setenv("PW_CLAUDE_CONTEXT_ERROR", "")
 	_, err = a.RunTurn(t.Context(), "accepted after rejected turn")
@@ -523,11 +598,14 @@ func TestDisplayHistoryRecapFollowsTranscriptTail(t *testing.T) {
 			expected := a.ConversationHistory()
 			require.Equal(t, "error", expected[len(expected)-2].Kind)
 			require.Equal(t, "turn_end", expected[len(expected)-1].Kind)
-			require.True(t, a.recordRecap("a recap after the error", a.SessionId(), len(a.snapshotMessages())))
-			expected = append(expected, serverapi.HistoryItem{Kind: "recap", Text: "a recap after the error"})
+			replyId, ok := a.recordRecap("a recap after the error", a.SessionId(), len(a.snapshotMessages()))
+			require.True(t, ok)
+			require.Equal(t, expected[len(expected)-1].ReplyId, replyId, "the recap names the reply its record is in")
+			expected = append(expected, serverapi.HistoryItem{Kind: "recap", Text: "a recap after the error", ReplyId: replyId})
 			require.Equal(t, expected, a.ConversationHistory())
 			requireDisplayHistoryRefetch(t, a, expected)
-			require.False(t, a.recordRecap("a duplicate recap", a.SessionId(), len(a.snapshotMessages())))
+			_, ok = a.recordRecap("a duplicate recap", a.SessionId(), len(a.snapshotMessages()))
+			require.False(t, ok)
 			for _, message := range a.snapshotMessages() {
 				require.Empty(t, messageRecap(message))
 				require.Empty(t, messageDisplayKind(message))

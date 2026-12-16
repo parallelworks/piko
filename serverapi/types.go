@@ -347,7 +347,8 @@ type HistoryItem struct {
 	ToolName string         `json:"toolName,omitempty"`
 	ToolArgs string         `json:"toolArgs,omitempty"`
 	FromMain bool           `json:"fromMain,omitempty"`
-	TurnId   string         `json:"turnId,omitempty"`
+	// TurnId names the turn an error or a stop ended, and, on the reply still streaming at a read, the turn streaming it.
+	TurnId string `json:"turnId,omitempty"`
 	// PlanBody is a plan_view record's plan as the file reads now. The daemon
 	// resolves it because the file is on its host, not the viewer's.
 	PlanBody string `json:"planBody,omitempty"`
@@ -366,6 +367,10 @@ type HistoryItem struct {
 	DurationMs int64 `json:"durationMs,omitempty"`
 	// Scheduled is set on a user item a scheduled task sent rather than a person.
 	Scheduled *ScheduledRun `json:"scheduled,omitempty"`
+	// MessageId is set on a prompt or a steered note, as its user_message or user_note carried it.
+	MessageId string `json:"messageId,omitempty"`
+	// ReplyId is the reply the item is drawn in, as the live frames that drew it named it.
+	ReplyId string `json:"replyId,omitempty"`
 }
 
 // ScheduledRun names the scheduled task whose prompt started a turn.
@@ -441,6 +446,8 @@ type SessionDetail struct {
 	LastSeq int64 `json:"lastSeq,omitempty"`
 	// TurnId is the turn running at LastSeq, whose end the feed after it carries.
 	TurnId string `json:"turnId,omitempty"`
+	// ReplyId is the reply the feed last named at LastSeq; a frame after it that names none is drawn in that reply.
+	ReplyId string `json:"replyId,omitempty"`
 	// Goal is where the /goal loop stood at this read; state events carry it after.
 	Goal GoalStatus `json:"goal,omitzero"`
 	// AddDirs and AllowedDirs are SessionState's at this read, for a client to show before a state event arrives.
@@ -827,6 +834,13 @@ type StreamEvent struct {
 	CallId string `json:"callId,omitempty"`
 	// NoteId names the steered message a user_note or subagent_user_note reports the model read.
 	NoteId string `json:"noteId,omitempty"`
+	// MessageId is set on user_message and user_note, as the message's HistoryItem carries it.
+	MessageId string `json:"messageId,omitempty"`
+	// Before is set on a user_note, a subagent_delivered or an automatic compaction's notice as a turn begins: the
+	// MessageId of the prompt it is recorded ahead of.
+	Before string `json:"before,omitempty"`
+	// ReplyId is the reply the frame is drawn in; the turn's own frames name it only where it changes.
+	ReplyId string `json:"replyId,omitempty"`
 	// TurnId names the turn this event was drained from, matching a
 	// MessageResponse.TurnId, so a client with several attached watchers can
 	// attribute events to the message that caused them. Out-of-band events
@@ -1061,7 +1075,10 @@ type ApprovalRequest struct {
 	// to the right subagent card.
 	SubagentId string `json:"subagentId,omitempty"`
 	// CallId is the tool call a confirm or a question is for, which its decision names too.
-	CallId    string        `json:"callId,omitempty"`
+	CallId string `json:"callId,omitempty"`
+	// ReplyId is the main conversation's reply the request is drawn in, as its approval_request named it, so a read
+	// finding it still waiting draws it there.
+	ReplyId   string        `json:"replyId,omitempty"`
 	Mode      string        `json:"mode,omitempty"`
 	Questions []AskQuestion `json:"questions,omitempty"`
 	// Plan and PlanPath are set on plan-kind requests: the finished plan body
@@ -1913,6 +1930,8 @@ type ShellResponse struct {
 	Stop string `json:"stop,omitempty"`
 	// ReplyTurnId is the reply the session started; empty after a Stop or a move to the background, or when a turn already running or waiting reads the output.
 	ReplyTurnId string `json:"replyTurnId,omitempty"`
+	// ReplyId is the reply the run is drawn in, which the turn reading its output goes on.
+	ReplyId string `json:"replyId,omitempty"`
 }
 
 // PromptCheckRequest pre-validates a /name invocation of a skill or custom
@@ -1995,6 +2014,10 @@ type ToolHeader struct {
 type PlanInfo struct {
 	Body string `json:"body,omitempty"`
 	Path string `json:"path,omitempty"`
+}
+
+type WorkspaceFilePreview struct {
+	Content string `json:"content"`
 }
 
 // Shell is a background command still running, as the background panel lists it.

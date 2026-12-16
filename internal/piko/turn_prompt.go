@@ -24,6 +24,18 @@ type preparedTurnPrompt struct {
 	skill        bool
 }
 
+type promptMessageIdKey struct{}
+
+// withPromptMessageId names the message the turn's prompt is recorded under, as its user_message named it.
+func withPromptMessageId(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, promptMessageIdKey{}, id)
+}
+
+func promptMessageId(ctx context.Context) string {
+	id, _ := ctx.Value(promptMessageIdKey{}).(string)
+	return id
+}
+
 func (a *Agent) rollbackTurnSkill(activation SessionSkillActivation) {
 	a.skillRuntime.RollbackActivation(activation.Marker)
 	a.engine.ResetSkillAllowedTools()
@@ -100,8 +112,9 @@ func (a *Agent) prepareTurnPrompt(ctx context.Context, userPrompt string, pastes
 	}
 	prepared.message = parallelworks.ChatMessage{Role: "user", Content: multimodalContent(expanded, images, injected...)}
 	if a.parentRoot == nil {
-		markMessageId(&prepared.message)
+		setMessageProperty(&prepared.message, messageIdProperty, cmp.Or(promptMessageId(ctx), newMessageId()))
 	}
+	opensReply(&prepared.message, messageId(prepared.message))
 	a.markScheduledPrompt(ctx, &prepared.message)
 	if command {
 		prepared.invocation = slashInvocationText(pc.name, pc.args)

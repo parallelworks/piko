@@ -237,5 +237,8 @@
   "replyActions": {
     "selectText": "Seleccionar texto",
     "text": "Texto del mensaje"
+  },
+  "messageActions": {
+    "title": "Mensaje"
   }
 }

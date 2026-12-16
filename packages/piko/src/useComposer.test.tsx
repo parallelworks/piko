@@ -604,7 +604,7 @@ describe('usePwCodeComposer sending what was typed', () => {
     expect(taken).toEqual([{ text: '/plan add a cache', pastes: undefined }])
   })
 
-  it('runs a ! command on the machine, locking the composer until it ends', async () => {
+  it('runs a ! command on the machine, locking the composer until it ends, and draws it in the reply the machine names', async () => {
     const host = hostApi()
     const held = heldAnswers()
     host.state.routes[`POST ${shell}`] = held.answer
@@ -622,16 +622,16 @@ describe('usePwCodeComposer sending what was typed', () => {
     })
 
     await act(async () => {
-      held.release({ body: { output: 'a.txt' } })
+      held.release({ body: { output: 'a.txt', replyId: 'msg_r' } })
       await sent
     })
     expect(await sent).toBe(true)
     expect(host.posts(shell)[0]?.body).toEqual({ command: 'ls' })
     expect(host.posts(messages)).toHaveLength(0)
     expect(composer(open).composer.locked).toBe(false)
-    expect(
-      open.hook.result.current.conversation.messages.at(-1)?.parts?.[0]
-    ).toMatchObject({ kind: 'notice', text: '! ls' })
+    expect(open.hook.result.current.conversation.messages.at(-1)).toMatchObject(
+      { id: 'a:msg_r', parts: [{ kind: 'notice', text: '! ls' }] }
+    )
   })
 
   it('says why the model did not react to a ! command', async () => {

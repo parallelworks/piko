@@ -77,6 +77,47 @@ func recapEmitted(ls *liveSession) []string {
 	return recaps
 }
 
+// A recap's frame names the reply its record is in: after a typed command, the reply that follows it; on messages written
+// before replies were named, none.
+func TestARecapNamesTheReplyItsRecordIsIn(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		command bool
+	}{
+		{name: "after the conversation"},
+		{name: "after a typed command", command: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ls, _ := newRecapSession(t, func(string) (int, string) { return http.StatusOK, sseText(testRecap) })
+			if tc.command && !ls.agent.RecordCommandOutput("fork", "", "Forked as a new session") {
+				t.Fatal("the command was not recorded")
+			}
+			ls.recap(t.Context())
+
+			var filed []string
+			for _, item := range ls.agent.ConversationHistory() {
+				if item.Kind == "recap" {
+					filed = append(filed, item.ReplyId)
+				}
+			}
+			var sent []string
+			ls.mu.Lock()
+			for _, ev := range ls.events {
+				if ev.Type == serverapi.EventRecap {
+					sent = append(sent, ev.ReplyId)
+				}
+			}
+			ls.mu.Unlock()
+			if len(filed) != 1 || !slices.Equal(sent, filed) {
+				t.Fatalf("recap sent in replies %q, filed in %q, want one, alike", sent, filed)
+			}
+			if tc.command && filed[0] == "" {
+				t.Fatal("a recap after a command names no reply, so a reader can't tell where it goes")
+			}
+		})
+	}
+}
+
 func TestRecapIsDueAfterEnoughNewConversation(t *testing.T) {
 	user := func(text string) parallelworks.ChatMessage {
 		return parallelworks.ChatMessage{Role: "user", Content: text}

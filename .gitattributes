@@ -1,3 +1,4 @@
 tui/emoji_data.go linguist-generated=true
 packages/piko/src/emojiShortcodes.ts linguist-generated=true
+packages/piko/src/daemonCommands.ts linguist-generated=true
 packages/piko/src/api.d.ts linguist-generated=true

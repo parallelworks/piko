@@ -4,11 +4,23 @@ import type { ReactNode } from 'react'
 import { SWRConfig } from 'swr'
 import { createTranslator, IntlProvider } from 'use-intl'
 import agents from '../locales/en/agents.json'
+import jaAgents from '../locales/ja/agents.json'
 import { fakeApi, type Reply } from '../test/fakeApi'
 import { createPwCodeApi } from './createPwCodeApi'
+import {
+  BUILT_IN_SKILLS,
+  DAEMON_COMMANDS,
+  DAEMON_PROMPT_COMMANDS,
+} from './daemonCommands'
 import en from './locales/en'
+import es from './locales/es'
+import ja from './locales/ja'
+import ko from './locales/ko'
+import zh from './locales/zh'
+import { pwCodeLocales } from './messages'
 import type { PwCodeSandboxTarget } from './sandboxes'
 import {
+  sandboxPromptRefusal,
   sandboxSizeMenu,
   sandboxStartControls,
   sandboxStartMenu,
@@ -20,6 +32,12 @@ import {
 const english = createTranslator({
   locale: 'en',
   messages: { agents },
+  namespace: 'agents',
+})
+
+const japanese = createTranslator({
+  locale: 'ja',
+  messages: { agents: jaAgents },
   namespace: 'agents',
 })
 
@@ -230,6 +248,21 @@ describe('useSandboxStart', () => {
     expect(await refused({ prompt: '/goal tests pass' })).toBe(
       english('start.sandboxNoCommand', { command: '/goal' })
     )
+    expect(await refused({ prompt: '/help me' })).toBe(
+      english('start.sandboxNoCommand', { command: '/help' })
+    )
+    expect(await refused({ prompt: '/deploy staging' })).toBe(
+      english('start.sandboxUnsupportedCommand', { command: '/deploy' })
+    )
+    expect(await refused({ prompt: '/loop /code-review 12' })).toBe(
+      english('start.sandboxSecondCommand', {
+        command: '/loop',
+        next: '/code-review',
+      })
+    )
+    expect(await refused({ prompt: '/code-review run !`date`' })).toBe(
+      english('start.sandboxNoShell', { command: '/code-review' })
+    )
     expect(fake.calls.filter(c => c.method === 'POST')).toEqual([])
     expect(await refused({})).toBeNull()
     expect(result.current.error).toMatchObject({
@@ -269,6 +302,112 @@ describe('useSandboxStart', () => {
     ])
     act(() => result.current.choose(null))
     expect(result.current.sources).toEqual([])
+  })
+})
+
+describe('sandboxPromptRefusal', () => {
+  const refusal = (prompt: string) => sandboxPromptRefusal(prompt, english)
+
+  it("refuses each of the daemon's built-ins but those it runs as a message", () => {
+    expect(DAEMON_COMMANDS).toEqual(
+      expect.arrayContaining(['help', 'rc', 'claude-code', 'retry'])
+    )
+    for (const name of DAEMON_COMMANDS) {
+      expect(refusal(`/${name} now`)).toBe(
+        english('start.sandboxNoCommand', { command: `/${name}` })
+      )
+    }
+  })
+
+  it('starts from /loop and each skill compiled into piko', () => {
+    expect(DAEMON_PROMPT_COMMANDS).toContain('loop')
+    expect(BUILT_IN_SKILLS).toContain('code-review')
+    for (const name of [...DAEMON_PROMPT_COMMANDS, ...BUILT_IN_SKILLS]) {
+      expect(refusal(`/${name} now`)).toBeUndefined()
+    }
+  })
+
+  it.each(pwCodeLocales)(
+    'names each command a sandbox can start from in %s',
+    locale => {
+      const t = createTranslator({
+        locale,
+        messages: { en, es, ja, ko, zh }[locale],
+        namespace: 'agents',
+      })
+      expect(
+        t('start.sandboxUnsupportedCommand', { command: '/x' }).match(
+          /\/[\w-]+/g
+        )
+      ).toEqual([
+        '/x',
+        ...DAEMON_PROMPT_COMMANDS.map(name => `/${name}`),
+        ...BUILT_IN_SKILLS.map(name => `/${name}`),
+      ])
+    }
+  )
+
+  it.each([
+    '/loop 10m check the build',
+    '/loop 10m then /code-review',
+    '/code-review /help',
+    'Fix the failing test',
+    '/home/ada/repo has a failing test',
+    '/foo.bar is broken',
+    'Run /help for me',
+    '/help﻿me',
+  ])('starts a sandbox from %s', prompt => {
+    expect(refusal(prompt)).toBeUndefined()
+  })
+
+  it.each([
+    ['/Help', '/Help'],
+    ['/exit', '/exit'],
+    ['/plugin:deploy now', '/plugin:deploy'],
+    ['/mcp__github__pr 12', '/mcp__github__pr'],
+    ['/models x', '/models'],
+    ['/code-reviewer', '/code-reviewer'],
+  ])('refuses %s, which a sandbox has no skill for', (prompt, command) => {
+    expect(refusal(prompt)).toBe(
+      english('start.sandboxUnsupportedCommand', { command })
+    )
+  })
+
+  it.each([
+    ['/loop\n/code-review', '/loop', '/code-review'],
+    ['/code-review /loop 5m check', '/code-review', '/loop'],
+  ])(
+    'refuses %s, which the session refuses as stacking',
+    (prompt, command, next) => {
+      expect(refusal(prompt)).toBe(
+        english('start.sandboxSecondCommand', { command, next })
+      )
+    }
+  )
+
+  it.each([
+    ['/loop 5m check !`git status`', '/loop'],
+    ['/activate ```!\nls\n```', '/activate'],
+  ])(
+    "refuses %s, whose shell a remotely started session won't run",
+    (prompt, command) => {
+      expect(refusal(prompt)).toBe(english('start.sandboxNoShell', { command }))
+    }
+  )
+
+  it('keeps the shell markers it refuses as they are typed', () => {
+    expect(refusal('/loop !`date`')).toBe(
+      "A new sandbox's session won't run shell (!` or ```!) given to /loop. Remove it to start the sandbox."
+    )
+    expect(sandboxPromptRefusal('/loop !`date`', japanese)).toBe(
+      '新しいサンドボックスのセッションは、/loop に渡されたシェル（!` または ```!）を実行しません。削除してからサンドボックスを起動してください。'
+    )
+  })
+
+  it('splits a command from its words on the spaces the daemon splits on', () => {
+    expect(refusal('\u0085/help\u0085me')).toBe(
+      english('start.sandboxNoCommand', { command: '/help' })
+    )
   })
 })
 
