@@ -47,6 +47,21 @@ export interface ToolUseMessage {
   session: string
   tool: string
   input: Record<string, unknown>
+  /** The tab the call acts on. */
+  tabId?: number
+  /**
+   * The host that piko checked the call against: the page's for a call that
+   * acts on it, the destination's for one that loads a page. The extension
+   * refuses the call when the site is another.
+   */
+  site?: string
+}
+
+/** Stops a call that still waits, such as one for a page to load. */
+interface CancelMessage {
+  type: 'cancel'
+  client: number
+  id: string
 }
 
 /** The helper's first message. */
@@ -65,6 +80,7 @@ export type Incoming =
   | SessionMessage
   | SessionEndMessage
   | ToolUseMessage
+  | CancelMessage
   | HelperMessage
   | ClientClosedMessage
 
@@ -76,11 +92,35 @@ export interface HelloMessage {
   os: string
 }
 
+/** A tab that a call acted on, as the call left it. */
+export interface TabState {
+  tabId: number
+  url: string
+  title: string
+}
+
+export interface ToolOutput {
+  result?: unknown
+  tab?: TabState
+}
+
+/**
+ * A call refused because its tab is on, or would go to, another site than
+ * piko checked. Only that site's host goes back, so nothing else of it
+ * reaches piko before piko allows it.
+ */
+interface SiteChangedError {
+  error: string
+  code: 'site_changed'
+  tabId: number
+  host: string
+}
+
 type ToolResultMessage = {
   type: 'tool_result'
   client: number
   id: string
-} & ({ result: unknown } | { error: string })
+} & ({ result: unknown; tab?: TabState } | { error: string } | SiteChangedError)
 
 /** The user stopped the session's turn, from the indicator or the browser. */
 interface StopMessage {

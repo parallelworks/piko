@@ -61,6 +61,7 @@ type Agent struct {
 	dirNoticeMu   sync.Mutex
 	dirNotice     []string // directories /add-dir opened since the last user message, which it announces
 	notebook      *serverapi.NotebookPairing
+	browser       *browserSession // nil without the browser tools; a subagent shares its root's
 	mainAgent     string
 	agentsJSON    string
 	messages      []parallelworks.ChatMessage
@@ -414,6 +415,7 @@ type AgentConfig struct {
 	Rules             []permissions.Rule
 	AddDirs           []string // extra directories the file tools may read, search, and edit without prompting
 	Notebook          *serverapi.NotebookPairing
+	Browser           *browserSession // set when the session has the browser tools
 	MainAgent         string
 	AgentsJSON        string
 	RemoteControl     bool // the session may be driven from a remote origin
@@ -486,6 +488,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		workspace:              cfg.Workspace,
 		addDirs:                cfg.AddDirs,
 		notebook:               cfg.Notebook,
+		browser:                cfg.Browser,
 		mainAgent:              cfg.MainAgent,
 		agentsJSON:             cfg.AgentsJSON,
 		engine:                 permissions.NewEngine(cfg.Mode, nil),
@@ -615,6 +618,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		Effort:             a.Effort,
 		AddDirs:            cfg.AddDirs,
 		Notebook:           cfg.Notebook,
+		Browser:            a.browserTools(),
 		Client:             a.currentClient,
 		ApprovedReadDirs:   a.approvedReadDirs,
 		ApprovedWriteDirs:  a.approvedWriteDirs,
@@ -4863,6 +4867,7 @@ func (a *Agent) rebuildTools() {
 		ExtraTools:         extra,
 		AddDirs:            a.AddedDirs(),
 		Notebook:           a.notebook,
+		Browser:            a.browserTools(),
 		Client:             a.currentClient,
 		ApprovedReadDirs:   a.approvedReadDirs,
 		ApprovedWriteDirs:  a.approvedWriteDirs,
@@ -5915,6 +5920,7 @@ func (a *Agent) FetchUsername(ctx context.Context) {
 type ConfirmResult struct {
 	Allowed     bool
 	AllowDir    bool // true = whitelist this directory for the session
+	AllowSite   bool // true = allow all browser actions on the call's site for the session
 	AllowRules  []string
 	DenyMessage string
 	// AnsweredBy is the remote user who answered; empty when the session's owner did.
@@ -6165,6 +6171,7 @@ func (a *Agent) sessionHeaderLocked() *Session {
 	a.session.Worktree = a.worktreeRecord()
 	a.session.NoTools = a.disableToolsCfg
 	a.session.Notebook = a.notebook
+	a.session.Chrome = a.browser != nil
 	a.session.MainAgent = a.mainAgent
 	a.session.AgentsJSON = a.agentsJSON
 	if a.engine != nil {

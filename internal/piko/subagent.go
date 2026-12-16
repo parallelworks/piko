@@ -1142,6 +1142,7 @@ func (a *Agent) newChildAgent(root *Agent, spec childSpec) *Agent {
 		DisableTools:           disableTools,
 		AddDirs:                a.AddedDirs(),
 		Notebook:               a.notebook,
+		Browser:                a.browser,
 		approvedReadDirs:       root.approvedReadDirs,
 		sharedBaseline:         root.repositoryBaseline(),
 		spawnIsolation:         a.isolation(),

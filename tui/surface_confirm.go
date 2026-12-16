@@ -35,6 +35,7 @@ type confirmRow uint8
 const (
 	confirmAllow confirmRow = iota
 	confirmAllowDir
+	confirmAllowSite
 	confirmAllowRules
 	confirmDeny
 	confirmFeedback
@@ -182,6 +183,8 @@ func (c *confirmPrompt) choose() (surfaceResult, tea.Cmd) {
 		return c.decide(ConfirmResult{Allowed: true}, "")
 	case confirmAllowDir:
 		return c.decide(ConfirmResult{Allowed: true, AllowDir: true}, "(directory whitelisted for session)")
+	case confirmAllowSite:
+		return c.decide(ConfirmResult{Allowed: true, AllowSite: true}, "(all actions on the site allowed for session)")
 	case confirmAllowRules:
 		rules := confirmRulesTyped(c.rules.Value())
 		if len(rules) == 0 {
@@ -278,6 +281,9 @@ func (c *confirmPrompt) rows() []confirmRow {
 	if serverapi.ConfirmGrantsDir(c.reason) {
 		rows = append(rows, confirmAllowDir)
 	}
+	if permissions.ConfirmSite(c.reason) != "" {
+		rows = append(rows, confirmAllowSite)
+	}
 	if c.ruleRow {
 		rows = append(rows, confirmAllowRules)
 	}
@@ -302,6 +308,8 @@ func (c *confirmPrompt) subject() (field, allow, deny string) {
 		return "Command", "Yes, allow this command", "No, deny this command"
 	case c.tool == "NotebookRun":
 		return "Code", "Yes, run this code", "No, don't run this code"
+	case permissions.IsBrowserTool(c.tool):
+		return "Action", "Yes, allow this action", "No, deny this action"
 	case file:
 		return "Path", "Yes, allow this once", "No, deny"
 	}
@@ -320,6 +328,8 @@ func (c *confirmPrompt) rowLabel(row confirmRow) string {
 			return "Yes, and allow " + root + " for the session"
 		}
 		return "Yes, and allow " + root + " and everything under it for the session"
+	case confirmAllowSite:
+		return "Yes, and allow all actions on " + sanitizeLabel(permissions.ConfirmSite(c.reason)) + " for the session"
 	case confirmAllowRules:
 		return confirmRuleLead + c.rules.Value()
 	case confirmDeny:

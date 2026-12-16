@@ -3,6 +3,7 @@ package piko
 import (
 	"slices"
 
+	"github.com/parallelworks/piko/internal/chrome"
 	"github.com/parallelworks/piko/serverapi"
 )
 
@@ -35,6 +36,7 @@ func (s *appServer) archive(id string, origin archiveOrigin) error {
 	// An archived session is shut down, not just hidden, so nothing keeps running where nobody sees it.
 	s.dropHoldingClaim(id, reasonArchive)
 	s.lists.notify(id)
+	_ = s.browser.client.End(id, chrome.EndLeave)
 	return nil
 }
 

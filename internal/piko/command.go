@@ -60,6 +60,7 @@ var (
 	flagQuiet           bool
 	flagResume          string // local session resume
 	flagNoTools         bool
+	flagChrome          bool
 	flagAgent           string
 	flagAgents          string
 
@@ -189,6 +190,8 @@ func init() {
 	// Allow `--resume` with no value to open the interactive session picker.
 	Cmd.Flags().Lookup("resume").NoOptDefVal = resumePickSentinel
 	Cmd.Flags().BoolVar(&flagNoTools, "no-tools", false, "Disable tool calling (chat-only mode)")
+	Cmd.Flags().BoolVar(&flagChrome, "chrome", false, "Let the agent use your Chrome through the Parallel Works extension")
+	_ = Cmd.Flags().MarkHidden("chrome")
 	Cmd.Flags().StringVar(&flagAgent, "agent", "", "Run a custom agent definition as the main session (a name from .agents/agents, ~/.config/agents/agents, or --agents)")
 	Cmd.Flags().StringVar(&flagAgents, "agents", "", "Ad-hoc agent definitions as JSON keyed by name, merged over the definition files, e.g. '{\"reviewer\":{\"description\":\"Reviews diffs\",\"prompt\":\"...\",\"tools\":[\"ReadFile\",\"GrepSearch\"]}}'")
 }
@@ -548,6 +551,7 @@ func run(cmd *cobra.Command, args []string) error {
 			AddDirs:        addDirs,
 			Notebook:       notebook,
 			NoTools:        flagNoTools,
+			Chrome:         flagChrome,
 			Agent:          flagAgent,
 			AgentsJSON:     flagAgents,
 		},

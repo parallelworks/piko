@@ -304,7 +304,10 @@ type CreateSessionRequest struct {
 	// Notebook pairs the session with a notebook and the kernel it runs on
 	// (--notebook, --kernel), enabling the notebook tools.
 	Notebook *NotebookPairing `json:"notebook,omitempty"`
-	NoTools  bool             `json:"noTools,omitempty"`
+	// Chrome turns on the browser tools, which act in this computer's Chrome through the Parallel Works extension
+	// (--chrome). Refused for remote origins: the browser holds the owner's sign-ins.
+	Chrome  bool `json:"chrome,omitempty"`
+	NoTools bool `json:"noTools,omitempty"`
 	// Agent names an agent definition to run the main session as (--agent).
 	Agent string `json:"agent,omitempty"`
 	// AgentsJSON carries ad-hoc agent definitions (--agents), verbatim.
@@ -1070,6 +1073,9 @@ type ApprovalRequest struct {
 	PlanPath string `json:"planPath,omitempty"`
 	// AllowDir is the directory a confirm's allowDir answer opens for the session, set only where one can.
 	AllowDir *AllowedDirectory `json:"allowDir,omitempty"`
+	// AllowSite is the site whose browser actions a confirm's allowSite answer allows for the session, set only where
+	// one can.
+	AllowSite string `json:"allowSite,omitempty"`
 }
 
 const OutsideFileConfirmReason = "file is outside the workspace"
@@ -1215,6 +1221,7 @@ const UnattendedHeader = "X-PW-Unattended"
 type ApprovalAnswer struct {
 	Allowed     bool     `json:"allowed,omitempty"`
 	AllowDir    bool     `json:"allowDir,omitempty"`
+	AllowSite   bool     `json:"allowSite,omitempty"`
 	AllowRules  []string `json:"allowRules,omitempty"`
 	DenyMessage string   `json:"denyMessage,omitempty"`
 	// Answers line up with the ask's Questions; Chat asks the model to talk them through instead.

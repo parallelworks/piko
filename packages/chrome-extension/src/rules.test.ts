@@ -1,7 +1,13 @@
-import { blockRules, isDeniedUrl, isHighRisk, siteHost } from './blocking'
+import {
+  blockRules,
+  isDeniedUrl,
+  isHighRisk,
+  siteHost,
+  siteOf,
+} from './blocking'
 import { browserName } from './browser'
 import { retryDelayMinutes } from './connection'
-import { acceptsDialog } from './debugger'
+import { acceptsDialog, cdp, type Method } from './debugger'
 import { groupTitle, isNewTabUrl, pickColor } from './groups'
 import { indicatorText } from './messages'
 import { stateNotice } from './notify'
@@ -89,7 +95,23 @@ describe('blockRules', () => {
         action: { type: 'block' },
         condition: {
           requestDomains: ['bank.example', 'mail.example'],
-          resourceTypes: ['main_frame', 'sub_frame'],
+          resourceTypes: [
+            'main_frame',
+            'sub_frame',
+            'stylesheet',
+            'script',
+            'image',
+            'font',
+            'object',
+            'xmlhttprequest',
+            'ping',
+            'csp_report',
+            'media',
+            'websocket',
+            'webtransport',
+            'webbundle',
+            'other',
+          ],
           tabIds: [4, 5],
         },
       },
@@ -111,6 +133,28 @@ describe('siteHost', () => {
     ['', undefined],
   ])('%s is %s', (site, want) => {
     expect(siteHost(site)).toBe(want)
+  })
+})
+
+describe('siteOf', () => {
+  it.each([
+    ['https://Example.COM/login?next=/', 'example.com'],
+    ['http://user:pw@bücher.example:8080/', 'xn--bcher-kva.example'],
+    ['https://example.com./', 'example.com'],
+    ['https://[::1]:8443/', '[::1]'],
+    ['chrome://settings/', undefined],
+    ['about:blank', undefined],
+    ['javascript:alert(1)', undefined],
+  ])('%s is on %s', (url, want) => {
+    expect(siteOf(url)).toBe(want)
+  })
+})
+
+describe('cdp', () => {
+  it('refuses a DevTools method outside its list without calling the browser', async () => {
+    await expect(cdp(1, 'Runtime.evaluate' as Method)).rejects.toThrow(
+      "The extension doesn't call Runtime.evaluate."
+    )
   })
 })
 

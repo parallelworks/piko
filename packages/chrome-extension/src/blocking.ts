@@ -1,15 +1,35 @@
 import { isWebUrl } from './debugger'
 import { isNewTabUrl } from './groups'
 
+// Listed whole: a rule that names none matches every request but the tab's own page.
+const resourceTypes = [
+  'main_frame',
+  'sub_frame',
+  'stylesheet',
+  'script',
+  'image',
+  'font',
+  'object',
+  'xmlhttprequest',
+  'ping',
+  'csp_report',
+  'media',
+  'websocket',
+  'webtransport',
+  'webbundle',
+  'other',
+] as chrome.declarativeNetRequest.ResourceType[]
+
 interface BlockedTabs {
   sites: readonly string[]
   tabIds: number[]
 }
 
 /**
- * Rules that stop the session's tabs from loading a denied site, or its
- * subdomains, in the tab or a frame. Blocking the request, not the page,
- * keeps a link or redirect into the site from sending it anything.
+ * Rules that stop the session's tabs from sending any request to a denied
+ * site, or its subdomains: no page, frame, script or fetch. Blocking the
+ * request, not the page, keeps a link or redirect into the site from sending
+ * it anything.
  */
 export function blockRules(
   sessions: BlockedTabs[]
@@ -26,10 +46,7 @@ export function blockRules(
       action: { type: 'block' as chrome.declarativeNetRequest.RuleActionType },
       condition: {
         requestDomains: s.domains,
-        resourceTypes: [
-          'main_frame' as chrome.declarativeNetRequest.ResourceType,
-          'sub_frame' as chrome.declarativeNetRequest.ResourceType,
-        ],
+        resourceTypes,
         tabIds: s.tabIds,
       },
     }))
@@ -52,6 +69,17 @@ export function siteHost(site: string): string | undefined {
 // bank.example. is the same site as bank.example.
 function withoutRootDot(hostname: string): string {
   return hostname.replace(/\.$/, '')
+}
+
+/**
+ * The site of a web page's URL, written as piko writes it: the host, in lower
+ * case ASCII, without a root dot.
+ */
+export function siteOf(url: string): string | undefined {
+  if (!isWebUrl(url) || !URL.canParse(url)) {
+    return undefined
+  }
+  return withoutRootDot(new URL(url).hostname) || undefined
 }
 
 /** Whether the URL is on one of the sites, or on a subdomain of one. */

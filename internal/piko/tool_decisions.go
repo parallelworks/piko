@@ -95,6 +95,8 @@ func personDecision(command string, r ConfirmResult, rulesSaved bool) serverapi.
 		switch {
 		case r.AllowDir:
 			dec.Note = "directory whitelisted for session"
+		case r.AllowSite:
+			dec.Note = "all actions on the site allowed for session"
 		case rulesSaved:
 			dec.Note = "rules saved for this repository"
 		}

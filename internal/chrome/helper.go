@@ -1,7 +1,6 @@
 package chrome
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -269,12 +268,6 @@ func withClient(msg []byte, id int64) ([]byte, error) {
 		return nil, errNotObject
 	}
 	fields["client"] = json.RawMessage(strconv.FormatInt(id, 10))
-	// json.Marshal escapes <, > and &, which can grow a message the daemon sized to fit past maxToExtension.
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(fields); err != nil {
-		return nil, err
-	}
-	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
+	// json.Marshal would escape <, > and &, which can grow a message the daemon sized to fit past maxToExtension.
+	return marshal(fields)
 }

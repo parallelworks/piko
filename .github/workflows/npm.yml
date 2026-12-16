@@ -47,7 +47,7 @@ jobs:
   chrome-extension:
     name: Chrome extension
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -66,6 +66,14 @@ jobs:
         run: pnpm -F @parallelworks/piko-chrome-extension test
       - name: Test in a browser
         run: pnpm -F @parallelworks/piko-chrome-extension test:browser
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Test with Chrome starting piko's helper
+        run: go test -v -count=1 -run TestRealBrowserStartsTheHelper ./internal/chrome
+        env:
+          PIKO_TEST_CHROME: /usr/bin/google-chrome
+          PIKO_TEST_EXTENSION: ${{ github.workspace }}/packages/chrome-extension/dist
       - name: Build the zip
         run: pnpm -F @parallelworks/piko-chrome-extension zip
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

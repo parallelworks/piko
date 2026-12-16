@@ -719,6 +719,8 @@ func TestFSConfirmRowsFollowTheReason(t *testing.T) {
 		{"go test ./...", permissions.ShellConfirmReason, confirmAllowRules},
 		{"make help", "read-only mode: make is not a known read-only command", confirmAllowRules},
 		{"echo $(x)", permissions.ShellConfirmReason, confirmDeny},
+		{"open https://example.com/login", permissions.SiteConfirmReason("example.com"), confirmAllowSite},
+		{"open https://example.com/login", permissions.SiteConfirmReason("example.com") + "; " + permissions.AskReason("Browser"), confirmDeny},
 	}
 	for _, c := range cases {
 		want := []confirmRow{confirmAllow, confirmDeny, confirmFeedback}
@@ -918,6 +920,18 @@ func TestFSConfirmLabelsFileTools(t *testing.T) {
 		if !strings.Contains(body, "Path          "+c.shown+"\n") {
 			t.Errorf("view for %q does not show the path as %q:\n%s", c.command, c.shown, body)
 		}
+	}
+}
+
+func TestFSConfirmLabelsBrowserActions(t *testing.T) {
+	p := newConfirmPrompt(ConfirmRequestMsg{Tool: "BrowserOpen", Command: "open https://example.com/login", Reason: permissions.SiteConfirmReason("example.com")}, "", &stubAgent{mode: "accept-edits"})
+	labels := []string{p.rowLabel(confirmAllow), p.rowLabel(confirmAllowSite), p.rowLabel(confirmDeny)}
+	want := []string{"Yes, allow this action", "Yes, and allow all actions on example.com for the session", "No, deny this action"}
+	if !slices.Equal(labels, want) {
+		t.Errorf("rows = %q, want %q", labels, want)
+	}
+	if body := ansi.Strip(p.view(80, 22)); !strings.Contains(body, "Action        open https://example.com/login\n") {
+		t.Errorf("view does not show the action:\n%s", body)
 	}
 }
 

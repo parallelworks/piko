@@ -696,7 +696,7 @@ func (p *eventPump) handleApproval(req serverapi.ApprovalRequest, turnId string)
 		go func() {
 			select {
 			case res := <-result:
-				answer(serverapi.ApprovalAnswer{Allowed: res.Allowed, AllowDir: res.AllowDir, AllowRules: res.AllowRules, DenyMessage: res.DenyMessage})
+				answer(serverapi.ApprovalAnswer{Allowed: res.Allowed, AllowDir: res.AllowDir, AllowSite: res.AllowSite, AllowRules: res.AllowRules, DenyMessage: res.DenyMessage})
 			case <-ca.done:
 			}
 		}()

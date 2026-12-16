@@ -158,6 +158,9 @@ func (a *Agent) attachRegistryHooks() {
 			tt.hooks = a.hooks
 		case *EditFileTool:
 			tt.hooks = a.hooks
+		case *browserTool:
+			tt.hooks = a.hooks
+			tt.queueNotices = a.queueHookNotices
 		}
 	}
 }

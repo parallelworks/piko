@@ -23,6 +23,7 @@ import (
 	"github.com/parallelworks/piko/claudecode"
 	"github.com/parallelworks/piko/hooks"
 	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/internal/chrome"
 	"github.com/parallelworks/piko/internal/claudeusage"
 	"github.com/parallelworks/piko/internal/prstatus"
 	"github.com/parallelworks/piko/permissions"
@@ -93,6 +94,7 @@ const (
 type appServer struct {
 	claudeModels      claudeModelCache
 	claudeLogins      *claudeLoginService
+	browser           *browserService
 	claudeUsage       *claudeUsageCache
 	claudeUsagePolicy *claudeUsagePolicy
 	imageIndex        sessionImageIndex
@@ -297,6 +299,7 @@ func newAppServerWithPullRequestLookup(ctx context.Context, client *parallelwork
 		return readClaudeAccountUsage(ctx, s.claudeUsagePolicy.allow, name)
 	}, formatClaudeAccountUsage, time.Now)}
 	s.claudeLogins = newClaudeLoginService(ctx, s.authorizeClaudeAccounts, s.claudePolicy, s.claudeUsage.cache.Forget)
+	s.browser = newBrowserService(s)
 	s.tunnel = newAgentdTunnel(s)
 	if path, err := host.Current().Executable(); err == nil {
 		s.execPath = path
@@ -364,6 +367,8 @@ func (s *appServer) beginCreate(id string) func() {
 type liveSession struct {
 	// lastError is why the last turn failed, until the next one starts.
 	lastError string
+	// lastInterrupted is set when the last turn was stopped before it finished, until the next one starts.
+	lastInterrupted bool
 	// signedOut is the message the last turn failed on, unread, because its Claude account was signed out, which picking a signed-in one sends again.
 	signedOut *turnPrompt
 	// id and lease move together when /clear switches the live session to a
@@ -595,9 +600,13 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	if remote && req.AgentsJSON != "" {
 		return nil, problems.HostOnly.New("ad-hoc agent definitions can start MCP processes and must be supplied on the hosting machine")
 	}
+	if remote && req.Chrome {
+		return nil, problems.HostOnly.New("the browser tools act with the browser's sign-ins and must be turned on on the hosting machine")
+	}
 	if resumeSession != nil {
 		req.NoTools = req.NoTools || resumeSession.NoTools
 		req.Notebook = cmp.Or(req.Notebook, resumeSession.Notebook)
+		req.Chrome = req.Chrome || resumeSession.Chrome
 		req.Agent = cmp.Or(req.Agent, resumeSession.MainAgent)
 		req.AgentsJSON = cmp.Or(req.AgentsJSON, resumeSession.AgentsJSON)
 	}
@@ -967,6 +976,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		Rules:                  rules,
 		AddDirs:                addDirs,
 		Notebook:               req.Notebook,
+		Browser:                s.browserSession(req.Chrome),
 		MainAgent:              req.Agent,
 		AgentsJSON:             req.AgentsJSON,
 		RemoteControl:          remoteControl,
@@ -1084,12 +1094,13 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	agent.SetInteractiveCallbacks(
 		func(ctx context.Context, tool, command, reason string) ConfirmResult {
 			answer, ok, stopped := ls.awaitApproval(s.ctx, serverapi.ApprovalRequest{
-				Kind:     serverapi.ApprovalKindConfirm,
-				Tool:     tool,
-				Command:  command,
-				Reason:   reason,
-				Mode:     agent.PermissionModeString(),
-				AllowDir: confirmAllowDir(command, reason),
+				Kind:      serverapi.ApprovalKindConfirm,
+				Tool:      tool,
+				Command:   command,
+				Reason:    reason,
+				Mode:      agent.PermissionModeString(),
+				AllowDir:  confirmAllowDir(command, reason),
+				AllowSite: permissions.ConfirmSite(reason),
 			}, nil)
 			r := ConfirmResult{withdrawn: true, stopped: stopped}
 			if ok {
@@ -1960,13 +1971,14 @@ func (ls *liveSession) clear(ctx context.Context, client string, fresh func() er
 	ls.id = newId
 	ls.lease = newLease
 	// The failure was the outgoing conversation's; the fresh one has run no turn.
-	ls.lastError = ""
+	ls.lastError, ls.lastInterrupted = "", false
 	ls.signedOut = nil
 	ls.timing = turnTiming{}
 	s.sessions[newId] = ls
 	ls.mu.Unlock()
 	s.mu.Unlock()
 	s.lists.notify(oldId, newId)
+	_ = s.browser.client.End(oldId, chrome.EndClear)
 	// Released only after the swap: detached children were settled by the
 	// wind-down, so nothing writes the outgoing transcript past this point.
 	oldLease.Release()
@@ -2245,7 +2257,7 @@ func (ls *liveSession) startTurnLocked(p turnPrompt) {
 	ls.stopRecapLocked()
 	ls.recapFailures = 0
 	ls.turnId = p.turnId
-	ls.lastError = ""
+	ls.lastError, ls.lastInterrupted = "", false
 	ls.signedOut = nil
 	ls.notifyList()
 	// Sent before the pump starts, so it leads every frame of the turn. A message's
@@ -2509,7 +2521,7 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 		}
 		if (m.Type == "done" || m.Type == "error") && m.ID == "" {
 			ls.mu.Lock()
-			ls.turnEnded = true
+			ls.turnEnded, ls.lastInterrupted = true, m.Interrupted
 			ls.mu.Unlock()
 		}
 		switch {
@@ -2928,6 +2940,7 @@ func (ls *liveSession) bridgeConfirm(m confirmRequestMsg) {
 		CallId:     m.CallId,
 		Mode:       mode,
 		AllowDir:   confirmAllowDir(m.Command, m.Reason),
+		AllowSite:  permissions.ConfirmSite(m.Reason),
 	}, m.Done)
 	if !ok {
 		// The call's end can take the prompt down before the stop's takedown names why.
@@ -2941,7 +2954,7 @@ func (ls *liveSession) bridgeConfirm(m confirmRequestMsg) {
 }
 
 func confirmResult(answer serverapi.ApprovalAnswer) ConfirmResult {
-	return ConfirmResult{Allowed: answer.Allowed, AllowDir: answer.AllowDir, AllowRules: answer.AllowRules, DenyMessage: answer.DenyMessage, AnsweredBy: answer.AnsweredBy, Unattended: answer.Unattended}
+	return ConfirmResult{Allowed: answer.Allowed, AllowDir: answer.AllowDir, AllowSite: answer.AllowSite, AllowRules: answer.AllowRules, DenyMessage: answer.DenyMessage, AnsweredBy: answer.AnsweredBy, Unattended: answer.Unattended}
 }
 
 // requestApproval broadcasts an approval envelope and blocks for the first
