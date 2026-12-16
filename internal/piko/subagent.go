@@ -157,7 +157,6 @@ func (a *Agent) tookTaskOrigin(req SubagentRequest) {
 	}
 	if req.scheduled && !req.scheduledOutcome() {
 		a.scheduledWork.Store(false)
-		a.tookUsersWork()
 	}
 }
 
@@ -299,24 +298,23 @@ func (a *Agent) pendingSubagentWorkLocked() bool {
 	return false
 }
 
-// pendingWorkQuiet reports whether every result PendingSubagentWork counts came from a scheduled run's work, and whether
-// each did or is a monitor's events, whose wake pushes only a failure.
-func (a *Agent) pendingWorkQuiet() (scheduled, quiet bool) {
+// pendingWorkScheduled reports whether a scheduled run started all the work whose results wait for the model, so the wake
+// delivering them goes on with that run's work.
+func (a *Agent) pendingWorkScheduled() bool {
 	a.subagentsMu.Lock()
 	defer a.subagentsMu.Unlock()
-	scheduled = true
-	for _, r := range a.pendingResults {
-		switch {
-		case r.usersWork():
-			return false, false
-		case !r.scheduled && r.monitorBatch != nil:
-			scheduled = false
-		}
-	}
-	return scheduled, true
+	return !slices.ContainsFunc(a.pendingResults, func(r subagentOutcome) bool { return r.usersWork() || !r.scheduled && r.monitorBatch != nil })
 }
 
-// usersWork reports a result the user hears of when it arrives: neither a scheduled run's, a monitor's events, nor work the user stopped.
+// pendingUsersWork reports a result of the user's own work that the model has yet to read.
+func (a *Agent) pendingUsersWork() bool {
+	a.subagentsMu.Lock()
+	defer a.subagentsMu.Unlock()
+	return slices.ContainsFunc(a.pendingResults, subagentOutcome.usersWork)
+}
+
+// usersWork reports a result whose reading counts as the user's input: neither a scheduled run's, a monitor's events, nor work the
+// user stopped.
 func (r subagentOutcome) usersWork() bool {
 	return !r.scheduled && r.monitorBatch == nil && !errors.Is(r.err, context.Canceled)
 }
@@ -360,10 +358,10 @@ func (a *Agent) runningBackgroundWork() []backgroundTask {
 
 func (a *Agent) takePendingSubagentResults() []subagentOutcome {
 	a.subagentsMu.Lock()
-	// Told while the work still waits, so a push for the last turn finds it either waiting or taken by a turn of the user's.
-	if a.onUsersWork != nil && slices.ContainsFunc(a.pendingResults, subagentOutcome.usersWork) {
+	// Counted while the work still waits, so a push deciding meanwhile finds it either waiting or read.
+	if a.onUsersInput != nil && slices.ContainsFunc(a.pendingResults, subagentOutcome.usersWork) {
 		a.subagentsMu.Unlock()
-		a.tookUsersWork()
+		a.tookUsersInput()
 		a.subagentsMu.Lock()
 	}
 	pending := a.pendingResults
@@ -1303,7 +1301,7 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 	child.engine.SetRemoteTurn(child.spawnedRemotely || req.remote)
 	child.scheduledWork.Store(req.scheduled)
 	defer func() {
-		// A person's direction the task ends without reading waits on them, so its work is theirs, as if it had read it.
+		// A person's direction the task ends without reading waits on them, so it counts and the task's work is theirs, as if read.
 		unread := slices.ContainsFunc(child.pendingUserNotes(), userNote.byPerson)
 		if unread {
 			root.tookPersonsDirection(child)

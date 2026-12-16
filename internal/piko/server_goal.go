@@ -100,19 +100,18 @@ func (ls *liveSession) endGoalCheck(gen int64) {
 	}
 }
 
-// goalEnded pushes for a goal loop the check ended without a turn; a turn running now reports at its own end, unless its success is quiet.
+// goalEnded arms the session's push for a goal loop the check ended.
 func (ls *liveSession) goalEnded(kind string) {
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
-	if ls.closed || ls.turnActive && !ls.turnScheduled || ls.archiving || ls.server == nil {
+	if ls.closed || ls.archiving || ls.server == nil {
 		return
 	}
 	// The failed turn the check followed has already reported the failure.
 	if kind == attentionFailed && ls.turnOutcome == attentionFailed {
 		return
 	}
-	// A goal a scheduled run set notifies only of its failure: the turns of the user's under it report themselves.
-	ls.server.attention.turnEndedLocked(ls, kind, ls.agent.goalScheduled())
+	ls.server.attention.armLocked(ls, kind)
 }
 
 // runGoalCheck evaluates outside the session lock, the check being a model call;
@@ -368,12 +367,10 @@ func (ls *liveSession) startGoalTurn(gen int64, prompt string) bool {
 	}
 	ls.lastActive = time.Now()
 	ls.goalPending = false
-	scheduled := ls.agent.goalScheduled()
 	ls.startTurnLocked(turnPrompt{
 		resolve:   func(context.Context) string { return prompt },
 		remote:    ls.agent.goalRemote(),
-		scheduled: scheduled,
-		quiet:     scheduled,
+		scheduled: ls.agent.goalScheduled(),
 		turnId:    newTurnId(),
 	})
 	return true
@@ -409,6 +406,9 @@ func (ls *liveSession) goalCommand(args string, remote bool, client string) (str
 	ls.mu.Lock()
 	gen := ls.goalGen
 	ls.mu.Unlock()
-	_ = ls.startGoalTurn(gen, prompt)
+	if !ls.startGoalTurn(gen, prompt) {
+		// The loop waits on the running turn, so the goal counts now, as its own turn would have counted it.
+		ls.tookUsersInput()
+	}
 	return output, nil
 }

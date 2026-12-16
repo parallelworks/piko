@@ -147,9 +147,9 @@ type Agent struct {
 	onPullRequest func(sessionId string)
 	// onDirsChanged, which the daemon installs on the main conversation, hears that an approval opened a directory.
 	onDirsChanged func()
-	// onUsersWork, which the daemon installs on the main conversation, hears that the running turn takes the user's direction or
-	// own finished work. It takes the session's lock, so it runs outside the agent's.
-	onUsersWork func()
+	// onUsersInput, which the daemon installs on the main conversation, counts the user's direction or own finished work as a turn
+	// reads it. It takes the session's lock, so it runs outside the agent's.
+	onUsersInput func()
 
 	disableTools      bool // set to true if model doesn't support tool calling
 	disableToolsCfg   bool // chat-only mode requested at startup; survives model switches
@@ -332,7 +332,7 @@ type Agent struct {
 	subagentEpoch     int                           // bumped by ClearSubagents; a stale spawn may not register into the new conversation
 	shellTasks        *shellTaskRegistry
 	schedules         *scheduleManager
-	// scheduledWork marks the running turn as a scheduled run's, so the background work it starts reports as one.
+	// scheduledWork is the origin of the work running now: set for a scheduled run's, so the background work it starts is quiet.
 	scheduledWork atomic.Bool
 
 	sendToMain func(message string) bool // child-only: queues an interim message for the root session, false = it was dropped
@@ -5459,8 +5459,8 @@ func (a *Agent) deliverBetweenRequests(notes []userNote, emit turnEmitter) {
 // takePendingNotes claims the notes waiting for the model, so none can be taken back while they're handed over.
 func (a *Agent) takePendingNotes() []userNote {
 	a.notesMu.Lock()
-	// A person's direction makes the turn waiting on it theirs once taken, not as it arrives: they may take it back first. Told
-	// while it still waits, as takePendingSubagentResults tells of the user's work.
+	// A person's direction counts once read, not as it arrives: they may take it back first. Counted while it still waits, so a
+	// push deciding meanwhile finds it either waiting or read.
 	if slices.ContainsFunc(a.pendingNotes, userNote.byPerson) {
 		a.notesMu.Unlock()
 		a.subagentRoot().tookPersonsDirection(a)
@@ -5486,16 +5486,17 @@ func (n userNote) byPerson() bool {
 	return !main
 }
 
-func (a *Agent) tookUsersWork() {
-	if a.onUsersWork != nil {
-		a.onUsersWork()
+func (a *Agent) tookUsersInput() {
+	if a.onUsersInput != nil {
+		a.onUsersInput()
 	}
 }
 
-// tookPersonsDirection makes the running turn the user's when it waits on agent, which took or left unread a person's direction.
+// tookPersonsDirection counts a person's direction that agent read or left unread when the running turn waits on agent; a task in
+// the background makes its result theirs instead.
 func (a *Agent) tookPersonsDirection(agent *Agent) {
-	if a.onUsersWork != nil && a.turnWaitsOn(agent) {
-		a.onUsersWork()
+	if a.onUsersInput != nil && a.turnWaitsOn(agent) {
+		a.onUsersInput()
 	}
 }
 

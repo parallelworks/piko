@@ -143,6 +143,13 @@ func (a *Agent) goalScheduled() bool {
 	return a.goal != nil && a.goal.scheduled
 }
 
+// usersGoalPursued reports a goal of the user's still pursued, whose end reports the turns it runs.
+func (a *Agent) usersGoalPursued() bool {
+	a.goalMu.Lock()
+	defer a.goalMu.Unlock()
+	return a.goal != nil && a.goal.state == goalActive && !a.goal.scheduled
+}
+
 func checkGoalLength(condition string) error {
 	if n := utf8.RuneCountInString(condition); n > goalConditionLimit {
 		return problems.GoalTooLong.Newf("goal condition is %d characters; the limit is %d", n, goalConditionLimit)

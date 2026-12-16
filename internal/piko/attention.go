@@ -127,8 +127,9 @@ func (n *attentionNotifier) settledLocked(ls *liveSession) bool {
 	return len(ls.watchers) == 0 && n.graceLeftLocked(ls) <= 0
 }
 
-// awaitUnwatched reports whether the session went unwatched for watchGrace before stop, the deadline, the session's end or the daemon's.
-func (n *attentionNotifier) awaitUnwatched(ls *liveSession, stop <-chan struct{}, deadline time.Time) bool {
+// awaitUnwatched reports whether the session went unwatched for watchGrace before stop or the deadline, and whether the session or
+// the daemon ended first.
+func (n *attentionNotifier) awaitUnwatched(ls *liveSession, stop <-chan struct{}, deadline time.Time) (settled, over bool) {
 	var sessionDone <-chan struct{}
 	if ls.ctx != nil {
 		sessionDone = ls.ctx.Done()
@@ -148,20 +149,20 @@ func (n *attentionNotifier) awaitUnwatched(ls *liveSession, stop <-chan struct{}
 		}
 		ls.mu.Unlock()
 		if settled {
-			return true
+			return true, false
 		}
 		select {
 		case <-unwatched:
 		case <-rewatched:
 		case <-graceUp:
 		case <-stop:
-			return false
+			return false, false
 		case <-timer.C:
-			return false
+			return false, false
 		case <-sessionDone:
-			return false
+			return false, true
 		case <-n.server.ctx.Done():
-			return false
+			return false, true
 		}
 	}
 }
@@ -189,64 +190,125 @@ func (n *attentionNotifier) approvalRequestedLocked(ls *liveSession, pending *pe
 				n.push(ls, id, attentionKind(pending.req))
 				return
 			}
-			if !n.awaitUnwatched(ls, pending.resolved, giveUp) {
+			if settled, _ := n.awaitUnwatched(ls, pending.resolved, giveUp); !settled {
 				return
 			}
 		}
 	})
 }
 
-// turnEndedLocked pushes for a main turn or goal that ended with no turn but a scheduled run behind it; the caller holds ls.mu.
-func (n *attentionNotifier) turnEndedLocked(ls *liveSession, kind string, scheduled bool) {
-	if n == nil || kind == "" {
+// readUsersInputLocked counts input of the user's that a turn has read; a failure before it gives way to the end of the turn
+// reading it. The caller holds ls.mu.
+func (ls *liveSession) readUsersInputLocked() {
+	ls.usersInput++
+	ls.pushFailed = false
+}
+
+func (ls *liveSession) tookUsersInput() {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	ls.readUsersInputLocked()
+}
+
+// mainTurnEndedLocked counts what the main turn that just ended answered and arms the session's push for it, before the next turn
+// starts; the caller holds ls.mu.
+func (ls *liveSession) mainTurnEndedLocked() {
+	// Direction the turn ends without reading waits on the user, as if it had read it.
+	if ls.agent.hasPendingNotes() {
+		ls.readUsersInputLocked()
+	}
+	switch {
+	case ls.agent.handedOffWait.Load() != nil:
+		// The turn goes on in the next daemon, or in a turn resuming it here, which answers what it read.
+	case ls.turnOutcome == "":
+		ls.turnStoppedLocked()
+	default:
+		ls.answeredInput = ls.usersInput
+		if ls.server != nil {
+			ls.server.attention.armLocked(ls, ls.turnOutcome)
+		}
+	}
+}
+
+// turnStoppedLocked counts everything read so far as reported: whoever stopped the turn has the session in front of them.
+func (ls *liveSession) turnStoppedLocked() {
+	ls.answeredInput = ls.usersInput
+	ls.reportedInput, ls.pushFailed = ls.answeredInput, false
+}
+
+// armLocked arms the session's push for a main turn's or a goal's end. Every end arms the same one, which decides once nobody
+// watches; the caller holds ls.mu.
+func (n *attentionNotifier) armLocked(ls *liveSession, kind string) {
+	if n == nil {
 		return
 	}
-	// A schedule's every run would ring the phone; only one that fails is news.
-	if scheduled && kind == attentionDone {
+	if kind == attentionFailed {
+		ls.pushFailed = true
+	}
+	ls.pushDeadline = time.Now().Add(n.turnEndWait)
+	if ls.pushArmed {
 		return
 	}
-	// The check that ends a goal of the user's still pursued reports it, whether or not another turn follows.
-	if kind == attentionDone && ls.agent.GoalStatus().Active && !ls.agent.goalScheduled() {
-		return
-	}
-	if ls.nextTurn == nil {
-		ls.nextTurn = make(chan struct{})
-	}
-	gen, nextTurn := ls.turnGen, ls.nextTurn
-	deadline := time.Now().Add(n.turnEndWait)
+	ls.pushArmed = true
 	n.waits.Go(func() {
 		defer recoverDaemonGoroutine("the attention push")
-		var id string
-		for {
-			ls.mu.Lock()
-			// An approval still waiting gets its own push, and "done" over it would tell the user nothing is left to do.
-			current := ls.turnGen == gen && !ls.closed && !ls.awaitingApprovalLocked()
-			settled := n.settledLocked(ls)
-			// A message of yours queued behind a quiet turn, a promptless one too, is a newer turn of yours, which reports.
-			if current && settled {
-				current = !slices.ContainsFunc(ls.queued, func(p turnPrompt) bool { return p.scheduleID == "" })
-			}
-			// Your direction, or your work in the background, makes the turn that takes it yours, and its end the one to report; a
-			// scheduled run's or a monitor's events report nothing. Read under ls.mu, where a turn taking either moves turnGen before
-			// it leaves the queue. Direction with no turn running to read it waits on you, so this end reports.
-			if current && settled && kind == attentionDone {
-				_, current = ls.agent.pendingWorkQuiet()
-				current = current && !(ls.turnActive && ls.agent.personsDirectionWaits())
+		if id, kind := n.awaitTurnEndPush(ls); kind != "" {
+			n.push(ls, id, kind)
+		}
+	})
+}
+
+// awaitTurnEndPush waits for the session to go unwatched and reports the push then due. It gives up once the latest end that armed
+// it has waited turnEndWait, someone having watched all along.
+func (n *attentionNotifier) awaitTurnEndPush(ls *liveSession) (id, kind string) {
+	over := false
+	for {
+		ls.mu.Lock()
+		settled, deadline := n.settledLocked(ls), ls.pushDeadline
+		over = over || ls.closed
+		if over || settled || !time.Now().Before(deadline) {
+			ls.pushArmed = false
+			switch {
+			case over:
+			case settled:
+				kind = ls.pushDueLocked()
+			default:
+				ls.reportedInput, ls.pushFailed = ls.answeredInput, false
 			}
 			id = ls.id
 			ls.mu.Unlock()
-			if !current {
-				return
-			}
-			if settled {
-				break
-			}
-			if !n.awaitUnwatched(ls, nextTurn, deadline) {
-				return
-			}
+			return id, kind
 		}
-		n.push(ls, id, kind)
-	})
+		ls.mu.Unlock()
+		_, over = n.awaitUnwatched(ls, nil, deadline)
+	}
+}
+
+// pushDueLocked is the push the session's ends call for once nobody watches, if any, and marks what it reports; the caller holds
+// ls.mu.
+func (ls *liveSession) pushDueLocked() string {
+	failed := ls.pushFailed
+	ls.pushFailed = false
+	// An approval still waiting gets its own push. A turn still answering the user's input, or a message of theirs queued for one,
+	// reports at its own end.
+	if ls.awaitingApprovalLocked() || ls.usersInput > ls.answeredInput || slices.ContainsFunc(ls.queued, turnPrompt.readsUsersInput) {
+		return ""
+	}
+	kind := attentionFailed
+	if !failed {
+		if ls.answeredInput <= ls.reportedInput || ls.usersWorkWaitsLocked() {
+			return ""
+		}
+		kind = attentionDone
+	}
+	ls.reportedInput = ls.answeredInput
+	return kind
+}
+
+// usersWorkWaitsLocked reports what of the user's a later end reports: their own work still unread, direction the running turn has
+// yet to read, or a goal of theirs still pursued.
+func (ls *liveSession) usersWorkWaitsLocked() bool {
+	return ls.agent.pendingUsersWork() || ls.turnActive && ls.agent.personsDirectionWaits() || ls.agent.usersGoalPursued()
 }
 
 func (ls *liveSession) awaitingApprovalLocked() bool {
