@@ -46,6 +46,7 @@ interface Message {
   error?: string
   code?: string
   host?: string
+  moved?: { tabId: number; host: string }
 }
 
 /** piko's side of the stub helper, in native messaging frames. */
@@ -234,6 +235,39 @@ const pages: Record<string, string> = {
   console.log('ready', 2)
   console.error('boom')
   fetch('/data.json?token=abc&q=1')
+</script>`,
+  '/act.html': `<!doctype html><title>Form</title>
+<form>
+  <label>Name <input id="who"></label>
+  <label>Notes <textarea id="notes"></textarea></label>
+  <label>Size <select id="size"><option value="s">Small</option><option value="l">Large</option></select></label>
+  <label><input type="checkbox" id="gift"> Gift</label>
+  <label><input type="radio" name="pay" id="card" checked> Card</label>
+  <label><input type="radio" name="pay" id="cash"> Cash</label>
+  <button type="button" id="save">Save</button>
+</form>
+<p id="hover">Hover</p>
+<div id="drag" draggable="true" style="width:60px;height:30px">Drag</div>
+<div id="drop" style="width:120px;height:60px">Drop</div>
+<div id="track" style="width:300px;height:30px"></div>
+<a href="/to-denied">Away</a>
+<p id="log"></p>
+<div style="height:3000px"></div>
+<p id="bottom">Bottom</p>
+<script>
+  const log = t => { document.getElementById('log').textContent += t + ';' }
+  save.addEventListener('click', e => log('click ' + e.detail + (e.shiftKey ? ' shift' : '')))
+  save.addEventListener('contextmenu', e => { e.preventDefault(); log('menu') })
+  who.addEventListener('keydown', e => log('key ' + e.key))
+  document.forms[0].addEventListener('submit', e => { e.preventDefault(); log('submit') })
+  hover.addEventListener('mouseenter', () => log('hover'))
+  drag.addEventListener('dragstart', e => e.dataTransfer.setData('text/plain', 'it'))
+  drop.addEventListener('dragover', e => e.preventDefault())
+  drop.addEventListener('drop', e => { e.preventDefault(); log('drop ' + e.dataTransfer.getData('text/plain')) })
+  let down
+  track.addEventListener('mousedown', e => { down = e.clientX })
+  addEventListener('mouseup', e => { if (down !== undefined) log('slid ' + Math.round(e.clientX - down)); down = undefined })
+  for (const field of [notes, size, gift, cash]) field.addEventListener('change', () => log('change ' + field.id))
 </script>`,
 }
 
@@ -706,6 +740,319 @@ describe.skipIf(!CI && !existsSync(chromePath))(
       await piko.tool('s1', '7k', 'BrowserClose', {}, { tabId: readTab })
     })
 
+    let actTab: number
+    let actPage: string
+    const act = (id: string, tool: string, input: object = {}) =>
+      piko.tool('s1', id, tool, input, { tabId: actTab, site: '127.0.0.1' })
+    const pageLog = () =>
+      devtools.evaluate<string>(
+        actPage,
+        "document.getElementById('log').textContent"
+      )
+    const refOf = async (name: string) => {
+      const tree = await act(`ref${Math.random()}`, 'BrowserSnapshot', {
+        filter: 'interactive',
+      })
+      const ref = new RegExp(`"${name}".*\\[(e\\d+)\\]`).exec(
+        tree.result as string
+      )?.[1]
+      expect(ref, tree.result as string).toBeDefined()
+      return ref!
+    }
+    const centerOf = async (id: string) =>
+      devtools.evaluate<[number, number]>(
+        actPage,
+        `(r => [r.x + r.width / 2, r.y + r.height / 2])(document.getElementById('${id}').getBoundingClientRect())`
+      )
+
+    it('clicks by ref or at a point, with modifiers', async () => {
+      const opened = await piko.tool(
+        's1',
+        'a1',
+        'BrowserOpen',
+        { url: `${site}/act.html` },
+        { site: '127.0.0.1' }
+      )
+      actTab = opened.tab!.tabId
+      actPage = await devtools.attach(
+        t => t.type === 'page' && t.url === `${site}/act.html`
+      )
+      const save = await refOf('Save')
+      const clicked = await act('a2', 'BrowserClick', { ref: save })
+      expect(clicked.result).toMatch(
+        new RegExp(`^Clicked ${save} at \\(\\d+, \\d+\\)\\.$`)
+      )
+      expect(clicked.tab).toMatchObject({ url: `${site}/act.html` })
+      const [x, y] = await centerOf('save')
+      await act('a3', 'BrowserClick', {
+        coordinate: [x, y],
+        click: 'double',
+        modifiers: ['shift'],
+      })
+      await act('a4', 'BrowserClick', { coordinate: [x, y], click: 'right' })
+      expect(await pageLog()).toBe('click 1;click 1 shift;click 2 shift;menu;')
+    })
+
+    it("refuses a click on piko's indicator", async () => {
+      const [x, y] = await vi.waitFor(async () => {
+        const { root } = await devtools.send<{ root: DomNode }>(
+          'DOM.getDocument',
+          { depth: -1, pierce: true },
+          actPage
+        )
+        const stop = findNode(root, isStopButton)
+        expect(stop).toBeDefined()
+        const { quads } = await devtools.send<{ quads: number[][] }>(
+          'DOM.getContentQuads',
+          { backendNodeId: stop!.backendNodeId },
+          actPage
+        )
+        expect(quads).not.toEqual([])
+        return center(quads[0]!)
+      }, waitLong)
+      const refused = await act('a5', 'BrowserClick', { coordinate: [x, y] })
+      expect(refused.error).toMatch(/is on piko's indicator/)
+    })
+
+    it('types and presses keys into the focused field', async () => {
+      await act('a6', 'BrowserClick', { ref: await refOf('Name') })
+      expect((await act('a7', 'BrowserType', { text: 'Ada' })).result).toBe(
+        'Typed the text.'
+      )
+      const all = process.platform === 'darwin' ? 'cmd+a' : 'ctrl+a'
+      const pressed = await act('a8', 'BrowserPressKey', {
+        keys: `${all} Backspace x Enter`,
+        repeat: 2,
+      })
+      expect(pressed.result).toBe(`Pressed ${all} Backspace x Enter 2 times.`)
+      expect(await devtools.evaluate(actPage, 'who.value')).toBe('x')
+      expect(await pageLog()).toContain('key x;key Enter;submit;')
+    })
+
+    it('fills text fields, selects, checkboxes and radio buttons', async () => {
+      const fill = async (name: string, value: string) =>
+        act(`f${name}`, 'BrowserFill', { ref: await refOf(name), value })
+      expect((await fill('Notes', 'Hi')).result).toMatch(/^Set e\d+ to "Hi"\.$/)
+      await fill('Size', 'Large')
+      await fill('Gift', 'true')
+      await fill('Cash', 'true')
+      expect(
+        await devtools.evaluate(
+          actPage,
+          '[notes.value, size.value, gift.checked, cash.checked, card.checked]'
+        )
+      ).toEqual(['Hi', 'l', true, true, false])
+      expect((await fill('Cash', 'false')).error).toMatch(/is a radio button/)
+      expect((await fill('Size', 'Huge')).error).toMatch(/has no option "Huge"/)
+      expect((await fill('Save', 'x')).error).toMatch(/isn't a text field/)
+      expect(await pageLog()).toContain(
+        'change notes;change size;change gift;change cash;'
+      )
+    })
+
+    it('moves the pointer, scrolls and drags', async () => {
+      await act('a9', 'BrowserHover', { coordinate: await centerOf('hover') })
+      const [dx, dy] = await centerOf('drag')
+      const [tx, ty] = await centerOf('drop')
+      await act('a10', 'BrowserDrag', { from: [dx, dy], to: [tx, ty] })
+      const [sx, sy] = await centerOf('track')
+      const slid = await act('a11', 'BrowserDrag', {
+        from: [sx - 100, sy],
+        to: [sx + 50, sy],
+      })
+      expect(slid.result).toBe(
+        `Dragged from (${Math.round(sx - 100)}, ${Math.round(sy)}) to (${Math.round(sx + 50)}, ${Math.round(sy)}).`
+      )
+      expect(await pageLog()).toContain('hover;drop it;slid 150;')
+      await act('a12', 'BrowserScroll', { direction: 'down', amount: 2 })
+      await vi.waitFor(
+        async () =>
+          expect(await devtools.evaluate(actPage, 'scrollY')).toBe(200),
+        waitLong
+      )
+      expect(
+        (await act('a13', 'BrowserScroll', { ref: await refOf('Save') })).result
+      ).toMatch(/^Scrolled e\d+ into view\.$/)
+    })
+
+    it("runs code in the page, and shows what it throws as the page's", async () => {
+      const run = async (code: string) =>
+        (await act(`e${code}`, 'BrowserEval', { code })).result
+      expect(await run('document.title')).toBe('Form')
+      expect(await run('const n = await Promise.resolve(2); ({ n })')).toBe(
+        '{"n":2}'
+      )
+      expect(await run('undefined')).toBe('undefined')
+      expect(await run("throw new Error('nope')")).toMatch(
+        /^The code threw: Error: nope/
+      )
+    })
+
+    it('waits, until piko cancels the wait', async () => {
+      expect(
+        (await piko.tool('s1', 'w1', 'BrowserWait', { seconds: 0.1 })).result
+      ).toBe('Waited 0.1 seconds.')
+      piko.send({
+        type: 'tool_use',
+        client: 1,
+        id: 'w2',
+        session: 's1',
+        tool: 'BrowserWait',
+        input: { seconds: 10 },
+      })
+      piko.send({ type: 'cancel', client: 1, id: 'w2' })
+      expect(
+        (await piko.next(m => m.type === 'tool_result' && m.id === 'w2')).error
+      ).toBe('piko canceled the call.')
+    })
+
+    it('runs a batch of steps on one tab, and refuses a tool that acts elsewhere', async () => {
+      const ran = await act('b1', 'BrowserBatch', {
+        actions: [
+          { tool: 'BrowserClick', input: { ref: await refOf('Save') } },
+          { tool: 'BrowserEval', input: { code: 'document.title' } },
+          { tool: 'BrowserFill', input: { ref: 'e1', value: 'x' } },
+          { tool: 'BrowserEval', input: { code: '1' } },
+        ],
+      })
+      expect(ran.result).toEqual([
+        { tool: 'BrowserClick', result: expect.stringMatching(/^Clicked /) },
+        { tool: 'BrowserEval', result: 'Form' },
+        { tool: 'BrowserFill', error: expect.any(String) },
+      ])
+      expect(ran.tab).toMatchObject({ url: `${site}/act.html` })
+      const refused = await act('b2', 'BrowserBatch', {
+        actions: [
+          { tool: 'BrowserClick', input: { coordinate: [1, 1] } },
+          { tool: 'BrowserOpen', input: { url: `${site}/page2.html` } },
+        ],
+      })
+      expect(refused.error).toBe("A batch can't run BrowserOpen.")
+      expect(await pageLog()).not.toContain('click 1;click 1;click 1;')
+    })
+
+    it('resizes only a window that holds no other tabs', async () => {
+      const resized = await act('r1', 'BrowserResize', {
+        width: 900,
+        height: 700,
+      })
+      expect(resized.result).toMatch(
+        /^Resized the session's window to \d+×\d+\.$/
+      )
+      const other = await inWorker<number>(
+        `chrome.tabs.get(${actTab}).then(t => chrome.tabs.create({ windowId: t.windowId, url: 'about:blank' })).then(t => t.id)`
+      )
+      expect(
+        (await act('r2', 'BrowserResize', { width: 900, height: 700 })).error
+      ).toBe(
+        "The session's tabs share a window with other tabs, so piko doesn't resize it."
+      )
+      await inWorker(`chrome.tabs.remove(${other}).then(() => true)`)
+    })
+
+    let pickedTab: number
+    it('moves a tab that the user picks into the group', async () => {
+      pickedTab = await inWorker<number>(
+        `chrome.tabs.create({ url: '${site}/page2.html' }).then(t => t.id)`
+      )
+      await vi.waitFor(
+        async () =>
+          expect(
+            await inWorker(`chrome.tabs.get(${pickedTab}).then(t => t.status)`)
+          ).toBe('complete'),
+        waitLong
+      )
+      const picking = piko.tool('s1', 'u1', 'BrowserUseTab', {
+        hint: 'page two',
+      })
+      const picker = await vi.waitFor(
+        () =>
+          devtools.attach(
+            t => t.type === 'page' && t.url.endsWith('/picker.html')
+          ),
+        waitLong
+      )
+      const button = `document.querySelector('[data-tab="${pickedTab}"]')`
+      await vi.waitFor(
+        async () =>
+          expect(await devtools.evaluate(picker, `!!${button}`)).toBe(true),
+        waitLong
+      )
+      expect(
+        await devtools.evaluate(
+          picker,
+          "document.getElementById('hint').textContent"
+        )
+      ).toBe('page two')
+      await devtools.evaluate(picker, `${button}.click()`)
+      expect(await picking).toMatchObject({
+        result: `The user picked tab ${pickedTab}.`,
+        tab: { tabId: pickedTab, url: `${site}/page2.html` },
+      })
+      expect(await groupTabs()).toContainEqual({
+        id: pickedTab,
+        url: `${site}/page2.html`,
+      })
+    })
+
+    it('stops a batch when the page leaves the site, and names only the new host', async () => {
+      piko.send({
+        type: 'session',
+        client: 1,
+        session: 's4',
+        name: 's4',
+        state: 'working',
+      })
+      const opened = await piko.tool(
+        's4',
+        'm1',
+        'BrowserOpen',
+        { url: `${site}/act.html` },
+        { site: '127.0.0.1' }
+      )
+      const tabId = opened.tab!.tabId
+      const tree = await piko.tool(
+        's4',
+        'm2',
+        'BrowserSnapshot',
+        { filter: 'interactive' },
+        { tabId, site: '127.0.0.1' }
+      )
+      const away = /link "Away" \[(e\d+)\]/.exec(tree.result as string)![1]
+      const ran = await piko.tool(
+        's4',
+        'm3',
+        'BrowserBatch',
+        {
+          actions: [
+            { tool: 'BrowserClick', input: { ref: away } },
+            { tool: 'BrowserWait', input: { seconds: 2 } },
+            { tool: 'BrowserPageText', input: {} },
+          ],
+        },
+        { tabId, site: '127.0.0.1' }
+      )
+      expect(ran).toMatchObject({
+        result: [
+          { tool: 'BrowserClick' },
+          { tool: 'BrowserWait', result: 'Waited 2 seconds.' },
+          {
+            tool: 'BrowserPageText',
+            error: expect.stringMatching(/localhost/),
+          },
+        ],
+        moved: { tabId, host: 'localhost' },
+      })
+      expect(ran).not.toHaveProperty('tab')
+      expect(JSON.stringify(ran)).not.toContain('Page two')
+      piko.send({
+        type: 'session_end',
+        client: 1,
+        session: 's4',
+        reason: 'clear',
+      })
+    })
+
     it("sends Stop on the page's indicator to piko", async () => {
       const page = await devtools.attach(
         t => t.type === 'page' && t.url === `${site}/index.html`
@@ -835,7 +1182,7 @@ describe.skipIf(!CI && !existsSync(chromePath))(
       )
     })
 
-    it("closes the session's tabs on /clear", async () => {
+    it("closes the session's tabs on /clear, and hands back the user's", async () => {
       expect(await groupTabs()).not.toEqual([])
       piko.send({
         type: 'session_end',
@@ -847,6 +1194,10 @@ describe.skipIf(!CI && !existsSync(chromePath))(
         async () => expect(await groupTabs()).toEqual([]),
         waitLong
       )
+      expect(
+        await inWorker(`chrome.tabs.get(${pickedTab}).then(t => t.groupId)`)
+      ).toBe(-1)
+      await inWorker(`chrome.tabs.remove(${pickedTab}).then(() => true)`)
     })
 
     it("doesn't follow a session's first page into a denied site", async () => {
@@ -898,9 +1249,9 @@ describe.skipIf(!CI && !existsSync(chromePath))(
 
     it("says which tools this version doesn't run", async () => {
       piko.session('s3', 'working')
-      const result = await piko.tool('s3', '11', 'BrowserClick')
+      const result = await piko.tool('s3', '11', 'BrowserTeleport')
       expect(result.error).toBe(
-        "This version of the extension doesn't run BrowserClick. Update the extension."
+        "This version of the extension doesn't run BrowserTeleport. Update the extension."
       )
     })
 

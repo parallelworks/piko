@@ -1,0 +1,374 @@
+import {
+  choiceInput,
+  numberInput,
+  optionalString,
+  type Point,
+  pointInput,
+  stringInput,
+} from './args'
+import { cdp } from './debugger'
+import { type KeyPress, parseKeys } from './keys'
+import { checkPoint, elementPoint, showElement, viewCenter } from './page'
+import type { ToolUseMessage } from './protocol'
+import { cut, nodeOf, refGone } from './snapshot'
+
+// The tools that act on a tab's page, as a person would with a mouse and a
+// keyboard. Each returns what it did.
+
+const clicks = {
+  left: ['Clicked', 1],
+  right: ['Right-clicked', 1],
+  double: ['Double-clicked', 2],
+  triple: ['Triple-clicked', 3],
+} as const
+
+export async function click(
+  tabId: number,
+  msg: ToolUseMessage
+): Promise<string> {
+  const kind = choiceInput(msg, 'click', ['left', 'right', 'double', 'triple'])
+  const modifiers = modifiersInput(msg, 'modifiers')
+  const { point, at } = await target(tabId, msg)
+  await checkPoint(tabId, point)
+  const button = kind === 'right' ? 'right' : 'left'
+  const [done, count] = clicks[kind]
+  await mouse(tabId, 'mouseMoved', point, { modifiers })
+  for (let clickCount = 1; clickCount <= count; clickCount++) {
+    const press = { button, clickCount, modifiers }
+    await mouse(tabId, 'mousePressed', point, {
+      ...press,
+      buttons: button === 'right' ? 2 : 1,
+    })
+    await mouse(tabId, 'mouseReleased', point, press)
+  }
+  return `${done} ${at}.`
+}
+
+export async function hover(
+  tabId: number,
+  msg: ToolUseMessage
+): Promise<string> {
+  const { point, at } = await target(tabId, msg)
+  await mouse(tabId, 'mouseMoved', point)
+  return `Moved the pointer to ${at}.`
+}
+
+export async function type(
+  tabId: number,
+  msg: ToolUseMessage
+): Promise<string> {
+  await cdp(tabId, 'Input.insertText', { text: stringInput(msg, 'text') })
+  return 'Typed the text.'
+}
+
+export async function pressKeys(
+  tabId: number,
+  msg: ToolUseMessage
+): Promise<string> {
+  const keys = stringInput(msg, 'keys')
+  const repeat = numberInput(msg, 'repeat', 1, 100)
+  if (!Number.isInteger(repeat)) {
+    throw new Error('repeat is a whole number.')
+  }
+  const { os } = await chrome.runtime.getPlatformInfo()
+  const presses = parseKeys(keys, os === 'mac')
+  for (let i = 0; i < repeat; i++) {
+    for (const p of presses) {
+      await press(tabId, p)
+    }
+  }
+  return repeat === 1 ? `Pressed ${keys}.` : `Pressed ${keys} ${repeat} times.`
+}
+
+async function press(tabId: number, p: KeyPress): Promise<void> {
+  await cdp(tabId, 'Input.dispatchKeyEvent', {
+    type: p.text === undefined ? 'rawKeyDown' : 'keyDown',
+    ...p,
+  })
+  await cdp(tabId, 'Input.dispatchKeyEvent', {
+    type: 'keyUp',
+    key: p.key,
+    code: p.code,
+    windowsVirtualKeyCode: p.windowsVirtualKeyCode,
+    modifiers: p.modifiers,
+  })
+}
+
+const scrolls = {
+  down: [0, 1],
+  up: [0, -1],
+  right: [1, 0],
+  left: [-1, 0],
+} as const
+
+export async function scroll(
+  tabId: number,
+  msg: ToolUseMessage
+): Promise<string> {
+  const ref = optionalString(msg, 'ref')
+  if (ref !== undefined) {
+    await showElement(tabId, ref)
+    return `Scrolled ${ref} into view.`
+  }
+  const direction = choiceInput(msg, 'direction', [
+    'down',
+    'up',
+    'right',
+    'left',
+  ])
+  const pixels = numberInput(msg, 'amount', 3, 50) * 100
+  const point = pointInput(msg, 'coordinate') ?? (await viewCenter(tabId))
+  const [x, y] = scrolls[direction]
+  await mouse(tabId, 'mouseWheel', point, {
+    deltaX: x * pixels,
+    deltaY: y * pixels,
+  })
+  return `Scrolled ${direction} ${pixels} pixels at ${shown(point)}.`
+}
+
+/**
+ * Presses at from, moves to to, and lets go. A page's own drag and drop runs
+ * through the browser's drag events, which the browser hands to piko rather
+ * than to the computer, so no real drag starts.
+ */
+export async function drag(
+  tabId: number,
+  msg: ToolUseMessage
+): Promise<string> {
+  const from = pointInput(msg, 'from')
+  const to = pointInput(msg, 'to')
+  if (!from || !to) {
+    throw new Error('BrowserDrag needs from and to.')
+  }
+  await checkPoint(tabId, from)
+  await checkPoint(tabId, to)
+  let dragged: unknown
+  const intercepted = (
+    source: chrome.debugger.Debuggee,
+    method: string,
+    params?: object
+  ) => {
+    if (source.tabId === tabId && method === 'Input.dragIntercepted') {
+      dragged = (params as { data: unknown }).data
+    }
+  }
+  chrome.debugger.onEvent.addListener(intercepted)
+  await cdp(tabId, 'Input.setInterceptDrags', { enabled: true })
+  try {
+    const held = { button: 'left', buttons: 1 }
+    await mouse(tabId, 'mouseMoved', from)
+    await mouse(tabId, 'mousePressed', from, { ...held, clickCount: 1 })
+    const steps = 10
+    for (let i = 1; i <= steps; i++) {
+      const at = from.map((v, axis) => v + ((to[axis]! - v) * i) / steps)
+      await mouse(tabId, 'mouseMoved', at as Point, held)
+    }
+    if (dragged !== undefined) {
+      for (const type of ['dragEnter', 'dragOver', 'drop']) {
+        await cdp(tabId, 'Input.dispatchDragEvent', {
+          type,
+          x: to[0],
+          y: to[1],
+          data: dragged,
+        })
+      }
+    }
+    await mouse(tabId, 'mouseReleased', to, { button: 'left', clickCount: 1 })
+  } finally {
+    chrome.debugger.onEvent.removeListener(intercepted)
+    await cdp(tabId, 'Input.setInterceptDrags', { enabled: false })
+  }
+  return `Dragged from ${shown(from)} to ${shown(to)}.`
+}
+
+// Runs in the page, on the element: piko's own code, never the model's.
+const fillField = `function (value) {
+  if (this.disabled) return 'disabled'
+  if (this instanceof HTMLSelectElement) {
+    const option = [...this.options].find(o => o.value === value || o.text.trim() === value)
+    if (!option) return 'no_option'
+    this.value = option.value
+  } else if (this instanceof HTMLInputElement && (this.type === 'checkbox' || this.type === 'radio')) {
+    if (value !== 'true' && value !== 'false') return 'not_boolean'
+    if (this.type === 'radio' && value === 'false') return 'radio_off'
+    if (this.checked !== (value === 'true')) this.click()
+    return 'ok'
+  } else if (this instanceof HTMLInputElement || this instanceof HTMLTextAreaElement) {
+    // The prototype's setter, as typing does, so that frameworks see the change.
+    const proto = this instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype
+    Object.getOwnPropertyDescriptor(proto, 'value').set.call(this, value)
+    if (this.value !== value) return 'rejected'
+  } else {
+    return 'not_field'
+  }
+  this.dispatchEvent(new Event('input', { bubbles: true }))
+  this.dispatchEvent(new Event('change', { bubbles: true }))
+  return 'ok'
+}`
+
+const fillRefusals: Record<string, (ref: string, value: string) => string> = {
+  disabled: ref => `${ref} is disabled.`,
+  no_option: (ref, value) => `${ref} has no option ${JSON.stringify(value)}.`,
+  not_boolean: ref =>
+    `${ref} is a checkbox or radio button: its value is "true" or "false".`,
+  radio_off: ref =>
+    `${ref} is a radio button: fill another one in its group to turn it off.`,
+  rejected: (ref, value) => `${ref} didn't take ${JSON.stringify(value)}.`,
+  not_field: ref =>
+    `${ref} isn't a text field, select, checkbox or radio button. Click it, then use BrowserType.`,
+}
+
+export async function fill(
+  tabId: number,
+  msg: ToolUseMessage
+): Promise<string> {
+  const ref = stringInput(msg, 'ref')
+  const value = stringInput(msg, 'value')
+  const node = nodeOf(ref)
+  const { object } = await cdp<{ object: { objectId: string } }>(
+    tabId,
+    'DOM.resolveNode',
+    { backendNodeId: node }
+  ).catch(() => {
+    throw refGone(node)
+  })
+  const { result } = await cdp<{ result: { value?: unknown } }>(
+    tabId,
+    'Runtime.callFunctionOn',
+    {
+      objectId: object.objectId,
+      functionDeclaration: fillField,
+      arguments: [{ value }],
+      returnByValue: true,
+    }
+  )
+  if (result.value !== 'ok') {
+    const refusal = fillRefusals[String(result.value)]
+    throw new Error(
+      refusal ? refusal(ref, value) : `piko couldn't fill ${ref}.`
+    )
+  }
+  return `Set ${ref} to ${JSON.stringify(value)}.`
+}
+
+interface Evaluation {
+  result: { type: string; value?: unknown; description?: string }
+  exceptionDetails?: { text: string; exception?: { description?: string } }
+}
+
+/**
+ * Runs the call's code in the page, as the browser's console does: the last
+ * expression is the result, and a top-level await waits.
+ */
+export async function evaluate(
+  tabId: number,
+  msg: ToolUseMessage,
+  signal: AbortSignal
+): Promise<string> {
+  const run = cdp<Evaluation>(tabId, 'Runtime.evaluate', {
+    expression: stringInput(msg, 'code'),
+    replMode: true,
+    awaitPromise: true,
+    returnByValue: true,
+  })
+  const stop = new AbortController()
+  const late = sleep(30_000, AbortSignal.any([signal, stop.signal])).then(
+    () => {
+      throw new Error("The code didn't finish within 30 seconds.")
+    }
+  )
+  try {
+    const { result, exceptionDetails } = await Promise.race([run, late])
+    // The page's words, so piko shows them as the page's, not as its error.
+    if (exceptionDetails) {
+      return `The code threw: ${exceptionDetails.exception?.description ?? exceptionDetails.text}`
+    }
+    return cut(valueText(result), 40_000, 'Return a smaller value.')
+  } finally {
+    stop.abort()
+  }
+}
+
+function valueText(result: Evaluation['result']): string {
+  if (typeof result.value === 'string') {
+    return result.value
+  }
+  if (result.value !== undefined) {
+    return JSON.stringify(result.value)
+  }
+  return result.description ?? result.type
+}
+
+export async function wait(
+  msg: ToolUseMessage,
+  signal: AbortSignal
+): Promise<string> {
+  const seconds = numberInput(msg, 'seconds', undefined, 10)
+  await sleep(seconds * 1000, signal)
+  return `Waited ${seconds} seconds.`
+}
+
+/** Resolves after ms, or fails when piko cancels the call first. */
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const canceled = () => {
+      clearTimeout(timer)
+      reject(new Error('piko canceled the call.'))
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', canceled)
+      resolve()
+    }, ms)
+    if (signal.aborted) {
+      canceled()
+    } else {
+      signal.addEventListener('abort', canceled, { once: true })
+    }
+  })
+}
+
+/** Where the call acts: its ref's element, or its coordinate. */
+async function target(
+  tabId: number,
+  msg: ToolUseMessage
+): Promise<{ point: Point; at: string }> {
+  const ref = optionalString(msg, 'ref')
+  const coordinate = pointInput(msg, 'coordinate')
+  if (ref !== undefined && coordinate === undefined) {
+    const point = await elementPoint(tabId, ref)
+    return { point, at: `${ref} at ${shown(point)}` }
+  }
+  if (coordinate !== undefined && ref === undefined) {
+    return { point: coordinate, at: shown(coordinate) }
+  }
+  throw new Error(`${msg.tool} takes a ref or a coordinate.`)
+}
+
+const modifierBits = { alt: 1, ctrl: 2, meta: 4, shift: 8 } as const
+
+function modifiersInput(msg: ToolUseMessage, name: string): number {
+  const value = msg.input[name] ?? []
+  if (
+    !Array.isArray(value) ||
+    !value.every(m => typeof m === 'string' && m in modifierBits)
+  ) {
+    throw new Error(`${name} lists "alt", "ctrl", "meta" or "shift".`)
+  }
+  return value.reduce(
+    (bits: number, m: keyof typeof modifierBits) => bits | modifierBits[m],
+    0
+  )
+}
+
+function mouse(
+  tabId: number,
+  type: string,
+  [x, y]: Point,
+  rest: object = {}
+): Promise<unknown> {
+  return cdp(tabId, 'Input.dispatchMouseEvent', { type, x, y, ...rest })
+}
+
+function shown([x, y]: Point): string {
+  return `(${Math.round(x)}, ${Math.round(y)})`
+}

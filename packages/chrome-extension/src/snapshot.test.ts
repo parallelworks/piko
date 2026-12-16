@@ -78,6 +78,9 @@ describe('renderSnapshot', () => {
     expect(() =>
       renderSnapshot(page, { ...defaultSnapshot, ref: 'e990' })
     ).toThrow('e990 is gone from the page. Take a new snapshot.')
+    expect(() =>
+      renderSnapshot(page, { ...defaultSnapshot, ref: 'the button' })
+    ).toThrow("the button isn't a ref, such as e12.")
   })
 
   it('leaves out deeper elements and says how to see them', () => {

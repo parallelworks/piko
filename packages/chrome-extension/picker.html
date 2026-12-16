@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Pick a tab for piko</title>
+    <style>
+      body {
+        margin: 0;
+        padding: 14px 16px;
+        font: 13px/1.4 system-ui, sans-serif;
+        color: #111827;
+      }
+      h1 {
+        margin: 0 0 6px;
+        font-size: 15px;
+      }
+      p {
+        margin: 0 0 10px;
+        color: #4b5563;
+      }
+      ul {
+        margin: 0 0 12px;
+        padding: 0;
+        list-style: none;
+      }
+      li button {
+        display: flex;
+        flex-direction: column;
+        width: 100%;
+        padding: 6px 8px;
+        border: 0;
+        border-top: 1px solid #e5e7eb;
+        background: none;
+        text-align: left;
+        font: inherit;
+        cursor: pointer;
+      }
+      li button:hover,
+      li button:focus-visible {
+        background: #f3f4f6;
+      }
+      .host {
+        color: #6b7280;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Pick a tab for piko</h1>
+    <p><span id="session"></span> asks for: <q id="hint"></q></p>
+    <p>
+      piko moves the tab into its group, and asks before it reads or acts on
+      the tab's site. /clear hands the tab back.
+    </p>
+    <ul id="tabs"></ul>
+    <button type="button" id="cancel">Cancel</button>
+    <script type="module" src="/src/picker.ts"></script>
+  </body>
+</html>
