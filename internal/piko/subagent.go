@@ -2405,6 +2405,13 @@ func (a *Agent) StopSubagent(id string) bool {
 	return running
 }
 
+func (a *Agent) taskRunning(id string) bool {
+	a = a.subagentRoot()
+	a.subagentsMu.Lock()
+	defer a.subagentsMu.Unlock()
+	return a.taskRunningLocked(id)
+}
+
 // taskRunningLocked reports a run of the task, delegated or prompted, that has yet to announce its end, or a wait between its
 // turns; the caller holds a.subagentsMu.
 func (a *Agent) taskRunningLocked(id string) bool {

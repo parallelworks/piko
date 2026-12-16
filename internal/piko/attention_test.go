@@ -226,6 +226,47 @@ func stepLimitedModelHolding(t *testing.T, prompt, hold string) (url string, atL
 	return srv.URL, reached, release, releaseHold
 }
 
+// heldRefusalFor holds the chat requests carrying prompt until release, signalling arrived as one comes in, and then refuses
+// them; it answers every other request at once.
+func heldRefusalFor(t *testing.T, prompt string) (url string, arrived <-chan struct{}, release func()) {
+	t.Helper()
+	came, held := make(chan struct{}, 1), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"data":[]}`)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), prompt) {
+			select {
+			case came <- struct{}{}:
+			default:
+			}
+			<-held
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"error":{"message":"the model refused"}}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"on it\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	t.Cleanup(srv.Close)
+	release = sync.OnceFunc(func() { close(held) })
+	t.Cleanup(release)
+	return srv.URL, came, release
+}
+
+func awaitArrived(t *testing.T, arrived <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-arrived:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the turn's request never reached the model")
+	}
+}
+
 func awaitStepLimit(t *testing.T, atLimit <-chan struct{}) {
 	t.Helper()
 	select {
@@ -1940,6 +1981,37 @@ func TestAttentionWhenTheMainTurnEnds(t *testing.T) {
 		runPrompt(t, ls, turnPrompt{text: "check the deploy", scheduleID: "sched-1", turnId: newTurnId()})
 		noAttention(t, s, got)
 	})
+	t.Run("one that fails with your direction unread pushes failed once you leave, though your window takes the direction back", func(t *testing.T) {
+		url, arrived, release := heldRefusalFor(t, "fix the build")
+		s, srv := newTestServerFor(t, url)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		leave := watchAttention(t, ls)
+		if _, err := ls.submit(turnPrompt{text: "fix the build", turnId: newTurnId()}); err != nil {
+			t.Fatal(err)
+		}
+		awaitArrived(t, arrived)
+		id, delivered := ls.agent.Steer("and check the logs")
+		if !delivered {
+			t.Fatal("the direction did not reach your turn")
+		}
+		release()
+		waitTurnFlagCleared(t, ls)
+		if ls.failure() == "" || !ls.agent.hasPendingNotes() {
+			t.Fatal("your turn was meant to fail with your direction unread")
+		}
+		awaitWaitingForWatchers(t, ls)
+		// As the terminal hands back to your input the direction a failed turn left unread.
+		status, body := postJSON(t, srv.URL+"/v1/sessions/"+ls.id+"/direction/withdraw", serverapi.DirectionWithdrawRequest{Ids: []string{id}})
+		if status != http.StatusOK || !strings.Contains(string(body), id) {
+			t.Fatalf("withdraw = %d %s", status, body)
+		}
+		leave()
+		if req := awaitAttention(t, got); req.Kind != attentionFailed {
+			t.Fatalf("push = %+v, want failed", req)
+		}
+		noAttention(t, s, got)
+	})
 	t.Run("failed", func(t *testing.T) {
 		url, _, _ := failingModel(t, http.StatusBadRequest, []byte(`{"error":{"message":"the model refused"}}`))
 		s, _ := newTestServerFor(t, url)
@@ -2563,6 +2635,35 @@ func TestAttentionWhenATurnYouPromptOnATaskEnds(t *testing.T) {
 		leave()
 		if req := awaitAttention(t, got); req.Kind != attentionDone {
 			t.Fatalf("push = %+v, want done", req)
+		}
+		noAttention(t, s, got)
+	})
+	t.Run("one that fails with your direction unread pushes failed once you leave, though your window takes the direction back", func(t *testing.T) {
+		url, arrived, release := heldRefusalFor(t, "inspect the logs")
+		s, srv := newTestServerFor(t, url)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		leave := watchAttention(t, ls)
+		promptTask(t, ls, "inspect the logs")
+		awaitArrived(t, arrived)
+		id, delivered := ls.agent.DirectSubagent("task-1", "and the auth logs")
+		if !delivered {
+			t.Fatal("the direction did not reach the task")
+		}
+		release()
+		awaitTaskTurnEnded(t, ls)
+		if !ls.agent.subagentById("task-1").hasPendingNotes() {
+			t.Fatal("the task's turn read your direction")
+		}
+		awaitWaitingForWatchers(t, ls)
+		// As the terminal hands back to the task's input the direction its failed turn left unread.
+		status, body := postJSON(t, srv.URL+"/v1/sessions/"+ls.id+"/subagents/task-1/direction/withdraw", serverapi.DirectionWithdrawRequest{Ids: []string{id}})
+		if status != http.StatusOK || !strings.Contains(string(body), id) {
+			t.Fatalf("withdraw = %d %s", status, body)
+		}
+		leave()
+		if req := awaitAttention(t, got); req.Kind != attentionFailed {
+			t.Fatalf("push = %+v, want failed", req)
 		}
 		noAttention(t, s, got)
 	})

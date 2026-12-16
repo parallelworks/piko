@@ -822,7 +822,8 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
-		return ls.withdrawn(ls.agent.withdrawUserNotes(input.Body.Ids)), nil
+		running := ls.turnRunning()
+		return ls.withdrawn(running, ls.agent.withdrawUserNotes(input.Body.Ids)), nil
 	})
 
 	huma.Post(api, "/v1/sessions/{id}/direction/now", func(ctx context.Context, input *clearInput) (*struct{}, error) {
@@ -869,7 +870,8 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if child == nil {
 			return nil, problem.Status(http.StatusNotFound, "no such subagent")
 		}
-		return ls.withdrawn(child.withdrawUserNotes(input.Body.Ids)), nil
+		running := ls.agent.taskRunning(input.SubId)
+		return ls.withdrawn(running, child.withdrawUserNotes(input.Body.Ids)), nil
 	})
 
 	huma.Post(api, "/v1/sessions/{id}/subagents/{subId}/direction/now", func(ctx context.Context, input *childStopInput) (*struct{}, error) {
@@ -1089,10 +1091,10 @@ func (ls *liveSession) emitMCPStatus(name string) {
 	}
 }
 
-// withdrawn answers a take-back. Only one that took something back counts as the person acting: a window also asks at a turn's
-// end for direction the model already has.
-func (ls *liveSession) withdrawn(withdrawn []string) *directionWithdrawOutput {
-	if len(withdrawn) > 0 {
+// withdrawn answers a take-back. Only one that took back direction from a turn still running counts as the person acting: as a turn
+// ends, a window also takes back direction the turn left unread, or asks for direction the model already has.
+func (ls *liveSession) withdrawn(running bool, withdrawn []string) *directionWithdrawOutput {
+	if running && len(withdrawn) > 0 {
 		ls.usersActed()
 	}
 	return &directionWithdrawOutput{Body: serverapi.DirectionWithdrawResponse{Withdrawn: append([]string{}, withdrawn...)}}

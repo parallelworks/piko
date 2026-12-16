@@ -2840,10 +2840,21 @@ func (ls *liveSession) replyToShell(remote bool, turnId string) string {
 		return p.turnId
 	}
 	// The turn yet to read it, running or queued, answers the record in its place.
-	if ls.turnActive && !ls.turnEnded || len(ls.queued) > 0 {
+	if ls.turnRunningLocked() || len(ls.queued) > 0 {
 		ls.readUsersInputLocked()
 	}
 	return ""
+}
+
+func (ls *liveSession) turnRunning() bool {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	return ls.turnRunningLocked()
+}
+
+// turnRunningLocked reports a main turn whose last event is still to come; the caller holds ls.mu.
+func (ls *liveSession) turnRunningLocked() bool {
+	return ls.turnActive && !ls.turnEnded
 }
 
 // startIfIdleLocked starts a turn unless one runs, waits in the queue, or a fork holds the slot.
