@@ -49,6 +49,8 @@ type ToolCall struct {
 	// Site is the host that piko checked the call against: the page's for a call that acts on it, the destination's
 	// for one that loads a page. The extension refuses the call when the site is another.
 	Site string
+	// Files are the contents of the files that the call puts into a page, in the order that its input lists them.
+	Files [][]byte
 }
 
 // Tab is a tab that a call acted on, as the call left it.
@@ -116,6 +118,15 @@ type toolUseMessage struct {
 	Input   json.RawMessage `json:"input"`
 	TabID   int             `json:"tabId,omitempty"`
 	Site    string          `json:"site,omitempty"`
+}
+
+// blobMessage is one part of a file that a call puts into a page. The parts reach the extension before the call, in
+// order.
+type blobMessage struct {
+	Type string `json:"type"`
+	ID   string `json:"id"`
+	File int    `json:"file"`
+	Data []byte `json:"data"`
 }
 
 type cancelMessage struct {

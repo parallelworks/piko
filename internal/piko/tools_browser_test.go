@@ -117,6 +117,8 @@ type browserRig struct {
 	answer  func(prompt) ConfirmResult
 	review  reviewFunc
 	hooks   *hooks.Engine
+	// workspace holds the files that an upload may read.
+	workspace string
 }
 
 func newBrowserRig(t *testing.T, mode permissions.Mode, reply func(call map[string]any) map[string]any) (*browserRig, *extension) {
@@ -130,6 +132,8 @@ func newBrowserRig(t *testing.T, mode permissions.Mode, reply func(call map[stri
 		engine:  engine,
 		outputs: &ToolRegistry{toolOutputDir: t.TempDir()},
 		answer:  func(prompt) ConfirmResult { return ConfirmResult{Allowed: true} },
+		// The path that a file resolves to, as an upload's prompt shows it.
+		workspace: canonicalizePath(t.TempDir()),
 	}
 	return rig, x
 }
@@ -151,6 +155,8 @@ func (r *browserRig) execute(t *testing.T, tool string, input string) (ToolResul
 		engine:          r.engine,
 		review:          &autoReviewer{engine: r.engine, review: r.review},
 		hooks:           r.hooks,
+		readAccess:      &workspaceAccess{engine: r.engine},
+		workspace:       r.workspace,
 		confirm: func(_ context.Context, tool, command, reason string) ConfirmResult {
 			p := prompt{tool, command, reason}
 			r.prompts = append(r.prompts, p)
@@ -430,8 +436,8 @@ func TestScreenshotReachesTheModelUnchangedAndCanBeSaved(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, res.Images, 1)
 	assert.Equal(t, png.Bytes(), res.Images[0].Data, "a resize would move the coordinates that the text gives")
-	fenced, saved, ok := strings.Cut(res.Text, ">\nSaved to ")
-	require.True(t, ok, "piko's own note follows the page's words: %s", res.Text)
+	fenced, saved, ok := strings.Cut(res.Text, ">\nBrowserUpload can put this screenshot into a page as screenshot 1.\nSaved to ")
+	require.True(t, ok, "piko's own notes follow the page's words: %s", res.Text)
 	assert.Contains(t, fenced, "Screenshot of tab 5: 3×2 page pixels")
 	assert.True(t, strings.HasPrefix(filepath.Base(saved), "tool-screenshot-") && strings.HasSuffix(saved, ".png"), saved)
 	data, err := os.ReadFile(saved)
@@ -650,7 +656,8 @@ func TestBatchResultReadsEachStepAsItsToolDoes(t *testing.T) {
 		"2. BrowserScreenshot: Screenshot of tab 5.\n"+
 		"3. BrowserFill failed: e2 is disabled.\n"+
 		"The batch stopped there: 1 of its 4 steps didn't run.\n"+
-		"tab 5: https://example.com/ \"Example\"", shownToolResult("BrowserBatch", res.Text))
+		"tab 5: https://example.com/ \"Example\"\n"+
+		"BrowserUpload can put this screenshot into a page as screenshot 1.", shownToolResult("BrowserBatch", res.Text))
 	assert.True(t, strings.HasPrefix(res.Text, untrustedContentGuide), "the steps' results are the page's words")
 }
 
@@ -696,4 +703,142 @@ func TestPickedTabShowsOnlyItsSiteUntilTheSessionMayReadIt(t *testing.T) {
 	_, err = rig.run(t, "BrowserPageText", `{"tabId":9}`)
 	require.NoError(t, err)
 	assert.Equal(t, "browser action on mail.example", rig.prompts[0].reason)
+}
+
+func TestUploadAsksEveryTimeAndSendsOnlyTheFilesThatItShowed(t *testing.T) {
+	rig, x := readRig(t, permissions.ModeAcceptEdits, "Put 1 file into e3.")
+	path := filepath.Join(rig.workspace, "notes.txt")
+	require.NoError(t, os.WriteFile(path, []byte("hello"), 0o600))
+	rig.answer = func(prompt) ConfirmResult { return ConfirmResult{Allowed: true, AllowSite: true} }
+
+	for range 2 {
+		_, err := rig.run(t, "BrowserUpload", `{"tabId":5,"ref":"e3","paths":["notes.txt"]}`)
+		require.NoError(t, err)
+	}
+	want := prompt{"BrowserUpload", "upload " + path + " (5 bytes) to e3 in tab 5", "BrowserUpload on example.com"}
+	assert.Equal(t, []prompt{want, want}, rig.prompts, "no grant covers an upload")
+	blobs := x.messages("blob")
+	require.Len(t, blobs, 2)
+	calls := x.messages("tool_use")
+	upload := calls[len(calls)-1]
+	assert.Equal(t, map[string]any{"type": "blob", "client": upload["client"], "id": upload["id"], "file": float64(0), "data": "aGVsbG8="}, blobs[1])
+	assert.Equal(t, map[string]any{"ref": "e3", "files": []any{map[string]any{"name": "notes.txt", "type": "text/plain"}}}, upload["input"], "the extension never gets a path")
+}
+
+func TestUploadRefusesFilesThatItMayNotSend(t *testing.T) {
+	big := strings.Repeat("a", 6<<20)
+	for _, tc := range []struct {
+		name, input, want string
+		files             map[string]string
+		subagent          bool
+		rules             []permissions.Rule
+	}{
+		{name: "env file", files: map[string]string{".env.local": "KEY=1"}, want: "holds credentials"},
+		{name: "key file", files: map[string]string{"certs/site.pem": "x"}, want: "holds credentials"},
+		{name: "ssh folder", files: map[string]string{".ssh/config": "x"}, want: "holds credentials"},
+		{name: "over 10 MB", files: map[string]string{"a.bin": big, "b.bin": big}, want: "more than 10 MB"},
+		{name: "a folder", files: map[string]string{"dir/a.txt": "x"}, input: "dir", want: "not a file"},
+		{name: "read deny rule", files: map[string]string{"secret.txt": "x"}, rules: []permissions.Rule{denyRule("ReadFile(secret.txt)")}, want: "has been denied"},
+		{name: "subagent", files: map[string]string{"a.txt": "x"}, subagent: true, want: "a subagent can't upload"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig, x := readRig(t, permissions.ModeBypass, "Put the files into e3.")
+			var paths []string
+			for name, body := range tc.files {
+				full := filepath.Join(rig.workspace, name)
+				require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o700))
+				require.NoError(t, os.WriteFile(full, []byte(body), 0o600))
+				paths = append(paths, name)
+			}
+			if tc.input == "dir" {
+				paths = []string{"dir"}
+			}
+			slices.Sort(paths)
+			rig.engine.SetRules(tc.rules)
+			if tc.subagent {
+				rig.agent.parentRoot = rig.agent
+			}
+			input, err := json.Marshal(map[string]any{"tabId": 5, "ref": "e3", "paths": paths})
+			require.NoError(t, err)
+
+			out, err := rig.run(t, "BrowserUpload", string(input))
+			if err == nil {
+				require.Contains(t, out, tc.want)
+			} else {
+				require.ErrorContains(t, err, tc.want)
+			}
+			assert.Empty(t, x.messages("blob"))
+			assert.Len(t, x.messages("tool_use"), 1, "only the rig's BrowserTabs reached the browser")
+		})
+	}
+}
+
+func TestUploadSendsAKeptScreenshotByItsNumber(t *testing.T) {
+	var png bytes.Buffer
+	require.NoError(t, imagepng.Encode(&png, image.NewRGBA(image.Rect(0, 0, 2, 2))))
+	rig, x := newBrowserRig(t, permissions.ModeBypass, func(call map[string]any) map[string]any {
+		res := tabResult(5, "https://example.com/", "Example")
+		switch call["tool"] {
+		case "BrowserTabs":
+			return map[string]any{"result": []map[string]any{{"tabId": 5, "url": "https://example.com/", "title": "Example"}}}
+		case "BrowserScreenshot":
+			res["result"] = map[string]any{"image": png.Bytes(), "text": "Screenshot of tab 5."}
+		default:
+			res["result"] = "Dropped 1 file at (10, 20)."
+		}
+		return res
+	})
+	_, err := rig.run(t, "BrowserTabs", `{}`)
+	require.NoError(t, err)
+	for range 6 {
+		_, err := rig.run(t, "BrowserScreenshot", `{"tabId":5}`)
+		require.NoError(t, err)
+	}
+
+	_, err = rig.run(t, "BrowserUpload", `{"tabId":5,"coordinate":[10,20],"screenshot":1}`)
+	require.ErrorContains(t, err, "piko keeps only the session's last 5 screenshots")
+	_, err = rig.run(t, "BrowserUpload", `{"tabId":5,"coordinate":[10,20],"screenshot":6,"filename":"../shot.png"}`)
+	require.NoError(t, err)
+	calls := x.messages("tool_use")
+	assert.Equal(t, map[string]any{"coordinate": []any{10.0, 20.0}, "files": []any{map[string]any{"name": "shot.png", "type": "image/png"}}}, calls[len(calls)-1]["input"])
+	blobs := x.messages("blob")
+	require.Len(t, blobs, 1)
+	var sent []byte
+	require.NoError(t, json.Unmarshal([]byte(`"`+blobs[0]["data"].(string)+`"`), &sent))
+	assert.Equal(t, png.Bytes(), sent)
+}
+
+func TestRecordingSavesTheGIFThatExportReturns(t *testing.T) {
+	gif := []byte("GIF89a")
+	rig, _ := newBrowserRig(t, permissions.ModeBypass, func(call map[string]any) map[string]any {
+		if call["input"].(map[string]any)["action"] == "export" {
+			return map[string]any{"result": map[string]any{"gif": gif, "text": "Made a GIF of 3 frames, 800×600."}}
+		}
+		return map[string]any{"result": "Recording."}
+	})
+	out, err := rig.run(t, "BrowserRecord", `{"action":"start"}`)
+	require.NoError(t, err)
+	assert.Equal(t, "Recording.", out)
+
+	out, err = rig.run(t, "BrowserRecord", `{"action":"export","filename":"../login flow.gif"}`)
+	require.NoError(t, err)
+	text, path, ok := strings.Cut(out, " Saved to ")
+	require.True(t, ok, out)
+	assert.Equal(t, "Made a GIF of 3 frames, 800×600.", text)
+	assert.True(t, strings.HasPrefix(filepath.Base(path), "login-flow-") && strings.HasSuffix(path, ".gif"), path)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, gif, data)
+}
+
+func TestRecordingPatternKeepsOnlyASafeName(t *testing.T) {
+	for in, want := range map[string]string{
+		"login.gif":       "login-*.gif",
+		"../../etc/x.gif": "x-*.gif",
+		"":                "recording-*.gif",
+		"日本.gif":          "recording-*.gif",
+		"step_1 of 2":     "step_1-of-2-*.gif",
+	} {
+		assert.Equal(t, want, recordingPattern(in), in)
+	}
 }

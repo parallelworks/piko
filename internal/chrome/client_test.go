@@ -111,6 +111,32 @@ func TestRepliesReachTheirOwnCalls(t *testing.T) {
 	assert.JSONEq(t, "2", string((<-second).result.Value))
 }
 
+func TestFilesReachTheExtensionInPartsBeforeTheirCall(t *testing.T) {
+	b, c := startBrowser(t)
+	big := []byte(strings.Repeat("a", blobPart+5))
+	done := b.call(c, testSession, ToolCall{Tool: "BrowserUpload", Input: json.RawMessage(`{}`), Files: [][]byte{big, []byte("b")}})
+	b.next()
+	joined := map[float64]string{}
+	var parts int
+	for {
+		m := b.next()
+		if m["type"] == "tool_use" {
+			b.reply(m, map[string]any{"result": "Uploaded."})
+			break
+		}
+		require.Equal(t, "blob", m["type"])
+		joined[m["file"].(float64)] += m["data"].(string)
+		parts++
+	}
+	require.NoError(t, (<-done).err)
+	assert.Equal(t, 3, parts, "each part stays under the browser's limit, which the fake browser reads with")
+	var first, second []byte
+	require.NoError(t, json.Unmarshal([]byte(`"`+joined[0]+`"`), &first))
+	require.NoError(t, json.Unmarshal([]byte(`"`+joined[1]+`"`), &second))
+	assert.Equal(t, big, first, "the parts' base64 joins into the file's")
+	assert.Equal(t, []byte("b"), second)
+}
+
 func TestToolErrorNamesOnlyTheNewSite(t *testing.T) {
 	b, c := startBrowser(t)
 	done := b.call(c, testSession, tabsCall())

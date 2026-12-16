@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/parallelworks/piko/hooks"
 	"github.com/parallelworks/piko/internal/chrome"
@@ -29,6 +31,7 @@ var errBrowserTimeout = errors.New("the browser didn't answer within 90 seconds;
 // browserHost is the session that the browser tools act for: the root's, which its subagents share.
 type browserHost interface {
 	browserUse() *browserSession
+	browserSubagent() bool
 	browserDescription(state chrome.SessionState) (chrome.Session, error)
 	findOnPage(ctx context.Context, query, elements string) (string, error)
 }
@@ -99,12 +102,21 @@ type browserInput struct {
 	Height     int         `json:"height"`
 	Hint       string      `json:"hint"`
 	Actions    []batchStep `json:"actions"`
+	Paths      []string    `json:"paths"`
+	Screenshot int         `json:"screenshot"`
+	Filename   string      `json:"filename"`
+	Action     string      `json:"action"`
+	Download   bool        `json:"download"`
+	// files are what an upload reads before its prompt, which shows them.
+	files []uploadFile
 }
 
 var browserInputNames = func() []string {
 	var names []string
 	for _, f := range reflect.VisibleFields(reflect.TypeFor[browserInput]()) {
-		names = append(names, f.Tag.Get("json"))
+		if f.IsExported() {
+			names = append(names, f.Tag.Get("json"))
+		}
 	}
 	return names
 }()
@@ -492,6 +504,42 @@ var browserToolSpecs = []browserToolSpec{
 		action:      func(in browserInput) string { return fmt.Sprintf("ask you to pick a tab for %q", in.Hint) },
 	},
 	{
+		name:        "BrowserUpload",
+		description: "Put files into a tab's page: into the file input that ref names, or by dropping them at a coordinate, as on a page that takes files by drag and drop. Give paths of files that you may read, up to 10 MB in all, or the number of a recent screenshot. The user sees the files and answers each call. Don't click the page's file button, which opens a file dialog for the user.",
+		properties: map[string]any{
+			"tabId":      tabIDProperty,
+			"paths":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "The files to put into the page"},
+			"screenshot": map[string]any{"type": "integer", "description": "In place of paths: a screenshot's number, from one of the session's last 5 screenshots"},
+			"filename":   map[string]any{"type": "string", "description": "The name that the page sees for the screenshot"},
+			"ref":        map[string]any{"type": "string", "description": "The file input's ref, which may be hidden"},
+			"coordinate": pointProperty("[x, y] in page pixels where to drop the files; in place of ref"),
+		},
+		required: []string{"tabId"},
+		access:   permissions.SiteAlwaysAsk,
+		arg:      "paths",
+		action: func(in browserInput) string {
+			files := make([]string, len(in.files))
+			for i, f := range in.files {
+				files[i] = fmt.Sprintf("%s (%s)", f.from, sizeText(len(f.data)))
+			}
+			return fmt.Sprintf("upload %s to %s in tab %d", strings.Join(files, ", "), in.target(), in.TabID)
+		},
+	},
+	{
+		name:        "BrowserRecord",
+		description: "Record what you do in this session's tabs as a GIF. start begins: each action after it adds a frame, with a circle where it clicked, an arrow where it dragged and a label, and so does each BrowserScreenshot. stop ends the recording and keeps its frames, export makes the GIF and saves it, or downloads it in the browser with download, and clear drops the frames. Take a screenshot after start and before export, so that the GIF shows the page before and after.",
+		properties: map[string]any{
+			"action":   map[string]any{"type": "string", "enum": []string{"start", "stop", "export", "clear"}},
+			"filename": map[string]any{"type": "string", "description": "For export: the GIF's name, such as login.gif"},
+			"download": map[string]any{"type": "boolean", "description": "For export: download the GIF in the browser, in place of saving it for you"},
+		},
+		required: []string{"action"},
+		access:   permissions.SiteNone,
+		arg:      "action",
+		action:   func(in browserInput) string { return in.Action + " the recording of the session's tabs" },
+		output:   (*browserTool).recording,
+	},
+	{
 		name: "BrowserBatch",
 		description: "Run several steps on one tab in one call, in order. Each step is {tool, input}, with the input that the tool takes, without tabId. piko asks once for the steps that need it. The batch stops at the first step that fails, when the tab leaves the site, or after 45 seconds. The steps can use " +
 			strings.Join(batchTools, ", ") + ".",
@@ -539,7 +587,10 @@ type browserTool struct {
 	review  *autoReviewer
 	confirm ConfirmFunc
 	// save writes data to a new file named by pattern in piko's tool output folder.
-	save         func(pattern string, data []byte) (string, error)
+	save func(pattern string, data []byte) (string, error)
+	// readAccess and workspace check the files that an upload reads, as ReadFile does.
+	readAccess   *workspaceAccess
+	workspace    string
 	hooks        *hooks.Engine
 	queueNotices func(notices ...string)
 }
@@ -591,6 +642,13 @@ func (t *browserTool) ExecuteResult(ctx context.Context, raw json.RawMessage) (T
 	site, err := t.site(b, session.ID, in)
 	if err != nil {
 		return ToolResult{}, err
+	}
+	if t.name == "BrowserUpload" {
+		files, denial, err := t.uploadFiles(ctx, b, session.ID, raw, in)
+		if denial != "" || err != nil {
+			return TextResult(denial), err
+		}
+		in.files = files
 	}
 	for asked := false; ; asked = true {
 		if denial, err := t.permit(ctx, b, session.ID, raw, in, site); denial != "" || err != nil {
@@ -693,7 +751,15 @@ func (t *browserTool) permit(ctx context.Context, b *browserSession, session str
 func (t *browserTool) call(ctx context.Context, b *browserSession, session chrome.Session, raw json.RawMessage, in browserInput, site string) (chrome.Result, error) {
 	ctx, cancel := context.WithTimeoutCause(ctx, browserCallTimeout, errBrowserTimeout)
 	defer cancel()
-	return b.service.client.Call(ctx, session, chrome.ToolCall{Tool: t.name, Input: raw, TabID: in.TabID, Site: site})
+	call := chrome.ToolCall{Tool: t.name, Input: raw, TabID: in.TabID, Site: site}
+	// The extension gets the files that the prompt showed, never a path.
+	if in.files != nil {
+		var err error
+		if call.Input, call.Files, err = uploadInput(in); err != nil {
+			return chrome.Result{}, err
+		}
+	}
+	return b.service.client.Call(ctx, session, call)
 }
 
 // result is what the model reads. It shows a tab's address and title only on the site that piko checked, or one the
@@ -726,6 +792,10 @@ func (t *browserTool) result(ctx context.Context, b *browserSession, session, si
 		text = append(text, fencePage(strings.Join(page, "\n")))
 	default:
 		text = append(text, page...)
+	}
+	for _, img := range out.Images {
+		n := b.addShot(session, site, img.Data)
+		text = append(text, fmt.Sprintf("BrowserUpload can put this screenshot into a page as screenshot %d.", n))
 	}
 	if moved := res.Moved; moved != nil {
 		b.setTabSite(session, moved.TabID, moved.Host)
@@ -829,6 +899,36 @@ func (t *browserTool) screenshot(_ context.Context, in browserInput, value json.
 	}
 	addToolImage(&out.ToolResult, shot.Image)
 	return out, nil
+}
+
+// recording saves the GIF that an export returns, and reads any other answer as text.
+func (t *browserTool) recording(ctx context.Context, in browserInput, value json.RawMessage) (browserOutput, error) {
+	var gif struct {
+		GIF  []byte `json:"gif"`
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(value, &gif) != nil || gif.GIF == nil {
+		return t.text(ctx, in, value)
+	}
+	path, err := t.save(recordingPattern(in.Filename), gif.GIF)
+	if err != nil {
+		return browserOutput{}, fmt.Errorf("piko couldn't save the GIF: %w", err)
+	}
+	return browserOutput{ToolResult: TextResult(gif.Text + " Saved to " + path)}, nil
+}
+
+// recordingPattern names a GIF in piko's tool output folder after filename, in characters that every file system takes.
+func recordingPattern(filename string) string {
+	name := strings.Map(func(r rune) rune {
+		if r < 0x80 && (unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_') {
+			return r
+		}
+		return '-'
+	}, strings.TrimSuffix(filepath.Base(filename), ".gif"))
+	if strings.Trim(name, "-") == "" {
+		name = "recording"
+	}
+	return name + "-*.gif"
 }
 
 // maxFoundElements is how many elements BrowserFind returns at most.

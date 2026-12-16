@@ -295,7 +295,7 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 	r.register(&WebFetchTool{engine: cfg.Engine})
 	if cfg.Browser != nil {
 		for _, spec := range browserToolSpecs {
-			r.register(&browserTool{browserToolSpec: spec, host: cfg.Browser, engine: cfg.Engine, review: r.review, confirm: cfg.ConfirmDangerous, save: r.writeToolOutput})
+			r.register(&browserTool{browserToolSpec: spec, host: cfg.Browser, engine: cfg.Engine, review: r.review, confirm: cfg.ConfirmDangerous, save: r.writeToolOutput, readAccess: r.access, workspace: cfg.Workspace})
 		}
 	}
 	if cfg.Schedules != nil && !cronDisabled() {

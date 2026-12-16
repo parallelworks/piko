@@ -3,6 +3,7 @@ package piko
 import (
 	"errors"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"github.com/parallelworks/piko/appdirs"
@@ -153,6 +154,8 @@ func (a *Agent) browserDescription(state chrome.SessionState) (chrome.Session, e
 	}, nil
 }
 
+func (a *Agent) browserSubagent() bool { return a.parentRoot != nil }
+
 // browserSession is a root session's use of the browser, which its subagents share. What it knows belongs to one
 // session ID, so /clear, which gives the session a new one, starts with no tabs and no grants.
 type browserSession struct {
@@ -163,13 +166,51 @@ type browserSession struct {
 	// tabs is the site each tab was on at its last call, the only record of which site a tab is on.
 	tabs   map[int]string
 	grants map[string]permissions.SiteGrant
+	// shots are the session's last screenshots, which BrowserUpload names by number.
+	shots    []browserShot
+	lastShot int
 }
+
+// browserShot is a screenshot that piko returned, and the site that it shows.
+type browserShot struct {
+	n    int
+	site string
+	data []byte
+}
+
+// keptShots is how many of a session's screenshots piko keeps for BrowserUpload.
+const keptShots = 5
 
 // forLocked drops what the session knew when the root session's ID changed.
 func (b *browserSession) forLocked(id string) {
 	if b.id != id {
 		b.id, b.tabs, b.grants = id, map[int]string{}, map[string]permissions.SiteGrant{}
+		b.shots, b.lastShot = nil, 0
 	}
+}
+
+// addShot keeps a screenshot of site, in place of the oldest that the session keeps, and returns its number.
+func (b *browserSession) addShot(id, site string, data []byte) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.forLocked(id)
+	b.lastShot++
+	b.shots = append(b.shots, browserShot{n: b.lastShot, site: site, data: data})
+	if len(b.shots) > keptShots {
+		b.shots = b.shots[1:]
+	}
+	return b.lastShot
+}
+
+func (b *browserSession) shot(id string, n int) (browserShot, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.forLocked(id)
+	i := slices.IndexFunc(b.shots, func(s browserShot) bool { return s.n == n })
+	if i < 0 {
+		return browserShot{}, false
+	}
+	return b.shots[i], true
 }
 
 func (b *browserSession) tabSite(id string, tab int) (string, bool) {
