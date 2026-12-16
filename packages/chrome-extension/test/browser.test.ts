@@ -7,7 +7,11 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { createServer as createHttpServer, type Server } from 'node:http'
+import {
+  createServer as createHttpServer,
+  type Server,
+  type ServerResponse,
+} from 'node:http'
 import {
   type AddressInfo,
   createServer,
@@ -201,6 +205,11 @@ class DevTools {
   }
 }
 
+function pngSize(base64: string): [number, number] {
+  const png = Buffer.from(base64, 'base64')
+  return [png.readUInt32BE(16), png.readUInt32BE(20)]
+}
+
 interface DomNode {
   nodeName: string
   backendNodeId: number
@@ -212,6 +221,20 @@ interface DomNode {
 const pages: Record<string, string> = {
   '/index.html': '<!doctype html><title>Test page</title><p>test</p>',
   '/page2.html': '<!doctype html><title>Page two</title><p>two</p>',
+  '/read.html': `<!doctype html><title>Cart</title>
+<nav>Home</nav>
+<main>
+  <h1>Your cart</h1>
+  <p>Total: <b>$5</b></p>
+  <p hidden>hidden words</p>
+  <button>Buy</button>
+  <label>Email <input name="email"></label>
+</main>
+<script>
+  console.log('ready', 2)
+  console.error('boom')
+  fetch('/data.json?token=abc&q=1')
+</script>`,
 }
 
 describe.skipIf(!CI && !existsSync(chromePath))(
@@ -259,29 +282,26 @@ describe.skipIf(!CI && !existsSync(chromePath))(
         })
       )
 
-      web = createHttpServer((req, res) => {
+      const routes: Record<string, (res: ServerResponse) => void> = {
         // Never answers, so a load waits until piko cancels it.
-        if (req.url === '/hang') {
-          return
-        }
-        if (req.url === '/to-file') {
-          res.writeHead(302, { location: '/file.txt' })
-          res.end()
-          return
-        }
-        if (req.url === '/file.txt') {
-          res.writeHead(200, {
-            'content-type': 'text/plain',
-            'content-disposition': 'attachment; filename="file.txt"',
-          })
-          res.end('file')
-          return
-        }
-        if (req.url === '/to-denied') {
-          res.writeHead(302, {
-            location: `http://localhost:${port}/page2.html`,
-          })
-          res.end()
+        '/hang': () => undefined,
+        '/to-file': res => res.writeHead(302, { location: '/file.txt' }).end(),
+        '/file.txt': res =>
+          res
+            .writeHead(200, {
+              'content-type': 'text/plain',
+              'content-disposition': 'attachment; filename="file.txt"',
+            })
+            .end('file'),
+        '/to-denied': res =>
+          res
+            .writeHead(302, { location: `http://localhost:${port}/page2.html` })
+            .end(),
+      }
+      web = createHttpServer((req, res) => {
+        const route = routes[req.url ?? '']
+        if (route) {
+          route(res)
           return
         }
         const page = pages[req.url ?? '']
@@ -550,6 +570,140 @@ describe.skipIf(!CI && !existsSync(chromePath))(
         { tabId: pageTab, site: '127.0.0.1' }
       )
       expect(load.error).toBe("The page didn't load: net::ERR_ABORTED.")
+    })
+
+    let readTab: number
+    it('reads a page as elements with refs, and as text, without hidden text or the indicator', async () => {
+      const opened = await piko.tool(
+        's1',
+        '7a',
+        'BrowserOpen',
+        { url: `${site}/index.html` },
+        { site: '127.0.0.1' }
+      )
+      readTab = opened.tab!.tabId
+      // The log starts when piko attaches, after the first page loads.
+      await piko.tool(
+        's1',
+        '7b',
+        'BrowserNavigate',
+        { url: `${site}/read.html` },
+        { tabId: readTab, site: '127.0.0.1' }
+      )
+      const tree = await piko.tool(
+        's1',
+        '7c',
+        'BrowserSnapshot',
+        { filter: 'interactive' },
+        { tabId: readTab, site: '127.0.0.1' }
+      )
+      expect(tree.result).toMatch(
+        /^- button "Buy" \[e\d+\]\n- textbox "Email" \[e\d+\]$/
+      )
+      expect(tree.tab).toMatchObject({ url: `${site}/read.html` })
+      const text = await piko.tool(
+        's1',
+        '7d',
+        'BrowserPageText',
+        {},
+        { tabId: readTab, site: '127.0.0.1' }
+      )
+      expect(text.result).toBe('Your cart\nTotal: $5\nBuy Email')
+    })
+
+    it('keeps what the page logged and loaded, without secrets in addresses', async () => {
+      const network = await vi.waitFor(async () => {
+        const r = await piko.tool(
+          's1',
+          `7e${Math.random()}`,
+          'BrowserNetwork',
+          { urlPattern: 'data.json' },
+          { tabId: readTab, site: '127.0.0.1' }
+        )
+        expect(r.result).toContain('404')
+        return r
+      }, waitLong)
+      expect(network.result).toBe(
+        `GET 404 Fetch ${site}/data.json?token=REDACTED&q=1`
+      )
+      const errors = await piko.tool(
+        's1',
+        '7f',
+        'BrowserConsole',
+        { onlyErrors: true, pattern: 'boom|data' },
+        { tabId: readTab, site: '127.0.0.1' }
+      )
+      expect(errors.result).toBe(
+        [
+          '[error] boom',
+          `[error] Failed to load resource: the server responded with a status of 404 (Not Found) (${site}/data.json?token=REDACTED&q=1)`,
+        ].join('\n')
+      )
+      const all = await piko.tool(
+        's1',
+        '7g',
+        'BrowserConsole',
+        { pattern: '^ready' },
+        { tabId: readTab, site: '127.0.0.1' }
+      )
+      expect(all.result).toBe('[log] ready 2')
+    })
+
+    it('takes a screenshot of the view or of a region', async () => {
+      const shot = await piko.tool(
+        's1',
+        '7h',
+        'BrowserScreenshot',
+        {},
+        { tabId: readTab, site: '127.0.0.1' }
+      )
+      const { image, text } = shot.result as { image: string; text: string }
+      const [width, height] = pngSize(image)
+      expect(text).toBe(
+        `Screenshot of tab ${readTab}: ${width}×${height} page pixels, one image pixel for each.`
+      )
+      const region = await piko.tool(
+        's1',
+        '7i',
+        'BrowserScreenshot',
+        { region: [10, 20, 110, 70] },
+        { tabId: readTab, site: '127.0.0.1' }
+      )
+      const cropped = region.result as { image: string; text: string }
+      expect(pngSize(cropped.image)).toEqual([200, 100])
+      expect(cropped.text).toBe(
+        `Region (10, 20) to (110, 70) of tab ${readTab}, shown at 2×: page x = 10 + image x ÷ 2, page y = 20 + image y ÷ 2.`
+      )
+      const small = await piko.tool(
+        's1',
+        '7i2',
+        'BrowserScreenshot',
+        { scale: 0.5 },
+        { tabId: readTab, site: '127.0.0.1' }
+      )
+      const half = small.result as { image: string; text: string }
+      // The browser's debugging bar can change the view's size between shots.
+      const size =
+        /^Screenshot of tab \d+: (\d+)×(\d+) page pixels, shown at 0\.5×: divide image coordinates by 0\.5 for the action tools\.$/.exec(
+          half.text
+        )
+      expect(size, half.text).not.toBeNull()
+      const [w, h] = pngSize(half.image)
+      expect(Math.abs(w - Number(size![1]) / 2)).toBeLessThanOrEqual(0.5)
+      expect(Math.abs(h - Number(size![2]) / 2)).toBeLessThanOrEqual(0.5)
+    })
+
+    it("doesn't read a tab that shows another site than piko checked", async () => {
+      const read = await piko.tool(
+        's1',
+        '7j',
+        'BrowserPageText',
+        {},
+        { tabId: readTab, site: 'other.example' }
+      )
+      expect(read).toMatchObject({ code: 'site_changed', host: '127.0.0.1' })
+      expect(JSON.stringify(read)).not.toContain('cart')
+      await piko.tool('s1', '7k', 'BrowserClose', {}, { tabId: readTab })
     })
 
     it("sends Stop on the page's indicator to piko", async () => {

@@ -16,6 +16,7 @@ import {
   releaseGroup,
 } from './groups'
 import type { IndicatorCommand, PopupState, WorkerRequest } from './messages'
+import { Logs } from './logs'
 import { notifyState, sessionNotification } from './notify'
 import type { Incoming, SessionState, ToolUseMessage } from './protocol'
 import { type Session, Sessions } from './sessions'
@@ -26,6 +27,7 @@ import { runTool, SiteChanged } from './tools'
 
 const sessions = new Sessions()
 const loaded = sessions.load()
+const logs = new Logs()
 // Each session's messages run one at a time, so parallel tool calls don't each
 // open a group or load into the same new tab.
 const queues = new Map<string, Promise<void>>()
@@ -44,13 +46,23 @@ const connection = new HelperConnection(
   () => enqueue('', () => showStopped(sessions.stop(() => true)))
 )
 connection.connect()
-watchDebugger(tabId => void stopFromTab(tabId))
+watchDebugger({
+  canceled: tabId => void stopFromTab(tabId),
+  detached: tabId => logs.forget(tabId),
+  event: (tabId, method, params) => logs.record(tabId, method, params),
+})
 
 chrome.alarms.onAlarm.addListener(alarm => {
   if (alarm.name === reconnectAlarm) {
     connection.connect()
   }
 })
+
+/** Hands a tab back to the user: no debugger, and no log of its page. */
+async function letGo(tabId: number): Promise<void> {
+  logs.forget(tabId)
+  await detachDebugger(tabId)
+}
 
 function callKey(msg: { client: number; id: string }): string {
   return `${msg.client}:${msg.id}`
@@ -106,6 +118,7 @@ async function runCall(msg: ToolUseMessage): Promise<void> {
     const { result, tab } = await runTool(msg, {
       sessions,
       syncBlocking: rebuildBlocking,
+      logs,
       signal: abort.signal,
     })
     connection.send({ ...reply, result: result ?? null, ...(tab && { tab }) })
@@ -143,7 +156,7 @@ async function showStopped(previous: Session[]) {
   for (const session of previous) {
     if (session.groupId !== undefined) {
       for (const tabId of idsOf(await groupTabs(session.groupId))) {
-        await detachDebugger(tabId)
+        await letGo(tabId)
       }
     }
     await showState(session.id, session.state)
@@ -185,7 +198,7 @@ async function endSession(id: string, reason: 'clear' | 'leave') {
   }
   if (session.groupId !== undefined && (await groupExists(session.groupId))) {
     for (const tabId of idsOf(await groupTabs(session.groupId))) {
-      await detachDebugger(tabId)
+      await letGo(tabId)
       await removeIndicator(tabId)
     }
     await (reason === 'clear' ? closeGroup : releaseGroup)(session.groupId)
@@ -302,7 +315,7 @@ chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
         await sendIndicator(tabId, session)
       } else if (!session) {
         await removeIndicator(tabId)
-        await detachDebugger(tabId)
+        await letGo(tabId)
       }
       await syncBlocking()
     } else if (change.status === 'complete' && session) {
