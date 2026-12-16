@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/parallelworks/foundation/problem"
@@ -48,9 +49,10 @@ func attachedFileName(name string) string {
 		return "file"
 	}
 	name = strings.Map(func(r rune) rune {
-		// Besides what Windows refuses: a quoted attribute naming the path would escape & and ', and a command run on the
-		// file would expand $ and ` inside the double quotes around its path.
-		if r < 0x20 || r == 0x7f || strings.ContainsRune("/:*?\"<>|&'$`", r) {
+		// Besides what Windows refuses: a quoted attribute naming the path would escape & and ', a command run on the
+		// file would expand $ and ` inside the double quotes around its path, and a line break or a bidi control would
+		// change how the path reads, and the line after it, where it is shown.
+		if unicode.IsControl(r) || unicode.In(r, unicode.Zl, unicode.Zp, unicode.Bidi_Control) || strings.ContainsRune("/:*?\"<>|&'$`", r) {
 			return '_'
 		}
 		return r
