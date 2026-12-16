@@ -37,8 +37,8 @@ var (
 	attachedFileRe  = regexp.MustCompile(`^file-(\d+)-`)
 	// partialFileRe is a file still arriving, kept apart from the name its message will use until it is whole.
 	partialFileRe = regexp.MustCompile(`^\.file-(\d+)-.*\.part$`)
-	// attachedFilePathRe finds the file-N- of a saved file a message names by path.
-	attachedFilePathRe = regexp.MustCompile(`code-files[/\\][^/\\\s"]+[/\\](file-\d+-)`)
+	// attachedFilePathRe finds the session and file-N- of a saved file a message names by path.
+	attachedFilePathRe = regexp.MustCompile(`code-files[/\\]([^/\\\s"]+)[/\\](file-\d+-)`)
 )
 
 // attachedFileName is name as one safe path element, keeping its extension when it is cut short.

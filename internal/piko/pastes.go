@@ -509,17 +509,19 @@ func (keep branchAttachments) include(msg parallelworks.ChatMessage) {
 // includeFiles keeps the attached files text names by path.
 func (keep branchAttachments) includeFiles(text string) {
 	for _, m := range attachedFilePathRe.FindAllStringSubmatch(text, -1) {
-		keep[m[1]] = true
+		keep[m[1]+"/"+m[2]] = true
 	}
 }
 
-// keptName is the key include records a paste or attached file under; it records images by path.
-func keptName(cache, name string) string {
+// keptName is the key include records a paste or session's attached file under; it records images by path.
+func keptName(cache, session, name string) string {
 	switch cache {
 	case "code-pastes":
 		return name
 	case "code-files":
-		return attachedFileRe.FindString(name)
+		if number := attachedFileRe.FindString(name); number != "" {
+			return session + "/" + number
+		}
 	}
 	return ""
 }
@@ -548,7 +550,7 @@ func copySessionAttachments(cache, parent, fork string, keep branchAttachments) 
 			continue
 		}
 		from, to := filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())
-		if keep != nil && !keep[from] && !keep[keptName(cache, e.Name())] {
+		if keep != nil && !keep[from] && !keep[keptName(cache, parent, e.Name())] {
 			continue
 		}
 		// A partial file is still arriving, or was cut short.

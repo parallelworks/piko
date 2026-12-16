@@ -323,8 +323,10 @@ func TestBranchKeepsTheFilesItsMessagesName(t *testing.T) {
 	named := func(path string) parallelworks.ChatMessage {
 		return parallelworks.ChatMessage{Role: "user", Content: `<video name="clip.mov" path="` + path + `">`}
 	}
+	// Another session's file-2 is not this session's.
+	elsewhere := filepath.Join(filepath.Dir(filepath.Dir(dropped.Path)), "20200101-000000-abcd", filepath.Base(dropped.Path))
 	// Beside a paste, the path is in the typed text around the paste's pointer.
-	withPaste, _ := pointerMessage(t, a, `<video name="clip.mov" path="`+kept.Path+`"> `, "notes")
+	withPaste, _ := pointerMessage(t, a, `<video name="old.mov" path="`+elsewhere+`"> <video name="clip.mov" path="`+kept.Path+`"> `, "notes")
 	require.NoError(t, AppendMessagesBulk(id, []parallelworks.ChatMessage{
 		withPaste, named(drafted.Path), named(dropped.Path),
 	}))
@@ -339,7 +341,7 @@ func TestBranchKeepsTheFilesItsMessagesName(t *testing.T) {
 	for _, e := range entries {
 		names = append(names, e.Name())
 	}
-	assert.Equal(t, []string{"file-1-kept.mov", "file-3-drafted.mov"}, names, "the draft's file is the branch's to name")
+	assert.Equal(t, []string{"file-1-kept.mov", "file-3-drafted.mov"}, names, "the session's files its kept messages and its draft name")
 	forked := filepath.Join(dir, "file-1-kept.mov")
 	original, err := os.Stat(kept.Path)
 	require.NoError(t, err)
