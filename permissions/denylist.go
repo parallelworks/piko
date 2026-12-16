@@ -864,9 +864,11 @@ func unescapeLit(s string, quoted bool) string {
 
 // toolNames are piko's built-in tools, as rules name them.
 var toolNames = []string{
-	"ArchiveSession", "AskUserQuestion", "Bash", "BashOutput", "Browser", "BrowserClose", "BrowserConsole",
-	"BrowserFind", "BrowserNavigate", "BrowserNetwork", "BrowserOpen", "BrowserPageText", "BrowserScreenshot",
-	"BrowserSnapshot", "BrowserTabs", "CronCreate", "CronDelete", "CronList", "EditFile",
+	"ArchiveSession", "AskUserQuestion", "Bash", "BashOutput", "Browser", "BrowserBatch", "BrowserClick",
+	"BrowserClose", "BrowserConsole", "BrowserDrag", "BrowserEval", "BrowserFill", "BrowserFind", "BrowserHover",
+	"BrowserNavigate", "BrowserNetwork", "BrowserOpen", "BrowserPageText", "BrowserPressKey", "BrowserResize",
+	"BrowserScreenshot", "BrowserScroll", "BrowserSnapshot", "BrowserTabs", "BrowserType", "BrowserUseTab",
+	"BrowserWait", "CronCreate", "CronDelete", "CronList", "EditFile",
 	"ExitPlanMode", "GlobSearch", "GrepSearch", "KillShell", "Monitor", "NotebookEdit", "NotebookRead",
 	"NotebookRun", "ReadFile", "ScheduleWakeup", "SendMessage", "Skill", "Task", "TaskStop", "TodoWrite",
 	"WebFetch", "WriteFile", "create_goal", "get_goal", "update_goal",
