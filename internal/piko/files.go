@@ -133,7 +133,8 @@ func (a *Agent) SaveFileAttachment(name string, body io.Reader) (serverapi.FileU
 	}
 	switch {
 	case err != nil:
-		if timeout, ok := errors.AsType[net.Error](read.err); ok && timeout.Timeout() {
+		// A chunked body can hand over its last bytes with the timeout, and a write refusing them is the answer.
+		if timeout, ok := errors.AsType[net.Error](read.err); ok && timeout.Timeout() && errors.Is(err, read.err) {
 			err = errFileTimeout
 		}
 	case n == 0:

@@ -245,6 +245,21 @@ func TestSaveFileAttachmentOutOfTime(t *testing.T) {
 	entries, err := os.ReadDir(dir)
 	require.NoError(t, err)
 	assert.Empty(t, entries)
+
+	held := filepath.Join(dir, "file-1-big.mov")
+	require.NoError(t, os.WriteFile(held, nil, 0o600))
+	require.NoError(t, os.Truncate(held, maxSessionFileBytes-2))
+	_, err = a.SaveFileAttachment("over.mov", &lastBytesTimeout{data: "12345"})
+	require.ErrorIs(t, err, errFileQuota, "the bytes that came with the timeout were refused first")
+}
+
+// lastBytesTimeout hands over its bytes with the timeout, as a chunked body can.
+type lastBytesTimeout struct{ data string }
+
+func (r *lastBytesTimeout) Read(p []byte) (int, error) {
+	n := copy(p, r.data)
+	r.data = r.data[n:]
+	return n, yamux.ErrTimeout
 }
 
 // A web upload streams to the session's files, and is held to the remote ceiling as a paste is.
