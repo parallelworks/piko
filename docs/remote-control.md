@@ -38,15 +38,17 @@ feeds. It leaves local clients attached. Work already accepted by the daemon, in
 messages and goals, can continue; disconnection does not cancel that work or undo its effects.
 Interrupt running work and pause or clear goals separately when that is the intended outcome.
 
-The host owner's `/settings` controls three independent defaults. `/rc setup` asks about each
-in turn, starting on the recommended answer (on, on, `auto`) and saving each one as it is
-answered. Only the host's local client may change them, so the web is refused with
-`standing_grant`, and a local client other than piko in a terminal gets `command_unavailable`.
+The host owner's `/settings` controls four independent defaults. `/rc setup` asks about all but
+Allow remote shell commands in turn, starting on the recommended answer (on, on, `auto`) and
+saving each one as it is answered. Only the host's local client may change them, so the web is
+refused with `standing_grant`, and a local client other than piko in a terminal gets
+`command_unavailable`.
 
 | Setting | Default | Effect |
 | --- | --- | --- |
 | Remote control for new sessions | Off | Enables remote control for newly created local sessions. Resumed sessions keep their recorded choice. |
 | Allow remote session start | Off | Allows the owner to create sessions remotely. Those sessions start with remote control enabled unless explicitly disabled in the create request. |
+| Allow remote shell commands | Off | Allows `!` commands typed remotely to run in sessions with remote control on. While off, the daemon refuses them with `remote_shell_off`; the terminal's own `!` is unaffected. |
 | Remote permission ceiling | `auto` | Caps the permission mode remote clients may use. |
 
 After the ceiling, `/rc setup` asks whether to open existing sessions to the web app.
@@ -97,8 +99,9 @@ session runs in on Kubernetes:
 The remote API cannot change these settings, toggle a session's opt-in, or add standing grants.
 In `accept-edits` mode, remote shell and MCP actions require individual approval; in `auto`, the
 automatic reviewer answers those approvals, as it does locally. Remote turns
-do not use saved allowlists or skill grants to skip those prompts. Direct shell execution and
-shell expansion without an approval step are unavailable through the remote API.
+do not use saved allowlists or skill grants to skip those prompts. Shell expansion without an
+approval step is unavailable through the remote API. A remote `!` command, once Allow remote
+shell commands is on, runs only what a remote one-time approval of the same Bash call could.
 
 Raising the ceiling to `bypass-permissions` is an explicit host-owner choice that permits remote
 clients to select that mode and run tools without individual prompts. A session already above

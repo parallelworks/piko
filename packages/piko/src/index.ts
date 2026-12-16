@@ -4,6 +4,7 @@ export type {
   PwCodeApprovalAnswer,
   PwCodeApprovalRequest,
   PwCodeAskOption,
+  PwCodeContextUsage,
   PwCodeGoalStatus,
   PwCodeHistoryItem,
   PwCodeHistoryKind,
@@ -170,18 +171,25 @@ export {
   usePermissionsPanel,
 } from './permissions'
 export {
+  createPwCodePermissionsApi,
+  type PwCodePermissionsApi,
+} from './permissionsApi'
+export {
   type PwCodeSkillGroup,
   type PwCodeSkillProblem,
   type PwCodeSkillRow,
   useSkillsPanel,
 } from './skills'
+export { createPwCodeSkillsApi, type PwCodeSkillsApi } from './skillsApi'
 export {
   type PwCodeHookEventGroup,
   type PwCodeHookEventRow,
   type PwCodeHookItem,
   useHooksPanel,
 } from './hooks'
+export { createPwCodeHooksApi, type PwCodeHooksApi } from './hooksApi'
 export { type PwCodeMcpRow, useMcpPanel } from './mcp'
+export { createPwCodeMcpApi, type PwCodeMcpApi } from './mcpApi'
 export { useRewind, useRewindKey } from './rewind'
 export {
   type PwCodeStatusBlock,
@@ -245,6 +253,11 @@ export {
   offersBackground,
   type SlashDeps,
 } from './commandsApi'
+export {
+  type PwCodeContextGauge,
+  type PwCodeContextLevel,
+  useContextGauge,
+} from './contextGauge'
 export {
   goalElapsed,
   goalFacts,
@@ -416,6 +429,11 @@ export {
   usePwCodeTranslations,
 } from './messages'
 export { type PwCodeChatStrings, usePwCodeChatStrings } from './chatStrings'
+export {
+  type PwCodeHostStrings,
+  usePwCodeHostStrings,
+  usePwCodeUIStrings,
+} from './hostStrings'
 export {
   turnDuration,
   useCompactionNotice,
@@ -711,6 +729,7 @@ export {
   PwCodeImageTooLarge,
   type PwCodeImagesSaving,
   type PwCodeImageType,
+  type PwCodeImageUploads,
   type PwCodeMessageImages,
   type PwCodeSavedImage,
   type PwCodeTakenImages,

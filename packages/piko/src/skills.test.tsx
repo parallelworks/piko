@@ -7,6 +7,7 @@ import type { Schemas } from './apiClient'
 import { createPwCodeApi } from './createPwCodeApi'
 import en from './locales/en'
 import { useSkillsPanel } from './skills'
+import { createPwCodeSkillsApi } from './skillsApi'
 
 const skillsPath = '/api/code/machines/m1/sessions/s1/skills'
 const commandsPath = '/api/code/machines/m1/sessions/s1/commands'
@@ -96,7 +97,7 @@ function renderSkills(
   const fake = fakeApi(call =>
     call.path === skillsPath ? read() : command(call)
   )
-  const api = createPwCodeApi(fake.client)
+  const api = createPwCodeSkillsApi(createPwCodeApi(fake.client))
   const events = feed()
   const hook = renderHook(
     props =>

@@ -7,6 +7,7 @@ import { fakeApi, heldAnswers, type Reply } from '../test/fakeApi'
 import type { Schemas } from './apiClient'
 import { createPwCodeApi } from './createPwCodeApi'
 import { useHooksPanel } from './hooks'
+import { createPwCodeHooksApi } from './hooksApi'
 import en from './locales/en'
 import { loadPwCodeMessages } from './messages'
 
@@ -85,7 +86,7 @@ function renderHooks(
   const fake = fakeApi(() =>
     typeof reply === 'function' ? reply() : { body: reply }
   )
-  const api = createPwCodeApi(fake.client)
+  const api = createPwCodeHooksApi(createPwCodeApi(fake.client))
   const hook = renderHook(
     props => useHooksPanel(api, { machine: 'm1', sessionId: 's1', ...props }),
     {

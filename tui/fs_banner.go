@@ -8,16 +8,28 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// SessionHeader heads a session with a prompt mark, the product, and where it runs.
+// Banner heads a session's transcript, styled when drawn so it follows a terminal theme change.
 // The platform host sits beside the directory because nothing else on screen names
 // it, and a connection that never comes up should.
-func SessionHeader(version, workspace, host string) string {
-	title := "  " + accentStyle.Render(">_ ") + boldStyle.Render("piko") + dimStyle.Render(" ("+version+")")
-	place := homePath(workspace)
-	if host != "" {
-		place += " · " + host
+type Banner struct {
+	Version, Workspace, Host string // the header, shown when Version is set
+	Note                     string // plain text under the header
+}
+
+func (b Banner) render() string {
+	var parts []string
+	if b.Version != "" {
+		title := "  " + accentStyle.Render(">_ ") + boldStyle.Render("piko") + dimStyle.Render(" ("+b.Version+")")
+		place := homePath(b.Workspace)
+		if b.Host != "" {
+			place += " · " + b.Host
+		}
+		parts = append(parts, "\n"+title+"\n     "+dimStyle.Render(place))
 	}
-	return "\n" + title + "\n     " + dimStyle.Render(place)
+	if b.Note != "" {
+		parts = append(parts, b.Note)
+	}
+	return strings.Join(parts, "\n\n")
 }
 
 // homePath abbreviates a path inside the home directory to ~, leaving any other
