@@ -36,6 +36,7 @@ const (
 	rowLaunchAllocation
 	rowToggleRemoteNewSessions
 	rowToggleRemoteStart
+	rowToggleRemoteShell
 	rowCycleRemoteCeiling
 )
 
@@ -186,6 +187,7 @@ func (s *settingsListTab) items() []settingRow {
 		{kind: rowLaunchAllocation, label: "Allocation", value: s.svc.EffectiveAllocation(), arrow: serverapi.IsOrgModel(s.svc.Model())},
 		{kind: rowToggleRemoteNewSessions, label: "Remote control for new sessions", value: boolOnOff(remote.NewSessions)},
 		{kind: rowToggleRemoteStart, label: "Allow remote session start", value: boolOnOff(remote.RemoteStart)},
+		{kind: rowToggleRemoteShell, label: "Allow remote shell commands", value: boolOnOff(remote.RemoteShell)},
 		{kind: rowCycleRemoteCeiling, label: "Remote permission ceiling", value: remote.Ceiling},
 	}
 }
@@ -271,6 +273,8 @@ func (s *settingsListTab) change(kind settingKind) tea.Msg {
 		s.svc.SetRemoteControlNewSessions(!s.svc.RemoteControlStatus().NewSessions)
 	case rowToggleRemoteStart:
 		s.svc.SetRemoteStart(!s.svc.RemoteControlStatus().RemoteStart)
+	case rowToggleRemoteShell:
+		s.svc.SetRemoteShell(!s.svc.RemoteControlStatus().RemoteShell)
 	case rowCycleRemoteCeiling:
 		s.svc.CycleRemoteCeiling()
 	case rowNumberSubagentConcurrency, rowNumberSubagentDepth, rowNumberSessionRetention, rowNumberAutoCompactWindow:

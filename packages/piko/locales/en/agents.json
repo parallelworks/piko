@@ -26,6 +26,8 @@
     "keepWorktreeBody": "It stays on the computer with its branch, to keep working in or remove later.",
     "removeWorktree": "Remove the worktree",
     "removeWorktreeBody": "Deletes the worktree and its branch, with everything in them.",
+    "deleteAndRemoveWorktree": "Delete and remove worktree",
+    "leaveAndRemoveWorktree": "Leave and remove worktree",
     "worktreeStays": "This worktree stays on the computer. Remove it there if you no longer need it.",
     "worktreeUnchecked": "git couldn't check the worktree for work, so removing it may delete changes.",
     "worktreeFiles": "Removing it deletes {count, plural, one {# uncommitted file} other {# uncommitted files}}:",
@@ -298,6 +300,11 @@
       "network": "{network, select, all {IP network allowed.} loopback {Host loopback allowed.} none {IP network blocked.} private {Private loopback only.} other {}}",
       "sockets": "Selected Unix sockets allowed."
     }
+  },
+  "contextGauge": {
+    "label": "Context {percent} full",
+    "tokens": "{used} of {total} tokens",
+    "compacts": "Compacts automatically at {percent}"
   },
   "machine": {
     "connected": "connected",

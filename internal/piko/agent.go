@@ -3505,7 +3505,7 @@ func (a *Agent) pruneToolOutput(minProtect int64) int64 {
 // stale tool output has been dropped. Pruning is free where a summarization
 // round trip is not, so it always gets the first attempt.
 func (a *Agent) needsCompaction(pendingTokens int64) bool {
-	threshold := CompactThreshold(a.compactAt, a.compactionWindow())
+	threshold := a.compactThreshold()
 	if !shouldCompactWithPending(a.usage, threshold, pendingTokens) {
 		return false
 	}
@@ -3825,6 +3825,10 @@ func (a *Agent) compactionWindow() int64 {
 	a.modelMetadataMu.RLock()
 	defer a.modelMetadataMu.RUnlock()
 	return effectiveContextWindow(a.autoCompactWindow, a.apiContextWindow)
+}
+
+func (a *Agent) compactThreshold() int64 {
+	return CompactThreshold(a.compactAt, a.compactionWindow())
 }
 
 // Effort returns the session's level on piko's scale; a model may run it as another.
@@ -4345,6 +4349,7 @@ func (a *Agent) RemoteControlStatus() permissions.RemoteControlStatus {
 		URL:         remoteSessionURL(a),
 		NewSessions: policy.newSessionsOn,
 		RemoteStart: policy.remoteStart,
+		RemoteShell: policy.remoteShell,
 		Ceiling:     policy.ceiling.String(),
 		Managed:     policy.managed,
 		Tunnel:      a.remoteLink.snapshot(),
@@ -4357,6 +4362,10 @@ func (a *Agent) SetRemoteControlNewSessions(enabled bool) {
 
 func (a *Agent) SetRemoteStart(enabled bool) {
 	a.persistRemotePolicy(func() error { return settings.SaveCodeRemoteStart(enabled) })
+}
+
+func (a *Agent) SetRemoteShell(enabled bool) {
+	a.persistRemotePolicy(func() error { return settings.SaveCodeRemoteShell(enabled) })
 }
 
 func (a *Agent) CycleRemoteCeiling() string {
@@ -4896,11 +4905,6 @@ func (a *Agent) confirm(ctx context.Context, tool, command, reason string) Confi
 		return a.confirmDangerous(ctx, tool, command, reason)
 	}
 	return ConfirmResult{Unattended: true}
-}
-
-// UsageStatusLine returns a compact usage summary for the status bar.
-func (a *Agent) UsageStatusLine() string {
-	return a.usage.StatusLine()
 }
 
 // UsageTokens returns cumulative token counts, including a Claude Code exchange still running.

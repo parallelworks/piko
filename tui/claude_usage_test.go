@@ -125,7 +125,7 @@ func wideAccountUsageModel(t *testing.T) FSModel {
 		agent.accounts[i].FiveHourUsedPercent = new(0.0)
 		agent.accounts[i].FiveHourResetsAt = nil
 	}
-	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Banner: "piko", Commands: []SlashCommandInfo{{Name: "claude-code"}}}), 140, 24)
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Banner: Banner{Note: "piko"}, Commands: []SlashCommandInfo{{Name: "claude-code"}}}), 140, 24)
 	m.claudeUsageCache().now = claudeUsageTestNow
 	m.composer.textarea.SetValue("/claude-code us")
 	next, cmd := m.Update(tea.KeyPressMsg{Code: 'e', Text: "e"})

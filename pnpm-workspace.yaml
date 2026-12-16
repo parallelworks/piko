@@ -15,5 +15,6 @@ allowBuilds:
   esbuild: false
 
 packages:
+  - packages/chrome-extension
   - packages/piko
   - packages/piko/openapi

@@ -10,9 +10,10 @@ import (
 type RemoteControlStatus struct {
 	Enabled bool
 	URL     string
-	// NewSessions is the machine's remoteControl setting; RemoteStart its remoteStart setting.
+	// NewSessions is the machine's remoteControl setting; RemoteStart and RemoteShell its start and shell settings.
 	NewSessions bool
 	RemoteStart bool
+	RemoteShell bool
 	Ceiling     string
 	// Managed is the machine's administrator setting these, so piko can't change them.
 	Managed bool

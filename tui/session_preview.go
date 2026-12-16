@@ -14,7 +14,7 @@ type sessionPreview struct {
 	title    string
 	items    []HistoryItem // raw history; rebuilt into lines when invalidated
 	err      bool
-	banner   string
+	banner   Banner
 	lines    []string
 	width    int // 0 until lines has been rendered; reset to invalidate
 	scroll   int
@@ -22,7 +22,7 @@ type sessionPreview struct {
 	expanded bool // tool blocks expanded via ctrl+o
 }
 
-func newSessionPreview(svc SessionService, sel SessionInfo, banner string) sessionPreview {
+func newSessionPreview(svc SessionService, sel SessionInfo, banner Banner) sessionPreview {
 	items, err := svc.SessionHistory(sel.Id)
 	return sessionPreview{title: sel.Title(), items: items, err: err != nil, banner: banner, atBottom: true}
 }
@@ -105,10 +105,10 @@ func (v *sessionPreview) body(width, budget int) string {
 }
 
 // renderPreviewLines renders a session's history the way a resume would show it.
-func renderPreviewLines(history []HistoryItem, banner string, width int, expanded bool) []string {
+func renderPreviewLines(history []HistoryItem, banner Banner, width int, expanded bool) []string {
 	var items []transcriptItem
-	if banner != "" {
-		items = append(items, &bannerItem{text: banner})
+	if banner != (Banner{}) {
+		items = append(items, &bannerItem{banner: banner})
 	}
 	items = append(items, buildTranscriptItems(history, width, "", nil)...)
 	collapseChoices{}.applyTo(items, !expanded)
@@ -124,7 +124,7 @@ type snapshotSurface struct {
 	height  int
 }
 
-func newSnapshotSurface(svc SessionService, sel SessionInfo, banner string) *snapshotSurface {
+func newSnapshotSurface(svc SessionService, sel SessionInfo, banner Banner) *snapshotSurface {
 	return &snapshotSurface{preview: newSessionPreview(svc, sel, banner), host: sel.LiveHost}
 }
 

@@ -320,6 +320,10 @@ func (s *appServer) peerMiddleware(next http.Handler) http.Handler {
 		if !forwarded && checkSessionId(id) == nil && s.get(id) == nil {
 			if lease, ok := ReadSessionLease(id); ok {
 				if socket, ok := s.leasePeer(lease); ok {
+					if refusesRemoteShell(r) {
+						writeStatusError(w, errRemoteShellOff)
+						return
+					}
 					forwardToDaemon(socket, w, r)
 					return
 				}

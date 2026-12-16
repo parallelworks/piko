@@ -423,10 +423,10 @@ func (m *FSModel) reclaimSubagentBlocks() {
 
 // appendBanner restores the banner, which no history holds, wherever the root's items are emptied.
 func (m *FSModel) appendBanner(s *agentSession) {
-	if m.banner == "" {
+	if m.banner == (Banner{}) {
 		return
 	}
-	s.items = append(s.items, &bannerItem{text: m.banner, announcement: m.announcement})
+	s.items = append(s.items, &bannerItem{banner: m.banner, announcement: m.announcement})
 }
 
 // showAnnouncement puts the startup announcement under the header, so every restore of the banner keeps it.

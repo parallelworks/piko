@@ -44,3 +44,32 @@ jobs:
         run: pnpm -F @parallelworks/piko lint:package
       - name: Test the npm ci registry broker's lock reader
         run: node --test registrybroker/npmci/*.test.ts
+  chrome-extension:
+    name: Chrome extension
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 12.29.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.15.0
+          cache: pnpm
+      - run: pnpm i --frozen-lockfile
+      - name: Check types
+        run: pnpm -F @parallelworks/piko-chrome-extension check-types
+      - name: Test
+        run: pnpm -F @parallelworks/piko-chrome-extension test
+      - name: Test in a browser
+        run: pnpm -F @parallelworks/piko-chrome-extension test:browser
+      - name: Build the zip
+        run: pnpm -F @parallelworks/piko-chrome-extension zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: piko-chrome-extension
+          path: packages/chrome-extension/piko-chrome-extension.zip
+          if-no-files-found: error

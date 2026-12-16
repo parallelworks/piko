@@ -4,7 +4,7 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) before changing code. Target `canary` un
 
 ## Where changes belong
 
-- Keep the public Go API and session protocol in the root `piko` package. The standalone entry point is `cmd/piko`; `host` is the interface for embedding Piko. Keep terminal rendering in `tui` and host-specific setup in the host.
+- Keep the public Go embedding API in the root `piko` package, the application implementation in `internal/piko` and Go wire types in `serverapi`. The standalone entry point is `cmd/piko`; `host` is the interface for embedding Piko. Keep terminal rendering in `tui` and host-specific setup in the host.
 - Change shared session behavior, wire types, reducers and client messages in `packages/piko`. Read its [contributor guide](packages/piko/CONTRIBUTING.md). Keep host routing, credentials, sockets, platform integration and DOM rendering out of this package.
 - For a wire change, update both sides and test how older clients and saved sessions behave. Regenerate derived files from their source. Do not hand-edit generated types or emoji tables.
 
@@ -16,6 +16,10 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) before changing code. Target `canary` un
 - Localize shared text in every catalog (`en`, `es`, `ja`, `ko`, `zh`). Keep message arguments consistent. Say “group” in user-facing text, even where a field is named `team`.
 - Test the actual implementation, not a copy of it. Add regression coverage for fixes. Wait for observable state rather than sleeps. Do not raise timeouts or skip tests to hide failures.
 - Run the relevant checks in [CONTRIBUTING.md](CONTRIBUTING.md) and state which checks you could not run. Inspect the final diff and stage only intended files.
+
+## Documentation
+
+Describe how the software works in the present tense. Keep implementation history and summaries of what changed in changelogs, release notes, or PR descriptions, not in reference docs or guides.
 
 ## Review
 

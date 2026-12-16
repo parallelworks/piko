@@ -26,6 +26,8 @@
     "keepWorktreeBody": "它会连同其分支留在电脑上，可以继续在其中工作，或以后再移除。",
     "removeWorktree": "移除工作树",
     "removeWorktreeBody": "删除工作树及其分支，以及其中的所有内容。",
+    "deleteAndRemoveWorktree": "删除并移除工作树",
+    "leaveAndRemoveWorktree": "离开并移除工作树",
     "worktreeStays": "此工作树会留在电脑上。如果不再需要，请在电脑上移除它。",
     "worktreeUnchecked": "git 无法检查工作树中的工作，因此移除它可能会删除更改。",
     "worktreeFiles": "移除它会删除 {count, plural, other {# 个}}未提交的文件：",
@@ -298,6 +300,11 @@
       "network": "{network, select, all {允许 IP 网络。} loopback {允许主机环回。} none {阻止 IP 网络。} private {仅限专用环回。} other {}}",
       "sockets": "允许选定的 Unix 套接字。"
     }
+  },
+  "contextGauge": {
+    "label": "上下文已用 {percent}",
+    "tokens": "{used} / {total} 个令牌",
+    "compacts": "达到 {percent} 时自动压缩"
   },
   "machine": {
     "connected": "已连接",

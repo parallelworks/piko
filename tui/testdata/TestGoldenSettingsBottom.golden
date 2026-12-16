@@ -18,7 +18,7 @@ piko
     Subagent concurrency            10
     Subagent nesting depth          1
   ❯ Subagent model                  inherit session  →
-    ↓ 7 more
+    ↓ 8 more
 
   type to filter · ↑/↓ move · enter change · esc close
   me:test/model

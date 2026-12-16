@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parallelworks/piko/builtinskills"
+	"github.com/parallelworks/piko/internal/builtinskills"
 	"github.com/stretchr/testify/require"
 )
 

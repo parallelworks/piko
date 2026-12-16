@@ -7,7 +7,7 @@ func heldAccountModel(t *testing.T, waiting bool) (FSModel, *accountTestAgent) {
 	t.Helper()
 	agent := accountFixture()
 	agent.held = true
-	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Banner: "piko"}), 100, 24)
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Banner: Banner{Note: "piko"}}), 100, 24)
 	m.claudeUsageCache().now = claudeUsageTestNow
 	m = beginTurn(t, m, "refactor the parser")
 	if waiting {

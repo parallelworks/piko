@@ -19,7 +19,7 @@ func accountCompletionModel(t *testing.T, width int) (FSModel, *accountTestAgent
 	agent := accountFixture()
 	agent.accounts[1].Name = "giraffesyo@pw"
 	agent.paletteCommands = []SlashCommandInfo{{Name: "claude-code", Usage: "/claude-code [login <name>|use <name>]"}}
-	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Commands: agent.PaletteCommands(), Banner: "piko"}), width, 24)
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Commands: agent.PaletteCommands(), Banner: Banner{Note: "piko"}}), width, 24)
 	m.claudeUsageCache().now = claudeUsageTestNow
 	m.composer.textarea.SetValue("/claude-code us")
 	next, cmd := m.Update(tea.KeyPressMsg{Code: 'e', Text: "e"})

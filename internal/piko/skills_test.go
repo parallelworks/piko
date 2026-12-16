@@ -11,7 +11,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/parallelworks/piko/builtinskills"
+	"github.com/parallelworks/piko/internal/builtinskills"
 	"github.com/parallelworks/piko/permissions"
 )
 

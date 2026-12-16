@@ -70,23 +70,29 @@ export interface SessionRowKey<R> {
 }
 
 /** What the host asks the reader before an action. */
-export interface SessionConfirmation<R> {
+export type SessionConfirmation<R> = {
   action: 'delete' | 'archive' | 'leaveWorktree'
   session: Session
   title: string
   description: string
   confirmLabel: string
   destructive: boolean
-  /** The host offers to remove the session's worktree too, and passes the
-   *  root of the one the reader chose to remove to `onConfirm`. */
-  offersWorktreeRemoval: boolean
   /** The row the action takes out of the list, as the host passed it in. */
   removes?: R | undefined
   /** Asked with a key pressed on the row, so the next press may answer it. */
   fromKey?: boolean | undefined
   /** Rejects with the machine's refusal, for the host to show while it still asks. */
   onConfirm: (removeWorktree?: string) => Promise<void>
-}
+} & (
+  | {
+      /** The host offers to remove the session's worktree too, and passes the
+       *  root of the one the reader chose to remove to `onConfirm`. */
+      offersWorktreeRemoval: true
+      /** Names going ahead and removing the worktree too, beside `confirmLabel`. */
+      removeWorktreeLabel: string
+    }
+  | { offersWorktreeRemoval: false; removeWorktreeLabel?: undefined }
+)
 
 /** What a prompt for a name says. */
 export interface NamePromptWords {
@@ -275,6 +281,7 @@ export function useSessionActions<R = unknown>({
       confirmLabel: t('sidebar.deleteAction'),
       destructive: true,
       offersWorktreeRemoval: true,
+      removeWorktreeLabel: t('sidebar.deleteAndRemoveWorktree'),
       removes: row,
       fromKey,
       onConfirm: async removeWorktree => {
@@ -316,6 +323,7 @@ export function useSessionActions<R = unknown>({
       confirmLabel: t('sidebar.leaveWorktree'),
       destructive: false,
       offersWorktreeRemoval: true,
+      removeWorktreeLabel: t('sidebar.leaveAndRemoveWorktree'),
       onConfirm: async removeWorktree => {
         const { left, refusal } = await api.leaveWorktree(s, removeWorktree)
         if (refusal) {
