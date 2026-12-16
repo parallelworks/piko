@@ -925,9 +925,11 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		}
 		defer release()
 		// Deliberately outside the remote ceiling, like interrupt: stopping only
-		// ever ends work.
-		ls.agent.StopSubagent(input.SubId)
-		ls.usersActed()
+		// ever ends work. A window also stops a task as the turn it prompted there
+		// ends, which is no act of the person's.
+		if ls.agent.StopSubagent(input.SubId) {
+			ls.usersActed()
+		}
 		return &struct{}{}, nil
 	})
 

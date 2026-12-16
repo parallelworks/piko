@@ -2396,11 +2396,20 @@ func (a *Agent) stopTaskWaitLocked(wait handedOffTaskWait) {
 }
 
 // StopSubagent cancels the child's in-flight work: its delegated task and the
-// turn the user prompted on it.
-func (a *Agent) StopSubagent(id string) {
+// turn the user prompted on it. It reports whether any was in flight.
+func (a *Agent) StopSubagent(id string) bool {
 	a = a.subagentRoot()
 	a.subagentsMu.Lock()
+	running := a.backgroundRuns[id] || a.taskRunningLocked(id)
 	a.stopSubagentLocked(id, false)
+	return running
+}
+
+// taskRunningLocked reports a run of the task, delegated or prompted, that has yet to announce its end, or a wait between its
+// turns; the caller holds a.subagentsMu.
+func (a *Agent) taskRunningLocked(id string) bool {
+	run, child := a.subagentRuns[id], a.subagents[id]
+	return run != nil && run.active > 0 || child != nil && child.betweenTaskTurns.Load()
 }
 
 func (a *Agent) stopSubagentLocked(id string, byModel bool) {

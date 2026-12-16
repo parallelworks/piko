@@ -2156,15 +2156,24 @@ func TestAttentionCountsWhatYouActOnAsReported(t *testing.T) {
 		scheduledRunStaysQuiet(t, s, ls, got)
 	})
 	t.Run("stopping a task", func(t *testing.T) {
-		s, srv := newTestServerFor(t, newShellTurnServer(t).URL)
+		url, release := heldModelFor(t, "inspect the logs")
+		s, srv := newTestServerFor(t, url)
 		got := recordAttention(s, 0)
 		ls := attentionSession(t, s, true)
 		leave := watchAttention(t, ls)
 		runTurn(t, ls)
 		awaitWaitingForWatchers(t, ls)
+		if _, _, err := ls.agent.runSubagent(t.Context(), SubagentRequest{ID: "task-1", Description: "inspect the logs", Prompt: "inspect the logs", Background: true}); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Within(t, 10*time.Second, "the task to start", func() bool {
+			child := ls.agent.subagentById("task-1")
+			return child != nil && child.takingDirection()
+		})
 		if status, body := do(t, http.MethodPost, srv.URL+"/v1/sessions/"+ls.id+"/subagents/task-1/stop", nil); status != http.StatusNoContent {
 			t.Fatalf("stop = %d %s", status, body)
 		}
+		release()
 		leave()
 		scheduledRunStaysQuiet(t, s, ls, got)
 	})
@@ -2536,6 +2545,24 @@ func TestAttentionWhenATurnYouPromptOnATaskEnds(t *testing.T) {
 		}
 		if req := awaitAttention(t, got); req.Kind != attentionFailed {
 			t.Fatalf("push = %+v, want your turn's failure", req)
+		}
+		noAttention(t, s, got)
+	})
+	t.Run("its reply pushes once you leave, though your window stops the task as the turn ends", func(t *testing.T) {
+		s, srv := newTestServerFor(t, newShellTurnServer(t).URL)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		leave := watchAttention(t, ls)
+		promptTask(t, ls, "inspect the logs")
+		awaitTaskTurnEnded(t, ls)
+		awaitWaitingForWatchers(t, ls)
+		// As the terminal does once a turn it prompted on a task ends, with nothing left to stop.
+		if status, body := do(t, http.MethodPost, srv.URL+"/v1/sessions/"+ls.id+"/subagents/task-1/stop", nil); status != http.StatusNoContent {
+			t.Fatalf("stop = %d %s", status, body)
+		}
+		leave()
+		if req := awaitAttention(t, got); req.Kind != attentionDone {
+			t.Fatalf("push = %+v, want done", req)
 		}
 		noAttention(t, s, got)
 	})
