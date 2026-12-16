@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/parallelworks/piko/hooks"
 	"github.com/parallelworks/piko/internal/chrome"
@@ -903,10 +904,13 @@ func TestRecordingSavesTheGIFThatExportReturns(t *testing.T) {
 	text, path, ok := strings.Cut(out, " Saved to ")
 	require.True(t, ok, out)
 	assert.Equal(t, "Made a GIF of 3 frames, 800×600.", text)
-	assert.True(t, strings.HasPrefix(filepath.Base(path), "login-flow-") && strings.HasSuffix(path, ".gif"), path)
+	assert.True(t, strings.HasPrefix(filepath.Base(path), "tool-login-flow-") && strings.HasSuffix(path, ".gif"), path)
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, gif, data)
+
+	cleanupToolOutputs(filepath.Dir(path), time.Now().Add(toolOutputRetention))
+	assert.NoFileExists(t, path, "piko deletes a GIF as it deletes any old tool output")
 }
 
 func TestRecordingDownloadsUnderASafeName(t *testing.T) {

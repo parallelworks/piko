@@ -936,7 +936,7 @@ func (t *browserTool) recording(ctx context.Context, in browserInput, value json
 	if json.Unmarshal(value, &gif) != nil || gif.GIF == nil {
 		return t.text(ctx, in, value)
 	}
-	path, err := t.save(safeFileName(in.Filename, "recording")+"-*.gif", gif.GIF)
+	path, err := t.save("tool-"+safeFileName(in.Filename, "recording")+"-*.gif", gif.GIF)
 	if err != nil {
 		return browserOutput{}, fmt.Errorf("piko couldn't save the GIF: %w", err)
 	}
