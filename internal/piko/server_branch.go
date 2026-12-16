@@ -162,7 +162,7 @@ func branchTranscript(req *serverapi.BranchRequest, log compactionLog, entries [
 					if req.Kind == "assistant" {
 						message = throughHistoryItem(message, items[offset+1:])
 					} else {
-						out.draftPastes = selected.Pastes
+						out.draftPastes, out.draftText = selected.Pastes, selected.Text
 					}
 					if req.Kind == "user" && len(selected.Images) > 0 {
 						// Uploads come before images resolved from file references, which the draft keeps as text.

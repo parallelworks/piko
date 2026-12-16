@@ -502,9 +502,14 @@ func (keep branchAttachments) include(msg parallelworks.ChatMessage) {
 		for _, path := range droppedImagePaths(text) {
 			keep[path] = true
 		}
-		for _, m := range attachedFilePathRe.FindAllStringSubmatch(text, -1) {
-			keep[m[1]] = true
-		}
+		keep.includeFiles(text)
+	}
+}
+
+// includeFiles keeps the attached files text names by path.
+func (keep branchAttachments) includeFiles(text string) {
+	for _, m := range attachedFilePathRe.FindAllStringSubmatch(text, -1) {
+		keep[m[1]] = true
 	}
 }
 

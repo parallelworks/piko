@@ -304,7 +304,8 @@ func TestAttachmentUpload(t *testing.T) {
 	assert.Equal(t, video, string(data))
 }
 
-// A branch takes the files its kept messages name, shared rather than copied, and points them at its own.
+// A branch takes the files its kept messages name, and the ones the prompt it hands back for its composer names, shared
+// rather than copied, and points its messages at its own.
 func TestBranchKeepsTheFilesItsMessagesName(t *testing.T) {
 	setTestHome(t)
 	s := newAppServer(t.Context(), parallelworks.NewClient("http://localhost:0"), "test")
@@ -316,13 +317,15 @@ func TestBranchKeepsTheFilesItsMessagesName(t *testing.T) {
 	require.NoError(t, err)
 	dropped, err := a.SaveFileAttachment("dropped.mov", strings.NewReader("dropped"))
 	require.NoError(t, err)
+	drafted, err := a.SaveFileAttachment("drafted.mov", strings.NewReader("drafted"))
+	require.NoError(t, err)
 	named := func(path string) parallelworks.ChatMessage {
 		return parallelworks.ChatMessage{Role: "user", Content: `<video name="clip.mov" path="` + path + `">`}
 	}
 	// Beside a paste, the path is in the typed text around the paste's pointer.
 	withPaste, _ := pointerMessage(t, a, `<video name="clip.mov" path="`+kept.Path+`"> `, "notes")
 	require.NoError(t, AppendMessagesBulk(id, []parallelworks.ChatMessage{
-		withPaste, {Role: "user", Content: "draft"}, named(dropped.Path),
+		withPaste, named(drafted.Path), named(dropped.Path),
 	}))
 
 	fork, err := s.branchSession(id, serverapi.BranchRequest{HistoryIndex: 1, Kind: "user", ExpectedTotal: 3, HistoryRevision: branchRevision(t, s, id)}, false)
@@ -331,9 +334,12 @@ func TestBranchKeepsTheFilesItsMessagesName(t *testing.T) {
 	require.NoError(t, err)
 	entries, err := os.ReadDir(dir)
 	require.NoError(t, err)
-	require.Len(t, entries, 1)
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	assert.Equal(t, []string{"file-1-kept.mov", "file-3-drafted.mov"}, names, "the draft's file is the branch's to name")
 	forked := filepath.Join(dir, "file-1-kept.mov")
-	assert.Equal(t, filepath.Base(forked), entries[0].Name())
 	original, err := os.Stat(kept.Path)
 	require.NoError(t, err)
 	linked, err := os.Stat(forked)

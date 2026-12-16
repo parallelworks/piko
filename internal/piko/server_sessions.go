@@ -293,6 +293,8 @@ type forkTranscript struct {
 	partialTurn bool
 	draftPastes []serverapi.PasteView
 	draftImages []ImageAttachment
+	// draftText is the prompt a branch hands back, whose attached files it keeps for the client to point at.
+	draftText string
 }
 
 func forkHeader(session *Session, prompt string) *Session {
@@ -337,6 +339,7 @@ func persistFork(id string, session, fork *Session, transcript forkTranscript) (
 		for _, paste := range transcript.draftPastes {
 			keep[fmt.Sprintf("paste-%d.txt", paste.Id)] = true
 		}
+		keep.includeFiles(transcript.draftText)
 		for _, segment := range transcript.segments {
 			for _, msg := range segment.messages {
 				keep.include(msg)
