@@ -1879,6 +1879,23 @@ func TestAttentionWhenTheMainTurnEnds(t *testing.T) {
 		}
 		noAttention(t, s, got)
 	})
+	t.Run("your prompt as the next daemon takes over a scheduled run's wait pushes done", func(t *testing.T) {
+		url, release := heldModel(t)
+		s, _ := newTestServerFor(t, url)
+		got := recordAttention(s, 0)
+		next := attentionSession(t, s, true)
+		if _, err := next.submit(turnPrompt{text: "fix the build", turnId: newTurnId()}); err != nil {
+			t.Fatal(err)
+		}
+		// As a scheduled run after your reply, which pushed, hands its wait over.
+		next.resumeLimitWait(handedOffLimitWait{ResumeAt: time.Now(), Scheduled: true, UsersInput: 1, ReportedInput: 1})
+		release()
+		waitTurnFlagCleared(t, next)
+		if req := awaitAttention(t, got); req.Kind != attentionDone {
+			t.Fatalf("push = %+v, want your reply done", req)
+		}
+		noAttention(t, s, got)
+	})
 	t.Run("failed", func(t *testing.T) {
 		url, _, _ := failingModel(t, http.StatusBadRequest, []byte(`{"error":{"message":"the model refused"}}`))
 		s, _ := newTestServerFor(t, url)

@@ -3841,6 +3841,7 @@ func (ls *liveSession) unloadRecord() unloadedSession {
 	if wait := ls.agent.handedOffWait.Load(); wait != nil {
 		ls.mu.Lock()
 		limitWait := ls.handedOffLimitWaitLocked(wait)
+		limitWait.UsersInput, limitWait.ReportedInput = ls.usersInput, ls.reportedInput
 		ls.mu.Unlock()
 		record.limitWait = &limitWait
 	}
@@ -3858,8 +3859,8 @@ type handedOffLimitWait struct {
 	Remote bool `json:"remote,omitempty"`
 	// Scheduled marks a scheduled run's work, which the background work the resumed turn starts stays.
 	Scheduled bool `json:"scheduled,omitempty"`
-	// UsersInput and ReportedInput are the session's count of the user's input read and how much of it the user has heard of, so
-	// the turn going on with the wait reports what the one that waited read.
+	// UsersInput and ReportedInput are the handing-over session's count of the user's input read and how much of it the user has
+	// heard of, so the turn going on with the wait reports what the one that waited read.
 	UsersInput    int64 `json:"usersInput,omitempty"`
 	ReportedInput int64 `json:"reportedInput,omitempty"`
 }
@@ -3868,7 +3869,6 @@ type handedOffLimitWait struct {
 func (ls *liveSession) handedOffLimitWaitLocked(wait *waitHandoff) handedOffLimitWait {
 	return handedOffLimitWait{
 		ResumeAt: wait.resumeAt, Outage: wait.outage, Remote: ls.lastRemote, Scheduled: ls.agent.scheduledWork.Load(), Retry: wait.retry,
-		UsersInput: ls.usersInput, ReportedInput: ls.reportedInput,
 	}
 }
 
@@ -3879,7 +3879,10 @@ func (ls *liveSession) resumeLimitWait(wait handedOffLimitWait) {
 	if ls.closed {
 		return
 	}
-	ls.usersInput, ls.reportedInput = max(ls.usersInput, wait.UsersInput), max(ls.reportedInput, wait.ReportedInput)
+	// The handing-over session's count comes before whatever this one has counted since adopting it.
+	ls.usersInput += wait.UsersInput
+	ls.answeredInput += wait.ReportedInput
+	ls.reportedInput += wait.ReportedInput
 	ls.startIfIdleLocked(turnPrompt{remote: wait.Remote, scheduled: wait.Scheduled, turnId: newTurnId(), resumeWait: waitHandoff{resumeAt: wait.ResumeAt, outage: wait.Outage, retry: wait.Retry}})
 }
 
