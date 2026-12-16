@@ -225,9 +225,11 @@ func TestAttachmentUpload(t *testing.T) {
 	}, false, false)
 	require.NoError(t, err)
 
+	// Past huma's 1MiB default for a body it reads itself.
+	video := strings.Repeat("video bytes ", 200_000)
 	upload := func(remoteUser string) (int, serverapi.FileUploadResponse) {
 		target := srv.URL + "/v1/sessions/" + id + "/attachments?name=" + url.QueryEscape("my clip.mov")
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, target, strings.NewReader("video bytes"))
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, target, strings.NewReader(video))
 		require.NoError(t, err)
 		req.Header.Set("Content-Type", "video/quicktime")
 		if remoteUser != "" {
@@ -248,10 +250,10 @@ func TestAttachmentUpload(t *testing.T) {
 	status, saved := upload("")
 	require.Equal(t, http.StatusOK, status)
 	assert.Equal(t, "file-1-my clip.mov", filepath.Base(saved.Path))
-	assert.Equal(t, int64(len("video bytes")), saved.Bytes)
+	assert.Equal(t, int64(len(video)), saved.Bytes)
 	data, err := os.ReadFile(saved.Path)
 	require.NoError(t, err)
-	assert.Equal(t, "video bytes", string(data))
+	assert.Equal(t, video, string(data))
 }
 
 // A branch takes the files its kept messages name, shared rather than copied, and points them at its own.
@@ -269,8 +271,10 @@ func TestBranchKeepsTheFilesItsMessagesName(t *testing.T) {
 	named := func(path string) parallelworks.ChatMessage {
 		return parallelworks.ChatMessage{Role: "user", Content: `<video name="clip.mov" path="` + path + `">`}
 	}
+	// Beside a paste, the path is in the typed text around the paste's pointer.
+	withPaste, _ := pointerMessage(t, a, `<video name="clip.mov" path="`+kept.Path+`"> `, "notes")
 	require.NoError(t, AppendMessagesBulk(id, []parallelworks.ChatMessage{
-		named(kept.Path), {Role: "user", Content: "draft"}, named(dropped.Path),
+		withPaste, {Role: "user", Content: "draft"}, named(dropped.Path),
 	}))
 
 	fork, err := s.branchSession(id, serverapi.BranchRequest{HistoryIndex: 1, Kind: "user", ExpectedTotal: 3, HistoryRevision: branchRevision(t, s, id)}, false)
