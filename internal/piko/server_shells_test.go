@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -179,5 +181,56 @@ func TestDaemonStopsCountingABackgroundCommandOnceTheSessionIsQuiet(t *testing.T
 	ls.mu.Unlock()
 	if ls.server.daemonStatus().Busy {
 		t.Fatal("a background command in a quiet session kept the daemon busy")
+	}
+}
+
+// A command the turn left running is work the session still does: its row reads running for as long as the command
+// runs, and the list hears each change, so no window keeps showing a session as done while its shell runs.
+func TestARowReadsRunningWhileABackgroundCommandDoes(t *testing.T) {
+	s, srv := newTestServer(t)
+	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ls.agent.shellTasks.KillAllAndWait(t.Context()) })
+	if row := s.wireSession(ls.summary(), ls, nil); row.Status != serverapi.SessionStatusIdle {
+		t.Fatalf("a session doing nothing reads %q, want idle", row.Status)
+	}
+	conn := dialListFeed(t, srv.URL, nil)
+	waitForListSubs(t, s, 1)
+
+	task := startBackgroundShell(t, ls, "sleep 30")
+	if row := s.wireSession(ls.summary(), ls, nil); row.Status != serverapi.SessionStatusRunning || row.TurnStartedAt != nil {
+		t.Fatalf("with a command running the row reads %q dated %v, want running with no turn to date", row.Status, row.TurnStartedAt)
+	}
+	awaitListedStatus(t, conn, ls.id, serverapi.SessionStatusRunning)
+
+	ls.agent.StopShell(task.id)
+	if row := s.wireSession(ls.summary(), ls, nil); row.Status != serverapi.SessionStatusIdle {
+		t.Fatalf("with the command stopped the row reads %q, want idle", row.Status)
+	}
+	awaitListedStatus(t, conn, ls.id, serverapi.SessionStatusIdle)
+}
+
+// awaitListedStatus reads the feed until an event names id with its row at want; an idle session nothing was said in
+// is named with no row at all.
+func awaitListedStatus(t *testing.T, conn *websocket.Conn, id, want string) {
+	t.Helper()
+	for {
+		ev := nextListEvent(t, conn)
+		if !slices.Contains(ev.Ids, id) {
+			continue
+		}
+		i := slices.IndexFunc(ev.Sessions, func(row serverapi.Session) bool { return row.Id == id })
+		if i < 0 && want == serverapi.SessionStatusIdle {
+			return
+		}
+		if i < 0 {
+			t.Fatalf("the event names %s with no row, want one reading %s", id, want)
+		}
+		if got := ev.Sessions[i].Status; got != want {
+			t.Fatalf("the event's row for %s reads %q, want %q", id, got, want)
+		}
+		return
 	}
 }
