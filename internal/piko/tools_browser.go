@@ -531,7 +531,7 @@ var browserToolSpecs = []browserToolSpec{
 	},
 	{
 		name:        "BrowserRecord",
-		description: "Record what you do in this session's tabs as a GIF. start begins: each action after it adds a frame, with a circle where it clicked, an arrow where it dragged and a label, and so does each BrowserScreenshot. stop ends the recording and keeps its frames, export makes the GIF and saves it, or downloads it in the browser with download, and clear drops the frames. Take a screenshot after start and before export, so that the GIF shows the page before and after.",
+		description: "Record what you do in this session's tabs as a GIF. start begins: each action after it adds a frame, with a circle where it clicked, an arrow where it dragged and a label, and so does each BrowserScreenshot, but not on a site where a screenshot would need the user's approval. stop ends the recording and keeps its frames, export makes the GIF and saves it, or downloads it in the browser with download, and clear drops the frames. Take a screenshot after start and before export, so that the GIF shows the page before and after.",
 		properties: map[string]any{
 			"action":   map[string]any{"type": "string", "enum": []string{"start", "stop", "export", "clear"}},
 			"filename": map[string]any{"type": "string", "description": "For export: the GIF's name, such as login.gif"},
@@ -762,7 +762,7 @@ func (t *browserTool) permit(ctx context.Context, b *browserSession, session str
 func (t *browserTool) call(ctx context.Context, b *browserSession, session chrome.Session, raw json.RawMessage, in browserInput, site string) (chrome.Result, error) {
 	ctx, cancel := context.WithTimeoutCause(ctx, browserCallTimeout, errBrowserTimeout)
 	defer cancel()
-	call := chrome.ToolCall{Tool: t.name, Input: raw, TabID: in.TabID, Site: site}
+	call := chrome.ToolCall{Tool: t.name, Input: raw, TabID: in.TabID, Site: site, Frames: t.framed(b, session.ID, site)}
 	if t.forward != nil {
 		var err error
 		if call.Input, call.Files, err = t.forward(in); err != nil {
@@ -770,6 +770,16 @@ func (t *browserTool) call(ctx context.Context, b *browserSession, session chrom
 		}
 	}
 	return b.service.client.Call(ctx, session, call)
+}
+
+// framed reports whether a recording may keep frames of site. A frame is a screenshot that no one is asked about, so a
+// screenshot of site must run without a prompt; a screenshot's own call has passed its decision already.
+func (t *browserTool) framed(b *browserSession, session, site string) bool {
+	if t.name == "BrowserScreenshot" {
+		return true
+	}
+	d := t.engine.DecideSite("BrowserScreenshot", permissions.SiteRead, site, b.grant(session, site))
+	return d.Allow && !d.NeedsConfirm
 }
 
 // result is what the model reads. It shows a tab's address and title only on the site that piko checked, or one the

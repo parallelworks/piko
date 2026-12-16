@@ -61,7 +61,7 @@ func (c *Client) Call(ctx context.Context, s Session, call ToolCall) (Result, er
 		return Result{}, err
 	}
 	id := strconv.FormatUint(c.nextID.Add(1), 10)
-	msg, err := marshal(toolUseMessage{Type: "tool_use", ID: id, Session: s.ID, Tool: call.Tool, Input: call.Input, TabID: call.TabID, Site: call.Site})
+	msg, err := marshal(toolUseMessage{Type: "tool_use", ID: id, Session: s.ID, Tool: call.Tool, Input: call.Input, TabID: call.TabID, Site: call.Site, Frames: call.Frames})
 	if err != nil {
 		return Result{}, err
 	}

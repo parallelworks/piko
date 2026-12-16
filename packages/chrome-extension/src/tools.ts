@@ -245,7 +245,11 @@ async function step(
     throw result
   }
   const mark = result instanceof Acted ? result.mark : undefined
-  if ((mark || tool.frame) && ctx.recorder.recording(msg.session)) {
+  if (
+    (mark || tool.frame) &&
+    msg.frames === true &&
+    ctx.recorder.recording(msg.session)
+  ) {
     await addFrame(tabId, site, msg.session, ctx.recorder, mark)
   }
   return result instanceof Acted ? result.text : result

@@ -812,6 +812,37 @@ func TestUploadSendsAKeptScreenshotByItsNumber(t *testing.T) {
 	assert.Equal(t, png.Bytes(), sent)
 }
 
+func TestRecordingKeepsFramesOnlyWhereAScreenshotWouldNotAsk(t *testing.T) {
+	var png bytes.Buffer
+	require.NoError(t, imagepng.Encode(&png, image.NewRGBA(image.Rect(0, 0, 2, 2))))
+	shot := map[string]any{"image": png.Bytes(), "text": "Screenshot of tab 5."}
+	click := `{"tabId":5,"coordinate":[10,20]}`
+	cases := []struct {
+		name, tool, input string
+		value             any
+		rule              *permissions.Rule
+		want              bool
+	}{
+		{name: "an action that a plain yes allowed", tool: "BrowserClick", input: click, value: "Clicked.", want: true},
+		{name: "an action on a site with a deny rule on screenshots", tool: "BrowserClick", input: click, value: "Clicked.", rule: new(denyRule("BrowserScreenshot(domain:example.com)"))},
+		{name: "an action on a site with an ask rule on screenshots", tool: "BrowserClick", input: click, value: "Clicked.", rule: new(askRule("BrowserScreenshot(domain:example.com)"))},
+		{name: "a screenshot that its ask rule's prompt allowed", tool: "BrowserScreenshot", input: `{"tabId":5}`, value: shot, rule: new(askRule("BrowserScreenshot(domain:example.com)")), want: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rig, x := readRig(t, permissions.ModeAcceptEdits, tc.value)
+			if tc.rule != nil {
+				rig.engine.SetRules([]permissions.Rule{*tc.rule})
+			}
+			_, err := rig.run(t, tc.tool, tc.input)
+			require.NoError(t, err)
+			require.Len(t, rig.prompts, 1)
+			calls := x.messages("tool_use")
+			assert.Equal(t, tc.want, calls[len(calls)-1]["frames"] == true)
+		})
+	}
+}
+
 func TestRecordingSavesTheGIFThatExportReturns(t *testing.T) {
 	gif := []byte("GIF89a")
 	rig, _ := newBrowserRig(t, permissions.ModeBypass, func(call map[string]any) map[string]any {

@@ -98,7 +98,7 @@ class Piko {
     id: string,
     tool: string,
     input: object = {},
-    checked: { tabId?: number; site?: string } = {}
+    checked: { tabId?: number; site?: string; frames?: boolean } = {}
   ): Promise<Message> {
     this.send({
       type: 'tool_use',
@@ -1213,6 +1213,12 @@ describe.skipIf(!CI && !existsSync(chromePath))(
     let uploadPage: string
     const upload = (id: string, tool: string, input: object = {}) =>
       piko.tool('s6', id, tool, input, { tabId: uploadTab, site: '127.0.0.1' })
+    const framed = (id: string, tool: string, input: object = {}) =>
+      piko.tool('s6', id, tool, input, {
+        tabId: uploadTab,
+        site: '127.0.0.1',
+        frames: true,
+      })
     const sendFile = (id: string, file: number, data: string) =>
       piko.send({ type: 'blob', client: 1, id, file, data })
     const text = (name: string) => ({ name, type: 'text/plain' })
@@ -1343,17 +1349,18 @@ describe.skipIf(!CI && !existsSync(chromePath))(
       expect(await pageLog()).not.toContain('a.txt')
     })
 
-    it('records actions and screenshots as a GIF that plays', async () => {
+    it('records the actions and screenshots that piko lets it keep as a GIF that plays', async () => {
       expect(
         (await upload('g1', 'BrowserRecord', { action: 'start' })).result
       ).toBe('Recording: each action and screenshot adds a frame.')
-      await upload('g2', 'BrowserScreenshot')
-      await upload('g3', 'BrowserClick', { coordinate: [50, 50] })
-      await upload('g4', 'BrowserDrag', { from: [10, 10], to: [120, 60] })
+      await framed('g2', 'BrowserScreenshot')
+      await framed('g3', 'BrowserClick', { coordinate: [50, 50] })
+      await upload('g3a', 'BrowserClick', { coordinate: [50, 50] })
+      await framed('g4', 'BrowserDrag', { from: [10, 10], to: [120, 60] })
       expect(
         (await upload('g5', 'BrowserRecord', { action: 'stop' })).result
       ).toBe('Stopped recording, with 3 frames.')
-      await upload('g6', 'BrowserClick', { coordinate: [50, 50] })
+      await framed('g6', 'BrowserClick', { coordinate: [50, 50] })
       const made = (await upload('g7', 'BrowserRecord', { action: 'export' }))
         .result as { gif: string; text: string }
       expect(made.text).toMatch(/^Made a GIF of 3 frames, \d+×\d+\.$/)

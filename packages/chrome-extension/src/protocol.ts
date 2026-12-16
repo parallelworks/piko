@@ -55,6 +55,11 @@ export interface ToolUseMessage {
    * refuses the call when the site is another.
    */
   site?: string
+  /**
+   * Lets a recording keep frames of the tab: piko may take a screenshot of the
+   * site without asking.
+   */
+  frames?: boolean
 }
 
 /**

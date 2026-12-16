@@ -51,6 +51,8 @@ type ToolCall struct {
 	Site string
 	// Files are the contents of the files that the call puts into a page, in the order that its input lists them.
 	Files [][]byte
+	// Frames lets a recording keep frames of the call's tab, which piko allows when it may take a screenshot of Site.
+	Frames bool
 }
 
 // Tab is a tab that a call acted on, as the call left it.
@@ -118,6 +120,7 @@ type toolUseMessage struct {
 	Input   json.RawMessage `json:"input"`
 	TabID   int             `json:"tabId,omitempty"`
 	Site    string          `json:"site,omitempty"`
+	Frames  bool            `json:"frames,omitempty"`
 }
 
 // blobMessage is one part of a file that a call puts into a page. The parts reach the extension before the call, in
