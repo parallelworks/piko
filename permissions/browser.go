@@ -1,6 +1,7 @@
 package permissions
 
 import (
+	"net/url"
 	"strings"
 	"unicode"
 )
@@ -12,6 +13,19 @@ const BrowserFamily = "Browser"
 func IsBrowserTool(name string) bool {
 	rest, ok := strings.CutPrefix(name, BrowserFamily)
 	return ok && rest != "" && unicode.IsUpper(rune(rest[0]))
+}
+
+// URLSite is the site that a browser call loading rawURL goes to, written as the browser writes a URL's host, or ""
+// when rawURL isn't an http or https URL with a host.
+func URLSite(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Hostname() == "" {
+		return ""
+	}
+	if host := u.Hostname(); strings.Contains(host, ":") {
+		return "[" + strings.ToLower(host) + "]"
+	}
+	return dialedHost(u.Hostname())
 }
 
 // SiteAccess is what a browser tool does to the site of its tab. The zero value is the strictest, so a tool that names
@@ -162,4 +176,40 @@ func (a *Allowlist) matchesSite(tool, site string, family bool) bool {
 		}
 	}
 	return false
+}
+
+// BlockedSites are the sites that the deny rules name for the browser tools; see Denylist.blockedSites.
+func (e *Engine) BlockedSites() ([]string, bool) { return e.ruleSet().deny.blockedSites() }
+
+// blockedSites are the sites that the deny rules covering BrowserOpen name, as the extension blocks them: example.com,
+// or *.example.com. ok is false when a rule names sites that such a list can't carry, such as example.* or *: the
+// browser would then load what the rule denies, so the caller must refuse every browser call.
+func (d *Denylist) blockedSites() (sites []string, ok bool) {
+	for _, e := range d.entries {
+		if e.matches == nil || !e.namesTool("BrowserOpen") {
+			continue
+		}
+		site, ok := blockedSite(e.content)
+		if !ok {
+			return nil, false
+		}
+		sites = append(sites, site)
+	}
+	return sites, true
+}
+
+func blockedSite(content string) (string, bool) {
+	domain, _ := strings.CutPrefix(strings.TrimSpace(content), "domain:")
+	domain = strings.TrimSpace(domain)
+	host, subdomains := strings.CutPrefix(domain, "*.")
+	host = dialedHost(host)
+	if host == "" || strings.HasPrefix(host, ".") || strings.Contains(host, "..") || strings.ContainsFunc(host, func(r rune) bool {
+		return (r < 'a' || 'z' < r) && (r < '0' || '9' < r) && r != '.' && r != '-'
+	}) {
+		return "", false
+	}
+	if subdomains {
+		return "*." + host, true
+	}
+	return host, true
 }

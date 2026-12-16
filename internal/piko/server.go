@@ -23,6 +23,7 @@ import (
 	"github.com/parallelworks/piko/claudecode"
 	"github.com/parallelworks/piko/hooks"
 	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/internal/chrome"
 	"github.com/parallelworks/piko/internal/claudeusage"
 	"github.com/parallelworks/piko/internal/prstatus"
 	"github.com/parallelworks/piko/permissions"
@@ -298,7 +299,7 @@ func newAppServerWithPullRequestLookup(ctx context.Context, client *parallelwork
 		return readClaudeAccountUsage(ctx, s.claudeUsagePolicy.allow, name)
 	}, formatClaudeAccountUsage, time.Now)}
 	s.claudeLogins = newClaudeLoginService(ctx, s.authorizeClaudeAccounts, s.claudePolicy, s.claudeUsage.cache.Forget)
-	s.browser = newBrowserService()
+	s.browser = newBrowserService(s)
 	s.tunnel = newAgentdTunnel(s)
 	if path, err := host.Current().Executable(); err == nil {
 		s.execPath = path
@@ -366,6 +367,8 @@ func (s *appServer) beginCreate(id string) func() {
 type liveSession struct {
 	// lastError is why the last turn failed, until the next one starts.
 	lastError string
+	// lastInterrupted is set when the last turn was stopped before it finished, until the next one starts.
+	lastInterrupted bool
 	// signedOut is the message the last turn failed on, unread, because its Claude account was signed out, which picking a signed-in one sends again.
 	signedOut *turnPrompt
 	// id and lease move together when /clear switches the live session to a
@@ -1968,13 +1971,14 @@ func (ls *liveSession) clear(ctx context.Context, client string, fresh func() er
 	ls.id = newId
 	ls.lease = newLease
 	// The failure was the outgoing conversation's; the fresh one has run no turn.
-	ls.lastError = ""
+	ls.lastError, ls.lastInterrupted = "", false
 	ls.signedOut = nil
 	ls.timing = turnTiming{}
 	s.sessions[newId] = ls
 	ls.mu.Unlock()
 	s.mu.Unlock()
 	s.lists.notify(oldId, newId)
+	_ = s.browser.client.End(oldId, chrome.EndClear)
 	// Released only after the swap: detached children were settled by the
 	// wind-down, so nothing writes the outgoing transcript past this point.
 	oldLease.Release()
@@ -2253,7 +2257,7 @@ func (ls *liveSession) startTurnLocked(p turnPrompt) {
 	ls.stopRecapLocked()
 	ls.recapFailures = 0
 	ls.turnId = p.turnId
-	ls.lastError = ""
+	ls.lastError, ls.lastInterrupted = "", false
 	ls.signedOut = nil
 	ls.notifyList()
 	// Sent before the pump starts, so it leads every frame of the turn. A message's
@@ -2517,7 +2521,7 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 		}
 		if (m.Type == "done" || m.Type == "error") && m.ID == "" {
 			ls.mu.Lock()
-			ls.turnEnded = true
+			ls.turnEnded, ls.lastInterrupted = true, m.Interrupted
 			ls.mu.Unlock()
 		}
 		switch {

@@ -46,7 +46,8 @@ type ToolCall struct {
 	Input json.RawMessage
 	// TabID is the tab the call acts on, or 0.
 	TabID int
-	// Site is the host that piko checked the call against. The extension refuses the call when the tab is on another.
+	// Site is the host that piko checked the call against: the page's for a call that acts on it, the destination's
+	// for one that loads a page. The extension refuses the call when the site is another.
 	Site string
 }
 
@@ -71,9 +72,10 @@ const CodeSiteChanged = "site_changed"
 type ToolError struct {
 	Message string
 	Code    string
-	// Host is the site the tab is on now, for CodeSiteChanged. Nothing else of that site comes back until piko allows
-	// it.
-	Host string
+	// TabID and Host are the tab and the site it is on, or would go to, for CodeSiteChanged. Nothing else of that site
+	// comes back until piko allows it.
+	TabID int
+	Host  string
 }
 
 func (e *ToolError) Error() string { return e.Message }
@@ -121,13 +123,14 @@ type incoming struct {
 	Tab     *Tab            `json:"tab"`
 	Error   *string         `json:"error"`
 	Code    string          `json:"code"`
+	TabID   int             `json:"tabId"`
 	Host    string          `json:"host"`
 	Hello
 }
 
 func (m incoming) answer() (Result, error) {
 	if m.Error != nil {
-		return Result{}, &ToolError{Message: *m.Error, Code: m.Code, Host: m.Host}
+		return Result{}, &ToolError{Message: *m.Error, Code: m.Code, TabID: m.TabID, Host: m.Host}
 	}
 	return Result{Value: m.Result, Tab: m.Tab}, nil
 }

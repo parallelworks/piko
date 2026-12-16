@@ -117,13 +117,6 @@ func (c *Client) Browser() string {
 	return ""
 }
 
-// Close ends the connection. The extension then shows this daemon's sessions as stopped.
-func (c *Client) Close() {
-	if cn := c.live(); cn != nil {
-		_ = cn.nc.Close()
-	}
-}
-
 func (c *Client) live() *conn {
 	c.mu.Lock()
 	defer c.mu.Unlock()

@@ -25,7 +25,6 @@ func startBrowser(t *testing.T) (*browser, *Client) {
 	b := startHelper(t)
 	b.send(helloFrom(ProtocolVersion))
 	c := NewClient([]string{filepath.Dir(b.socket)}, testHostKey, nil)
-	t.Cleanup(c.Close)
 	return b, c
 }
 
@@ -116,10 +115,10 @@ func TestToolErrorNamesOnlyTheNewSite(t *testing.T) {
 	b, c := startBrowser(t)
 	done := b.call(c, testSession, tabsCall())
 	b.next()
-	b.reply(b.next(), map[string]any{"error": "The tab is on another site now.", "code": CodeSiteChanged, "host": "mail.example"})
+	b.reply(b.next(), map[string]any{"error": "The tab is on another site now.", "code": CodeSiteChanged, "tabId": 7, "host": "mail.example"})
 	var toolErr *ToolError
 	require.ErrorAs(t, (<-done).err, &toolErr)
-	assert.Equal(t, ToolError{Message: "The tab is on another site now.", Code: CodeSiteChanged, Host: "mail.example"}, *toolErr)
+	assert.Equal(t, ToolError{Message: "The tab is on another site now.", Code: CodeSiteChanged, TabID: 7, Host: "mail.example"}, *toolErr)
 }
 
 func TestCallRefusesAnInputTheBrowserWouldRefuseAndKeepsTheConnection(t *testing.T) {
@@ -151,7 +150,6 @@ func TestStopFromTheBrowserReachesTheDaemon(t *testing.T) {
 	b.send(helloFrom(ProtocolVersion))
 	stopped := make(chan string, 1)
 	c := NewClient([]string{filepath.Dir(b.socket)}, testHostKey, func(s string) { stopped <- s })
-	t.Cleanup(c.Close)
 	done := b.call(c, testSession, tabsCall())
 	described := b.next()
 	b.reply(b.next(), map[string]any{"result": []any{}})
@@ -166,7 +164,6 @@ func TestClosedConnectionFailsTheCallAndTheNextCallDescribesAgain(t *testing.T) 
 	b := startHelperIn(t, dir)
 	b.send(helloFrom(ProtocolVersion))
 	c := NewClient([]string{dir}, testHostKey, nil)
-	t.Cleanup(c.Close)
 	done := b.call(c, testSession, tabsCall())
 	b.next()
 	b.next()

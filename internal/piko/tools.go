@@ -165,6 +165,7 @@ type ToolRegistryConfig struct {
 	ExtraTools        []ToolImpl // tools from external sources (e.g. MCP servers)
 	AddDirs           []string   // extra directories the file tools may read, search, and edit without prompting
 	Notebook          *serverapi.NotebookPairing
+	Browser           browserHost                  // the session the browser tools act for; nil without them
 	Effort            func() string                // the session's reasoning effort, the level /code-review falls back to
 	Client            func() *parallelworks.Client // the session's current client, which /auth replaces
 	// ApprovedReadDirs/ApprovedWriteDirs are the agent-owned runtime approval
@@ -292,6 +293,11 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 		}
 	}
 	r.register(&WebFetchTool{engine: cfg.Engine})
+	if cfg.Browser != nil {
+		for _, spec := range browserToolSpecs {
+			r.register(&browserTool{browserToolSpec: spec, host: cfg.Browser, engine: cfg.Engine, review: r.review, confirm: cfg.ConfirmDangerous})
+		}
+	}
 	if cfg.Schedules != nil && !cronDisabled() {
 		r.register(&CronCreateTool{manager: cfg.Schedules})
 		r.register(&CronListTool{manager: cfg.Schedules})
@@ -557,9 +563,9 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 	if name == "AskUserQuestion" && r.hooks.HasHooks(hooks.Notification) {
 		r.hooks.DispatchAsync(hooks.Notification, hooks.NotificationInput("user_input_request", "piko is asking for your input"))
 	}
-	// Bash confirms inside its own Execute; every other tool the engine flags
+	// Bash and the browser tools confirm inside their own Execute; every other tool the engine flags
 	// confirms here unless a PreToolUse hook already approved the call.
-	if d.NeedsConfirm && permissions.CapabilityFor(name) != permissions.CapBash && !hookSettled(ctx, d.AskRule) {
+	if capability := permissions.CapabilityFor(name); d.NeedsConfirm && capability != permissions.CapBash && capability != permissions.CapBrowser && !hookSettled(ctx, d.AskRule) {
 		// The reviewer answers first: PermissionRequest fires only for a dialog a person would see. An ask rule's is always one.
 		if r.review.applies() && !d.AskRule {
 			if err := r.review.settle(ctx, name, approvalArgs, d.Reason); err != nil {

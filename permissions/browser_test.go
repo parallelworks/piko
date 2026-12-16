@@ -2,6 +2,7 @@ package permissions
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 )
 
@@ -154,4 +155,45 @@ func rulesOf(kind RuleKind, raw []string) []Rule {
 		rules[i] = Rule{Raw: r, Source: SourceUser, Kind: kind}
 	}
 	return rules
+}
+
+func TestBlockedSitesCarryOnlyPlainHosts(t *testing.T) {
+	cases := []struct {
+		rules []string
+		sites []string
+		ok    bool
+	}{
+		{[]string{"Browser(domain:Bank.Example)", "Browser(domain:*.mail.example)"}, []string{"bank.example", "*.mail.example"}, true},
+		{[]string{"Browser(domain:bücher.example)"}, []string{"xn--bcher-kva.example"}, true},
+		{[]string{"BrowserOpen(domain:open.example)", "Browser*(domain:glob.example)"}, []string{"open.example", "glob.example"}, true},
+		{[]string{"BrowserClick(domain:click.example)", "WebFetch(domain:fetch.example)", "Bash(rm *)"}, nil, true},
+		{[]string{"Browser(domain:example.*)"}, nil, false},
+		{[]string{"Browser(domain:*)"}, nil, false},
+		{[]string{"Browser(domain:example.com:8443)"}, nil, false},
+	}
+	for _, c := range cases {
+		sites, ok := denyRules(c.rules...).blockedSites()
+		if ok != c.ok || !slices.Equal(sites, c.sites) {
+			t.Errorf("blockedSites(%q) = %q, %v; want %q, %v", c.rules, sites, ok, c.sites, c.ok)
+		}
+	}
+}
+
+func TestURLSiteIsTheHostTheBrowserLoads(t *testing.T) {
+	cases := map[string]string{
+		"https://Example.COM/login?next=/":   "example.com",
+		"http://user:pw@bücher.example:8080": "xn--bcher-kva.example",
+		"https://[::1]:8443/":                "[::1]",
+		"HTTPS://example.com":                "example.com",
+		"file:///etc/passwd":                 "",
+		"javascript:alert(1)":                "",
+		"chrome://settings":                  "",
+		"example.com":                        "",
+		"https:///path":                      "",
+	}
+	for raw, want := range cases {
+		if got := URLSite(raw); got != want {
+			t.Errorf("URLSite(%q) = %q, want %q", raw, got, want)
+		}
+	}
 }
