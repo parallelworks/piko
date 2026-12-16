@@ -10,6 +10,7 @@ import (
 	"mime"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -43,11 +44,9 @@ func (t *browserTool) uploadFiles(ctx context.Context, b *browserSession, sessio
 		if http.DetectContentType(shot.data) == "image/jpeg" {
 			ext = ".jpg"
 		}
-		name := fmt.Sprintf("screenshot-%d%s", shot.n, ext)
-		if in.Filename != "" {
-			name = filepath.Base(in.Filename)
-		}
-		return []uploadFile{{name: name, from: fmt.Sprintf("screenshot %d of %s", shot.n, shot.site), data: shot.data}}, "", nil
+		// The page sees the name, so the prompt shows it.
+		name := safeFileName(in.Filename, fmt.Sprintf("screenshot-%d", shot.n)) + ext
+		return []uploadFile{{name: name, from: fmt.Sprintf("screenshot %d of %s as %s", shot.n, shot.site, name), data: shot.data}}, "", nil
 	}
 	var files []uploadFile
 	total := 0
@@ -115,11 +114,19 @@ func credentialPath(path string) bool {
 	switch {
 	case base == ".env", strings.HasPrefix(base, ".env."):
 		return true
-	case strings.HasSuffix(base, ".pem"), strings.HasSuffix(base, ".key"):
+	case slices.Contains(credentialExts, filepath.Ext(base)), slices.Contains(credentialFiles, base):
+		return true
+	case strings.HasPrefix(base, "id_rsa"), strings.HasPrefix(base, "id_ecdsa"), strings.HasPrefix(base, "id_ed25519"), strings.HasPrefix(base, "id_dsa"):
 		return true
 	}
-	return strings.Contains("/"+lower+"/", "/.ssh/")
+	return slices.ContainsFunc(credentialDirs, func(dir string) bool { return strings.Contains("/"+lower+"/", "/"+dir+"/") })
 }
+
+var (
+	credentialExts  = []string{".pem", ".key", ".p12", ".pfx", ".jks", ".keystore"}
+	credentialFiles = []string{".netrc", "_netrc", ".git-credentials", ".npmrc", ".pypirc", ".pgpass", "credentials.json"}
+	credentialDirs  = []string{".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", "gcloud"}
+)
 
 // uploadInput is what the extension reads for an upload: the target that the prompt showed, and each file's name and
 // type, in the order that the call sends their contents.

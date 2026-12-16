@@ -1,6 +1,6 @@
 import { applyPalette, GIFEncoder, quantize } from 'gifenc'
 import type { Point } from './args'
-import type { GifReply, OffscreenRequest } from './messages'
+import type { GifReply, OffscreenRequest, WorkerRequest } from './messages'
 import type { Frame, Mark } from './recorder'
 
 // The offscreen document has no access to tabs or the debugger, so the GIF
@@ -8,13 +8,21 @@ import type { Frame, Mark } from './recorder'
 // extension took.
 
 chrome.runtime.onMessage.addListener(
-  (msg: OffscreenRequest, sender, reply: (r: GifReply) => void) => {
-    // Only the worker, which has no tab, asks.
+  (
+    msg: OffscreenRequest | WorkerRequest,
+    sender,
+    reply: (r: GifReply) => void
+  ) => {
+    // Only the worker, which has no tab, asks. The popup's requests to the
+    // worker also reach this document, and the worker answers them.
     if (sender.tab || sender.id !== chrome.runtime.id) {
       return false
     }
     if (msg.type === 'gif_free') {
       URL.revokeObjectURL(msg.url)
+      return false
+    }
+    if (msg.type !== 'gif') {
       return false
     }
     makeGif(msg.frames).then(

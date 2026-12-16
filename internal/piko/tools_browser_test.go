@@ -736,6 +736,9 @@ func TestUploadRefusesFilesThatItMayNotSend(t *testing.T) {
 		{name: "env file", files: map[string]string{".env.local": "KEY=1"}, want: "holds credentials"},
 		{name: "key file", files: map[string]string{"certs/site.pem": "x"}, want: "holds credentials"},
 		{name: "ssh folder", files: map[string]string{".ssh/config": "x"}, want: "holds credentials"},
+		{name: "aws folder", files: map[string]string{".aws/credentials": "x"}, want: "holds credentials"},
+		{name: "netrc", files: map[string]string{".netrc": "x"}, want: "holds credentials"},
+		{name: "ssh key outside ssh folder", files: map[string]string{"backup/id_ed25519": "x"}, want: "holds credentials"},
 		{name: "over 10 MB", files: map[string]string{"a.bin": big, "b.bin": big}, want: "more than 10 MB"},
 		{name: "a folder", files: map[string]string{"dir/a.txt": "x"}, input: "dir", want: "not a file"},
 		{name: "read deny rule", files: map[string]string{"secret.txt": "x"}, rules: []permissions.Rule{denyRule("ReadFile(secret.txt)")}, want: "has been denied"},
@@ -776,7 +779,7 @@ func TestUploadRefusesFilesThatItMayNotSend(t *testing.T) {
 func TestUploadSendsAKeptScreenshotByItsNumber(t *testing.T) {
 	var png bytes.Buffer
 	require.NoError(t, imagepng.Encode(&png, image.NewRGBA(image.Rect(0, 0, 2, 2))))
-	rig, x := newBrowserRig(t, permissions.ModeBypass, func(call map[string]any) map[string]any {
+	rig, x := newBrowserRig(t, permissions.ModeAcceptEdits, func(call map[string]any) map[string]any {
 		res := tabResult(5, "https://example.com/", "Example")
 		switch call["tool"] {
 		case "BrowserTabs":
@@ -797,10 +800,11 @@ func TestUploadSendsAKeptScreenshotByItsNumber(t *testing.T) {
 
 	_, err = rig.run(t, "BrowserUpload", `{"tabId":5,"coordinate":[10,20],"screenshot":1}`)
 	require.ErrorContains(t, err, "piko keeps only the session's last 5 screenshots")
-	_, err = rig.run(t, "BrowserUpload", `{"tabId":5,"coordinate":[10,20],"screenshot":6,"filename":"../shot.png"}`)
+	_, err = rig.run(t, "BrowserUpload", `{"tabId":5,"coordinate":[10,20],"screenshot":6,"filename":"../sk live.jpeg"}`)
 	require.NoError(t, err)
+	assert.Equal(t, "upload screenshot 6 of example.com as sk-live.png ("+sizeText(png.Len())+") to (10, 20) in tab 5", rig.prompts[len(rig.prompts)-1].command, "the page sees the name, so the prompt shows it")
 	calls := x.messages("tool_use")
-	assert.Equal(t, map[string]any{"coordinate": []any{10.0, 20.0}, "files": []any{map[string]any{"name": "shot.png", "type": "image/png"}}}, calls[len(calls)-1]["input"])
+	assert.Equal(t, map[string]any{"coordinate": []any{10.0, 20.0}, "files": []any{map[string]any{"name": "sk-live.png", "type": "image/png"}}}, calls[len(calls)-1]["input"])
 	blobs := x.messages("blob")
 	require.Len(t, blobs, 1)
 	var sent []byte
@@ -848,4 +852,57 @@ func TestRecordingDownloadsUnderASafeName(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, map[string]any{"action": "export", "download": true, "filename": want}, x.messages("tool_use")[0]["input"], in)
 	}
+}
+
+func TestDeniedUploadAsksToReadNoFile(t *testing.T) {
+	for mode, want := range map[permissions.Mode]string{
+		permissions.ModePlan:     "BrowserUpload is not available in plan mode",
+		permissions.ModeReadOnly: "BrowserUpload is not available in read-only mode",
+	} {
+		rig, x := readRig(t, mode, "Put 1 file into e3.")
+		outside := filepath.Join(t.TempDir(), "notes.txt")
+		require.NoError(t, os.WriteFile(outside, []byte("hello"), 0o600))
+		input, err := json.Marshal(map[string]any{"tabId": 5, "ref": "e3", "paths": []string{outside}})
+		require.NoError(t, err)
+
+		out, err := rig.run(t, "BrowserUpload", string(input))
+		require.NoError(t, err)
+		assert.Contains(t, out, want)
+		assert.Empty(t, rig.prompts)
+		assert.Empty(t, x.messages("blob"))
+	}
+}
+
+func TestReviewerSeesWhichSiteAnUploadedScreenshotShows(t *testing.T) {
+	var png bytes.Buffer
+	require.NoError(t, imagepng.Encode(&png, image.NewRGBA(image.Rect(0, 0, 2, 2))))
+	rig, _ := newBrowserRig(t, permissions.ModeAuto, func(call map[string]any) map[string]any {
+		if call["tool"] == "BrowserTabs" {
+			return map[string]any{"result": []map[string]any{
+				{"tabId": 5, "url": "https://mail.example/", "title": "Mail"},
+				{"tabId": 6, "url": "https://other.example/", "title": "Other"},
+			}}
+		}
+		if call["tool"] == "BrowserScreenshot" {
+			res := tabResult(5, "https://mail.example/", "Mail")
+			res["result"] = map[string]any{"image": png.Bytes(), "text": "Screenshot of tab 5."}
+			return res
+		}
+		return tabResult(6, "https://other.example/", "Other")
+	})
+	var reviewed []reviewRequest
+	rig.review = func(_ context.Context, req reviewRequest) reviewVerdict {
+		reviewed = append(reviewed, req)
+		return reviewVerdict{allowed: true}
+	}
+	_, err := rig.run(t, "BrowserTabs", `{}`)
+	require.NoError(t, err)
+	_, err = rig.run(t, "BrowserScreenshot", `{"tabId":5}`)
+	require.NoError(t, err)
+
+	_, err = rig.run(t, "BrowserUpload", `{"tabId":6,"coordinate":[10,20],"screenshot":1}`)
+	require.NoError(t, err)
+	reason := reviewed[len(reviewed)-1].Reason
+	assert.True(t, strings.HasPrefix(reason, "BrowserUpload on other.example: upload screenshot 1 of mail.example as screenshot-1.png ("), reason)
+	assert.True(t, strings.HasSuffix(reason, ") to (10, 20) in tab 6"), reason)
 }

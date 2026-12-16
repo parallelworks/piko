@@ -648,7 +648,8 @@ func (t *browserTool) ExecuteResult(ctx context.Context, raw json.RawMessage) (T
 	if err != nil {
 		return ToolResult{}, err
 	}
-	if t.name == "BrowserUpload" {
+	// A denied upload reads no file, so it never asks to read one first.
+	if t.name == "BrowserUpload" && t.decide(b, session.ID, in, site).Allow {
 		files, denial, err := t.uploadFiles(ctx, b, session.ID, raw, in)
 		if denial != "" || err != nil {
 			return TextResult(denial), err
@@ -719,7 +720,12 @@ func (t *browserTool) permit(ctx context.Context, b *browserSession, session str
 	}
 	// The reviewer's approval is a plain yes, so it grants only reading: each later open or act is reviewed again.
 	if t.review.applies() && !d.AskRule {
-		if err := t.review.settle(ctx, t.name, raw, d.Reason); err != nil {
+		reason := d.Reason
+		// The input names a screenshot only by number and a file as the model spelled it; the prompt's text names both.
+		if t.name == "BrowserUpload" {
+			reason += ": " + t.action(in)
+		}
+		if err := t.review.settle(ctx, t.name, raw, reason); err != nil {
 			return "", err
 		}
 		b.raiseGrant(session, site, permissions.GrantRead)
@@ -914,7 +920,7 @@ func (t *browserTool) recording(ctx context.Context, in browserInput, value json
 	if json.Unmarshal(value, &gif) != nil || gif.GIF == nil {
 		return t.text(ctx, in, value)
 	}
-	path, err := t.save(recordingName(in.Filename)+"-*.gif", gif.GIF)
+	path, err := t.save(safeFileName(in.Filename, "recording")+"-*.gif", gif.GIF)
 	if err != nil {
 		return browserOutput{}, fmt.Errorf("piko couldn't save the GIF: %w", err)
 	}
@@ -927,20 +933,21 @@ func recordInput(in browserInput) (json.RawMessage, [][]byte, error) {
 		Action   string `json:"action"`
 		Download bool   `json:"download,omitempty"`
 		Filename string `json:"filename"`
-	}{in.Action, in.Download, recordingName(in.Filename) + ".gif"})
+	}{in.Action, in.Download, safeFileName(in.Filename, "recording") + ".gif"})
 	return raw, nil, err
 }
 
-// recordingName is a GIF's name from filename, in characters that every file system takes.
-func recordingName(filename string) string {
+// safeFileName is filename without its folder and extension, in characters that every file system takes, or fallback.
+func safeFileName(filename, fallback string) string {
+	base := filepath.Base(filename)
 	name := strings.Map(func(r rune) rune {
 		if r < 0x80 && (unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_') {
 			return r
 		}
 		return '-'
-	}, strings.TrimSuffix(filepath.Base(filename), ".gif"))
+	}, strings.TrimSuffix(base, filepath.Ext(base)))
 	if strings.Trim(name, "-") == "" {
-		return "recording"
+		return fallback
 	}
 	return name
 }
