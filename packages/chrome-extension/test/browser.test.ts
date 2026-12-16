@@ -246,6 +246,7 @@ const pages: Record<string, string> = {
   <label><input type="radio" name="pay" id="cash"> Cash</label>
   <button type="button" id="save">Save</button>
 </form>
+<label>Order <input id="order" value="A1" readonly></label>
 <p id="hover">Hover</p>
 <div id="drag" draggable="true" style="width:60px;height:30px">Drag</div>
 <div id="drop" style="width:120px;height:60px">Drop</div>
@@ -845,6 +846,7 @@ describe.skipIf(!CI && !existsSync(chromePath))(
       expect((await fill('Cash', 'false')).error).toMatch(/is a radio button/)
       expect((await fill('Size', 'Huge')).error).toMatch(/has no option "Huge"/)
       expect((await fill('Save', 'x')).error).toMatch(/isn't a text field/)
+      expect((await fill('Order', 'B2')).error).toMatch(/is read-only/)
       expect(await pageLog()).toContain(
         'change notes;change size;change gift;change cash;'
       )

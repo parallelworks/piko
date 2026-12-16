@@ -194,6 +194,7 @@ const fillField = `function (value) {
     if (this.checked !== (value === 'true')) this.click()
     return 'ok'
   } else if (this instanceof HTMLInputElement || this instanceof HTMLTextAreaElement) {
+    if (this.readOnly) return 'read_only'
     // The prototype's setter, as typing does, so that frameworks see the change.
     const proto = this instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype
     Object.getOwnPropertyDescriptor(proto, 'value').set.call(this, value)
@@ -208,6 +209,7 @@ const fillField = `function (value) {
 
 const fillRefusals: Record<string, (ref: string, value: string) => string> = {
   disabled: ref => `${ref} is disabled.`,
+  read_only: ref => `${ref} is read-only.`,
   no_option: (ref, value) => `${ref} has no option ${JSON.stringify(value)}.`,
   not_boolean: ref =>
     `${ref} is a checkbox or radio button: its value is "true" or "false".`,
