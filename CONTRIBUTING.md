@@ -4,7 +4,7 @@ Branch from `canary`. The Go agent, daemon, terminal UI, session protocol and sh
 
 ## Check a change
 
-Use the Go version in `go.mod` (currently 1.27.5). Install ripgrep to exercise both search implementations. The Linux sandbox tests also need bubblewrap and support for unprivileged user namespaces. Run focused tests while developing, then check the affected packages and their consumers. CI runs the Go suite with the race detector:
+Use the Go version in `go.mod` (currently 1.27.5). Install ripgrep to exercise both search implementations, and ffmpeg (with ffprobe) to run the ReadVideo tests, which skip without it. The Linux sandbox tests also need bubblewrap and support for unprivileged user namespaces. Run focused tests while developing, then check the affected packages and their consumers. CI runs the Go suite with the race detector:
 
 ```sh
 go mod tidy -diff

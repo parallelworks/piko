@@ -34,7 +34,9 @@ func TestPlanVideoFrames(t *testing.T) {
 		{name: "an end past the video stops at it", args: readVideoArgs{Start: seconds(2), End: seconds(30)}, duration: 4, times: []float64{2.5, 3.5}, note: "The video ends at 0:04.0."},
 		{name: "a negative start is the beginning", args: readVideoArgs{Start: seconds(-3), End: seconds(1)}, duration: 4, times: []float64{0.5}},
 		{name: "a rate past the limit takes the limit", args: readVideoArgs{FPS: seconds(30)}, duration: 2, note: "That rate needs more than 20 frames"},
-		{name: "a stretch past the end holds nothing", args: readVideoArgs{Start: seconds(9)}, duration: 4, note: "the stretch from 0:09.0 to 0:04.0 holds no frames"},
+		{name: "a stretch past the end holds nothing", args: readVideoArgs{Start: seconds(9)}, duration: 4, note: "holds no frames"},
+		{name: "an end before the start holds nothing", args: readVideoArgs{End: seconds(-5)}, duration: 4, note: "holds no frames"},
+		{name: "a rate too large for an int takes the limit", args: readVideoArgs{FPS: seconds(2e18)}, duration: 2, note: "That rate needs more than 20 frames"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -64,7 +66,7 @@ func TestPlanVideoFrames(t *testing.T) {
 }
 
 func TestVideoClock(t *testing.T) {
-	for seconds, want := range map[float64]string{0: "0:00.0", 4.25: "0:04.3", 61.5: "1:01.5", 3600: "1:00:00.0", 3725.4: "1:02:05.4"} {
+	for seconds, want := range map[float64]string{-5: "0:00.0", 0: "0:00.0", 4.25: "0:04.3", 61.5: "1:01.5", 3600: "1:00:00.0", 3725.4: "1:02:05.4"} {
 		if got := videoClock(seconds); got != want {
 			t.Errorf("videoClock(%v) = %q, want %q", seconds, got, want)
 		}
@@ -87,6 +89,8 @@ func TestParseVideoProbe(t *testing.T) {
 			want: videoProbe{duration: 2.5, width: 64, height: 48}},
 		{name: "cover art is not a video", out: `{"streams":[{"codec_type":"audio"},{"codec_type":"video","width":600,"height":600,"disposition":{"attached_pic":1}}],"format":{"duration":"200"}}`,
 			err: "no video stream"},
+		{name: "the picture's length ahead of the sound's", out: `{"streams":[{"codec_type":"video","width":64,"height":48,"duration":"2.0"},{"codec_type":"audio","duration":"5.0"}],"format":{"duration":"5.0","start_time":"1.4"}}`,
+			want: videoProbe{duration: 2, start: 1.4, width: 64, height: 48, audio: true}},
 		{name: "no length", out: `{"streams":[{"codec_type":"video","width":64,"height":48}],"format":{}}`, err: "length can't be read"},
 	}
 	for _, c := range cases {
@@ -148,7 +152,8 @@ func TestReadVideoReturnsFrames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Images) != 4 || !strings.Contains(res.Text, "Frames from 0:01.0 to 0:02.0, 4 a second") {
+	// Each frame is the first at or after its time, labelled with the time it shows: the clip has one every 0.1 s.
+	if len(res.Images) != 4 || !strings.Contains(res.Text, "Frames from 0:01.0 to 0:02.0, 4 a second") || !strings.Contains(res.Text, "Frame 1 at 0:01.2") {
 		t.Fatalf("want 4 frames of the second second, got %d:\n%s", len(res.Images), res.Text)
 	}
 	for _, frame := range res.Images {
@@ -167,18 +172,77 @@ func frameConfig(t *testing.T, frame ImageAttachment) image.Config {
 	return config
 }
 
-// A concat list or playlist saved under a video's name would have ffmpeg read whichever files it lists.
-func TestReadVideoRefusesListsOfOtherFiles(t *testing.T) {
-	tool, ws := videoTool(t)
-	if err := os.WriteFile(filepath.Join(ws, "list.mov"), []byte("ffconcat version 1.0\nfile clip.mp4\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	res, err := tool.ExecuteResult(t.Context(), json.RawMessage(`{"path":"list.mov"}`))
+// ffmpeg writes a test video with args into the workspace under name.
+func writeVideo(t *testing.T, tool *ReadVideoTool, ws, name string, args ...string) string {
+	t.Helper()
+	path := filepath.Join(ws, name)
+	cmd := exec.CommandContext(t.Context(), tool.ffmpeg, append([]string{"-nostdin", "-loglevel", "error", "-y"}, args...)...)
+	out, err := os.Create(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Images) != 0 || !strings.Contains(res.Text, "is not a video ReadVideo can read") {
-		t.Fatalf("a concat list was read: %d frames, %q", len(res.Images), res.Text)
+	defer out.Close()
+	var stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = out, &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("make %s: %v\n%s", name, err, stderr.String())
+	}
+	return path
+}
+
+func TestReadVideoPastTheLastFrame(t *testing.T) {
+	tool, _ := videoTool(t)
+	res, err := tool.ExecuteResult(t.Context(), json.RawMessage(`{"path":"clip.mp4","start":4,"end":5,"fps":20}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The clip's frames come every 0.1 s, so twenty times a second asks for most of them twice, and its last frame is at 4.9 s.
+	for _, want := range []string{"Frame 1 at 0:04.1", "had no new frame", "No frame could be read at"} {
+		if !strings.Contains(res.Text, want) {
+			t.Errorf("text lacks %q:\n%s", want, res.Text)
+		}
+	}
+	if len(res.Images) < 5 || len(res.Images) > 10 {
+		t.Errorf("want one image for each of the clip's frames in the last second, got %d:\n%s", len(res.Images), res.Text)
+	}
+}
+
+// A browser's screen recorder writes a video as a stream, which stores no length.
+func TestReadVideoWithNoStoredLength(t *testing.T) {
+	tool, ws := videoTool(t)
+	writeVideo(t, tool, ws, "stream.mkv", "-f", "lavfi", "-i", "testsrc=duration=3:size=320x240:rate=10", "-c:v", "mpeg4", "-f", "matroska", "pipe:1")
+	res, err := tool.ExecuteResult(t.Context(), json.RawMessage(`{"path":"stream.mkv"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Images) != 3 || !strings.Contains(res.Text, "stream.mkv is 0:03.0 long") {
+		t.Fatalf("want the 3 seconds read from the frames, got %d frames:\n%s", len(res.Images), res.Text)
+	}
+}
+
+// A playlist or concat list saved under a video's name could have ffmpeg read other files; only video containers open.
+func TestReadVideoReadsOnlyVideoContainers(t *testing.T) {
+	tool, ws := videoTool(t)
+	// NUT is a container ffmpeg opens whatever the file is called, but not one phones or cameras write.
+	writeVideo(t, tool, ws, "other.mov", "-i", filepath.Join(ws, "clip.mp4"), "-c", "copy", "-f", "nut", "pipe:1")
+	res, err := tool.ExecuteResult(t.Context(), json.RawMessage(`{"path":"other.mov"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Images) != 0 || !strings.Contains(res.Text, "isn't in a video format ReadVideo reads") || strings.Contains(res.Text, "/dev/fd") {
+		t.Fatalf("a NUT file was read, or the refusal names ffmpeg's input: %d frames, %q", len(res.Images), res.Text)
+	}
+}
+
+func TestReadVideoDecodesOnlyCommonCodecs(t *testing.T) {
+	tool, ws := videoTool(t)
+	writeVideo(t, tool, ws, "lossless.mkv", "-f", "lavfi", "-i", "testsrc=duration=1:size=64x48:rate=10", "-c:v", "ffv1", "-f", "matroska", "pipe:1")
+	res, err := tool.ExecuteResult(t.Context(), json.RawMessage(`{"path":"lossless.mkv"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Images) != 0 || !strings.Contains(res.Text, "it holds ffv1, which ReadVideo doesn't decode") {
+		t.Fatalf("an FFV1 video was decoded: %d frames, %q", len(res.Images), res.Text)
 	}
 }
 
@@ -189,6 +253,11 @@ func TestReadVideoOpensOnlyWhatWasResolved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := videoRead{tool: tool, path: resolved, shown: "clip.mp4", file: info}
 	outside := filepath.Join(t.TempDir(), "elsewhere.mp4")
 	if err := os.Rename(path, outside); err != nil {
 		t.Fatal(err)
@@ -196,11 +265,31 @@ func TestReadVideoOpensOnlyWhatWasResolved(t *testing.T) {
 	if err := os.Symlink(outside, path); err != nil {
 		t.Skipf("symlinks unsupported: %v", err)
 	}
-	if probe, err := tool.probe(t.Context(), resolved); err == nil {
+	if probe, err := read.probe(t.Context()); err == nil {
 		t.Fatalf("read a video a link swapped in after resolution sent outside the workspace: %+v", probe)
 	}
-	if frame, err := tool.frame(t.Context(), resolved, 1, 200); err == nil {
-		t.Fatalf("decoded %d bytes from a video a link swapped in after resolution sent outside the workspace", len(frame))
+	if frame := read.frame(t.Context(), 1, 200); frame.data != nil {
+		t.Fatalf("decoded %d bytes from a video a link swapped in after resolution sent outside the workspace", len(frame.data))
+	}
+
+	// Outside the workspace, where a read was approved, the file read is still the one approved.
+	approved := filepath.Join(t.TempDir(), "approved.mp4")
+	if err := os.Rename(outside, approved); err != nil {
+		t.Fatal(err)
+	}
+	if info, err = os.Stat(approved); err != nil {
+		t.Fatal(err)
+	}
+	read = videoRead{tool: tool, path: approved, shown: approved, file: info}
+	if _, err := read.probe(t.Context()); err != nil {
+		t.Fatalf("the approved video: %v", err)
+	}
+	other := writeVideo(t, tool, filepath.Dir(approved), "other.mp4", "-f", "lavfi", "-i", "testsrc=duration=1:size=64x48:rate=10", "-c:v", "mpeg4", "-f", "mp4", "-movflags", "frag_keyframe+empty_moov", "pipe:1")
+	if err := os.Rename(other, approved); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := read.probe(t.Context()); err == nil || !strings.Contains(err.Error(), errVideoChanged.Error()) {
+		t.Fatalf("read a file put in place of the approved one: %v", err)
 	}
 }
 
@@ -234,6 +323,14 @@ func TestReadFileSendsVideosToReadVideo(t *testing.T) {
 	// QuickTime's first bytes name no type, so the extension says it is a video.
 	if err := os.WriteFile(filepath.Join(ws, "clip.mov"), []byte("\x00\x00\x00\x14ftypqt  \x00\x00\x02\x00qt  \x00\x00"), 0o644); err != nil {
 		t.Fatal(err)
+	}
+	// An .m4a is an MP4 holding only sound.
+	if err := os.WriteFile(filepath.Join(ws, "voice.m4a"), []byte("\x00\x00\x00\x1cftypM4A \x00\x00\x00\x00M4A mp42isom\x00\x00"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := (&ReadFileTool{workspace: ws, videos: true}).ExecuteResult(t.Context(), json.RawMessage(`{"path":"voice.m4a"}`))
+	if err != nil || !strings.Contains(res.Text, "binary file") {
+		t.Errorf("a sound file: %q, %v; want it called binary, not a video", res.Text, err)
 	}
 	for videos, want := range map[bool]string{true: "Use ReadVideo to look at its frames", false: "this machine has no ffmpeg"} {
 		tool := &ReadFileTool{workspace: ws, videos: videos}
