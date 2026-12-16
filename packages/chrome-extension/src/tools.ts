@@ -105,7 +105,8 @@ async function listTabs(session: Session): Promise<TabInfo[]> {
           {
             tabId: tab.id,
             title: tab.title ?? '',
-            url: tab.pendingUrl ?? tab.url ?? '',
+            // The title is the shown page's until a load commits, so the URL is too.
+            url: tab.url ?? '',
             active: tab.active,
           },
         ]

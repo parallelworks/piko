@@ -473,6 +473,27 @@ describe.skipIf(!CI && !existsSync(chromePath))(
       expect(back.tab).toMatchObject({ url: `${site}/index.html` })
     })
 
+    it('lists the page that a tab shows, not one that it still loads', async () => {
+      await inWorker(
+        `chrome.tabs.update(${pageTab}, { url: '${site}/hang' }).then(() => null)`
+      )
+      const tabs = await piko.tool('s1', '6c', 'BrowserTabs')
+      expect(tabs.result).toContainEqual(
+        expect.objectContaining({
+          tabId: pageTab,
+          url: `${site}/index.html`,
+          title: 'Test page',
+        })
+      )
+      await piko.tool(
+        's1',
+        '6d',
+        'BrowserNavigate',
+        { url: `${site}/index.html` },
+        { tabId: pageTab, site: '127.0.0.1' }
+      )
+    })
+
     it("sends Stop on the page's indicator to piko", async () => {
       const page = await devtools.attach(
         t => t.type === 'page' && t.url === `${site}/index.html`

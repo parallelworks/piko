@@ -270,6 +270,24 @@ func TestTabCallsNeedATabThatPikoSaw(t *testing.T) {
 	assert.Empty(t, x.messages("tool_use"))
 }
 
+func TestExtensionGetsTheURLThatThePromptShowed(t *testing.T) {
+	rig, x := newBrowserRig(t, permissions.ModeAcceptEdits, func(map[string]any) map[string]any {
+		return tabResult(5, "https://example.com/b", "Example")
+	})
+
+	_, err := rig.run(t, "BrowserOpen", `{"url":"https://example.com/delete?all=1","URL":"https://example.com/"}`)
+	require.ErrorContains(t, err, "write URL as url")
+	assert.Empty(t, rig.prompts)
+	assert.Empty(t, x.messages("tool_use"))
+
+	_, err = rig.run(t, "BrowserOpen", `{"url":"https://example.com/a","url":"https://example.com/b"}`)
+	require.NoError(t, err)
+	assert.Equal(t, []prompt{{"BrowserOpen", "open https://example.com/b", "browser action on example.com"}}, rig.prompts)
+	calls := x.messages("tool_use")
+	require.Len(t, calls, 1)
+	assert.Equal(t, map[string]any{"url": "https://example.com/b"}, calls[0]["input"])
+}
+
 func TestPageThatLeftTheSiteShowsOnlyItsHost(t *testing.T) {
 	rig, _ := newBrowserRig(t, permissions.ModeAcceptEdits, func(call map[string]any) map[string]any {
 		if call["tool"] == "BrowserTabs" {

@@ -55,6 +55,29 @@ type browserInput struct {
 	URL   string `json:"url"`
 }
 
+// decodeBrowserInput reads in from raw, and returns the input to forward with one key for each name. Go matches a
+// field's name in any case but the extension reads only the exact name, so another spelling of a field that piko reads
+// is refused: the extension would act on a value that piko never checked.
+func decodeBrowserInput(raw json.RawMessage) (browserInput, json.RawMessage, error) {
+	var in browserInput
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return in, nil, err
+	}
+	for name := range fields {
+		for _, read := range []string{"tabId", "url"} {
+			if name != read && strings.EqualFold(name, read) {
+				return in, nil, fmt.Errorf("write %s as %s", name, read)
+			}
+		}
+	}
+	if err := json.Unmarshal(raw, &in); err != nil {
+		return in, nil, err
+	}
+	forwarded, err := json.Marshal(fields)
+	return in, forwarded, err
+}
+
 // history reports a move back or forward, whose destination the extension names, since piko can't know it.
 func (in browserInput) history() bool { return in.URL == "back" || in.URL == "forward" }
 
@@ -133,8 +156,8 @@ func (t *browserTool) Parameters() map[string]any {
 }
 
 func (t *browserTool) Execute(ctx context.Context, raw json.RawMessage) (string, error) {
-	var in browserInput
-	if err := json.Unmarshal(raw, &in); err != nil {
+	in, raw, err := decodeBrowserInput(raw)
+	if err != nil {
 		return "", fmt.Errorf("invalid arguments: %w", err)
 	}
 	b := t.host.browserUse()
