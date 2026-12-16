@@ -38,7 +38,10 @@ interface Message {
   client?: number
   session?: string
   result?: unknown
+  tab?: { tabId: number; url: string; title: string }
   error?: string
+  code?: string
+  host?: string
 }
 
 /** piko's side of the stub helper, in native messaging frames. */
@@ -88,9 +91,18 @@ class Piko {
     session: string,
     id: string,
     tool: string,
-    input: object = {}
+    input: object = {},
+    checked: { tabId?: number; site?: string } = {}
   ): Promise<Message> {
-    this.send({ type: 'tool_use', client: 1, id, session, tool, input })
+    this.send({
+      type: 'tool_use',
+      client: 1,
+      id,
+      session,
+      tool,
+      input,
+      ...checked,
+    })
     return this.next(m => m.type === 'tool_result' && m.id === id)
   }
 
@@ -248,6 +260,10 @@ describe.skipIf(!CI && !existsSync(chromePath))(
       )
 
       web = createHttpServer((req, res) => {
+        // Never answers, so a load waits until piko cancels it.
+        if (req.url === '/hang') {
+          return
+        }
         if (req.url === '/to-denied') {
           res.writeHead(302, {
             location: `http://localhost:${port}/page2.html`,
@@ -314,6 +330,7 @@ describe.skipIf(!CI && !existsSync(chromePath))(
         await once(chrome, 'exit')
       }
       helper?.close()
+      web?.closeAllConnections()
       web?.close()
       // The browser's helper processes can still write to the profile after it exits.
       rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
@@ -329,31 +346,131 @@ describe.skipIf(!CI && !existsSync(chromePath))(
       })
     })
 
-    it("opens one window and group for a session's parallel first calls", async () => {
+    it('lists no tabs, and opens no window, before the first page', async () => {
       piko.session('s1', 'working')
-      const [a, b] = await Promise.all([
-        piko.tool('s1', '1a', 'BrowserTabs'),
-        piko.tool('s1', '1b', 'BrowserTabs'),
-      ])
-      expect(a.result).toEqual([
-        expect.objectContaining({ url: 'chrome://newtab/' }),
-      ])
-      expect(b.result).toEqual(a.result)
-      expect(await groupTitles()).toEqual(['s1 · working'])
+      expect((await piko.tool('s1', '1', 'BrowserTabs')).result).toEqual([])
+      expect(await groupTitles()).toEqual([])
     })
 
-    it('opens a page in the group with the debugger attached', async () => {
-      const result = await piko.tool('s1', '2', 'BrowserOpen', {
-        url: `${site}/index.html`,
-      })
-      expect(result.result).toMatchObject({
+    let pageTab: number
+    it("opens a session's parallel first pages in one window and group, with the debugger attached", async () => {
+      const [a, b] = await Promise.all([
+        piko.tool(
+          's1',
+          '2a',
+          'BrowserOpen',
+          { url: `${site}/index.html` },
+          { site: '127.0.0.1' }
+        ),
+        piko.tool(
+          's1',
+          '2b',
+          'BrowserOpen',
+          { url: `${site}/page2.html` },
+          { site: '127.0.0.1' }
+        ),
+      ])
+      expect(a.tab).toMatchObject({
         title: 'Test page',
         url: `${site}/index.html`,
       })
+      expect(await groupTitles()).toEqual(['s1 · working'])
+      expect((await debuggedTabs()).sort()).toEqual([
+        `${site}/index.html`,
+        `${site}/page2.html`,
+      ])
+      pageTab = a.tab!.tabId
+
+      const closed = await piko.tool(
+        's1',
+        '3',
+        'BrowserClose',
+        {},
+        { tabId: b.tab!.tabId }
+      )
+      expect(closed.result).toBe(`Closed tab ${b.tab!.tabId}.`)
       expect((await groupTabs()).map(t => t.url)).toEqual([
         `${site}/index.html`,
       ])
-      expect(await debuggedTabs()).toEqual([`${site}/index.html`])
+    })
+
+    it('loads a page in a tab and goes back to the one before', async () => {
+      const ahead = await piko.tool(
+        's1',
+        '4a',
+        'BrowserNavigate',
+        { url: `${site}/page2.html` },
+        { tabId: pageTab, site: '127.0.0.1' }
+      )
+      expect(ahead.tab).toMatchObject({
+        title: 'Page two',
+        url: `${site}/page2.html`,
+      })
+      const back = await piko.tool(
+        's1',
+        '4b',
+        'BrowserNavigate',
+        { url: 'back' },
+        { tabId: pageTab, site: '127.0.0.1' }
+      )
+      expect(back.tab).toMatchObject({
+        title: 'Test page',
+        url: `${site}/index.html`,
+      })
+    })
+
+    it('names only the host of a site that piko did not check', async () => {
+      const forward = await piko.tool(
+        's1',
+        '5a',
+        'BrowserNavigate',
+        { url: 'forward' },
+        { tabId: pageTab, site: 'other.example' }
+      )
+      expect(forward).toMatchObject({
+        code: 'site_changed',
+        tabId: pageTab,
+        host: '127.0.0.1',
+      })
+      expect(JSON.stringify(forward)).not.toContain('page2')
+      const load = await piko.tool(
+        's1',
+        '5b',
+        'BrowserNavigate',
+        { url: `${site}/page2.html` },
+        { tabId: pageTab, site: 'other.example' }
+      )
+      expect(load.error).toBe(
+        'piko checked other.example, but the URL goes to 127.0.0.1.'
+      )
+      expect(
+        await inWorker(`chrome.tabs.get(${pageTab}).then(t => t.url)`)
+      ).toBe(`${site}/index.html`)
+    })
+
+    it('stops waiting for a page when piko cancels the call', async () => {
+      piko.send({
+        type: 'tool_use',
+        client: 1,
+        id: '6',
+        session: 's1',
+        tool: 'BrowserNavigate',
+        input: { url: `${site}/hang` },
+        tabId: pageTab,
+        site: '127.0.0.1',
+      })
+      piko.send({ type: 'cancel', client: 1, id: '6' })
+      expect(
+        (await piko.next(m => m.type === 'tool_result' && m.id === '6')).error
+      ).toBe('piko canceled the call.')
+      const back = await piko.tool(
+        's1',
+        '6b',
+        'BrowserNavigate',
+        { url: `${site}/index.html` },
+        { tabId: pageTab, site: '127.0.0.1' }
+      )
+      expect(back.tab).toMatchObject({ url: `${site}/index.html` })
     })
 
     it("sends Stop on the page's indicator to piko", async () => {
@@ -415,34 +532,48 @@ describe.skipIf(!CI && !existsSync(chromePath))(
         page
       )
       const opened = await vi.waitFor(async () => {
-        const [tab] = await inWorker<{ id: number; groupId: number }[]>(
-          'chrome.tabs.query({}).then(t => t.filter(x => x.openerTabId !== undefined && x.groupId >= 0).map(x => ({id: x.id, groupId: x.groupId})))'
+        const [tab] = await inWorker<{ id: number }[]>(
+          'chrome.tabs.query({}).then(t => t.filter(x => x.openerTabId !== undefined).map(x => ({id: x.id})))'
         )
         expect(tab).toBeDefined()
         return tab!
       }, waitLong)
-      // The rules block the page if they cover the tab in time, and otherwise
-      // the extension sends the tab away once the page commits.
+      // The extension takes the tab out of the group as it joins, the rules
+      // block the page if they cover the tab in time, and otherwise the
+      // extension sends the tab away once the page commits.
       await vi.waitFor(async () => {
+        const groupId = await inWorker<number>(
+          `chrome.tabs.get(${opened.id}).then(t => t.groupId)`
+        )
         const frame = await inWorker<{ url: string; errorOccurred: boolean }>(
           `chrome.webNavigation.getFrame({tabId: ${opened.id}, frameId: 0})`
         )
         expect(
-          frame.url === 'about:blank' || frame.errorOccurred,
-          JSON.stringify(frame)
+          groupId < 0 || frame.url === 'about:blank' || frame.errorOccurred,
+          JSON.stringify({ groupId, frame })
         ).toBe(true)
       }, waitLong)
       await inWorker(`chrome.tabs.remove(${opened.id}).then(() => true)`)
     })
 
     it("doesn't load a site piko denies in the session's tabs", async () => {
-      const result = await piko.tool('s1', '3', 'BrowserOpen', {
-        url: `http://localhost:${port}/page2.html`,
-      })
+      const result = await piko.tool(
+        's1',
+        '7',
+        'BrowserOpen',
+        { url: `http://localhost:${port}/page2.html` },
+        { site: 'localhost' }
+      )
       expect(result.error).toBe(denied)
       const page = await devtools.attach(
         t => t.type === 'page' && t.url === `${site}/index.html`
       )
+      expect(
+        await devtools.evaluate(
+          page,
+          `fetch('http://localhost:${port}/page2.html').then(r => r.status, () => 'blocked')`
+        )
+      ).toBe('blocked')
       expect(
         await devtools.send(
           'Page.navigate',
@@ -487,14 +618,24 @@ describe.skipIf(!CI && !existsSync(chromePath))(
 
     it("doesn't follow a session's first page into a denied site", async () => {
       piko.session('s2', 'working')
-      const result = await piko.tool('s2', '4', 'BrowserOpen', {
-        url: `${site}/to-denied`,
-      })
+      const result = await piko.tool(
+        's2',
+        '8',
+        'BrowserOpen',
+        { url: `${site}/to-denied` },
+        { site: '127.0.0.1' }
+      )
       expect(result.error).toBe(denied)
     })
 
     it('hands pages back without the debugger when piko leaves', async () => {
-      await piko.tool('s2', '5', 'BrowserOpen', { url: `${site}/index.html` })
+      await piko.tool(
+        's2',
+        '9',
+        'BrowserOpen',
+        { url: `${site}/index.html` },
+        { site: '127.0.0.1' }
+      )
       expect(await debuggedTabs()).toEqual([`${site}/index.html`])
       piko.send({
         type: 'session_end',
@@ -515,7 +656,7 @@ describe.skipIf(!CI && !existsSync(chromePath))(
     })
 
     it("refuses a tool call for a session piko hasn't described", async () => {
-      const result = await piko.tool('s3', '6', 'BrowserTabs')
+      const result = await piko.tool('s3', '10', 'BrowserTabs')
       expect(result.error).toBe(
         'piko sent no state for session s3 before its tool call.'
       )
@@ -524,16 +665,20 @@ describe.skipIf(!CI && !existsSync(chromePath))(
 
     it("says which tools this version doesn't run", async () => {
       piko.session('s3', 'working')
-      const result = await piko.tool('s3', '7', 'BrowserNavigate', {
-        url: `${site}/index.html`,
-      })
+      const result = await piko.tool('s3', '11', 'BrowserClick')
       expect(result.error).toBe(
-        "This version of the extension doesn't run BrowserNavigate. Update the extension."
+        "This version of the extension doesn't run BrowserClick. Update the extension."
       )
     })
 
     it('stops every session and lets go of its tabs when the helper exits', async () => {
-      await piko.tool('s3', '8', 'BrowserOpen', { url: `${site}/index.html` })
+      await piko.tool(
+        's3',
+        '12',
+        'BrowserOpen',
+        { url: `${site}/index.html` },
+        { site: '127.0.0.1' }
+      )
       expect(await debuggedTabs()).toEqual([`${site}/index.html`])
       piko.close()
       await vi.waitFor(

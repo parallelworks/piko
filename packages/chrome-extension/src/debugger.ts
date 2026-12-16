@@ -6,6 +6,30 @@ export function acceptsDialog(type: string): boolean {
   return type === 'alert' || type === 'beforeunload'
 }
 
+/**
+ * The DevTools methods that the extension calls, and the only ones it can: no
+ * message names a method, and none outside this list runs.
+ */
+const methods = [
+  'Page.enable',
+  'Page.handleJavaScriptDialog',
+  'Page.getNavigationHistory',
+  'Page.navigateToHistoryEntry',
+] as const
+
+export type Method = (typeof methods)[number]
+
+export function cdp<T>(
+  tabId: number,
+  method: Method,
+  params?: object
+): Promise<T> {
+  if (!(methods as readonly string[]).includes(method)) {
+    return Promise.reject(new Error(`The extension doesn't call ${method}.`))
+  }
+  return chrome.debugger.sendCommand({ tabId }, method, params) as Promise<T>
+}
+
 export function isWebUrl(url: string): boolean {
   return url.startsWith('https://') || url.startsWith('http://')
 }
@@ -20,11 +44,9 @@ export function watchDebugger(canceled: (tabId: number) => void): void {
   chrome.debugger.onEvent.addListener(({ tabId }, method, params) => {
     if (tabId !== undefined && method === 'Page.javascriptDialogOpening') {
       const { type } = params as { type: string }
-      void chrome.debugger.sendCommand(
-        { tabId },
-        'Page.handleJavaScriptDialog',
-        { accept: acceptsDialog(type) }
-      )
+      void cdp(tabId, 'Page.handleJavaScriptDialog', {
+        accept: acceptsDialog(type),
+      })
     }
   })
 }
@@ -41,7 +63,7 @@ export async function attachDebugger(tabId: number): Promise<void> {
       throw e
     }
   }
-  await chrome.debugger.sendCommand({ tabId }, 'Page.enable')
+  await cdp(tabId, 'Page.enable')
 }
 
 /**

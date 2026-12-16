@@ -19,7 +19,7 @@ import type { IndicatorCommand, PopupState, WorkerRequest } from './messages'
 import { notifyState, sessionNotification } from './notify'
 import type { Incoming, SessionState } from './protocol'
 import { type Session, Sessions } from './sessions'
-import { runTool } from './tools'
+import { runTool, SiteChanged } from './tools'
 
 // Listeners register in the first turn of the worker, so the events that
 // start a stopped worker reach them.
@@ -29,6 +29,8 @@ const loaded = sessions.load()
 // Each session's messages run one at a time, so parallel tool calls don't each
 // open a group or load into the same new tab.
 const queues = new Map<string, Promise<void>>()
+// The calls that run, by piko connection and call, so piko can cancel one.
+const running = new Map<string, AbortController>()
 const connection = new HelperConnection(
   msg => enqueue('session' in msg ? msg.session : '', () => handle(msg)),
   describeBrowser,
@@ -56,9 +58,14 @@ function enqueue(key: string, work: () => Promise<void>): void {
 
 async function handle(msg: Incoming): Promise<void> {
   switch (msg.type) {
-    case 'session':
+    case 'session': {
+      const before = sessions.get(msg.session)?.blockedSites
       await showState(msg.session, sessions.apply(msg))
+      if (before && before.join() !== (msg.blockedSites ?? []).join()) {
+        await keepSitesOut(sessions.get(msg.session))
+      }
       return
+    }
     case 'session_end':
       await endSession(msg.session, msg.reason)
       return
@@ -68,19 +75,37 @@ async function handle(msg: Incoming): Promise<void> {
         client: msg.client,
         id: msg.id,
       } as const
+      const call = `${msg.client}:${msg.id}`
+      const abort = new AbortController()
+      running.set(call, abort)
       try {
         // A tool fails closed if the browser refuses the rules.
-        const result = await runTool(msg, {
+        const { result, tab } = await runTool(msg, {
           sessions,
           syncBlocking: rebuildBlocking,
+          signal: abort.signal,
         })
-        connection.send({ ...reply, result })
+        connection.send({
+          ...reply,
+          result: result ?? null,
+          ...(tab && { tab }),
+        })
       } catch (e) {
-        const error = e instanceof Error ? e.message : String(e)
-        connection.send({ ...reply, error })
+        if (e instanceof SiteChanged) {
+          const { message: error, code, tabId, host } = e
+          connection.send({ ...reply, error, code, tabId, host })
+        } else {
+          const error = e instanceof Error ? e.message : String(e)
+          connection.send({ ...reply, error })
+        }
+      } finally {
+        running.delete(call)
       }
       return
     }
+    case 'cancel':
+      running.get(`${msg.client}:${msg.id}`)?.abort()
+      return
     case 'client_closed':
       await showStopped(sessions.stop(s => s.client === msg.client))
       return
@@ -115,6 +140,34 @@ async function showStopped(previous: Session[]) {
     }
     await showState(session.id, session.state)
   }
+}
+
+/**
+ * Takes the tabs on a page that the session may not show out of its group: a
+ * tab the user drags in, or one on a site that piko's rules now deny. Returns
+ * the tabs it took out.
+ */
+async function keepSitesOut(
+  session: Session | undefined,
+  tabIds?: number[]
+): Promise<number[]> {
+  if (session?.groupId === undefined) {
+    return []
+  }
+  const tabs = (await groupTabs(session.groupId)).filter(
+    t => tabIds === undefined || (t.id !== undefined && tabIds.includes(t.id))
+  )
+  const out = idsOf(
+    tabs.filter(t => {
+      const url = t.pendingUrl ?? t.url ?? ''
+      return isHighRisk(url) || isDeniedUrl(url, session.blockedSites)
+    })
+  )
+  const [first, ...rest] = out
+  if (first !== undefined) {
+    await chrome.tabs.ungroup([first, ...rest])
+  }
+  return out
 }
 
 async function endSession(id: string, reason: 'clear' | 'leave') {
@@ -237,9 +290,9 @@ chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
       return
     }
     if (change.groupId !== undefined) {
-      if (session) {
+      if (session && (await keepSitesOut(session, [tabId])).length === 0) {
         await sendIndicator(tabId, session)
-      } else {
+      } else if (!session) {
         await removeIndicator(tabId)
         await detachDebugger(tabId)
       }
@@ -261,10 +314,8 @@ chrome.tabs.onCreated.addListener(tab => {
   })
 })
 
-chrome.webNavigation.onCommitted.addListener(({ tabId, frameId, url }) => {
-  if (frameId !== 0) {
-    return
-  }
+// A frame too: the rules may not cover a new tab yet.
+chrome.webNavigation.onCommitted.addListener(({ tabId, url }) => {
   void loaded.then(async () => {
     const session = sessionOfTab(await chrome.tabs.get(tabId).catch(() => null))
     if (session && isDeniedUrl(url, session.blockedSites)) {
