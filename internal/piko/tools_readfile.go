@@ -24,6 +24,8 @@ type ReadFileTool struct {
 	// skillRuntime grants reads inside active skill directories, so a skill's
 	// bundled resources work for active personal skills outside the workspace.
 	skillRuntime *SkillRuntime
+	// videos is whether ReadVideo can read the videos ReadFile refuses.
+	videos bool
 }
 
 type readFileArgs struct {
@@ -117,6 +119,12 @@ func (t *ReadFileTool) ExecuteResult(ctx context.Context, rawArgs json.RawMessag
 			}
 		}
 		if isBinary(header[:n]) {
+			if isVideoFile(resolved, header[:n]) {
+				if t.videos {
+					return TextResult(fmt.Sprintf("Error: %s is a video. Use ReadVideo to look at its frames.", args.Path)), nil
+				}
+				return TextResult(fmt.Sprintf("Error: %s is a video, and this machine has no ffmpeg to read it with.", args.Path)), nil
+			}
 			return TextResult(fmt.Sprintf("Error: %s appears to be a binary file", args.Path)), nil
 		}
 	}
