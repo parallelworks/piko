@@ -1,6 +1,6 @@
 package piko
 
-import "github.com/parallelworks/piko/backend"
+import "github.com/parallelworks/piko/internal/backend"
 
 const backendNative = "native"
 

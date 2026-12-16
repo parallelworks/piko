@@ -12,9 +12,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/parallelworks/piko/claudecode"
+	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/internal/fakeclaude"
-	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/stretchr/testify/require"
 )

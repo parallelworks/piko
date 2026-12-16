@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/parallelworks/piko/claudecode"
+	"github.com/parallelworks/piko/internal/claudecode"
+	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testwait"
-	"github.com/parallelworks/piko/permissions"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 	"github.com/stretchr/testify/assert"

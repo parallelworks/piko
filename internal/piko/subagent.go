@@ -12,12 +12,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/parallelworks/piko/hooks"
-	"github.com/parallelworks/piko/inference"
-	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/internal/hooks"
+	"github.com/parallelworks/piko/internal/inference"
+	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
-	"github.com/parallelworks/piko/textutil"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 

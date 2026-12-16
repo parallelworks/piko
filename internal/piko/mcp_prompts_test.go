@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parallelworks/piko/mcpclient"
+	"github.com/parallelworks/piko/internal/mcpclient"
 )
 
 // Server-supplied prompt metadata is untrusted terminal-facing text: escapes

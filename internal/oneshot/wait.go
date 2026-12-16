@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/serverapi"
-	"github.com/parallelworks/piko/textutil"
 )
 
 const (

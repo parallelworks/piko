@@ -29,11 +29,11 @@ import (
 	"github.com/parallelworks/foundation/problem"
 	"github.com/parallelworks/foundation/problem/humaproblem"
 	"github.com/parallelworks/piko/appdirs"
-	"github.com/parallelworks/piko/backend"
+	"github.com/parallelworks/piko/internal/backend"
 	"github.com/parallelworks/piko/internal/env"
 	"github.com/parallelworks/piko/internal/hostkey"
+	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/process"
-	"github.com/parallelworks/piko/permissions"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 )
