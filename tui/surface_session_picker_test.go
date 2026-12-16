@@ -142,7 +142,7 @@ func (s *stubSessions) SessionHistory(id string) ([]HistoryItem, error) {
 
 // openSessions opens the picker and renders it at the size the root gives it in a 120x30 terminal.
 func openSessions(svc *stubSessions) *sessionPickerSurface {
-	p := newSessionPickerSurface(svc, "", "", scopeCwd)
+	p := newSessionPickerSurface(svc, "", Banner{}, scopeCwd)
 	var h surfaceHost
 	p.view(120, h.budget(30))
 	return p
@@ -180,7 +180,7 @@ func TestSessionPickerScopeFilter(t *testing.T) {
 	p := newSessionPickerSurface(&stubSessions{sessions: []SessionInfo{
 		mkSession("a", "one", "/ws/x", now, now),
 		mkSession("b", "two", "/ws/y", now, now),
-	}}, "/ws/x", "", scopeCwd)
+	}}, "/ws/x", Banner{}, scopeCwd)
 	if len(p.filtered) != 1 || p.filtered[0].Id != "a" {
 		t.Fatalf("cwd scope = %v, want [a]", sessionIds(p.filtered))
 	}
@@ -911,7 +911,7 @@ func TestRenderPreviewLines(t *testing.T) {
 		{false, []string{"piko", "hello", "hi", "Ran 1 tool"}},
 		{true, []string{"Read", "the file contents"}},
 	} {
-		joined := strings.Join(renderPreviewLines(history, "piko", 60, c.expanded), "\n")
+		joined := strings.Join(renderPreviewLines(history, Banner{Note: "piko"}, 60, c.expanded), "\n")
 		for _, want := range c.want {
 			if !strings.Contains(joined, want) {
 				t.Errorf("preview (expanded=%v) missing %q:\n%s", c.expanded, want, joined)
@@ -1079,7 +1079,7 @@ func TestSessionPickerPreviewStartsAtBottom(t *testing.T) {
 		hist = append(hist, HistoryItem{Kind: "assistant", Text: fmt.Sprintf("answer %d", i)})
 	}
 	svc := &stubSessions{sessions: []SessionInfo{{Id: "a", Preview: "question 0"}}, histories: map[string][]HistoryItem{"a": hist}}
-	p := newSessionPickerSurface(svc, "", "PW BANNER", scopeCwd)
+	p := newSessionPickerSurface(svc, "", Banner{Note: "PW BANNER"}, scopeCwd)
 	pressSessions(p, ctrlT)
 
 	body := ansi.Strip(p.view(120, 23))

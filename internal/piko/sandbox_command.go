@@ -11,17 +11,18 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/exitstatus"
+	"github.com/parallelworks/piko/internal/registrybroker"
+	"github.com/parallelworks/piko/internal/sandboxbroker"
 	"github.com/parallelworks/piko/ossandbox"
-	"github.com/parallelworks/piko/registrybroker"
 	"github.com/parallelworks/piko/templates"
 	"github.com/spf13/cobra"
 )
 
 func newSandboxCmd() *cobra.Command {
-	return newSandboxCmdWithBroker(func(p registrybroker.Policy) sandboxBrokerHandler { return registrybroker.New(p) })
+	return newSandboxCmdWithBroker(func(p registrybroker.Policy) sandboxbroker.Handler { return registrybroker.New(p) })
 }
 
-func newSandboxCmdWithBroker(newBroker func(registrybroker.Policy) sandboxBrokerHandler) *cobra.Command {
+func newSandboxCmdWithBroker(newBroker func(registrybroker.Policy) sandboxbroker.Handler) *cobra.Command {
 	var (
 		writable  []string
 		printOnly bool
@@ -114,7 +115,7 @@ func newSandboxCmdWithBroker(newBroker func(registrybroker.Policy) sandboxBroker
 			}
 			if brokered {
 				var closeBroker func() error
-				ctx, closeBroker, err = startSandboxBroker(ctx, method, &policy, newBroker(access))
+				ctx, closeBroker, err = sandboxbroker.Start(ctx, method, &policy, newBroker(access), listenOwnerOnly, maxUnixSocketPath)
 				if err != nil {
 					return fmt.Errorf("can't start sandbox broker: %w", err)
 				}

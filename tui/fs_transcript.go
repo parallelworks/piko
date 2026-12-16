@@ -12,8 +12,8 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/serverapi"
-	"github.com/parallelworks/piko/textutil"
 )
 
 // transcriptItem is held by pointer, so streaming text, results and collapse mutate it in place.
@@ -30,13 +30,13 @@ const (
 )
 
 type bannerItem struct {
-	text string
+	banner Banner
 	// announcement is the startup announcement under the header; unlike the header's own lines, it can be long enough to wrap.
 	announcement string
 }
 
 func (b *bannerItem) render(width int) []string {
-	lines := strings.Split(b.text, "\n")
+	lines := strings.Split(b.banner.render(), "\n")
 	if b.announcement == "" {
 		return lines
 	}
@@ -426,7 +426,7 @@ func (c *commandAnswerItem) render(width int) []string {
 type planItem struct {
 	plan string
 	// lines caches the last render: RenderMarkdown memoizes one width, which the plan's inner width
-	// would flush for every assistant item. Invalidated by width and by replacePlanItem.
+	// would flush for every assistant item. Invalidated by width, by replacePlanItem and by reflowMarkdown.
 	lines []string
 	width int
 }
@@ -830,6 +830,7 @@ type diffInputs struct {
 	width, startLine int
 	scheme           string
 	dark             bool
+	theme            int // themeGen: a capped diff's note is in the muted color, which can change while dark doesn't
 }
 
 func (t *toolItem) setCollapsed(v bool)        { t.collapsed = v }
@@ -945,7 +946,7 @@ func (t *toolItem) wrappedHeader(width int) []string {
 
 // editDiff is cached: every rebuild renders every block, and highlighting a diff takes milliseconds.
 func (t *toolItem) editDiff(width int) []string {
-	in := diffInputs{args: t.args, width: width, startLine: t.startLine, scheme: diffSchemeName, dark: mdDark}
+	in := diffInputs{args: t.args, width: width, startLine: t.startLine, scheme: diffSchemeName, dark: mdDark, theme: themeGen}
 	if t.diff != nil && t.diffFor == in {
 		return t.diff
 	}

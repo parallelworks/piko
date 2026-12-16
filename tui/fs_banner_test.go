@@ -10,7 +10,7 @@ import (
 
 func announced(t *testing.T, msg AnnouncementMsg) FSModel {
 	t.Helper()
-	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{}, Banner: "banner"}), 80, 20)
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{}, Banner: Banner{Note: "banner"}}), 80, 20)
 	next, _ := m.Update(msg)
 	return next.(FSModel)
 }
@@ -92,8 +92,8 @@ func TestSessionHeader(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			want := "\n  >_ piko (v7.69.0)\n     " + tc.want
-			if got := ansi.Strip(SessionHeader("v7.69.0", tc.workspace, tc.host)); got != want {
-				t.Errorf("SessionHeader = %q, want %q", got, want)
+			if got := ansi.Strip(Banner{Version: "v7.69.0", Workspace: tc.workspace, Host: tc.host}.render()); got != want {
+				t.Errorf("banner = %q, want %q", got, want)
 			}
 		})
 	}

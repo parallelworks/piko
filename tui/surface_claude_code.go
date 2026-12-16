@@ -175,6 +175,8 @@ func useClaudeAccountEverywhere(ctx context.Context, svc claudeAccountService, n
 	if !ok {
 		return useClaudeAccount(ctx, svc, name)
 	}
+	// Read on the event loop: a theme switch rewrites dimStyle there while the command runs.
+	dim := dimStyle
 	return func() tea.Msg {
 		from := svc.ClaudeAccount()
 		if err := svc.SelectClaudeAccount(ctx, name); err != nil {
@@ -185,7 +187,7 @@ func useClaudeAccountEverywhere(ctx context.Context, svc claudeAccountService, n
 			return selected
 		}
 		moved, err := mover.MoveClaudeAccountSessions(ctx, from, name)
-		notice := noticeMsg{text: movedSessionsNotice(len(moved), from, name), style: dimStyle}
+		notice := noticeMsg{text: movedSessionsNotice(len(moved), from, name), style: dim}
 		if err != nil {
 			notice = noticeMsg{text: "Other sessions stay on " + from + ": " + err.Error(), style: errorStyle}
 		}
@@ -226,7 +228,7 @@ func (t *claudeAccountsTab) login(name string) tea.Cmd {
 		t.detail = false
 		return nil
 	}
-	return tea.ExecProcess(cmd, func(err error) tea.Msg {
+	return execProcess(cmd, func(err error) tea.Msg {
 		release()
 		return claudeLoginDoneMsg{from: t, name: name, err: err}
 	})

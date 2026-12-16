@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/ossandbox"
-	"github.com/parallelworks/piko/permissions"
 	"github.com/parallelworks/piko/settings"
 )
 

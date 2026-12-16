@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
-	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -22,6 +22,8 @@ type remotePolicy struct {
 	newSessionsOn bool
 	// remoteStart lets a remote origin start sessions here.
 	remoteStart bool
+	// remoteShell lets a remote origin run ! commands in a session here.
+	remoteShell bool
 	// ceiling is the widest mode a remote origin may drive.
 	ceiling permissions.Mode
 	// selfConnect lets the daemon dial the platform itself.
@@ -54,6 +56,9 @@ func (p *remotePolicy) apply(cfg *settings.RemoteControlSettings) {
 	if cfg.Start != nil {
 		p.remoteStart = *cfg.Start
 	}
+	if cfg.Shell != nil {
+		p.remoteShell = *cfg.Shell
+	}
 	if mode, ok := permissions.ParseMode(cfg.MaxPermissionMode); ok {
 		p.ceiling = mode
 	}
@@ -77,6 +82,16 @@ func managedRemote(next http.Handler) http.Handler {
 }
 
 func remoteCeiling() permissions.Mode { return loadRemotePolicy().ceiling }
+
+// refusesRemoteShell reports a remote ! command the owner hasn't allowed. It is checked before forwarding one to a
+// peer daemon, as an older build there runs it whatever the setting says.
+func refusesRemoteShell(r *http.Request) bool {
+	if r.Method != http.MethodPost || r.Header.Get(serverapi.UserHeader) == "" {
+		return false
+	}
+	id, ok := sessionPath(r.URL.Path)
+	return ok && r.URL.Path == "/v1/sessions/"+id+"/shell" && !loadRemotePolicy().remoteShell
+}
 
 // applyOwnerSettings re-reads the permission settings only the user's own file sets, so a change applies from the next turn.
 func applyOwnerSettings(engine *permissions.Engine) {
@@ -131,7 +146,7 @@ func exceedsCeiling(mode, ceiling permissions.Mode) bool {
 }
 
 func (p remotePolicy) wire() serverapi.RemotePolicy {
-	return serverapi.RemotePolicy{NewSessions: p.newSessionsOn, Start: p.remoteStart, MaxPermissionMode: p.ceiling.String(), Managed: p.managed}
+	return serverapi.RemotePolicy{NewSessions: p.newSessionsOn, Start: p.remoteStart, Shell: p.remoteShell, MaxPermissionMode: p.ceiling.String(), Managed: p.managed}
 }
 
 func (s *appServer) refreshRemotePolicy() serverapi.RemotePolicy {
@@ -198,7 +213,7 @@ func (s *appServer) registerRemotePolicyRoutes(api huma.API) {
 				return nil, invalid(problems.PermissionModeInvalid, "invalid remote permission ceiling %q", *p.MaxPermissionMode)
 			}
 		}
-		if p.NewSessions == nil && p.Start == nil && p.MaxPermissionMode == nil {
+		if p.NewSessions == nil && p.Start == nil && p.Shell == nil && p.MaxPermissionMode == nil {
 			return &remotePolicyOutput{Body: s.refreshRemotePolicy()}, nil
 		}
 		if err := settings.SaveCodeRemoteControl(func(rc *settings.RemoteControlSettings) {
@@ -207,6 +222,9 @@ func (s *appServer) registerRemotePolicyRoutes(api huma.API) {
 			}
 			if p.Start != nil {
 				rc.Start = p.Start
+			}
+			if p.Shell != nil {
+				rc.Shell = p.Shell
 			}
 			if p.MaxPermissionMode != nil {
 				rc.MaxPermissionMode = *p.MaxPermissionMode

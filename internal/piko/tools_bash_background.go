@@ -15,9 +15,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/procgroup"
 	"github.com/parallelworks/piko/serverapi"
-	"github.com/parallelworks/piko/textutil"
 	"github.com/rs/zerolog"
 )
 

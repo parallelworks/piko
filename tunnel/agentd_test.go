@@ -183,7 +183,10 @@ func TestServeAgentdServesHTTPAndStopsOnExit(t *testing.T) {
 	assert.Equal(t, "pong /v1/status", string(body))
 
 	control := <-platform.controls
-	require.NoError(t, json.NewEncoder(control).Encode(TunnelExitCommand{Type: MessageTypeTunnelExit, Reason: TunnelExitReasonReplaced}))
+	// The receiver can close the session before yamux acknowledges the delivered write.
+	if err := json.NewEncoder(control).Encode(TunnelExitCommand{Type: MessageTypeTunnelExit, Reason: TunnelExitReasonReplaced}); err != nil {
+		require.ErrorIs(t, err, yamux.ErrSessionShutdown)
+	}
 
 	select {
 	case r := <-done:
@@ -201,33 +204,54 @@ func TestServeAgentdServesHTTPAndStopsOnExit(t *testing.T) {
 // only a replacement stops it.
 func TestServeAgentdReconnectsAfterAnExpiredLease(t *testing.T) {
 	platform := startFakeAgentdPlatform(t, http.StatusOK)
-	cfg := AgentdServeConfig{MachineID: testMachineID, Hostname: "laptop", HandleStream: func(c net.Conn) { c.Close() }}
-	type result struct {
-		reason string
-		err    error
+	reconnecting := make(chan error, 1)
+	cfg := AgentdServeConfig{
+		MachineID:    testMachineID,
+		Hostname:     "laptop",
+		HandleStream: func(c net.Conn) { c.Close() },
+		OnState: func(ev AgentdEvent) {
+			if ev.State == AgentdReconnecting {
+				select {
+				case reconnecting <- ev.Err:
+				default:
+				}
+			}
+		},
 	}
-	done := make(chan result, 1)
+	var reason string
+	var serveErr error
+	done := make(chan struct{})
 	go func() {
-		reason, err := ServeAgentd(t.Context(), platform.host, StaticToken("test-token"), cfg, true, false)
-		done <- result{reason, err}
+		defer close(done)
+		reason, serveErr = ServeAgentd(t.Context(), platform.host, StaticToken("test-token"), cfg, true, false)
 	}()
+	t.Cleanup(func() { <-done })
 
 	exit := func(reason string) {
 		t.Helper()
 		select {
 		case control := <-platform.controls:
-			require.NoError(t, json.NewEncoder(control).Encode(TunnelExitCommand{Type: MessageTypeTunnelExit, Reason: reason}))
+			// The receiver can close the session before yamux acknowledges the delivered write.
+			if err := json.NewEncoder(control).Encode(TunnelExitCommand{Type: MessageTypeTunnelExit, Reason: reason}); err != nil {
+				require.ErrorIs(t, err, yamux.ErrSessionShutdown)
+			}
 		case <-time.After(5 * time.Second):
 			t.Fatalf("daemon never registered before %q", reason)
 		}
 	}
 	exit(TunnelExitReasonDeleted)
+	select {
+	case err := <-reconnecting:
+		require.EqualError(t, err, "the platform closed the tunnel: "+TunnelExitReasonDeleted)
+	case <-time.After(5 * time.Second):
+		t.Fatal("ServeAgentd did not reconnect after the lease expired")
+	}
 	exit(TunnelExitReasonReplaced)
 
 	select {
-	case r := <-done:
-		require.NoError(t, r.err)
-		assert.Equal(t, TunnelExitReasonReplaced, r.reason)
+	case <-done:
+		require.NoError(t, serveErr)
+		assert.Equal(t, TunnelExitReasonReplaced, reason)
 	case <-time.After(5 * time.Second):
 		t.Fatal("ServeAgentd did not return on a replacement")
 	}

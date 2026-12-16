@@ -14,8 +14,8 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/serverapi"
-	"github.com/parallelworks/piko/textutil"
 )
 
 // TodoWrite's plan pins above the composer instead; a block too would repeat it

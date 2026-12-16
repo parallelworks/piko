@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/parallelworks/piko/configdirs"
+	"github.com/parallelworks/piko/internal/configdirs"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/stretchr/testify/require"

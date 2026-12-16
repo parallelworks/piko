@@ -144,6 +144,54 @@ func TestStateReportsTheHeldEffort(t *testing.T) {
 	}
 }
 
+// A client draws how full the context is from the state, against the size compaction runs at.
+func TestStateReportsTheContextAndWhenItCompacts(t *testing.T) {
+	modelWindow := func(a *Agent) {
+		setContextWindow(a, 200_000)
+		a.usage.SetContextLimit(200_000, false)
+		a.usage.SetLiveContext(90_000, false)
+	}
+	cases := []struct {
+		name  string
+		setup func(*Agent)
+		want  serverapi.ContextUsage
+	}{
+		{
+			name:  "the window is not known yet",
+			setup: func(a *Agent) { a.usage.SetLiveContextEstimate(30_000) },
+			want:  serverapi.ContextUsage{Tokens: 30_000, TokensEstimated: true, Limit: 128_000, LimitEstimated: true, CompactAt: 102_400},
+		},
+		{
+			name:  "the model's window",
+			setup: modelWindow,
+			want:  serverapi.ContextUsage{Tokens: 90_000, Limit: 200_000, CompactAt: 160_000},
+		},
+		{
+			name: "a cap below the model's window",
+			setup: func(a *Agent) {
+				modelWindow(a)
+				a.SetAutoCompactWindow(100_000)
+			},
+			want: serverapi.ContextUsage{Tokens: 90_000, Limit: 100_000, CompactAt: 80_000},
+		},
+		{
+			name: "a compaction size below the window",
+			setup: func(a *Agent) {
+				modelWindow(a)
+				a.compactAt = 50_000
+			},
+			want: serverapi.ContextUsage{Tokens: 90_000, Limit: 200_000, CompactAt: 50_000},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ls := newSettingsTestSession(t)
+			c.setup(ls.agent)
+			assert.Equal(t, c.want, ls.maybeEmitState().Context)
+		})
+	}
+}
+
 func TestHeldTurnSettingsApplyBeforeTheNextTurnRuns(t *testing.T) {
 	ls := newSettingsTestSession(t)
 	startTestTurn(ls)

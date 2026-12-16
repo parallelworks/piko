@@ -6,7 +6,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/internal/permissions"
 )
 
 // Three settings followed by a one-time choice for saved sessions.
@@ -133,6 +133,8 @@ func (s *remoteSetupSurface) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
 }
 
 func openExistingSessions(svc SettingsService) tea.Cmd {
+	// Read on the event loop: a theme switch rewrites dimStyle there while the command runs.
+	dim := dimStyle
 	return func() tea.Msg {
 		result, err := svc.EnableExistingRemoteControl()
 		if err != nil {
@@ -145,7 +147,7 @@ func openExistingSessions(svc SettingsService) tea.Cmd {
 		if result.Skipped > 0 {
 			text += " Skipped " + plural(result.Skipped, "session") + ". Run /rc setup again to retry."
 		}
-		return noticeMsg{text: text, style: dimStyle}
+		return noticeMsg{text: text, style: dim}
 	}
 }
 

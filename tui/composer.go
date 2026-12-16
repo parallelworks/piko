@@ -8,7 +8,7 @@ import (
 	"charm.land/bubbles/v2/textarea"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/parallelworks/piko/format"
+	"github.com/parallelworks/piko/internal/format"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
@@ -52,7 +52,13 @@ func newTextarea(minHeight, maxHeight int) textarea.Model {
 	ta.MaxContentHeight = maxTextareaRows
 	// A legacy terminal can't distinguish shift+enter from enter, so ctrl+j and alt+enter are fallbacks.
 	ta.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("shift+enter", "alt+enter", "ctrl+j"))
-	// The defaults hardcode ANSI grays that are illegible on light or custom terminal palettes.
+	ta.SetStyles(textareaStyles())
+	ta.Focus()
+	return ta
+}
+
+// textareaStyles replaces the defaults' hardcoded ANSI grays, illegible on light or custom terminal palettes.
+func textareaStyles() textarea.Styles {
 	styles := textarea.DefaultStyles(mdDark)
 	styles.Focused.CursorLine = styles.Focused.CursorLine.UnsetBackground()
 	styles.Blurred.CursorLine, styles.Blurred.Text = dimStyle, dimStyle
@@ -61,9 +67,7 @@ func newTextarea(minHeight, maxHeight int) textarea.Model {
 	styles.Blurred.Selection = styles.Focused.Selection
 	styles.Focused.Prompt, styles.Blurred.Prompt = plainStyle, plainStyle
 	styles.Cursor.Color = nil
-	ta.SetStyles(styles)
-	ta.Focus()
-	return ta
+	return styles
 }
 
 func ruleLine(width int) string {

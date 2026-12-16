@@ -32,7 +32,7 @@ import { isSession } from './session'
 import { approvalAnswerBody } from './transcript'
 import type { PwCodeSessions } from './sessionsListing'
 import { createTranscriptReads } from './transcriptRead'
-import type { PwCodeOpeningPrompt } from './useTranscript'
+import type { PwCodeOpeningPrompt, PwCodeTakenBack } from './useTranscript'
 
 type Session = Schemas['AgentSession']
 type SessionDetail = Schemas['AgentSessionDetail']
@@ -42,6 +42,17 @@ type PullRequest = Schemas['AgentPullRequest']
 const PULL_REQUESTS_REFRESH_MS = 60_000
 const CLOSED_PULL_REQUESTS_REFRESH_MS = 60 * 60_000
 const SUBAGENTS_REFRESH_MS = 1000
+/** How long a session's next view has to take what was left for it, such as when its page opens. */
+export const HELD_FOR_NEXT_VIEW_MS = 60_000
+
+function holdForNextView<T>(held: Map<string, T>, key: string, value: T) {
+  held.set(key, value)
+  setTimeout(() => {
+    if (held.get(key) === value) {
+      held.delete(key)
+    }
+  }, HELD_FOR_NEXT_VIEW_MS)
+}
 const NO_SUBAGENTS: Schemas['Subagent'][] = []
 const NO_SHELLS: Schemas['Shell'][] = []
 
@@ -412,14 +423,24 @@ export function sessionsApi(
   ): void {
     const name = detailName(detailInit(machine, id))
     if (prompt) {
-      openingPrompts.set(name, prompt)
-      setTimeout(() => {
-        if (openingPrompts.get(name) === prompt) {
-          openingPrompts.delete(name)
-        }
-      }, 60_000)
+      holdForNextView(openingPrompts, name, prompt)
     }
     transcripts.seed(name, detail)
+  }
+
+  // By id alone: a copy a shared store moves to another machine keeps its id.
+  const branchDrafts = new Map<string, PwCodeTakenBack>()
+
+  /** Holds what a branch leaves for its copy's composer until the copy shows. */
+  function holdBranchDraft(id: string, draft: PwCodeTakenBack): void {
+    holdForNextView(branchDrafts, id, draft)
+  }
+
+  /** What a branch left for the session's composer, once. */
+  function takeBranchDraft(id: string): PwCodeTakenBack | undefined {
+    const draft = branchDrafts.get(id)
+    branchDrafts.delete(id)
+    return draft
   }
 
   /** By the name of the session's key, until a `useSessionDetail` takes it over. */
@@ -1426,6 +1447,8 @@ export function sessionsApi(
       readDetail(machine, id, detailName(detailInit(machine, id)), undefined),
     preloadSessionDetail,
     seedSessionDetail,
+    holdBranchDraft,
+    takeBranchDraft,
     sessionHistory,
     usePullRequests,
     useSessionPullRequestStates,

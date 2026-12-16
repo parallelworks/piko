@@ -9,10 +9,9 @@ import (
 
 	"github.com/bmatcuk/doublestar/v4"
 	"github.com/parallelworks/piko/internal/grep"
-	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/internal/pathfold"
+	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/settings"
-	"golang.org/x/text/cases"
-	"golang.org/x/text/unicode/norm"
 )
 
 // pathRules are the ask or deny rules on file paths, anchored for one workspace.
@@ -21,7 +20,7 @@ type pathRules []pathRule
 type pathRule struct {
 	rule   string
 	writes bool
-	// patterns are the rule's absolute glob as written and with its literal directories resolved, folded as foldPath does.
+	// patterns are the rule's absolute glob as written and with its literal directories resolved, folded as pathfold.Fold does.
 	patterns []string
 }
 
@@ -40,8 +39,8 @@ func anchorPathRules(rules []permissions.PathRule, workspace string) pathRules {
 	out := make(pathRules, 0, len(rules))
 	for _, r := range rules {
 		written := anchorPathPattern(r.Pattern, filepath.ToSlash(workspace), filepath.ToSlash(home))
-		patterns := []string{foldPath(written)}
-		if canonical := foldPath(canonicalPattern(written)); canonical != patterns[0] {
+		patterns := []string{pathfold.Fold(written)}
+		if canonical := pathfold.Fold(canonicalPattern(written)); canonical != patterns[0] {
 			patterns = append(patterns, canonical)
 		}
 		out = append(out, pathRule{rule: r.Raw, writes: r.Writes, patterns: patterns})
@@ -109,14 +108,9 @@ func hasGlobMeta(s string) bool {
 	return false
 }
 
-// foldPath is a path as a case-insensitive filesystem compares names: Unicode case folding, which reads ſ as s, and one normal form.
-func foldPath(p string) string {
-	return norm.NFD.String(cases.Fold().String(p))
-}
-
 // covers reports whether the rule matches p or a directory p is under.
 func (d pathRule) covers(p string) bool {
-	p = foldPath(filepath.ToSlash(p))
+	p = pathfold.Fold(filepath.ToSlash(p))
 	// macOS also reaches the data volume's files under /System/Volumes/Data, a firmlink no symlink resolution follows.
 	if rest, ok := strings.CutPrefix(p, "/system/volumes/data/"); ok && d.coversFolded("/"+rest) {
 		return true
@@ -255,7 +249,7 @@ func (ds pathRules) searchNote(root string) string {
 	if info, err := os.Stat(root); err != nil || !info.IsDir() {
 		return ""
 	}
-	root = foldPath(root)
+	root = pathfold.Fold(root)
 	var rules []string
 	for _, d := range ds {
 		if d.writes || slices.Contains(rules, d.rule) {

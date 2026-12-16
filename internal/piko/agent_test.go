@@ -23,8 +23,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testwait"
-	"github.com/parallelworks/piko/permissions"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -2506,7 +2506,7 @@ func TestRunTurnTriesCompactionAgainAfterAnOutage(t *testing.T) {
 
 func TestAutoCompactWindowCapsTheCompactionThreshold(t *testing.T) {
 	setTestHome(t)
-	if line := NewAgent(AgentConfig{Model: "m", AutoCompactWindow: 10_000}).UsageStatusLine(); !strings.Contains(line, "/28.0K ctx") {
+	if line := NewAgent(AgentConfig{Model: "m", AutoCompactWindow: 10_000}).usage.StatusLine(); !strings.Contains(line, "/28.0K ctx") {
 		t.Errorf("a configured cap should be floored and shown from construction, got %q", line)
 	}
 
@@ -2527,7 +2527,7 @@ func TestAutoCompactWindowCapsTheCompactionThreshold(t *testing.T) {
 	if got := a.compactionWindow(); got != 200_000 {
 		t.Errorf("compaction window = %d, want the 200K cap", got)
 	}
-	if line := a.UsageStatusLine(); !strings.Contains(line, "161.0K/200.0K ctx") {
+	if line := a.usage.StatusLine(); !strings.Contains(line, "161.0K/200.0K ctx") {
 		t.Errorf("status line should show the capped window, got %q", line)
 	}
 

@@ -13,11 +13,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/parallelworks/piko/hooks"
-	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/internal/hooks"
+	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/procgroup"
 	"github.com/parallelworks/piko/serverapi"
-	"github.com/parallelworks/piko/textutil"
 )
 
 // BashTool executes shell commands in the workspace directory.

@@ -8,8 +8,8 @@ import (
 
 	"charm.land/bubbles/v2/spinner"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testwait"
-	"github.com/parallelworks/piko/permissions"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/tui"
 )

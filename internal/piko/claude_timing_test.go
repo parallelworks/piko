@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/process"
 	"github.com/parallelworks/piko/internal/testwait"
-	"github.com/parallelworks/piko/permissions"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

@@ -157,6 +157,59 @@ it('keeps signed-out accounts out of reach where the machine cannot sign in', as
   expect(result.current.actions(lab)).toEqual([])
 })
 
+it('lists a signed-out default only while it is the account selected', async () => {
+  const accounts: ClaudeAccount[] = [
+    { name: 'default', signInRequired: true },
+    { name: 'work', email: 'work@example.test' },
+  ]
+  const { result, rerender } = renderPanel(accounts, { selected: 'work' })
+  await waitFor(() => expect(result.current.loadedUsage).toBe(true))
+  const listed = () => {
+    const { accounts, empty, selectedIndex, firstEnabledIndex, startIndex } =
+      result.current
+    return {
+      names: accounts.map(a => a.name),
+      empty,
+      selectedIndex,
+      firstEnabledIndex,
+      startIndex,
+    }
+  }
+  expect(listed()).toEqual({
+    names: ['work'],
+    empty: false,
+    selectedIndex: 0,
+    firstEnabledIndex: 0,
+    startIndex: 0,
+  })
+
+  rerender({ selected: 'default' })
+  expect(listed()).toEqual({
+    names: ['default', 'work'],
+    empty: false,
+    selectedIndex: 0,
+    firstEnabledIndex: 0,
+    startIndex: 0,
+  })
+
+  rerender({ selected: 'default', login: false })
+  expect(listed()).toEqual({
+    names: ['default', 'work'],
+    empty: false,
+    selectedIndex: 0,
+    firstEnabledIndex: 1,
+    startIndex: 0,
+  })
+})
+
+it('calls the list empty when a signed-out default is its only account', async () => {
+  const { result } = renderPanel([{ name: 'default', signInRequired: true }])
+  await waitFor(() => expect(result.current.loadedUsage).toBe(true))
+  expect(result.current.accounts).toEqual([])
+  expect(result.current.empty).toBe(true)
+  expect(result.current.selectedIndex).toBe(-1)
+})
+
 it('offers each row the actions the machine and the setting allow', async () => {
   const { result, rerender, onChange } = renderPanel(signedIn, {
     selected: 'default',

@@ -29,7 +29,7 @@ func openCenter(svc *stubSessions) *agentCenterSurface {
 }
 
 func openCenterHiding(svc *stubSessions, hidden map[string]bool) *agentCenterSurface {
-	c := newAgentCenterSurface(svc, "/src/core", "", hidden)
+	c := newAgentCenterSurface(svc, "/src/core", Banner{}, hidden)
 	_, cmd := c.update(c.fetchChanges()())
 	settle(c, cmd)
 	c.view(140, 30)

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/parallelworks/piko/claudecode"
+	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -27,7 +27,7 @@ func TestClaudeTurnLearnsUnknownContextWindowOnce(t *testing.T) {
 	_, err := a.RunTurn(t.Context(), "inspect")
 	require.NoError(t, err)
 	require.EqualValues(t, 1_000_000, a.platformContextWindow())
-	require.Contains(t, a.UsageStatusLine(), "/1.0M ctx")
+	require.Contains(t, a.usage.StatusLine(), "/1.0M ctx")
 	_, err = a.RunTurn(t.Context(), "inspect again")
 	require.NoError(t, err)
 	log, err := os.ReadFile(lookups)
@@ -122,7 +122,7 @@ func TestClaudeSessionReportsItsContextWindowBeforeAnyTurn(t *testing.T) {
 	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/sonnet"}, false, false)
 	require.NoError(t, err)
 	testwait.For(t, "the opened session to report Claude's window", func() bool { return ls.agent.platformContextWindow() == 1_000_000 })
-	require.Contains(t, ls.agent.UsageStatusLine(), "/1.0M ctx")
+	require.Contains(t, ls.maybeEmitState().UsageStatusLine, "/1.0M ctx")
 
 	runner := rig.runner(t, ls.id)
 	t.Setenv("PW_CLAUDE_CONTEXT_WINDOW", "200000")

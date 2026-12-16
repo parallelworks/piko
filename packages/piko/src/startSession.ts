@@ -7,6 +7,7 @@ import {
 import { formatBytes } from '@parallelworks/ui/headless'
 import { DateTime } from 'luxon'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { billsAllocation } from './allocations'
 import type { Schemas } from './apiClient'
 import { type SlashAction, slashAction } from './command'
 import type { PwCodeApi } from './createPwCodeApi'
@@ -680,7 +681,7 @@ function sessionBody(
     ...(addDirs?.length ? { addDirs } : {}),
     ...(model ? { model } : {}),
     ...(effort ? { effort } : {}),
-    ...(!isClaudeModel(model) && allocation ? { allocation } : {}),
+    ...(billsAllocation(model) && allocation ? { allocation } : {}),
     ...(machine.claudeCodeAllowed && account ? { claudeAccount: account } : {}),
     permissionMode: startWireMode(mode),
     ...(prompt ? { prompt } : {}),

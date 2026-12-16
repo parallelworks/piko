@@ -10,7 +10,7 @@ import (
 	"strings"
 
 	"github.com/parallelworks/piko/appdirs"
-	"github.com/parallelworks/piko/hooks"
+	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/owngit"
 )
 

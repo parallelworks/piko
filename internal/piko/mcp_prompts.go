@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/parallelworks/piko/mcpclient"
+	"github.com/parallelworks/piko/internal/mcpclient"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 )

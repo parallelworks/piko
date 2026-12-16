@@ -7,7 +7,7 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/parallelworks/piko/hooks"
+	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 )

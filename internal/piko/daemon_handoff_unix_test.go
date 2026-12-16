@@ -26,9 +26,11 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/parallelworks/piko/appdirs"
-	"github.com/parallelworks/piko/claudecode"
+	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/internal/testwait"
+	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
+	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
@@ -1379,6 +1381,43 @@ func TestSuccessorForwardsSessionsAnOlderBuildRuns(t *testing.T) {
 	t.Cleanup(srv.Close)
 	if body := getBody(t, srv.URL+"/v1/sessions/"+id, nil); body != "the old daemon" {
 		t.Fatalf("detail answered %q, want the older build's daemon", body)
+	}
+}
+
+// An older build's daemon runs a remote ! command whatever the owner's setting says, so its successor applies the
+// setting before forwarding one there.
+func TestRemoteShellOffHoldsWhatAnOlderBuildsDaemonRuns(t *testing.T) {
+	setTestHome(t)
+	setShortStateDir(t)
+	setMachine(t, "mac-0123456789ab", "MacBook-Pro-2.local")
+	id := NewSessionId()
+	seedSession(t, id, "hello")
+	old := os.Getppid()
+	holdLeaseAs(t, id, SessionLease{Host: "MacBook-Pro-2.local", Pid: old})
+	socket, err := peerSocketPathFor("MacBook-Pro-2.local", old)
+	if err != nil {
+		t.Skipf("socket path unusable in this environment: %v", err)
+	}
+	var ran atomic.Int32
+	serveUnix(t, socket, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ran.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"output":"ran"}`)
+	}))
+
+	s := newAppServer(t.Context(), parallelworks.NewClient("http://localhost:0"), "test")
+	srv := httptest.NewServer(s.handler())
+	t.Cleanup(srv.Close)
+	status, body := postShell(t, srv.URL, id, "touch remote", true)
+	if status != http.StatusForbidden || !strings.Contains(body, `"code":"`+string(problems.RemoteShellOff.Code)+`"`) || ran.Load() != 0 {
+		t.Fatalf("remote shell with the setting off: %d %s, and the older daemon got it %d times", status, body, ran.Load())
+	}
+	if status, body := postShell(t, srv.URL, id, "touch local", false); status != http.StatusOK || ran.Load() != 1 {
+		t.Fatalf("the terminal's ! wasn't forwarded: %d %s", status, body)
+	}
+	noSaveErr(t, settings.SaveCodeRemoteShell(true))
+	if status, body := postShell(t, srv.URL, id, "touch remote", true); status != http.StatusOK || ran.Load() != 2 {
+		t.Fatalf("remote shell with the setting on wasn't forwarded: %d %s", status, body)
 	}
 }
 

@@ -55,6 +55,8 @@ export interface ClaudeAccountPanelState {
   removeBody: string | null
   /** Said under an empty list when the machine can't sign in from here. */
   emptyHint: string | null
+  /** The accounts listed; a signed-out `default` is left out unless it is
+   *  the selected account. */
   accounts: ClaudeAccount[]
   loading: boolean
   loadedUsage: boolean
@@ -217,6 +219,18 @@ function startIndexOf(selectedIndex: number, firstEnabledIndex: number) {
   return selectedIndex < 0 ? firstEnabledIndex : selectedIndex
 }
 
+/** The rows a list shows: a signed-out `default`, the machine's own login,
+ *  only while it is the account selected. */
+function listedAccounts(
+  accounts: ClaudeAccount[],
+  selected: string | null | undefined
+): ClaudeAccount[] {
+  if (selected === 'default') {
+    return accounts
+  }
+  return accounts.filter(a => a.name !== 'default' || !a.signInRequired)
+}
+
 /** Moves a host's highlight to the list's start row, then back to it each
  *  time the selected or first enabled row changes, such as when the
  *  accounts' sign-in states arrive. */
@@ -340,7 +354,7 @@ export function useClaudeAccountPanel(
         catalog.refresh(),
         claudeLogin &&
           refreshModels(selected).catch(cause => {
-            // Its row already shows a selected account that is still signed out.
+            // A signed-out account is no refresh failure: its row says so, or is left out.
             if (signedInSelected || !claudeSignInRequired(cause)) {
               throw cause
             }
@@ -407,6 +421,7 @@ export function useClaudeAccountPanel(
   const hint = signInHint(claudeLogin, t)
   const canAdd = claudeLogin && !account.disabled
   const controls = listControls(view, available, canAdd)
+  const listed = listedAccounts(catalog.accounts, account.value)
 
   return {
     available,
@@ -414,15 +429,15 @@ export function useClaudeAccountPanel(
     view,
     ...viewWords(view, machineName, hint, takeAlong.handoff, t),
     emptyHint: hint,
-    accounts: catalog.accounts,
+    accounts: listed,
     loading: catalog.loading,
     loadedUsage: catalog.loadedUsage,
     error: catalog.error || refreshError,
-    empty: !catalog.loading && !catalog.error && catalog.accounts.length === 0,
+    empty: !catalog.loading && !catalog.error && listed.length === 0,
     refreshing: catalog.refreshing || refreshingModels,
     canAdd,
     ...controls,
-    ...startRows(catalog.accounts, account.value, claudeLogin),
+    ...startRows(listed, account.value, claudeLogin),
     isDisabled: a => !!account.disabled || (!!a.signInRequired && !claudeLogin),
     detail: a => accountDetail(a, hint),
     choose: a => {

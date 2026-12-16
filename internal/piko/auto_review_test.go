@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/fakeclaude"
-	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -460,7 +460,7 @@ func TestReviewerIsToldTheTurnsOrigin(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Turn origin: remote",
-		"Remote settings: maxPermissionMode=auto, newSessions=false, start=true, selfConnect=true",
+		"Remote settings: maxPermissionMode=auto, newSessions=false, start=true, shell=false, selfConnect=true",
 	} {
 		if !strings.Contains(remote.reviews[0], want) {
 			t.Errorf("a web turn's review lacks %q", want)

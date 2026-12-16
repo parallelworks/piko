@@ -139,6 +139,7 @@ func (c *childRunner) SetRemoteControlNewSessions(enabled bool) {
 	c.root.SetRemoteControlNewSessions(enabled)
 }
 func (c *childRunner) SetRemoteStart(enabled bool)  { c.root.SetRemoteStart(enabled) }
+func (c *childRunner) SetRemoteShell(enabled bool)  { c.root.SetRemoteShell(enabled) }
 func (c *childRunner) CycleRemoteCeiling() string   { return c.root.CycleRemoteCeiling() }
 func (c *childRunner) SetRemoteCeiling(mode string) { c.root.SetRemoteCeiling(mode) }
 func (c *childRunner) CyclePermissionMode(ctx context.Context) string {

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/internal/permissions"
 )
 
 // An archive the agent unpacks over the workspace's own repository, approved, replaces its config without naming .git; the agent's next command, a script that runs git, asks about the fsmonitor it brought and, declined, never runs it.

@@ -97,7 +97,7 @@ linters:
       settings:
         ruleguard:
           failOn: all
-          rules: '${base-path}/gorules/rules.go'
+          rules: '${base-path}/internal/gorules/rules.go'
     perfsprint:
       integer-format: true
       int-conversion: true

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"image/color"
 	"os"
 	"slices"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/colorprofile"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
@@ -29,7 +31,7 @@ type FSModel struct {
 	catalog *modelCatalog
 
 	ctx           context.Context
-	banner        string
+	banner        Banner
 	announcement  string
 	workspace     string
 	isPlanFile    func(string) bool
@@ -132,8 +134,20 @@ type FSModel struct {
 	startup tea.Cmd
 
 	splash *splashState
-	intro  *pikoIntro
+	// reportedFg waits for the background reply that follows it, so a theme change applies both together.
+	reportedFg color.Color
+	themeWait  themeWait
+	intro      *pikoIntro
 }
+
+// themeWait is a reported light/dark switch whose colors haven't arrived; asks counts the color requests, 0 when none waits.
+type themeWait struct {
+	dark bool
+	asks int
+}
+
+// askColorsMsg asks the terminal for its colors again while a reported switch waits for them.
+type askColorsMsg struct{}
 
 type initialPromptMsg struct{}
 
@@ -172,7 +186,7 @@ func NewFullscreenModel(cfg Config) FSModel {
 		subBlocks:        map[string]*subagentItem{},
 		initialPrompt:    cfg.InitialPrompt,
 		onDraft:          cfg.OnDraft,
-		splash:           &splashState{},
+		splash:           &splashState{bg: termBg},
 		hiddenSessions:   map[string]bool{},
 		openAgents:       openAgentsBinding(cfg.Agent.AgentsKeymap()),
 		sessionWorkspace: cfg.SessionWorkspace,
@@ -193,8 +207,8 @@ func NewFullscreenModel(cfg Config) FSModel {
 		m.openSurface(p)
 		m.startup = p.refresh()
 	}
-	if cfg.Banner != "" {
-		m.cur().items = append(m.cur().items, &bannerItem{text: cfg.Banner})
+	if cfg.Banner != (Banner{}) {
+		m.cur().items = append(m.cur().items, &bannerItem{banner: cfg.Banner})
 	}
 	if cfg.IntroducePiko {
 		m.intro = newPikoIntro(cfg.PikoIntroduced, m.reduceMotion)
@@ -223,7 +237,7 @@ func (m FSModel) ExitWorktreeError() error { return m.exitWorktreeErr }
 func (m FSModel) ExitWorktreeShared() string { return m.exitWorktreeShared }
 
 func (m FSModel) Init() tea.Cmd {
-	cmds := []tea.Cmd{fetchUsernameCmd(m.ctx, m.agent), m.startup, tea.RequestBackgroundColor}
+	cmds := []tea.Cmd{fetchUsernameCmd(m.ctx, m.agent), m.startup}
 	if m.imageOutput != nil {
 		cmds = append(cmds, tea.Raw("\x1b[c\x1b[16t"))
 	}
@@ -645,12 +659,37 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case splashTickMsg:
 		return m.handleSplashTick(msg)
 
+	case uv.DarkColorSchemeEvent:
+		m.themeWait = themeWait{dark: true, asks: 1}
+		return m, askTerminalColors()
+
+	case uv.LightColorSchemeEvent:
+		m.themeWait = themeWait{dark: false, asks: 1}
+		return m, askTerminalColors()
+
+	case askColorsMsg:
+		return m, askTerminalColors()
+
+	case tea.ForegroundColorMsg:
+		m.reportedFg = msg.Color
+		return m, nil
+
 	case introTickMsg:
 		return m.handleIntroTick(msg)
 
 	case tea.BackgroundColorMsg:
 		m.splash.bg = msg.Color
-		return m, nil
+		var cmd tea.Cmd
+		if useTerminalColors(m.reportedFg, msg.Color) {
+			cmd = m.restyle()
+		}
+		// A terminal can report a switch before its colors change, so ask again until they agree with the report.
+		if w := m.themeWait; w.asks > 0 && w.dark != mdDark && w.asks < themeAsks {
+			m.themeWait.asks++
+			return m, tea.Batch(cmd, tea.Tick(themeAskDelay, func(time.Time) tea.Msg { return askColorsMsg{} }))
+		}
+		m.themeWait = themeWait{}
+		return m, cmd
 
 	case tea.ColorProfileMsg:
 		m.splash.faint = msg.Profile < colorprofile.ANSI256
@@ -2067,6 +2106,14 @@ func (m *FSModel) finalizeStreamingFor(s *agentSession) {
 	s.streaming = nil
 }
 
+// restyle redraws in the terminal's new colors: the composer keeps the styles it was built with, the transcript and surfaces their last render.
+func (m *FSModel) restyle() tea.Cmd {
+	m.composer.textarea.SetStyles(textareaStyles())
+	m.reflowMarkdown()
+	m.rebuild()
+	return m.host.broadcast(fsReflowMsg{gen: m.reflowGen})
+}
+
 // reflowMarkdown re-renders at the current width, fixing resumed items seeded at the fallback.
 func (m *FSModel) reflowMarkdown() {
 	w := m.contentWidth()
@@ -2076,6 +2123,8 @@ func (m *FSModel) reflowMarkdown() {
 			renderAssistant(v, w)
 		case *thinkingItem:
 			renderThinking(v, w)
+		case *planItem:
+			v.lines = nil // drawn in the previous terminal colors after a theme change
 		case *toolGroupItem:
 			for _, mem := range v.members {
 				if th, ok := mem.(*thinkingItem); ok {

@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/ossandbox"
-	"github.com/parallelworks/piko/permissions"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -246,7 +246,7 @@ func TestSandboxModeWebShortcutUsesOwnerCeiling(t *testing.T) {
 		t.Errorf("web shortcut: output=%q probes=%d err=%v", out.Output, *probes, err)
 	}
 	ls.agent.engine.SetMode(permissions.ModeBypass)
-	writeUserCode(t, `{"sandbox":{"enabled":true},"remoteControl":{"maxPermissionMode":"bypass-permissions"}}`)
+	writeUserCode(t, `{"sandbox":{"enabled":true},"remoteControl":{"shell":true,"maxPermissionMode":"bypass-permissions"}}`)
 	out, _, err = ls.runRemoteShell("echo hello")
 	if err != nil || strings.TrimSpace(out.Output) != "hello" || *probes != 1 {
 		t.Errorf("web bypass: output=%q probes=%d err=%v", out.Output, *probes, err)

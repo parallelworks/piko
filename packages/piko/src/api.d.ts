@@ -2703,7 +2703,7 @@ export interface components {
              * @description Authority the session runs with; the machine refuses anything above its remoteMaxPermissionMode.
              * @enum {string}
              */
-            permissionMode?: "read-only" | "accept-edits" | "auto" | "bypass-permissions";
+            permissionMode?: "read-only" | "accept-edits" | "auto" | "bypass-permissions" | "plan";
         };
         AgentSessionWorktree: {
             /** @description The branch git made for the worktree. */
@@ -3120,6 +3120,16 @@ export interface components {
             /** @enum {string} */
             status: "running" | "checking" | "signed_in" | "failed" | "canceled" | "expired";
         };
+        ContextUsage: {
+            /** Format: int64 */
+            compactAt: number;
+            /** Format: int64 */
+            limit: number;
+            limitEstimated?: boolean;
+            /** Format: int64 */
+            tokens: number;
+            tokensEstimated?: boolean;
+        };
         ConversationResponse: {
             /** @description Currently active branch leaf ID */
             activeBranchId: string | null;
@@ -3166,7 +3176,7 @@ export interface components {
              * @description Authority the session runs with, clamped by the machine to its remoteMaxPermissionMode; the machine's default is used when empty.
              * @enum {string}
              */
-            permissionMode?: "" | "read-only" | "accept-edits" | "auto" | "bypass-permissions";
+            permissionMode?: "" | "read-only" | "accept-edits" | "auto" | "bypass-permissions" | "plan";
             /** @description Starts the first turn immediately when set. */
             prompt?: string;
             /** @description Absolute path on the machine to run in. Offer the caller workspaces their existing sessions already use. */
@@ -3512,6 +3522,7 @@ export interface components {
             managed?: boolean;
             maxPermissionMode: string;
             newSessions: boolean;
+            shell: boolean;
             start: boolean;
         };
         RemoteTunnel: {
@@ -3570,6 +3581,7 @@ export interface components {
             /** Format: int64 */
             backgroundShells?: number;
             claudeAccount?: string;
+            context?: components["schemas"]["ContextUsage"];
             effectiveAllocation?: string;
             effectiveEffort?: string;
             effort?: string;
@@ -3681,7 +3693,7 @@ export interface components {
              * @description Authority the session runs with, clamped to the namespace's permission ceiling.
              * @enum {string}
              */
-            permissionMode?: "" | "read-only" | "accept-edits" | "auto" | "bypass-permissions";
+            permissionMode?: "" | "read-only" | "accept-edits" | "auto" | "bypass-permissions" | "plan";
             /** @description Starts a session with this first turn as soon as the sandbox runs. Without one the sandbox runs with no session, and one is started in it as on any machine. */
             prompt?: string;
             /** @description One of the namespace's sizes; its first when empty. */
