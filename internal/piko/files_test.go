@@ -400,3 +400,62 @@ func TestBranchKeepsTheFilesACommandHandsBackNames(t *testing.T) {
 		})
 	}
 }
+
+// A branch keeps the files a kept skill, prompt or /compact names as typed and points it at its own copies, so a branch
+// of the branch at it keeps the file the prompt it hands back names.
+func TestBranchKeepsTheFilesAKeptCommandNames(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		record func(t *testing.T, id, path string)
+		index  int
+	}{
+		{"skill", func(t *testing.T, id, path string) {
+			msg := parallelworks.ChatMessage{Role: "user", Content: "<skill_content>Watch " + path + "</skill_content>"}
+			markSkillInvocationMessage(&msg, `/watch <video path="`+path+`">`)
+			require.NoError(t, AppendMessagesBulk(id, []parallelworks.ChatMessage{msg, {Role: "assistant", Content: "Watched."}}))
+		}, 0},
+		{"prompt", func(t *testing.T, id, path string) {
+			msg := parallelworks.ChatMessage{Role: "user", Content: "Describe the video."}
+			markSkillInvocationMessage(&msg, `/mcp__media__describe <video path="`+path+`">`)
+			require.NoError(t, AppendMessagesBulk(id, []parallelworks.ChatMessage{msg, {Role: "assistant", Content: "Described."}}))
+		}, 0},
+		{"compact", func(t *testing.T, id, path string) {
+			require.NoError(t, AppendMessageAs(id, parallelworks.ChatMessage{Role: "user", Content: "first"}, ""))
+			PersistCompaction(id, []parallelworks.ChatMessage{{Role: "user", Content: compactSummaryMarker + "first"}}, SessionCompaction{Summary: "one", Command: "/compact keep " + path}, nil)
+			require.NoError(t, AppendMessageAs(id, parallelworks.ChatMessage{Role: "assistant", Content: "Kept."}, ""))
+		}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setTestHome(t)
+			s := newAppServer(t.Context(), parallelworks.NewClient("http://localhost:0"), "test")
+			defer s.shutdownAll("test")
+			id := NewSessionId()
+			a := &Agent{sessionId: id}
+			require.NoError(t, SaveSession(&Session{Id: id, Model: "m", Workspace: t.TempDir(), CreatedAt: time.Now(), UpdatedAt: time.Now()}))
+			saved, err := a.SaveFileAttachment("clip.mov", strings.NewReader("frames"))
+			require.NoError(t, err)
+			tc.record(t, id, saved.Path)
+			history, err := s.readSavedTranscript(id, true)
+			require.NoError(t, err)
+			last := len(history.history) - 1
+			require.Equal(t, "assistant", history.history[last].Kind)
+
+			branch, err := s.branchSession(id, serverapi.BranchRequest{HistoryIndex: last, Kind: "assistant", ExpectedTotal: len(history.history), HistoryRevision: branchRevision(t, s, id)}, false)
+			require.NoError(t, err)
+			dir, err := appdirs.CachePath("code-files", branch.Id)
+			require.NoError(t, err)
+			copied := filepath.Join(dir, "file-1-clip.mov")
+			assert.FileExists(t, copied)
+			history, err = s.readSavedTranscript(branch.Id, true)
+			require.NoError(t, err)
+			shown := history.history[tc.index]
+			assert.Contains(t, shown.Text+shown.ToolName, copied, "the branch shows the command naming its own copy")
+
+			again, err := s.branchSession(branch.Id, serverapi.BranchRequest{HistoryIndex: tc.index, Kind: "user", ExpectedTotal: len(history.history), HistoryRevision: branchRevision(t, s, branch.Id)}, false)
+			require.NoError(t, err)
+			dir, err = appdirs.CachePath("code-files", again.Id)
+			require.NoError(t, err)
+			assert.FileExists(t, filepath.Join(dir, "file-1-clip.mov"), "a branch at the command keeps the file it hands back")
+		})
+	}
+}

@@ -344,6 +344,11 @@ func persistFork(id string, session, fork *Session, transcript forkTranscript) (
 			for _, msg := range segment.messages {
 				keep.include(msg)
 			}
+			// A kept /compact shows its command as typed, which a branch at it hands back.
+			if segment.marker != nil {
+				keep.includePaths(segment.marker.Command)
+				keep.includePaths(segment.marker.Summary)
+			}
 		}
 	}
 	// Only children and attachments still present at the cut belong in the copy.
@@ -368,6 +373,9 @@ func persistFork(id string, session, fork *Session, transcript forkTranscript) (
 			}
 			for i, act := range segment.activations {
 				segment.activations[i] = rebaseSkillPrompt(act, fromDir, toDir)
+			}
+			if m := segment.marker; m != nil {
+				m.Command, m.Summary = rebaseDir(m.Command, fromDir, toDir), rebaseDir(m.Summary, fromDir, toDir)
 			}
 		}
 	}

@@ -498,12 +498,18 @@ func (keep branchAttachments) include(msg parallelworks.ChatMessage) {
 		keep[fmt.Sprintf("paste-%d.txt", paste.Id)] = true
 	}
 	if msg.Role == "user" {
-		text := promptText(msg)
-		for _, path := range droppedImagePaths(text) {
-			keep[path] = true
-		}
-		keep.includeFiles(text)
+		keep.includePaths(promptText(msg))
+		// What an MCP prompt or a command expands to need not repeat its arguments.
+		keep.includePaths(skillInvocationMessageText(msg))
 	}
+}
+
+// includePaths keeps the images and attached files text names by path.
+func (keep branchAttachments) includePaths(text string) {
+	for _, path := range droppedImagePaths(text) {
+		keep[path] = true
+	}
+	keep.includeFiles(text)
 }
 
 // includeFiles keeps the attached files text names by path.
@@ -616,6 +622,8 @@ func rebasePastes(msg parallelworks.ChatMessage, fromDir, toDir string) (paralle
 		msg.ResponsesOutput = nil
 		changed = true
 	}
+	// The command as typed, which the transcript shows and a branch at the message hands back.
+	invocation := swap(skillInvocationMessageText(msg), from, to)
 	skills := skillActivationMessageRecords(msg)
 	for i := range skills {
 		skills[i] = rebaseSkillPrompt(skills[i], fromDir, toDir)
@@ -624,14 +632,20 @@ func rebasePastes(msg parallelworks.ChatMessage, fromDir, toDir string) (paralle
 		msg.AdditionalProperties = maps.Clone(msg.AdditionalProperties)
 		markPasteRecords(&msg, records)
 		markSkillActivationRecords(&msg, skills)
+		markSkillInvocationMessage(&msg, invocation)
 	}
 	return msg, changed
 }
 
 // rebaseSkillPrompt points rec's prompt at toDir as rebasePastes does the envelope it must match byte for byte.
 func rebaseSkillPrompt(rec SessionSkillActivation, fromDir, toDir string) SessionSkillActivation {
-	rec.Prompt = strings.ReplaceAll(rec.Prompt, fromDir+string(filepath.Separator), toDir+string(filepath.Separator))
+	rec.Prompt = rebaseDir(rec.Prompt, fromDir, toDir)
 	return rec
+}
+
+// rebaseDir points text's paths under fromDir at toDir.
+func rebaseDir(text, fromDir, toDir string) string {
+	return strings.ReplaceAll(text, fromDir+string(filepath.Separator), toDir+string(filepath.Separator))
 }
 
 // rebasePointers points each pointer record in text from from to to, moving the records after it.
