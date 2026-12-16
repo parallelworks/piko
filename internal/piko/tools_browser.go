@@ -105,7 +105,7 @@ type browserInput struct {
 	Hint       string      `json:"hint"`
 	Actions    []batchStep `json:"actions"`
 	Paths      []string    `json:"paths"`
-	Screenshot int         `json:"screenshot"`
+	Screenshot string      `json:"screenshot"`
 	Filename   string      `json:"filename"`
 	Action     string      `json:"action"`
 	Download   bool        `json:"download"`
@@ -507,11 +507,11 @@ var browserToolSpecs = []browserToolSpec{
 	},
 	{
 		name:        "BrowserUpload",
-		description: "Put files into a tab's page: into the file input of the element that ref names, or by dropping them at a coordinate, as on a page that takes files by drag and drop. Give paths of files that you may read, up to 10 MB in all, or the number of a recent screenshot. The user sees the files and answers each call. Don't click the page's file button, which opens a file dialog for the user.",
+		description: "Put files into a tab's page: into the file input of the element that ref names, or by dropping them at a coordinate, as on a page that takes files by drag and drop. Give paths of files that you may read, up to 10 MB in all, or the ID of a recent screenshot. The user sees the files and answers each call. Don't click the page's file button, which opens a file dialog for the user.",
 		properties: map[string]any{
 			"tabId":      tabIDProperty,
 			"paths":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "The files to put into the page"},
-			"screenshot": map[string]any{"type": "integer", "description": "In place of paths: a screenshot's number, from one of the session's last 5 screenshots"},
+			"screenshot": map[string]any{"type": "string", "description": "In place of paths: the ID of one of the session's last 5 screenshots"},
 			"filename":   map[string]any{"type": "string", "description": "The name that the page sees for the screenshot"},
 			"ref":        map[string]any{"type": "string", "description": "The ref of the file input, or of the button or label that uploads: piko uses the file input nearest to it, which may be hidden"},
 			"coordinate": pointProperty("[x, y] in page pixels where to drop the files; in place of ref"),
@@ -726,7 +726,7 @@ func (t *browserTool) permit(ctx context.Context, b *browserSession, session str
 	// The reviewer's approval is a plain yes, so it grants only reading: each later open or act is reviewed again.
 	if t.review.applies() && !d.AskRule {
 		reason := d.Reason
-		// The input names a screenshot only by number and a file as the model spelled it; the prompt's text names both.
+		// The input names a screenshot only by ID and a file as the model spelled it; the prompt's text names both.
 		if t.name == "BrowserUpload" {
 			reason += ": " + t.action(in)
 		}
@@ -819,8 +819,8 @@ func (t *browserTool) result(ctx context.Context, b *browserSession, session, si
 		text = append(text, page...)
 	}
 	for _, img := range out.Images {
-		n := b.addShot(session, site, img.Data)
-		text = append(text, fmt.Sprintf("BrowserUpload can put this screenshot into a page as screenshot %d.", n))
+		id := b.addShot(session, site, img.Data)
+		text = append(text, fmt.Sprintf("BrowserUpload can put this screenshot into a page as screenshot %s.", id))
 	}
 	if moved := res.Moved; moved != nil {
 		b.setTabSite(session, moved.TabID, moved.Host)

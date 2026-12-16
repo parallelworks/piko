@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -436,7 +437,7 @@ func TestScreenshotReachesTheModelUnchangedAndCanBeSaved(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, res.Images, 1)
 	assert.Equal(t, png.Bytes(), res.Images[0].Data, "a resize would move the coordinates that the text gives")
-	fenced, saved, ok := strings.Cut(res.Text, ">\nBrowserUpload can put this screenshot into a page as screenshot 1.\nSaved to ")
+	fenced, saved, ok := strings.Cut(res.Text, ">\nBrowserUpload can put this screenshot into a page as screenshot "+shotID(t, res.Text)+".\nSaved to ")
 	require.True(t, ok, "piko's own notes follow the page's words: %s", res.Text)
 	assert.Contains(t, fenced, "Screenshot of tab 5: 3×2 page pixels")
 	assert.True(t, strings.HasPrefix(filepath.Base(saved), "tool-screenshot-") && strings.HasSuffix(saved, ".png"), saved)
@@ -657,7 +658,7 @@ func TestBatchResultReadsEachStepAsItsToolDoes(t *testing.T) {
 		"3. BrowserFill failed: e2 is disabled.\n"+
 		"The batch stopped there: 1 of its 4 steps didn't run.\n"+
 		"tab 5: https://example.com/ \"Example\"\n"+
-		"BrowserUpload can put this screenshot into a page as screenshot 1.", shownToolResult("BrowserBatch", res.Text))
+		"BrowserUpload can put this screenshot into a page as screenshot "+shotID(t, res.Text)+".", shownToolResult("BrowserBatch", res.Text))
 	assert.True(t, strings.HasPrefix(res.Text, untrustedContentGuide), "the steps' results are the page's words")
 }
 
@@ -776,16 +777,16 @@ func TestUploadRefusesFilesThatItMayNotSend(t *testing.T) {
 	}
 }
 
-func TestUploadSendsAKeptScreenshotByItsNumber(t *testing.T) {
-	var png bytes.Buffer
-	require.NoError(t, imagepng.Encode(&png, image.NewRGBA(image.Rect(0, 0, 2, 2))))
-	rig, x := newBrowserRig(t, permissions.ModeAcceptEdits, func(call map[string]any) map[string]any {
+// shotRig is a session that knows tab 5 on example.com, whose screenshots are png, and which drops files on the tab.
+func shotRig(t *testing.T, mode permissions.Mode, png []byte) (*browserRig, *extension) {
+	t.Helper()
+	rig, x := newBrowserRig(t, mode, func(call map[string]any) map[string]any {
 		res := tabResult(5, "https://example.com/", "Example")
 		switch call["tool"] {
 		case "BrowserTabs":
 			return map[string]any{"result": []map[string]any{{"tabId": 5, "url": "https://example.com/", "title": "Example"}}}
 		case "BrowserScreenshot":
-			res["result"] = map[string]any{"image": png.Bytes(), "text": "Screenshot of tab 5."}
+			res["result"] = map[string]any{"image": png, "text": "Screenshot of tab 5."}
 		default:
 			res["result"] = "Dropped 1 file at (10, 20)."
 		}
@@ -793,16 +794,38 @@ func TestUploadSendsAKeptScreenshotByItsNumber(t *testing.T) {
 	})
 	_, err := rig.run(t, "BrowserTabs", `{}`)
 	require.NoError(t, err)
+	return rig, x
+}
+
+// shotID is the ID that a result gives its screenshot.
+func shotID(t *testing.T, text string) string {
+	t.Helper()
+	m := regexp.MustCompile(`as screenshot (\w+)\.`).FindStringSubmatch(text)
+	require.NotNil(t, m, text)
+	return m[1]
+}
+
+func takeShot(t *testing.T, rig *browserRig) string {
+	t.Helper()
+	res, err := rig.execute(t, "BrowserScreenshot", `{"tabId":5}`)
+	require.NoError(t, err)
+	return shotID(t, res.Text)
+}
+
+func TestUploadSendsAKeptScreenshotByItsID(t *testing.T) {
+	var png bytes.Buffer
+	require.NoError(t, imagepng.Encode(&png, image.NewRGBA(image.Rect(0, 0, 2, 2))))
+	rig, x := shotRig(t, permissions.ModeAcceptEdits, png.Bytes())
+	var ids []string
 	for range 6 {
-		_, err := rig.run(t, "BrowserScreenshot", `{"tabId":5}`)
-		require.NoError(t, err)
+		ids = append(ids, takeShot(t, rig))
 	}
 
-	_, err = rig.run(t, "BrowserUpload", `{"tabId":5,"coordinate":[10,20],"screenshot":1}`)
+	_, err := rig.run(t, "BrowserUpload", `{"tabId":5,"coordinate":[10,20],"screenshot":"`+ids[0]+`"}`)
 	require.ErrorContains(t, err, "piko keeps only the session's last 5 screenshots")
-	_, err = rig.run(t, "BrowserUpload", `{"tabId":5,"coordinate":[10,20],"screenshot":6,"filename":"../sk live.jpeg"}`)
+	_, err = rig.run(t, "BrowserUpload", `{"tabId":5,"coordinate":[10,20],"screenshot":"`+ids[5]+`","filename":"../sk live.jpeg"}`)
 	require.NoError(t, err)
-	assert.Equal(t, "upload screenshot 6 of example.com as sk-live.png ("+sizeText(png.Len())+") to (10, 20) in tab 5", rig.prompts[len(rig.prompts)-1].command, "the page sees the name, so the prompt shows it")
+	assert.Equal(t, "upload screenshot "+ids[5]+" of example.com as sk-live.png ("+sizeText(png.Len())+") to (10, 20) in tab 5", rig.prompts[len(rig.prompts)-1].command, "the page sees the name, so the prompt shows it")
 	calls := x.messages("tool_use")
 	assert.Equal(t, map[string]any{"coordinate": []any{10.0, 20.0}, "files": []any{map[string]any{"name": "sk-live.png", "type": "image/png"}}}, calls[len(calls)-1]["input"])
 	blobs := x.messages("blob")
@@ -810,6 +833,20 @@ func TestUploadSendsAKeptScreenshotByItsNumber(t *testing.T) {
 	var sent []byte
 	require.NoError(t, json.Unmarshal([]byte(`"`+blobs[0]["data"].(string)+`"`), &sent))
 	assert.Equal(t, png.Bytes(), sent)
+}
+
+func TestScreenshotIDFromBeforeARestartNamesNoScreenshot(t *testing.T) {
+	var png bytes.Buffer
+	require.NoError(t, imagepng.Encode(&png, image.NewRGBA(image.Rect(0, 0, 2, 2))))
+	before, _ := shotRig(t, permissions.ModeBypass, png.Bytes())
+	old := takeShot(t, before)
+	// A restarted piko keeps the transcript, with its IDs, but none of the screenshots.
+	after, x := shotRig(t, permissions.ModeBypass, png.Bytes())
+	takeShot(t, after)
+
+	_, err := after.run(t, "BrowserUpload", `{"tabId":5,"coordinate":[10,20],"screenshot":"`+old+`"}`)
+	require.ErrorContains(t, err, "screenshot "+old+" isn't one: take a new one")
+	assert.Empty(t, x.messages("blob"))
 }
 
 func TestRecordingKeepsFramesOnlyWhereAScreenshotWouldNotAsk(t *testing.T) {
@@ -970,12 +1007,13 @@ func TestReviewerSeesWhichSiteAnUploadedScreenshotShows(t *testing.T) {
 	}
 	_, err := rig.run(t, "BrowserTabs", `{}`)
 	require.NoError(t, err)
-	_, err = rig.run(t, "BrowserScreenshot", `{"tabId":5}`)
+	res, err := rig.execute(t, "BrowserScreenshot", `{"tabId":5}`)
 	require.NoError(t, err)
+	id := shotID(t, res.Text)
 
-	_, err = rig.run(t, "BrowserUpload", `{"tabId":6,"coordinate":[10,20],"screenshot":1}`)
+	_, err = rig.run(t, "BrowserUpload", `{"tabId":6,"coordinate":[10,20],"screenshot":"`+id+`"}`)
 	require.NoError(t, err)
 	reason := reviewed[len(reviewed)-1].Reason
-	assert.True(t, strings.HasPrefix(reason, "BrowserUpload on other.example: upload screenshot 1 of mail.example as screenshot-1.png ("), reason)
+	assert.True(t, strings.HasPrefix(reason, "BrowserUpload on other.example: upload screenshot "+id+" of mail.example as screenshot-"+id+".png ("), reason)
 	assert.True(t, strings.HasSuffix(reason, ") to (10, 20) in tab 6"), reason)
 }

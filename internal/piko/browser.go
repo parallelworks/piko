@@ -1,6 +1,7 @@
 package piko
 
 import (
+	"crypto/rand"
 	"errors"
 	"path/filepath"
 	"slices"
@@ -166,14 +167,13 @@ type browserSession struct {
 	// tabs is the site each tab was on at its last call, the only record of which site a tab is on.
 	tabs   map[int]string
 	grants map[string]permissions.SiteGrant
-	// shots are the session's last screenshots, which BrowserUpload names by number.
-	shots    []browserShot
-	lastShot int
+	// shots are the session's last screenshots, which BrowserUpload names by ID.
+	shots []browserShot
 }
 
 // browserShot is a screenshot that piko returned, and the site that it shows.
 type browserShot struct {
-	n    int
+	id   string
 	site string
 	data []byte
 }
@@ -185,28 +185,29 @@ const keptShots = 5
 func (b *browserSession) forLocked(id string) {
 	if b.id != id {
 		b.id, b.tabs, b.grants = id, map[int]string{}, map[string]permissions.SiteGrant{}
-		b.shots, b.lastShot = nil, 0
+		b.shots = nil
 	}
 }
 
-// addShot keeps a screenshot of site, in place of the oldest that the session keeps, and returns its number.
-func (b *browserSession) addShot(id, site string, data []byte) int {
+// addShot keeps a screenshot of site, in place of the oldest that the session keeps, and returns its ID.
+func (b *browserSession) addShot(id, site string, data []byte) string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.forLocked(id)
-	b.lastShot++
-	b.shots = append(b.shots, browserShot{n: b.lastShot, site: site, data: data})
+	// A random ID, unlike a count, never names a screenshot that piko took before it restarted.
+	shot := browserShot{id: rand.Text()[:8], site: site, data: data}
+	b.shots = append(b.shots, shot)
 	if len(b.shots) > keptShots {
 		b.shots = b.shots[1:]
 	}
-	return b.lastShot
+	return shot.id
 }
 
-func (b *browserSession) shot(id string, n int) (browserShot, bool) {
+func (b *browserSession) shot(id, shotID string) (browserShot, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.forLocked(id)
-	i := slices.IndexFunc(b.shots, func(s browserShot) bool { return s.n == n })
+	i := slices.IndexFunc(b.shots, func(s browserShot) bool { return s.id == shotID })
 	if i < 0 {
 		return browserShot{}, false
 	}

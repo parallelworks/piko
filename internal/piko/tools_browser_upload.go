@@ -33,20 +33,20 @@ func (t *browserTool) uploadFiles(ctx context.Context, b *browserSession, sessio
 		return nil, "", errors.New("a subagent can't upload files; the main session can")
 	case (in.Ref == "") == (in.Coordinate == nil):
 		return nil, "", errors.New("give ref, for a file input, or coordinate, to drop the files there")
-	case (len(in.Paths) == 0) == (in.Screenshot == 0):
-		return nil, "", errors.New("give paths, or the number of a screenshot")
-	case in.Screenshot != 0:
+	case (len(in.Paths) == 0) == (in.Screenshot == ""):
+		return nil, "", errors.New("give paths, or the ID of a screenshot")
+	case in.Screenshot != "":
 		shot, ok := b.shot(session, in.Screenshot)
 		if !ok {
-			return nil, "", fmt.Errorf("piko keeps only the session's last %d screenshots, and screenshot %d isn't one: take a new one", keptShots, in.Screenshot)
+			return nil, "", fmt.Errorf("piko keeps only the session's last %d screenshots, and screenshot %s isn't one: take a new one", keptShots, in.Screenshot)
 		}
 		ext := ".png"
 		if http.DetectContentType(shot.data) == "image/jpeg" {
 			ext = ".jpg"
 		}
 		// The page sees the name, so the prompt shows it.
-		name := safeFileName(in.Filename, fmt.Sprintf("screenshot-%d", shot.n)) + ext
-		return []uploadFile{{name: name, from: fmt.Sprintf("screenshot %d of %s as %s", shot.n, shot.site, name), data: shot.data}}, "", nil
+		name := safeFileName(in.Filename, "screenshot-"+shot.id) + ext
+		return []uploadFile{{name: name, from: fmt.Sprintf("screenshot %s of %s as %s", shot.id, shot.site, name), data: shot.data}}, "", nil
 	}
 	var files []uploadFile
 	total := 0
