@@ -34,6 +34,7 @@ func TestAttachedFileName(t *testing.T) {
 		" \t":                            "file",
 		"a\x00b\nc:d.txt":                "a_b_c_d.txt",
 		"Tom & Jerry's.mov":              "Tom _ Jerry_s.mov",
+		"clip$(id)`id`.mov":              "clip_(id)_id_.mov",
 		long:                             strings.Repeat("é", maxFileNameRunes-4) + ".mov",
 		strings.Repeat("日", 90) + ".mov": strings.Repeat("日", (maxFileNameBytes-4)/3) + ".mov",
 		"x." + strings.Repeat("y", 40):   "x." + strings.Repeat("y", 40),

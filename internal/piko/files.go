@@ -48,8 +48,9 @@ func attachedFileName(name string) string {
 		return "file"
 	}
 	name = strings.Map(func(r rune) rune {
-		// Besides what Windows refuses, & and ' would be escaped in a quoted attribute, as a message naming the path quotes it.
-		if r < 0x20 || r == 0x7f || strings.ContainsRune(`/:*?"<>|&'`, r) {
+		// Besides what Windows refuses: a quoted attribute naming the path would escape & and ', and a command run on the
+		// file would expand $ and ` inside the double quotes around its path.
+		if r < 0x20 || r == 0x7f || strings.ContainsRune("/:*?\"<>|&'$`", r) {
 			return '_'
 		}
 		return r
