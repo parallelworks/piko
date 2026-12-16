@@ -2,6 +2,7 @@ package piko
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,8 +11,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
+	"github.com/hashicorp/yamux"
+	"github.com/parallelworks/foundation/problem"
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -194,6 +198,21 @@ func TestSaveFileAttachmentNamesTheFileOnceWhole(t *testing.T) {
 	data, err := os.ReadFile(r.saved.Path)
 	require.NoError(t, err)
 	assert.Equal(t, "half and the rest", string(data))
+}
+
+// An upload that runs out of time is the client's to retry, not a daemon failure.
+func TestSaveFileAttachmentOutOfTime(t *testing.T) {
+	setTestHome(t)
+	a := &Agent{sessionId: NewSessionId()}
+	_, err := a.SaveFileAttachment("slow.mov", io.MultiReader(strings.NewReader("some"), iotest.ErrReader(yamux.ErrTimeout)))
+	p, ok := errors.AsType[*problem.Problem](err)
+	require.True(t, ok, "%v", err)
+	assert.Equal(t, http.StatusRequestTimeout, p.Status)
+	dir, err := appdirs.CachePath("code-files", a.sessionId)
+	require.NoError(t, err)
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	assert.Empty(t, entries)
 }
 
 // A web upload streams to the session's files, and is held to the remote ceiling as a paste is.

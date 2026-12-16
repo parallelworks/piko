@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"os"
 	"path"
@@ -31,6 +32,7 @@ var (
 	errFileQuota    = pasteRefused("this session's files already hold %d GiB; start a new session to attach more", maxSessionFileBytes>>30)
 	errFileTooLarge = problem.Status(http.StatusRequestEntityTooLarge, fmt.Sprintf("file exceeds the %dMiB attachment limit", serverapi.MaxFileBytes>>20)).WithCause(errInvalidRequest)
 	errFileEmpty    = pasteRefused("file data is required")
+	errFileTimeout  = problem.Status(http.StatusRequestTimeout, fmt.Sprintf("the file did not arrive within %d minutes", int(serverapi.FileUploadTimeout/time.Minute))).WithCause(errInvalidRequest)
 	attachedFileRe  = regexp.MustCompile(`^file-(\d+)-`)
 	// partialFileRe is a file still arriving, kept apart from the name its message will use until it is whole.
 	partialFileRe = regexp.MustCompile(`^\.file-(\d+)-.*\.part$`)
@@ -90,18 +92,36 @@ func (up *attachedFileUpload) Write(p []byte) (int, error) {
 	return up.f.Write(p)
 }
 
+// uploadBody keeps what reading the body failed with, which io.Copy's error does not tell from a write's.
+type uploadBody struct {
+	io.Reader
+	err error
+}
+
+func (b *uploadBody) Read(p []byte) (int, error) {
+	n, err := b.Reader.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		b.err = err
+	}
+	return n, err
+}
+
 // SaveFileAttachment streams body into the session's next numbered file, which the agent's tools read without asking.
 func (a *Agent) SaveFileAttachment(name string, body io.Reader) (serverapi.FileUploadResponse, error) {
 	up, err := a.reserveAttachedFile(attachedFileName(name))
 	if err != nil {
 		return serverapi.FileUploadResponse{}, err
 	}
-	n, err := io.Copy(up, io.LimitReader(body, serverapi.MaxFileBytes+1))
+	read := &uploadBody{Reader: body}
+	n, err := io.Copy(up, io.LimitReader(read, serverapi.MaxFileBytes+1))
 	if closeErr := up.f.Close(); err == nil {
 		err = closeErr
 	}
 	switch {
 	case err != nil:
+		if timeout, ok := errors.AsType[net.Error](read.err); ok && timeout.Timeout() {
+			err = errFileTimeout
+		}
 	case n == 0:
 		err = errFileEmpty
 	case n > serverapi.MaxFileBytes:
