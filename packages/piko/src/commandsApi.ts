@@ -26,11 +26,12 @@ export interface SlashDeps {
   loadPalette: () => Promise<Palette | null>
   planOnMachine: (path: string) => string
   onOutput: (command: string, text: string) => void
-  /** stop is why the owner's hook asked that the model not react to the run. */
+  /** stop is why the owner's hook asked that the model not react to the run; replyId is the reply the machine draws it in. */
   onShellRun: (
     command: string,
     output: string,
-    stop: string | undefined
+    stop: string | undefined,
+    replyId: string | undefined
   ) => Promise<void> | void
   onCompacted: () => void
   /** A command starts on the machine. The call it may return ends it once the
@@ -247,7 +248,7 @@ export function commandsApi(client: PwCodeClient) {
       deps.onRefused(error)
       return
     }
-    await deps.onShellRun(command, data.output, data.stop)
+    await deps.onShellRun(command, data.output, data.stop, data.replyId)
   }
 
   /** Runs typed text that is a command or a `!` shell escape, answering with

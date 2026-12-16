@@ -8,6 +8,7 @@ import {
   applyStreamEvent,
   dropMessage,
   type HistoryPageMessages,
+  historyUserIds,
   initialTranscript,
   joinHistoryPages,
   markQueued,
@@ -322,19 +323,29 @@ function turnOutcome(
   }
 }
 
-/** The message a stop closed the turn with, when it says only that: the
- *  machine records no stop for a prompt it hands back. */
+/** A stop's message, and how many of its parts came before its turn's own. */
+interface StopLine {
+  id: string
+  kept: number
+}
+
+/** The message a stop closed the turn with, when what its turn wrote there says
+ *  only that: the machine records no stop for a prompt it hands back, though it
+ *  files the session's lines drawn ahead of the turn's. */
 function stopLineOf(
   before: TranscriptState,
   after: TranscriptState
-): string | undefined {
+): StopLine | undefined {
   const closing = after.messages.at(-1)
   const placed =
     !!closing &&
     closing.role === 'assistant' &&
     !before.messages.some(m => m.id === closing.id)
-  return placed && (closing.parts ?? []).every(p => p.kind === 'notice')
-    ? closing.id
+  const kept =
+    before.streaming?.id === closing?.id ? (before.turnPartsFrom ?? 0) : 0
+  return placed &&
+    (closing.parts ?? []).slice(kept).every(p => p.kind === 'notice')
+    ? { id: closing.id, kept }
     : undefined
 }
 
@@ -347,9 +358,10 @@ function openingMessageId(
     detail.history?.findIndex(
       item => item.kind === 'user' && item.turnId === prompt.turnId
     ) ?? -1
-  if (index >= 0) {
-    const id = `h-u-${(detail.historyStart ?? 0) + index}`
-    return state.messages.some(message => message.id === id) ? id : undefined
+  const item = detail.history?.[index]
+  if (item) {
+    const ids = historyUserIds(item, (detail.historyStart ?? 0) + index)
+    return state.messages.find(message => ids.includes(message.id))?.id
   }
   // Older daemons omit the turn ID from the announced prompt.
   if (detail.turnId === prompt.turnId) {
@@ -362,10 +374,19 @@ function openingMessageId(
 function withoutPrompt(
   state: TranscriptState,
   messageId: string | undefined,
-  stopLine: string | undefined
+  stopLine: StopLine | undefined
 ): TranscriptState {
   const dropped = messageId ? dropMessage(state, messageId) : state
-  return stopLine ? dropMessage(dropped, stopLine) : dropped
+  if (!stopLine?.kept) {
+    return stopLine ? dropMessage(dropped, stopLine.id) : dropped
+  }
+  const { id, kept } = stopLine
+  return {
+    ...dropped,
+    messages: dropped.messages.map(m =>
+      m.id === id ? { ...m, parts: (m.parts ?? []).slice(0, kept) } : m
+    ),
+  }
 }
 
 /** The message a user_message from another window drew for the turn it opened. */
@@ -755,7 +776,7 @@ export function usePwCodeTranscript({
   /** Stop and Send now must not overtake a send, including one from a previous view. */
   delivering: { readonly current: Promise<Delivery> | null }
   resolveApproval: (approvalId: string) => void
-  noteShellRun: (command: string, output: string) => void
+  noteShellRun: (command: string, output: string, replyId?: string) => void
   /** Shows a command as typed while the machine runs it, until the call it
    *  returns: then, `filed`, the record the machine filed of it takes its
    *  place at the next read; otherwise it goes at once. */
@@ -979,6 +1000,11 @@ export function usePwCodeTranscript({
       imageUrl: imageUrlRef.current,
       above,
     })
+    // The read names an own message as its echo did, so a turn that hands it back still finds it.
+    const echoed = transcriptRef.current?.echoed
+    if (echoed) {
+      next = { ...next, echoed }
+    }
     // No echo in the replay places a message sent to a subagent, so it goes in ahead of its turn's frames.
     if (subagent) {
       for (const [localId, sent] of unechoed.current) {
@@ -1095,7 +1121,7 @@ export function usePwCodeTranscript({
       turnId: string,
       { localId, sent }: UnreadTurn,
       outcome: TurnOutcome,
-      stopLine?: string
+      stopLine?: StopLine
     ) => {
       noteOutcome(turnOutcomes.current, turnId, 'settled')
       const { text, typed, pastes, images, previews } = sent
@@ -1151,7 +1177,12 @@ export function usePwCodeTranscript({
   )
 
   const settleTurn = useCallback(
-    (turnId: string, outcome: TurnOutcome, seq: number, stopLine?: string) => {
+    (
+      turnId: string,
+      outcome: TurnOutcome,
+      seq: number,
+      stopLine?: StopLine
+    ) => {
       if (openingReplay.current === turnId) {
         openingReplay.current = undefined
         box.openingSettled = turnId
@@ -1465,8 +1496,8 @@ export function usePwCodeTranscript({
   )
 
   const noteShellRun = useCallback(
-    (command: string, output: string) =>
-      apply(state => appendShellRun(state, command, output)),
+    (command: string, output: string, replyId?: string) =>
+      apply(state => appendShellRun(state, command, output, replyId)),
     [apply]
   )
 

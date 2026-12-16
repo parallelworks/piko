@@ -141,6 +141,45 @@ func TestClaudeSessionReportsItsContextWindowBeforeAnyTurn(t *testing.T) {
 	testwait.For(t, "a model held for the turn's end to report its window", func() bool { return ls.agent.platformContextWindow() == 500_000 })
 }
 
+// A teardown waits for the Claude Code process the metadata load started: its
+// cancel only interrupts it, and the CLI keeps writing its config directory
+// while it unwinds.
+func TestTeardownWaitsForTheMetadataQuery(t *testing.T) {
+	rig := newClientTestRig(t)
+	installClaudeTestBinary(t)
+	gate, lookups := t.TempDir(), filepath.Join(t.TempDir(), "lookups")
+	t.Setenv("PW_CLAUDE_METADATA_GATE", gate)
+	t.Setenv("PW_CLAUDE_CONTEXT_WINDOW", "1000000")
+	t.Setenv("PW_CLAUDE_CONTEXT_LOG", lookups)
+	_, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/sonnet"}, false, false)
+	require.NoError(t, err)
+	testwait.For(t, "the metadata query to start", func() bool { _, err := os.Stat(filepath.Join(gate, "started")); return err == nil })
+
+	down := make(chan struct{})
+	go func() {
+		rig.server.shutdownAll("other")
+		close(down)
+	}()
+	testwait.For(t, "the teardown to interrupt the query", func() bool {
+		_, err := os.Stat(filepath.Join(gate, "interrupted"))
+		return err == nil
+	})
+	teardownReturned := func() bool {
+		select {
+		case <-down:
+			return true
+		default:
+			return false
+		}
+	}
+	testwait.Never(t, 200*time.Millisecond, "the teardown returned while its query was still running", teardownReturned)
+	require.NoError(t, os.WriteFile(filepath.Join(gate, "release"), nil, 0600))
+	testwait.For(t, "the teardown to return once the query was released", teardownReturned)
+	answered, err := os.ReadFile(lookups)
+	require.NoError(t, err, "the query did not answer before the teardown returned")
+	require.Contains(t, string(answered), "sonnet")
+}
+
 func TestClaudeContextLookupWaitEndsWithTheTurn(t *testing.T) {
 	a, _ := claudeCompletionAgent(t)
 	require.Zero(t, a.platformContextWindow())

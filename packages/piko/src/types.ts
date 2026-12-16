@@ -74,6 +74,10 @@ export interface PwCodeHistoryItem {
   startLine?: number
   /** On a thinking item: how long the thought took, when the session recorded it. */
   durationMs?: number
+  /** On a prompt or a steered note: the id its user_message or user_note carried. */
+  messageId?: string
+  /** The reply the item is drawn in, as the live frames that drew it named it. */
+  replyId?: string
   /** On a user item a scheduled task sent rather than a person. */
   scheduled?: PwCodeScheduledRun
 }
@@ -132,6 +136,8 @@ export interface PwCodeApprovalRequest {
   questions?: PwCodeAskQuestion[] | null
   reason?: string
   subagentId?: string
+  /** The main conversation's reply the request is drawn in, as its approval_request named it. */
+  replyId?: string
   /** The directory "Yes, and allow this directory for the session" would open. */
   allowDir?: PwCodeAllowedDirectory
 }
@@ -259,6 +265,12 @@ export interface PwCodeStreamEvent {
   startLine?: number
   state?: PwCodeSessionState
   turnId?: string
+  /** On user_message and user_note: the id its history item carries too. */
+  messageId?: string
+  /** On a user_note, a subagent_delivered or an automatic compaction's notice as a turn begins: the messageId of the prompt it is recorded ahead of. */
+  before?: string
+  /** On a frame drawn in a reply, where it changes: the reply, as its history item names it. */
+  replyId?: string
   pastes?: PwCodePasteView[] | null
   images?: PwCodeImage[] | null
   /** On a user_message a scheduled task sent rather than a person. */
@@ -294,6 +306,8 @@ export interface PwCodeSessionDetail {
     | undefined
   approvals?: PwCodeApprovalRequest[] | null
   lastSeq?: number
+  /** The reply the feed named last as of lastSeq; a frame after it that names none is drawn in that reply. */
+  replyId?: string
   /** The turn in flight as of lastSeq, cleared with that turn's last frame. */
   turnId?: string
   /** When the running turn began; only the daemon knows for a turn that was

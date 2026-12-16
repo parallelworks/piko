@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
+import type { ChatMessage } from '@parallelworks/ui/ai/headless'
 import { act, renderHook } from '@testing-library/react'
 import type { PwCodeSessionHistory } from './transcriptRead'
 import {
+  initialTranscript,
   type StreamEffect,
   type TranscriptState,
   turnRunning,
@@ -10,6 +12,7 @@ import type {
   PwCodeHistoryItem,
   PwCodeImageRef,
   PwCodeSessionDetail,
+  PwCodeStreamEvent,
 } from './types'
 import {
   type PwCodeSendResult,
@@ -1476,6 +1479,103 @@ describe('usePwCodeTranscript giving back a message its turn left unread', () =>
     }
   )
 
+  it.each([
+    { recorded: true, stoppedBeforeTheRead: true },
+    { recorded: true, stoppedBeforeTheRead: false },
+    { recorded: false, stoppedBeforeTheRead: false },
+  ])(
+    'takes back an opening prompt the machine named, stopped unread (named in the read: $recorded, stop before the read: $stoppedBeforeTheRead)',
+    async ({ recorded, stoppedBeforeTheRead }) => {
+      const opening: PwCodeHistoryItem = {
+        kind: 'user',
+        text: prompt,
+        turnId: 't1',
+        ...(recorded ? { messageId: 'm1', replyId: 'm1' } : {}),
+      }
+      const detail: PwCodeSessionDetail = {
+        status: 'running',
+        turnId: 't1',
+        lastSeq: 3,
+        history: [opening],
+      }
+      const openingPrompt = { turnId: 't1', text: prompt }
+      const hook = renderHook(
+        ({ detail }) =>
+          usePwCodeTranscript({
+            detail,
+            openingPrompt,
+            send: async () => ({}),
+            onEffect: () => {},
+          }),
+        { initialProps: { detail } }
+      )
+      feed(
+        hook,
+        {
+          seq: 1,
+          type: 'user_message',
+          content: prompt,
+          turnId: 't1',
+          messageId: 'm1',
+        },
+        {
+          seq: 4,
+          type: 'error',
+          turnId: 't1',
+          content: 'context canceled',
+          interrupted: true,
+        }
+      )
+      if (stoppedBeforeTheRead) {
+        hook.rerender({ detail: { ...detail, lastSeq: 2 } })
+      }
+      expect(
+        hook.result.current.transcript?.messages.filter(m => m.role === 'user')
+      ).toEqual([])
+      expect(await takeBack(hook)).toEqual([prompt])
+    }
+  )
+
+  // A read between the prompt's announcement and its user_message draws it under the name its echo then gives it.
+  it.each([false, true])(
+    'keeps an opening prompt the machine named that a read drew before its echo (replayed: %s)',
+    replayed => {
+      const named = { messageId: 'm1', turnId: 't1' }
+      const echo = {
+        seq: 1,
+        type: 'user_message',
+        content: prompt,
+        ...named,
+      }
+      const detail: PwCodeSessionDetail = {
+        status: 'running',
+        turnId: 't1',
+        lastSeq: 0,
+        history: [{ kind: 'user', text: prompt, replyId: 'm1', ...named }],
+      }
+      const openingPrompt = { turnId: 't1', text: prompt }
+      const hook = renderHook(
+        ({ detail }) =>
+          usePwCodeTranscript({
+            detail,
+            openingPrompt,
+            send: async () => ({}),
+            onEffect: () => {},
+          }),
+        { initialProps: { detail } }
+      )
+      feed(hook, echo, { seq: 2, type: 'prompt_read', turnId: 't1' })
+      if (replayed) {
+        hook.rerender({ detail: { ...detail } })
+      }
+      expect(
+        hook.result.current.transcript?.messages
+          .filter(m => m.role === 'user')
+          .map(m => [m.id, m.content])
+      ).toEqual([['u:m1', prompt]])
+    }
+  )
+
   it('does not remove a later prompt with the same text when replaying the opening stop', async () => {
     const detail: PwCodeSessionDetail = {
       status: 'running',
@@ -1661,6 +1761,169 @@ describe('usePwCodeTranscript giving back a message its turn left unread', () =>
     expect(hook.result.current.handedBack).toBe(1)
     expect(shown(hook)).toEqual([])
     expect(await takeBack(hook)).toEqual([prompt])
+  })
+
+  it('leaves the answer before one a stop handed back as it was', async () => {
+    const { hook } = setup(async () => ({ turnId: 't2' }))
+    feed(
+      hook,
+      {
+        seq: 1,
+        type: 'user_message',
+        content: 'map the routes',
+        turnId: 't1',
+        messageId: 'msg_earlier',
+      },
+      {
+        seq: 2,
+        type: 'chunk',
+        content: 'There are 21.',
+        turnId: 't1',
+        replyId: 'msg_earlier',
+      },
+      { seq: 3, type: 'done', turnId: 't1', replyId: 'msg_earlier' }
+    )
+    await act(async () => {
+      await hook.result.current.sendMessage(prompt)
+    })
+    feed(
+      hook,
+      {
+        seq: 4,
+        type: 'user_message',
+        content: prompt,
+        turnId: 't2',
+        messageId: 'msg_1',
+      },
+      {
+        seq: 5,
+        type: 'error',
+        content: 'context canceled',
+        turnId: 't2',
+        interrupted: true,
+        replyId: 'msg_1',
+      }
+    )
+    expect(hook.result.current.handedBack).toBe(1)
+    expect(shown(hook)).toEqual(['map the routes', ['text']])
+  })
+
+  // The machine files the session's line in the prompt's reply though the prompt goes, and drops the turn's own.
+  it('keeps a line the session filed while the prompt a stop handed back waited, as a read draws it', async () => {
+    const hook = await sent()
+    const line = 'Model changed to: large'
+    feed(
+      hook,
+      {
+        seq: 1,
+        type: 'user_message',
+        content: prompt,
+        turnId: 't1',
+        messageId: 'msg_1',
+      },
+      {
+        seq: 2,
+        type: 'notice',
+        content: line,
+        recorded: true,
+        replyId: 'msg_1',
+      },
+      {
+        seq: 3,
+        type: 'notice',
+        content: 'Retrying the request',
+        recorded: true,
+        turnId: 't1',
+        replyId: 'msg_1',
+      },
+      {
+        seq: 4,
+        type: 'error',
+        content: 'context canceled',
+        turnId: 't1',
+        interrupted: true,
+        replyId: 'msg_1',
+      }
+    )
+    expect(hook.result.current.handedBack).toBe(1)
+    const read = initialTranscript({
+      status: 'idle',
+      lastSeq: 4,
+      history: [{ kind: 'notice', text: line, replyId: 'msg_1' }],
+    })
+    const rows = (messages: ChatMessage[] | undefined) =>
+      messages?.map(m => [m.id, m.parts])
+    expect(rows(hook.result.current.transcript?.messages)).toEqual(
+      rows(read.messages)
+    )
+    expect(await takeBack(hook)).toEqual([prompt])
+  })
+
+  it('takes one a stop handed back out of the transcript under the name its echo gave it', async () => {
+    const hook = await sent()
+    feed(hook, {
+      seq: 1,
+      type: 'user_message',
+      content: prompt,
+      turnId: 't1',
+      messageId: 'msg_1',
+    })
+    expect(hook.result.current.transcript?.messages.map(m => m.id)).toEqual([
+      'u:msg_1',
+    ])
+    feed(hook, {
+      seq: 2,
+      type: 'error',
+      content: 'context canceled',
+      turnId: 't1',
+      interrupted: true,
+    })
+    expect(hook.result.current.handedBack).toBe(1)
+    expect(shown(hook)).toEqual([])
+    expect(await takeBack(hook)).toEqual([prompt])
+  })
+
+  it('takes one a stop handed back out of the transcript though the session was read again after its echo', async () => {
+    const hook = renderHook(
+      ({ detail }) =>
+        usePwCodeTranscript({
+          detail,
+          send: async () => ({ turnId: 't1' }),
+          onEffect: () => {},
+        }),
+      { initialProps: { detail: idle } }
+    )
+    await act(async () => {
+      await hook.result.current.sendMessage(prompt)
+    })
+    const onEvent = (ev: PwCodeStreamEvent) =>
+      act(() => {
+        hook.result.current.onEvent(ev)
+      })
+    onEvent({
+      seq: 1,
+      type: 'user_message',
+      content: prompt,
+      turnId: 't1',
+      messageId: 'msg_1',
+    })
+    hook.rerender({
+      detail: {
+        status: 'running',
+        turnId: 't1',
+        lastSeq: 1,
+        history: [{ kind: 'user', text: prompt, messageId: 'msg_1' }],
+      },
+    })
+    onEvent({
+      seq: 2,
+      type: 'error',
+      content: 'context canceled',
+      turnId: 't1',
+      interrupted: true,
+    })
+    expect(hook.result.current.handedBack).toBe(1)
+    expect(hook.result.current.transcript?.messages).toEqual([])
   })
 
   it.each([
@@ -1945,6 +2208,183 @@ describe('usePwCodeTranscript giving back a message its turn left unread', () =>
       interrupted: true,
     })
     expect(hook.result.current.handedBack).toBe(0)
+  })
+})
+
+describe('usePwCodeTranscript reading a session again', () => {
+  const ended = { durationMs: 900, endedAt: '2026-12-02T10:00:00Z' }
+  const ids = (transcript: TranscriptState | null) =>
+    [
+      ...(transcript?.messages ?? []),
+      ...(transcript?.streaming ? [transcript.streaming] : []),
+    ].map(m => m.id)
+
+  it('keeps the names of a turn it sent and streamed when a rewritten history is read', async () => {
+    const effects: StreamEffect[] = []
+    const first: PwCodeHistoryItem[] = [
+      {
+        kind: 'user',
+        text: 'map the routes',
+        messageId: 'msg_1',
+        replyId: 'msg_1',
+      },
+      { kind: 'assistant', text: 'There are 21.', replyId: 'msg_1' },
+      { kind: 'turn_end', turnEnd: ended, replyId: 'msg_1' },
+    ]
+    const hook = renderHook(
+      ({ detail }) =>
+        usePwCodeTranscript({
+          detail,
+          send: async () => ({ turnId: 't2' }),
+          onEffect: e => effects.push(e),
+        }),
+      {
+        initialProps: {
+          detail: {
+            status: 'idle',
+            history: first,
+            lastSeq: 10,
+          } as PwCodeSessionDetail,
+        },
+      }
+    )
+    await act(async () => {
+      await hook.result.current.sendMessage('now the tests')
+    })
+    act(() => {
+      const { onEvent } = hook.result.current
+      onEvent({
+        seq: 11,
+        type: 'user_message',
+        content: 'now the tests',
+        turnId: 't2',
+        messageId: 'msg_2',
+      })
+      onEvent({
+        seq: 12,
+        type: 'chunk',
+        content: 'They pass.',
+        turnId: 't2',
+        replyId: 'msg_2',
+      })
+      onEvent({
+        seq: 13,
+        type: 'done',
+        turnId: 't2',
+        turnEnd: ended,
+        replyId: 'msg_2',
+      })
+      onEvent({ seq: 14, type: 'history_changed' })
+    })
+    expect(effects).toContainEqual({ type: 'refetch' })
+    const live = ids(hook.result.current.transcript)
+    expect(live).toEqual(['u:msg_1', 'a:msg_1', 'u:msg_2', 'a:msg_2'])
+
+    // The turn sits elsewhere in the history read again, where its place alone would rename it.
+    hook.rerender({
+      detail: {
+        status: 'idle',
+        lastSeq: 14,
+        history: [
+          { kind: 'compaction', text: '# Summary' },
+          {
+            kind: 'user',
+            text: 'now the tests',
+            messageId: 'msg_2',
+            replyId: 'msg_2',
+          },
+          { kind: 'assistant', text: 'They pass.', replyId: 'msg_2' },
+          { kind: 'turn_end', turnEnd: ended, replyId: 'msg_2' },
+        ],
+      },
+    })
+    expect(ids(hook.result.current.transcript)).toEqual(live.slice(2))
+  })
+
+  it('keeps the name of the reply a line after a typed command opened, across a read after a compaction', () => {
+    const hook = renderHook(
+      ({ detail }) =>
+        usePwCodeTranscript({
+          detail,
+          send: async () => ({ turnId: 't1' }),
+          onEffect: () => {},
+        }),
+      {
+        initialProps: {
+          detail: {
+            status: 'idle',
+            history: [],
+            lastSeq: 0,
+          } as PwCodeSessionDetail,
+        },
+      }
+    )
+    act(() => {
+      const { onEvent } = hook.result.current
+      onEvent({
+        seq: 1,
+        type: 'user_message',
+        content: 'ship',
+        turnId: 't1',
+        messageId: 'msg_1',
+      })
+      onEvent({
+        seq: 2,
+        type: 'chunk',
+        content: 'shipped',
+        turnId: 't1',
+        replyId: 'msg_1',
+      })
+      onEvent({
+        seq: 3,
+        type: 'done',
+        turnId: 't1',
+        turnEnd: ended,
+        replyId: 'msg_1',
+      })
+      onEvent({ seq: 4, type: 'history_changed' })
+    })
+    const compacted: PwCodeHistoryItem[] = [
+      { kind: 'compaction', text: '# Summary' },
+      { kind: 'goal_view', toolName: '/goal', text: 'Goal: ship' },
+      { kind: 'notice', text: 'Goal: started', replyId: 'r2' },
+    ]
+    hook.rerender({
+      detail: { status: 'idle', lastSeq: 4, history: compacted },
+    })
+    act(() => {
+      const { onEvent } = hook.result.current
+      onEvent({ seq: 5, type: 'turn_start', turnId: 't2' })
+      onEvent({
+        seq: 6,
+        type: 'chunk',
+        content: 'step one',
+        turnId: 't2',
+        replyId: 'r2',
+      })
+      onEvent({
+        seq: 7,
+        type: 'done',
+        turnId: 't2',
+        turnEnd: ended,
+        replyId: 'r2',
+      })
+    })
+    const live = ids(hook.result.current.transcript)
+    expect(live).toEqual(['h-u-1', 'a:r2'])
+
+    hook.rerender({
+      detail: {
+        status: 'idle',
+        lastSeq: 7,
+        history: [
+          ...compacted,
+          { kind: 'assistant', text: 'step one', replyId: 'r2' },
+          { kind: 'turn_end', turnEnd: ended, replyId: 'r2' },
+        ],
+      },
+    })
+    expect(ids(hook.result.current.transcript)).toEqual(live)
   })
 })
 
