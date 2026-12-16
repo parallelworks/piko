@@ -76,6 +76,22 @@ describe('usePwCodeHostStrings', () => {
     expect(s.composer.earlierPrompts).toBe('Earlier prompts')
     expect(s.claudeSignIn.codePlaceholder).toBe('Paste the code here')
     expect(s.claudeSignIn.keys.enter).toBe('Return')
+    expect(s.sentMessage.actionsTitle).toBe('Message')
+    expect(s.agentComposer.notLoaded.placeholder).toBe(
+      "This agent can't take messages now"
+    )
+    expect(s.lastLeft.loading).toBe('As you left it. Loading the latest…')
+    expect(s.lastLeft.answerLater).toBe(
+      'You can answer once the latest has loaded.'
+    )
+    expect(s.sandboxSources.addFailed('docs')).toBe("Couldn't add docs.")
+  })
+
+  it("leaves a sent message's Copy, Copied and Cancel to ui's words", () => {
+    const { sentMessage } = inLocale('en', usePwCodeHostStrings)
+    for (const word of ['copy', 'copied', 'cancel']) {
+      expect(sentMessage).not.toHaveProperty(word)
+    }
   })
 
   it("says it in the reader's language", () => {
