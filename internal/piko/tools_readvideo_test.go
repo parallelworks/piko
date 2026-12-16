@@ -67,9 +67,37 @@ func TestPlanVideoFrames(t *testing.T) {
 
 func TestVideoClock(t *testing.T) {
 	for seconds, want := range map[float64]string{-5: "0:00.0", 0: "0:00.0", 4.25: "0:04.3", 61.5: "1:01.5", 3600: "1:00:00.0", 3725.4: "1:02:05.4"} {
-		if got := videoClock(seconds); got != want {
-			t.Errorf("videoClock(%v) = %q, want %q", seconds, got, want)
+		if got := videoClock(seconds, 1); got != want {
+			t.Errorf("videoClock(%v, 1) = %q, want %q", seconds, got, want)
 		}
+	}
+	for seconds, want := range map[float64]string{2.1: "0:02.10", 2.15: "0:02.15", 59.999: "1:00.00", 3725.05: "1:02:05.05"} {
+		if got := videoClock(seconds, 2); got != want {
+			t.Errorf("videoClock(%v, 2) = %q, want %q", seconds, got, want)
+		}
+	}
+}
+
+func TestPickVideoFrames(t *testing.T) {
+	cases := []struct {
+		name          string
+		times, starts []float64
+		picked        []float64
+		repeats       int
+	}{
+		{name: "the frame showing, not the next", times: []float64{0.5, 1.5, 2.5, 3.5}, starts: []float64{0, 0.2, 2, 3}, picked: []float64{0.2, 2, 3}, repeats: 1},
+		{name: "a frame starting at the time", times: []float64{1}, starts: []float64{0, 1, 2}, picked: []float64{1}},
+		{name: "before the first frame, the first", times: []float64{0.01, 0.5}, starts: []float64{0.05, 0.1}, picked: []float64{0.05, 0.1}},
+		{name: "past the last frame, the last", times: []float64{4.95, 4.99}, starts: []float64{4.8, 4.9}, picked: []float64{4.9}, repeats: 1},
+		{name: "no frames", times: []float64{1}, picked: nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			picked, repeats := pickVideoFrames(c.times, c.starts)
+			if !slices.Equal(picked, c.picked) || repeats != c.repeats {
+				t.Fatalf("picked %v with %d repeats, want %v with %d", picked, repeats, c.picked, c.repeats)
+			}
+		})
 	}
 }
 
@@ -91,6 +119,8 @@ func TestParseVideoProbe(t *testing.T) {
 			err: "no video stream"},
 		{name: "the picture's length ahead of the sound's", out: `{"streams":[{"codec_type":"video","width":64,"height":48,"duration":"2.0"},{"codec_type":"audio","duration":"5.0"}],"format":{"duration":"5.0","start_time":"1.4"}}`,
 			want: videoProbe{duration: 2, start: 1.4, width: 64, height: 48, audio: true}},
+		{name: "Matroska's stream length tag", out: `{"streams":[{"codec_type":"video","width":64,"height":48,"tags":{"DURATION":"00:01:02.500000000"}},{"codec_type":"audio","tags":{"DURATION":"00:01:05.000000000"}}],"format":{"duration":"65.0"}}`,
+			want: videoProbe{duration: 62.5, width: 64, height: 48, audio: true}},
 		{name: "no length", out: `{"streams":[{"codec_type":"video","width":64,"height":48}],"format":{}}`, err: "length can't be read"},
 	}
 	for _, c := range cases {
@@ -152,8 +182,8 @@ func TestReadVideoReturnsFrames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Each frame is the first at or after its time, labelled with the time it shows: the clip has one every 0.1 s.
-	if len(res.Images) != 4 || !strings.Contains(res.Text, "Frames from 0:01.0 to 0:02.0, 4 a second") || !strings.Contains(res.Text, "Frame 1 at 0:01.2") {
+	// Each frame is the one showing at its time, labelled with the time it starts: the clip has one every 0.1 s.
+	if len(res.Images) != 4 || !strings.Contains(res.Text, "Frames from 0:01.0 to 0:02.0, 4 a second") || !strings.Contains(res.Text, "Frame 1 at 0:01.1") {
 		t.Fatalf("want 4 frames of the second second, got %d:\n%s", len(res.Images), res.Text)
 	}
 	for _, frame := range res.Images {
@@ -190,20 +220,58 @@ func writeVideo(t *testing.T, tool *ReadVideoTool, ws, name string, args ...stri
 	return path
 }
 
-func TestReadVideoPastTheLastFrame(t *testing.T) {
+func TestReadVideoHoldsTheLastFrameToTheEnd(t *testing.T) {
 	tool, _ := videoTool(t)
 	res, err := tool.ExecuteResult(t.Context(), json.RawMessage(`{"path":"clip.mp4","start":4,"end":5,"fps":20}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The clip's frames come every 0.1 s, so twenty times a second asks for most of them twice, and its last frame is at 4.9 s.
-	for _, want := range []string{"Frame 1 at 0:04.1", "had no new frame", "No frame could be read at"} {
+	// The clip has a frame every 0.1 s, the last at 4.9 s, so twenty times a second falls on each of them twice.
+	for _, want := range []string{"Frame 1 at 0:04.00", "Frame 10 at 0:04.90", "10 of the times asked for still showed a frame listed before it"} {
 		if !strings.Contains(res.Text, want) {
 			t.Errorf("text lacks %q:\n%s", want, res.Text)
 		}
 	}
-	if len(res.Images) < 5 || len(res.Images) > 10 {
-		t.Errorf("want one image for each of the clip's frames in the last second, got %d:\n%s", len(res.Images), res.Text)
+	if len(res.Images) != 10 {
+		t.Errorf("want each of the last second's 10 frames once, got %d:\n%s", len(res.Images), res.Text)
+	}
+}
+
+// A screen recording stores a frame only when the screen changes, so a frame can show for seconds.
+func TestReadVideoShowsHeldFrames(t *testing.T) {
+	tool, ws := videoTool(t)
+	writeVideo(t, tool, ws, "held.mkv", "-f", "lavfi", "-i", "testsrc=duration=4:size=64x48:rate=1",
+		"-vf", `settb=1/1000,setpts='if(eq(N\,1)\,200\,N*1000)'`, "-fps_mode", "passthrough", "-enc_time_base", "1/1000", "-c:v", "mpeg4", "-f", "matroska", "pipe:1")
+	res, err := tool.ExecuteResult(t.Context(), json.RawMessage(`{"path":"held.mkv"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Frames start at 0, 0.2, 2 and 3 s; the frame from 0.2 s shows at 0.5 s and 1.5 s.
+	for _, want := range []string{"Frame 1 at 0:00.2", "Frame 2 at 0:02.0", "Frame 3 at 0:03.0", "1 of the times asked for"} {
+		if !strings.Contains(res.Text, want) {
+			t.Errorf("text lacks %q:\n%s", want, res.Text)
+		}
+	}
+	if len(res.Images) != 3 {
+		t.Errorf("want 3 frames, got %d:\n%s", len(res.Images), res.Text)
+	}
+}
+
+// Matroska stores no length for each stream but a tag, and sound can run on past the last frame.
+func TestReadVideoPlansAgainstThePicture(t *testing.T) {
+	tool, ws := videoTool(t)
+	// Written to a file, not a pipe: Matroska stores the lengths only where it can seek back.
+	cmd := exec.CommandContext(t.Context(), tool.ffmpeg, "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=duration=2:size=64x48:rate=10",
+		"-f", "lavfi", "-i", "sine=duration=5", "-c:v", "mpeg4", "-c:a", "aac", filepath.Join(ws, "long-sound.mkv"))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("make long-sound.mkv: %v\n%s", err, out)
+	}
+	res, err := tool.ExecuteResult(t.Context(), json.RawMessage(`{"path":"long-sound.mkv"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Images) != 2 || !strings.Contains(res.Text, "long-sound.mkv is 0:02.0 long") {
+		t.Fatalf("want the picture's 2 seconds, got %d frames:\n%s", len(res.Images), res.Text)
 	}
 }
 

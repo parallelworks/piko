@@ -46,7 +46,8 @@ var videoCodecs = strings.Join([]string{
 	"aac", "aac_fixed", "aac_latm", "opus", "libopus", "vorbis", "libvorbis", "mp3", "mp3float", "mp2", "mp2float", "ac3", "ac3_fixed",
 	"eac3", "flac", "alac", "amrnb", "amrwb", "libopencore_amrnb", "libopencore_amrwb", "wmav1", "wmav2", "adpcm_ima_qt",
 	"pcm_s16le", "pcm_s16be", "pcm_s24le", "pcm_s24be", "pcm_s32le", "pcm_s32be", "pcm_f32le", "pcm_f32be", "pcm_u8", "pcm_mulaw", "pcm_alaw",
-	"mov_text", "subrip", "webvtt", "ass", "ssa",
+	"pcm_bluray", "pcm_dvd", "adpcm_ms", "adpcm_ima_wav", "dca", "truehd", "wmapro", "dvvideo",
+	"mov_text", "subrip", "webvtt", "ass", "ssa", "pgssub", "dvdsub", "dvbsub", "cc_dec",
 }, ",")
 
 // videoRuns caps the ffmpeg and ffprobe processes all ReadVideo calls run at once, as each decodes on every core.
@@ -181,20 +182,32 @@ func (t *ReadVideoTool) ExecuteResult(ctx context.Context, rawArgs json.RawMessa
 		return TextResult("Error: " + note), nil
 	}
 
+	starts, err := read.frameStarts(readCtx, probe, stretch.start, stretch.end)
+	if err != nil {
+		if slow, stopped := t.stopped(ctx, readCtx, args.Path); stopped != nil || slow != "" {
+			return TextResult(slow), stopped
+		}
+		return TextResult(fmt.Sprintf("Error: ReadVideo could not read the frames of %s: %s", args.Path, err)), nil
+	}
+	picked, repeats := pickVideoFrames(stretch.times, starts)
+	if len(picked) == 0 {
+		return TextResult(fmt.Sprintf("Error: %s has no frame from %s to %s", args.Path, videoClock(stretch.start, 1), videoClock(stretch.end, 1))), nil
+	}
+
 	size := videoFrameSize
 	if args.Size != nil {
 		size = min(max(*args.Size, videoFrameSizeMin), videoFrameSizeMax)
 	}
-	frames := make([]videoFrame, len(stretch.times))
+	frames := make([]videoFrame, len(picked))
 	var wg sync.WaitGroup
-	for i, at := range stretch.times {
+	for i, at := range picked {
 		wg.Go(func() { frames[i] = read.frame(readCtx, at, size) })
 	}
 	wg.Wait()
 	if slow, stopped := t.stopped(ctx, readCtx, args.Path); stopped != nil || slow != "" {
 		return TextResult(slow), stopped
 	}
-	return videoResult(args.Path, probe, stretch, frames, note), nil
+	return videoResult(args.Path, probe, stretch, frames, repeats, note), nil
 }
 
 // stopped is the turn's own cancellation, or the words for a read that ran past its time.
@@ -208,41 +221,39 @@ func (t *ReadVideoTool) stopped(turn, read context.Context, path string) (slow s
 	return "", nil
 }
 
-// videoResult lists the frames read, each at the time it shows, with the images in the same order. A time with no
-// new frame of its own, as when a screen recording holds still, adds none.
-func videoResult(shown string, probe videoProbe, stretch videoStretch, frames []videoFrame, note string) ToolResult {
+// videoResult lists the frames read, each at the time it starts showing, with the images in the same order.
+func videoResult(shown string, probe videoProbe, stretch videoStretch, frames []videoFrame, repeats int, note string) ToolResult {
+	// Past ten frames a second, tenths no longer tell neighbouring frames apart.
+	digits := 1
+	if stretch.rate > 10 {
+		digits = 2
+	}
 	var text strings.Builder
-	fmt.Fprintf(&text, "%s is %s long, %d×%d", shown, videoClock(probe.duration), probe.width, probe.height)
+	fmt.Fprintf(&text, "%s is %s long, %d×%d", shown, videoClock(probe.duration, 1), probe.width, probe.height)
 	if probe.audio {
 		text.WriteString(", with sound this tool can't play")
 	}
-	fmt.Fprintf(&text, ". Frames from %s to %s, %s a second, attached below in order:\n", videoClock(stretch.start), videoClock(stretch.end), strconv.FormatFloat(stretch.rate, 'g', 3, 64))
+	fmt.Fprintf(&text, ". Frames from %s to %s, %s a second, attached below in order:\n", videoClock(stretch.start, 1), videoClock(stretch.end, 1), strconv.FormatFloat(stretch.rate, 'g', 3, 64))
 	var images []ImageAttachment
-	var last float64
-	var repeats int
 	var missing []string
 	failure := ""
-	for i, f := range frames {
-		switch {
-		case f.data == nil:
-			missing = append(missing, videoClock(stretch.times[i]))
+	for _, f := range frames {
+		if f.data == nil {
+			missing = append(missing, videoClock(f.at, digits))
 			failure = cmp.Or(failure, f.failure)
-		case len(images) > 0 && math.Abs(f.at-last) < 0.0005:
-			repeats++
-		default:
-			images = append(images, ImageAttachment{Mime: "image/jpeg", Data: f.data})
-			last = f.at
-			fmt.Fprintf(&text, "Frame %d at %s\n", len(images), videoClock(f.at))
+			continue
 		}
+		images = append(images, ImageAttachment{Mime: "image/jpeg", Data: f.data})
+		fmt.Fprintf(&text, "Frame %d at %s\n", len(images), videoClock(f.at, digits))
 	}
 	if len(images) == 0 {
 		return TextResult(fmt.Sprintf("Error: ReadVideo could not decode %s: %s", shown, failure))
 	}
 	if repeats > 0 {
-		fmt.Fprintf(&text, "%d of the times asked for had no new frame, as the video doesn't change there.\n", repeats)
+		fmt.Fprintf(&text, "%d of the times asked for still showed a frame listed before it, as the video has no new frame there.\n", repeats)
 	}
 	if len(missing) > 0 {
-		fmt.Fprintf(&text, "No frame could be read at %s.\n", strings.Join(missing, ", "))
+		fmt.Fprintf(&text, "The frames at %s could not be decoded.\n", strings.Join(missing, ", "))
 	}
 	if note != "" {
 		text.WriteString(note + "\n")
@@ -269,7 +280,7 @@ var errVideoLength = errors.New("its length can't be read")
 func (r videoRead) probe(ctx context.Context) (videoProbe, error) {
 	out, log, err := r.run(ctx, r.tool.ffprobe, func(input string) []string {
 		return []string{"-v", "level+error", "-protocol_whitelist", "file", "-format_whitelist", videoFormats, "-codec_whitelist", videoCodecs,
-			"-show_entries", "format=duration,start_time:stream=codec_type,width,height,duration:stream_disposition=attached_pic:stream_side_data=rotation", "-of", "json", input}
+			"-show_entries", "format=duration,start_time:stream=codec_type,width,height,duration:stream_disposition=attached_pic:stream_side_data=rotation:stream_tags=DURATION", "-of", "json", input}
 	})
 	if err != nil {
 		return videoProbe{}, errors.New(r.failure(log, err))
@@ -314,6 +325,7 @@ func parseVideoProbe(out []byte) (videoProbe, error) {
 			SideData []struct {
 				Rotation float64 `json:"rotation"`
 			} `json:"side_data_list"`
+			Tags map[string]string `json:"tags"`
 		} `json:"streams"`
 		Format struct {
 			Duration  string `json:"duration"`
@@ -331,6 +343,9 @@ func parseVideoProbe(out []byte) (videoProbe, error) {
 			probe.audio = true
 		case s.CodecType == "video" && s.Disposition.AttachedPic == 0 && probe.width == 0:
 			probe.width, probe.height, streamDuration = s.Width, s.Height, s.Duration
+			if streamDuration == "" || streamDuration == "N/A" {
+				streamDuration = tagSeconds(s.Tags)
+			}
 			// A phone held upright stores its frames sideways and says to turn them, which ffmpeg does as it decodes.
 			for _, d := range s.SideData {
 				if math.Mod(math.Abs(d.Rotation), 180) == 90 {
@@ -355,34 +370,97 @@ func parseVideoProbe(out []byte) (videoProbe, error) {
 	return probe, errVideoLength
 }
 
+// tagSeconds is a stream's DURATION tag, as Matroska stores each stream's length, in seconds; "" when it has none.
+func tagSeconds(tags map[string]string) string {
+	for key, value := range tags {
+		if !strings.EqualFold(key, "DURATION") && !strings.HasPrefix(strings.ToUpper(key), "DURATION-") {
+			continue
+		}
+		parts := strings.Split(value, ":")
+		if len(parts) != 3 {
+			continue
+		}
+		hours, errH := strconv.Atoi(parts[0])
+		minutes, errM := strconv.Atoi(parts[1])
+		seconds, errS := strconv.ParseFloat(parts[2], 64)
+		if errH == nil && errM == nil && errS == nil {
+			return strconv.FormatFloat(float64(hours*3600+minutes*60)+seconds, 'f', -1, 64)
+		}
+	}
+	return ""
+}
+
+// frameStarts are the times the video's frames from start to end begin, from its packets, without decoding. The read
+// begins at the keyframe before start, so the frame already showing at start is among them; it runs a second past
+// end, as frames are stored in decoding order, not the order they show in.
+func (r videoRead) frameStarts(ctx context.Context, probe videoProbe, start, end float64) ([]float64, error) {
+	interval := strconv.FormatFloat(start+probe.start, 'f', 6, 64) + "%" + strconv.FormatFloat(end+probe.start+1, 'f', 6, 64)
+	out, log, err := r.run(ctx, r.tool.ffprobe, func(input string) []string {
+		return []string{"-v", "level+error", "-protocol_whitelist", "file", "-format_whitelist", videoFormats, "-codec_whitelist", videoCodecs,
+			"-select_streams", "v:0", "-read_intervals", interval, "-show_entries", "packet=pts_time,dts_time", "-of", "csv=p=0", input}
+	})
+	if err != nil {
+		return nil, errors.New(r.failure(log, err))
+	}
+	var starts []float64
+	for line := range strings.Lines(string(out)) {
+		pts, dts, _ := strings.Cut(strings.TrimSpace(line), ",")
+		at, err := strconv.ParseFloat(pts, 64)
+		if err != nil {
+			at, err = strconv.ParseFloat(dts, 64)
+		}
+		if err == nil {
+			starts = append(starts, at-probe.start)
+		}
+	}
+	slices.Sort(starts)
+	return slices.Compact(starts), nil
+}
+
+// pickVideoFrames is the frame showing at each time: the last to start at or before it, or the first after it where
+// none starts before. Each frame comes once; repeats counts the times that fell on a frame already picked.
+func pickVideoFrames(times, starts []float64) (picked []float64, repeats int) {
+	for _, t := range times {
+		i, _ := slices.BinarySearch(starts, t+1e-6)
+		var at float64
+		switch {
+		case i > 0:
+			at = starts[i-1]
+		case len(starts) > 0:
+			at = starts[0]
+		default:
+			continue
+		}
+		if len(picked) > 0 && picked[len(picked)-1] == at {
+			repeats++
+			continue
+		}
+		picked = append(picked, at)
+	}
+	return picked, repeats
+}
+
 type videoFrame struct {
 	at      float64
 	data    []byte
 	failure string
 }
 
-// frame is the first frame at or after a time, as a JPEG whose longest side is at most size, and the time it shows.
+// frame is the frame that starts at a time, as a JPEG whose longest side is at most size. ffmpeg seeks to the first
+// frame at or after the time it is given, so it is given a moment before, as the start read from the packets is rounded.
 func (r videoRead) frame(ctx context.Context, at float64, size int) videoFrame {
-	filters := fmt.Sprintf("showinfo,scale=w='min(%d,iw)':h='min(%d,ih)':force_original_aspect_ratio=decrease:out_range=full,format=yuvj420p", size, size)
+	filters := fmt.Sprintf("scale=w='min(%d,iw)':h='min(%d,ih)':force_original_aspect_ratio=decrease:out_range=full,format=yuvj420p", size, size)
 	out, log, err := r.run(ctx, r.tool.ffmpeg, func(input string) []string {
-		return []string{"-nostdin", "-hide_banner", "-loglevel", "level+info",
+		return []string{"-nostdin", "-hide_banner", "-loglevel", "level+error",
 			"-protocol_whitelist", "file", "-format_whitelist", videoFormats, "-codec_whitelist", videoCodecs,
-			"-ss", strconv.FormatFloat(at, 'f', 3, 64), "-i", input,
+			"-ss", strconv.FormatFloat(max(at-0.0005, 0), 'f', 6, 64), "-i", input,
 			"-frames:v", "1", "-an", "-sn", "-dn", "-vf", filters, "-c:v", "mjpeg", "-q:v", "4", "-f", "image2pipe", "pipe:1"}
 	})
 	if err != nil || len(out) == 0 {
-		return videoFrame{failure: r.failure(log, err)}
-	}
-	// Seeking starts the frame's clock at the time asked for, so its own time is the time asked for plus its offset.
-	if m := firstShownFrame.FindStringSubmatch(log); m != nil {
-		if offset, err := strconv.ParseFloat(m[1], 64); err == nil && offset >= 0 {
-			at += offset
-		}
+		return videoFrame{at: at, failure: r.failure(log, err)}
 	}
 	return videoFrame{at: at, data: out}
 }
-
-var firstShownFrame = regexp.MustCompile(`Parsed_showinfo_\d+ @ [^\]]*\] \[info\] n: *0 .*?pts_time:(-?[0-9.]+)`)
 
 // run runs ffmpeg or ffprobe on the video, returning its output and its log. It reads the video through a descriptor
 // opened as ReadFile opens a file, and only while it is still the file the call was allowed to read, so a link swapped
@@ -471,10 +549,10 @@ func planVideoFrames(args readVideoArgs, duration float64) (videoStretch, string
 	}
 	if s.end > duration {
 		s.end = duration
-		notes = append(notes, fmt.Sprintf("The video ends at %s.", videoClock(duration)))
+		notes = append(notes, fmt.Sprintf("The video ends at %s.", videoClock(duration, 1)))
 	}
 	if s.start >= s.end {
-		return videoStretch{}, fmt.Sprintf("the stretch asked for holds no frames; start must come before end, inside the video, which is %s long", videoClock(duration))
+		return videoStretch{}, fmt.Sprintf("the stretch asked for holds no frames; start must come before end, inside the video, which is %s long", videoClock(duration, 1))
 	}
 	span := s.end - s.start
 	frames := min(float64(videoFramesDefault), math.Ceil(span))
@@ -494,11 +572,12 @@ func planVideoFrames(args readVideoArgs, duration float64) (videoStretch, string
 	return s, strings.Join(notes, " ")
 }
 
-// videoClock is a time in a video as m:ss.s, or h:mm:ss.s past an hour.
-func videoClock(seconds float64) string {
-	tenths := int(math.Round(max(seconds, 0) * 10))
-	clock := fmt.Sprintf("%02d.%d", tenths/10%60, tenths%10)
-	minutes := tenths / 600
+// videoClock is a time in a video as m:ss with digits places of a second, or h:mm:ss past an hour.
+func videoClock(seconds float64, digits int) string {
+	scale := int(math.Pow10(digits))
+	parts := int(math.Round(max(seconds, 0) * float64(scale)))
+	clock := fmt.Sprintf("%02d.%0*d", parts/scale%60, digits, parts%scale)
+	minutes := parts / scale / 60
 	if minutes < 60 {
 		return fmt.Sprintf("%d:%s", minutes, clock)
 	}
