@@ -885,6 +885,48 @@ func TestRecordingDownloadsUnderASafeName(t *testing.T) {
 	}
 }
 
+func TestRecordingDownloadsOnlyWhereTheModeLetsPikoWrite(t *testing.T) {
+	cases := []struct {
+		mode permissions.Mode
+		want string
+		sent int
+	}{
+		{permissions.ModePlan, "Error: BrowserRecord can't download a file in plan mode", 0},
+		{permissions.ModeReadOnly, "Error: BrowserRecord can't download a file in read-only mode", 0},
+		{permissions.ModeAcceptEdits, "Downloaded the GIF.", 1},
+	}
+	for _, tc := range cases {
+		rig, x := newBrowserRig(t, tc.mode, func(map[string]any) map[string]any {
+			return map[string]any{"result": "Downloaded the GIF."}
+		})
+		out, err := rig.run(t, "BrowserRecord", `{"action":"export","download":true}`)
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, out, tc.mode)
+		assert.Empty(t, rig.prompts, tc.mode)
+		assert.Len(t, x.messages("tool_use"), tc.sent, tc.mode)
+	}
+}
+
+func TestPlanModeRecordsAndSavesTheGIF(t *testing.T) {
+	rig, x := newBrowserRig(t, permissions.ModePlan, func(map[string]any) map[string]any {
+		return map[string]any{"result": "Recording."}
+	})
+	for _, input := range []string{`{"action":"start"}`, `{"action":"export"}`} {
+		out, err := rig.run(t, "BrowserRecord", input)
+		require.NoError(t, err)
+		assert.Equal(t, "Recording.", out, input)
+	}
+	assert.Len(t, x.messages("tool_use"), 2)
+	assert.Empty(t, rig.prompts)
+}
+
+func TestDownloadFieldOnAnotherToolKeepsItsPrompt(t *testing.T) {
+	rig, _ := readRig(t, permissions.ModeAcceptEdits, "Clicked.")
+	_, err := rig.run(t, "BrowserClick", `{"tabId":5,"coordinate":[10,20],"download":true}`)
+	require.NoError(t, err)
+	assert.Len(t, rig.prompts, 1)
+}
+
 func TestDeniedUploadAsksToReadNoFile(t *testing.T) {
 	for mode, want := range map[permissions.Mode]string{
 		permissions.ModePlan:     "BrowserUpload is not available in plan mode",
