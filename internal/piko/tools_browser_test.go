@@ -1,12 +1,18 @@
 package piko
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
+	"image"
+	imagepng "image/png"
 	"io"
 	"maps"
+	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -103,7 +109,9 @@ type prompt struct{ tool, command, reason string }
 // browserRig runs the browser tools of one session, as the session "s1", against an extension.
 type browserRig struct {
 	agent   *Agent
+	host    browserHost
 	engine  *permissions.Engine
+	outputs *ToolRegistry
 	prompts []prompt
 	answer  func(prompt) ConfirmResult
 	review  reviewFunc
@@ -113,10 +121,13 @@ func newBrowserRig(t *testing.T, mode permissions.Mode, reply func(call map[stri
 	t.Helper()
 	x, client := startExtension(t, reply)
 	engine := permissions.NewEngine(mode, nil)
+	agent := &Agent{engine: engine, sessionId: "s1", browser: &browserSession{service: &browserService{client: client, register: func() error { return nil }}}}
 	rig := &browserRig{
-		agent:  &Agent{engine: engine, sessionId: "s1", browser: &browserSession{service: &browserService{client: client, register: func() error { return nil }}}},
-		engine: engine,
-		answer: func(prompt) ConfirmResult { return ConfirmResult{Allowed: true} },
+		agent:   agent,
+		host:    agent,
+		engine:  engine,
+		outputs: &ToolRegistry{toolOutputDir: t.TempDir()},
+		answer:  func(prompt) ConfirmResult { return ConfirmResult{Allowed: true} },
 	}
 	return rig, x
 }
@@ -125,16 +136,16 @@ func newBrowserRig(t *testing.T, mode permissions.Mode, reply func(call map[stri
 func (r *browserRig) run(t *testing.T, tool string, input string) (string, error) {
 	t.Helper()
 	out, err := r.execute(t, tool, input)
-	return shownToolResult(tool, out), err
+	return shownToolResult(tool, out.Text), err
 }
 
-func (r *browserRig) execute(t *testing.T, tool string, input string) (string, error) {
+func (r *browserRig) execute(t *testing.T, tool string, input string) (ToolResult, error) {
 	t.Helper()
 	i := slices.IndexFunc(browserToolSpecs, func(s browserToolSpec) bool { return s.name == tool })
 	require.GreaterOrEqual(t, i, 0, tool)
 	bt := &browserTool{
 		browserToolSpec: browserToolSpecs[i],
-		host:            r.agent,
+		host:            r.host,
 		engine:          r.engine,
 		review:          &autoReviewer{engine: r.engine, review: r.review},
 		confirm: func(_ context.Context, tool, command, reason string) ConfirmResult {
@@ -142,8 +153,21 @@ func (r *browserRig) execute(t *testing.T, tool string, input string) (string, e
 			r.prompts = append(r.prompts, p)
 			return r.answer(p)
 		},
+		save: r.outputs.writeToolOutput,
 	}
-	return bt.Execute(t.Context(), json.RawMessage(input))
+	return bt.ExecuteResult(t.Context(), json.RawMessage(input))
+}
+
+// stubFinder answers BrowserFind's small model call with answer, and keeps what it was asked.
+type stubFinder struct {
+	*Agent
+	answer string
+	asked  *[2]string
+}
+
+func (f stubFinder) findOnPage(_ context.Context, query, elements string) (string, error) {
+	*f.asked = [2]string{query, elements}
+	return f.answer, nil
 }
 
 func tabResult(id int, url, title string) map[string]any {
@@ -306,7 +330,7 @@ func TestPageWordsReachTheModelAsData(t *testing.T) {
 	for _, call := range []struct{ tool, input string }{{"BrowserOpen", `{"url":"https://example.com/"}`}, {"BrowserTabs", `{}`}} {
 		out, err := rig.execute(t, call.tool, call.input)
 		require.NoError(t, err)
-		_, fenced, ok := strings.Cut(out, untrustedContentGuide+"\n<"+untrustedContentTag+` id="`)
+		_, fenced, ok := strings.Cut(out.Text, untrustedContentGuide+"\n<"+untrustedContentTag+` id="`)
 		require.True(t, ok, out)
 		assert.Contains(t, fenced, title, call.tool)
 	}
@@ -356,4 +380,123 @@ func TestDenyRuleTheBrowserCantBlockRefusesEveryCall(t *testing.T) {
 	_, err := rig.run(t, "BrowserTabs", `{}`)
 	require.ErrorIs(t, err, errBrowserRulesTooBroad)
 	assert.Empty(t, x.messages("session"))
+}
+
+// readRig is a session that knows tab 5 on example.com, and whose extension answers each read with value.
+func readRig(t *testing.T, mode permissions.Mode, value any) (*browserRig, *extension) {
+	t.Helper()
+	rig, x := newBrowserRig(t, mode, func(call map[string]any) map[string]any {
+		if call["tool"] == "BrowserTabs" {
+			return map[string]any{"result": []map[string]any{{"tabId": 5, "url": "https://example.com/", "title": "Example", "active": true}}}
+		}
+		res := tabResult(5, "https://example.com/", "Example")
+		res["result"] = value
+		return res
+	})
+	_, err := rig.run(t, "BrowserTabs", `{}`)
+	require.NoError(t, err)
+	return rig, x
+}
+
+func TestFirstReadOfASiteAsksAndLaterReadsDont(t *testing.T) {
+	rig, x := readRig(t, permissions.ModeAcceptEdits, `- button "Buy" [e1]`)
+
+	out, err := rig.run(t, "BrowserSnapshot", `{"tabId":5,"filter":"interactive"}`)
+	require.NoError(t, err)
+	assert.Equal(t, "- button \"Buy\" [e1]\ntab 5: https://example.com/ \"Example\"", out)
+	assert.Equal(t, []prompt{{"BrowserSnapshot", "read the page in tab 5", "browser action on example.com"}}, rig.prompts)
+	calls := x.messages("tool_use")
+	assert.Equal(t, map[string]any{"tabId": float64(5), "filter": "interactive"}, calls[len(calls)-1]["input"])
+
+	for _, tool := range []string{"BrowserPageText", "BrowserConsole", "BrowserNetwork"} {
+		_, err := rig.run(t, tool, `{"tabId":5}`)
+		require.NoError(t, err, tool)
+	}
+	assert.Len(t, rig.prompts, 1, "a yes lets the session read the site")
+}
+
+func TestScreenshotReachesTheModelUnchangedAndCanBeSaved(t *testing.T) {
+	var png bytes.Buffer
+	require.NoError(t, imagepng.Encode(&png, image.NewRGBA(image.Rect(0, 0, 3, 2))))
+	rig, _ := readRig(t, permissions.ModeBypass, map[string]any{
+		"image": png.Bytes(),
+		"text":  "Screenshot of tab 5: 3×2 page pixels, one image pixel for each.",
+	})
+
+	res, err := rig.execute(t, "BrowserScreenshot", `{"tabId":5,"saveToDisk":true}`)
+	require.NoError(t, err)
+	require.Len(t, res.Images, 1)
+	assert.Equal(t, png.Bytes(), res.Images[0].Data, "a resize would move the coordinates that the text gives")
+	fenced, saved, ok := strings.Cut(res.Text, ">\nSaved to ")
+	require.True(t, ok, "piko's own note follows the page's words: %s", res.Text)
+	assert.Contains(t, fenced, "Screenshot of tab 5: 3×2 page pixels")
+	assert.True(t, strings.HasPrefix(filepath.Base(saved), "tool-screenshot-") && strings.HasSuffix(saved, ".png"), saved)
+	data, err := os.ReadFile(saved)
+	require.NoError(t, err)
+	assert.Equal(t, png.Bytes(), data)
+}
+
+func TestFindShowsOnlyElementsOnThePageWithWhyTheyMatch(t *testing.T) {
+	elements := "- button \"Buy\" [e1]\n- textbox \"Email\" [e2]\n- link \"Help\" [e3]"
+	rig, _ := readRig(t, permissions.ModeBypass, elements)
+	var asked [2]string
+	rig.host = stubFinder{Agent: rig.agent, asked: &asked, answer: "e2: takes the address\ne9: not on the page\ne2: again\ne1: buys"}
+
+	out, err := rig.run(t, "BrowserFind", `{"tabId":5,"query":"the email field"}`)
+	require.NoError(t, err)
+	assert.Equal(t, [2]string{"the email field", elements}, asked)
+	assert.Equal(t, "Elements that match \"the email field\":\n"+
+		"- textbox \"Email\" [e2]: takes the address\n"+
+		"- button \"Buy\" [e1]: buys\n"+
+		"tab 5: https://example.com/ \"Example\"", out)
+}
+
+func TestPickFoundReadsTheSmallModelsAnswer(t *testing.T) {
+	var many, answer strings.Builder
+	for i := range 25 {
+		fmt.Fprintf(&many, "- button \"%d\" [e%d]\n", i, i)
+		fmt.Fprintf(&answer, "e%d: %d\n", i, i)
+	}
+	for _, tc := range []struct {
+		name, elements, answer, want string
+	}{
+		{"formats", "- link \"A\" [e1]\n- link \"B\" [e2]", "- [e2] — second\n* e1 - first", "Elements that match \"q\":\n- link \"B\" [e2]: second\n- link \"A\" [e1]: first"},
+		{"none", "- link \"A\" [e1]", "none", "No element matches \"q\". Call BrowserSnapshot to read the page."},
+		{"only refs on the page", "- link \"A\" [e1]", "e7: made up", "No element matches \"q\". Call BrowserSnapshot to read the page."},
+		{"at most 20", many.String(), answer.String(), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := pickFound("q", tc.elements, tc.answer)
+			if tc.want == "" {
+				assert.Equal(t, maxFoundElements, strings.Count(got, "\n- "))
+				return
+			}
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestFindOnPageGivesTheSmallModelThePageAsData(t *testing.T) {
+	setTestHome(t)
+	bodies := make(chan string, 1)
+	a := usageTestAgent(t, NewSessionId(), sseHandler(func(body string) (int, string) {
+		bodies <- body
+		return http.StatusOK, sseText("e1: buys")
+	}))
+
+	answer, err := a.findOnPage(t.Context(), "the buy button", `- button "Buy" [e1]`)
+	require.NoError(t, err)
+	assert.Equal(t, "e1: buys", answer)
+	var request struct {
+		Messages []struct{ Role, Content string }
+	}
+	require.NoError(t, json.Unmarshal([]byte(<-bodies), &request))
+	require.Len(t, request.Messages, 2)
+	assert.Equal(t, browserFindPrompt, request.Messages[0].Content)
+	user := request.Messages[1].Content
+	assert.True(t, strings.HasPrefix(user, "<description>\nthe buy button\n</description>\n\n"+untrustedContentGuide), user)
+	assert.Contains(t, user, `- button "Buy" [e1]`)
+	session := resumeUsageTestAgent(t, a, a.sessionId)
+	require.Len(t, session.usageRecords, 1)
+	assert.Equal(t, "browser_find", session.usageRecords[0].Purpose)
 }
