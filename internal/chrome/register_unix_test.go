@@ -14,10 +14,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// userConfig points the user's config folder, where the browsers keep their data, at a new folder.
+// userConfig points the user's config folder, where the browsers keep their data, at a new folder. A browser's child
+// processes can still write there after it exits, so the folder's removal ignores errors.
 func userConfig(t *testing.T) string {
 	t.Helper()
-	home := t.TempDir()
+	home := shortDir(t)
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	config, err := os.UserConfigDir()
@@ -74,4 +75,12 @@ func TestRegisterRewritesTheLauncherOnlyWhenTheCommandChanges(t *testing.T) {
 	data, err := os.ReadFile(launcher)
 	require.NoError(t, err)
 	assert.Equal(t, "#!/bin/sh\nexec '/new/piko' 'chrome-host' \"$@\"\n", string(data))
+}
+
+// browserProfile is Chrome's user data folder, where Register puts the manifest for the browser to find.
+func browserProfile(t *testing.T) string {
+	t.Helper()
+	profile := filepath.Join(userConfig(t), browserDirs()[0])
+	require.NoError(t, os.MkdirAll(profile, 0o700))
+	return profile
 }

@@ -82,3 +82,34 @@ func deleteKeyTree(t *testing.T, path string) {
 	}
 	_ = registry.DeleteKey(registry.CURRENT_USER, path)
 }
+
+// browserProfile is Chrome's user data folder in a new %LocalAppData%, which makes Register name the manifest in
+// Chrome's registry key. The browser reads only the real key, so the test puts back what it held. A browser's child
+// processes can still write in the folder after it exits, so its removal ignores errors.
+func browserProfile(t *testing.T) string {
+	t.Helper()
+	local := shortDir(t)
+	t.Setenv("LocalAppData", local)
+	profile := filepath.Join(local, `Google\Chrome\User Data`)
+	require.NoError(t, os.MkdirAll(profile, 0o700))
+	path := softwareKey + `\Google\Chrome\NativeMessagingHosts\` + hostName
+	old, err := defaultValue(path)
+	t.Cleanup(func() {
+		if err == nil {
+			require.NoError(t, setDefaultValue(path, old))
+			return
+		}
+		deleteKeyTree(t, path)
+	})
+	return profile
+}
+
+func defaultValue(path string) (string, error) {
+	key, err := registry.OpenKey(registry.CURRENT_USER, path, registry.QUERY_VALUE)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = key.Close() }()
+	value, _, err := key.GetStringValue("")
+	return value, err
+}

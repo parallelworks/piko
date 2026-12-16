@@ -31,8 +31,22 @@ jobs:
         run: go test -v -p 2 -count=1 ./conpty
       - name: Test the Claude Code sign-in terminal
         run: go test -v -p 2 -count=1 -run 'TestLoginTerminalWindows' ./claudecode
-      - name: Test the browser helper's launcher, registry keys and socket
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 12.29.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.15.0
+          cache: pnpm
+      - name: Build the Chrome extension
+        run: |
+          pnpm i --frozen-lockfile
+          pnpm -F @parallelworks/piko-chrome-extension build
+      - name: Test the browser helper's launcher, registry keys and socket, with Chrome starting it
         run: go test -v -p 2 -count=1 ./internal/chrome
+        env:
+          PIKO_TEST_CHROME: C:\Program Files\Google\Chrome\Application\chrome.exe
+          PIKO_TEST_EXTENSION: ${{ github.workspace }}\packages\chrome-extension\dist
       # core never ran piko's whole suite on Windows; run it, without blocking, to find out what it needs.
       - name: Test everything else (informational)
         continue-on-error: true
