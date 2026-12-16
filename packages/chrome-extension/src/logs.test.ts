@@ -132,6 +132,39 @@ describe('Logs', () => {
     )
   })
 
+  it('names a log by the page that a move went to before piko watched the tab', () => {
+    const logs = new Logs()
+    logs.record(1, 'Page.frameNavigated', {
+      frame: { url: 'https://other.example/' },
+    })
+    logs.watch(1, 'example.com')
+    logs.record(1, 'Runtime.consoleAPICalled', {
+      type: 'log',
+      args: [{ value: 'from other' }],
+    })
+    expect(logs.console(1, 'example.com', {})).toBe(
+      'No console messages since piko began to watch tab 1 on example.com.'
+    )
+    expect(logs.console(1, 'other.example', {})).toBe('[log] from other')
+  })
+
+  it('hides secrets in the URLs that a message names', () => {
+    const logs = new Logs()
+    logs.watch(1, 'example.com')
+    logs.record(1, 'Runtime.exceptionThrown', {
+      exceptionDetails: {
+        text: 'Uncaught',
+        exception: {
+          description:
+            'Error: no\n    at https://example.com/app.js?sig=abc:1:2',
+        },
+      },
+    })
+    expect(logs.console(1, 'example.com', {})).toBe(
+      '[error] Error: no\n    at https://example.com/app.js?sig=REDACTED'
+    )
+  })
+
   it('refuses a pattern that is not a regular expression', () => {
     const logs = new Logs()
     expect(() => logs.console(1, 'example.com', { pattern: '(' })).toThrow(

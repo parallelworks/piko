@@ -60,8 +60,8 @@ chrome.alarms.onAlarm.addListener(alarm => {
 
 /** Hands a tab back to the user: no debugger, and no log of its page. */
 async function letGo(tabId: number): Promise<void> {
-  logs.forget(tabId)
   await detachDebugger(tabId)
+  logs.forget(tabId)
 }
 
 function callKey(msg: { client: number; id: string }): string {

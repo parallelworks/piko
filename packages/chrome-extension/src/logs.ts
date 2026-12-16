@@ -103,82 +103,18 @@ export class Logs {
   /** Records one DevTools event from a tab's page. */
   record(tabId: number, method: string, params: unknown): void {
     const log = this.tabs.get(tabId)
-    if (!log) {
+    // A move also starts a log: only attached tabs send events, and a log
+    // that watch started before the move would name the site it left.
+    if (method === 'Page.frameNavigated') {
+      const { frame } = params as { frame: { parentId?: string; url: string } }
+      const site = siteOf(frame.url)
+      if (!frame.parentId && site !== log?.site) {
+        this.tabs.set(tabId, emptyLog(site))
+      }
       return
     }
-    switch (method) {
-      case 'Page.frameNavigated': {
-        const { frame } = params as {
-          frame: { parentId?: string; url: string }
-        }
-        const site = siteOf(frame.url)
-        if (!frame.parentId && site !== log.site) {
-          this.tabs.set(tabId, emptyLog(site))
-        }
-        return
-      }
-      case 'Runtime.consoleAPICalled': {
-        const { type, args } = params as { type: string; args: RemoteObject[] }
-        addConsole(log, {
-          level: type,
-          text: args.map(remoteText).join(' '),
-        })
-        return
-      }
-      case 'Runtime.exceptionThrown': {
-        const { exceptionDetails: d } = params as {
-          exceptionDetails: { text: string; exception?: RemoteObject }
-        }
-        addConsole(log, {
-          level: 'error',
-          text: d.exception?.description ?? d.text,
-        })
-        return
-      }
-      case 'Log.entryAdded': {
-        const { entry: e } = params as {
-          entry: { level: string; text: string; url?: string }
-        }
-        addConsole(log, {
-          level: e.level,
-          text: e.url ? `${e.text} (${redactUrl(e.url)})` : e.text,
-        })
-        return
-      }
-      case 'Network.requestWillBeSent':
-        addRequest(
-          log,
-          params as {
-            requestId: string
-            request: { url: string; method: string }
-            type?: string
-            redirectResponse?: { status: number }
-          }
-        )
-        return
-      case 'Network.responseReceived': {
-        const { requestId, response } = params as {
-          requestId: string
-          response: { status: number }
-        }
-        const entry = log.requests.get(requestId)
-        if (entry) {
-          entry.status = response.status
-        }
-        return
-      }
-      case 'Network.loadingFailed': {
-        const { requestId, errorText, canceled } = params as {
-          requestId: string
-          errorText: string
-          canceled?: boolean
-        }
-        const entry = log.requests.get(requestId)
-        if (entry) {
-          entry.failed = canceled ? 'canceled' : errorText
-        }
-        return
-      }
+    if (log) {
+      addEvent(log, method, params)
     }
   }
 
@@ -239,6 +175,73 @@ function emptyLog(site: string | undefined): TabLog {
   return { site, console: [], network: [], requests: new Map() }
 }
 
+function addEvent(log: TabLog, method: string, params: unknown): void {
+  switch (method) {
+    case 'Runtime.consoleAPICalled': {
+      const { type, args } = params as { type: string; args: RemoteObject[] }
+      addConsole(log, {
+        level: type,
+        text: args.map(remoteText).join(' '),
+      })
+      return
+    }
+    case 'Runtime.exceptionThrown': {
+      const { exceptionDetails: d } = params as {
+        exceptionDetails: { text: string; exception?: RemoteObject }
+      }
+      addConsole(log, {
+        level: 'error',
+        text: d.exception?.description ?? d.text,
+      })
+      return
+    }
+    case 'Log.entryAdded': {
+      const { entry: e } = params as {
+        entry: { level: string; text: string; url?: string }
+      }
+      addConsole(log, {
+        level: e.level,
+        text: e.url ? `${e.text} (${redactUrl(e.url)})` : e.text,
+      })
+      return
+    }
+    case 'Network.requestWillBeSent':
+      addRequest(
+        log,
+        params as {
+          requestId: string
+          request: { url: string; method: string }
+          type?: string
+          redirectResponse?: { status: number }
+        }
+      )
+      return
+    case 'Network.responseReceived': {
+      const { requestId, response } = params as {
+        requestId: string
+        response: { status: number }
+      }
+      const entry = log.requests.get(requestId)
+      if (entry) {
+        entry.status = response.status
+      }
+      return
+    }
+    case 'Network.loadingFailed': {
+      const { requestId, errorText, canceled } = params as {
+        requestId: string
+        errorText: string
+        canceled?: boolean
+      }
+      const entry = log.requests.get(requestId)
+      if (entry) {
+        entry.failed = canceled ? 'canceled' : errorText
+      }
+      return
+    }
+  }
+}
+
 function addRequest(
   log: TabLog,
   p: {
@@ -269,8 +272,11 @@ function addRequest(
   }
 }
 
+const urlInText = /https?:\/\/[^\s"'<>()]+/g
+
 function addConsole(log: TabLog, entry: ConsoleEntry): void {
-  log.console.push({ ...entry, text: clip(entry.text, maxTextChars) })
+  const text = clip(entry.text, maxTextChars).replace(urlInText, redactUrl)
+  log.console.push({ ...entry, text })
   if (log.console.length > maxEntries) {
     log.console.shift()
   }
