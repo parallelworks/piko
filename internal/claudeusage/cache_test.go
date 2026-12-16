@@ -11,7 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/parallelworks/piko/claudecode"
+	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/serverapi"
 )
 

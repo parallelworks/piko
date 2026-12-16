@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/internal/permissions"
 )
 
 func planTool(t *testing.T, mode permissions.Mode, approve PlanApprovalFunc) (*ExitPlanModeTool, *Agent) {

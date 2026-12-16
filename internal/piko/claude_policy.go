@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/parallelworks/piko/claudecode"
 	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"

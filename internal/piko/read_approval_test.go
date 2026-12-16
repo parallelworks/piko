@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/internal/permissions"
 )
 
 type readApprovalResult struct {

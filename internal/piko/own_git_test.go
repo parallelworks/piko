@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/internal/permissions"
 )
 
 // plantedRepo is a repository whose config names programs git runs: an fsmonitor git status runs, and a gpg program git log runs to show a signed commit's signature. Each leaves a file named after it in marks when it runs.

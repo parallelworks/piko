@@ -4,8 +4,8 @@ import (
 	"cmp"
 	"strconv"
 
+	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/serverapi"
-	"github.com/parallelworks/piko/textutil"
 )
 
 // agentDecisionMsg is who answered a tool call's approval, or a review of it starting.

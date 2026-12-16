@@ -6,7 +6,7 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/parallelworks/piko/hooks"
+	"github.com/parallelworks/piko/internal/hooks"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/internal/permissions"
 )
 
 type preloadedSkill struct {

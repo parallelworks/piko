@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/internal/permissions"
 )
 
 // makeGitDir lays out what git takes for a repository: a HEAD naming a branch, beside objects and refs.

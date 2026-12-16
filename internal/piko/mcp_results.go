@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 
-	"github.com/parallelworks/piko/mcpclient"
+	"github.com/parallelworks/piko/internal/mcpclient"
 )
 
 type mcpResultTool struct {

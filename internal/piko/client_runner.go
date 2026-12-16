@@ -14,7 +14,7 @@ import (
 
 	"github.com/parallelworks/piko/host"
 	"github.com/parallelworks/piko/internal/inputhistory"
-	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 	"github.com/parallelworks/piko/tui"

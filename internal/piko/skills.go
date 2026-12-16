@@ -20,10 +20,10 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/builtinskills"
+	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/skillmeta"
-	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/settings"
-	"github.com/parallelworks/piko/textutil"
 )
 
 type SkillSource string

@@ -477,6 +477,7 @@ export function usePwCodeComposer({
   const branch = useBranch({
     conversation,
     forkSession,
+    holdDraft: api.holdBranchDraft,
     ready,
     supported: !!machineInfo?.branchMessages,
     onBranched,
