@@ -20,17 +20,20 @@ import (
 func TestAttachedFileName(t *testing.T) {
 	long := strings.Repeat("é", 150) + ".mov"
 	for name, want := range map[string]string{
-		"IMG_0042.MOV":                 "IMG_0042.MOV",
-		"../../etc/passwd":             "passwd",
-		`C:\Users\me\clip one.mov`:     "clip one.mov",
-		"":                             "file",
-		"..":                           "file",
-		" \t":                          "file",
-		"a\x00b\nc:d.txt":              "a_b_c_d.txt",
-		long:                           strings.Repeat("é", maxFileNameRunes-4) + ".mov",
-		"x." + strings.Repeat("y", 40): "x." + strings.Repeat("y", 40),
+		"IMG_0042.MOV":                   "IMG_0042.MOV",
+		"../../etc/passwd":               "passwd",
+		`C:\Users\me\clip one.mov`:       "clip one.mov",
+		"":                               "file",
+		"..":                             "file",
+		" \t":                            "file",
+		"a\x00b\nc:d.txt":                "a_b_c_d.txt",
+		long:                             strings.Repeat("é", maxFileNameRunes-4) + ".mov",
+		strings.Repeat("日", 90) + ".mov": strings.Repeat("日", (maxFileNameBytes-4)/3) + ".mov",
+		"x." + strings.Repeat("y", 40):   "x." + strings.Repeat("y", 40),
 	} {
-		assert.Equal(t, want, attachedFileName(name), "%q", name)
+		got := attachedFileName(name)
+		assert.Equal(t, want, got, "%q", name)
+		assert.LessOrEqual(t, len(got), maxFileNameBytes, "Linux refuses a name past 255 bytes")
 	}
 }
 

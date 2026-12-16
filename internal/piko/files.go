@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/parallelworks/foundation/problem"
 	"github.com/parallelworks/piko/appdirs"
@@ -20,6 +21,8 @@ import (
 const (
 	maxSessionFileBytes = 2 << 30
 	maxFileNameRunes    = 100
+	// maxFileNameBytes leaves room for the number in the 255 bytes Linux allows a name.
+	maxFileNameBytes = 200
 )
 
 var (
@@ -43,14 +46,22 @@ func attachedFileName(name string) string {
 		}
 		return r
 	}, strings.ToValidUTF8(name, "_"))
-	if runes := []rune(name); len(runes) > maxFileNameRunes {
-		ext := []rune(path.Ext(name))
-		if len(ext) > maxFileNameRunes/4 {
-			ext = nil
-		}
-		name = string(runes[:maxFileNameRunes-len(ext)]) + string(ext)
+	if utf8.RuneCountInString(name) <= maxFileNameRunes && len(name) <= maxFileNameBytes {
+		return name
 	}
-	return name
+	ext := path.Ext(name)
+	if utf8.RuneCountInString(ext) > maxFileNameRunes/4 {
+		ext = ""
+	}
+	stem := name[:len(name)-len(ext)]
+	runes, size, end := utf8.RuneCountInString(ext), len(ext), 0
+	for i, r := range stem {
+		if runes == maxFileNameRunes || size+utf8.RuneLen(r) > maxFileNameBytes {
+			break
+		}
+		runes, size, end = runes+1, size+utf8.RuneLen(r), i+utf8.RuneLen(r)
+	}
+	return stem[:end] + ext
 }
 
 // SaveFileAttachment streams body into the session's next numbered file, which the agent's tools read without asking.
