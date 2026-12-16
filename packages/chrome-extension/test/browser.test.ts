@@ -1055,6 +1055,51 @@ describe.skipIf(!CI && !existsSync(chromePath))(
       })
     })
 
+    it('stops pressing keys when the page leaves the site', async () => {
+      piko.send({
+        type: 'session',
+        client: 1,
+        session: 's5',
+        name: 's5',
+        state: 'working',
+      })
+      const on = { site: '127.0.0.1' }
+      const opened = await piko.tool(
+        's5',
+        'k1',
+        'BrowserOpen',
+        { url: `${site}/act.html` },
+        on
+      )
+      const tabId = opened.tab!.tabId
+      await piko.tool(
+        's5',
+        'k2',
+        'BrowserEval',
+        { code: "document.querySelector('a').focus()" },
+        { tabId, ...on }
+      )
+      const pressed = await piko.tool(
+        's5',
+        'k3',
+        'BrowserPressKey',
+        { keys: `Enter${' a'.repeat(300)}` },
+        { tabId, ...on }
+      )
+      expect(pressed).toMatchObject({
+        result: expect.stringMatching(
+          /^Pressed \d+ of 301 keys, then the tab left 127\.0\.0\.1\.$/
+        ),
+        moved: { tabId, host: 'localhost' },
+      })
+      piko.send({
+        type: 'session_end',
+        client: 1,
+        session: 's5',
+        reason: 'clear',
+      })
+    })
+
     it("sends Stop on the page's indicator to piko", async () => {
       const page = await devtools.attach(
         t => t.type === 'page' && t.url === `${site}/index.html`

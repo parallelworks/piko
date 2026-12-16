@@ -142,7 +142,10 @@ const tabTools: Record<string, TabTool> = {
   BrowserClick: { run: click, batch: true },
   BrowserHover: { run: hover, batch: true },
   BrowserType: { run: type, batch: true },
-  BrowserPressKey: { run: pressKeys, batch: true },
+  BrowserPressKey: {
+    run: (tabId, msg, _ctx, site) => pressKeys(tabId, msg, site),
+    batch: true,
+  },
   BrowserScroll: { run: scroll, batch: true },
   BrowserDrag: { run: drag, batch: true },
   BrowserFill: { run: fill, batch: true },

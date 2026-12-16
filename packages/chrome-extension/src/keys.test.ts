@@ -54,6 +54,17 @@ describe('parseKeys', () => {
     expect(parseKeys('cmd+a', false)[0]).not.toHaveProperty('commands')
   })
 
+  it("refuses every key that pastes the user's clipboard", () => {
+    for (const combo of ['ctrl+v', 'cmd+v', 'ctrl+shift+V', 'shift+Insert']) {
+      for (const mac of [true, false]) {
+        expect(() => parseKeys(`a ${combo}`, mac)).toThrow(
+          `${combo} pastes the user's clipboard`
+        )
+      }
+    }
+    expect(parseKeys('v shift+v ctrl+Insert', false)).toHaveLength(3)
+  })
+
   it('refuses a modifier or a key that it does not know', () => {
     expect(() => parseKeys('hyper+a', false)).toThrow(
       "hyper in hyper+a isn't ctrl, alt, shift or meta."

@@ -6,6 +6,7 @@ import {
   pointInput,
   stringInput,
 } from './args'
+import { siteOf } from './blocking'
 import { cdp } from './debugger'
 import { type KeyPress, parseKeys } from './keys'
 import { checkPoint, elementPoint, showElement, viewCenter } from './page'
@@ -63,7 +64,8 @@ export async function type(
 
 export async function pressKeys(
   tabId: number,
-  msg: ToolUseMessage
+  msg: ToolUseMessage,
+  site: string
 ): Promise<string> {
   const keys = stringInput(msg, 'keys')
   const repeat = numberInput(msg, 'repeat', 1, 100)
@@ -72,10 +74,13 @@ export async function pressKeys(
   }
   const { os } = await chrome.runtime.getPlatformInfo()
   const presses = parseKeys(keys, os === 'mac')
-  for (let i = 0; i < repeat; i++) {
-    for (const p of presses) {
-      await press(tabId, p)
+  const total = presses.length * repeat
+  for (let pressed = 0; pressed < total; pressed++) {
+    // A key can load another site's page, which no later key may reach.
+    if (siteOf((await chrome.tabs.get(tabId)).url ?? '') !== site) {
+      return `Pressed ${pressed} of ${total} keys, then the tab left ${site}.`
     }
+    await press(tabId, presses[pressed % presses.length]!)
   }
   return repeat === 1 ? `Pressed ${keys}.` : `Pressed ${keys} ${repeat} times.`
 }

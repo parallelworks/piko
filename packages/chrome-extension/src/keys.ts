@@ -93,7 +93,6 @@ const macCommands: Record<string, string> = {
   a: 'selectAll',
   c: 'copy',
   x: 'cut',
-  v: 'paste',
   z: 'undo',
 }
 
@@ -122,6 +121,11 @@ function press(combo: string, mac: boolean): KeyPress {
     }
     modifiers |= bit
   }
+  if (pastes(name.toLowerCase(), modifiers)) {
+    throw new Error(
+      `${combo} pastes the user's clipboard, which piko doesn't read. Type the text with BrowserType.`
+    )
+  }
   const base = keyNamed(name, modifiers & shift ? name.toUpperCase() : name)
   if (!base) {
     throw new Error(`${name} isn't a key piko knows.`)
@@ -135,6 +139,15 @@ function press(combo: string, mac: boolean): KeyPress {
     ...(typing ? { text } : {}),
     ...(command ? { commands: [command] } : {}),
   }
+}
+
+// The clipboard is the user's, under no site's permission, and a page reads
+// what a trusted paste key gives it.
+function pastes(key: string, modifiers: number): boolean {
+  return (
+    (key === 'v' && (modifiers & (ctrl | meta)) !== 0) ||
+    (key === 'insert' && (modifiers & shift) !== 0)
+  )
 }
 
 function macCommand(letter: string, modifiers: number): string | undefined {
