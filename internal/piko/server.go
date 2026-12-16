@@ -2835,10 +2835,17 @@ func (ls *liveSession) replyToShell(remote bool, turnId string) string {
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
 	p := turnPrompt{remote: remote, turnId: cmp.Or(turnId, newTurnId())}
-	if ls.closed || !ls.startIfIdleLocked(p) {
+	if ls.closed {
 		return ""
 	}
-	return p.turnId
+	if ls.startIfIdleLocked(p) {
+		return p.turnId
+	}
+	// The turn yet to read it, running or queued, answers the record in its place.
+	if ls.turnActive && !ls.turnEnded || len(ls.queued) > 0 {
+		ls.readUsersInputLocked()
+	}
+	return ""
 }
 
 // startIfIdleLocked starts a turn unless one runs, waits in the queue, or a fork holds the slot.

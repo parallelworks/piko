@@ -1,12 +1,15 @@
 package piko
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -1798,6 +1801,56 @@ func TestAttentionWhenTheMainTurnEnds(t *testing.T) {
 			t.Fatalf("push = %+v, want the reply done", req)
 		}
 		waitTurnFlagCleared(t, ls)
+		noAttention(t, s, got)
+	})
+	t.Run("a scheduled run that answers your ! command in its place pushes done", func(t *testing.T) {
+		model := newShellTurnServer(t)
+		s, srv := newTestServerFor(t, model.URL)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		gate := filepath.Join(t.TempDir(), "gate")
+		if err := exec.CommandContext(t.Context(), "mkfifo", gate).Run(); err != nil {
+			t.Skipf("mkfifo: %v", err)
+		}
+		ran := make(chan struct{})
+		go func() {
+			defer close(ran)
+			body, _ := json.Marshal(serverapi.ShellRequest{Command: "cat " + gate})
+			if status, out := do(t, http.MethodPost, srv.URL+"/v1/sessions/"+ls.id+"/shell", bytes.NewReader(body)); status != http.StatusOK {
+				t.Errorf("shell = %d %s", status, out)
+			}
+		}()
+		testwait.Within(t, 10*time.Second, "the command to start", func() bool {
+			ls.agent.shortcutMu.Lock()
+			defer ls.agent.shortcutMu.Unlock()
+			return ls.agent.shortcutMove != nil
+		})
+		// The run starts behind the command, so it reads the command's record before anything of its own.
+		if _, err := ls.submit(turnPrompt{text: "check the deploy", scheduleID: "sched-1", turnId: newTurnId()}); err != nil {
+			t.Fatal(err)
+		}
+		opened := make(chan error, 1)
+		go func() { opened <- os.WriteFile(gate, []byte("open\n"), 0o600) }()
+		select {
+		case err := <-opened:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-ran:
+			t.Fatal("the command ended without reading its gate")
+		case <-time.After(10 * time.Second):
+			t.Fatal("the command never read its gate")
+		}
+		<-ran
+		waitTurnFlagCleared(t, ls)
+		if msgs := model.lastMessages(); !slices.ContainsFunc(msgs, func(m parallelworks.ChatMessage) bool {
+			return strings.Contains(contentText(m.Content), "<shell-input>cat ")
+		}) {
+			t.Fatal("the scheduled run never read the command's record")
+		}
+		if req := awaitAttention(t, got); req.Kind != attentionDone {
+			t.Fatalf("push = %+v, want the run that answered your command done", req)
+		}
 		noAttention(t, s, got)
 	})
 	t.Run("failed", func(t *testing.T) {
