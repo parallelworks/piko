@@ -22,8 +22,10 @@ import { Logs } from './logs'
 import { notifyState, sessionNotification } from './notify'
 import { pick, pickerState } from './pick'
 import type { Incoming, SessionState, ToolUseMessage } from './protocol'
+import { Recorder } from './recorder'
 import { type Session, Sessions } from './sessions'
 import { runTool, SiteChanged } from './tools'
+import { Uploads } from './uploads'
 
 // Listeners register in the first turn of the worker, so the events that
 // start a stopped worker reach them.
@@ -31,6 +33,8 @@ import { runTool, SiteChanged } from './tools'
 const sessions = new Sessions()
 const loaded = sessions.load()
 const logs = new Logs()
+const recorder = new Recorder()
+const uploads = new Uploads()
 // Each session's messages run one at a time, so parallel tool calls don't each
 // open a group or load into the same new tab.
 const queues = new Map<string, Promise<void>>()
@@ -39,6 +43,11 @@ const queues = new Map<string, Promise<void>>()
 const running = new Map<string, AbortController>()
 const connection = new HelperConnection(
   msg => {
+    // A file's parts come before its call, which may run first if they queue.
+    if (msg.type === 'blob') {
+      uploads.add(msg)
+      return
+    }
     if (msg.type === 'tool_use') {
       running.set(callKey(msg), new AbortController())
     }
@@ -101,6 +110,7 @@ async function handle(msg: Incoming): Promise<void> {
       running.get(callKey(msg))?.abort()
       return
     case 'client_closed':
+      uploads.dropClient(msg.client)
       await showStopped(sessions.stop(s => s.client === msg.client))
       return
     case 'helper':
@@ -122,6 +132,8 @@ async function runCall(msg: ToolUseMessage): Promise<void> {
       sessions,
       syncBlocking: rebuildBlocking,
       logs,
+      recorder,
+      files: uploads.files(msg.client, msg.id),
       signal: abort.signal,
     })
     connection.send({
@@ -140,6 +152,7 @@ async function runCall(msg: ToolUseMessage): Promise<void> {
     }
   } finally {
     running.delete(call)
+    uploads.drop(msg.client, msg.id)
   }
 }
 
@@ -211,6 +224,7 @@ async function endSession(id: string, reason: 'clear' | 'leave') {
       : releaseGroup(session.groupId))
   }
   await chrome.notifications.clear(sessionNotification(id))
+  recorder.clear(id)
   sessions.remove(id)
   await syncBlocking()
 }

@@ -10,6 +10,7 @@ import { siteOf } from './blocking'
 import { cdp } from './debugger'
 import { type KeyPress, parseKeys } from './keys'
 import {
+  callOnNode,
   checkHit,
   checkPoint,
   elementPoint,
@@ -17,10 +18,12 @@ import {
   viewCenter,
 } from './page'
 import type { ToolUseMessage } from './protocol'
-import { cut, nodeOf, refGone } from './snapshot'
+import { Acted } from './recorder'
+import { cut, nodeOf } from './snapshot'
 
 // The tools that act on a tab's page, as a person would with a mouse and a
-// keyboard. Each returns what it did.
+// keyboard. Each returns what it did, and its mark for a recording, which shows
+// no text that piko typed.
 
 const clicks = {
   left: ['Clicked', 1],
@@ -32,7 +35,7 @@ const clicks = {
 export async function click(
   tabId: number,
   msg: ToolUseMessage
-): Promise<string> {
+): Promise<Acted> {
   const kind = choiceInput(msg, 'click', ['left', 'right', 'double', 'triple'])
   const modifiers = modifiersInput(msg, 'modifiers')
   const { point, at, node } = await target(tabId, msg)
@@ -51,31 +54,28 @@ export async function click(
     })
     await mouse(tabId, 'mouseReleased', point, press)
   }
-  return `${done} ${at}.`
+  return new Acted(`${done} ${at}.`, { label: done, point })
 }
 
 export async function hover(
   tabId: number,
   msg: ToolUseMessage
-): Promise<string> {
+): Promise<Acted> {
   const { point, at } = await target(tabId, msg)
   await mouse(tabId, 'mouseMoved', point)
-  return `Moved the pointer to ${at}.`
+  return new Acted(`Moved the pointer to ${at}.`, { label: 'Pointed', point })
 }
 
-export async function type(
-  tabId: number,
-  msg: ToolUseMessage
-): Promise<string> {
+export async function type(tabId: number, msg: ToolUseMessage): Promise<Acted> {
   await cdp(tabId, 'Input.insertText', { text: stringInput(msg, 'text') })
-  return 'Typed the text.'
+  return new Acted('Typed the text.', { label: 'Typed' })
 }
 
 export async function pressKeys(
   tabId: number,
   msg: ToolUseMessage,
   site: string
-): Promise<string> {
+): Promise<Acted> {
   const keys = stringInput(msg, 'keys')
   const repeat = numberInput(msg, 'repeat', 1, 100)
   if (!Number.isInteger(repeat)) {
@@ -87,11 +87,17 @@ export async function pressKeys(
   for (let pressed = 0; pressed < total; pressed++) {
     // A key can load another site's page, which no later key may reach.
     if (siteOf((await chrome.tabs.get(tabId)).url ?? '') !== site) {
-      return `Pressed ${pressed} of ${total} keys, then the tab left ${site}.`
+      return new Acted(
+        `Pressed ${pressed} of ${total} keys, then the tab left ${site}.`,
+        { label: 'Pressed keys' }
+      )
     }
     await press(tabId, presses[pressed % presses.length]!)
   }
-  return repeat === 1 ? `Pressed ${keys}.` : `Pressed ${keys} ${repeat} times.`
+  return new Acted(
+    repeat === 1 ? `Pressed ${keys}.` : `Pressed ${keys} ${repeat} times.`,
+    { label: 'Pressed keys' }
+  )
 }
 
 async function press(tabId: number, p: KeyPress): Promise<void> {
@@ -118,11 +124,11 @@ const scrolls = {
 export async function scroll(
   tabId: number,
   msg: ToolUseMessage
-): Promise<string> {
+): Promise<Acted> {
   const ref = optionalString(msg, 'ref')
   if (ref !== undefined) {
     await showElement(tabId, ref)
-    return `Scrolled ${ref} into view.`
+    return new Acted(`Scrolled ${ref} into view.`, { label: 'Scrolled' })
   }
   const direction = choiceInput(msg, 'direction', [
     'down',
@@ -137,7 +143,10 @@ export async function scroll(
     deltaX: x * pixels,
     deltaY: y * pixels,
   })
-  return `Scrolled ${direction} ${pixels} pixels at ${shown(point)}.`
+  return new Acted(
+    `Scrolled ${direction} ${pixels} pixels at ${shown(point)}.`,
+    { label: `Scrolled ${direction}`, point }
+  )
 }
 
 /**
@@ -145,10 +154,7 @@ export async function scroll(
  * through the browser's drag events, which the browser hands to piko rather
  * than to the computer, so no real drag starts.
  */
-export async function drag(
-  tabId: number,
-  msg: ToolUseMessage
-): Promise<string> {
+export async function drag(tabId: number, msg: ToolUseMessage): Promise<Acted> {
   const from = pointInput(msg, 'from')
   const to = pointInput(msg, 'to')
   if (!from || !to) {
@@ -192,7 +198,11 @@ export async function drag(
     chrome.debugger.onEvent.removeListener(intercepted)
     await cdp(tabId, 'Input.setInterceptDrags', { enabled: false })
   }
-  return `Dragged from ${shown(from)} to ${shown(to)}.`
+  return new Acted(`Dragged from ${shown(from)} to ${shown(to)}.`, {
+    label: 'Dragged',
+    point: from,
+    to,
+  })
 }
 
 // Runs in the page, on the element: piko's own code, never the model's.
@@ -234,37 +244,19 @@ const fillRefusals: Record<string, (ref: string, value: string) => string> = {
     `${ref} isn't a text field, select, checkbox or radio button. Click it, then use BrowserType.`,
 }
 
-export async function fill(
-  tabId: number,
-  msg: ToolUseMessage
-): Promise<string> {
+export async function fill(tabId: number, msg: ToolUseMessage): Promise<Acted> {
   const ref = stringInput(msg, 'ref')
   const value = stringInput(msg, 'value')
-  const node = nodeOf(ref)
-  const { object } = await cdp<{ object: { objectId: string } }>(
-    tabId,
-    'DOM.resolveNode',
-    { backendNodeId: node }
-  ).catch(() => {
-    throw refGone(node)
-  })
-  const { result } = await cdp<{ result: { value?: unknown } }>(
-    tabId,
-    'Runtime.callFunctionOn',
-    {
-      objectId: object.objectId,
-      functionDeclaration: fillField,
-      arguments: [{ value }],
-      returnByValue: true,
-    }
-  )
-  if (result.value !== 'ok') {
-    const refusal = fillRefusals[String(result.value)]
+  const done = await callOnNode(tabId, nodeOf(ref), fillField, [value])
+  if (done !== 'ok') {
+    const refusal = fillRefusals[String(done)]
     throw new Error(
       refusal ? refusal(ref, value) : `piko couldn't fill ${ref}.`
     )
   }
-  return `Set ${ref} to ${JSON.stringify(value)}.`
+  return new Acted(`Set ${ref} to ${JSON.stringify(value)}.`, {
+    label: `Filled ${ref}`,
+  })
 }
 
 /** The page's words: a single call returns them as its result; a batch stops. */
@@ -394,6 +386,6 @@ function mouse(
   return cdp(tabId, 'Input.dispatchMouseEvent', { type, x, y, ...rest })
 }
 
-function shown([x, y]: Point): string {
+export function shown([x, y]: Point): string {
   return `(${Math.round(x)}, ${Math.round(y)})`
 }

@@ -55,6 +55,23 @@ export interface ToolUseMessage {
    * refuses the call when the site is another.
    */
   site?: string
+  /**
+   * Lets a recording keep frames of the tab: piko may take a screenshot of the
+   * site without asking.
+   */
+  frames?: boolean
+}
+
+/**
+ * One part of a file that the next call with this id puts into a page. Every
+ * file has at least one part, and the parts' base64 joins into the file's.
+ */
+export interface BlobMessage {
+  type: 'blob'
+  client: number
+  id: string
+  file: number
+  data: string
 }
 
 /** Stops a call that still waits, such as one for a page to load. */
@@ -80,6 +97,7 @@ export type Incoming =
   | SessionMessage
   | SessionEndMessage
   | ToolUseMessage
+  | BlobMessage
   | CancelMessage
   | HelperMessage
   | ClientClosedMessage

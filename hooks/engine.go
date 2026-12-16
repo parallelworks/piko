@@ -144,6 +144,15 @@ func (e *Engine) HasHooks(ev Event) bool {
 // MissesInside reports whether a tool event's hook matches tool but not wrapper, so that it would miss a call of tool
 // that runs inside wrapper.
 func (e *Engine) MissesInside(tool, wrapper string) bool {
+	return e.anyToolHook(func(m matcher) bool { return m.matches(tool) && !m.matches(wrapper) })
+}
+
+// Watches reports whether a hook of any tool event, PostToolUse included, matches tool.
+func (e *Engine) Watches(tool string) bool {
+	return e.anyToolHook(func(m matcher) bool { return m.matches(tool) })
+}
+
+func (e *Engine) anyToolHook(match func(matcher) bool) bool {
 	if e == nil {
 		return false
 	}
@@ -156,7 +165,7 @@ func (e *Engine) MissesInside(tool, wrapper string) bool {
 			continue
 		}
 		for _, g := range groups {
-			if g.m.matches(tool) && !g.m.matches(wrapper) {
+			if match(g.m) {
 				return true
 			}
 		}

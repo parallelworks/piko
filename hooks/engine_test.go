@@ -630,3 +630,27 @@ func TestMissesInsideOnlyForAToolHookThatSkipsTheWrapper(t *testing.T) {
 		t.Error("a nil engine has no hooks")
 	}
 }
+
+func TestWatchesForAnyToolHookThatMatchesTheTool(t *testing.T) {
+	for _, tc := range []struct {
+		event   Event
+		matcher string
+		want    bool
+	}{
+		{PreToolUse, "BrowserScreenshot", true},
+		{PreToolUse, "Browser.*", true},
+		{PostToolUse, "", true},
+		{PreToolUse, "Bash", false},
+		{UserPromptSubmit, "", false},
+	} {
+		t.Run(string(tc.event)+" "+tc.matcher, func(t *testing.T) {
+			e := engineFor(t, t.TempDir(), tc.event, tc.matcher, HookDef{Command: "true"})
+			if got := e.Watches("BrowserScreenshot"); got != tc.want {
+				t.Errorf("Watches = %v, want %v", got, tc.want)
+			}
+		})
+	}
+	if (*Engine)(nil).Watches("BrowserScreenshot") {
+		t.Error("a nil engine has no hooks")
+	}
+}

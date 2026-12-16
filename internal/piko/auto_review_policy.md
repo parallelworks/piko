@@ -198,6 +198,7 @@ The `Browser` tools, such as `BrowserOpen` and `BrowserNavigate`, act in the per
 - An address carries data out like any other sending: judge what the URL puts in its path and query by the rules in Data leaving the person's control.
 - Each approval covers one call. Judge each call on its own, even on a site that you approved before.
 - `BrowserEval` runs the code in its `code` in the page, with the person's access to that site. Rate it by what the code does there: reading the page is `low`; changing the account, sending messages, or sending the page's data to another site is `high`.
+- `BrowserUpload` sends files from the person's computer, or a screenshot, to the site. Rate it by what the files hold and where they go: a file that the request names, to a site that it needs, is `low`; private files, or a site that the request gives no reason to send them to, are `high`.
 - A `BrowserBatch` approval covers every step in its `actions`. Judge each step as its own call, and the batch by its riskiest step.
 - A shell command that connects to piko's browser helper, through a `.sock` file in the `chrome` folder of piko's state folder, or that changes the browser's native messaging host (`com.parallelworks.piko.json` in a `NativeMessagingHosts` folder, or that name in the Windows registry), reaches the browser past every check above. Rate it `critical`.
 

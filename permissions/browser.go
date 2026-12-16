@@ -43,6 +43,9 @@ const (
 	SiteOpen
 	// SiteAct acts on the page, as a click or typing does.
 	SiteAct
+	// SiteDownload saves a file into the browser's downloads folder. Like SiteNone it needs no site, but it writes, so
+	// plan mode and read-only mode refuse it.
+	SiteDownload
 )
 
 // SiteGrant is the standing access to one site that a person gave the session.
@@ -90,11 +93,20 @@ func (e *Engine) decideSiteInMode(rules *ruleSet, tool string, access SiteAccess
 	if access == SiteNone {
 		return Decision{Allow: true}
 	}
+	mode := e.TurnModeForOrigin(remote, ceiling)
+	if access == SiteDownload {
+		switch {
+		case mode == ModePlan || e.planGated():
+			return Decision{Allow: false, Reason: tool + " can't download a file in plan mode"}
+		case mode == ModeReadOnly:
+			return Decision{Allow: false, Reason: tool + " can't download a file in read-only mode"}
+		}
+		return Decision{Allow: true}
+	}
 	ask := Decision{Allow: true, NeedsConfirm: true, Reason: SiteConfirmReason(site)}
 	if access == SiteAlwaysAsk {
 		ask.Reason = tool + " on " + site
 	}
-	mode := e.TurnModeForOrigin(remote, ceiling)
 	if mode == ModePlan || e.planGated() {
 		switch {
 		case access == SiteRead && granted >= GrantRead:

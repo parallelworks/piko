@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
@@ -97,7 +98,7 @@ class Piko {
     id: string,
     tool: string,
     input: object = {},
-    checked: { tabId?: number; site?: string } = {}
+    checked: { tabId?: number; site?: string; frames?: boolean } = {}
   ): Promise<Message> {
     this.send({
       type: 'tool_use',
@@ -270,6 +271,19 @@ const pages: Record<string, string> = {
   addEventListener('mouseup', e => { if (down !== undefined) log('slid ' + Math.round(e.clientX - down)); down = undefined })
   for (const field of [notes, size, gift, cash]) field.addEventListener('change', () => log('change ' + field.id))
 </script>`,
+  '/upload.html': `<!doctype html><title>Upload</title>
+<div><button type="button">Choose a file</button><input type="file" id="one" hidden></div>
+<input type="file" id="many" multiple aria-label="Many files">
+<div id="zone" style="width:200px;height:100px">Drop here</div>
+<p id="log"></p>
+<script>
+  const log = t => { document.getElementById('log').textContent += t + ';' }
+  const show = async (how, files) => { for (const f of files) log([how, f.name, f.type, f.size, (await f.text()).slice(0, 5)].join(' ')) }
+  one.addEventListener('change', () => show('one', one.files))
+  many.addEventListener('change', () => show('many', many.files))
+  zone.addEventListener('dragover', e => e.preventDefault())
+  zone.addEventListener('drop', e => { e.preventDefault(); show('drop', e.dataTransfer.files) })
+</script>`,
 }
 
 describe.skipIf(!CI && !existsSync(chromePath))(
@@ -277,6 +291,7 @@ describe.skipIf(!CI && !existsSync(chromePath))(
   { timeout: 30_000 },
   () => {
     let dir: string
+    let downloads: string
     let chrome: ChildProcess
     let web: Server
     let helper: NetServer
@@ -306,6 +321,18 @@ describe.skipIf(!CI && !existsSync(chromePath))(
       dir = mkdtempSync(join(tmpdir(), 'piko-ext-'))
       const profile = join(dir, 'profile')
       mkdirSync(join(profile, 'NativeMessagingHosts'), { recursive: true })
+      // Downloads go to the test's folder, never the user's.
+      downloads = join(dir, 'downloads')
+      mkdirSync(join(profile, 'Default'))
+      writeFileSync(
+        join(profile, 'Default', 'Preferences'),
+        JSON.stringify({
+          download: {
+            default_directory: downloads,
+            prompt_for_download: false,
+          },
+        })
+      )
       writeFileSync(
         join(profile, 'NativeMessagingHosts', 'com.parallelworks.piko.json'),
         JSON.stringify({
@@ -750,8 +777,11 @@ describe.skipIf(!CI && !existsSync(chromePath))(
         actPage,
         "document.getElementById('log').textContent"
       )
-    const refOf = async (name: string) => {
-      const tree = await act(`ref${Math.random()}`, 'BrowserSnapshot', {
+    const refIn = async (
+      call: (id: string, tool: string, input: object) => Promise<Message>,
+      name: string
+    ) => {
+      const tree = await call(`ref${Math.random()}`, 'BrowserSnapshot', {
         filter: 'interactive',
       })
       const ref = new RegExp(`"${name}".*\\[(e\\d+)\\]`).exec(
@@ -760,6 +790,7 @@ describe.skipIf(!CI && !existsSync(chromePath))(
       expect(ref, tree.result as string).toBeDefined()
       return ref!
     }
+    const refOf = (name: string) => refIn(act, name)
     const centerOf = async (id: string) =>
       devtools.evaluate<[number, number]>(
         actPage,
@@ -1174,6 +1205,204 @@ describe.skipIf(!CI && !existsSync(chromePath))(
         type: 'session_end',
         client: 1,
         session: 's5',
+        reason: 'clear',
+      })
+    })
+
+    let uploadTab: number
+    let uploadPage: string
+    const upload = (id: string, tool: string, input: object = {}) =>
+      piko.tool('s6', id, tool, input, { tabId: uploadTab, site: '127.0.0.1' })
+    const framed = (id: string, tool: string, input: object = {}) =>
+      piko.tool('s6', id, tool, input, {
+        tabId: uploadTab,
+        site: '127.0.0.1',
+        frames: true,
+      })
+    const sendFile = (id: string, file: number, data: string) =>
+      piko.send({ type: 'blob', client: 1, id, file, data })
+    const text = (name: string) => ({ name, type: 'text/plain' })
+    const uploadRef = (name: string) => refIn(upload, name)
+    const uploadLog = () =>
+      devtools.evaluate<string>(
+        uploadPage,
+        "document.getElementById('log').textContent"
+      )
+
+    it('puts files into the file input nearest a ref, from their parts', async () => {
+      piko.session('s6', 'working')
+      const opened = await piko.tool(
+        's6',
+        'u1',
+        'BrowserOpen',
+        { url: `${site}/upload.html` },
+        { site: '127.0.0.1' }
+      )
+      uploadTab = opened.tab!.tabId
+      uploadPage = await devtools.attach(
+        t => t.type === 'page' && t.url === `${site}/upload.html`
+      )
+      const choose = await uploadRef('Choose a file')
+      sendFile('u2', 0, 'aGVs')
+      sendFile('u2', 0, 'bG8=')
+      expect(
+        (
+          await upload('u2', 'BrowserUpload', {
+            ref: choose,
+            files: [text('notes.txt')],
+          })
+        ).result
+      ).toBe(`Put 1 file into the file input nearest ${choose}.`)
+      const many = await uploadRef('Many files')
+      sendFile('u3', 0, 'YQ==')
+      sendFile('u3', 1, 'Yg==')
+      expect(
+        (
+          await upload('u3', 'BrowserUpload', {
+            ref: many,
+            files: [text('a.txt'), text('b.txt')],
+          })
+        ).result
+      ).toBe(`Put 2 files into ${many}.`)
+      await vi.waitFor(
+        async () =>
+          expect(await uploadLog()).toBe(
+            'one notes.txt text/plain 5 hello;many a.txt text/plain 1 a;many b.txt text/plain 1 b;'
+          ),
+        waitLong
+      )
+    })
+
+    it('drops files at a coordinate', async () => {
+      const [x, y] = await devtools.evaluate<[number, number]>(
+        uploadPage,
+        '(r => [r.x + r.width / 2, r.y + r.height / 2])(zone.getBoundingClientRect())'
+      )
+      sendFile('u4', 0, 'cG5n')
+      const dropped = await upload('u4', 'BrowserUpload', {
+        coordinate: [x, y],
+        files: [{ name: 'shot.png', type: 'image/png' }],
+      })
+      expect(dropped.result).toMatch(/^Dropped 1 file at \(\d+, \d+\)\.$/)
+      await vi.waitFor(
+        async () =>
+          expect(await uploadLog()).toContain('drop shot.png image/png 3 png;'),
+        waitLong
+      )
+    })
+
+    it('puts a file of many parts into the page', async () => {
+      const many = await uploadRef('Many files')
+      const big = Buffer.alloc(3 << 20, 'a').toString('base64')
+      for (let i = 0; i < big.length; i += 512 << 10) {
+        sendFile('u8', 0, big.slice(i, i + (512 << 10)))
+      }
+      expect(
+        (
+          await upload('u8', 'BrowserUpload', {
+            ref: many,
+            files: [text('big.txt')],
+          })
+        ).result
+      ).toBe(`Put 1 file into ${many}.`)
+      await vi.waitFor(
+        async () =>
+          expect(await uploadLog()).toContain(
+            `many big.txt text/plain ${3 << 20} aaaaa;`
+          ),
+        waitLong
+      )
+    })
+
+    it('refuses an upload that the file input or the page has no room for', async () => {
+      const choose = await uploadRef('Choose a file')
+      sendFile('u5', 0, 'YQ==')
+      sendFile('u5', 1, 'Yg==')
+      expect(
+        (
+          await upload('u5', 'BrowserUpload', {
+            ref: choose,
+            files: [text('a.txt'), text('b.txt')],
+          })
+        ).error
+      ).toBe(`The file input at ${choose} takes one file.`)
+      expect(
+        (
+          await upload('u6', 'BrowserUpload', {
+            ref: choose,
+            files: [text('a.txt')],
+          })
+        ).error
+      ).toBe("piko sent an upload whose files don't match its call.")
+      const save = await refOf('Save')
+      sendFile('u7', 0, 'YQ==')
+      expect(
+        (
+          await act('u7', 'BrowserUpload', {
+            ref: save,
+            files: [text('a.txt')],
+          })
+        ).error
+      ).toBe(
+        `${save} has no file input near it. Drop the files at a coordinate, if the page takes them by drag and drop.`
+      )
+      expect(await pageLog()).not.toContain('a.txt')
+    })
+
+    it('records the actions and screenshots that piko lets it keep as a GIF that plays', async () => {
+      expect(
+        (await upload('g1', 'BrowserRecord', { action: 'start' })).result
+      ).toBe('Recording: each action and screenshot adds a frame.')
+      await framed('g2', 'BrowserScreenshot')
+      await framed('g3', 'BrowserClick', { coordinate: [50, 50] })
+      await upload('g3a', 'BrowserClick', { coordinate: [50, 50] })
+      await framed('g4', 'BrowserDrag', { from: [10, 10], to: [120, 60] })
+      expect(
+        (await upload('g5', 'BrowserRecord', { action: 'stop' })).result
+      ).toBe('Stopped recording, with 3 frames.')
+      await framed('g6', 'BrowserClick', { coordinate: [50, 50] })
+      const made = (await upload('g7', 'BrowserRecord', { action: 'export' }))
+        .result as { gif: string; text: string }
+      expect(made.text).toMatch(/^Made a GIF of 3 frames, \d+×\d+\.$/)
+      expect(
+        await devtools.evaluate<number>(
+          uploadPage,
+          `(async () => {
+            const data = Uint8Array.from(atob('${made.gif}'), c => c.charCodeAt(0))
+            const decoder = new ImageDecoder({ data, type: 'image/gif' })
+            await decoder.tracks.ready
+            return decoder.tracks.selectedTrack.frameCount
+          })()`
+        )
+      ).toBe(3)
+    })
+
+    it('downloads a GIF in the browser, and refuses to export no frames', async () => {
+      const downloaded = await upload('g8', 'BrowserRecord', {
+        action: 'export',
+        download: true,
+        filename: 'demo.gif',
+      })
+      expect(downloaded.result).toMatch(
+        /^Made a GIF of 3 frames, \d+×\d+\. The browser downloads it as demo\.gif\.$/
+      )
+      await vi.waitFor(
+        () =>
+          expect(
+            readFileSync(join(downloads, 'demo.gif')).subarray(0, 6).toString()
+          ).toBe('GIF89a'),
+        waitLong
+      )
+      await upload('g9', 'BrowserRecord', { action: 'clear' })
+      expect(
+        (await upload('g10', 'BrowserRecord', { action: 'export' })).error
+      ).toBe(
+        'The recording has no frames. Start it, then act or take a screenshot.'
+      )
+      piko.send({
+        type: 'session_end',
+        client: 1,
+        session: 's6',
         reason: 'clear',
       })
     })

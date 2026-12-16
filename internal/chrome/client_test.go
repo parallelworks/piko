@@ -2,6 +2,7 @@ package chrome
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"maps"
 	"os"
@@ -109,6 +110,28 @@ func TestRepliesReachTheirOwnCalls(t *testing.T) {
 	b.reply(firstUse, map[string]any{"result": 1})
 	assert.JSONEq(t, "1", string((<-first).result.Value))
 	assert.JSONEq(t, "2", string((<-second).result.Value))
+}
+
+func TestFilesReachTheExtensionInPartsBeforeTheirCall(t *testing.T) {
+	b, c := startBrowser(t)
+	big := []byte(strings.Repeat("a", blobPart+5))
+	done := b.call(c, testSession, ToolCall{Tool: "BrowserUpload", Input: json.RawMessage(`{}`), Files: [][]byte{big, {}, []byte("b")}})
+	b.next()
+	joined := map[float64]string{}
+	var parts int
+	for {
+		m := b.next()
+		if m["type"] == "tool_use" {
+			b.reply(m, map[string]any{"result": "Uploaded."})
+			break
+		}
+		require.Equal(t, "blob", m["type"])
+		joined[m["file"].(float64)] += m["data"].(string)
+		parts++
+	}
+	require.NoError(t, (<-done).err)
+	assert.Equal(t, 4, parts, "each part stays under the browser's limit, which the fake browser reads with")
+	assert.Equal(t, map[float64]string{0: base64.StdEncoding.EncodeToString(big), 1: "", 2: "Yg=="}, joined, "the parts' base64 joins into each file's, and an empty file has a part")
 }
 
 func TestToolErrorNamesOnlyTheNewSite(t *testing.T) {

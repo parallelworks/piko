@@ -61,7 +61,7 @@ func (c *Client) Call(ctx context.Context, s Session, call ToolCall) (Result, er
 		return Result{}, err
 	}
 	id := strconv.FormatUint(c.nextID.Add(1), 10)
-	msg, err := marshal(toolUseMessage{Type: "tool_use", ID: id, Session: s.ID, Tool: call.Tool, Input: call.Input, TabID: call.TabID, Site: call.Site})
+	msg, err := marshal(toolUseMessage{Type: "tool_use", ID: id, Session: s.ID, Tool: call.Tool, Input: call.Input, TabID: call.TabID, Site: call.Site, Frames: call.Frames})
 	if err != nil {
 		return Result{}, err
 	}
@@ -71,6 +71,9 @@ func (c *Client) Call(ctx context.Context, s Session, call ToolCall) (Result, er
 	}
 	answer := cn.expect(id)
 	defer cn.forget(id)
+	if err := cn.sendFiles(id, call.Files); err != nil {
+		return Result{}, err
+	}
 	if err := cn.write(msg); err != nil {
 		return Result{}, err
 	}
@@ -270,6 +273,26 @@ func (cn *conn) write(msg []byte) error {
 	if err := writeFrame(cn.nc, msg); err != nil {
 		_ = cn.nc.Close()
 		return ErrClosed
+	}
+	return nil
+}
+
+// blobPart is the most of a file that one blob message carries: a multiple of 3, so that the parts' base64 joins into
+// the file's, and small enough that a message stays under the browser's limit.
+const blobPart = 384 << 10
+
+// sendFiles sends an empty file as one empty part, so that the extension counts every file.
+func (cn *conn) sendFiles(id string, files [][]byte) error {
+	for i, data := range files {
+		for start := 0; start == 0 || start < len(data); start += blobPart {
+			msg, err := marshal(blobMessage{Type: "blob", ID: id, File: i, Data: data[start:min(start+blobPart, len(data))]})
+			if err != nil {
+				return err
+			}
+			if err := cn.write(msg); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }

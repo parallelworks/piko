@@ -3,6 +3,7 @@
 
 import type { ConnectionStatus } from './connection'
 import type { SessionState } from './protocol'
+import type { Frame } from './recorder'
 
 export interface IndicatorUpdate {
   type: 'indicator'
@@ -58,3 +59,14 @@ export function indicatorText(state: SessionState): string {
       return 'piko stopped'
   }
 }
+
+export type OffscreenRequest =
+  | {
+      type: 'gif'
+      frames: readonly Frame[]
+      /** Reply with a blob URL to download, in place of the GIF's base64. */
+      download: boolean
+    }
+  | { type: 'gif_free'; url: string }
+
+export type GifReply = { gif: string } | { url: string } | { error: string }

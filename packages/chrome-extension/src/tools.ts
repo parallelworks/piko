@@ -35,9 +35,16 @@ import {
 } from './groups'
 import type { Logs } from './logs'
 import type { Offer } from './messages'
-import { pageTree } from './page'
+import { pageTree, viewOf } from './page'
 import { pickTab } from './pick'
 import type { MovedTab, TabState, ToolOutput, ToolUseMessage } from './protocol'
+import {
+  Acted,
+  captureFrame,
+  type Mark,
+  type Recorder,
+  record,
+} from './recorder'
 import type { Session, Sessions } from './sessions'
 import {
   cut,
@@ -46,12 +53,16 @@ import {
   renderText,
   type SnapshotOptions,
 } from './snapshot'
+import { upload } from './upload'
 
 interface ToolContext {
   sessions: Sessions
   /** Covers the tabs now in sessions' groups with the sites they deny. */
   syncBlocking(): Promise<void>
   logs: Logs
+  recorder: Recorder
+  /** The base64 of the files that piko sent for the call. */
+  files: string[]
   /** Aborts when piko cancels the call. */
   signal: AbortSignal
 }
@@ -85,6 +96,8 @@ interface TabTool {
   reads?: true
   /** It may run as a step of BrowserBatch. */
   batch?: true
+  /** It adds a frame to a recording, as each action does. */
+  frame?: true
 }
 
 const tabTools: Record<string, TabTool> = {
@@ -113,6 +126,7 @@ const tabTools: Record<string, TabTool> = {
     run: (tabId, msg) => screenshot(tabId, msg),
     reads: true,
     batch: true,
+    frame: true,
   },
   BrowserConsole: {
     run: async (tabId, msg, ctx, site) =>
@@ -151,6 +165,7 @@ const tabTools: Record<string, TabTool> = {
   BrowserDrag: { run: drag, batch: true },
   BrowserFill: { run: fill, batch: true },
   BrowserWait: { run: (_, msg, ctx) => wait(msg, ctx.signal), batch: true },
+  BrowserUpload: { run: (tabId, msg, ctx) => upload(tabId, msg, ctx.files) },
 }
 
 export async function runTool(
@@ -187,6 +202,8 @@ export async function runTool(
       return useTab(session, stringInput(msg, 'hint'), ctx)
     case 'BrowserBatch':
       return batch(session, msg, ctx)
+    case 'BrowserRecord':
+      return { result: await record(msg, ctx.recorder) }
   }
   const tool = tabTools[msg.tool]
   if (!tool) {
@@ -227,7 +244,34 @@ async function step(
   if (result instanceof CodeThrew) {
     throw result
   }
-  return result
+  const mark = result instanceof Acted ? result.mark : undefined
+  if (
+    (mark || tool.frame) &&
+    msg.frames === true &&
+    ctx.recorder.recording(msg.session)
+  ) {
+    await addFrame(tabId, site, msg.session, ctx.recorder, mark)
+  }
+  return result instanceof Acted ? result.text : result
+}
+
+async function addFrame(
+  tabId: number,
+  site: string,
+  session: string,
+  recorder: Recorder,
+  mark: Mark | undefined
+): Promise<void> {
+  // The action happened, so a frame that the tab couldn't paint is only missed.
+  const frame = await captureFrame(tabId, mark).catch(() => undefined)
+  // A frame of another site would show piko a page it may not read.
+  const onSite = await tabState(tabId, site).then(
+    () => true,
+    () => false
+  )
+  if (frame && onSite) {
+    recorder.add(session, frame)
+  }
 }
 
 // piko waits 90 seconds for a call, and one step can take 30.
@@ -493,17 +537,6 @@ async function pageText(tabId: number, maxChars: number): Promise<string> {
   )
 }
 
-interface LayoutMetrics {
-  cssVisualViewport: {
-    pageX: number
-    pageY: number
-    clientWidth: number
-    clientHeight: number
-  }
-  /** In device pixels. */
-  visualViewport: { clientWidth: number }
-}
-
 // The model takes an image up to 2000 pixels a side and 3.75 MiB. piko never
 // resizes one, so that its coordinates hold.
 const maxImageSide = 2000
@@ -519,11 +552,9 @@ async function screenshot(
 ): Promise<{ image: string; text: string }> {
   // A tab in the background may not paint.
   await chrome.tabs.update(tabId, { active: true })
-  const m = await cdp<LayoutMetrics>(tabId, 'Page.getLayoutMetrics')
-  const view = m.cssVisualViewport
-  const deviceScale = m.visualViewport.clientWidth / view.clientWidth || 1
-  const region = regionInput(msg, 'region', view.clientWidth, view.clientHeight)
-  const [x0, y0, x1, y1] = region ?? [0, 0, view.clientWidth, view.clientHeight]
+  const view = await viewOf(tabId)
+  const region = regionInput(msg, 'region', view.width, view.height)
+  const [x0, y0, x1, y1] = region ?? [0, 0, view.width, view.height]
   const width = x1 - x0
   const height = y1 - y0
   const wanted = numberInput(msg, 'scale', region ? 2 : 1)
@@ -536,7 +567,7 @@ async function screenshot(
     y: view.pageY + y0,
     width,
     height,
-    scale: scale / deviceScale,
+    scale: scale / view.deviceScale,
   }
   return {
     image: await capture(tabId, clip),
