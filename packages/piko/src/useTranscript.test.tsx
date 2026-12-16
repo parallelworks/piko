@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
+import type { ChatMessage } from '@parallelworks/ui/ai/headless'
 import { act, renderHook } from '@testing-library/react'
 import type { PwCodeSessionHistory } from './transcriptRead'
 import {
+  initialTranscript,
   type StreamEffect,
   type TranscriptState,
   turnRunning,
@@ -1804,6 +1806,57 @@ describe('usePwCodeTranscript giving back a message its turn left unread', () =>
     )
     expect(hook.result.current.handedBack).toBe(1)
     expect(shown(hook)).toEqual(['map the routes', ['text']])
+  })
+
+  // The machine files the session's line in the prompt's reply though the prompt goes, and drops the turn's own.
+  it('keeps a line the session filed while the prompt a stop handed back waited, as a read draws it', async () => {
+    const hook = await sent()
+    const line = 'Model changed to: large'
+    feed(
+      hook,
+      {
+        seq: 1,
+        type: 'user_message',
+        content: prompt,
+        turnId: 't1',
+        messageId: 'msg_1',
+      },
+      {
+        seq: 2,
+        type: 'notice',
+        content: line,
+        recorded: true,
+        replyId: 'msg_1',
+      },
+      {
+        seq: 3,
+        type: 'notice',
+        content: 'Retrying the request',
+        recorded: true,
+        turnId: 't1',
+        replyId: 'msg_1',
+      },
+      {
+        seq: 4,
+        type: 'error',
+        content: 'context canceled',
+        turnId: 't1',
+        interrupted: true,
+        replyId: 'msg_1',
+      }
+    )
+    expect(hook.result.current.handedBack).toBe(1)
+    const read = initialTranscript({
+      status: 'idle',
+      lastSeq: 4,
+      history: [{ kind: 'notice', text: line, replyId: 'msg_1' }],
+    })
+    const rows = (messages: ChatMessage[] | undefined) =>
+      messages?.map(m => [m.id, m.parts])
+    expect(rows(hook.result.current.transcript?.messages)).toEqual(
+      rows(read.messages)
+    )
+    expect(await takeBack(hook)).toEqual([prompt])
   })
 
   it('takes one a stop handed back out of the transcript under the name its echo gave it', async () => {

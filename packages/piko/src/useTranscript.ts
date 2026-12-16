@@ -323,19 +323,29 @@ function turnOutcome(
   }
 }
 
-/** The message a stop closed the turn with, when it says only that: the
- *  machine records no stop for a prompt it hands back. */
+/** A stop's message, and how many of its parts came before its turn's own. */
+interface StopLine {
+  id: string
+  kept: number
+}
+
+/** The message a stop closed the turn with, when what its turn wrote there says
+ *  only that: the machine records no stop for a prompt it hands back, though it
+ *  files the session's lines drawn ahead of the turn's. */
 function stopLineOf(
   before: TranscriptState,
   after: TranscriptState
-): string | undefined {
+): StopLine | undefined {
   const closing = after.messages.at(-1)
   const placed =
     !!closing &&
     closing.role === 'assistant' &&
     !before.messages.some(m => m.id === closing.id)
-  return placed && (closing.parts ?? []).every(p => p.kind === 'notice')
-    ? closing.id
+  const kept =
+    before.streaming?.id === closing?.id ? (before.turnPartsFrom ?? 0) : 0
+  return placed &&
+    (closing.parts ?? []).slice(kept).every(p => p.kind === 'notice')
+    ? { id: closing.id, kept }
     : undefined
 }
 
@@ -364,10 +374,19 @@ function openingMessageId(
 function withoutPrompt(
   state: TranscriptState,
   messageId: string | undefined,
-  stopLine: string | undefined
+  stopLine: StopLine | undefined
 ): TranscriptState {
   const dropped = messageId ? dropMessage(state, messageId) : state
-  return stopLine ? dropMessage(dropped, stopLine) : dropped
+  if (!stopLine?.kept) {
+    return stopLine ? dropMessage(dropped, stopLine.id) : dropped
+  }
+  const { id, kept } = stopLine
+  return {
+    ...dropped,
+    messages: dropped.messages.map(m =>
+      m.id === id ? { ...m, parts: (m.parts ?? []).slice(0, kept) } : m
+    ),
+  }
 }
 
 /** The message a user_message from another window drew for the turn it opened. */
@@ -1102,7 +1121,7 @@ export function usePwCodeTranscript({
       turnId: string,
       { localId, sent }: UnreadTurn,
       outcome: TurnOutcome,
-      stopLine?: string
+      stopLine?: StopLine
     ) => {
       noteOutcome(turnOutcomes.current, turnId, 'settled')
       const { text, typed, pastes, images, previews } = sent
@@ -1158,7 +1177,12 @@ export function usePwCodeTranscript({
   )
 
   const settleTurn = useCallback(
-    (turnId: string, outcome: TurnOutcome, seq: number, stopLine?: string) => {
+    (
+      turnId: string,
+      outcome: TurnOutcome,
+      seq: number,
+      stopLine?: StopLine
+    ) => {
       if (openingReplay.current === turnId) {
         openingReplay.current = undefined
         box.openingSettled = turnId

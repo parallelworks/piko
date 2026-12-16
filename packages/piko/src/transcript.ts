@@ -2158,25 +2158,31 @@ export function noteOnLastTurnEnd(
   ]
 }
 
-/** The session files its notice above the reply still streaming, which reaches the history when it ends. */
+/** The session files its notice above the reply still streaming, which reaches the history when it ends. One the turn
+ *  has written nothing after is no part of it, so a stop that hands the turn's prompt back leaves it, as the machine does. */
 function placeSessionNotice(
   state: TranscriptState,
   replyId: string | undefined,
   text: string,
   kind: 'notice' | 'warning'
 ): TranscriptState {
-  if (!state.streaming || replyRow(state, replyId) !== 'streaming') {
-    return appendNotice(state, replyId, { kind, text })
+  const line: MessagePart = { kind, text }
+  const row = replyRow(state, replyId)
+  if (row === null && !state.turnEnded) {
+    return { ...beginReply(state, replyId, [line]), turnPartsFrom: 1 }
   }
+  if (!state.streaming || row !== 'streaming') {
+    return appendNotice(state, replyId, line)
+  }
+  const parts = state.streaming.parts ?? []
+  const from = state.turnPartsFrom ?? 0
   return {
     ...state,
     streaming: {
       ...state.streaming,
-      parts: aboveWords(state.streaming.parts ?? [], state.turnPartsFrom, {
-        kind,
-        text,
-      }),
+      parts: aboveWords(parts, from, line),
     },
+    ...(parts.length === from ? { turnPartsFrom: from + 1 } : {}),
   }
 }
 
