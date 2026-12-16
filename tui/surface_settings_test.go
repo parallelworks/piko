@@ -84,6 +84,7 @@ func TestSettingsTogglesGoThroughTheService(t *testing.T) {
 		"subagents":            {rowToggleSubagents, func(s *stubSettings) bool { return s.subDisabled }},
 		"remote new sessions":  {rowToggleRemoteNewSessions, func(s *stubSettings) bool { return s.remote.NewSessions }},
 		"remote session start": {rowToggleRemoteStart, func(s *stubSettings) bool { return s.remote.RemoteStart }},
+		"remote shell":         {rowToggleRemoteShell, func(s *stubSettings) bool { return s.remote.RemoteShell }},
 		"remote ceiling":       {rowCycleRemoteCeiling, func(s *stubSettings) bool { return s.ceilingCycles == 1 }},
 	} {
 		svc := &stubSettings{mode: "accept-edits"}

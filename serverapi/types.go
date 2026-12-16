@@ -1256,6 +1256,7 @@ type ApprovalAnswer struct {
 type RemotePolicyPatch struct {
 	NewSessions       *bool   `json:"newSessions,omitempty"`
 	Start             *bool   `json:"start,omitempty"`
+	Shell             *bool   `json:"shell,omitempty"`
 	MaxPermissionMode *string `json:"maxPermissionMode,omitempty" enum:",read-only,accept-edits,auto,bypass-permissions,plan"`
 }
 
@@ -1280,6 +1281,7 @@ type RemoteTunnel struct {
 type RemotePolicy struct {
 	NewSessions       bool   `json:"newSessions"`
 	Start             bool   `json:"start"`
+	Shell             bool   `json:"shell"`
 	MaxPermissionMode string `json:"maxPermissionMode"`
 	// Managed reports that the machine's administrator sets the policy, so it can't be changed through piko.
 	Managed bool `json:"managed,omitempty"`
@@ -1325,6 +1327,8 @@ type SessionState struct {
 	SubagentModel        string `json:"subagentModel,omitempty"`
 	SessionRetentionDays int    `json:"sessionRetentionDays,omitempty"`
 	AutoCompactWindow    int64  `json:"autoCompactWindow,omitempty"`
+	// Context is unset from a daemon that predates it.
+	Context ContextUsage `json:"context,omitzero"`
 	// BackgroundShells counts the background commands still running.
 	BackgroundShells   int `json:"backgroundShells,omitempty"`
 	BackgroundMonitors int `json:"backgroundMonitors,omitempty"`
@@ -1353,6 +1357,16 @@ type SubagentUsage struct {
 	OutputTokens int64 `json:"outputTokens,omitempty"`
 	// LatestInputTokens is its latest request's input, cached tokens included.
 	LatestInputTokens int64 `json:"latestInputTokens,omitempty"`
+}
+
+// ContextUsage is how full the live context is, against the size auto-compaction runs at.
+type ContextUsage struct {
+	Tokens          int64 `json:"tokens"`
+	TokensEstimated bool  `json:"tokensEstimated,omitempty"`
+	// Limit is the window the context fills, the user's compaction cap when lower.
+	Limit          int64 `json:"limit"`
+	LimitEstimated bool  `json:"limitEstimated,omitempty"`
+	CompactAt      int64 `json:"compactAt"`
 }
 
 func remoteTunnelEqual(a, b *RemoteTunnel) bool {
@@ -1392,6 +1406,7 @@ func (s SessionState) Equal(o SessionState) bool {
 		s.SubagentModel == o.SubagentModel &&
 		s.SessionRetentionDays == o.SessionRetentionDays &&
 		s.AutoCompactWindow == o.AutoCompactWindow &&
+		s.Context == o.Context &&
 		s.BackgroundShells == o.BackgroundShells &&
 		s.BackgroundMonitors == o.BackgroundMonitors &&
 		maps.Equal(s.SubagentUsage, o.SubagentUsage) &&

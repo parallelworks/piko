@@ -185,6 +185,18 @@ export interface PwCodeSessionState {
   worktree?: string
   /** Each subagent's own tokens, by its id; one that has used none is left out. */
   subagentUsage?: Record<string, PwCodeSubagentUsage>
+  /** How full the live context is; unset from a daemon that predates it. */
+  context?: PwCodeContextUsage
+}
+
+export interface PwCodeContextUsage {
+  tokens: number
+  tokensEstimated?: boolean
+  /** The window the context fills, the user's compaction cap when lower. */
+  limit: number
+  limitEstimated?: boolean
+  /** The context size at which auto-compaction runs. */
+  compactAt: number
 }
 
 export interface PwCodeSubagentUsage {

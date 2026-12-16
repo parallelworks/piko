@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/sandboxbroker"
 	"github.com/parallelworks/piko/ossandbox"
 	"github.com/parallelworks/piko/registrybroker"
 	"github.com/spf13/cobra"
@@ -56,7 +57,7 @@ func TestSandboxNpmCi(t *testing.T) {
 			}
 			var reads int
 			cmd := newSandboxNpmCiCmd(func() *cobra.Command {
-				return newSandboxCmdWithBroker(func(p registrybroker.Policy) sandboxBrokerHandler {
+				return newSandboxCmdWithBroker(func(p registrybroker.Policy) sandboxbroker.Handler {
 					if !p.Registries || p.GitHub {
 						t.Errorf("broker policy %+v, want registries only", p)
 					}

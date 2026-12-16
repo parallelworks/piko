@@ -1,6 +1,6 @@
 //go:build !darwin
 
-package piko
+package sandboxbroker
 
 import (
 	"context"

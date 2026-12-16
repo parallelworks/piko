@@ -1,9 +1,12 @@
 // biome-ignore-all lint/correctness/noComponentHookFactories: a host builds these hooks once per API client, at module level
-import type {
-  BoundSetting,
-  PermissionMode,
+import {
+  type BoundSetting,
+  defaultAllocation,
+  type PermissionMode,
 } from '@parallelworks/ui/ai/headless'
 import { useCallback, useMemo, useRef, useState } from 'react'
+import type { accountApi } from './accountApi'
+import { billsAllocation, chatAllocations } from './allocations'
 import type { PwCodeClient, PwCodeResult, Schemas } from './apiClient'
 
 type SettingsBody = Schemas['AgentSessionSettingsBody']
@@ -18,7 +21,8 @@ export interface PwCodeSessionSettingsOptions {
   claudeAccount?: string | undefined
   /** Billed by a switch to a model the platform bills, while the session has
    *  had no allocation of its own: the host's selected one, such as its
-   *  chat's, or `usePlatformDefaults`'s. */
+   *  chat's, or `usePlatformDefaults`'s. Without one, such a switch bills the
+   *  first allocation AI usage can, as the chat picks one. */
   nativeAllocation?: string | null | undefined
   locked: boolean
   live: boolean
@@ -48,9 +52,6 @@ type Picked = {
   claudeAccount?: string
 }
 
-const isClaude = (model: string | undefined) =>
-  !!model?.startsWith('claude-code/')
-
 /** `act` as one function from render to render, calling the latest render's. */
 function useLatest<A extends unknown[]>(
   act: (...args: A) => void
@@ -74,7 +75,10 @@ function useBoundSetting(
   )
 }
 
-export function settingsApi(client: PwCodeClient) {
+export function settingsApi(
+  client: PwCodeClient,
+  { useAllocations }: Pick<ReturnType<typeof accountApi>, 'useAllocations'>
+) {
   /** Changes what a live session runs as, answering with its new state. */
   function updateSessionSettings(
     machine: string,
@@ -111,10 +115,15 @@ export function settingsApi(client: PwCodeClient) {
     // Effort saves while another save is in flight, so one ending doesn't mean all have.
     const [inFlight, setInFlight] = useState(0)
     const saving = inFlight > 0
-    const platformAllocation = useRef(allocation || '')
-    if (!isClaude(model) && allocation) {
+    // Kept from any model: a session can hold one while on a model that bills none, and a switch clears it.
+    const platformAllocation = useRef('')
+    if (allocation) {
       platformAllocation.current = allocation
     }
+    // A session started on a model that bills none was sent none, and the machine refuses a switch to one that does without it.
+    const { data: allocations } = useAllocations(
+      !!model && !platformAllocation.current && !nativeAllocation
+    )
     // A pick shows at once, until the session reports a value of its own.
     const [picked, setPicked] = useState<(Picked & { over: string }) | null>(
       null
@@ -155,18 +164,22 @@ export function settingsApi(client: PwCodeClient) {
     const disabled = !live || locked || saving
 
     const modelSetting = useBoundSetting(shownModel, disabled, next => {
-      const nextAllocation = isClaude(next)
-        ? ''
-        : shownAllocation ||
+      const bills = billsAllocation(next)
+      const nextAllocation = bills
+        ? shownAllocation ||
           platformAllocation.current ||
           nativeAllocation ||
+          defaultAllocation({
+            model: next,
+            allocations: allocations ? chatAllocations(allocations) : undefined,
+            current: null,
+          }) ||
           ''
+        : ''
       pickNext({ model: next, allocation: nextAllocation })
       void patch({
         model: next,
-        ...(nextAllocation || isClaude(next)
-          ? { allocation: nextAllocation }
-          : {}),
+        ...(nextAllocation || !bills ? { allocation: nextAllocation } : {}),
       })
     })
     const allocationSetting = useBoundSetting(

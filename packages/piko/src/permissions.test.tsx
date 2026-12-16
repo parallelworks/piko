@@ -8,6 +8,7 @@ import type { Schemas } from './apiClient'
 import { createPwCodeApi } from './createPwCodeApi'
 import en from './locales/en'
 import { usePermissionsPanel } from './permissions'
+import { createPwCodePermissionsApi } from './permissionsApi'
 
 const session = '/api/code/machines/m1/sessions/s1'
 const rulesPath = `${session}/permission-rules`
@@ -87,7 +88,7 @@ function renderPermissions(
   initial: Props = shown
 ) {
   const fake = fakeApi(answer)
-  const api = createPwCodeApi(fake.client)
+  const api = createPwCodePermissionsApi(createPwCodeApi(fake.client))
   const events = feed()
   const hook = renderHook(
     (props: Props) =>

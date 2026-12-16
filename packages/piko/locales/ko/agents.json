@@ -67,6 +67,7 @@
     "restore": "복원",
     "archiveTitle": "“{name}” 세션을 보관할까요?",
     "archiveBody": "이 세션과 하위 에이전트에서 실행 중인 작업이 중지되고 예약도 일시 중지됩니다. 다시 사용하려면 보관됨 그룹에서 복원하세요.",
+    "noMatches": "일치하는 세션이 없습니다",
     "listSettings": "목록 설정"
   },
   "skills": {
@@ -297,6 +298,11 @@
       "sockets": "선택한 Unix 소켓 허용."
     }
   },
+  "contextGauge": {
+    "label": "컨텍스트 {percent} 사용 중",
+    "tokens": "{used} / {total} 토큰",
+    "compacts": "{percent}에 도달하면 자동으로 압축합니다"
+  },
   "machine": {
     "connected": "연결됨",
     "no_daemon": "piko 실행 안 됨",
@@ -481,6 +487,9 @@
     "loopWakeup": "✻ /loop 깨우기에서 시작됨",
     "expandAll": "모두 펼치기",
     "collapseAll": "모두 접기",
+    "earlierPrompts": "이전 프롬프트",
+    "attachImage": "이미지 첨부",
+    "runInBackground": "백그라운드에서 실행",
     "sandboxStoppedTitle": "이 세션의 샌드박스가 중지되었습니다",
     "sandboxStoppedBody": "파일과 세션은 유지되며, 다시 시작하지 않으면 {when}에 삭제됩니다.",
     "sandboxStartingTitle": "이 세션의 샌드박스가 시작 중입니다",
@@ -636,7 +645,12 @@
     "accountActions": "{account} 작업",
     "continueOnAnother": "다른 계정으로 계속",
     "moveOthers": "{count, plural, other {{account}의 다른 세션 #개도 이동}}",
-    "movedOthers": "{count, plural, =0 {{account}(으)로 이동한 다른 세션이 없습니다} other {다른 세션 #개를 {account}(으)로 이동했습니다}}"
+    "movedOthers": "{count, plural, =0 {{account}(으)로 이동한 다른 세션이 없습니다} other {다른 세션 #개를 {account}(으)로 이동했습니다}}",
+    "signInCode": "로그인 페이지의 코드",
+    "signInCodePlaceholder": "여기에 코드를 붙여 넣으세요",
+    "keyUp": "위쪽 화살표",
+    "keyDown": "아래쪽 화살표",
+    "keyEnter": "Return"
   },
   "terminal": {
     "title": "터미널에서 계속하기",

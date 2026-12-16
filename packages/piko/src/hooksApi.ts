@@ -1,8 +1,10 @@
 // biome-ignore-all lint/correctness/noComponentHookFactories: a host builds these hooks once per API client, at module level
 import { useEffect, useMemo, useState } from 'react'
-import type { PwCodeClient, Schemas } from './apiClient'
+import type { Schemas } from './apiClient'
+import type { PwCodeApi } from './createPwCodeApi'
 
-export function hooksApi(client: PwCodeClient) {
+/** The hooks panel's calls, built apart from `createPwCodeApi` so a host loads them with the panel. */
+export function createPwCodeHooksApi({ client }: Pick<PwCodeApi, 'client'>) {
   /** Each GET records a fingerprint for /hooks trust, so never cache or revalidate it in the background. */
   function useSessionHooks(machine: string, id: string, enabled: boolean) {
     const opening = useMemo(
@@ -56,3 +58,5 @@ export function hooksApi(client: PwCodeClient) {
 
   return { useSessionHooks }
 }
+
+export type PwCodeHooksApi = ReturnType<typeof createPwCodeHooksApi>

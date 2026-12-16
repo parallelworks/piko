@@ -1,4 +1,4 @@
-package piko
+package sandboxbroker
 
 import (
 	"context"
@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"unsafe"
 
+	"github.com/parallelworks/piko/internal/pathfold"
 	"github.com/parallelworks/piko/ossandbox"
 	"golang.org/x/sys/unix"
 )
@@ -93,7 +94,7 @@ func privateBrokerDir(base string, p *ossandbox.Policy) (string, error) {
 }
 
 func brokerUnder(path, root string) bool {
-	path, root = foldPath(path), foldPath(root)
+	path, root = pathfold.Fold(path), pathfold.Fold(root)
 	return path == root || strings.HasPrefix(path, strings.TrimSuffix(root, "/")+"/")
 }
 
