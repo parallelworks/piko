@@ -1952,6 +1952,84 @@ func TestAttentionGivesWayToAnApprovalsOwnPush(t *testing.T) {
 	})
 }
 
+// A person acting on what holds a reply's push back has the session in front of them, and what they removed may leave no end
+// to report the reply, so a later scheduled run's end doesn't.
+func TestAttentionCountsWhatYouActOnAsReported(t *testing.T) {
+	scheduledRunStaysQuiet := func(t *testing.T, s *appServer, ls *liveSession, got <-chan attentionRequest) {
+		t.Helper()
+		noAttention(t, s, got)
+		runPrompt(t, ls, turnPrompt{text: "check the deploy", scheduleID: "sched-1", turnId: newTurnId()})
+		noAttention(t, s, got)
+	}
+	t.Run("pausing your goal as its check runs", func(t *testing.T) {
+		verdict := make(chan struct{})
+		judge := sync.OnceFunc(func() { close(verdict) })
+		t.Cleanup(judge)
+		checks, _, checking := holdFirstCheck(verdict, `{"ok": false, "reason": "not yet"}`)
+		model := httptest.NewServer(checks)
+		t.Cleanup(model.Close)
+		s, _ := newTestServerFor(t, model.URL)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		if _, err := ls.goalCommand("DONE.md exists", false, ""); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Within(t, 10*time.Second, "the goal's check to start", checking)
+		noAttention(t, s, got)
+		if _, err := ls.goalCommand("pause", false, ""); err != nil {
+			t.Fatal(err)
+		}
+		judge()
+		awaitGoalSettled(t, ls)
+		scheduledRunStaysQuiet(t, s, ls, got)
+	})
+	t.Run("clearing the conversation your work waits in", func(t *testing.T) {
+		s, _ := newTestServerFor(t, newShellTurnServer(t).URL)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		leave := watchAttention(t, ls)
+		runTurn(t, ls)
+		awaitWaitingForWatchers(t, ls)
+		// As your task's result lands between the turn's last request and its end, with no wake yet.
+		ls.agent.subagentsMu.Lock()
+		ls.agent.pendingResults = append(ls.agent.pendingResults, subagentOutcome{id: "task-1", description: "check the deploy", content: "healthy"})
+		ls.agent.subagentsMu.Unlock()
+		leave()
+		noAttention(t, s, got)
+		if _, _, err := s.clearLive(t.Context(), ls, "", nil); err != nil {
+			t.Fatal(err)
+		}
+		scheduledRunStaysQuiet(t, s, ls, got)
+	})
+	t.Run("answering an approval", func(t *testing.T) {
+		s, _ := newTestServerFor(t, newShellTurnServer(t).URL)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		leave := watchAttention(t, ls)
+		approval := askApproval(t, ls, serverapi.ApprovalKindConfirm)
+		runTurn(t, ls)
+		awaitWaitingForWatchers(t, ls)
+		if _, err := ls.answerApproval(approval.Id, serverapi.ApprovalAnswer{Allowed: true}); err != nil {
+			t.Fatal(err)
+		}
+		leave()
+		scheduledRunStaysQuiet(t, s, ls, got)
+	})
+	t.Run("stopping a task", func(t *testing.T) {
+		s, srv := newTestServerFor(t, newShellTurnServer(t).URL)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		leave := watchAttention(t, ls)
+		runTurn(t, ls)
+		awaitWaitingForWatchers(t, ls)
+		if status, body := do(t, http.MethodPost, srv.URL+"/v1/sessions/"+ls.id+"/subagents/task-1/stop", nil); status != http.StatusNoContent {
+			t.Fatalf("stop = %d %s", status, body)
+		}
+		leave()
+		scheduledRunStaysQuiet(t, s, ls, got)
+	})
+}
+
 func TestAttentionPostsTheSessionToThePlatform(t *testing.T) {
 	type posted struct {
 		method, contentType string

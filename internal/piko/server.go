@@ -2008,6 +2008,7 @@ func (ls *liveSession) clear(ctx context.Context, client string, fresh func() er
 	ls.lease = newLease
 	// The failure was the outgoing conversation's; the fresh one has run no turn.
 	ls.lastError = ""
+	ls.turnStoppedLocked()
 	ls.signedOut = nil
 	ls.timing = turnTiming{}
 	s.sessions[newId] = ls
@@ -3114,6 +3115,7 @@ func (ls *liveSession) answerApproval(id string, answer serverapi.ApprovalAnswer
 		return nil, problems.ApprovalResolved.New(msgApprovalResolved).WithCause(errApprovalResolved)
 	}
 	pending.answered = true
+	ls.reportedLocked()
 	var restart *approvedRestart
 	if pending.req.Kind == serverapi.ApprovalKindPlan && answer.Allowed && answer.Clear {
 		// A client that never edited the plan need not echo it back.

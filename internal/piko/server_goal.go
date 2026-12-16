@@ -399,6 +399,9 @@ func (ls *liveSession) goalCommand(args string, remote bool, client string) (str
 	}
 	ls.maybeEmitState()
 	if prompt == "" {
+		if !goalReadOnly(args) {
+			ls.usersActed()
+		}
 		return output, nil
 	}
 	// The archive would shut the session down before the goal's turn runs.

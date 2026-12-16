@@ -927,6 +927,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		// Deliberately outside the remote ceiling, like interrupt: stopping only
 		// ever ends work.
 		ls.agent.StopSubagent(input.SubId)
+		ls.usersActed()
 		return &struct{}{}, nil
 	})
 

@@ -250,7 +250,8 @@ func (ls *liveSession) mainTurnEndedLocked() {
 	}
 }
 
-// turnStoppedLocked counts everything read so far as reported: whoever stopped the turn has the session in front of them.
+// turnStoppedLocked counts everything read so far as reported: whoever stopped the turn, or cleared the conversation, has the
+// session in front of them.
 func (ls *liveSession) turnStoppedLocked() {
 	ls.answeredInput = ls.usersInput
 	ls.reportedLocked()
@@ -259,6 +260,14 @@ func (ls *liveSession) turnStoppedLocked() {
 // reportedLocked counts what ended turns answered as reported; the caller holds ls.mu.
 func (ls *liveSession) reportedLocked() {
 	ls.reportedInput, ls.pushFailed = ls.answeredInput, false
+}
+
+// usersActed counts what ended turns answered as reported for a person who answered an approval, stopped a task, or paused or
+// cleared a goal: they have the session in front of them, and what held its push back may go with no end left to report it.
+func (ls *liveSession) usersActed() {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	ls.reportedLocked()
 }
 
 // armLocked arms the session's push for a main turn's or a goal's end. Every end arms the same one, which decides once nobody
