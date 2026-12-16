@@ -146,6 +146,15 @@ func (r *browserRig) run(t *testing.T, tool string, input string) (string, error
 	return shownToolResult(tool, out.Text), err
 }
 
+func (r *browserRig) hookOn(t *testing.T, matcher string) {
+	t.Helper()
+	group, err := json.Marshal(map[string]any{"matcher": matcher, "hooks": []map[string]string{{"command": "true"}}})
+	require.NoError(t, err)
+	cfg, warns := hooks.ParseConfig([]hooks.Layer{{Source: "test", UserLevel: true, Hooks: map[string][]json.RawMessage{"PreToolUse": {group}}}})
+	require.Empty(t, warns)
+	r.hooks = hooks.NewEngine(t.Context(), cfg, hooks.Deps{Workspace: t.TempDir()})
+}
+
 func (r *browserRig) execute(t *testing.T, tool string, input string) (ToolResult, error) {
 	t.Helper()
 	i := slices.IndexFunc(browserToolSpecs, func(s browserToolSpec) bool { return s.name == tool })
@@ -620,23 +629,15 @@ func TestBatchStepsAreToolsThatActOnItsTab(t *testing.T) {
 
 func TestBatchRefusesAStepThatOnlyItsOwnHookWatches(t *testing.T) {
 	rig, x := readRig(t, permissions.ModeBypass, []any{})
-	hookOn := func(matcher string) {
-		t.Helper()
-		group, err := json.Marshal(map[string]any{"matcher": matcher, "hooks": []map[string]string{{"command": "true"}}})
-		require.NoError(t, err)
-		cfg, warns := hooks.ParseConfig([]hooks.Layer{{Source: "test", UserLevel: true, Hooks: map[string][]json.RawMessage{"PreToolUse": {group}}}})
-		require.Empty(t, warns)
-		rig.hooks = hooks.NewEngine(t.Context(), cfg, hooks.Deps{Workspace: t.TempDir()})
-	}
 	batch := `{"tabId":5,"actions":[{"tool":"BrowserScroll"},{"tool":"BrowserEval","input":{"code":"document.cookie"}}]}`
 
-	hookOn("BrowserEval")
+	rig.hookOn(t, "BrowserEval")
 	sent := len(x.messages("tool_use"))
 	_, err := rig.run(t, "BrowserBatch", batch)
 	require.EqualError(t, err, "a hook watches BrowserEval, so call it on its own, not in a batch")
 	assert.Len(t, x.messages("tool_use"), sent)
 
-	hookOn("Browser.*")
+	rig.hookOn(t, "Browser.*")
 	_, err = rig.run(t, "BrowserBatch", batch)
 	require.NoError(t, err, "a hook that matches the batch sees its steps in its input")
 }
@@ -849,7 +850,7 @@ func TestScreenshotIDFromBeforeARestartNamesNoScreenshot(t *testing.T) {
 	assert.Empty(t, x.messages("blob"))
 }
 
-func TestRecordingKeepsFramesOnlyWhereAScreenshotWouldNotAsk(t *testing.T) {
+func TestRecordingKeepsFramesOnlyWhereAScreenshotNeedsNoCheckOfItsOwn(t *testing.T) {
 	var png bytes.Buffer
 	require.NoError(t, imagepng.Encode(&png, image.NewRGBA(image.Rect(0, 0, 2, 2))))
 	shot := map[string]any{"image": png.Bytes(), "text": "Screenshot of tab 5."}
@@ -858,18 +859,25 @@ func TestRecordingKeepsFramesOnlyWhereAScreenshotWouldNotAsk(t *testing.T) {
 		name, tool, input string
 		value             any
 		rule              *permissions.Rule
+		hook              string
 		want              bool
 	}{
 		{name: "an action that a plain yes allowed", tool: "BrowserClick", input: click, value: "Clicked.", want: true},
 		{name: "an action on a site with a deny rule on screenshots", tool: "BrowserClick", input: click, value: "Clicked.", rule: new(denyRule("BrowserScreenshot(domain:example.com)"))},
 		{name: "an action on a site with an ask rule on screenshots", tool: "BrowserClick", input: click, value: "Clicked.", rule: new(askRule("BrowserScreenshot(domain:example.com)"))},
 		{name: "a screenshot that its ask rule's prompt allowed", tool: "BrowserScreenshot", input: `{"tabId":5}`, value: shot, rule: new(askRule("BrowserScreenshot(domain:example.com)")), want: true},
+		{name: "an action while a hook watches screenshots but not the action", tool: "BrowserClick", input: click, value: "Clicked.", hook: "BrowserScreenshot"},
+		{name: "an action that a hook on screenshots watches too", tool: "BrowserClick", input: click, value: "Clicked.", hook: "Browser.*", want: true},
+		{name: "a screenshot that its own hook watched", tool: "BrowserScreenshot", input: `{"tabId":5}`, value: shot, hook: "BrowserScreenshot", want: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			rig, x := readRig(t, permissions.ModeAcceptEdits, tc.value)
 			if tc.rule != nil {
 				rig.engine.SetRules([]permissions.Rule{*tc.rule})
+			}
+			if tc.hook != "" {
+				rig.hookOn(t, tc.hook)
 			}
 			_, err := rig.run(t, tc.tool, tc.input)
 			require.NoError(t, err)
