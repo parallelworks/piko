@@ -398,8 +398,10 @@ type liveSession struct {
 	// turnOutcome is the attention kind the running turn's end calls for, empty for a turn someone stopped.
 	turnOutcome string
 	// usersInput counts the input of the user's that turns have read: their prompts, their direction and their own finished work.
-	// answeredInput is the count as the last main turn ended, and reportedInput what a push, a stop or a watcher has covered.
+	// answeredInput is how much of it ended turns answered, and reportedInput what a push, a stop or a watcher has covered.
 	usersInput, answeredInput, reportedInput int64
+	// taskInput is the part of usersInput that each turn the user prompted on a task has read and is yet to answer.
+	taskInput map[string]int64
 	// pushArmed is set while a push waits for the session to go unwatched, until pushDeadline; pushFailed is a failure it reports.
 	pushArmed    bool
 	pushFailed   bool
@@ -2008,6 +2010,7 @@ func (ls *liveSession) clear(ctx context.Context, client string, fresh func() er
 	ls.lease = newLease
 	// The failure was the outgoing conversation's; the fresh one has run no turn.
 	ls.lastError = ""
+	ls.taskInput = nil
 	ls.turnStoppedLocked()
 	ls.signedOut = nil
 	ls.timing = turnTiming{}
@@ -2567,12 +2570,7 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 		if (m.Type == "done" || m.Type == "error") && m.ID == "" {
 			ls.mu.Lock()
 			ls.turnEnded = true
-			switch {
-			case m.Type == "done":
-				ls.turnOutcome = attentionDone
-			case !m.Interrupted:
-				ls.turnOutcome = attentionFailed
-			}
+			ls.turnOutcome = turnAttention(m)
 			ls.mu.Unlock()
 		}
 		switch {
@@ -2904,6 +2902,7 @@ func (ls *liveSession) submitChildTurn(subId, text string, refs []serverapi.Past
 	// The archive would stop the subagent this prompts.
 	ls.cancelArchiveLocked(archiveCanceledByMessage)
 	ls.childTurns[subId] = true
+	ls.readTaskInputLocked(subId)
 	ls.lastActive = time.Now()
 	ls.mu.Unlock()
 	turnId := newTurnId()
@@ -2917,6 +2916,8 @@ func (ls *liveSession) submitChildTurn(subId, text string, refs []serverapi.Past
 func (ls *liveSession) pumpChildTurn(ctx context.Context, cancel context.CancelFunc, child *Agent, subId, turnId, text string, pastes []sessionPaste, images []ImageAttachment, remote bool) {
 	defer ls.guardSession("a subagent turn pump")
 	ended := false
+	// outcome is the attention kind the turn's end calls for; a turn with none was stopped.
+	var outcome string
 	// Called before the turn's last event is numbered, so a list read on that event finds the turn over.
 	end := func(status serverapi.SubagentStatus) {
 		if !ended {
@@ -2931,6 +2932,7 @@ func (ls *liveSession) pumpChildTurn(ctx context.Context, cancel context.CancelF
 		ls.agent.endPromptedTurn(subId)
 		cancel()
 		ls.mu.Lock()
+		ls.taskTurnEndedLocked(subId, child, outcome)
 		delete(ls.childTurns, subId)
 		ls.mu.Unlock()
 	}()
@@ -2940,6 +2942,7 @@ func (ls *liveSession) pumpChildTurn(ctx context.Context, cancel context.CancelF
 	resolved, err := child.resolvePastes(pastes)
 	if err != nil {
 		end(serverapi.SubagentFailed)
+		outcome = attentionFailed
 		ls.handleTurnMessage(AgentStreamEvent{Type: "error", Content: err.Error(), ID: subId}, turnId)
 		return
 	}
@@ -2954,6 +2957,7 @@ func (ls *liveSession) pumpChildTurn(ctx context.Context, cancel context.CancelF
 				m.ID = subId
 				if m.Type == "done" || m.Type == "error" {
 					end(endedAs(m.Type == "error", m.Interrupted))
+					outcome = turnAttention(m)
 				}
 			}
 			ls.handleTurnMessage(m, turnId)

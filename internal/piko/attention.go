@@ -64,6 +64,17 @@ func postAttention(ctx context.Context, client *parallelworks.Client, req attent
 	}
 }
 
+// turnAttention is what a turn's last event calls for: done, failed, or nothing for a turn someone stopped.
+func turnAttention(ev AgentStreamEvent) string {
+	switch {
+	case ev.Type == "done":
+		return attentionDone
+	case !ev.Interrupted:
+		return attentionFailed
+	}
+	return ""
+}
+
 func attentionKind(req serverapi.ApprovalRequest) string {
 	if req.Kind == serverapi.ApprovalKindAsk {
 		return attentionQuestion
@@ -224,10 +235,54 @@ func (ls *liveSession) readUsersInputLocked() {
 	ls.pushFailed = false
 }
 
-func (ls *liveSession) tookUsersInput() {
+// readTaskInputLocked counts input of the user's that the turn they prompted on task has read, which that turn's end answers
+// rather than the main session's. The caller holds ls.mu.
+func (ls *liveSession) readTaskInputLocked(task string) {
+	// Only a turn still in flight settles what it counts.
+	if !ls.childTurns[task] {
+		return
+	}
+	if ls.taskInput == nil {
+		ls.taskInput = map[string]int64{}
+	}
+	ls.taskInput[task]++
+	ls.readUsersInputLocked()
+}
+
+// tookUsersInput counts input read by the turn the user prompted on task, or by the main session's when task is empty.
+func (ls *liveSession) tookUsersInput(task string) {
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
-	ls.readUsersInputLocked()
+	if task == "" {
+		ls.readUsersInputLocked()
+		return
+	}
+	ls.readTaskInputLocked(task)
+}
+
+// mainAnsweredLocked answers everything read but what turns the user prompted on tasks have yet to answer; the caller holds ls.mu.
+func (ls *liveSession) mainAnsweredLocked() {
+	ls.answeredInput = ls.usersInput
+	for _, n := range ls.taskInput {
+		ls.answeredInput -= n
+	}
+}
+
+// taskTurnEndedLocked answers what the turn the user prompted on task read and arms the session's push for it, kind being what its
+// end calls for, empty for a turn someone stopped; the caller holds ls.mu.
+func (ls *liveSession) taskTurnEndedLocked(task string, child *Agent, kind string) {
+	// Direction the turn ends without reading waits on the user, as if it had read it.
+	if slices.ContainsFunc(child.pendingUserNotes(), userNote.byPerson) {
+		ls.readTaskInputLocked(task)
+	}
+	ls.answeredInput += ls.taskInput[task]
+	delete(ls.taskInput, task)
+	switch {
+	case kind == "":
+		ls.reportedLocked()
+	case ls.server != nil:
+		ls.server.attention.armLocked(ls, kind)
+	}
 }
 
 // mainTurnEndedLocked counts what the main turn that just ended answered and arms the session's push for it, before the next turn
@@ -243,7 +298,7 @@ func (ls *liveSession) mainTurnEndedLocked() {
 	case ls.turnOutcome == "":
 		ls.turnStoppedLocked()
 	default:
-		ls.answeredInput = ls.usersInput
+		ls.mainAnsweredLocked()
 		if ls.server != nil {
 			ls.server.attention.armLocked(ls, ls.turnOutcome)
 		}
@@ -253,7 +308,7 @@ func (ls *liveSession) mainTurnEndedLocked() {
 // turnStoppedLocked counts everything read so far as reported: whoever stopped the turn, or cleared the conversation, has the
 // session in front of them.
 func (ls *liveSession) turnStoppedLocked() {
-	ls.answeredInput = ls.usersInput
+	ls.mainAnsweredLocked()
 	ls.reportedLocked()
 }
 
@@ -270,8 +325,8 @@ func (ls *liveSession) usersActed() {
 	ls.reportedLocked()
 }
 
-// armLocked arms the session's push for a main turn's or a goal's end. Every end arms the same one, which decides once nobody
-// watches; the caller holds ls.mu.
+// armLocked arms the session's push for the end of a main turn, a goal, or a turn the user prompted on a task. Every end arms the
+// same one, which decides once nobody watches; the caller holds ls.mu.
 func (n *attentionNotifier) armLocked(ls *liveSession, kind string) {
 	if n == nil {
 		return

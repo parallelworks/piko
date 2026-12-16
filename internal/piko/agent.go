@@ -148,8 +148,9 @@ type Agent struct {
 	// onDirsChanged, which the daemon installs on the main conversation, hears that an approval opened a directory.
 	onDirsChanged func()
 	// onUsersInput, which the daemon installs on the main conversation, counts the user's direction or own finished work as a turn
-	// reads it. It takes the session's lock, so it runs outside the agent's.
-	onUsersInput func()
+	// reads it, for the turn the user prompted on task to answer, or the main session's when task is empty. It takes the session's
+	// lock, so it runs outside the agent's.
+	onUsersInput func(task string)
 
 	disableTools      bool // set to true if model doesn't support tool calling
 	disableToolsCfg   bool // chat-only mode requested at startup; survives model switches
@@ -5511,15 +5512,18 @@ func (n userNote) byPerson() bool {
 
 func (a *Agent) tookUsersInput() {
 	if a.onUsersInput != nil {
-		a.onUsersInput()
+		a.onUsersInput("")
 	}
 }
 
-// tookPersonsDirection counts a person's direction that agent read or left unread when the running turn waits on agent; a task in
-// the background makes its result theirs instead.
+// tookPersonsDirection counts a person's direction that agent read or left unread, for the turn that answers it; a task in the
+// background makes its result theirs instead.
 func (a *Agent) tookPersonsDirection(agent *Agent) {
-	if a.onUsersInput != nil && a.turnWaitsOn(agent) {
-		a.onUsersInput()
+	if a.onUsersInput == nil {
+		return
+	}
+	if task, answered := a.answeringTurn(agent); answered {
+		a.onUsersInput(task)
 	}
 }
 

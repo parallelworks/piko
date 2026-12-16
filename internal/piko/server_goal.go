@@ -411,7 +411,7 @@ func (ls *liveSession) goalCommand(args string, remote bool, client string) (str
 	ls.mu.Unlock()
 	if !ls.startGoalTurn(gen, prompt) {
 		// The loop waits on the running turn, so the goal counts now, as its own turn would have counted it.
-		ls.tookUsersInput()
+		ls.tookUsersInput("")
 	}
 	return output, nil
 }

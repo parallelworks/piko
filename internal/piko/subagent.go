@@ -163,14 +163,25 @@ func (a *Agent) tookTaskOrigin(req SubagentRequest) {
 // turnWaitsOn reports whether the main session's running turn waits on child: neither it nor any task above it runs in the
 // background or in a turn the user prompted on it.
 func (a *Agent) turnWaitsOn(child *Agent) bool {
+	task, answered := a.answeringTurn(child)
+	return answered && task == ""
+}
+
+// answeringTurn names the turn of the user's that answers what child reads: the one they prompted on the nearest task above it in
+// such a turn, or the main session's (""). answered is false when a task in the background comes first, whose result is read
+// later instead.
+func (a *Agent) answeringTurn(child *Agent) (task string, answered bool) {
 	a.subagentsMu.Lock()
 	defer a.subagentsMu.Unlock()
 	for c := child; c != nil && c != a; c = c.spawnedBy {
-		if a.backgroundRuns[c.taskId] || a.promptedCancels[c.taskId] != nil {
-			return false
+		switch {
+		case a.backgroundRuns[c.taskId]:
+			return "", false
+		case a.promptedCancels[c.taskId] != nil:
+			return c.taskId, true
 		}
 	}
-	return true
+	return "", true
 }
 
 // Markers prefixed to model-authored prompts sent to a child, so the child (and

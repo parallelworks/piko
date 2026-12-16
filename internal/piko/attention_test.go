@@ -257,10 +257,10 @@ func holdTakingUsersWork(t *testing.T, ls *liveSession) (awaitTaking, release fu
 	release = sync.OnceFunc(func() { close(goOn) })
 	t.Cleanup(release)
 	took := ls.agent.onUsersInput
-	ls.agent.onUsersInput = func() {
+	ls.agent.onUsersInput = func(task string) {
 		once.Do(func() { close(taking) })
 		<-goOn
-		took()
+		took(task)
 	}
 	awaitTaking = func() {
 		t.Helper()
@@ -2123,6 +2123,149 @@ func TestAttentionCountsWhatYouActOnAsReported(t *testing.T) {
 		}
 		leave()
 		scheduledRunStaysQuiet(t, s, ls, got)
+	})
+}
+
+// promptTask registers an idle task on ls and prompts it as the agent switcher does.
+func promptTask(t *testing.T, ls *liveSession, prompt string) {
+	t.Helper()
+	if ls.agent.subagentById("task-1") == nil {
+		child := ls.agent.newChildAgent(ls.agent, childSpec{taskId: "task-1", model: "o:p/m", workspace: ls.agent.workspace, mode: ls.agent.engine.Mode()})
+		if !ls.agent.registerSubagent(t.Context(), "task-1", child, func() {}, ls.agent.currentSubagentEpoch()) {
+			t.Fatal("the task was not registered")
+		}
+	}
+	if _, err := ls.submitChildTurn("task-1", prompt, nil, nil, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func awaitTaskTurnEnded(t *testing.T, ls *liveSession) {
+	t.Helper()
+	testwait.Within(t, 10*time.Second, "the turn you prompted on the task to end", func() bool {
+		ls.mu.Lock()
+		defer ls.mu.Unlock()
+		return !ls.childTurns["task-1"]
+	})
+}
+
+func TestAttentionWhenATurnYouPromptOnATaskEnds(t *testing.T) {
+	t.Run("its reply pushes done", func(t *testing.T) {
+		s, _ := newTestServerFor(t, newShellTurnServer(t).URL)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		promptTask(t, ls, "inspect the logs")
+		awaitTaskTurnEnded(t, ls)
+		if req := awaitAttention(t, got); req.Kind != attentionDone || req.Session != ls.id {
+			t.Fatalf("push = %+v, want done for session %s", req, ls.id)
+		}
+		noAttention(t, s, got)
+	})
+	t.Run("one that fails pushes failed", func(t *testing.T) {
+		url, _, _ := failingModel(t, http.StatusBadRequest, []byte(`{"error":{"message":"the model refused"}}`))
+		s, _ := newTestServerFor(t, url)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		promptTask(t, ls, "inspect the logs")
+		awaitTaskTurnEnded(t, ls)
+		if req := awaitAttention(t, got); req.Kind != attentionFailed {
+			t.Fatalf("push = %+v, want failed", req)
+		}
+		noAttention(t, s, got)
+	})
+	t.Run("its reply while a scheduled run runs pushes at once, and the run's end stays quiet", func(t *testing.T) {
+		url, endRun := heldModelFor(t, "check the deploy")
+		s, _ := newTestServerFor(t, url)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		if _, err := ls.submit(turnPrompt{text: "check the deploy", scheduleID: "sched-1", turnId: newTurnId()}); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Within(t, 10*time.Second, "the scheduled run to start", ls.agent.takingDirection)
+		promptTask(t, ls, "inspect the logs")
+		awaitTaskTurnEnded(t, ls)
+		if req := awaitAttention(t, got); req.Kind != attentionDone {
+			t.Fatalf("push = %+v, want the task's reply done", req)
+		}
+		endRun()
+		waitTurnFlagCleared(t, ls)
+		noAttention(t, s, got)
+	})
+	t.Run("its reply while your turn runs waits for yours, and both push once", func(t *testing.T) {
+		url, release := heldModelFor(t, "fix the build")
+		s, _ := newTestServerFor(t, url)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		if _, err := ls.submit(turnPrompt{text: "fix the build", turnId: newTurnId()}); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Within(t, 10*time.Second, "your turn to start", ls.agent.takingDirection)
+		promptTask(t, ls, "inspect the logs")
+		awaitTaskTurnEnded(t, ls)
+		attentionSettled(t, s)
+		if len(got) > 0 {
+			t.Fatalf("pushed %+v while your turn still ran", <-got)
+		}
+		release()
+		waitTurnFlagCleared(t, ls)
+		if req := awaitAttention(t, got); req.Kind != attentionDone {
+			t.Fatalf("push = %+v, want done", req)
+		}
+		noAttention(t, s, got)
+	})
+	t.Run("your reply while it runs waits for it, and both push once", func(t *testing.T) {
+		url, release := heldModelFor(t, "inspect the logs")
+		s, _ := newTestServerFor(t, url)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		promptTask(t, ls, "inspect the logs")
+		if _, err := ls.submit(turnPrompt{text: "fix the build", turnId: newTurnId()}); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Within(t, 10*time.Second, "your turn to end", func() bool {
+			ls.mu.Lock()
+			defer ls.mu.Unlock()
+			return !ls.turnActive
+		})
+		attentionSettled(t, s)
+		if len(got) > 0 {
+			t.Fatalf("pushed %+v while the turn you prompted on the task still ran", <-got)
+		}
+		release()
+		awaitTaskTurnEnded(t, ls)
+		if req := awaitAttention(t, got); req.Kind != attentionDone {
+			t.Fatalf("push = %+v, want done", req)
+		}
+		noAttention(t, s, got)
+	})
+	t.Run("one you stop holds nothing back", func(t *testing.T) {
+		url, _ := heldModelFor(t, "inspect the logs")
+		s, _ := newTestServerFor(t, url)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		promptTask(t, ls, "inspect the logs")
+		testwait.Within(t, 10*time.Second, "the task's turn to start", ls.agent.subagentById("task-1").takingDirection)
+		ls.agent.StopSubagent("task-1")
+		awaitTaskTurnEnded(t, ls)
+		noAttention(t, s, got)
+		runTurn(t, ls)
+		if req := awaitAttention(t, got); req.Kind != attentionDone {
+			t.Fatalf("push = %+v, want your reply done", req)
+		}
+		noAttention(t, s, got)
+	})
+	t.Run("a scheduled run's task turn stays quiet", func(t *testing.T) {
+		s, _ := newTestServerFor(t, newShellTurnServer(t).URL)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		// As a scheduled run leaves it once it starts the task.
+		ls.agent.scheduledWork.Store(true)
+		if _, _, err := ls.agent.runSubagent(t.Context(), SubagentRequest{ID: "task-1", Description: "inspect the logs", Prompt: "inspect the logs", Background: true}); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Within(t, 10*time.Second, "the task's result to be read", func() bool { return ls.agent.pendingBackgroundAgents() == 0 })
+		waitTurnFlagCleared(t, ls)
+		noAttention(t, s, got)
 	})
 }
 
