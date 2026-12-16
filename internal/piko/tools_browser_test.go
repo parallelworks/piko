@@ -865,8 +865,9 @@ func TestRecordingKeepsFramesOnlyWhereAScreenshotNeedsNoCheckOfItsOwn(t *testing
 		{name: "an action on a site with a deny rule on screenshots", tool: "BrowserClick", input: click, value: "Clicked.", rule: new(denyRule("BrowserScreenshot(domain:example.com)"))},
 		{name: "an action on a site with an ask rule on screenshots", tool: "BrowserClick", input: click, value: "Clicked.", rule: new(askRule("BrowserScreenshot(domain:example.com)"))},
 		{name: "a screenshot that its ask rule's prompt allowed", tool: "BrowserScreenshot", input: `{"tabId":5}`, value: shot, rule: new(askRule("BrowserScreenshot(domain:example.com)")), want: true},
-		{name: "an action while a hook watches screenshots but not the action", tool: "BrowserClick", input: click, value: "Clicked.", hook: "BrowserScreenshot"},
-		{name: "an action that a hook on screenshots watches too", tool: "BrowserClick", input: click, value: "Clicked.", hook: "Browser.*", want: true},
+		{name: "an action while a hook watches screenshots", tool: "BrowserClick", input: click, value: "Clicked.", hook: "BrowserScreenshot"},
+		{name: "an action that a hook on every browser tool watches", tool: "BrowserClick", input: click, value: "Clicked.", hook: "Browser.*"},
+		{name: "an action while a hook watches only other tools", tool: "BrowserClick", input: click, value: "Clicked.", hook: "Bash", want: true},
 		{name: "a screenshot that its own hook watched", tool: "BrowserScreenshot", input: `{"tabId":5}`, value: shot, hook: "BrowserScreenshot", want: true},
 	}
 	for _, tc := range cases {

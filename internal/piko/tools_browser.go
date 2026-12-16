@@ -531,7 +531,7 @@ var browserToolSpecs = []browserToolSpec{
 	},
 	{
 		name:        "BrowserRecord",
-		description: "Record what you do in this session's tabs as a GIF. start begins: each action after it adds a frame, with a circle where it clicked, an arrow where it dragged and a label, and so does each BrowserScreenshot, but not on a site where a screenshot would need the user's approval, nor while a hook watches BrowserScreenshot but not the action. stop ends the recording and keeps its frames, export makes the GIF and saves it, or downloads it in the browser with download, which plan mode and read-only mode refuse, and clear drops the frames. Take a screenshot after start and before export, so that the GIF shows the page before and after.",
+		description: "Record what you do in this session's tabs as a GIF. start begins: each action after it adds a frame, with a circle where it clicked, an arrow where it dragged and a label, and so does each BrowserScreenshot, but not on a site where a screenshot would need the user's approval, nor while a hook watches BrowserScreenshot. stop ends the recording and keeps its frames, export makes the GIF and saves it, or downloads it in the browser with download, which plan mode and read-only mode refuse, and clear drops the frames. Take a screenshot after start and before export, so that the GIF shows the page before and after.",
 		properties: map[string]any{
 			"action":   map[string]any{"type": "string", "enum": []string{"start", "stop", "export", "clear"}},
 			"filename": map[string]any{"type": "string", "description": "For export: the GIF's name, such as login.gif"},
@@ -782,7 +782,7 @@ func (t *browserTool) framed(b *browserSession, session, site string) bool {
 	if t.name == "BrowserScreenshot" {
 		return true
 	}
-	if t.hooks.MissesInside("BrowserScreenshot", t.name) {
+	if t.hooks.Watches("BrowserScreenshot") {
 		return false
 	}
 	d := t.engine.DecideSite("BrowserScreenshot", permissions.SiteRead, site, b.grant(session, site))
