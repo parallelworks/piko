@@ -2497,6 +2497,13 @@ func (a *Agent) startedByBackgroundAgent(id string) bool {
 
 func (a *Agent) emitSubagent(ev AgentStreamEvent) {
 	ev.OutsideTurns = a.startedByBackgroundAgent(ev.ID)
+	switch {
+	case ev.ReplyID != "":
+	case ev.Type == "subagent_delivered":
+		ev.ReplyID, ev.Before = a.currentReply(), a.leadingPrompt()
+	case ev.Type == "subagent_start" && !ev.OutsideTurns:
+		ev.ReplyID = a.frameReply()
+	}
 	// The lock is held across the call so the turn goroutine can clear the
 	// hook under it before closing its channel (no send-on-closed). Holding
 	// it cannot wedge: teardown cancels the send context before waiting on
@@ -2527,6 +2534,8 @@ func (a *Agent) emitSubagent(ev AgentStreamEvent) {
 			NoteID:      ev.NoteID,
 			Decision:    ev.Decision,
 			Interrupted: ev.Interrupted,
+			ReplyID:     ev.ReplyID,
+			Before:      ev.Before,
 		})
 	}
 }
@@ -2546,6 +2555,8 @@ type subagentEventMsg struct {
 	NoteID      string
 	Decision    *serverapi.ToolDecision
 	Interrupted bool
+	ReplyID     string
+	Before      string
 }
 
 // hasSubagentEventSurface reports whether a streaming turn or the daemon would take an event this agent emits.

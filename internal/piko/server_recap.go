@@ -43,8 +43,10 @@ func (ls *liveSession) recap(ctx context.Context) {
 		}
 	}
 	// Under the lock, so a turn starting now can't put its prompt ahead of the recap, in the conversation or on the feed.
-	if err == nil && !stopped && text != "" && ls.agent.recordRecap(text, id, len(conversation)) {
-		ls.emitEventLocked(serverapi.StreamEvent{Type: serverapi.EventRecap, Content: text}, true)
+	if err == nil && !stopped && text != "" {
+		if replyId, ok := ls.agent.recordRecap(text, id, len(conversation)); ok {
+			ls.emitEventLocked(serverapi.StreamEvent{Type: serverapi.EventRecap, Content: text, ReplyId: replyId}, true)
+		}
 	}
 	ls.mu.Unlock()
 }

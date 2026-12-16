@@ -225,7 +225,7 @@ func (r *replyCalls) showEnds() {
 		// A call settled before starting, as a stop's later calls are, still shows its start first.
 		r.showStart(c, joined)
 		c.message = r.a.settleCall(c.call, c.outcome)
-		c.written = inFile && r.a.writeResult(c.message)
+		c.written = inFile && r.a.writeResult(&c.message)
 		if c.task && !r.a.showsTaskCalls() {
 			continue
 		}
@@ -479,6 +479,7 @@ func (r *replyCalls) writePart(starts []*replyCall) {
 	if part.Content == "" && len(part.ToolCalls) == 0 {
 		return
 	}
+	setMessageProperty(&part, replyIdProperty, r.a.currentReply())
 	r.a.ensureSessionHeader()
 	_ = appendReplyRecord(r.a.sessionId, part, r.replyID, true, nil)
 }
