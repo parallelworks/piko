@@ -21,6 +21,7 @@ import (
 	"github.com/parallelworks/foundation/problem"
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/serverapi"
+	"golang.org/x/text/unicode/norm"
 )
 
 const (
@@ -42,21 +43,28 @@ var (
 	attachedFilePathRe = regexp.MustCompile(`code-files[/\\]([^/\\\s"]+)[/\\](file-\d+-)`)
 )
 
+// attachedFileRefused is a character a saved name holds as _. Besides what Windows refuses: a quoted attribute naming
+// the path would escape & and ', a command run on the file would expand $ and ` inside the double quotes around its
+// path, and a line break or a bidi control would change how the path reads, and the line after it, where it is shown.
+func attachedFileRefused(r rune) bool {
+	return unicode.IsControl(r) || unicode.In(r, unicode.Zl, unicode.Zp, unicode.Bidi_Control) || strings.ContainsRune("/\\:*?\"<>|&'$`", r)
+}
+
 // attachedFileName is name as one safe path element, keeping its extension when it is cut short.
 func attachedFileName(name string) string {
+	// Composed, as a reader that normalizes text, such as a model's tokenizer, reads and writes it.
+	name = norm.NFC.String(strings.ToValidUTF8(name, "_"))
 	name = strings.TrimSpace(path.Base(strings.ReplaceAll(name, `\`, "/")))
 	if name == "" || name == "." || name == ".." {
 		return "file"
 	}
 	name = strings.Map(func(r rune) rune {
-		// Besides what Windows refuses: a quoted attribute naming the path would escape & and ', a command run on the
-		// file would expand $ and ` inside the double quotes around its path, and a line break or a bidi control would
-		// change how the path reads, and the line after it, where it is shown.
-		if unicode.IsControl(r) || unicode.In(r, unicode.Zl, unicode.Zp, unicode.Bidi_Control) || strings.ContainsRune("/:*?\"<>|&'$`", r) {
+		// A reader that also folds compatibility forms reads a fullwidth ＄ as $.
+		if attachedFileRefused(r) || (r >= utf8.RuneSelf && strings.ContainsFunc(norm.NFKD.String(string(r)), attachedFileRefused)) {
 			return '_'
 		}
 		return r
-	}, strings.ToValidUTF8(name, "_"))
+	}, name)
 	if utf8.RuneCountInString(name) <= maxFileNameRunes && len(name) <= maxFileNameBytes {
 		return name
 	}
