@@ -1,18 +1,45 @@
-import { isDeniedUrl, siteOf } from './blocking'
+import {
+  CodeThrew,
+  click,
+  drag,
+  evaluate,
+  fill,
+  hover,
+  pressKeys,
+  scroll,
+  type,
+  wait,
+} from './actions'
+import {
+  boolInput,
+  checkedSite,
+  choiceInput,
+  numberInput,
+  optionalString,
+  type Region,
+  regionInput,
+  stringInput,
+  tabOf,
+} from './args'
+import { isDeniedUrl, isHighRisk, siteOf } from './blocking'
 import { attachDebugger, cdp, isWebUrl } from './debugger'
 import {
+  addToGroup,
   groupExists,
   groupTabs,
   groupTitle,
+  groupWindow,
   isNewTab,
   openGroup,
   pickColor,
 } from './groups'
-import type { TabState, ToolOutput, ToolUseMessage } from './protocol'
 import type { Logs } from './logs'
+import type { Offer } from './messages'
+import { pageTree } from './page'
+import { pickTab } from './pick'
+import type { MovedTab, TabState, ToolOutput, ToolUseMessage } from './protocol'
 import type { Session, Sessions } from './sessions'
 import {
-  type AXNode,
   cut,
   defaultSnapshot,
   renderSnapshot,
@@ -46,6 +73,86 @@ export class SiteChanged extends Error {
   }
 }
 
+/** A tool that reads or acts on one tab of the session's. */
+interface TabTool {
+  run(
+    tabId: number,
+    msg: ToolUseMessage,
+    ctx: ToolContext,
+    site: string
+  ): Promise<unknown>
+  /** Its result is the page's, so none goes back from a page that left. */
+  reads?: true
+  /** It may run as a step of BrowserBatch. */
+  batch?: true
+}
+
+const tabTools: Record<string, TabTool> = {
+  BrowserSnapshot: {
+    run: (tabId, msg) => snapshot(tabId, snapshotOptions(msg)),
+    reads: true,
+    batch: true,
+  },
+  // piko picks the matches from the elements that take input, with a model
+  // that a batch can't wait for.
+  BrowserFind: {
+    run: tabId =>
+      snapshot(tabId, {
+        ...defaultSnapshot,
+        filter: 'interactive',
+        maxChars: 60_000,
+      }),
+    reads: true,
+  },
+  BrowserPageText: {
+    run: (tabId, msg) => pageText(tabId, numberInput(msg, 'maxChars', 40_000)),
+    reads: true,
+    batch: true,
+  },
+  BrowserScreenshot: {
+    run: (tabId, msg) => screenshot(tabId, msg),
+    reads: true,
+    batch: true,
+  },
+  BrowserConsole: {
+    run: async (tabId, msg, ctx, site) =>
+      ctx.logs.console(tabId, site, {
+        pattern: optionalString(msg, 'pattern'),
+        onlyErrors: boolInput(msg, 'onlyErrors'),
+        clear: boolInput(msg, 'clear'),
+        limit: numberInput(msg, 'limit', 100),
+      }),
+    reads: true,
+    batch: true,
+  },
+  BrowserNetwork: {
+    run: async (tabId, msg, ctx, site) =>
+      ctx.logs.network(tabId, site, {
+        urlPattern: optionalString(msg, 'urlPattern'),
+        clear: boolInput(msg, 'clear'),
+        limit: numberInput(msg, 'limit', 100),
+      }),
+    reads: true,
+    batch: true,
+  },
+  BrowserEval: {
+    run: (tabId, msg, ctx) => evaluate(tabId, msg, ctx.signal),
+    reads: true,
+    batch: true,
+  },
+  BrowserClick: { run: click, batch: true },
+  BrowserHover: { run: hover, batch: true },
+  BrowserType: { run: type, batch: true },
+  BrowserPressKey: {
+    run: (tabId, msg, _ctx, site) => pressKeys(tabId, msg, site),
+    batch: true,
+  },
+  BrowserScroll: { run: scroll, batch: true },
+  BrowserDrag: { run: drag, batch: true },
+  BrowserFill: { run: fill, batch: true },
+  BrowserWait: { run: (_, msg, ctx) => wait(msg, ctx.signal), batch: true },
+}
+
 export async function runTool(
   msg: ToolUseMessage,
   ctx: ToolContext
@@ -72,55 +179,131 @@ export async function runTool(
       )
     case 'BrowserClose':
       return { result: await close(session, tabOf(msg)) }
-    case 'BrowserSnapshot':
-      return readTab(session, msg, ctx, tabId =>
-        snapshot(tabId, snapshotOptions(msg))
-      )
-    case 'BrowserFind':
-      // piko picks the matches from the elements that take input.
-      return readTab(session, msg, ctx, tabId =>
-        snapshot(tabId, {
-          ...defaultSnapshot,
-          filter: 'interactive',
-          maxChars: 60_000,
-        })
-      )
-    case 'BrowserPageText':
-      return readTab(session, msg, ctx, tabId =>
-        pageText(tabId, numberInput(msg, 'maxChars', 40_000))
-      )
-    case 'BrowserScreenshot':
-      return readTab(session, msg, ctx, tabId => screenshot(tabId, msg))
-    case 'BrowserConsole':
-      return readTab(session, msg, ctx, (tabId, site) =>
-        ctx.logs.console(tabId, site, {
-          pattern: optionalString(msg, 'pattern'),
-          onlyErrors: boolInput(msg, 'onlyErrors'),
-          clear: boolInput(msg, 'clear'),
-          limit: numberInput(msg, 'limit', 100),
-        })
-      )
-    case 'BrowserNetwork':
-      return readTab(session, msg, ctx, (tabId, site) =>
-        ctx.logs.network(tabId, site, {
-          urlPattern: optionalString(msg, 'urlPattern'),
-          clear: boolInput(msg, 'clear'),
-          limit: numberInput(msg, 'limit', 100),
-        })
-      )
-    default:
-      throw new Error(
-        `This version of the extension doesn't run ${msg.tool}. Update the extension.`
-      )
+    case 'BrowserWait':
+      return { result: await wait(msg, ctx.signal) }
+    case 'BrowserResize':
+      return { result: await resize(session, msg) }
+    case 'BrowserUseTab':
+      return useTab(session, stringInput(msg, 'hint'), ctx)
+    case 'BrowserBatch':
+      return batch(session, msg, ctx)
   }
+  const tool = tabTools[msg.tool]
+  if (!tool) {
+    throw new Error(
+      `This version of the extension doesn't run ${msg.tool}. Update the extension.`
+    )
+  }
+  const tabId = await sessionTab(session, tabOf(msg))
+  const site = checkedSite(msg)
+  const result = await step(tabId, site, msg, ctx, tool).catch((e: unknown) => {
+    if (e instanceof CodeThrew) {
+      return e.message
+    }
+    throw e
+  })
+  return { result, ...(await tabAfter(tabId, site)) }
 }
 
-/** A session's first page opens its window and group. */
+/**
+ * Runs a tool on a tab that shows the site that piko checked, and drops what
+ * it read if the page left the site meanwhile.
+ */
+async function step(
+  tabId: number,
+  site: string,
+  msg: ToolUseMessage,
+  ctx: ToolContext,
+  tool: TabTool
+): Promise<unknown> {
+  await tabState(tabId, site)
+  await debugTab(tabId, ctx)
+  const result = await tool
+    .run(tabId, msg, ctx, site)
+    .catch((e: unknown) => (e instanceof CodeThrew ? e : Promise.reject(e)))
+  if (tool.reads) {
+    await tabState(tabId, site)
+  }
+  if (result instanceof CodeThrew) {
+    throw result
+  }
+  return result
+}
+
+// piko waits 90 seconds for a call, and one step can take 30.
+const batchTime = 45_000
+
+interface BatchStep {
+  tool: string
+  result?: unknown
+  error?: string
+}
+
+/**
+ * Runs the call's actions on its tab in turn, each on the site that piko
+ * checked, until one fails.
+ */
+async function batch(
+  session: Session,
+  msg: ToolUseMessage,
+  ctx: ToolContext
+): Promise<ToolOutput> {
+  const tabId = await sessionTab(session, tabOf(msg))
+  const site = checkedSite(msg)
+  const steps: BatchStep[] = []
+  const started = Date.now()
+  for (const action of actionsInput(msg, 'actions')) {
+    if (ctx.signal.aborted) {
+      throw new Error('piko canceled the call.')
+    }
+    if (Date.now() - started > batchTime) {
+      break
+    }
+    const call = { ...msg, tool: action.tool, input: action.input }
+    try {
+      const result = await step(tabId, site, call, ctx, action.run)
+      steps.push({ tool: action.tool, result })
+    } catch (e) {
+      const error = e instanceof Error ? e.message : String(e)
+      steps.push({ tool: action.tool, error })
+      break
+    }
+  }
+  return { result: steps, ...(await tabAfter(tabId, site)) }
+}
+
+function actionsInput(
+  msg: ToolUseMessage,
+  name: string
+): { tool: string; input: Record<string, unknown>; run: TabTool }[] {
+  const actions = msg.input[name]
+  if (!Array.isArray(actions) || actions.length === 0) {
+    throw new Error(`${name} lists at least one {tool, input}.`)
+  }
+  return actions.map((action: { tool?: unknown; input?: unknown } | null) => {
+    const tool = action?.tool
+    const input = action?.input ?? {}
+    const run = typeof tool === 'string' ? tabTools[tool] : undefined
+    if (typeof tool !== 'string' || !run?.batch) {
+      throw new Error(`A batch can't run ${String(tool)}.`)
+    }
+    if (typeof input !== 'object' || input === null || Array.isArray(input)) {
+      throw new Error(`The input of ${tool} isn't an object.`)
+    }
+    return { tool, input: input as Record<string, unknown>, run }
+  })
+}
+
+/** A session's first page opens its window and group, with tabId or a new tab. */
 async function ensureGroup(
   session: Session,
-  ctx: ToolContext
+  ctx: ToolContext,
+  tabId?: number
 ): Promise<number> {
   if (session.groupId !== undefined && (await groupExists(session.groupId))) {
+    if (tabId !== undefined) {
+      await addToGroup(tabId, session.groupId)
+    }
     return session.groupId
   }
   const used = new Set<string>()
@@ -132,12 +315,16 @@ async function ensureGroup(
       }
     }
   }
-  const groupId = await openGroup(
+  const group = await openGroup(
     groupTitle(session.name, session.state),
-    pickColor(used, session.id)
+    pickColor(used, session.id),
+    tabId
   )
-  ctx.sessions.setGroup(session.id, groupId)
-  return groupId
+  if (tabId === undefined) {
+    ctx.sessions.addOpened(session.id, group.tabId)
+  }
+  ctx.sessions.setGroup(session.id, group.groupId)
+  return group.groupId
 }
 
 async function listTabs(session: Session): Promise<TabInfo[]> {
@@ -171,6 +358,7 @@ async function open(
   const blank =
     tabs.length === 1 && isNewTab(tabs[0]!) ? tabs[0]!.id : undefined
   const tabId = blank ?? (await newTabIn(groupId, tabs[0]?.windowId))
+  ctx.sessions.addOpened(session.id, tabId)
   // The rules must cover the tab before its first request.
   await ctx.syncBlocking()
   await Promise.all([
@@ -246,43 +434,44 @@ function checkUrl(url: string, site: string, session: Session): void {
   }
 }
 
-/** The tab as piko may see it: its page only on the site that piko checked. */
-async function tabState(tabId: number, site: string): Promise<TabState> {
-  const tab = await chrome.tabs.get(tabId)
-  const url = tab.url ?? ''
-  const host = siteOf(url)
-  if (host !== site) {
-    throw new SiteChanged(tabId, host ?? '')
-  }
-  return { tabId, url, title: tab.title ?? '' }
+/**
+ * The tab as a call left it: its page on the site that piko checked, and only
+ * its host on another.
+ */
+async function tabAfter(
+  tabId: number,
+  site: string
+): Promise<{ tab: TabState } | { moved: MovedTab }> {
+  // A click can close its tab, as a page's pop-up closes itself.
+  const tab = await chrome.tabs.get(tabId).catch(() => undefined)
+  return tab ? placed(tabId, tab, site) : { moved: { tabId, host: '' } }
 }
 
-/**
- * Reads a session's tab while it shows the site that piko checked. A page that
- * left the site during the read gives back only its host.
- */
-async function readTab(
-  session: Session,
-  msg: ToolUseMessage,
-  ctx: ToolContext,
-  read: (tabId: number, site: string) => unknown
-): Promise<ToolOutput> {
-  const tabId = await sessionTab(session, tabOf(msg))
-  const site = checkedSite(msg)
-  await tabState(tabId, site)
-  await debugTab(tabId, ctx)
-  const result = await read(tabId, site)
-  return { result, tab: await tabState(tabId, site) }
+function placed(
+  tabId: number,
+  tab: chrome.tabs.Tab,
+  site: string
+): { tab: TabState } | { moved: MovedTab } {
+  const url = tab.url ?? ''
+  const host = siteOf(url) ?? ''
+  return host === site
+    ? { tab: { tabId, url, title: tab.title ?? '' } }
+    : { moved: { tabId, host } }
+}
+
+/** The tab, which must show the site that piko checked. */
+async function tabState(tabId: number, site: string): Promise<TabState> {
+  const after = placed(tabId, await chrome.tabs.get(tabId), site)
+  if ('moved' in after) {
+    throw new SiteChanged(tabId, after.moved.host)
+  }
+  return after.tab
 }
 
 function snapshotOptions(msg: ToolUseMessage): SnapshotOptions {
-  const filter = optionalString(msg, 'filter') ?? defaultSnapshot.filter
-  if (filter !== 'all' && filter !== 'interactive') {
-    throw new Error('filter is "interactive" or "all".')
-  }
   const ref = optionalString(msg, 'ref')
   return {
-    filter,
+    filter: choiceInput(msg, 'filter', ['all', 'interactive']),
     depth: numberInput(msg, 'depth', defaultSnapshot.depth),
     maxChars: numberInput(msg, 'maxChars', defaultSnapshot.maxChars),
     ...(ref === undefined ? {} : { ref }),
@@ -301,68 +490,6 @@ async function pageText(tabId: number, maxChars: number): Promise<string> {
     renderText(await pageTree(tabId)),
     maxChars,
     'Pass a larger maxChars.'
-  )
-}
-
-interface DomNode {
-  nodeName: string
-  backendNodeId: number
-  children?: DomNode[]
-  shadowRoots?: DomNode[]
-}
-
-/**
- * The page's accessibility tree without piko's indicator, whose buttons are
- * the user's to press.
- */
-async function pageTree(tabId: number): Promise<AXNode[]> {
-  const [{ nodes }, ours] = await Promise.all([
-    cdp<{ nodes: AXNode[] }>(tabId, 'Accessibility.getFullAXTree'),
-    indicatorNodes(tabId),
-  ])
-  const byId = new Map(nodes.map(n => [n.nodeId, n]))
-  // A ref inside the indicator would still find its buttons.
-  const dropped = new Set<string>()
-  const drop = (n: AXNode) => {
-    dropped.add(n.nodeId)
-    for (const id of n.childIds ?? []) {
-      const child = byId.get(id)
-      if (child && !dropped.has(id)) {
-        drop(child)
-      }
-    }
-  }
-  for (const n of nodes) {
-    if (ours.has(n.backendDOMNodeId ?? -1)) {
-      drop(n)
-    }
-  }
-  return nodes.filter(n => !dropped.has(n.nodeId))
-}
-
-// The tree has no node for the indicator's element: the children of its
-// shadow root stand in its place.
-async function indicatorNodes(tabId: number): Promise<Set<number>> {
-  const { root } = await cdp<{ root: DomNode }>(tabId, 'DOM.getDocument', {
-    depth: 2,
-  })
-  const hosts = (root.children ?? [])
-    .flatMap(html => html.children ?? [])
-    .filter(n => n.nodeName === 'PIKO-INDICATOR')
-  const described = await Promise.all(
-    hosts.map(host =>
-      cdp<{ node: DomNode }>(tabId, 'DOM.describeNode', {
-        backendNodeId: host.backendNodeId,
-        depth: 2,
-        pierce: true,
-      })
-    )
-  )
-  return new Set(
-    described
-      .flatMap(({ node }) => node.shadowRoots ?? [])
-      .flatMap(shadow => shadow.children ?? [])
-      .map(n => n.backendNodeId)
   )
 }
 
@@ -452,37 +579,78 @@ function screenshotText(
     : `${size}, shown at ${s}×: divide image coordinates by ${s} for the action tools.`
 }
 
-type Region = [x0: number, y0: number, x1: number, y1: number]
+/** Resizes the session's window, when it holds only the session's tabs. */
+async function resize(session: Session, msg: ToolUseMessage): Promise<string> {
+  const width = Math.round(numberInput(msg, 'width', undefined, 10_000))
+  const height = Math.round(numberInput(msg, 'height', undefined, 10_000))
+  const windowId = await groupWindow(session.groupId)
+  if (windowId === undefined) {
+    throw new Error('The session has no window yet. Open a page first.')
+  }
+  const tabs = await chrome.tabs.query({ windowId })
+  if (tabs.some(t => t.groupId !== session.groupId)) {
+    throw new Error(
+      "The session's tabs share a window with other tabs, so piko doesn't resize it."
+    )
+  }
+  const window = await chrome.windows.update(windowId, {
+    state: 'normal',
+    width,
+    height,
+  })
+  return `Resized the session's window to ${window.width}×${window.height}.`
+}
 
-/** The [x0, y0, x1, y1] that the call names, within the view. */
-function regionInput(
-  msg: ToolUseMessage,
-  name: string,
-  width: number,
-  height: number
-): Region | undefined {
-  const value = msg.input[name]
-  if (value === undefined) {
-    return undefined
+/**
+ * Asks the user to pick one of their tabs, and moves it into the session's
+ * group. piko learns of no tab of theirs until they pick one.
+ */
+async function useTab(
+  session: Session,
+  hint: string,
+  ctx: ToolContext
+): Promise<ToolOutput> {
+  const offers = (await chrome.tabs.query({ windowType: 'normal' }))
+    .filter(t => mayJoin(t, session, ctx.sessions))
+    .flatMap((t): Offer[] =>
+      t.id === undefined
+        ? []
+        : [{ tabId: t.id, title: t.title ?? '', url: t.url ?? '' }]
+    )
+  if (offers.length === 0) {
+    throw new Error('The user has no web page open that piko may take.')
   }
-  if (
-    !Array.isArray(value) ||
-    value.length !== 4 ||
-    !value.every(v => typeof v === 'number' && Number.isFinite(v))
-  ) {
-    throw new Error(`${name} is [x0, y0, x1, y1] in page pixels.`)
+  const tabId = await pickTab(
+    { session: session.name, hint, offers },
+    ctx.signal
+  )
+  // The tab may have moved on while the picker waited.
+  const tab = await chrome.tabs.get(tabId).catch(() => null)
+  if (!tab || !mayJoin(tab, session, ctx.sessions)) {
+    throw new Error('The tab that the user picked closed, or left its page.')
   }
-  const [a, b, c, d] = value as Region
-  const region: Region = [
-    Math.max(0, a),
-    Math.max(0, b),
-    Math.min(width, c),
-    Math.min(height, d),
-  ]
-  if (region[2] <= region[0] || region[3] <= region[1]) {
-    throw new Error(`${name} has no area inside the view.`)
+  await ensureGroup(session, ctx, tabId)
+  await ctx.syncBlocking()
+  const joined = await chrome.tabs.get(tabId)
+  return {
+    result: `The user picked tab ${tabId}.`,
+    tab: { tabId, url: joined.url ?? '', title: joined.title ?? '' },
   }
-  return region
+}
+
+/** A user's web page in no session's group, on a site that piko allows. */
+function mayJoin(
+  tab: chrome.tabs.Tab,
+  session: Session,
+  sessions: Sessions
+): boolean {
+  const url = tab.pendingUrl ?? tab.url ?? ''
+  return (
+    isWebUrl(url) &&
+    sessions.byGroup(tab.groupId) === undefined &&
+    !isHighRisk(url) &&
+    !isDeniedUrl(url, session.blockedSites)
+  )
 }
 
 async function newTabIn(
@@ -598,54 +766,4 @@ export function pageError(error: string): string {
   return error === 'net::ERR_BLOCKED_BY_CLIENT'
     ? deniedSite
     : `The page didn't load: ${error}.`
-}
-
-function checkedSite(msg: ToolUseMessage): string {
-  if (!msg.site) {
-    throw new Error(`piko sent ${msg.tool} without the site it checked.`)
-  }
-  return msg.site
-}
-
-function tabOf(msg: ToolUseMessage): number {
-  if (msg.tabId === undefined) {
-    throw new Error(`piko sent ${msg.tool} without its tab.`)
-  }
-  return msg.tabId
-}
-
-function optionalString(msg: ToolUseMessage, name: string): string | undefined {
-  const value = msg.input[name]
-  return value === undefined ? undefined : stringInput(msg, name)
-}
-
-function boolInput(msg: ToolUseMessage, name: string): boolean {
-  const value = msg.input[name]
-  if (value !== undefined && typeof value !== 'boolean') {
-    throw new Error(`${msg.tool} needs true or false for ${name}.`)
-  }
-  return value === true
-}
-
-function numberInput(
-  msg: ToolUseMessage,
-  name: string,
-  fallback: number
-): number {
-  const value = msg.input[name]
-  if (value === undefined) {
-    return fallback
-  }
-  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
-    throw new Error(`${msg.tool} needs a positive number ${name}.`)
-  }
-  return value
-}
-
-function stringInput(msg: ToolUseMessage, name: string): string {
-  const value = msg.input[name]
-  if (typeof value !== 'string') {
-    throw new Error(`${msg.tool} needs a string ${name}.`)
-  }
-  return value
 }

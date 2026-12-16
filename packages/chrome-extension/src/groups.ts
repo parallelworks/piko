@@ -62,36 +62,79 @@ export async function groupExists(groupId: number): Promise<boolean> {
   }
 }
 
-/** Opens a window that holds the new group and one new tab. */
-export async function openGroup(title: string, color: Color): Promise<number> {
-  const window = await chrome.windows.create({ focused: true })
-  const tabId = window?.tabs?.[0]?.id
-  if (window?.id === undefined || tabId === undefined) {
+/**
+ * Opens a window that holds the new group and one tab: tabId, moved there, or
+ * a new tab. Returns the group and its tab.
+ */
+export async function openGroup(
+  title: string,
+  color: Color,
+  tabId?: number
+): Promise<{ groupId: number; tabId: number }> {
+  const window = await chrome.windows.create({
+    focused: true,
+    ...(tabId === undefined ? {} : { tabId }),
+  })
+  const first = window?.tabs?.[0]?.id
+  if (window?.id === undefined || first === undefined) {
     throw new Error('The browser opened no window for the session.')
   }
   const groupId = await chrome.tabs.group({
-    tabIds: [tabId],
+    tabIds: [first],
     createProperties: { windowId: window.id },
   })
   await chrome.tabGroups.update(groupId, { title, color })
-  return groupId
+  return { groupId, tabId: first }
 }
 
-export async function closeGroup(groupId: number): Promise<void> {
-  const ids = idsOf(await groupTabs(groupId))
-  if (ids.length > 0) {
-    await chrome.tabs.remove(ids)
+/** Moves a tab into a group, and into the group's window. */
+export async function addToGroup(
+  tabId: number,
+  groupId: number
+): Promise<void> {
+  const { windowId } = await chrome.tabGroups.get(groupId)
+  await chrome.tabs.move(tabId, { windowId, index: -1 })
+  await chrome.tabs.group({ groupId, tabIds: [tabId] })
+}
+
+export async function groupWindow(
+  groupId: number | undefined
+): Promise<number | undefined> {
+  if (groupId === undefined) {
+    return undefined
   }
+  const group = await chrome.tabGroups.get(groupId).catch(() => null)
+  return group?.windowId
+}
+
+/**
+ * Closes the tabs in the group that piko opened, and hands the others, which
+ * the user brought in, back.
+ */
+export async function clearGroup(
+  groupId: number,
+  opened: readonly number[]
+): Promise<void> {
+  const ids = idsOf(await groupTabs(groupId))
+  const ours = ids.filter(id => opened.includes(id))
+  if (ours.length > 0) {
+    await chrome.tabs.remove(ours)
+  }
+  await ungroupTabs(ids.filter(id => !opened.includes(id)))
 }
 
 /** Closes the group if it holds only new tabs, and otherwise hands it back. */
 export async function releaseGroup(groupId: number): Promise<void> {
   const tabs = await groupTabs(groupId)
   if (tabs.every(isNewTab)) {
-    await closeGroup(groupId)
+    await clearGroup(groupId, idsOf(tabs))
     return
   }
-  const [first, ...rest] = idsOf(tabs)
+  await ungroupTabs(idsOf(tabs))
+}
+
+export async function ungroupTabs(ids: number[]): Promise<void> {
+  const [first, ...rest] = ids
   if (first !== undefined) {
     await chrome.tabs.ungroup([first, ...rest])
   }

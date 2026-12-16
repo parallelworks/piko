@@ -58,9 +58,11 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return node
 }
 
+// Out of the page's tab order, so that keys piko presses never reach them.
 function button(className: string, text: string): HTMLButtonElement {
   const node = el('button', className, text)
   node.type = 'button'
+  node.tabIndex = -1
   return node
 }
 

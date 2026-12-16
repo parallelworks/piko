@@ -141,6 +141,29 @@ func (e *Engine) HasHooks(ev Event) bool {
 	return !cfg.Disabled && len(cfg.Events[ev]) > 0
 }
 
+// MissesInside reports whether a tool event's hook matches tool but not wrapper, so that it would miss a call of tool
+// that runs inside wrapper.
+func (e *Engine) MissesInside(tool, wrapper string) bool {
+	if e == nil {
+		return false
+	}
+	cfg := e.config()
+	if cfg.Disabled {
+		return false
+	}
+	for ev, groups := range cfg.Events {
+		if spec, _ := Spec(ev); spec.MatcherField != "tool_name" {
+			continue
+		}
+		for _, g := range groups {
+			if g.m.matches(tool) && !g.m.matches(wrapper) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // SetSession updates the session identity after /clear or resume.
 func (e *Engine) SetSession(sessionID, transcriptPath string) {
 	if e == nil {

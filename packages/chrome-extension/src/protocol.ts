@@ -99,9 +99,20 @@ export interface TabState {
   title: string
 }
 
+/**
+ * A tab that left the site that piko checked during a call: only its new
+ * host, which is empty for a page that isn't on the web.
+ */
+export interface MovedTab {
+  tabId: number
+  host: string
+}
+
+/** A call's result, with its tab as the call left it when it acted on one. */
 export interface ToolOutput {
   result?: unknown
   tab?: TabState
+  moved?: MovedTab
 }
 
 /**
@@ -120,7 +131,11 @@ type ToolResultMessage = {
   type: 'tool_result'
   client: number
   id: string
-} & ({ result: unknown; tab?: TabState } | { error: string } | SiteChangedError)
+} & (
+  | { result: unknown; tab?: TabState; moved?: MovedTab }
+  | { error: string }
+  | SiteChangedError
+)
 
 /** The user stopped the session's turn, from the indicator or the browser. */
 interface StopMessage {

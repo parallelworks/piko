@@ -1,6 +1,7 @@
 package piko
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -74,12 +75,30 @@ type browserOutput struct {
 	note string
 }
 
-// browserInput holds the fields of a call that piko reads itself; the extension reads the rest.
+// browserInput holds the fields of a call that piko reads itself, to find its site and to show it in a prompt; the
+// extension reads the rest.
 type browserInput struct {
-	TabID      int    `json:"tabId"`
-	URL        string `json:"url"`
-	Query      string `json:"query"`
-	SaveToDisk bool   `json:"saveToDisk"`
+	TabID      int         `json:"tabId"`
+	URL        string      `json:"url"`
+	Query      string      `json:"query"`
+	SaveToDisk bool        `json:"saveToDisk"`
+	Ref        string      `json:"ref"`
+	Coordinate []float64   `json:"coordinate"`
+	Click      string      `json:"click"`
+	Modifiers  []string    `json:"modifiers"`
+	Text       string      `json:"text"`
+	Keys       string      `json:"keys"`
+	Repeat     int         `json:"repeat"`
+	Direction  string      `json:"direction"`
+	From       []float64   `json:"from"`
+	To         []float64   `json:"to"`
+	Value      string      `json:"value"`
+	Code       string      `json:"code"`
+	Seconds    float64     `json:"seconds"`
+	Width      int         `json:"width"`
+	Height     int         `json:"height"`
+	Hint       string      `json:"hint"`
+	Actions    []batchStep `json:"actions"`
 }
 
 var browserInputNames = func() []string {
@@ -90,21 +109,12 @@ var browserInputNames = func() []string {
 	return names
 }()
 
-// decodeBrowserInput reads in from raw, and returns the input to forward with one key for each name. Go matches a
-// field's name in any case but the extension reads only the exact name, so another spelling of a field that piko reads
-// is refused: the extension would act on a value that piko never checked.
+// decodeBrowserInput reads in from raw, and returns the input to forward with one key for each name.
 func decodeBrowserInput(raw json.RawMessage) (browserInput, json.RawMessage, error) {
 	var in browserInput
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil {
+	fields, err := decodeExactly(raw, browserInputNames)
+	if err != nil {
 		return in, nil, err
-	}
-	for name := range fields {
-		for _, read := range browserInputNames {
-			if name != read && strings.EqualFold(name, read) {
-				return in, nil, fmt.Errorf("write %s as %s", name, read)
-			}
-		}
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return in, nil, err
@@ -113,10 +123,72 @@ func decodeBrowserInput(raw json.RawMessage) (browserInput, json.RawMessage, err
 	return in, forwarded, err
 }
 
+// decodeExactly reads raw's fields, and refuses another spelling of a name that piko reads. Go matches a field's name
+// in any case but the extension reads only the exact name, so the extension would act on a value that piko never
+// checked.
+func decodeExactly(raw json.RawMessage, names []string) (map[string]json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, err
+	}
+	for name := range fields {
+		for _, read := range names {
+			if name != read && strings.EqualFold(name, read) {
+				return nil, fmt.Errorf("write %s as %s", name, read)
+			}
+		}
+	}
+	return fields, nil
+}
+
+// batchTools are the tools that BrowserBatch runs: those that act on its tab's site, or on none. BrowserFind isn't
+// one, since piko picks its elements with a model.
+var batchTools = []string{
+	"BrowserClick", "BrowserHover", "BrowserType", "BrowserPressKey", "BrowserScroll", "BrowserDrag", "BrowserFill",
+	"BrowserWait", "BrowserEval", "BrowserSnapshot", "BrowserPageText", "BrowserScreenshot", "BrowserConsole",
+	"BrowserNetwork",
+}
+
+// batchStep is one step of BrowserBatch: a tool, and its input as that tool reads it.
+type batchStep struct {
+	spec *browserToolSpec
+	in   browserInput
+}
+
+func (s *batchStep) UnmarshalJSON(data []byte) error {
+	fields, err := decodeExactly(data, []string{"tool", "input"})
+	if err != nil {
+		return err
+	}
+	var tool string
+	if err := json.Unmarshal(fields["tool"], &tool); err != nil || !slices.Contains(batchTools, tool) {
+		return fmt.Errorf("a batch runs only %s, not %s", strings.Join(batchTools, ", "), fields["tool"])
+	}
+	input, ok := fields["input"]
+	if !ok {
+		input = json.RawMessage(`{}`)
+	}
+	in, _, err := decodeBrowserInput(input)
+	if err != nil {
+		return fmt.Errorf("%s: %w", tool, err)
+	}
+	i := slices.IndexFunc(browserToolSpecs, func(spec browserToolSpec) bool { return spec.name == tool })
+	s.spec, s.in = &browserToolSpecs[i], in
+	return nil
+}
+
 // history reports a move back or forward, whose destination the extension names, since piko can't know it.
 func (in browserInput) history() bool { return in.URL == "back" || in.URL == "forward" }
 
 var tabIDProperty = map[string]any{"type": "integer", "description": "The tab's ID, from BrowserTabs or an earlier call"}
+
+var refProperty = map[string]any{"type": "string", "description": "The element's ref, such as e12, from BrowserSnapshot or BrowserFind"}
+
+func pointProperty(description string) map[string]any {
+	return map[string]any{"type": "array", "items": map[string]any{"type": "number"}, "minItems": 2, "maxItems": 2, "description": description}
+}
+
+var coordinateProperty = pointProperty("[x, y] in page pixels, as BrowserScreenshot shows them; in place of ref")
 
 var maxCharsProperty = map[string]any{"type": "integer", "description": "The most characters to return; the default is 40000"}
 
@@ -126,6 +198,21 @@ var limitProperty = map[string]any{"type": "integer", "description": "The most e
 
 func readAction(what string) func(browserInput) string {
 	return func(in browserInput) string { return fmt.Sprintf("read %s in tab %d", what, in.TabID) }
+}
+
+// target is where a call points: its ref, or its coordinate.
+func (in browserInput) target() string {
+	if in.Ref != "" {
+		return in.Ref
+	}
+	return point(in.Coordinate)
+}
+
+func point(p []float64) string {
+	if len(p) != 2 {
+		return fmt.Sprint(p)
+	}
+	return fmt.Sprintf("(%g, %g)", p[0], p[1])
 }
 
 var browserToolSpecs = []browserToolSpec{
@@ -252,6 +339,188 @@ var browserToolSpecs = []browserToolSpec{
 		arg:      "tabId",
 		action:   readAction("the network requests"),
 	},
+	{
+		name:        "BrowserClick",
+		description: "Click in a tab's page: on the element that ref names, or at a coordinate. click makes it a right, double or triple click, and modifiers holds keys down during it. A click that loads a page returns before the page loads.",
+		properties: map[string]any{
+			"tabId":      tabIDProperty,
+			"ref":        refProperty,
+			"coordinate": coordinateProperty,
+			"click":      map[string]any{"type": "string", "enum": []string{"left", "right", "double", "triple"}, "description": `"left", the default, "right", "double" or "triple"`},
+			"modifiers":  map[string]any{"type": "array", "items": map[string]any{"type": "string", "enum": []string{"alt", "ctrl", "meta", "shift"}}, "description": "Keys to hold down; meta is the command key on a Mac"},
+		},
+		required: []string{"tabId"},
+		access:   permissions.SiteAct,
+		arg:      "ref",
+		action: func(in browserInput) string {
+			verb := "click"
+			if in.Click != "" && in.Click != "left" {
+				verb = in.Click + "-click"
+			}
+			if len(in.Modifiers) > 0 {
+				verb = strings.Join(in.Modifiers, "+") + "+" + verb
+			}
+			return fmt.Sprintf("%s %s in tab %d", verb, in.target(), in.TabID)
+		},
+	},
+	{
+		name:        "BrowserHover",
+		description: "Move the pointer over the element that ref names, or to a coordinate, as for a menu that opens on hover.",
+		properties:  map[string]any{"tabId": tabIDProperty, "ref": refProperty, "coordinate": coordinateProperty},
+		required:    []string{"tabId"},
+		access:      permissions.SiteRead,
+		arg:         "ref",
+		action:      func(in browserInput) string { return fmt.Sprintf("point at %s in tab %d", in.target(), in.TabID) },
+	},
+	{
+		name:        "BrowserType",
+		description: "Type text into the element that has focus in a tab's page, such as a field that you clicked. Press Enter or Tab with BrowserPressKey.",
+		properties:  map[string]any{"tabId": tabIDProperty, "text": map[string]any{"type": "string", "description": "The text to type"}},
+		required:    []string{"tabId", "text"},
+		access:      permissions.SiteAct,
+		arg:         "text",
+		action:      func(in browserInput) string { return fmt.Sprintf("type %q in tab %d", in.Text, in.TabID) },
+	},
+	{
+		name:        "BrowserPressKey",
+		description: "Press keys in a tab's page, one after another: names such as Enter, Tab, Escape, Backspace, ArrowDown, PageDown or F5, single characters, or combinations such as ctrl+a or shift+Tab, separated by spaces. cmd is the command key on a Mac.",
+		properties: map[string]any{
+			"tabId":  tabIDProperty,
+			"keys":   map[string]any{"type": "string", "description": "The keys to press, separated by spaces"},
+			"repeat": map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "description": "How many times to press the keys; the default is 1"},
+		},
+		required: []string{"tabId", "keys"},
+		access:   permissions.SiteAct,
+		arg:      "keys",
+		action: func(in browserInput) string {
+			if in.Repeat > 1 {
+				return fmt.Sprintf("press %s %d times in tab %d", in.Keys, in.Repeat, in.TabID)
+			}
+			return fmt.Sprintf("press %s in tab %d", in.Keys, in.TabID)
+		},
+	},
+	{
+		name:        "BrowserScroll",
+		description: "Scroll a tab's page in a direction, at a coordinate or the middle of the view, or scroll the element that ref names into view.",
+		properties: map[string]any{
+			"tabId":      tabIDProperty,
+			"ref":        map[string]any{"type": "string", "description": "The element to scroll into view, by its ref"},
+			"direction":  map[string]any{"type": "string", "enum": []string{"down", "up", "right", "left"}, "description": `"down", the default, "up", "right" or "left"`},
+			"amount":     map[string]any{"type": "integer", "minimum": 1, "maximum": 50, "description": "How far, in steps of 100 pixels; the default is 3"},
+			"coordinate": pointProperty("[x, y] in page pixels of the part to scroll, such as a list; the default is the middle of the view"),
+		},
+		required: []string{"tabId"},
+		access:   permissions.SiteRead,
+		arg:      "direction",
+		action: func(in browserInput) string {
+			if in.Ref != "" {
+				return fmt.Sprintf("scroll %s into view in tab %d", in.Ref, in.TabID)
+			}
+			return fmt.Sprintf("scroll %s in tab %d", cmp.Or(in.Direction, "down"), in.TabID)
+		},
+	},
+	{
+		name:        "BrowserDrag",
+		description: "Drag in a tab's page: press at from, move to to, and let go. It works for sliders and for the page's drag and drop.",
+		properties: map[string]any{
+			"tabId": tabIDProperty,
+			"from":  pointProperty("[x, y] in page pixels, where the drag starts"),
+			"to":    pointProperty("[x, y] in page pixels, where it ends"),
+		},
+		required: []string{"tabId", "from", "to"},
+		access:   permissions.SiteAct,
+		action: func(in browserInput) string {
+			return fmt.Sprintf("drag from %s to %s in tab %d", point(in.From), point(in.To), in.TabID)
+		},
+	},
+	{
+		name:        "BrowserFill",
+		description: `Set the value of the form field that ref names: a text field, a select by an option's value or text, or a checkbox or radio button by "true" or "false". The page sees the change as input.`,
+		properties: map[string]any{
+			"tabId": tabIDProperty,
+			"ref":   refProperty,
+			"value": map[string]any{"type": "string", "description": `The text, the option, or "true" or "false"`},
+		},
+		required: []string{"tabId", "ref", "value"},
+		access:   permissions.SiteAct,
+		arg:      "ref",
+		action: func(in browserInput) string {
+			return fmt.Sprintf("fill %s with %q in tab %d", in.Ref, in.Value, in.TabID)
+		},
+	},
+	{
+		name:        "BrowserEval",
+		description: "Run JavaScript in a tab's page, with the page's access to the user's account on its site, and return the last expression's value, as text or JSON. A top-level await waits. The user sees the code and answers each call.",
+		properties:  map[string]any{"tabId": tabIDProperty, "code": map[string]any{"type": "string", "description": "The JavaScript to run"}},
+		required:    []string{"tabId", "code"},
+		access:      permissions.SiteAlwaysAsk,
+		arg:         "code",
+		action: func(in browserInput) string {
+			return fmt.Sprintf("run this JavaScript in tab %d:\n%s", in.TabID, in.Code)
+		},
+	},
+	{
+		name:        "BrowserWait",
+		description: "Wait up to 10 seconds, such as for a page to finish what a click started. Stopping the turn ends the wait.",
+		properties:  map[string]any{"seconds": map[string]any{"type": "number", "exclusiveMinimum": 0, "maximum": 10, "description": "How long to wait"}},
+		required:    []string{"seconds"},
+		access:      permissions.SiteNone,
+		arg:         "seconds",
+		action:      func(in browserInput) string { return fmt.Sprintf("wait %g seconds", in.Seconds) },
+	},
+	{
+		name:        "BrowserResize",
+		description: "Resize the window of this session's tabs, such as to see a page at a phone's width. piko resizes it only when it holds no other tabs.",
+		properties: map[string]any{
+			"width":  map[string]any{"type": "integer", "description": "The window's width in pixels"},
+			"height": map[string]any{"type": "integer", "description": "The window's height in pixels"},
+		},
+		required: []string{"width", "height"},
+		access:   permissions.SiteNone,
+		arg:      "width",
+		action: func(in browserInput) string {
+			return fmt.Sprintf("resize the session's window to %d×%d", in.Width, in.Height)
+		},
+	},
+	{
+		name:        "BrowserUseTab",
+		description: "Ask the user to pick one of their own open tabs, such as a page that they're signed in to, and move it into this session's tab group. The user sees the hint. piko sees none of their tabs until they pick one.",
+		properties:  map[string]any{"hint": map[string]any{"type": "string", "description": "What the tab shows, in the user's words, such as the site's name"}},
+		required:    []string{"hint"},
+		access:      permissions.SiteNone,
+		arg:         "hint",
+		action:      func(in browserInput) string { return fmt.Sprintf("ask you to pick a tab for %q", in.Hint) },
+	},
+	{
+		name: "BrowserBatch",
+		description: "Run several steps on one tab in one call, in order. Each step is {tool, input}, with the input that the tool takes, without tabId. piko asks once for the steps that need it. The batch stops at the first step that fails, when the tab leaves the site, or after 45 seconds. The steps can use " +
+			strings.Join(batchTools, ", ") + ".",
+		properties: map[string]any{
+			"tabId": tabIDProperty,
+			"actions": map[string]any{
+				"type":     "array",
+				"minItems": 1,
+				"items": map[string]any{
+					"type":       "object",
+					"properties": map[string]any{"tool": map[string]any{"type": "string", "enum": batchTools}, "input": map[string]any{"type": "object"}},
+					"required":   []string{"tool"},
+				},
+				"description": "The steps, in order",
+			},
+		},
+		required: []string{"tabId", "actions"},
+		// A batch reads its tab's site at least, and each step adds its own access.
+		access: permissions.SiteRead,
+		arg:    "tabId",
+		action: func(in browserInput) string {
+			steps := make([]string, len(in.Actions))
+			for i, s := range in.Actions {
+				steps[i] = fmt.Sprintf("%d. %s", i+1, s.spec.action(s.in))
+			}
+			return fmt.Sprintf("run %d steps in tab %d:\n%s", len(steps), in.TabID, strings.Join(steps, "\n"))
+		},
+		output: (*browserTool).batched,
+	},
 }
 
 func isBrowserTool(name string) bool {
@@ -299,6 +568,17 @@ func (t *browserTool) ExecuteResult(ctx context.Context, raw json.RawMessage) (T
 	in, raw, err := decodeBrowserInput(raw)
 	if err != nil {
 		return ToolResult{}, fmt.Errorf("invalid arguments: %w", err)
+	}
+	for i := range in.Actions {
+		step := &in.Actions[i]
+		if step.in.TabID != 0 && step.in.TabID != in.TabID {
+			return ToolResult{}, fmt.Errorf("every step acts on the batch's tab %d, not tab %d", in.TabID, step.in.TabID)
+		}
+		step.in.TabID = in.TabID
+		// Hooks run once, for the batch, so one that a step's tool has to itself would never see the step.
+		if t.hooks.MissesInside(step.spec.name, t.name) {
+			return ToolResult{}, fmt.Errorf("a hook watches %s, so call it on its own, not in a batch", step.spec.name)
+		}
 	}
 	b := t.host.browserUse()
 	if err := b.service.register(); err != nil {
@@ -353,10 +633,20 @@ func (t *browserTool) site(b *browserSession, session string, in browserInput) (
 	return site, nil
 }
 
+// decide decides the call on site with each of its steps, so that a batch asks once for all of them.
+func (t *browserTool) decide(b *browserSession, session string, in browserInput, site string) permissions.Decision {
+	grant := b.grant(session, site)
+	ds := []permissions.Decision{t.engine.DecideSite(t.name, t.access, site, grant)}
+	for _, step := range in.Actions {
+		ds = append(ds, t.engine.DecideSite(step.spec.name, step.spec.access, site, grant))
+	}
+	return permissions.Strictest(ds...)
+}
+
 // permit decides the call and asks when the decision says to. A denial is what the model reads; an error is a
 // refusal from the person or the reviewer, which the registry words.
 func (t *browserTool) permit(ctx context.Context, b *browserSession, session string, raw json.RawMessage, in browserInput, site string) (denial string, err error) {
-	d := t.engine.DecideSite(t.name, t.access, site, b.grant(session, site))
+	d := t.decide(b, session, in, site)
 	if !d.Allow {
 		t.hooks.DispatchAsync(hooks.PermissionDenied, hooks.PermissionDeniedInput(t.name, "", raw, d.Reason, "mode"))
 		return "Error: " + d.Reason, nil
@@ -417,27 +707,96 @@ func (t *browserTool) result(ctx context.Context, b *browserSession, session, si
 	if t.name == "BrowserClose" {
 		b.setTabSite(session, in.TabID, "")
 	}
-	output := t.output
-	if output == nil {
-		output = (*browserTool).text
-	}
-	out, err := output(t, ctx, in, res.Value)
+	out, err := t.read(ctx, in, res.Value)
 	if err != nil {
 		return ToolResult{}, err
+	}
+	var page, text []string
+	if out.Text != "" {
+		page = append(page, out.Text)
 	}
 	if tab := res.Tab; tab != nil {
 		tabSite := permissions.URLSite(tab.URL)
 		b.setTabSite(session, tab.ID, tabSite)
-		page := []string{t.tabLine(b, session, *tab, tabSite, tabSite == site && site != "")}
-		if out.Text != "" {
-			page = append([]string{out.Text}, page...)
-		}
-		out.Text = fencePage(strings.Join(page, "\n"))
+		page = append(page, t.tabLine(b, session, *tab, tabSite, tabSite == site && site != ""))
+	}
+	switch {
+	case len(page) == 0:
+	case res.Tab != nil || t.access != permissions.SiteNone:
+		text = append(text, fencePage(strings.Join(page, "\n")))
+	default:
+		text = append(text, page...)
+	}
+	if moved := res.Moved; moved != nil {
+		b.setTabSite(session, moved.TabID, moved.Host)
+		text = append(text, movedNote(*moved))
 	}
 	if out.note != "" {
-		out.Text += "\n" + out.note
+		text = append(text, out.note)
 	}
+	out.Text = strings.Join(text, "\n")
 	return out.ToolResult, nil
+}
+
+// read turns what the extension returned for the call into its result.
+func (t *browserTool) read(ctx context.Context, in browserInput, value json.RawMessage) (browserOutput, error) {
+	if t.output == nil {
+		return t.text(ctx, in, value)
+	}
+	return t.output(t, ctx, in, value)
+}
+
+func movedNote(m chrome.MovedTab) string {
+	if m.Host == "" {
+		return fmt.Sprintf("Tab %d closed, or shows no web page now.", m.TabID)
+	}
+	return fmt.Sprintf("Tab %d is on %s now: piko checks %s before the next call there.", m.TabID, m.Host, m.Host)
+}
+
+// batched reads each step's result as the step's own tool does, in order, and says where the batch stopped.
+func (t *browserTool) batched(ctx context.Context, in browserInput, value json.RawMessage) (browserOutput, error) {
+	var ran []struct {
+		Tool   string          `json:"tool"`
+		Result json.RawMessage `json:"result"`
+		Error  string          `json:"error"`
+	}
+	if err := json.Unmarshal(value, &ran); err != nil {
+		return browserOutput{}, fmt.Errorf("the extension sent a batch result piko can't read: %w", err)
+	}
+	var out browserOutput
+	var lines, notes []string
+	for i, r := range ran {
+		if i >= len(in.Actions) || r.Tool != in.Actions[i].spec.name {
+			return browserOutput{}, fmt.Errorf("the extension ran %s as step %d, which the batch doesn't name", r.Tool, i+1)
+		}
+		if r.Error != "" {
+			lines = append(lines, fmt.Sprintf("%d. %s failed: %s", i+1, r.Tool, r.Error))
+			continue
+		}
+		step := *t
+		step.browserToolSpec = *in.Actions[i].spec
+		got, err := step.read(ctx, in.Actions[i].in, r.Result)
+		if err != nil {
+			lines = append(lines, fmt.Sprintf("%d. %s failed: %v", i+1, r.Tool, err))
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("%d. %s: %s", i+1, r.Tool, got.Text))
+		out.Images = append(out.Images, got.Images...)
+		if got.note != "" {
+			notes = append(notes, fmt.Sprintf("Step %d: %s", i+1, got.note))
+		}
+	}
+	if left := len(in.Actions) - len(ran); left > 0 {
+		// The extension stops a batch early at a step that failed, or at its time limit.
+		why := "stopped"
+		if len(ran) > 0 && ran[len(ran)-1].Error == "" {
+			why = "ran out of time"
+		}
+		lines = append(lines, fmt.Sprintf("The batch %s there: %d of its %d steps didn't run.", why, left, len(in.Actions)))
+	}
+	out.Text = strings.Join(lines, "\n")
+	out.note = strings.Join(notes, "\n")
+	return out, nil
 }
 
 func (t *browserTool) text(_ context.Context, _ browserInput, value json.RawMessage) (browserOutput, error) {

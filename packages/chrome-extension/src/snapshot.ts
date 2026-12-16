@@ -66,6 +66,19 @@ export function refOf(node: AXNode): string | undefined {
     : `e${node.backendDOMNodeId}`
 }
 
+/** The node that a ref names, as a snapshot shows it or without brackets. */
+export function nodeOf(ref: string): number {
+  const match = /^\[?e(\d+)\]?$/.exec(ref.trim())
+  if (!match) {
+    throw new Error(`${ref} isn't a ref, such as e12.`)
+  }
+  return Number(match[1])
+}
+
+export function refGone(node: number): Error {
+  return new Error(`e${node} is gone from the page. Take a new snapshot.`)
+}
+
 /**
  * The tree as lines of `- role "name" state [ref]`, indented by level, or the
  * interactive elements alone. It throws when ref names no element.
@@ -76,11 +89,10 @@ export function renderSnapshot(
 ): string {
   let root = nodes[0]
   if (options.ref !== undefined) {
-    // The snapshot shows a ref in brackets, so a call may copy them.
-    const ref = options.ref.replace(/^\[(.*)\]$/, '$1')
-    root = nodes.find(n => refOf(n) === ref)
+    const node = nodeOf(options.ref)
+    root = nodes.find(n => n.backendDOMNodeId === node)
     if (!root) {
-      throw new Error(`${ref} is gone from the page. Take a new snapshot.`)
+      throw refGone(node)
     }
   }
   const walk: Walk = {

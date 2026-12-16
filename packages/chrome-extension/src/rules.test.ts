@@ -152,8 +152,8 @@ describe('siteOf', () => {
 
 describe('cdp', () => {
   it('refuses a DevTools method outside its list without calling the browser', async () => {
-    await expect(cdp(1, 'Runtime.evaluate' as Method)).rejects.toThrow(
-      "The extension doesn't call Runtime.evaluate."
+    await expect(cdp(1, 'Network.getResponseBody' as Method)).rejects.toThrow(
+      "The extension doesn't call Network.getResponseBody."
     )
   })
 })

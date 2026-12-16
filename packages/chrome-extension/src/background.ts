@@ -8,16 +8,19 @@ import { describeBrowser } from './browser'
 import { HelperConnection, reconnectAlarm } from './connection'
 import { detachDebugger, watchDebugger } from './debugger'
 import {
-  closeGroup,
+  clearGroup,
   groupExists,
   groupTabs,
   groupTitle,
+  groupWindow,
   idsOf,
   releaseGroup,
+  ungroupTabs,
 } from './groups'
 import type { IndicatorCommand, PopupState, WorkerRequest } from './messages'
 import { Logs } from './logs'
 import { notifyState, sessionNotification } from './notify'
+import { pick, pickerState } from './pick'
 import type { Incoming, SessionState, ToolUseMessage } from './protocol'
 import { type Session, Sessions } from './sessions'
 import { runTool, SiteChanged } from './tools'
@@ -115,13 +118,18 @@ async function runCall(msg: ToolUseMessage): Promise<void> {
       throw new Error('piko canceled the call.')
     }
     // A tool fails closed if the browser refuses the rules.
-    const { result, tab } = await runTool(msg, {
+    const { result, tab, moved } = await runTool(msg, {
       sessions,
       syncBlocking: rebuildBlocking,
       logs,
       signal: abort.signal,
     })
-    connection.send({ ...reply, result: result ?? null, ...(tab && { tab }) })
+    connection.send({
+      ...reply,
+      result: result ?? null,
+      ...(tab && { tab }),
+      ...(moved && { moved }),
+    })
   } catch (e) {
     if (e instanceof SiteChanged) {
       const { message: error, code, tabId, host } = e
@@ -184,10 +192,7 @@ async function keepSitesOut(
       return isHighRisk(url) || isDeniedUrl(url, session.blockedSites)
     })
   )
-  const [first, ...rest] = out
-  if (first !== undefined) {
-    await chrome.tabs.ungroup([first, ...rest])
-  }
+  await ungroupTabs(out)
   return out
 }
 
@@ -201,7 +206,9 @@ async function endSession(id: string, reason: 'clear' | 'leave') {
       await letGo(tabId)
       await removeIndicator(tabId)
     }
-    await (reason === 'clear' ? closeGroup : releaseGroup)(session.groupId)
+    await (reason === 'clear'
+      ? clearGroup(session.groupId, session.opened)
+      : releaseGroup(session.groupId))
   }
   await chrome.notifications.clear(sessionNotification(id))
   sessions.remove(id)
@@ -248,14 +255,6 @@ async function removeIndicator(tabId: number) {
   await chrome.tabs.sendMessage(tabId, command).catch(() => undefined)
 }
 
-async function sessionWindow(session: Session): Promise<number | undefined> {
-  if (session.groupId === undefined) {
-    return undefined
-  }
-  const group = await chrome.tabGroups.get(session.groupId).catch(() => null)
-  return group?.windowId
-}
-
 /** Opens the session in the web app, in a window that holds no session's group. */
 async function openChat(tabId: number) {
   const url = sessionOfTab(
@@ -265,7 +264,7 @@ async function openChat(tabId: number) {
     return
   }
   const sessionWindows = new Set(
-    await Promise.all(sessions.all().map(sessionWindow))
+    await Promise.all(sessions.all().map(s => groupWindow(s.groupId)))
   )
   const windows = await chrome.windows.getAll({ windowTypes: ['normal'] })
   const other = windows.find(
@@ -324,11 +323,16 @@ chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
   })
 })
 
-// A page in a session's tab can open a tab into the group. Its first page
-// loads before the rules cover the tab, so a denied one is sent away.
+// A page in a session's tab can open a tab into the group: the session's, as
+// the tabs piko opens are. Its first page loads before the rules cover the
+// tab, so a denied one is sent away.
 chrome.tabs.onCreated.addListener(tab => {
   void loaded.then(() => {
-    if (sessionOfTab(tab)?.blockedSites.length) {
+    const session = sessionOfTab(tab)
+    if (session && tab.id !== undefined) {
+      sessions.addOpened(session.id, tab.id)
+    }
+    if (session?.blockedSites.length) {
       return syncBlocking()
     }
     return undefined
@@ -352,7 +356,7 @@ chrome.tabGroups.onRemoved.addListener(group => {
 chrome.notifications.onClicked.addListener(id => {
   void loaded.then(async () => {
     const session = sessions.all().find(s => sessionNotification(s.id) === id)
-    const windowId = session && (await sessionWindow(session))
+    const windowId = await groupWindow(session?.groupId)
     if (windowId !== undefined) {
       await chrome.windows.update(windowId, { focused: true })
     }
@@ -372,6 +376,24 @@ chrome.runtime.onMessage.addListener((msg: WorkerRequest, sender, reply) => {
         void openChat(tabId)
       }
       return false
+    case 'picker':
+    case 'picker_pick': {
+      // Only the picker's own page: no web page has its address.
+      const windowId = sender.url?.startsWith(
+        chrome.runtime.getURL('picker.html')
+      )
+        ? sender.tab?.windowId
+        : undefined
+      if (windowId === undefined) {
+        return false
+      }
+      if (msg.type === 'picker') {
+        reply(pickerState(windowId))
+      } else {
+        pick(windowId, msg.tabId)
+      }
+      return false
+    }
     case 'popup':
       // Only the popup, which has no tab, may list the sessions.
       if (sender.tab) {

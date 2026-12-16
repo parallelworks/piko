@@ -1,6 +1,6 @@
 import { defineConfig } from 'vite'
 
-// The service worker and the popup load as modules, so they may share chunks.
+// The service worker and the pages load as modules, so they may share chunks.
 // vite.content.config.ts builds the content script on its own, because the
 // browser injects it as a classic script.
 export default defineConfig({
@@ -10,7 +10,11 @@ export default defineConfig({
     minify: false,
     modulePreload: false,
     rollupOptions: {
-      input: { background: 'src/background.ts', popup: 'popup.html' },
+      input: {
+        background: 'src/background.ts',
+        popup: 'popup.html',
+        picker: 'picker.html',
+      },
       output: {
         entryFileNames: '[name].js',
         chunkFileNames: 'chunks/[name].js',

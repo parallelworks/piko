@@ -127,6 +127,34 @@ func (e *Engine) decideSiteInMode(rules *ruleSet, tool string, access SiteAccess
 	return ask
 }
 
+// Strictest decides calls made together, such as the steps of a batch, as one: a denial of any refuses them all, and
+// any that asks makes them ask once. The reason is the one that the fewest answers settle: an ask rule's, then that of
+// a call that no grant covers, then the site's. So a site grant answers the calls only when it answers each.
+func Strictest(ds ...Decision) Decision {
+	out := Decision{Allow: true}
+	for _, d := range ds {
+		if !d.Allow {
+			return d
+		}
+		if askWeight(d) > askWeight(out) {
+			out = d
+		}
+	}
+	return out
+}
+
+func askWeight(d Decision) int {
+	switch {
+	case !d.NeedsConfirm:
+		return 0
+	case d.AskRule:
+		return 3
+	case ConfirmSite(d.Reason) == "":
+		return 2
+	}
+	return 1
+}
+
 // deniesSite says why a deny rule refuses a browser call on site.
 func (d *Denylist) deniesSite(tool, site string) (string, bool) {
 	if _, ok := d.DeniesTool(tool); ok {

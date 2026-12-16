@@ -9,6 +9,8 @@ export interface Session {
   readonly chatUrl?: string
   readonly blockedSites: readonly string[]
   readonly groupId?: number
+  /** The tabs that piko opened for the session, which /clear closes. */
+  readonly opened: readonly number[]
 }
 
 const storageKey = 'sessions'
@@ -48,6 +50,7 @@ export class Sessions {
       name: msg.name,
       state: msg.state,
       blockedSites: msg.blockedSites ?? [],
+      opened: previous?.opened ?? [],
       ...(msg.chatUrl === undefined ? {} : { chatUrl: msg.chatUrl }),
       ...(previous?.groupId === undefined ? {} : { groupId: previous.groupId }),
     })
@@ -58,6 +61,13 @@ export class Sessions {
     const session = this.#byId.get(id)
     if (session) {
       this.#put({ ...session, groupId })
+    }
+  }
+
+  addOpened(id: string, tabId: number): void {
+    const session = this.#byId.get(id)
+    if (session && !session.opened.includes(tabId)) {
+      this.#put({ ...session, opened: [...session.opened, tabId] })
     }
   }
 

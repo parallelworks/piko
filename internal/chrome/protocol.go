@@ -61,8 +61,17 @@ type Tab struct {
 // Result is the extension's answer to a call.
 type Result struct {
 	Value json.RawMessage
-	// Tab is set when the call acted on one tab.
+	// Tab is set when the call acted on one tab, and the tab is on the site that piko checked.
 	Tab *Tab
+	// Moved is set in place of Tab when the tab left that site during the call.
+	Moved *MovedTab
+}
+
+// MovedTab is a tab that went to another site than piko checked: only that site's host, which is empty for a page
+// that isn't on the web.
+type MovedTab struct {
+	TabID int    `json:"tabId"`
+	Host  string `json:"host"`
 }
 
 // CodeSiteChanged is the error code of a call whose tab was on, or went to, another site than the one piko checked.
@@ -121,6 +130,7 @@ type incoming struct {
 	Session string          `json:"session"`
 	Result  json.RawMessage `json:"result"`
 	Tab     *Tab            `json:"tab"`
+	Moved   *MovedTab       `json:"moved"`
 	Error   *string         `json:"error"`
 	Code    string          `json:"code"`
 	TabID   int             `json:"tabId"`
@@ -132,7 +142,7 @@ func (m incoming) answer() (Result, error) {
 	if m.Error != nil {
 		return Result{}, &ToolError{Message: *m.Error, Code: m.Code, TabID: m.TabID, Host: m.Host}
 	}
-	return Result{Value: m.Result, Tab: m.Tab}, nil
+	return Result{Value: m.Result, Tab: m.Tab, Moved: m.Moved}, nil
 }
 
 // marshal leaves <, > and & as they are, as the helper does when it adds "client", so the size piko checks is the

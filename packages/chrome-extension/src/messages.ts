@@ -16,11 +16,27 @@ export type WorkerRequest =
   | { type: 'indicator_stop' }
   | { type: 'indicator_open_chat' }
   | { type: 'popup' }
+  | { type: 'picker' }
+  | { type: 'picker_pick'; tabId: number }
 
 export interface PopupState {
   status: ConnectionStatus
   helperVersion: string
   sessions: { name: string; state: SessionState }[]
+}
+
+/** A tab of the user's that the tab picker offers. */
+export interface Offer {
+  tabId: number
+  title: string
+  url: string
+}
+
+/** What the tab picker shows: the session that asks, its hint and the tabs. */
+export interface PickerState {
+  session: string
+  hint: string
+  offers: Offer[]
 }
 
 export const stateLabels: Record<SessionState, string> = {

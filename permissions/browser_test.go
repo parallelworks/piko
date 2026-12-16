@@ -55,6 +55,8 @@ func TestDecideSite(t *testing.T) {
 		{name: "read-only reads a granted site", mode: ModeReadOnly, tool: "BrowserSnapshot", access: SiteRead, site: "example.com", granted: GrantRead, want: siteRuns},
 		{name: "read-only asks for a new site", mode: ModeReadOnly, tool: "BrowserSnapshot", access: SiteRead, site: "example.com", want: siteAsks},
 		{name: "read-only refuses to open a page", mode: ModeReadOnly, tool: "BrowserOpen", access: SiteOpen, site: "example.com", granted: GrantAll, want: siteDenied},
+		{name: "read-only refuses an action", mode: ModeReadOnly, tool: "BrowserClick", access: SiteAct, site: "example.com", granted: GrantAll, want: siteDenied},
+		{name: "read-only refuses code", mode: ModeReadOnly, tool: "BrowserEval", access: SiteAlwaysAsk, site: "example.com", want: siteDenied},
 		{name: "plan mode reads a granted site", mode: ModePlan, tool: "BrowserSnapshot", access: SiteRead, site: "example.com", granted: GrantRead, want: siteRuns},
 		{name: "plan mode asks before it opens a page, even on a granted site", mode: ModePlan, tool: "BrowserOpen", access: SiteOpen, site: "example.com", granted: GrantAll, want: siteAsks},
 		{name: "plan mode refuses an action", mode: ModePlan, tool: "BrowserClick", access: SiteAct, site: "example.com", granted: GrantAll, want: siteDenied},
@@ -105,6 +107,32 @@ func TestBrowserToolsDecideInTheirOwnExecute(t *testing.T) {
 	e.SetRules(deny("Browser"))
 	if d := e.Decide("BrowserClick", json.RawMessage(`{}`)); d.Allow {
 		t.Errorf("a deny on the family let BrowserClick through: %+v", d)
+	}
+}
+
+func TestStrictestDecidesCallsMadeTogether(t *testing.T) {
+	runs := Decision{Allow: true}
+	site := Decision{Allow: true, NeedsConfirm: true, Reason: SiteConfirmReason("example.com")}
+	code := Decision{Allow: true, NeedsConfirm: true, Reason: "BrowserEval on example.com"}
+	rule := Decision{Allow: true, NeedsConfirm: true, Reason: AskReason("Browser(domain:example.com)"), AskRule: true}
+	denied := Decision{Reason: "Permission to use BrowserEval has been denied."}
+	cases := []struct {
+		name string
+		ds   []Decision
+		want Decision
+	}{
+		{"calls that all run", []Decision{runs, runs}, runs},
+		{"one that asks for its site", []Decision{runs, site, runs}, site},
+		{"code outranks the site, whose grant can't answer it", []Decision{site, code, site}, code},
+		{"an ask rule outranks both", []Decision{code, rule, site}, rule},
+		{"a denial refuses them all", []Decision{rule, denied, site}, denied},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Strictest(tc.ds...); got != tc.want {
+				t.Errorf("Strictest = %+v, want %+v", got, tc.want)
+			}
+		})
 	}
 }
 
