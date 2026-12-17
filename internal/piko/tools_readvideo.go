@@ -64,12 +64,23 @@ type ReadVideoTool struct {
 	ffprobe   string
 }
 
+// readVideoArgs takes what OpenAI's video_read tool asks for, by its names: a stretch in seconds with the end
+// exclusive, a frame rate, a size and an optional crop. See the Responses API guide "Video understanding".
 type readVideoArgs struct {
-	Path  string   `json:"path"`
-	Start *float64 `json:"start,omitempty"`
-	End   *float64 `json:"end,omitempty"`
-	FPS   *float64 `json:"fps,omitempty"`
-	Size  *int     `json:"size,omitempty"`
+	Path         string     `json:"path"`
+	StartSeconds *float64   `json:"start_seconds,omitempty"`
+	EndSeconds   *float64   `json:"end_seconds,omitempty"`
+	FPS          *float64   `json:"fps,omitempty"`
+	Size         *int       `json:"size,omitempty"`
+	Crop         *videoCrop `json:"crop,omitempty"`
+}
+
+// videoCrop is the rectangle of each frame, as shown, to keep before it is scaled, in pixels from the frame's top left.
+type videoCrop struct {
+	X      int `json:"x"`
+	Y      int `json:"y"`
+	Width  int `json:"width"`
+	Height int `json:"height"`
 }
 
 // videoReaders are the ffmpeg and ffprobe ReadVideo runs; they require secure descriptor passing.
@@ -97,8 +108,8 @@ func (t *ReadVideoTool) Header() serverapi.ToolHeader {
 }
 
 func (t *ReadVideoTool) Description() string {
-	return fmt.Sprintf("Look at a video file. Returns frames from the stretch you choose, at the rate you choose, each with its time. "+
-		"Start with the whole video, then ask for a shorter stretch at a higher fps or size to look closer. "+
+	return fmt.Sprintf("Look at a video file. Returns frames from the stretch you choose, at the rate you choose, each labelled with its time in seconds. "+
+		"Start with the whole video, then ask for a shorter stretch at a higher fps or size, or a crop, to look closer. "+
 		"One call returns at most %d frames. Returns frames only: it can't play the sound.", videoFramesMax)
 }
 
@@ -110,21 +121,32 @@ func (t *ReadVideoTool) Parameters() map[string]any {
 				"type":        "string",
 				"description": "Video file path (absolute or relative to workspace)",
 			},
-			"start": map[string]any{
+			"start_seconds": map[string]any{
 				"type":        "number",
-				"description": "Where the stretch starts, in seconds (default 0)",
+				"description": "Where the stretch starts, in seconds from the start of the video (default 0)",
 			},
-			"end": map[string]any{
+			"end_seconds": map[string]any{
 				"type":        "number",
-				"description": "Where the stretch ends, in seconds (default the end of the video)",
+				"description": "Where the stretch ends, in seconds; the end itself isn't included (default the end of the video)",
 			},
 			"fps": map[string]any{
 				"type":        "number",
-				"description": fmt.Sprintf("Frames per second to take (default about one a second, at most %d frames)", videoFramesDefault),
+				"description": fmt.Sprintf("Frames per second to take across the stretch (default about one a second, at most %d frames)", videoFramesDefault),
 			},
 			"size": map[string]any{
 				"type":        "integer",
-				"description": fmt.Sprintf("Longest side of each frame in pixels, %d to %d (default %d); larger shows finer detail and uses more context", videoFrameSizeMin, videoFrameSizeMax, videoFrameSize),
+				"description": fmt.Sprintf("Longest side of each frame returned, in pixels, %d to %d (default %d); larger shows finer detail and uses more context", videoFrameSizeMin, videoFrameSizeMax, videoFrameSize),
+			},
+			"crop": map[string]any{
+				"type":        "object",
+				"description": "Rectangle of the frame to keep, before it is scaled to size, to read small text or one corner. It must lie inside the frame, whose width and height the result reports.",
+				"properties": map[string]any{
+					"x":      map[string]any{"type": "integer", "description": "Left edge, in pixels from the frame's left (default 0)"},
+					"y":      map[string]any{"type": "integer", "description": "Top edge, in pixels from the frame's top (default 0)"},
+					"width":  map[string]any{"type": "integer", "description": "Width in pixels"},
+					"height": map[string]any{"type": "integer", "description": "Height in pixels"},
+				},
+				"required": []string{"width", "height"},
 			},
 		},
 		"required": []string{"path"},
@@ -184,6 +206,10 @@ func (t *ReadVideoTool) ExecuteResult(ctx context.Context, rawArgs json.RawMessa
 		}
 		return TextResult(fmt.Sprintf("Error: %s is not a video ReadVideo can read: %s", args.Path, err)), nil
 	}
+	crop, err := args.cropWithin(probe)
+	if err != nil {
+		return TextResult("Error: " + err.Error()), nil
+	}
 	stretch, note := planVideoFrames(args, probe.duration)
 	if stretch.count == 0 {
 		return TextResult("Error: " + note), nil
@@ -197,7 +223,7 @@ func (t *ReadVideoTool) ExecuteResult(ctx context.Context, rawArgs json.RawMessa
 		return TextResult(fmt.Sprintf("Error: ReadVideo could not read the frames of %s: %s", args.Path, err)), nil
 	}
 	if len(picked) == 0 {
-		return TextResult(fmt.Sprintf("Error: %s has no frame from %s to %s", args.Path, videoClock(stretch.start, 1), videoClock(stretch.end, 1))), nil
+		return TextResult(fmt.Sprintf("Error: %s has no frame between %s and %s seconds", args.Path, videoSeconds(stretch.start, 1), videoSeconds(stretch.end, 1))), nil
 	}
 
 	size := videoFrameSize
@@ -207,13 +233,27 @@ func (t *ReadVideoTool) ExecuteResult(ctx context.Context, rawArgs json.RawMessa
 	frames := make([]videoFrame, len(picked))
 	var wg sync.WaitGroup
 	for i, at := range picked {
-		wg.Go(func() { frames[i] = read.frame(readCtx, probe, at, size) })
+		wg.Go(func() { frames[i] = read.frame(readCtx, probe, at, size, crop) })
 	}
 	wg.Wait()
 	if slow, stopped := t.stopped(ctx, readCtx, args.Path); stopped != nil || slow != "" {
 		return TextResult(slow), stopped
 	}
-	return videoResult(args.Path, probe, stretch, frames, repeats, note), nil
+	return videoResult(args.Path, probe, stretch, crop, frames, repeats, note), nil
+}
+
+// cropWithin is the rectangle of each frame to keep, nil for the whole frame, or why the one asked for names no part of it.
+func (a readVideoArgs) cropWithin(probe videoProbe) (*videoCrop, error) {
+	if a.Crop == nil {
+		return nil, nil
+	}
+	c := *a.Crop
+	// Checked without sums, which numbers large enough overflow.
+	if c.X < 0 || c.Y < 0 || c.X >= probe.width || c.Y >= probe.height || c.Width <= 0 || c.Height <= 0 ||
+		c.Width > probe.width-c.X || c.Height > probe.height-c.Y {
+		return nil, fmt.Errorf("crop must be a rectangle inside the %d×%d frame: x and y start at 0, and width and height are its pixels", probe.width, probe.height)
+	}
+	return &c, nil
 }
 
 // stopped is the turn's own cancellation, or the words for a read that ran past its time.
@@ -228,29 +268,33 @@ func (t *ReadVideoTool) stopped(turn, read context.Context, path string) (slow s
 }
 
 // videoResult lists the frames read, each at the time it starts showing, with the images in the same order.
-func videoResult(shown string, probe videoProbe, stretch videoStretch, frames []videoFrame, repeats int, note string) ToolResult {
+func videoResult(shown string, probe videoProbe, stretch videoStretch, crop *videoCrop, frames []videoFrame, repeats int, note string) ToolResult {
 	// Past ten frames a second, tenths no longer tell neighbouring frames apart.
 	digits := 1
 	if stretch.rate > 10 {
 		digits = 2
 	}
 	var text strings.Builder
-	fmt.Fprintf(&text, "%s is %s long, %d×%d", shown, videoClock(probe.duration, 1), probe.width, probe.height)
+	fmt.Fprintf(&text, "%s is %s seconds long, %d×%d, %s fps", shown, videoSeconds(probe.duration, 1), probe.width, probe.height, videoFPS(probe.fps))
 	if probe.audio {
 		text.WriteString(", with sound this tool can't play")
 	}
-	fmt.Fprintf(&text, ". Frames from %s to %s, %s a second, attached below in order:\n", videoClock(stretch.start, 1), videoClock(stretch.end, 1), strconv.FormatFloat(stretch.rate, 'g', 3, 64))
+	fmt.Fprintf(&text, ". Frames from %s to %s seconds (end exclusive) at %s fps", videoSeconds(stretch.start, 1), videoSeconds(stretch.end, 1), strconv.FormatFloat(stretch.rate, 'g', 3, 64))
+	if crop != nil {
+		fmt.Fprintf(&text, ", each cropped to %d×%d at x %d, y %d before scaling", crop.Width, crop.Height, crop.X, crop.Y)
+	}
+	text.WriteString(", attached below in order:\n")
 	var images []ImageAttachment
 	var missing []string
 	failure := ""
 	for _, f := range frames {
 		if f.data == nil {
-			missing = append(missing, videoClock(f.at, digits))
+			missing = append(missing, videoSeconds(f.at, digits))
 			failure = cmp.Or(failure, f.failure)
 			continue
 		}
 		images = append(images, ImageAttachment{Mime: "image/jpeg", Data: f.data})
-		fmt.Fprintf(&text, "Frame %d at %s\n", len(images), videoClock(f.at, digits))
+		fmt.Fprintf(&text, "Frame %d at %ss\n", len(images), videoSeconds(f.at, digits))
 	}
 	if len(images) == 0 {
 		return TextResult(fmt.Sprintf("Error: ReadVideo could not decode %s: %s", shown, failure))
@@ -277,9 +321,24 @@ type videoRead struct {
 
 type videoProbe struct {
 	duration, start float64
+	fps             float64
 	width, height   int
 	stream          int
 	audio           bool
+}
+
+// videoRate is a frame rate as ffprobe writes it, such as "30000/1001"; 0 when it names none.
+func videoRate(rate string) float64 {
+	num, den, ok := strings.Cut(rate, "/")
+	if !ok {
+		den = "1"
+	}
+	n, errN := strconv.ParseFloat(num, 64)
+	d, errD := strconv.ParseFloat(den, 64)
+	if errN != nil || errD != nil || n <= 0 || d <= 0 {
+		return 0
+	}
+	return n / d
 }
 
 var errVideoLength = errors.New("its length can't be read")
@@ -287,7 +346,7 @@ var errVideoLength = errors.New("its length can't be read")
 func (r videoRead) probe(ctx context.Context) (videoProbe, error) {
 	out, log, err := r.output(ctx, r.tool.ffprobe, func(input string) []string {
 		return []string{"-v", "level+error", "-protocol_whitelist", "file", "-format_whitelist", videoFormats, "-codec_whitelist", videoCodecs,
-			"-show_entries", "format=duration,start_time:stream=index,codec_type,width,height,duration:stream_disposition=attached_pic:stream_side_data=rotation:stream_tags=DURATION", "-of", "json", input}
+			"-show_entries", "format=duration,start_time:stream=index,codec_type,width,height,duration,r_frame_rate,avg_frame_rate:stream_disposition=attached_pic:stream_side_data=rotation:stream_tags=DURATION", "-of", "json", input}
 	})
 	if err != nil {
 		return videoProbe{}, errors.New(r.failure(log, err))
@@ -325,12 +384,14 @@ func (r videoRead) probe(ctx context.Context) (videoProbe, error) {
 func parseVideoProbe(out []byte) (videoProbe, error) {
 	var parsed struct {
 		Streams []struct {
-			Index       int    `json:"index"`
-			CodecType   string `json:"codec_type"`
-			Width       int    `json:"width"`
-			Height      int    `json:"height"`
-			Duration    string `json:"duration"`
-			Disposition struct {
+			Index        int    `json:"index"`
+			CodecType    string `json:"codec_type"`
+			Width        int    `json:"width"`
+			Height       int    `json:"height"`
+			Duration     string `json:"duration"`
+			RFrameRate   string `json:"r_frame_rate"`
+			AvgFrameRate string `json:"avg_frame_rate"`
+			Disposition  struct {
 				AttachedPic int `json:"attached_pic"`
 			} `json:"disposition"`
 			SideData []struct {
@@ -355,6 +416,9 @@ func parseVideoProbe(out []byte) (videoProbe, error) {
 		case s.CodecType == "video" && s.Disposition.AttachedPic == 0 && probe.width == 0:
 			probe.width, probe.height, streamDuration = s.Width, s.Height, s.Duration
 			probe.stream = s.Index
+			// The average rate comes first: a screen recording stores a frame only when the screen changes, so its
+			// nominal rate is no guide to how many frames there are.
+			probe.fps = cmp.Or(videoRate(s.AvgFrameRate), videoRate(s.RFrameRate))
 			if streamDuration == "" || streamDuration == "N/A" {
 				streamDuration = tagSeconds(s.Tags)
 			}
@@ -487,10 +551,16 @@ type videoFrame struct {
 	failure string
 }
 
-// frame is the frame that starts at a time, as a JPEG whose longest side is at most size. ffmpeg seeks to the first
-// frame at or after the time it is given, so it is given a moment before, as the start read from the packets is rounded.
-func (r videoRead) frame(ctx context.Context, probe videoProbe, at float64, size int) videoFrame {
-	filters := fmt.Sprintf("scale=w='min(%d,iw)':h='min(%d,ih)':force_original_aspect_ratio=decrease:out_range=full,format=yuvj420p", size, size)
+// frame is the frame that starts at a time, as a JPEG whose longest side is at most size, keeping crop when one was
+// asked for: ffmpeg turns a phone's video upright before the filters, so a crop is in the frame as shown. ffmpeg seeks
+// to the first frame at or after the time it is given, so it is given a moment before, as the start read from the
+// packets is rounded.
+func (r videoRead) frame(ctx context.Context, probe videoProbe, at float64, size int, crop *videoCrop) videoFrame {
+	filters := ""
+	if crop != nil {
+		filters = fmt.Sprintf("crop=%d:%d:%d:%d,", crop.Width, crop.Height, crop.X, crop.Y)
+	}
+	filters += fmt.Sprintf("scale=w='min(%d,iw)':h='min(%d,ih)':force_original_aspect_ratio=decrease:out_range=full,format=yuvj420p", size, size)
 	out, log, err := r.output(ctx, r.tool.ffmpeg, func(input string) []string {
 		return []string{"-nostdin", "-hide_banner", "-loglevel", "level+error",
 			"-protocol_whitelist", "file", "-format_whitelist", videoFormats, "-codec_whitelist", videoCodecs,
@@ -599,22 +669,23 @@ type videoStretch struct {
 }
 
 // planVideoFrames places the frames a call takes, each in the middle of an equal part of its stretch, so none is a cut
-// at either end. A note says what was changed to fit the video and the frame limit, or why no frame can be taken.
+// at either end; OpenAI's video_read instead samples from start_seconds at its rate. A note says what was changed to
+// fit the video and the frame limit, or why no frame can be taken.
 func planVideoFrames(args readVideoArgs, duration float64) (videoStretch, string) {
 	s := videoStretch{end: duration}
 	var notes []string
-	if args.Start != nil {
-		s.start = max(*args.Start, 0)
+	if args.StartSeconds != nil {
+		s.start = max(*args.StartSeconds, 0)
 	}
-	if args.End != nil {
-		s.end = *args.End
+	if args.EndSeconds != nil {
+		s.end = *args.EndSeconds
 	}
 	if s.end > duration {
 		s.end = duration
-		notes = append(notes, fmt.Sprintf("The video ends at %s.", videoClock(duration, 1)))
+		notes = append(notes, fmt.Sprintf("The video ends at %s seconds.", videoSeconds(duration, 1)))
 	}
 	if s.start >= s.end {
-		return videoStretch{}, fmt.Sprintf("the stretch asked for holds no frames; start must come before end, inside the video, which is %s long", videoClock(duration, 1))
+		return videoStretch{}, fmt.Sprintf("the stretch asked for holds no frames; start_seconds must come before end_seconds, inside the video, which is %s seconds long", videoSeconds(duration, 1))
 	}
 	span := s.end - s.start
 	frames := min(float64(videoFramesDefault), math.Ceil(span))
@@ -634,16 +705,15 @@ func planVideoFrames(args readVideoArgs, duration float64) (videoStretch, string
 	return s, strings.Join(notes, " ")
 }
 
-// videoClock is a time in a video as m:ss with digits places of a second, or h:mm:ss past an hour.
-func videoClock(seconds float64, digits int) string {
-	scale := int(math.Pow10(digits))
-	parts := int(math.Round(max(seconds, 0) * float64(scale)))
-	clock := fmt.Sprintf("%02d.%0*d", parts/scale%60, digits, parts%scale)
-	minutes := parts / scale / 60
-	if minutes < 60 {
-		return fmt.Sprintf("%d:%s", minutes, clock)
-	}
-	return fmt.Sprintf("%d:%02d:%s", minutes/60, minutes%60, clock)
+// videoSeconds is a time in a video, in seconds with digits places of a second, as the calls name them.
+func videoSeconds(seconds float64, digits int) string {
+	scale := math.Pow10(digits)
+	return strconv.FormatFloat(math.Round(max(seconds, 0)*scale)/scale, 'f', digits, 64)
+}
+
+// videoFPS is a frame rate in frames a second, to a hundredth: 30, 29.97 or 7.5.
+func videoFPS(rate float64) string {
+	return strconv.FormatFloat(math.Round(rate*100)/100, 'f', -1, 64)
 }
 
 var (
