@@ -2190,7 +2190,79 @@ func TestAttentionSkipsATurnYouStopAndWhatYouReadBeforeIt(t *testing.T) {
 	noAttention(t, s, got)
 }
 
-// An approval's own push goes in place of a turn end's push due with it; once it has gone, later ends push again.
+// A prompt a hook blocks never reaches the model, so there is no reply to push, and it takes the place of nothing that waits to.
+func TestAttentionSkipsAPromptAHookBlocks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the hook needs bash")
+	}
+	blockPrompts := func(t *testing.T, ls *liveSession) {
+		t.Helper()
+		script := filepath.Join(t.TempDir(), "block.sh")
+		if err := os.WriteFile(script, []byte("#!/bin/bash\necho \"blocked for testing\" >&2\nexit 2\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		settings := filepath.Join(ls.agent.workspace, ".agents", "settings.json")
+		if err := os.MkdirAll(filepath.Dir(settings), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(settings, []byte(`{"hooks":{"UserPromptSubmit":[{"hooks":[{"command":"`+script+`"}]}]}}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		attachTrustedHooks(t, ls.agent.workspace, ls.agent)
+	}
+	runBlocked := func(t *testing.T, ls *liveSession) {
+		t.Helper()
+		runTurn(t, ls)
+		if !ls.agent.promptDropped {
+			t.Fatal("the hook did not block your prompt")
+		}
+	}
+	t.Run("yours pushes nothing", func(t *testing.T) {
+		s, _ := newTestServerFor(t, newShellTurnServer(t).URL)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		blockPrompts(t, ls)
+		runBlocked(t, ls)
+		noAttention(t, s, got)
+	})
+	t.Run("yours leaves your reply before it to push once you leave", func(t *testing.T) {
+		s, _ := newTestServerFor(t, newShellTurnServer(t).URL)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		leave := watchAttention(t, ls)
+		runTurn(t, ls)
+		blockPrompts(t, ls)
+		runBlocked(t, ls)
+		awaitWaitingForWatchers(t, ls)
+		leave()
+		if req := awaitAttention(t, got); req.Kind != attentionDone {
+			t.Fatalf("push = %+v, want your reply done", req)
+		}
+		noAttention(t, s, got)
+	})
+	t.Run("yours leaves a scheduled run's failure before it to push once you leave", func(t *testing.T) {
+		url, _, _ := failingModel(t, http.StatusBadRequest, []byte(`{"error":{"message":"the model refused"}}`))
+		s, _ := newTestServerFor(t, url)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		leave := watchAttention(t, ls)
+		runPrompt(t, ls, turnPrompt{text: "check the deploy", scheduleID: "sched-1", turnId: newTurnId()})
+		if ls.failure() == "" {
+			t.Fatal("the scheduled run was meant to fail")
+		}
+		blockPrompts(t, ls)
+		runBlocked(t, ls)
+		awaitWaitingForWatchers(t, ls)
+		leave()
+		if req := awaitAttention(t, got); req.Kind != attentionFailed {
+			t.Fatalf("push = %+v, want the scheduled run's failure", req)
+		}
+		noAttention(t, s, got)
+	})
+}
+
+// An approval's own push goes in place of a reply's push due with it, though not a failure's; once it has gone, later ends push
+// again.
 func TestAttentionGivesWayToAnApprovalsOwnPush(t *testing.T) {
 	t.Run("a reply after it pushes too", func(t *testing.T) {
 		s, _ := newTestServerFor(t, newShellTurnServer(t).URL)
@@ -2235,6 +2307,26 @@ func TestAttentionGivesWayToAnApprovalsOwnPush(t *testing.T) {
 		}
 		noAttention(t, s, got)
 		runPrompt(t, ls, turnPrompt{text: "check the deploy", scheduleID: "sched-1", turnId: newTurnId()})
+		noAttention(t, s, got)
+	})
+	t.Run("a failure beside it pushes too", func(t *testing.T) {
+		url, _, _ := failingModel(t, http.StatusBadRequest, []byte(`{"error":{"message":"the model refused"}}`))
+		s, _ := newTestServerFor(t, url)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		leave := watchAttention(t, ls)
+		askApproval(t, ls, serverapi.ApprovalKindConfirm)
+		runTurn(t, ls)
+		if ls.failure() == "" {
+			t.Fatal("your turn was meant to fail")
+		}
+		awaitWaitingForWatchers(t, ls)
+		leave()
+		kinds := []string{awaitAttention(t, got).Kind, awaitAttention(t, got).Kind}
+		slices.Sort(kinds)
+		if !slices.Equal(kinds, []string{attentionApproval, attentionFailed}) {
+			t.Fatalf("pushes = %v, want the approval and your turn's failure", kinds)
+		}
 		noAttention(t, s, got)
 	})
 }
@@ -2430,17 +2522,39 @@ func TestAttentionCountsWhatYouActOnAsReported(t *testing.T) {
 	})
 }
 
+// registerTask registers an idle task on ls unless one is there.
+func registerTask(t *testing.T, ls *liveSession) {
+	t.Helper()
+	if ls.agent.subagentById("task-1") != nil {
+		return
+	}
+	child := ls.agent.newChildAgent(ls.agent, childSpec{taskId: "task-1", model: "o:p/m", workspace: ls.agent.workspace, mode: ls.agent.engine.Mode()})
+	if !ls.agent.registerSubagent(t.Context(), "task-1", child, func() {}, ls.agent.currentSubagentEpoch()) {
+		t.Fatal("the task was not registered")
+	}
+}
+
 // promptTask registers an idle task on ls and prompts it as the agent switcher does.
 func promptTask(t *testing.T, ls *liveSession, prompt string) {
 	t.Helper()
-	if ls.agent.subagentById("task-1") == nil {
-		child := ls.agent.newChildAgent(ls.agent, childSpec{taskId: "task-1", model: "o:p/m", workspace: ls.agent.workspace, mode: ls.agent.engine.Mode()})
-		if !ls.agent.registerSubagent(t.Context(), "task-1", child, func() {}, ls.agent.currentSubagentEpoch()) {
-			t.Fatal("the task was not registered")
-		}
-	}
+	registerTask(t, ls)
 	if _, err := ls.submitChildTurn("task-1", prompt, nil, nil, false); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// besideAnotherTaskRun keeps a run of the registered task going beside the turn you prompt on it, as a wait of the task's resumed
+// here does from the moment it queues behind that turn.
+func besideAnotherTaskRun(t *testing.T, ls *liveSession) {
+	t.Helper()
+	ls.agent.beginSubagentRun("task-1")
+	t.Cleanup(func() { ls.agent.endSubagentRun("task-1", serverapi.SubagentDone) })
+}
+
+func stopTask(t *testing.T, srv *httptest.Server, ls *liveSession) {
+	t.Helper()
+	if status, body := do(t, http.MethodPost, srv.URL+"/v1/sessions/"+ls.id+"/subagents/task-1/stop", nil); status != http.StatusNoContent {
+		t.Fatalf("stop = %d %s", status, body)
 	}
 }
 
@@ -2740,6 +2854,72 @@ func TestAttentionWhenATurnYouPromptOnATaskEnds(t *testing.T) {
 		if req := awaitAttention(t, got); req.Kind != attentionFailed {
 			t.Fatalf("push = %+v, want failed", req)
 		}
+		noAttention(t, s, got)
+	})
+	t.Run("one that fails with your direction unread pushes failed once you leave, though your window takes the direction back beside another run of the task", func(t *testing.T) {
+		url, arrived, release := heldRefusalFor(t, "inspect the logs")
+		s, srv := newTestServerFor(t, url)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		leave := watchAttention(t, ls)
+		promptTask(t, ls, "inspect the logs")
+		awaitArrived(t, arrived)
+		besideAnotherTaskRun(t, ls)
+		id, delivered := ls.agent.DirectSubagent("task-1", "and the auth logs")
+		if !delivered {
+			t.Fatal("the direction did not reach the task")
+		}
+		release()
+		awaitTaskTurnEnded(t, ls)
+		if !ls.agent.subagentById("task-1").hasPendingNotes() {
+			t.Fatal("the task's turn read your direction")
+		}
+		if !ls.agent.taskRunning("task-1") {
+			t.Fatal("the task's other run ended with the turn")
+		}
+		awaitWaitingForWatchers(t, ls)
+		status, body := postJSON(t, srv.URL+"/v1/sessions/"+ls.id+"/subagents/task-1/direction/withdraw", serverapi.DirectionWithdrawRequest{Ids: []string{id}})
+		if status != http.StatusOK || !strings.Contains(string(body), id) {
+			t.Fatalf("withdraw = %d %s", status, body)
+		}
+		leave()
+		if req := awaitAttention(t, got); req.Kind != attentionFailed {
+			t.Fatalf("push = %+v, want failed", req)
+		}
+		noAttention(t, s, got)
+	})
+	t.Run("one that fails pushes failed once you leave, though your window relays its end as a stop beside another run of the task", func(t *testing.T) {
+		url, _, _ := failingModel(t, http.StatusBadRequest, []byte(`{"error":{"message":"the model refused"}}`))
+		s, srv := newTestServerFor(t, url)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		leave := watchAttention(t, ls)
+		registerTask(t, ls)
+		besideAnotherTaskRun(t, ls)
+		promptTask(t, ls, "inspect the logs")
+		awaitTaskTurnEnded(t, ls)
+		awaitWaitingForWatchers(t, ls)
+		// As the terminal relays the end of a turn it prompted on a task.
+		stopTask(t, srv, ls)
+		leave()
+		if req := awaitAttention(t, got); req.Kind != attentionFailed {
+			t.Fatalf("push = %+v, want failed", req)
+		}
+		noAttention(t, s, got)
+	})
+	t.Run("your stop beside another run of the task after your window's relay counts as you acting", func(t *testing.T) {
+		s, srv := newTestServerFor(t, newShellTurnServer(t).URL)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		leave := watchAttention(t, ls)
+		registerTask(t, ls)
+		besideAnotherTaskRun(t, ls)
+		promptTask(t, ls, "inspect the logs")
+		awaitTaskTurnEnded(t, ls)
+		awaitWaitingForWatchers(t, ls)
+		stopTask(t, srv, ls)
+		stopTask(t, srv, ls)
+		leave()
 		noAttention(t, s, got)
 	})
 	t.Run("one that fails while your turn runs pushes failed, though yours ends with your direction unread", func(t *testing.T) {

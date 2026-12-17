@@ -222,10 +222,11 @@ func (n *attentionNotifier) approvalRequestedLocked(ls *liveSession, pending *pe
 }
 
 // approvalPushedLocked lets turn ends push again once pending's own push goes out, or gives up on a watcher who stayed: that
-// push, or the watching, takes the place of what ended turns answered. The caller holds ls.mu.
+// push, or the watching, takes the place of what ended turns answered, though not of a failure, which pushes on its own. The caller
+// holds ls.mu.
 func (ls *liveSession) approvalPushedLocked(pending *pendingApproval) {
 	pending.notified = true
-	ls.reportedLocked()
+	ls.reportedInput = ls.answeredInput
 }
 
 // readUsersInputLocked counts input of the user's that a turn has read; a failure before it gives way to the end of the turn
@@ -329,6 +330,69 @@ func (ls *liveSession) directionToRunningTurn() func(id string) bool {
 	return func(id string) bool { return running && !slices.Contains(left, id) }
 }
 
+// taskTurnEnd is what a turn the user prompted on a task leaves as it ends for the window that prompted it, which clears it on its
+// own: the direction the turn never read, which the window takes back, and the stop the window relays for the turn's end.
+type taskTurnEnd struct {
+	unread []string
+	relay  bool
+}
+
+// taskTurnEnding records what the turn the user prompted on task leaves as it ends, before the window that prompted it hears of
+// the end, so its clearing up counts as no act of the person's even while another run of the task goes on. A window relays the
+// stop of a turn someone stopped as they stop it, so such a turn leaves none to come.
+func (ls *liveSession) taskTurnEnding(task string, child *Agent, status serverapi.SubagentStatus) {
+	end := taskTurnEnd{relay: status != serverapi.SubagentStopped}
+	for _, n := range child.pendingUserNotes() {
+		end.unread = append(end.unread, n.id)
+	}
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	if ls.taskTurnEnds == nil {
+		ls.taskTurnEnds = map[string]taskTurnEnd{}
+	}
+	ls.taskTurnEnds[task] = end
+}
+
+// directionToRunningTask reports whether direction a take-back names went to a run of task still going, not to the turn the user
+// prompted on it that ended without reading it.
+func (ls *liveSession) directionToRunningTask(task string) func(id string) bool {
+	running := ls.agent.taskRunning(task)
+	ls.mu.Lock()
+	unread := slices.Clone(ls.taskTurnEnds[task].unread)
+	ls.mu.Unlock()
+	return func(id string) bool { return running && !slices.Contains(unread, id) }
+}
+
+// stopRelayed reports, once, the stop of task that the window relays as the turn it prompted there ends.
+func (ls *liveSession) stopRelayed(task string) bool {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	end, ok := ls.taskTurnEnds[task]
+	if !ok || !end.relay {
+		return false
+	}
+	end.relay = false
+	ls.taskTurnEnds[task] = end
+	return true
+}
+
+// promptBlockedLocked takes back the count of a prompt of the user's that a hook blocked before the model read it, from the turn
+// they prompted on task or the main session's when task is empty, and restores the failure that count took the place of; the
+// caller holds ls.mu.
+func (ls *liveSession) promptBlockedLocked(task string, failedBefore bool) {
+	if task != "" {
+		// A clear since has already answered and reported it.
+		if ls.taskInput[task] == 0 {
+			return
+		}
+		ls.taskInput[task]--
+	} else if ls.usersInput <= ls.answeredInput {
+		return
+	}
+	ls.usersInput--
+	ls.pushFailed = ls.pushFailed || failedBefore
+}
+
 // usersActed counts what ended turns answered as reported for a person who answered an approval, stopped or cleared tasks, took back
 // direction or a queued message, or paused or cleared a goal: they have the session in front of them, and what held its push back
 // may go with no end left to report it.
@@ -389,14 +453,14 @@ func (n *attentionNotifier) awaitTurnEndPush(ls *liveSession) (id, kind string) 
 // pushDueLocked is the push the session's ends call for once nobody watches, if any, and marks what it reports; the caller holds
 // ls.mu.
 func (ls *liveSession) pushDueLocked() string {
-	// An approval's own push still to come goes in this one's place. A turn still answering the user's input, or a message of
-	// theirs queued for one, reports at its own end, and a failure waits for that end unless input read since takes its place.
-	if ls.approvalPushDueLocked() || ls.usersInput > ls.answeredInput || slices.ContainsFunc(ls.queued, turnPrompt.readsUsersInput) {
+	// A turn still answering the user's input, or a message of theirs queued for one, reports at its own end, and a failure waits for
+	// that end unless input read since takes its place. An approval's own push still to come goes in a done's place, not a failure's.
+	if ls.usersInput > ls.answeredInput || slices.ContainsFunc(ls.queued, turnPrompt.readsUsersInput) {
 		return ""
 	}
 	kind := attentionFailed
 	if !ls.pushFailed {
-		if ls.answeredInput <= ls.reportedInput || ls.usersWorkWaitsLocked() {
+		if ls.approvalPushDueLocked() || ls.answeredInput <= ls.reportedInput || ls.usersWorkWaitsLocked() {
 			return ""
 		}
 		kind = attentionDone

@@ -870,8 +870,8 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if child == nil {
 			return nil, problem.Status(http.StatusNotFound, "no such subagent")
 		}
-		running := ls.agent.taskRunning(input.SubId)
-		return ls.withdrawn(func(string) bool { return running }, child.withdrawUserNotes(input.Body.Ids)), nil
+		toRunningTask := ls.directionToRunningTask(input.SubId)
+		return ls.withdrawn(toRunningTask, child.withdrawUserNotes(input.Body.Ids)), nil
 	})
 
 	huma.Post(api, "/v1/sessions/{id}/subagents/{subId}/direction/now", func(ctx context.Context, input *childStopInput) (*struct{}, error) {
@@ -928,8 +928,10 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		defer release()
 		// Deliberately outside the remote ceiling, like interrupt: stopping only
 		// ever ends work. A window also stops a task as the turn it prompted there
-		// ends, which is no act of the person's.
-		if ls.agent.StopSubagent(input.SubId) {
+		// ends, which is no act of the person's, even with another run of the task
+		// still going.
+		relayed := ls.stopRelayed(input.SubId)
+		if ls.agent.StopSubagent(input.SubId) && !relayed {
 			ls.usersActed()
 		}
 		return &struct{}{}, nil
