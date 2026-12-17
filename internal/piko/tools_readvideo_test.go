@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"image"
-	_ "image/jpeg"
+	"image/jpeg"
 	"io"
 	"math"
 	"os"
@@ -99,7 +99,9 @@ func TestPickVideoFrames(t *testing.T) {
 	cases := []struct {
 		name          string
 		times, starts []float64
+		keys          []float64
 		picked        []float64
+		from          []float64
 		repeats       int
 	}{
 		{name: "the frame showing, not the next", times: []float64{0.5, 1.5, 2.5, 3.5}, starts: []float64{0, 0.2, 2, 3}, picked: []float64{0.2, 2, 3}, repeats: 1},
@@ -111,16 +113,29 @@ func TestPickVideoFrames(t *testing.T) {
 		{name: "before the first frame, the first", times: []float64{0.01, 0.5}, starts: []float64{0.05, 0.1}, picked: []float64{0.05, 0.1}},
 		{name: "past the last frame, the last", times: []float64{4.95, 4.99}, starts: []float64{4.8, 4.9}, picked: []float64{4.9}, repeats: 1},
 		{name: "no frames", times: []float64{1}, picked: nil},
+
+		{name: "the keyframe before each frame, to decode from", times: []float64{0.5, 1.5, 2.5}, starts: []float64{0, 0.5, 1, 2, 2.5},
+			keys: []float64{0, 2}, picked: []float64{0.5, 1, 2.5}, from: []float64{0, 0, 2}},
+		{name: "a keyframe past the frame is no start for it", times: []float64{0.75}, starts: []float64{0.5, 1}, keys: []float64{1}, picked: []float64{0.5}, from: []float64{math.NaN()}},
+		{name: "the keyframes need not arrive in order", times: []float64{3}, starts: []float64{0, 2, 1, 3}, keys: []float64{2, 0}, picked: []float64{3}, from: []float64{2}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			picker := newVideoFramePicker(c.times)
 			for _, at := range c.starts {
-				picker.add(at)
+				picker.add(at, slices.Contains(c.keys, at))
 			}
 			picked, repeats := picker.frames()
-			if !slices.Equal(picked, c.picked) || repeats != c.repeats {
-				t.Fatalf("picked %v with %d repeats, want %v with %d", picked, repeats, c.picked, c.repeats)
+			times := make([]float64, len(picked))
+			from := make([]float64, len(picked))
+			for i, f := range picked {
+				times[i], from[i] = f.at, f.key
+			}
+			if !slices.Equal(times, c.picked) || repeats != c.repeats {
+				t.Fatalf("picked %v with %d repeats, want %v with %d", times, repeats, c.picked, c.repeats)
+			}
+			if c.from != nil && !slices.EqualFunc(from, c.from, func(a, b float64) bool { return (math.IsNaN(a) && math.IsNaN(b)) || a == b }) {
+				t.Errorf("decode from %v, want %v", from, c.from)
 			}
 		})
 	}
@@ -145,12 +160,12 @@ func TestVideoPacketScanKeepsOnlyRequestedCandidates(t *testing.T) {
 	}()
 	picker := newVideoFramePicker([]float64{0.5, 500.5, 999.5})
 	packets := 0
-	if err := scanVideoPackets(reader, func(pts, _ string) {
+	if err := scanVideoPackets(reader, func(pts, _, _ string) {
 		at, err := strconv.ParseFloat(pts, 64)
 		if err != nil {
 			t.Fatalf("packet timestamp %q: %v", pts, err)
 		}
-		picker.add(at)
+		picker.add(at, false)
 		packets++
 	}); err != nil {
 		t.Fatal(err)
@@ -159,8 +174,12 @@ func TestVideoPacketScanKeepsOnlyRequestedCandidates(t *testing.T) {
 		t.Fatal(err)
 	}
 	picked, repeats := picker.frames()
-	if packets != 1_000_000 || len(picker.starts) != 3 || !slices.Equal(picked, picker.times) || repeats != 0 {
-		t.Fatalf("%d packets retained %d candidates, picked %v (%d repeats)", packets, len(picker.starts), picked, repeats)
+	times := make([]float64, len(picked))
+	for i := range picked {
+		times[i] = picked[i].at
+	}
+	if packets != 1_000_000 || len(picker.starts) != 3 || !slices.Equal(times, picker.times) || repeats != 0 {
+		t.Fatalf("%d packets retained %d candidates, picked %v (%d repeats)", packets, len(picker.starts), times, repeats)
 	}
 }
 
@@ -445,6 +464,75 @@ func TestReadVideoCropsFrames(t *testing.T) {
 	}
 }
 
+// MPEG-TS is the container whose seek lands on the keyframe after the time asked for and whose landing ffmpeg presents
+// as time zero, so each frame has to be chosen by its own timestamp: a video that changes colour each second, with
+// frames stored out of order, comes back in its colours.
+func TestReadVideoShowsTheFrameAtItsTimeInMPEGTS(t *testing.T) {
+	tool, ws := videoTool(t)
+	colours := []string{"red", "green", "blue", "yellow", "magenta", "cyan"}
+	var inputs, labels []string
+	for i, colour := range colours {
+		inputs = append(inputs, "-f", "lavfi", "-i", fmt.Sprintf("color=c=%s:size=160x120:rate=25:duration=1", colour))
+		labels = append(labels, fmt.Sprintf("[%d:v]", i))
+	}
+	writeVideo(t, tool, ws, "seconds.ts", slices.Concat(inputs, []string{"-filter_complex", strings.Join(labels, "") + "concat=n=6:v=1:a=0",
+		"-c:v", "mpeg2video", "-g", "50", "-bf", "2", "-f", "mpegts", "pipe:1"})...)
+
+	res, err := tool.ExecuteResult(t.Context(), json.RawMessage(`{"path":"seconds.ts","fps":2}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Images) != 12 {
+		t.Fatalf("want 12 frames, got %d:\n%s", len(res.Images), res.Text)
+	}
+	for i, frame := range res.Images {
+		if got := frameColour(t, frame); got != colours[i/2] {
+			t.Errorf("frame %d shows %s, want %s: the frame at its time isn't the one shown", i+1, got, colours[i/2])
+		}
+	}
+}
+
+// frameColour is the colour at the middle of a frame of one flat colour, named as ffmpeg names it.
+func frameColour(t *testing.T, frame ImageAttachment) string {
+	t.Helper()
+	img, err := jpeg.Decode(bytes.NewReader(frame.Data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, g, b, _ := img.At(img.Bounds().Dx()/2, img.Bounds().Dy()/2).RGBA()
+	name := ""
+	for _, channel := range []struct {
+		high uint32
+		name string
+	}{{r, "red"}, {g, "green"}, {b, "blue"}} {
+		if channel.high > 0x8000 {
+			name += channel.name
+		}
+	}
+	if name == "" {
+		return "black"
+	}
+	if mixed, ok := map[string]string{"redgreen": "yellow", "redblue": "magenta", "greenblue": "cyan"}[name]; ok {
+		return mixed
+	}
+	return name
+}
+
+// MPEG-PS is refused: ffprobe flags none of its keyframes after the first and ffmpeg's seek into it lands past the
+// keyframe asked for, so no frame read could be started at the right place.
+func TestReadVideoRefusesMPEGPS(t *testing.T) {
+	tool, ws := videoTool(t)
+	writeVideo(t, tool, ws, "clip.mpg", "-f", "lavfi", "-i", "testsrc=duration=2:size=64x48:rate=10", "-c:v", "mpeg2video", "-f", "mpeg", "pipe:1")
+
+	res, err := tool.ExecuteResult(t.Context(), json.RawMessage(`{"path":"clip.mpg"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Images) != 0 || !strings.Contains(res.Text, "isn't in a video format ReadVideo reads") {
+		t.Fatalf("an MPEG-PS file was read, or the refusal names another reason: %d frames, %q", len(res.Images), res.Text)
+	}
+}
+
 // A playlist or concat list saved under a video's name could have ffmpeg read other files; only video containers open.
 func TestReadVideoReadsOnlyVideoContainers(t *testing.T) {
 	tool, ws := videoTool(t)
@@ -493,7 +581,7 @@ func TestReadVideoOpensOnlyWhatWasResolved(t *testing.T) {
 	if probe, err := read.probe(t.Context()); err == nil {
 		t.Fatalf("read a video a link swapped in after resolution sent outside the workspace: %+v", probe)
 	}
-	if frame := read.frame(t.Context(), videoProbe{}, 1, 200, nil); frame.data != nil {
+	if frame := read.frame(t.Context(), videoProbe{}, videoFrame{at: 1}, 200, nil); frame.data != nil {
 		t.Fatalf("decoded %d bytes from a video a link swapped in after resolution sent outside the workspace", len(frame.data))
 	}
 

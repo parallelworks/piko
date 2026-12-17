@@ -36,7 +36,9 @@ const (
 
 // videoFormats are the containers cameras, phones and screen recorders write. None of them names another file, so
 // a playlist or concat list saved under a video's name can't make ffmpeg read files the call was never allowed.
-const videoFormats = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpegts,mpeg,asf,flv,ogg"
+// MPEG-PS (.mpg, .vob) is left out: ffprobe flags none of its keyframes after the first, and ffmpeg's seek into one
+// lands past the keyframe asked for, so the frame shown under a time can't be guaranteed to be the one at that time.
+const videoFormats = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpegts,asf,flv,ogg"
 
 // videoCodecs are the decoders ffmpeg and ffprobe may open: the common ones for pictures, sound and subtitles, so a
 // file made for one of ffmpeg's rarely used decoders is refused rather than decoded. ffprobe opens a decoder for
@@ -53,6 +55,14 @@ var videoCodecs = strings.Join([]string{
 
 // videoRuns caps the ffmpeg and ffprobe processes all ReadVideo calls run at once, as each decodes on every core.
 var videoRuns = semaphore.NewWeighted(4)
+
+// videoScanLead is how long in seconds before a stretch the video's packets are read from, so the keyframe before each
+// frame's time has been read too: longer than the keyframe interval of the videos met in practice.
+const videoScanLead = 10
+
+// videoTSKeyframeLead is how long in seconds before a keyframe MPEG-TS is asked to seek to, as its seek lands on the
+// first keyframe at or after the time asked for, so a keyframe itself can be passed over when its time is rounded.
+const videoTSKeyframeLead = 0.5
 
 var errVideoChanged = errors.New("the file changed while it was being read")
 
@@ -232,8 +242,8 @@ func (t *ReadVideoTool) ExecuteResult(ctx context.Context, rawArgs json.RawMessa
 	}
 	frames := make([]videoFrame, len(picked))
 	var wg sync.WaitGroup
-	for i, at := range picked {
-		wg.Go(func() { frames[i] = read.frame(readCtx, probe, at, size, crop) })
+	for i, picked := range picked {
+		wg.Go(func() { frames[i] = read.frame(readCtx, probe, picked, size, crop) })
 	}
 	wg.Wait()
 	if slow, stopped := t.stopped(ctx, readCtx, args.Path); stopped != nil || slow != "" {
@@ -325,6 +335,8 @@ type videoProbe struct {
 	width, height   int
 	stream          int
 	audio           bool
+	// seekLead is how long before a keyframe ffmpeg is asked to seek to in this container; see videoTSKeyframeLead.
+	seekLead float64
 }
 
 // videoRate is a frame rate as ffprobe writes it, such as "30000/1001"; 0 when it names none.
@@ -346,7 +358,7 @@ var errVideoLength = errors.New("its length can't be read")
 func (r videoRead) probe(ctx context.Context) (videoProbe, error) {
 	out, log, err := r.output(ctx, r.tool.ffprobe, func(input string) []string {
 		return []string{"-v", "level+error", "-protocol_whitelist", "file", "-format_whitelist", videoFormats, "-codec_whitelist", videoCodecs,
-			"-show_entries", "format=duration,start_time:stream=index,codec_type,width,height,duration,r_frame_rate,avg_frame_rate:stream_disposition=attached_pic:stream_side_data=rotation:stream_tags=DURATION", "-of", "json", input}
+			"-show_entries", "format=duration,start_time,format_name:stream=index,codec_type,width,height,duration,r_frame_rate,avg_frame_rate:stream_disposition=attached_pic:stream_side_data_list:stream_tags=DURATION", "-of", "json", input}
 	})
 	if err != nil {
 		return videoProbe{}, errors.New(r.failure(log, err))
@@ -360,7 +372,7 @@ func (r videoRead) probe(ctx context.Context) (videoProbe, error) {
 		return []string{"-v", "level+error", "-protocol_whitelist", "file", "-format_whitelist", videoFormats, "-codec_whitelist", videoCodecs,
 			"-select_streams", strconv.Itoa(probe.stream), "-show_entries", "packet=pts_time,duration_time", "-of", "csv=p=0", input}
 	}, func(out io.Reader) error {
-		return scanVideoPackets(out, func(pts, length string) {
+		return scanVideoPackets(out, func(pts, length, _ string) {
 			at, err := strconv.ParseFloat(pts, 64)
 			if err != nil || math.IsNaN(at) || math.IsInf(at, 0) {
 				return
@@ -400,8 +412,9 @@ func parseVideoProbe(out []byte) (videoProbe, error) {
 			Tags map[string]string `json:"tags"`
 		} `json:"streams"`
 		Format struct {
-			Duration  string `json:"duration"`
-			StartTime string `json:"start_time"`
+			Duration   string `json:"duration"`
+			StartTime  string `json:"start_time"`
+			FormatName string `json:"format_name"`
 		} `json:"format"`
 	}
 	if err := json.Unmarshal(out, &parsed); err != nil {
@@ -409,6 +422,11 @@ func parseVideoProbe(out []byte) (videoProbe, error) {
 	}
 	var probe videoProbe
 	streamDuration := ""
+	for name := range strings.SplitSeq(parsed.Format.FormatName, ",") {
+		if name == "mpegts" {
+			probe.seekLead = videoTSKeyframeLead
+		}
+	}
 	for _, s := range parsed.Streams {
 		switch {
 		case s.CodecType == "audio":
@@ -467,21 +485,28 @@ func tagSeconds(tags map[string]string) string {
 }
 
 // pickFrames keeps only the frame showing at each requested time, regardless of how many packets the video holds.
-// The read begins at the keyframe before start and runs a second past end, as packets arrive in decoding order.
-func (r videoRead) pickFrames(ctx context.Context, probe videoProbe, stretch videoStretch) ([]float64, int, error) {
-	interval := strconv.FormatFloat(stretch.start+probe.start, 'f', 6, 64) + "%" + strconv.FormatFloat(stretch.end+probe.start+1, 'f', 6, 64)
+// The read begins videoScanLead before start and runs a second past end, as packets arrive in decoding order, so the
+// keyframe before each frame's time has been read too: ffprobe's seek lands wherever its container's does.
+func (r videoRead) pickFrames(ctx context.Context, probe videoProbe, stretch videoStretch) ([]videoFrame, int, error) {
+	// A stretch opening the video is read from the very start, as a seek to its first timestamp lands past the first
+	// keyframe in MPEG-TS, where it is judged by decoding time and the first keyframe's is earlier than its picture's.
+	interval := "0"
+	if from := max(stretch.start-videoScanLead, 0); from > 0 {
+		interval = strconv.FormatFloat(from+probe.start, 'f', 6, 64)
+	}
+	interval += "%" + strconv.FormatFloat(stretch.end+probe.start+1, 'f', 6, 64)
 	picker := newVideoFramePicker(stretch.times)
 	log, err := r.run(ctx, r.tool.ffprobe, func(input string) []string {
 		return []string{"-v", "level+error", "-protocol_whitelist", "file", "-format_whitelist", videoFormats, "-codec_whitelist", videoCodecs,
-			"-select_streams", strconv.Itoa(probe.stream), "-read_intervals", interval, "-show_entries", "packet=pts_time,dts_time", "-of", "csv=p=0", input}
+			"-select_streams", strconv.Itoa(probe.stream), "-read_intervals", interval, "-show_entries", "packet=pts_time,dts_time,flags", "-of", "csv=p=0", input}
 	}, func(out io.Reader) error {
-		return scanVideoPackets(out, func(pts, dts string) {
+		return scanVideoPackets(out, func(pts, dts, flags string) {
 			at, err := strconv.ParseFloat(pts, 64)
 			if err != nil {
 				at, err = strconv.ParseFloat(dts, 64)
 			}
 			if err == nil {
-				picker.add(at - probe.start)
+				picker.add(at-probe.start, strings.Contains(flags, "K"))
 			}
 		})
 	})
@@ -492,19 +517,23 @@ func (r videoRead) pickFrames(ctx context.Context, probe videoProbe, stretch vid
 	return picked, repeats, nil
 }
 
-func scanVideoPackets(out io.Reader, visit func(first, second string)) error {
+// scanVideoPackets visits each packet's comma-separated fields, as ffprobe writes them.
+func scanVideoPackets(out io.Reader, visit func(first, second, third string)) error {
 	scanner := bufio.NewScanner(out)
 	for scanner.Scan() {
 		first, rest, _ := strings.Cut(strings.TrimSpace(scanner.Text()), ",")
-		second, _, _ := strings.Cut(rest, ",")
-		visit(first, second)
+		second, rest, _ := strings.Cut(rest, ",")
+		third, _, _ := strings.Cut(rest, ",")
+		visit(first, second, third)
 	}
 	return scanner.Err()
 }
 
-// Packets need not arrive in presentation order, so each requested time retains its greatest preceding timestamp.
+// Packets need not arrive in presentation order, so each requested time retains its greatest preceding timestamp, and
+// the keyframes read are kept for the frame reads to start at.
 type videoFramePicker struct {
 	times, starts []float64
+	keys          []float64
 	first         float64
 }
 
@@ -516,11 +545,14 @@ func newVideoFramePicker(times []float64) videoFramePicker {
 	return p
 }
 
-func (p *videoFramePicker) add(at float64) {
+func (p *videoFramePicker) add(at float64, key bool) {
 	if math.IsNaN(at) || math.IsInf(at, 0) {
 		return
 	}
 	p.first = min(p.first, at)
+	if key {
+		p.keys = append(p.keys, at)
+	}
 	for i, t := range p.times {
 		if at <= t+1e-6 {
 			p.starts[i] = max(p.starts[i], at)
@@ -528,7 +560,20 @@ func (p *videoFramePicker) add(at float64) {
 	}
 }
 
-func (p videoFramePicker) frames() (picked []float64, repeats int) {
+// keyframeBefore is the last keyframe at or before a time among the packets read, or NaN when none was.
+func (p videoFramePicker) keyframeBefore(at float64) float64 {
+	key := math.NaN()
+	for _, k := range p.keys {
+		if k <= at+1e-6 && (math.IsNaN(key) || k > key) {
+			key = k
+		}
+	}
+	return key
+}
+
+// frames is the frame showing at each requested time, with the keyframe its read starts at, and how many requested
+// times still showed a frame listed before them.
+func (p videoFramePicker) frames() (picked []videoFrame, repeats int) {
 	if math.IsInf(p.first, 1) {
 		return nil, 0
 	}
@@ -536,41 +581,61 @@ func (p videoFramePicker) frames() (picked []float64, repeats int) {
 		if math.IsInf(at, -1) {
 			at = p.first
 		}
-		if len(picked) > 0 && picked[len(picked)-1] == at {
+		if len(picked) > 0 && picked[len(picked)-1].at == at {
 			repeats++
 			continue
 		}
-		picked = append(picked, at)
+		picked = append(picked, videoFrame{at: at, key: p.keyframeBefore(at)})
 	}
 	return picked, repeats
 }
 
 type videoFrame struct {
 	at      float64
+	key     float64
 	data    []byte
 	failure string
 }
 
-// frame is the frame that starts at a time, as a JPEG whose longest side is at most size, keeping crop when one was
-// asked for: ffmpeg turns a phone's video upright before the filters, so a crop is in the frame as shown. ffmpeg seeks
-// to the first frame at or after the time it is given, so it is given a moment before, as the start read from the
-// packets is rounded.
-func (r videoRead) frame(ctx context.Context, probe videoProbe, at float64, size int, crop *videoCrop) videoFrame {
+// frame is the frame that starts at its time, as a JPEG whose longest side is at most size, keeping crop when one was
+// asked for: ffmpeg turns a phone's video upright before the filters, so a crop is in the frame as shown.
+//
+// The run decodes from the keyframe before the time, as where an input seek lands differs by container: MP4 and Matroska
+// land on the keyframe at or before the time asked for and MPEG-TS on the first at or after it, which lands past the
+// keyframe itself unless asked for one videoTSKeyframeLead earlier. The frame itself is chosen by its own timestamp,
+// kept unshifted with -copyts, and ffmpeg's own dropping is switched off, as it drops by its seek time rather than the
+// frame's, and presents the frame it lands on as time zero in MPEG-TS. With no keyframe known before a frame, as in a
+// video with keyframes further apart than videoScanLead, the run decodes from the start, the one place a seek to is
+// surely before it. No seek is asked for the keyframe at the start: ffmpeg's seek to zero fails on AVI and FLV and
+// drops the first frame.
+func (r videoRead) frame(ctx context.Context, probe videoProbe, frame videoFrame, size int, crop *videoCrop) videoFrame {
 	filters := ""
 	if crop != nil {
 		filters = fmt.Sprintf("crop=%d:%d:%d:%d,", crop.Width, crop.Height, crop.X, crop.Y)
 	}
 	filters += fmt.Sprintf("scale=w='min(%d,iw)':h='min(%d,ih)':force_original_aspect_ratio=decrease:out_range=full,format=yuvj420p", size, size)
+	from := 0.0
+	if !math.IsNaN(frame.key) {
+		from = frame.key - probe.seekLead
+	}
+	seek := []string{"-noaccurate_seek", "-copyts"}
+	if from > 0 {
+		seek = append(seek, "-ss", strconv.FormatFloat(from, 'f', 6, 64))
+	}
+	// A moment before the time, as the start read from the packets is rounded.
+	threshold := strconv.FormatFloat(probe.start+frame.at-0.0005, 'f', 6, 64)
 	out, log, err := r.output(ctx, r.tool.ffmpeg, func(input string) []string {
-		return []string{"-nostdin", "-hide_banner", "-loglevel", "level+error",
-			"-protocol_whitelist", "file", "-format_whitelist", videoFormats, "-codec_whitelist", videoCodecs,
-			"-ss", strconv.FormatFloat(max(at-0.0005, 0), 'f', 6, 64), "-i", input,
-			"-map", "0:" + strconv.Itoa(probe.stream), "-frames:v", "1", "-an", "-sn", "-dn", "-vf", filters, "-c:v", "mjpeg", "-q:v", "4", "-f", "image2pipe", "pipe:1"}
+		return slices.Concat([]string{"-nostdin", "-hide_banner", "-loglevel", "level+error",
+			"-protocol_whitelist", "file", "-format_whitelist", videoFormats, "-codec_whitelist", videoCodecs},
+			seek, []string{"-i", input,
+				"-map", "0:" + strconv.Itoa(probe.stream), "-frames:v", "1", "-an", "-sn", "-dn",
+				"-vf", "select='gte(t," + threshold + ")'," + filters,
+				"-c:v", "mjpeg", "-q:v", "4", "-f", "image2pipe", "pipe:1"})
 	})
 	if err != nil || len(out) == 0 {
-		return videoFrame{at: at, failure: r.failure(log, err)}
+		return videoFrame{at: frame.at, failure: r.failure(log, err)}
 	}
-	return videoFrame{at: at, data: out}
+	return videoFrame{at: frame.at, data: out}
 }
 
 func (r videoRead) output(ctx context.Context, program string, args func(input string) []string) ([]byte, string, error) {
