@@ -527,6 +527,21 @@ describe('useRetainedSessions', () => {
     expect(result.current).toEqual([a])
   })
 
+  it.each(['starting', 'stopped', 'failed'])(
+    'lists once what a %s sandbox still has listed',
+    status => {
+      const a = session({ id: 'a', machineId: 'sandbox' })
+      const b = session({ id: 'b', machineId: 'sandbox' })
+      const sandbox = machine({ id: 'sandbox', kind: 'pod' })
+      const { result, rerender } = renderHook(
+        ({ machines, sessions }) => useRetainedSessions(machines, sessions),
+        { initialProps: { machines: [sandbox], sessions: [a, b] } }
+      )
+      rerender({ machines: [{ ...sandbox, status }], sessions: [a, b] })
+      expect(result.current).toEqual([a, b])
+    }
+  )
+
   it('keeps what a computer listed last while it reconnects after reading as down', () => {
     const a = session({ id: 'a' })
     const { result, rerender } = renderHook(
