@@ -2564,6 +2564,8 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 		ls.maybeEmitState()
 	case shellsChangedMsg:
 		ls.emitShellsState()
+		// A command starting or leaving moves the row between idle and running.
+		ls.notifyList()
 	case settingsUnsavedMsg:
 		log := zerolog.Ctx(ls.server.ctx)
 		log.Warn().Err(m.err).Msg("Could not save a piko setting")
@@ -3494,8 +3496,10 @@ func (ls *liveSession) status() string {
 	// Sampled before the session lock, matching claimIdle's order (agent locks
 	// are never taken under ls.mu). A detached child still working after its
 	// parent turn ended must read as running: no other wire field surfaces it,
-	// and the idle sweep already refuses to call such a session idle.
-	busy := ls.agent != nil && ls.agent.busy()
+	// and the idle sweep already refuses to call such a session idle. A command
+	// the turn left in the background reads the same way: it is work the session
+	// still holds.
+	busy := ls.agent != nil && (ls.agent.busy() || ls.agent.shellTasks.Running() > 0)
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
 	for _, p := range ls.approvals {

@@ -216,7 +216,9 @@ type Session struct {
 	UpdatedAt time.Time `json:"updatedAt"`
 	Messages  int       `json:"messages"`
 	Preview   string    `json:"preview"`
-	Status    string    `json:"status" enum:"idle,running,awaiting_approval,live_elsewhere"`
+	// Status is running while a turn, a goal's check, a detached child or a background command of the session still
+	// runs, awaiting_approval while a decision waits, and idle otherwise.
+	Status string `json:"status" enum:"idle,running,awaiting_approval,live_elsewhere"`
 	// PermissionMode, Effort, and Allocation report the authority the session
 	// actually runs at — live values for a hosted session, the header's record
 	// otherwise — so a client can see a clamp the daemon applied silently.
