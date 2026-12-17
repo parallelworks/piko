@@ -69,6 +69,7 @@ func TestReadVideoRejectsSwappedFIFO(t *testing.T) {
 		t.Fatal(err)
 	}
 	videoFIFO(t, path)
+	// Linux can hand the FIFO the removed file's inode number, so the identity check alone may pass it.
 	read := videoRead{tool: &ReadVideoTool{workspace: ws}, path: path, file: info}
 	done := make(chan error, 1)
 	go func() {
@@ -87,6 +88,35 @@ func TestReadVideoRejectsSwappedFIFO(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("opening a replacement FIFO blocked instead of rejecting it")
+	}
+}
+
+func TestReadVideoRejectsAFIFOWithTheApprovedIdentity(t *testing.T) {
+	ws := t.TempDir()
+	path := filepath.Join(ws, "capture.mp4")
+	videoFIFO(t, path)
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := videoRead{tool: &ReadVideoTool{workspace: ws}, path: path, file: info}
+	done := make(chan error, 1)
+	go func() {
+		f, err := read.open()
+		if f != nil {
+			f.Close()
+		}
+		done <- err
+	}()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, errVideoChanged) {
+			t.Fatalf("FIFO error = %v, want %v", err, errVideoChanged)
+		}
+	case <-ctx.Done():
+		t.Fatal("opening a FIFO blocked instead of rejecting it")
 	}
 }
 

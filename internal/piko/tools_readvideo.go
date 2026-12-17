@@ -558,7 +558,8 @@ func (r videoRead) open() (*os.File, error) {
 		return nil, err
 	}
 	info, err := f.Stat()
-	if err != nil || !os.SameFile(info, r.file) {
+	// A file deleted and replaced can get its old inode number back, which SameFile alone accepts.
+	if err != nil || !info.Mode().IsRegular() || !os.SameFile(info, r.file) {
 		f.Close()
 		return nil, cmp.Or(err, errVideoChanged)
 	}
