@@ -422,9 +422,7 @@ export function useRetainedSessions<
     const listed = new Set(sessions.map(s => s.machineId))
     const retained: S[] = []
     const stores = new Map(machines.map(m => [m.id, m.storeId]))
-    // A machine the listing still lists sessions for needs none kept: a
-    // reconnecting computer that answered just before, or a sandbox that is
-    // starting, stopped or failed, which lists what it had when it last stopped.
+    // A reconnecting computer or a sandbox that isn't running can still list sessions.
     for (const machine of machines) {
       const seen = lastSeen.current.get(machine.id)
       if (!seen || isConnected(machine) || listed.has(machine.id)) {
