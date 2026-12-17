@@ -1,17 +1,20 @@
 package piko
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"image"
 	_ "image/jpeg"
+	"io"
 	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -87,17 +90,63 @@ func TestPickVideoFrames(t *testing.T) {
 	}{
 		{name: "the frame showing, not the next", times: []float64{0.5, 1.5, 2.5, 3.5}, starts: []float64{0, 0.2, 2, 3}, picked: []float64{0.2, 2, 3}, repeats: 1},
 		{name: "a frame starting at the time", times: []float64{1}, starts: []float64{0, 1, 2}, picked: []float64{1}},
+		{name: "packets in decoding order", times: []float64{0.5, 1.5, 2.5}, starts: []float64{0, 2, 1, 3}, picked: []float64{0, 1, 2}},
+		{name: "a rounded exact timestamp", times: []float64{1}, starts: []float64{0, 1.0000005, 2}, picked: []float64{1.0000005}},
+		{name: "nonfinite packet times", times: []float64{0.5}, starts: []float64{math.NaN(), math.Inf(1), 0}, picked: []float64{0}},
+
 		{name: "before the first frame, the first", times: []float64{0.01, 0.5}, starts: []float64{0.05, 0.1}, picked: []float64{0.05, 0.1}},
 		{name: "past the last frame, the last", times: []float64{4.95, 4.99}, starts: []float64{4.8, 4.9}, picked: []float64{4.9}, repeats: 1},
 		{name: "no frames", times: []float64{1}, picked: nil},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			picked, repeats := pickVideoFrames(c.times, c.starts)
+			picker := newVideoFramePicker(c.times)
+			for _, at := range c.starts {
+				picker.add(at)
+			}
+			picked, repeats := picker.frames()
 			if !slices.Equal(picked, c.picked) || repeats != c.repeats {
 				t.Fatalf("picked %v with %d repeats, want %v with %d", picked, repeats, c.picked, c.repeats)
 			}
 		})
+	}
+}
+
+func TestVideoPacketScanKeepsOnlyRequestedCandidates(t *testing.T) {
+	reader, writer := io.Pipe()
+	t.Cleanup(func() { reader.Close() })
+	t.Cleanup(func() { writer.Close() })
+	written := make(chan error, 1)
+	go func() {
+		buffer := bufio.NewWriter(writer)
+		for i := range 1_000_000 {
+			if _, err := fmt.Fprintf(buffer, "%.3f,N/A\n", float64(i)/1000); err != nil {
+				written <- err
+				return
+			}
+		}
+		err := buffer.Flush()
+		writer.CloseWithError(err)
+		written <- err
+	}()
+	picker := newVideoFramePicker([]float64{0.5, 500.5, 999.5})
+	packets := 0
+	if err := scanVideoPackets(reader, func(pts, _ string) {
+		at, err := strconv.ParseFloat(pts, 64)
+		if err != nil {
+			t.Fatalf("packet timestamp %q: %v", pts, err)
+		}
+		picker.add(at)
+		packets++
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-written; err != nil {
+		t.Fatal(err)
+	}
+	picked, repeats := picker.frames()
+	if packets != 1_000_000 || len(picker.starts) != 3 || !slices.Equal(picked, picker.times) || repeats != 0 {
+		t.Fatalf("%d packets retained %d candidates, picked %v (%d repeats)", packets, len(picker.starts), picked, repeats)
 	}
 }
 
@@ -115,6 +164,8 @@ func TestParseVideoProbe(t *testing.T) {
 			want: videoProbe{duration: 3, width: 1920, height: 1080}},
 		{name: "the stream's length when the file's is missing", out: `{"streams":[{"codec_type":"video","width":64,"height":48,"duration":"2.5"}],"format":{"duration":"N/A"}}`,
 			want: videoProbe{duration: 2.5, width: 64, height: 48}},
+		{name: "the selected stream skips cover art", out: `{"streams":[{"index":0,"codec_type":"video","width":600,"height":600,"disposition":{"attached_pic":1}},{"index":2,"codec_type":"video","width":160,"height":120,"duration":"2"}],"format":{"duration":"5"}}`,
+			want: videoProbe{duration: 2, width: 160, height: 120, stream: 2}},
 		{name: "cover art is not a video", out: `{"streams":[{"codec_type":"audio"},{"codec_type":"video","width":600,"height":600,"disposition":{"attached_pic":1}}],"format":{"duration":"200"}}`,
 			err: "no video stream"},
 		{name: "the picture's length ahead of the sound's", out: `{"streams":[{"codec_type":"video","width":64,"height":48,"duration":"2.0"},{"codec_type":"audio","duration":"5.0"}],"format":{"duration":"5.0","start_time":"1.4"}}`,
@@ -288,6 +339,35 @@ func TestReadVideoWithNoStoredLength(t *testing.T) {
 	}
 }
 
+func TestReadVideoUsesOneStreamForMetadataPacketsAndFrames(t *testing.T) {
+	tool, ws := videoTool(t)
+	writeVideo(t, tool, ws, "tracks.mkv", "-f", "lavfi", "-i", "sine=duration=5",
+		"-f", "lavfi", "-i", "color=c=red:size=160x120:rate=2:duration=2",
+		"-f", "lavfi", "-i", "color=c=blue:size=640x480:rate=10:duration=5",
+		"-map", "0:a", "-map", "1:v", "-map", "2:v", "-c:a", "aac", "-c:v", "mpeg4",
+		"-disposition:v:0", "0", "-disposition:v:1", "0", "-f", "matroska", "pipe:1")
+	res, err := tool.ExecuteResult(t.Context(), json.RawMessage(`{"path":"tracks.mkv"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Images) != 2 || !strings.Contains(res.Text, "is 0:02.0 long, 160×120") {
+		t.Fatalf("want the first video stream's 2 seconds, got %d frames: %s", len(res.Images), res.Text)
+	}
+	for _, frame := range res.Images {
+		if config := frameConfig(t, frame); config.Width != 160 || config.Height != 120 {
+			t.Fatalf("decoded the wrong stream: %d×%d", config.Width, config.Height)
+		}
+		img, _, err := image.Decode(bytes.NewReader(frame.Data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		red, _, blue, _ := img.At(80, 60).RGBA()
+		if red <= blue {
+			t.Fatalf("want the red first video stream, got red=%d blue=%d", red, blue)
+		}
+	}
+}
+
 // A playlist or concat list saved under a video's name could have ffmpeg read other files; only video containers open.
 func TestReadVideoReadsOnlyVideoContainers(t *testing.T) {
 	tool, ws := videoTool(t)
@@ -336,7 +416,7 @@ func TestReadVideoOpensOnlyWhatWasResolved(t *testing.T) {
 	if probe, err := read.probe(t.Context()); err == nil {
 		t.Fatalf("read a video a link swapped in after resolution sent outside the workspace: %+v", probe)
 	}
-	if frame := read.frame(t.Context(), 1, 200); frame.data != nil {
+	if frame := read.frame(t.Context(), videoProbe{}, 1, 200); frame.data != nil {
 		t.Fatalf("decoded %d bytes from a video a link swapped in after resolution sent outside the workspace", len(frame.data))
 	}
 
@@ -400,7 +480,7 @@ func TestReadFileSendsVideosToReadVideo(t *testing.T) {
 	if err != nil || !strings.Contains(res.Text, "binary file") {
 		t.Errorf("a sound file: %q, %v; want it called binary, not a video", res.Text, err)
 	}
-	for videos, want := range map[bool]string{true: "Use ReadVideo to look at its frames", false: "this machine has no ffmpeg"} {
+	for videos, want := range map[bool]string{true: "Use ReadVideo to look at its frames", false: "ReadVideo is unavailable on this machine"} {
 		tool := &ReadFileTool{workspace: ws, videos: videos}
 		res, err := tool.ExecuteResult(t.Context(), json.RawMessage(`{"path":"clip.mov"}`))
 		if err != nil || !strings.Contains(res.Text, want) {

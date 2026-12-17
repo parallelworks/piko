@@ -1,12 +1,13 @@
 package piko
 
 import (
-	"bytes"
+	"bufio"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"os"
@@ -71,8 +72,11 @@ type readVideoArgs struct {
 	Size  *int     `json:"size,omitempty"`
 }
 
-// videoReaders are the ffmpeg and ffprobe ReadVideo runs; ok is false on a machine without both.
+// videoReaders are the ffmpeg and ffprobe ReadVideo runs; they require secure descriptor passing.
 func videoReaders() (ffmpeg, ffprobe string, ok bool) {
+	if runtime.GOOS == "windows" {
+		return "", "", false
+	}
 	ffmpeg, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		return "", "", false
@@ -133,6 +137,9 @@ func (t *ReadVideoTool) Execute(ctx context.Context, rawArgs json.RawMessage) (s
 }
 
 func (t *ReadVideoTool) ExecuteResult(ctx context.Context, rawArgs json.RawMessage) (ToolResult, error) {
+	if runtime.GOOS == "windows" {
+		return ToolResult{}, errors.New("ReadVideo requires secure file-descriptor access, which is unavailable on Windows")
+	}
 	args, err := parseArgs[readVideoArgs](rawArgs)
 	if err != nil {
 		return ToolResult{}, err
@@ -154,7 +161,7 @@ func (t *ReadVideoTool) ExecuteResult(ctx context.Context, rawArgs json.RawMessa
 			return TextResult(deny), err
 		}
 	}
-	f, err := openReadFile(t.workspace, "", resolved)
+	f, err := openReadFileFlags(t.workspace, "", resolved, os.O_RDONLY|videoReadFlags)
 	if err != nil {
 		return ToolResult{}, fmt.Errorf("open video: %w", err)
 	}
@@ -182,14 +189,13 @@ func (t *ReadVideoTool) ExecuteResult(ctx context.Context, rawArgs json.RawMessa
 		return TextResult("Error: " + note), nil
 	}
 
-	starts, err := read.frameStarts(readCtx, probe, stretch.start, stretch.end)
+	picked, repeats, err := read.pickFrames(readCtx, probe, stretch)
 	if err != nil {
 		if slow, stopped := t.stopped(ctx, readCtx, args.Path); stopped != nil || slow != "" {
 			return TextResult(slow), stopped
 		}
 		return TextResult(fmt.Sprintf("Error: ReadVideo could not read the frames of %s: %s", args.Path, err)), nil
 	}
-	picked, repeats := pickVideoFrames(stretch.times, starts)
 	if len(picked) == 0 {
 		return TextResult(fmt.Sprintf("Error: %s has no frame from %s to %s", args.Path, videoClock(stretch.start, 1), videoClock(stretch.end, 1))), nil
 	}
@@ -201,7 +207,7 @@ func (t *ReadVideoTool) ExecuteResult(ctx context.Context, rawArgs json.RawMessa
 	frames := make([]videoFrame, len(picked))
 	var wg sync.WaitGroup
 	for i, at := range picked {
-		wg.Go(func() { frames[i] = read.frame(readCtx, at, size) })
+		wg.Go(func() { frames[i] = read.frame(readCtx, probe, at, size) })
 	}
 	wg.Wait()
 	if slow, stopped := t.stopped(ctx, readCtx, args.Path); stopped != nil || slow != "" {
@@ -272,15 +278,16 @@ type videoRead struct {
 type videoProbe struct {
 	duration, start float64
 	width, height   int
+	stream          int
 	audio           bool
 }
 
 var errVideoLength = errors.New("its length can't be read")
 
 func (r videoRead) probe(ctx context.Context) (videoProbe, error) {
-	out, log, err := r.run(ctx, r.tool.ffprobe, func(input string) []string {
+	out, log, err := r.output(ctx, r.tool.ffprobe, func(input string) []string {
 		return []string{"-v", "level+error", "-protocol_whitelist", "file", "-format_whitelist", videoFormats, "-codec_whitelist", videoCodecs,
-			"-show_entries", "format=duration,start_time:stream=codec_type,width,height,duration:stream_disposition=attached_pic:stream_side_data=rotation:stream_tags=DURATION", "-of", "json", input}
+			"-show_entries", "format=duration,start_time:stream=index,codec_type,width,height,duration:stream_disposition=attached_pic:stream_side_data=rotation:stream_tags=DURATION", "-of", "json", input}
 	})
 	if err != nil {
 		return videoProbe{}, errors.New(r.failure(log, err))
@@ -290,21 +297,24 @@ func (r videoRead) probe(ctx context.Context) (videoProbe, error) {
 		return probe, err
 	}
 	// A video written as a stream, as a browser's screen recorder writes one, stores no length, but its last frame ends there.
-	out, log, err = r.run(ctx, r.tool.ffprobe, func(input string) []string {
+	log, err = r.run(ctx, r.tool.ffprobe, func(input string) []string {
 		return []string{"-v", "level+error", "-protocol_whitelist", "file", "-format_whitelist", videoFormats, "-codec_whitelist", videoCodecs,
-			"-select_streams", "v:0", "-show_entries", "packet=pts_time,duration_time", "-of", "csv=p=0", input}
+			"-select_streams", strconv.Itoa(probe.stream), "-show_entries", "packet=pts_time,duration_time", "-of", "csv=p=0", input}
+	}, func(out io.Reader) error {
+		return scanVideoPackets(out, func(pts, length string) {
+			at, err := strconv.ParseFloat(pts, 64)
+			if err != nil || math.IsNaN(at) || math.IsInf(at, 0) {
+				return
+			}
+			lasts, _ := strconv.ParseFloat(length, 64)
+			if math.IsNaN(lasts) || math.IsInf(lasts, 0) {
+				lasts = 0
+			}
+			probe.duration = max(probe.duration, at+lasts-probe.start)
+		})
 	})
 	if err != nil {
 		return videoProbe{}, errors.New(r.failure(log, err))
-	}
-	for line := range strings.Lines(string(out)) {
-		pts, length, _ := strings.Cut(strings.TrimSpace(line), ",")
-		at, err := strconv.ParseFloat(pts, 64)
-		if err != nil {
-			continue
-		}
-		lasts, _ := strconv.ParseFloat(length, 64)
-		probe.duration = max(probe.duration, at+lasts-probe.start)
 	}
 	if probe.duration <= 0 {
 		return videoProbe{}, errVideoLength
@@ -315,6 +325,7 @@ func (r videoRead) probe(ctx context.Context) (videoProbe, error) {
 func parseVideoProbe(out []byte) (videoProbe, error) {
 	var parsed struct {
 		Streams []struct {
+			Index       int    `json:"index"`
 			CodecType   string `json:"codec_type"`
 			Width       int    `json:"width"`
 			Height      int    `json:"height"`
@@ -343,6 +354,7 @@ func parseVideoProbe(out []byte) (videoProbe, error) {
 			probe.audio = true
 		case s.CodecType == "video" && s.Disposition.AttachedPic == 0 && probe.width == 0:
 			probe.width, probe.height, streamDuration = s.Width, s.Height, s.Duration
+			probe.stream = s.Index
 			if streamDuration == "" || streamDuration == "N/A" {
 				streamDuration = tagSeconds(s.Tags)
 			}
@@ -390,46 +402,75 @@ func tagSeconds(tags map[string]string) string {
 	return ""
 }
 
-// frameStarts are the times the video's frames from start to end begin, from its packets, without decoding. The read
-// begins at the keyframe before start, so the frame already showing at start is among them; it runs a second past
-// end, as frames are stored in decoding order, not the order they show in.
-func (r videoRead) frameStarts(ctx context.Context, probe videoProbe, start, end float64) ([]float64, error) {
-	interval := strconv.FormatFloat(start+probe.start, 'f', 6, 64) + "%" + strconv.FormatFloat(end+probe.start+1, 'f', 6, 64)
-	out, log, err := r.run(ctx, r.tool.ffprobe, func(input string) []string {
+// pickFrames keeps only the frame showing at each requested time, regardless of how many packets the video holds.
+// The read begins at the keyframe before start and runs a second past end, as packets arrive in decoding order.
+func (r videoRead) pickFrames(ctx context.Context, probe videoProbe, stretch videoStretch) ([]float64, int, error) {
+	interval := strconv.FormatFloat(stretch.start+probe.start, 'f', 6, 64) + "%" + strconv.FormatFloat(stretch.end+probe.start+1, 'f', 6, 64)
+	picker := newVideoFramePicker(stretch.times)
+	log, err := r.run(ctx, r.tool.ffprobe, func(input string) []string {
 		return []string{"-v", "level+error", "-protocol_whitelist", "file", "-format_whitelist", videoFormats, "-codec_whitelist", videoCodecs,
-			"-select_streams", "v:0", "-read_intervals", interval, "-show_entries", "packet=pts_time,dts_time", "-of", "csv=p=0", input}
+			"-select_streams", strconv.Itoa(probe.stream), "-read_intervals", interval, "-show_entries", "packet=pts_time,dts_time", "-of", "csv=p=0", input}
+	}, func(out io.Reader) error {
+		return scanVideoPackets(out, func(pts, dts string) {
+			at, err := strconv.ParseFloat(pts, 64)
+			if err != nil {
+				at, err = strconv.ParseFloat(dts, 64)
+			}
+			if err == nil {
+				picker.add(at - probe.start)
+			}
+		})
 	})
 	if err != nil {
-		return nil, errors.New(r.failure(log, err))
+		return nil, 0, errors.New(r.failure(log, err))
 	}
-	var starts []float64
-	for line := range strings.Lines(string(out)) {
-		pts, dts, _ := strings.Cut(strings.TrimSpace(line), ",")
-		at, err := strconv.ParseFloat(pts, 64)
-		if err != nil {
-			at, err = strconv.ParseFloat(dts, 64)
-		}
-		if err == nil {
-			starts = append(starts, at-probe.start)
-		}
-	}
-	slices.Sort(starts)
-	return slices.Compact(starts), nil
+	picked, repeats := picker.frames()
+	return picked, repeats, nil
 }
 
-// pickVideoFrames is the frame showing at each time: the last to start at or before it, or the first after it where
-// none starts before. Each frame comes once; repeats counts the times that fell on a frame already picked.
-func pickVideoFrames(times, starts []float64) (picked []float64, repeats int) {
-	for _, t := range times {
-		i, _ := slices.BinarySearch(starts, t+1e-6)
-		var at float64
-		switch {
-		case i > 0:
-			at = starts[i-1]
-		case len(starts) > 0:
-			at = starts[0]
-		default:
-			continue
+func scanVideoPackets(out io.Reader, visit func(first, second string)) error {
+	scanner := bufio.NewScanner(out)
+	for scanner.Scan() {
+		first, rest, _ := strings.Cut(strings.TrimSpace(scanner.Text()), ",")
+		second, _, _ := strings.Cut(rest, ",")
+		visit(first, second)
+	}
+	return scanner.Err()
+}
+
+// Packets need not arrive in presentation order, so each requested time retains its greatest preceding timestamp.
+type videoFramePicker struct {
+	times, starts []float64
+	first         float64
+}
+
+func newVideoFramePicker(times []float64) videoFramePicker {
+	p := videoFramePicker{times: times, starts: make([]float64, len(times)), first: math.Inf(1)}
+	for i := range p.starts {
+		p.starts[i] = math.Inf(-1)
+	}
+	return p
+}
+
+func (p *videoFramePicker) add(at float64) {
+	if math.IsNaN(at) || math.IsInf(at, 0) {
+		return
+	}
+	p.first = min(p.first, at)
+	for i, t := range p.times {
+		if at <= t+1e-6 {
+			p.starts[i] = max(p.starts[i], at)
+		}
+	}
+}
+
+func (p videoFramePicker) frames() (picked []float64, repeats int) {
+	if math.IsInf(p.first, 1) {
+		return nil, 0
+	}
+	for _, at := range p.starts {
+		if math.IsInf(at, -1) {
+			at = p.first
 		}
 		if len(picked) > 0 && picked[len(picked)-1] == at {
 			repeats++
@@ -448,13 +489,13 @@ type videoFrame struct {
 
 // frame is the frame that starts at a time, as a JPEG whose longest side is at most size. ffmpeg seeks to the first
 // frame at or after the time it is given, so it is given a moment before, as the start read from the packets is rounded.
-func (r videoRead) frame(ctx context.Context, at float64, size int) videoFrame {
+func (r videoRead) frame(ctx context.Context, probe videoProbe, at float64, size int) videoFrame {
 	filters := fmt.Sprintf("scale=w='min(%d,iw)':h='min(%d,ih)':force_original_aspect_ratio=decrease:out_range=full,format=yuvj420p", size, size)
-	out, log, err := r.run(ctx, r.tool.ffmpeg, func(input string) []string {
+	out, log, err := r.output(ctx, r.tool.ffmpeg, func(input string) []string {
 		return []string{"-nostdin", "-hide_banner", "-loglevel", "level+error",
 			"-protocol_whitelist", "file", "-format_whitelist", videoFormats, "-codec_whitelist", videoCodecs,
 			"-ss", strconv.FormatFloat(max(at-0.0005, 0), 'f', 6, 64), "-i", input,
-			"-frames:v", "1", "-an", "-sn", "-dn", "-vf", filters, "-c:v", "mjpeg", "-q:v", "4", "-f", "image2pipe", "pipe:1"}
+			"-map", "0:" + strconv.Itoa(probe.stream), "-frames:v", "1", "-an", "-sn", "-dn", "-vf", filters, "-c:v", "mjpeg", "-q:v", "4", "-f", "image2pipe", "pipe:1"}
 	})
 	if err != nil || len(out) == 0 {
 		return videoFrame{at: at, failure: r.failure(log, err)}
@@ -462,37 +503,57 @@ func (r videoRead) frame(ctx context.Context, at float64, size int) videoFrame {
 	return videoFrame{at: at, data: out}
 }
 
-// run runs ffmpeg or ffprobe on the video, returning its output and its log. It reads the video through a descriptor
-// opened as ReadFile opens a file, and only while it is still the file the call was allowed to read, so a link swapped
-// in since can't send it to another file. Windows passes no descriptor, so there it names the path. Each run opens its
-// own, as two runs sharing one would share where it reads.
-func (r videoRead) run(ctx context.Context, program string, args func(input string) []string) ([]byte, string, error) {
+func (r videoRead) output(ctx context.Context, program string, args func(input string) []string) ([]byte, string, error) {
+	var out []byte
+	log, err := r.run(ctx, program, args, func(reader io.Reader) error {
+		var err error
+		out, err = io.ReadAll(io.LimitReader(reader, maxModelImageBytes+1))
+		if len(out) > maxModelImageBytes {
+			return errors.New("video command output exceeds the image size limit")
+		}
+		return err
+	})
+	return out, log, err
+}
+
+// Each run opens its own checked descriptor: sharing one would share its position. There is no pathname fallback
+// on platforms without descriptor passing, as a pathname can change after approval.
+func (r videoRead) run(ctx context.Context, program string, args func(input string) []string, consume func(io.Reader) error) (string, error) {
+	if runtime.GOOS == "windows" {
+		return "", errors.New("ReadVideo requires secure file-descriptor access, which is unavailable on Windows")
+	}
 	if err := videoRuns.Acquire(ctx, 1); err != nil {
-		return nil, "", err
+		return "", err
 	}
 	defer videoRuns.Release(1)
-	input := "file:" + r.path
-	var inherited []*os.File
-	if runtime.GOOS != "windows" {
-		f, err := r.open()
-		if err != nil {
-			return nil, "", err
-		}
-		defer f.Close()
-		inherited, input = []*os.File{f}, "file:/dev/fd/3"
+	f, err := r.open()
+	if err != nil {
+		return "", err
 	}
-	cmd := exec.CommandContext(ctx, program, args(input)...)
-	cmd.ExtraFiles = inherited
+	defer f.Close()
+	cmd := exec.CommandContext(ctx, program, args("file:/dev/fd/3")...)
+	cmd.ExtraFiles = []*os.File{f}
 	cmd.Dir = r.tool.workspace
 	cmd.Env = childEnv()
-	var log bytes.Buffer
+	var log boundedCommandOutput
 	cmd.Stderr = &log
-	out, err := cmd.Output()
-	return out, log.String(), err
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return "", err
+	}
+	if err := cmd.Start(); err != nil {
+		return "", err
+	}
+	readErr := consume(stdout)
+	if readErr != nil {
+		_ = cmd.Cancel()
+	}
+	err = cmd.Wait()
+	return string(log.Bytes()), cmp.Or(readErr, err)
 }
 
 func (r videoRead) open() (*os.File, error) {
-	f, err := openReadFile(r.tool.workspace, "", r.path)
+	f, err := openReadFileFlags(r.tool.workspace, "", r.path, os.O_RDONLY|videoReadFlags)
 	if err != nil {
 		return nil, err
 	}

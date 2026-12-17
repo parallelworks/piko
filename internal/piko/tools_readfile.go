@@ -123,7 +123,7 @@ func (t *ReadFileTool) ExecuteResult(ctx context.Context, rawArgs json.RawMessag
 				if t.videos {
 					return TextResult(fmt.Sprintf("Error: %s is a video. Use ReadVideo to look at its frames.", args.Path)), nil
 				}
-				return TextResult(fmt.Sprintf("Error: %s is a video, and this machine has no ffmpeg to read it with.", args.Path)), nil
+				return TextResult(fmt.Sprintf("Error: %s is a video, and ReadVideo is unavailable on this machine (it requires ffmpeg, ffprobe and secure file-descriptor access).", args.Path)), nil
 			}
 			return TextResult(fmt.Sprintf("Error: %s appears to be a binary file", args.Path)), nil
 		}
@@ -181,6 +181,10 @@ func (t *ReadFileTool) ExecuteResult(ctx context.Context, rawArgs json.RawMessag
 }
 
 func openReadFile(workspace, resourceRoot, resolved string) (*os.File, error) {
+	return openReadFileFlags(workspace, resourceRoot, resolved, os.O_RDONLY)
+}
+
+func openReadFileFlags(workspace, resourceRoot, resolved string, flags int) (*os.File, error) {
 	rootPath := canonicalizePath(workspace)
 	if workspace == "" || !pathWithin(rootPath, resolved) {
 		rootPath = canonicalizePath(resourceRoot)
@@ -191,7 +195,7 @@ func openReadFile(workspace, resourceRoot, resolved string) (*os.File, error) {
 			return nil, err
 		}
 		rel, _ := filepath.Rel(rootPath, resolved)
-		f, openErr := root.Open(rel)
+		f, openErr := root.OpenFile(rel, flags, 0)
 		closeErr := root.Close()
 		if openErr != nil {
 			return nil, openErr
@@ -202,7 +206,7 @@ func openReadFile(workspace, resourceRoot, resolved string) (*os.File, error) {
 		}
 		return f, nil
 	}
-	return os.Open(resolved)
+	return os.OpenFile(resolved, flags, 0)
 }
 
 // maxLineBytes caps a single rendered line so an over-long line (e.g. minified
