@@ -151,17 +151,23 @@ func heldModel(t *testing.T) (url string, release func()) {
 // heldModelFor holds only the chat requests that carry prompt, answering the rest at once.
 func heldModelFor(t *testing.T, prompt string) (url string, release func()) {
 	t.Helper()
-	url, releases := heldModelForEach(t, prompt)
+	url, releases, _ := heldModelForEach(t, prompt)
 	return url, releases[0]
 }
 
-// heldModelForEach holds a chat request carrying one of prompts until that prompt's release, answering the rest at once.
-func heldModelForEach(t *testing.T, prompts ...string) (url string, releases []func()) {
+// heldModelForEach holds a chat request carrying one of prompts until that prompt's release, answering the rest at once. arrived[i]
+// closes once the first request carrying prompts[i] is held: its turn has passed the opening boundary that delivers waiting
+// direction, so direction sent after that waits for the turn's next one.
+func heldModelForEach(t *testing.T, prompts ...string) (url string, releases []func(), arrived []<-chan struct{}) {
 	t.Helper()
 	held := make([]chan struct{}, len(prompts))
+	arrivals := make([]func(), len(prompts))
 	for i := range prompts {
 		held[i] = make(chan struct{})
 		releases = append(releases, sync.OnceFunc(func() { close(held[i]) }))
+		came := make(chan struct{})
+		arrived = append(arrived, came)
+		arrivals[i] = sync.OnceFunc(func() { close(came) })
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
@@ -171,6 +177,7 @@ func heldModelForEach(t *testing.T, prompts ...string) (url string, releases []f
 		}
 		body, _ := io.ReadAll(r.Body)
 		if i := slices.IndexFunc(prompts, func(p string) bool { return strings.Contains(string(body), p) }); i >= 0 {
+			arrivals[i]()
 			<-held[i]
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -180,7 +187,7 @@ func heldModelForEach(t *testing.T, prompts ...string) (url string, releases []f
 	for _, release := range releases {
 		t.Cleanup(release)
 	}
-	return srv.URL, releases
+	return srv.URL, releases, arrived
 }
 
 // stepLimitedModel answers prompt's first request with a call, so at a step limit of 1 the turn's next request is its last,
@@ -1320,7 +1327,7 @@ func TestAttentionCountsYourDirectionToAScheduledRunsTask(t *testing.T) {
 	// taskDuring has run, held at the model, start a task held there too, as the run's Task call does; before readies the session.
 	taskDuring := func(t *testing.T, run turnPrompt, background bool, before func(*liveSession)) (s *appServer, ls *liveSession, got <-chan attentionRequest, endRun, endTask func(), returned <-chan struct{}) {
 		t.Helper()
-		url, releases := heldModelForEach(t, run.text, "inspect the logs")
+		url, releases, arrived := heldModelForEach(t, run.text, "inspect the logs")
 		s, _ = newTestServerFor(t, url)
 		got = recordAttention(s, 0)
 		ls = attentionSession(t, s, true)
@@ -1338,10 +1345,7 @@ func TestAttentionCountsYourDirectionToAScheduledRunsTask(t *testing.T) {
 				t.Error(err)
 			}
 		}()
-		testwait.Within(t, 10*time.Second, "the task to take direction", func() bool {
-			child := ls.agent.subagentById("task-1")
-			return child != nil && child.takingDirection()
-		})
+		awaitArrived(t, arrived[1])
 		return s, ls, got, releases[0], releases[1], done
 	}
 	scheduledTask := func(t *testing.T, background bool, before func(*liveSession)) (s *appServer, ls *liveSession, got <-chan attentionRequest, endRun, endTask func(), returned <-chan struct{}) {
@@ -1910,14 +1914,15 @@ func TestAttentionWhenTheMainTurnEnds(t *testing.T) {
 		noAttention(t, s, got)
 	})
 	t.Run("a scheduled run you direct as you take the direction back reads it and pushes done", func(t *testing.T) {
-		url, release := heldModel(t)
+		url, releases, arrived := heldModelForEach(t, "check the deploy")
+		release := releases[0]
 		s, _ := newTestServerFor(t, url)
 		got := recordAttention(s, 0)
 		ls := attentionSession(t, s, true)
 		if _, err := ls.submit(turnPrompt{text: "check the deploy", scheduleID: "sched-1", turnId: newTurnId()}); err != nil {
 			t.Fatal(err)
 		}
-		testwait.Within(t, 10*time.Second, "the scheduled run to take direction", ls.agent.takingDirection)
+		awaitArrived(t, arrived[0])
 		id, delivered := ls.agent.Steer("and check the logs")
 		if !delivered {
 			t.Fatal("the direction did not reach the scheduled run")
@@ -2447,9 +2452,9 @@ func TestAttentionCountsWhatYouActOnAsReported(t *testing.T) {
 		scheduledRunStaysQuiet(t, s, ls, got)
 	})
 	// scheduledRunHeld runs a scheduled run, held at the model, after your reply whose push waits for you to leave.
-	scheduledRunHeld := func(t *testing.T, held ...string) (s *appServer, srv *httptest.Server, ls *liveSession, got <-chan attentionRequest, leave func(), releases []func()) {
+	scheduledRunHeld := func(t *testing.T, held ...string) (s *appServer, srv *httptest.Server, ls *liveSession, got <-chan attentionRequest, leave func(), releases []func(), arrived []<-chan struct{}) {
 		t.Helper()
-		url, releases := heldModelForEach(t, append([]string{"check the deploy"}, held...)...)
+		url, releases, arrived := heldModelForEach(t, append([]string{"check the deploy"}, held...)...)
 		s, srv = newTestServerFor(t, url)
 		got = recordAttention(s, 0)
 		ls = attentionSession(t, s, true)
@@ -2459,8 +2464,8 @@ func TestAttentionCountsWhatYouActOnAsReported(t *testing.T) {
 		if _, err := ls.submit(turnPrompt{text: "check the deploy", scheduleID: "sched-1", turnId: newTurnId()}); err != nil {
 			t.Fatal(err)
 		}
-		testwait.Within(t, 10*time.Second, "the scheduled run to start", ls.agent.takingDirection)
-		return s, srv, ls, got, leave, releases
+		awaitArrived(t, arrived[0])
+		return s, srv, ls, got, leave, releases, arrived
 	}
 	takeBack := func(t *testing.T, url, id string) {
 		t.Helper()
@@ -2470,7 +2475,7 @@ func TestAttentionCountsWhatYouActOnAsReported(t *testing.T) {
 		}
 	}
 	t.Run("taking back your direction", func(t *testing.T) {
-		s, srv, ls, got, leave, releases := scheduledRunHeld(t)
+		s, srv, ls, got, leave, releases, _ := scheduledRunHeld(t)
 		id, delivered := ls.agent.Steer("and check the logs")
 		if !delivered {
 			t.Fatal("the direction did not reach the scheduled run")
@@ -2482,7 +2487,7 @@ func TestAttentionCountsWhatYouActOnAsReported(t *testing.T) {
 		noAttention(t, s, got)
 	})
 	t.Run("taking back your direction to a task", func(t *testing.T) {
-		s, srv, ls, got, leave, releases := scheduledRunHeld(t, "inspect the logs")
+		s, srv, ls, got, leave, releases, arrived := scheduledRunHeld(t, "inspect the logs")
 		returned := make(chan struct{})
 		go func() {
 			defer close(returned)
@@ -2490,10 +2495,7 @@ func TestAttentionCountsWhatYouActOnAsReported(t *testing.T) {
 				t.Error(err)
 			}
 		}()
-		testwait.Within(t, 10*time.Second, "the task to take direction", func() bool {
-			child := ls.agent.subagentById("task-1")
-			return child != nil && child.takingDirection()
-		})
+		awaitArrived(t, arrived[1])
 		id, delivered := ls.agent.DirectSubagent("task-1", "skip the vendored code")
 		if !delivered {
 			t.Fatal("the direction did not reach the task")
@@ -2507,7 +2509,7 @@ func TestAttentionCountsWhatYouActOnAsReported(t *testing.T) {
 		noAttention(t, s, got)
 	})
 	t.Run("taking back a queued message", func(t *testing.T) {
-		s, srv, ls, got, leave, releases := scheduledRunHeld(t)
+		s, srv, ls, got, leave, releases, _ := scheduledRunHeld(t)
 		queued := turnPrompt{text: "and update the docs", turnId: newTurnId()}
 		if ok, err := ls.submit(queued); err != nil || !ok {
 			t.Fatalf("submit = %v, %v; want your message queued behind the scheduled run", ok, err)
