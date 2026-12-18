@@ -52,8 +52,10 @@ func TestTheEndOfHistoryCarriesWhatCameBeforeIt(t *testing.T) {
 	assert.Empty(t, Earlier(history, 4).Prompt, "nor one that opens on a scheduled run")
 	assert.Equal(t, "a scheduled run", Earlier(history, 6).Prompt, "a scheduled run opens its turn, and a ! command opens none")
 	ended := append(history[:16:16], HistoryItem{Kind: "turn_end", TurnEnd: &TurnEnd{}}, HistoryItem{Kind: "recap", Text: "r"})
-	assert.Empty(t, Earlier(ended, 17).Prompt, "a turn that ended before the tail is not the one it opens in")
+	assert.Equal(t, second, Earlier(ended, 17).Prompt, "a turn's end before the tail leaves its prompt pinned, as the terminal pins it")
 	assert.Equal(t, second, Earlier(ended, 16).Prompt)
+	woke := append(ended[:17:17], HistoryItem{Kind: "notice", Text: "an agent finished"}, HistoryItem{Kind: "assistant", Text: "picking it up"})
+	assert.Equal(t, second, Earlier(woke, 18).Prompt, "and so does a turn a background agent's result woke")
 
 	subagent := []HistoryItem{{Kind: "user", Text: "look into it", FromMain: true}, {Kind: "assistant", Text: "a"}, {Kind: "assistant", Text: "b"}}
 	assert.Equal(t, "look into it", Earlier(subagent, 2).Prompt, "a subagent's turn answers the main session")
