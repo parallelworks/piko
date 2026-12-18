@@ -173,6 +173,8 @@ func TestStatusLineRemoteControlBadgeFollowsTheTunnel(t *testing.T) {
 		{"connecting", "accept-edits", tunnel(serverapi.RemoteTunnelConnecting, ""), "/rc connecting"},
 		{"reconnecting", "accept-edits", tunnel(serverapi.RemoteTunnelConnecting, "reconnecting"), "/rc connecting"},
 		{"refused", "accept-edits", tunnel(serverapi.RemoteTunnelOff, "rejected; retrying in 4m0s"), "/rc offline"},
+		{"self-connect disabled", "accept-edits", tunnel(serverapi.RemoteTunnelDisabled, ""), "/rc self-connect off"},
+		{"self-connect disabled above ceiling", "bypass-permissions", tunnel(serverapi.RemoteTunnelDisabled, ""), "/rc self-connect off"},
 		{"offline outranks view-only", "bypass-permissions", tunnel(serverapi.RemoteTunnelOff, ""), "/rc offline"},
 		{"above the ceiling", "bypass-permissions", tunnel(serverapi.RemoteTunnelConnected, ""), "/rc view-only"},
 		{"no tunnel to report", "accept-edits", nil, "/rc ?"},

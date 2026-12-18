@@ -71,8 +71,8 @@ func TestStatusReportsMachineId(t *testing.T) {
 
 func TestAgentdTunnelWantedOnlyWhileSomethingIsShared(t *testing.T) {
 	s, _ := newTestServer(t)
-	if want, _, _ := s.tunnel.wanted(); want {
-		t.Fatal("nothing is shared on a fresh machine")
+	if want, status, err := s.tunnel.wanted(); want || status.State != serverapi.RemoteTunnelOff || err != nil {
+		t.Fatalf("nothing shared: want %v, status %+v, error %v", want, status, err)
 	}
 
 	noSaveErr(t, settings.SaveCodeRemoteStart(true))
@@ -102,15 +102,137 @@ func TestAgentdTunnelWantedOnlyWhileSomethingIsShared(t *testing.T) {
 		t.Fatal("an evicted session with remote control on is still shared")
 	}
 	s.handoff.Store(&daemonHandoff{})
-	if want, _, _ := s.tunnel.wanted(); want {
-		t.Fatal("a daemon handing over leaves the tunnel to its successor")
+	if want, status, err := s.tunnel.wanted(); want || status.State != serverapi.RemoteTunnelOff || err != nil {
+		t.Fatalf("handoff: want %v, status %+v, error %v", want, status, err)
 	}
 	s.handoff.Store(nil)
 
 	noSaveErr(t, settings.SaveCodeRemoteSelfConnect(false))
-	want, detail, _ := s.tunnel.wanted()
-	if want || detail == "" {
-		t.Fatalf("self-connect off must keep the tunnel down and say why: want %v, detail %q", want, detail)
+	want, status, err := s.tunnel.wanted()
+	if want || status.State != serverapi.RemoteTunnelDisabled || status.Detail == "" || err != nil {
+		t.Fatalf("self-connect off: want %v, status %+v, error %v", want, status, err)
+	}
+}
+
+func TestAgentdTunnelDisabledDoesNotResolveOrDial(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		remoteStart bool
+		remoteRC    bool
+	}{
+		{name: "nothing shared"},
+		{name: "remote start", remoteStart: true},
+		{name: "session remote control", remoteRC: true},
+		{name: "both", remoteStart: true, remoteRC: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := newTestServer(t)
+			noSaveErr(t, settings.SaveCodeRemoteStart(tc.remoteStart))
+			noSaveErr(t, settings.SaveCodeRemoteSelfConnect(false))
+			ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{
+				Workspace: t.TempDir(), Model: "o:p/m", RemoteControl: new(tc.remoteRC),
+			}, false, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ls.maybeEmitState()
+			events, _, unwatch := ls.watch(0, false)
+			defer unwatch()
+
+			var resolutions, dials atomic.Int32
+			platform := newTLSPlatform(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				http.Error(w, "no", http.StatusUnauthorized)
+			}))
+			prevLink := resolveAgentdLink
+			resolveAgentdLink = func() (agentdLink, error) {
+				resolutions.Add(1)
+				return staticLink(strings.TrimPrefix(platform.URL, "https://"), "revoked"), nil
+			}
+			t.Cleanup(func() { resolveAgentdLink = prevLink })
+			hosttest.UsePlatform(t, &hosttest.Platform{InsecureTLS: true, Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				dials.Add(1)
+				return (&net.Dialer{}).DialContext(ctx, network, addr)
+			}})
+
+			runTunnel(t, s)
+			state := awaitState(t, events)
+			if state.RemoteTunnel == nil || state.RemoteTunnel.State != serverapi.RemoteTunnelDisabled || state.RemoteTunnel.Detail == "" {
+				t.Fatalf("watcher state = %+v, want disabled with a reason", state.RemoteTunnel)
+			}
+			if resolutions.Load() != 0 || dials.Load() != 0 {
+				t.Fatalf("disabled tunnel resolved %d credentials and dialed %d times", resolutions.Load(), dials.Load())
+			}
+
+			noSaveErr(t, settings.SaveCodeRemoteSelfConnect(true))
+			s.tunnel.nudge(true)
+			testwait.For(t, "re-enabling self-connect to restore the normal off state", func() bool {
+				st := s.tunnel.snapshot()
+				return st.State == serverapi.RemoteTunnelOff && (st.Detail != "") == (tc.remoteStart || tc.remoteRC)
+			})
+			for state.RemoteTunnel.State != serverapi.RemoteTunnelOff {
+				state = awaitState(t, events)
+			}
+			if tc.remoteStart || tc.remoteRC {
+				if resolutions.Load() == 0 || dials.Load() == 0 {
+					t.Fatal("re-enabling self-connect did not try the platform credential")
+				}
+			} else if resolutions.Load() != 0 || dials.Load() != 0 {
+				t.Fatal("a machine with nothing shared resolved a credential or dialed")
+			}
+
+			noSaveErr(t, settings.SaveCodeRemoteSelfConnect(false))
+			s.tunnel.nudge(true)
+			state = awaitState(t, events)
+			if state.RemoteTunnel.State != serverapi.RemoteTunnelDisabled {
+				t.Fatalf("turning self-connect off again pushed %+v", state.RemoteTunnel)
+			}
+			resolved, dialed := resolutions.Load(), dials.Load()
+			s.tunnel.nudge(true)
+			testwait.Never(t, 50*time.Millisecond, "a disabled tunnel to resolve or dial", func() bool {
+				return resolutions.Load() != resolved || dials.Load() != dialed
+			})
+
+			noSaveErr(t, settings.SaveCodeRemoteSelfConnect(true))
+			s.tunnel.nudge(false)
+			testwait.For(t, "a settings-file change to leave disabled without the previous refusal's retry delay", func() bool {
+				st := s.tunnel.snapshot()
+				return st.State == serverapi.RemoteTunnelOff && (st.Detail != "") == (tc.remoteStart || tc.remoteRC)
+			})
+			if tc.remoteStart || tc.remoteRC {
+				if resolutions.Load() <= resolved || dials.Load() <= dialed {
+					t.Fatal("re-enabling self-connect retained the disabled credential's retry delay")
+				}
+			}
+		})
+	}
+}
+
+func TestAgentdTunnelReenabledWithoutCredentialsReportsOff(t *testing.T) {
+	s, _ := newTestServer(t)
+	noSaveErr(t, settings.SaveCodeRemoteStart(true))
+	noSaveErr(t, settings.SaveCodeRemoteSelfConnect(false))
+	var resolutions atomic.Int32
+	prevLink := resolveAgentdLink
+	resolveAgentdLink = func() (agentdLink, error) {
+		resolutions.Add(1)
+		return agentdLink{}, os.ErrNotExist
+	}
+	t.Cleanup(func() { resolveAgentdLink = prevLink })
+	runTunnel(t, s)
+	testwait.For(t, "self-connect to report disabled", func() bool {
+		return s.tunnel.snapshot().State == serverapi.RemoteTunnelDisabled
+	})
+	if resolutions.Load() != 0 {
+		t.Fatal("disabled tunnel resolved credentials")
+	}
+	noSaveErr(t, settings.SaveCodeRemoteSelfConnect(true))
+	s.tunnel.nudge(true)
+	testwait.For(t, "the missing credential to report off rather than disabled", func() bool {
+		st := s.tunnel.snapshot()
+		return st.State == serverapi.RemoteTunnelOff && st.Detail == "not signed in to the platform"
+	})
+	if resolutions.Load() == 0 {
+		t.Fatal("re-enabling self-connect did not resolve credentials")
 	}
 }
 

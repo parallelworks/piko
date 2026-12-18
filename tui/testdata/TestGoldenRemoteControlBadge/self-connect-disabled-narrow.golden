@@ -1,0 +1,24 @@
+piko                      
+                          
+> add error handling to   
+  the config loader       
+                          
+● I'll guard the parse a… 
+                          
+● Update(config.go)       
+  ⎿ Added 4 lines,        
+    removed 1 line        
+    - return cfg          
+    + if err != nil {     
+    +     return nil, er  
+      r                   
+    + }                   
+    + return cfg, nil     
+                          
+                          
+
+──────────────────────────
+> Type a message (or /help
+──────────────────────────
+  ⏵⏵ accept edits on
+     /rc self-connect off
