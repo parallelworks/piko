@@ -22,11 +22,11 @@ const answered = {
   text: 'They differ in one line.',
 }
 
-function branchable() {
+function branchable(prompt = asked) {
   const host = hostApi()
   host.state.machine = machine({ branchMessages: true })
   host.state.detail = detail({
-    history: [asked, answered],
+    history: [prompt, answered],
     historyRevision: 'r1',
   })
   host.state.routes[`POST ${branchPath}`] = { body: copy }
@@ -149,6 +149,31 @@ describe('branching from a message', () => {
       ],
       previews: [{ mime: image.previewMime, data: image.preview }],
     })
+  })
+
+  it("points the files the prompt attached at the copy's own", async () => {
+    const attached = (session: string) => [
+      `<video name="clip.mov" path="/home/carol/.cache/pw/code-files/${session}/file-1-clip.mov">`,
+      `C:\\Users\\carol\\AppData\\Local\\pw\\code-files\\${session}\\file-2-notes.pdf`,
+    ]
+    const elsewhere = [
+      '/home/carol/.cache/pw/code-files/s0/file-3-older.mov',
+      '/home/carol/.cache/pw/code-images/s1/image-1.png',
+    ]
+    const host = branchable({
+      kind: 'user',
+      text: [...attached('s1'), ...elsewhere].join('\n'),
+    })
+    const onBranched = vi.fn<OnBranched>()
+    const open = await opened(openSession(host, { onBranched }))
+    const { prompt } = await offered(open)
+
+    act(() => actionFor(open, prompt)?.onClick())
+
+    await waitFor(() => expect(onBranched).toHaveBeenCalledWith(copy))
+    expect(host.api.takeBranchDraft('s2')?.text).toBe(
+      [...attached('s2'), ...elsewhere].join('\n')
+    )
   })
 
   it('leaves nothing for the copy of a reply', async () => {

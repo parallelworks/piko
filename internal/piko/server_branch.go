@@ -200,6 +200,9 @@ func branchTranscript(req *serverapi.BranchRequest, log compactionLog, entries [
 		if len(history) != req.ExpectedTotal || branchUserItem(selected) != (req.Kind == "user") || serverapi.HistoryPrefix(history) != req.HistoryRevision {
 			return forkTranscript{}, problems.HistoryChanged.New("refresh the conversation before branching")
 		}
+		if req.Kind == "user" {
+			out.draftText = branchDraftText(selected)
+		}
 		if req.Kind == "assistant" && selected.Kind != "turn_end" && selected.Kind != "recap" {
 			out.partialTurn = branchCutsTurn(history[req.HistoryIndex+1:])
 		}
@@ -213,6 +216,14 @@ func branchTranscript(req *serverapi.BranchRequest, log compactionLog, entries [
 		segment.activations = latestActivationsPerName(acts)
 	}
 	return out, nil
+}
+
+// branchDraftText is the prompt a client hands back for item: a command's record hands back the command as typed.
+func branchDraftText(item serverapi.HistoryItem) string {
+	if item.Kind == "user" {
+		return item.Text
+	}
+	return item.ToolName
 }
 
 func branchCutsTurn(rest []serverapi.HistoryItem) bool {

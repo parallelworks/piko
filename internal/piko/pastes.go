@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"net/http"
@@ -86,10 +87,10 @@ func (a *Agent) pasteSession() string {
 	return a.sessionId
 }
 
-// ownsSessionFile reports whether path is a saved paste or image of the root session, which any origin may read.
+// ownsSessionFile reports whether path is a saved paste, image or attached file of the root session, which any origin may read.
 func (a *Agent) ownsSessionFile(path string) bool {
 	session := a.subagentRoot().pasteSession()
-	for _, cache := range []string{"code-pastes", "code-images"} {
+	for _, cache := range []string{"code-pastes", "code-images", "code-files"} {
 		dir, err := appdirs.CachePath(cache, session)
 		if err == nil && pathWithin(canonicalizePath(dir), canonicalizePath(path)) {
 			return true
@@ -146,11 +147,15 @@ func (a *Agent) SaveTextAttachment(text string) (tui.TextAttachment, error) {
 }
 
 func writeNewFile(path string, data []byte) error {
+	return writeNewFileFrom(path, bytes.NewReader(data))
+}
+
+func writeNewFileFrom(path string, r io.Reader) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
-	_, err = f.Write(data)
+	_, err = io.Copy(f, r)
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}
@@ -493,10 +498,38 @@ func (keep branchAttachments) include(msg parallelworks.ChatMessage) {
 		keep[fmt.Sprintf("paste-%d.txt", paste.Id)] = true
 	}
 	if msg.Role == "user" {
-		for _, path := range droppedImagePaths(promptText(msg)) {
-			keep[path] = true
+		keep.includePaths(promptText(msg))
+		// What an MCP prompt or a command expands to need not repeat its arguments.
+		keep.includePaths(skillInvocationMessageText(msg))
+	}
+}
+
+// includePaths keeps the images and attached files text names by path.
+func (keep branchAttachments) includePaths(text string) {
+	for _, path := range droppedImagePaths(text) {
+		keep[path] = true
+	}
+	keep.includeFiles(text)
+}
+
+// includeFiles keeps the attached files text names by path.
+func (keep branchAttachments) includeFiles(text string) {
+	for _, m := range attachedFilePathRe.FindAllStringSubmatch(text, -1) {
+		keep[m[1]+"/"+m[2]] = true
+	}
+}
+
+// keptName is the key include records a paste or session's attached file under; it records images by path.
+func keptName(cache, session, name string) string {
+	switch cache {
+	case "code-pastes":
+		return name
+	case "code-files":
+		if number := attachedFileRe.FindString(name); number != "" {
+			return session + "/" + number
 		}
 	}
+	return ""
 }
 
 func copySessionAttachments(cache, parent, fork string, keep branchAttachments) (fromDir, toDir string, err error) {
@@ -523,22 +556,32 @@ func copySessionAttachments(cache, parent, fork string, keep branchAttachments) 
 			continue
 		}
 		from, to := filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())
-		if keep != nil && !keep[from] && (cache != "code-pastes" || !keep[e.Name()]) {
+		if keep != nil && !keep[from] && !keep[keptName(cache, parent, e.Name())] {
 			continue
 		}
-		// Saved pastes are immutable; image sequence numbers can be reused.
-		if cache == "code-pastes" && os.Link(from, to) == nil {
+		// A partial file is still arriving, or was cut short.
+		if cache == "code-files" && !attachedFileRe.MatchString(e.Name()) {
 			continue
 		}
-		data, err := os.ReadFile(from)
-		if err != nil {
-			return "", "", err
+		// Saved pastes and files are immutable; image sequence numbers can be reused.
+		if cache != "code-images" && os.Link(from, to) == nil {
+			continue
 		}
-		if err := writeNewFile(to, data); err != nil {
+		if err := copyNewFile(from, to); err != nil {
 			return "", "", err
 		}
 	}
 	return src, dst, nil
+}
+
+// copyNewFile streams from into a new file at to, so an attached file is never held in memory whole.
+func copyNewFile(from, to string) error {
+	src, err := os.Open(from)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	return writeNewFileFrom(to, src)
 }
 
 // rebasePastes points msg's paths under fromDir at toDir and reports whether any moved, leaving a prompt's typed text alone.
@@ -557,7 +600,7 @@ func rebasePastes(msg parallelworks.ChatMessage, fromDir, toDir string) (paralle
 		if !prompt || len(records) == 0 {
 			return swap(text, from, to)
 		}
-		text, moved, ok := rebasePointers(text, from, to, records, filepath.Base(filepath.Dir(fromDir)) == "code-images")
+		text, moved, ok := rebasePointers(text, from, to, records, filepath.Base(filepath.Dir(fromDir)) != "code-pastes")
 		if ok {
 			records = moved
 			changed = true
@@ -579,6 +622,8 @@ func rebasePastes(msg parallelworks.ChatMessage, fromDir, toDir string) (paralle
 		msg.ResponsesOutput = nil
 		changed = true
 	}
+	// The command as typed, which the transcript shows and a branch at the message hands back.
+	invocation := swap(skillInvocationMessageText(msg), from, to)
 	skills := skillActivationMessageRecords(msg)
 	for i := range skills {
 		skills[i] = rebaseSkillPrompt(skills[i], fromDir, toDir)
@@ -587,14 +632,20 @@ func rebasePastes(msg parallelworks.ChatMessage, fromDir, toDir string) (paralle
 		msg.AdditionalProperties = maps.Clone(msg.AdditionalProperties)
 		markPasteRecords(&msg, records)
 		markSkillActivationRecords(&msg, skills)
+		markSkillInvocationMessage(&msg, invocation)
 	}
 	return msg, changed
 }
 
 // rebaseSkillPrompt points rec's prompt at toDir as rebasePastes does the envelope it must match byte for byte.
 func rebaseSkillPrompt(rec SessionSkillActivation, fromDir, toDir string) SessionSkillActivation {
-	rec.Prompt = strings.ReplaceAll(rec.Prompt, fromDir+string(filepath.Separator), toDir+string(filepath.Separator))
+	rec.Prompt = rebaseDir(rec.Prompt, fromDir, toDir)
 	return rec
+}
+
+// rebaseDir points text's paths under fromDir at toDir.
+func rebaseDir(text, fromDir, toDir string) string {
+	return strings.ReplaceAll(text, fromDir+string(filepath.Separator), toDir+string(filepath.Separator))
 }
 
 // rebasePointers points each pointer record in text from from to to, moving the records after it.
