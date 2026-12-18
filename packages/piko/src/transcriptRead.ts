@@ -75,9 +75,12 @@ export interface PwCodeHistoryPage {
 }
 
 /** What reading history before the end a session was read with told. A
- *  rewrite of what was held, such as a rewind, leaves only its end to read anew. */
+ *  rewrite of what was held, such as a rewind, leaves only its end to read
+ *  anew, and `reread` says that read of it answered or failed. */
 export type PwCodeHistoryEvent =
-  { type: 'page'; page: PwCodeHistoryPage } | { type: 'rewritten' }
+  | { type: 'page'; page: PwCodeHistoryPage }
+  | { type: 'rewritten' }
+  | { type: 'reread' }
 
 /** The history read of a session from its end: where the end begins, and the
  *  pages read above it this visit, which a later read of the end keeps while
@@ -100,10 +103,20 @@ export interface PwCodeSessionHistory {
   pagesAbove: (
     detail: Pick<SessionDetail, 'historyStart' | 'historyPrefix'>
   ) => readonly PwCodeHistoryPage[]
-  /** Where what is held of the history begins; undefined for a session read whole. */
+  /** Whether `detail` is the end what is held was read with, so a page read now goes in above it. */
+  holds: (
+    detail: Pick<SessionDetail, 'historyStart' | 'historyPrefix'>
+  ) => boolean
+  /** Where what is held of the history begins; undefined for a session read whole,
+   *  and while the end of one that was rewritten is read again. */
   start: () => number | undefined
+  /** Why the end could not be read again after what was held was rewritten,
+   *  until the next page asked for reads it again. */
+  rereadFailed: () => unknown
   /** Reads the page before what is held. Resolves to it, or to null at the
-   *  history's start or once what was held was rewritten. One read runs at a time. */
+   *  history's start or once what was held was rewritten. One read runs at a
+   *  time. Asked for after the end of a rewrite could not be read again, it has
+   *  that end read again first. */
   loadPage: () => Promise<PwCodeHistoryPage | null>
   /** Reads pages back to the newest item before what is held that matches
    *  `query`, and resolves to whether earlier items may match still. */
@@ -132,6 +145,9 @@ export function createTranscriptReads(
     : {}
 
   const held = new Map<string, Held>()
+  // Sessions whose history was rewritten under what was held, until their end is read again, with
+  // why the last read of it failed.
+  const rewritten = new Map<string, { failed?: unknown }>()
   const historyListeners = new Map<
     string,
     Set<(event: PwCodeHistoryEvent) => void>
@@ -145,6 +161,7 @@ export function createTranscriptReads(
   const forget = (key: string, which: Held) => {
     if (held.get(key) === which) {
       held.delete(key)
+      rewritten.set(key, {})
       emit(key, { type: 'rewritten' })
     }
   }
@@ -294,6 +311,7 @@ export function createTranscriptReads(
     forget(machine: string, id: string) {
       const key = sessionKey(machine, id)
       held.delete(key)
+      rewritten.delete(key)
       histories.delete(key)
       if (!historyListeners.get(key)?.size) {
         historyListeners.delete(key)
@@ -309,6 +327,12 @@ export function createTranscriptReads(
       const loadPage = () => {
         const from = held.get(key)
         if (!from || from.start === 0) {
+          // The end of a rewrite whose last read failed is read again, and the page above follows it.
+          const rewrite = rewritten.get(key)
+          if (!from && rewrite?.failed !== undefined) {
+            rewrite.failed = undefined
+            emit(key, { type: 'rewritten' })
+          }
           return Promise.resolve(null)
         }
         from.reading ??= readPage(machine, id, key, from).finally(() => {
@@ -316,16 +340,20 @@ export function createTranscriptReads(
         })
         return from.reading
       }
+      const holds: PwCodeSessionHistory['holds'] = detail => {
+        const from = held.get(key)
+        return (
+          !!from &&
+          detail.historyPrefix === from.tailPrefix &&
+          (detail.historyStart ?? 0) === from.tailStart
+        )
+      }
       const history: PwCodeSessionHistory = {
-        pagesAbove: detail => {
-          const from = held.get(key)
-          return from &&
-            detail.historyPrefix === from.tailPrefix &&
-            (detail.historyStart ?? 0) === from.tailStart
-            ? from.pages
-            : []
-        },
+        pagesAbove: detail =>
+          holds(detail) ? (held.get(key)?.pages ?? []) : [],
+        holds,
         start: () => held.get(key)?.start,
+        rereadFailed: () => rewritten.get(key)?.failed,
         loadPage,
         async findEarlier(q, signal) {
           const from = held.get(key)
@@ -373,65 +401,90 @@ export function createTranscriptReads(
       name: string,
       signal: AbortSignal | undefined
     ): Promise<SessionDetail> {
-      const aborts = signal ? { signal } : {}
       const key = sessionKey(machine, id)
-      const since = held.get(key)?.tailStart
-      const { data, error, response } = await client.GET(
-        '/api/code/machines/{machine}/sessions/{id}/transcript',
-        {
-          params: {
-            path: { machine, id },
-            query: {
-              ...query,
-              tail: TAIL_ITEMS,
-              older: 'omit',
-              ...(since !== undefined ? { since } : {}),
-            },
-          },
-          parseAs: 'stream',
-          ...aborts,
-        }
-      )
-      if (error !== undefined) {
-        // A platform that predates the route has nothing there: the session is
-        // read whole, as before, and says so itself if it is the one missing.
-        if (response.status !== 404 && response.status !== 405) {
-          throw error
-        }
-        held.delete(key)
-        return readWhole(machine, id, aborts)
-      }
-      if (!data) {
-        // A fetch that hands over no body as it arrives: nothing can be drawn
-        // early, and the answer it holds is not the session's shape.
-        held.delete(key)
-        return readWhole(machine, id, aborts)
-      }
+      // Only a read made after the rewrite says how reading its end again went.
+      const rewrite = rewritten.get(key)
       try {
-        const text = await readTailFirst(data, tail => {
-          tails.set(name, tail)
-          tell()
-        })
-        const { tail, older } = JSON.parse(text) as Transcript
-        if (tail.historyPrefix !== undefined && !older?.length) {
-          holdEnd(key, tail, tail.historyPrefix)
-          return tail
+        const detail = await readEnd(machine, id, name, signal)
+        if (rewrite && rewritten.get(key) === rewrite) {
+          rewritten.delete(key)
+          emit(key, { type: 'reread' })
         }
-        // A machine that predates reading history a page at a time sends it whole.
-        held.delete(key)
-        const { historyStart: _, ...session } = tail
-        return {
-          ...session,
-          history: [...(older ?? []), ...(tail.history ?? [])],
+        return detail
+      } catch (error) {
+        if (rewrite && rewritten.get(key) === rewrite && !signal?.aborted) {
+          rewrite.failed = error
+          emit(key, { type: 'reread' })
         }
-      } finally {
-        // Once whoever reads the session has taken what this resolves to.
-        setTimeout(() => {
-          if (tails.delete(name)) {
-            tell()
-          }
-        }, 0)
+        throw error
       }
     },
+  }
+
+  async function readEnd(
+    machine: string,
+    id: string,
+    name: string,
+    signal: AbortSignal | undefined
+  ): Promise<SessionDetail> {
+    const aborts = signal ? { signal } : {}
+    const key = sessionKey(machine, id)
+    const since = held.get(key)?.tailStart
+    const { data, error, response } = await client.GET(
+      '/api/code/machines/{machine}/sessions/{id}/transcript',
+      {
+        params: {
+          path: { machine, id },
+          query: {
+            ...query,
+            tail: TAIL_ITEMS,
+            older: 'omit',
+            ...(since !== undefined ? { since } : {}),
+          },
+        },
+        parseAs: 'stream',
+        ...aborts,
+      }
+    )
+    if (error !== undefined) {
+      // A platform that predates the route has nothing there: the session is
+      // read whole, as before, and says so itself if it is the one missing.
+      if (response.status !== 404 && response.status !== 405) {
+        throw error
+      }
+      held.delete(key)
+      return readWhole(machine, id, aborts)
+    }
+    if (!data) {
+      // A fetch that hands over no body as it arrives: nothing can be drawn
+      // early, and the answer it holds is not the session's shape.
+      held.delete(key)
+      return readWhole(machine, id, aborts)
+    }
+    try {
+      const text = await readTailFirst(data, tail => {
+        tails.set(name, tail)
+        tell()
+      })
+      const { tail, older } = JSON.parse(text) as Transcript
+      if (tail.historyPrefix !== undefined && !older?.length) {
+        holdEnd(key, tail, tail.historyPrefix)
+        return tail
+      }
+      // A machine that predates reading history a page at a time sends it whole.
+      held.delete(key)
+      const { historyStart: _, ...session } = tail
+      return {
+        ...session,
+        history: [...(older ?? []), ...(tail.history ?? [])],
+      }
+    } finally {
+      // Once whoever reads the session has taken what this resolves to.
+      setTimeout(() => {
+        if (tails.delete(name)) {
+          tell()
+        }
+      }, 0)
+    }
   }
 }

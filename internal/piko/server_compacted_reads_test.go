@@ -212,6 +212,66 @@ func TestACompactedHostedSessionIsPagedAndSearchedAsItIsRead(t *testing.T) {
 	}))
 }
 
+// A compacted hosted session whose file can't be read still says at its end that history comes
+// before it. Its pages reach back to what can't be read, where the page answers why and a search
+// says more may match, and once the file can be read again, the history read before was rewritten.
+func TestACompactedHostedSessionWhoseFileCantBeReadSaysHistoryComesBeforeItsEnd(t *testing.T) {
+	s, local := newTestServer(t)
+	remote := newTestRemoteBridge(t, local)
+	const id = "20240101-000000-aaaa"
+	workspace, _ := hostCompactedSession(t, s, id)
+	whole := uncachedHistory(t, s, id)
+	path, err := sessionFilePath(id)
+	require.NoError(t, err)
+	file, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(path))
+	texts := func(items []serverapi.HistoryItem) []string {
+		var out []string
+		for _, item := range items {
+			out = append(out, item.Text)
+		}
+		return out
+	}
+
+	base := remote.URL + "/v1/sessions/" + id
+	status, _, end := readEnd(t, base+"/transcript?tail=1000&older=omit", "")
+	require.Equal(t, http.StatusOK, status)
+	assert.Equal(t, 1, end.Tail.HistoryStart, "the end of a short session still says history comes before it")
+	assert.NotContains(t, texts(end.Tail.History), "prompt 3", "what compaction took out")
+	assert.Contains(t, texts(end.Tail.History), "prompt 29")
+
+	status, _, end = readEnd(t, base+"/transcript?tail=10&older=omit", "")
+	require.Equal(t, http.StatusOK, status)
+	at, prefix := end.Tail.HistoryStart, end.Tail.HistoryPrefix
+	require.Greater(t, at, 1)
+	for pages := 0; at > 1; pages++ {
+		require.Less(t, pages, 100)
+		status, page, code := readPage(t, remote.URL, id, at, prefix, url.Values{"limit": {"7"}})
+		require.Equal(t, http.StatusOK, status, "the page before %d: %s", at, code)
+		require.NotContains(t, texts(page.Items), "prompt 3")
+		at, prefix = page.Start, page.Prefix
+	}
+	require.Equal(t, 1, at, "the pages that can be read reach the line standing in for what can't")
+	status, _, code := readPage(t, remote.URL, id, at, prefix, nil)
+	assert.Equal(t, http.StatusInternalServerError, status, "the page of what can't be read says why")
+	assert.NotEqual(t, "history_changed", code)
+
+	status, found, _ := search(t, remote.URL, id, "prompt 3", end.Tail.HistoryStart, end.Tail.HistoryPrefix)
+	require.Equal(t, http.StatusOK, status)
+	assert.Empty(t, found.Matches)
+	assert.True(t, found.Truncated, "what can't be read may hold more")
+
+	require.NoError(t, os.WriteFile(path, file, 0o600))
+	status, _, code = readPage(t, remote.URL, id, at, prefix, nil)
+	assert.Equal(t, http.StatusConflict, status, "read again, the history before the reader's place is another")
+	assert.Equal(t, "history_changed", code)
+	status, _, end = readEnd(t, base+"/transcript?tail=1000&older=omit", "")
+	require.Equal(t, http.StatusOK, status)
+	assert.Zero(t, end.Tail.HistoryStart)
+	assert.Equal(t, withStartLines(slices.Clone(whole), workspace), end.Tail.History)
+}
+
 // Each reader numbers the edits and takes the previews out of the history it is given, so no two
 // are given the same one, from the first read on.
 func TestACompactedHostedSessionIsReadByManyAtOnce(t *testing.T) {
