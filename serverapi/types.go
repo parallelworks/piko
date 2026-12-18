@@ -1099,7 +1099,7 @@ func ConfirmGrantsDir(reason string) bool {
 	return reason == OutsideFileConfirmReason
 }
 
-var fileConfirmTools = []string{"ReadFile", "WriteFile", "EditFile", "GlobSearch", "GrepSearch"}
+var fileConfirmTools = []string{"ReadFile", "ReadVideo", "WriteFile", "EditFile", "GlobSearch", "GrepSearch"}
 
 func SplitFileConfirm(command, reason string) (tool, target string, ok bool) {
 	if reason != OutsideFileConfirmReason {

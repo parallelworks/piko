@@ -258,7 +258,11 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 			r.register(&MonitorTool{bash: bash, shells: cfg.ShellTasks})
 		}
 	}
-	r.register(&ReadFileTool{workspace: cfg.Workspace, access: r.access, skillRuntime: cfg.SkillRuntime})
+	ffmpeg, ffprobe, videos := videoReaders()
+	r.register(&ReadFileTool{workspace: cfg.Workspace, access: r.access, skillRuntime: cfg.SkillRuntime, videos: videos})
+	if videos {
+		r.register(&ReadVideoTool{workspace: cfg.Workspace, access: r.access, ffmpeg: ffmpeg, ffprobe: ffprobe})
+	}
 	r.register(&WriteFileTool{workspace: cfg.Workspace, access: r.access, checkpoints: cfg.Checkpoints})
 	r.register(&EditFileTool{workspace: cfg.Workspace, access: r.access, checkpoints: cfg.Checkpoints})
 	if cfg.Notebook != nil {

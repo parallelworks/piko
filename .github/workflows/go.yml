@@ -35,12 +35,13 @@ jobs:
       - name: Install ripgrep on macOS
         if: runner.os == 'macOS'
         run: brew install ripgrep
-      - name: Install ripgrep and bubblewrap on Linux
+      - name: Install ripgrep, bubblewrap and ffmpeg on Linux
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y apparmor bubblewrap ripgrep
+          sudo apt-get install -y apparmor bubblewrap ffmpeg ripgrep
           rg --version
+          ffmpeg -version | head -1
 
           # Allow only the packaged bwrap to create user namespaces without changing Ubuntu's system-wide restriction.
           sudo apparmor_parser -r <<'PROFILE'
