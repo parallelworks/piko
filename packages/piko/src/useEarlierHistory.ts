@@ -152,12 +152,10 @@ export function useEarlierHistory({
     if (!prompt || !detail || start === 0) {
       return undefined
     }
-    // A page that holds a turn's prompt or its end leaves which turn comes before it unknown.
+    // A page that may hold a prompt leaves which one comes before it unknown.
     const crossed = history
       .pagesAbove(detail)
-      .some(page =>
-        page.items.some(i => i.kind === 'user' || i.kind === 'turn_end')
-      )
+      .some(page => page.items.some(i => i.kind === 'user'))
     return crossed ? undefined : prompt
   }, [detail, history, start])
 

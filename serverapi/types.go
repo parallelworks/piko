@@ -480,7 +480,7 @@ type HistoryEarlier struct {
 	Prompts []string `json:"prompts,omitempty"`
 	// ImageSeq is the highest N of an [Image #N] a user message before the end names, so a new image takes a number past it.
 	ImageSeq int `json:"imageSeq,omitempty"`
-	// Prompt is the prompt the turn the end begins in answers, when it comes before the end.
+	// Prompt is the last prompt before the end, which a reader pins over the end's first items, when the end does not begin with one.
 	Prompt string `json:"prompt,omitempty"`
 }
 

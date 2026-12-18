@@ -289,6 +289,39 @@ describe('a long session read from its end', () => {
     expect(conversation(open).typed).toEqual(typed)
   })
 
+  it('keeps the earlier prompt over a page that holds a turn’s end but no prompt, as a background agent’s result wakes the session', async () => {
+    const history: PwCodeHistoryItem[] = [
+      { kind: 'user', text: 'go' },
+      { kind: 'assistant', text: 'started an agent' },
+      { kind: 'assistant', text: 'waiting on it' },
+      {
+        kind: 'turn_end',
+        turnEnd: {
+          durationMs: 1000,
+          endedAt: '2026-12-17T12:00:00Z',
+          pendingAgents: 1,
+        },
+      },
+      { kind: 'notice', text: 'the agent finished' },
+      { kind: 'assistant', text: 'picking it up' },
+      { kind: 'assistant', text: 'still going' },
+      { kind: 'assistant', text: 'done' },
+    ]
+    const { host } = pagedHost(history, { tail: 3, page: 3 })
+    host.state.detail = detail({ history, earlier: { prompt: 'go' } })
+    const open = await opened(openSession(host))
+    expect(conversation(open).transcript?.start).toBe(5)
+    expect(conversation(open).earlier.earlierPrompt).toBe('go')
+
+    act(() => conversation(open).earlier.onReachStart?.())
+    await waitFor(() => expect(conversation(open).transcript?.start).toBe(2))
+    expect(conversation(open).earlier.earlierPrompt).toBe('go')
+
+    act(() => conversation(open).earlier.onReachStart?.())
+    await waitFor(() => expect(conversation(open).transcript?.start).toBe(0))
+    expect(conversation(open).earlier.earlierPrompt).toBeUndefined()
+  })
+
   it('reads back to the start of a reply that began above what it holds, for copying it whole', async () => {
     const calls = Array.from({ length: 5 }, (_, i) => [
       { kind: 'assistant' as const, text: `step ${i}` },
