@@ -163,6 +163,7 @@ func init() {
 	Cmd.AddCommand(mcp.Cmd)
 	Cmd.AddCommand(inference.Command())
 	Cmd.AddCommand(newClaudeHookCommand())
+	Cmd.AddCommand(newChromeHostCommand())
 	Cmd.AddCommand(newDaemonCmd())
 	Cmd.AddCommand(newPodCmd())
 	Cmd.AddCommand(newAttachCmd())
