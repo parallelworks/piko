@@ -41,9 +41,12 @@ func (s RemoteControlStatus) Message(modeName string) string {
 			out += " and connected to the platform"
 		case serverapi.RemoteTunnelConnecting:
 			out += ", connecting to the platform"
+		case serverapi.RemoteTunnelDisabled:
+			offline = true
+			out += ", with self-connect off"
 		default:
 			offline = true
-			out += ", but this machine is not connected to the platform"
+			out += ", but its self-connect tunnel is not connected"
 			if s.Tunnel.Detail != "" {
 				out += " (" + s.Tunnel.Detail + ")"
 			}
@@ -57,7 +60,7 @@ func (s RemoteControlStatus) Message(modeName string) string {
 	}
 	out += fmt.Sprintf("Permission ceiling: %s (/rc setup changes it). /rc off disconnects remote access.", s.Ceiling)
 	if offline {
-		out += "\nUntil it connects, the web app reaches this session only through a pw agent."
+		out += "\nThe web app may still reach this session through a workspace or pw agent connection."
 	}
 	if s.ViewOnly(modeName) {
 		mode, _ := ParseMode(modeName)

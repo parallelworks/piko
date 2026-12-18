@@ -144,7 +144,7 @@ func (t *agentdTunnel) run(ctx context.Context) {
 	defer stop()
 	explicit := false
 	for {
-		want, offDetail, wantErr := t.wanted()
+		want, status, wantErr := t.wanted()
 		switch {
 		case wantErr != nil:
 			// An unreadable session index says nothing about what is shared, so the
@@ -152,7 +152,10 @@ func (t *agentdTunnel) run(ctx context.Context) {
 		case !want:
 			stop()
 			halted = ""
-			t.setStatus(serverapi.RemoteTunnelOff, offDetail)
+			if status.State == serverapi.RemoteTunnelDisabled {
+				retryAt, retryKey, failures = time.Time{}, "", 0
+			}
+			t.setStatus(status.State, status.Detail)
 		default:
 			link, err := resolveAgentdLink()
 			if err != nil {
@@ -286,34 +289,34 @@ func (t *agentdTunnel) serve(ctx context.Context, run *agentdRun, link agentdLin
 
 // wanted reports whether anything here is open to remote drive: the owner lets
 // the web app start sessions, or some session, live or recorded, has /rc on.
-func (t *agentdTunnel) wanted() (bool, string, error) {
+func (t *agentdTunnel) wanted() (bool, serverapi.RemoteTunnel, error) {
 	// Both daemons dial as this machine, so one still up here would displace the
 	// successor's tunnel and leave none once this daemon exits.
 	if t.server.handoff.Load() != nil {
-		return false, "the updated daemon serves remote control", nil
+		return false, serverapi.RemoteTunnel{State: serverapi.RemoteTunnelOff, Detail: "the updated daemon serves remote control"}, nil
 	}
 	policy := loadRemotePolicy()
 	if !policy.selfConnect {
-		return false, "self-connect is off in settings", nil
+		return false, serverapi.RemoteTunnel{State: serverapi.RemoteTunnelDisabled, Detail: "self-connect is off in settings"}, nil
 	}
 	if policy.remoteStart {
-		return true, "", nil
+		return true, serverapi.RemoteTunnel{}, nil
 	}
 	if t.server.anyLiveRemoteControl() {
-		return true, "", nil
+		return true, serverapi.RemoteTunnel{}, nil
 	}
 	// Leased sessions go through the memo, not the disk index: this runs every
 	// evaluation, and their transcripts move between them.
 	summaries, _, err := ListSessionsAndLeases()
 	if err != nil {
-		return false, "", err
+		return false, serverapi.RemoteTunnel{}, err
 	}
 	for _, summary := range summaries {
 		if summary.RemoteControl {
-			return true, "", nil
+			return true, serverapi.RemoteTunnel{}, nil
 		}
 	}
-	return false, "", nil
+	return false, serverapi.RemoteTunnel{State: serverapi.RemoteTunnelOff}, nil
 }
 
 var resolveAgentdLink = func() (agentdLink, error) {

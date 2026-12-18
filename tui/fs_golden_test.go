@@ -69,6 +69,8 @@ func TestGoldenRemoteControlBadge(t *testing.T) {
 		{"connected", 80, "accept-edits", tunnel(serverapi.RemoteTunnelConnected, "")},
 		{"connecting", 80, "accept-edits", tunnel(serverapi.RemoteTunnelConnecting, "")},
 		{"offline", 80, "accept-edits", tunnel(serverapi.RemoteTunnelOff, "not signed in to the platform")},
+		{"self-connect-disabled", 80, "accept-edits", tunnel(serverapi.RemoteTunnelDisabled, "")},
+		{"self-connect-disabled-narrow", 26, "accept-edits", tunnel(serverapi.RemoteTunnelDisabled, "")},
 		{"view-only", 80, "bypass-permissions", tunnel(serverapi.RemoteTunnelConnected, "")},
 		{"unknown", 80, "accept-edits", nil},
 		// The model gives way before the badge does.

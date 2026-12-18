@@ -25,9 +25,12 @@ Remote control starts off for locally created sessions. `/rc` or `/rc on` enable
 current session; `pw piko --remote` does the same when starting or resuming a session. An
 explicit `--remote=false` disables it. `/rc status` reports the current choice. The session
 header preserves the choice across eviction, resume, and daemon restart. The status line shows
-a bare `/rc` while the web app can drive the session, and `/rc connecting`, `/rc offline` or
-`/rc view-only` when it can't. `/rc ?` means the link's state isn't known: a new session before
-its first message, or an older daemon.
+a bare `/rc` when the self-connect tunnel is connected and the session is within the remote
+permission ceiling. `/rc connecting` and `/rc offline` report that tunnel's connection state;
+`/rc self-connect off` means self-connect is disabled, not that the session is unreachable.
+The platform may still reach it through a workspace or pw agent connection. `/rc view-only`
+means the session is above the remote ceiling. `/rc ?` means the link's state isn't known:
+a new session before its first message, or an older daemon.
 
 Run `/web` in the terminal to get a link to the current session, even during a turn. If remote
 control is off, piko asks before turning it on for that session. Enter on the default choice
