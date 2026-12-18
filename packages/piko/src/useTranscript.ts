@@ -1100,6 +1100,9 @@ export function usePwCodeTranscript({
         onEffectRef.current({ type: 'refetch' })
         return
       }
+      if (event.type !== 'page') {
+        return
+      }
       const end = detailRef.current
       const pages = end ? history.pagesAbove(end) : []
       const at = pages.indexOf(event.page)

@@ -154,7 +154,9 @@ describe('usePwCodeTranscript', () => {
     async function sending(withdraw?: () => Promise<PwCodeWithdrawResult>) {
       const history: PwCodeSessionHistory = {
         pagesAbove: () => [],
+        holds: () => false,
         start: () => undefined,
+        rereadFailed: () => undefined,
         loadPage: async () => null,
         findEarlier: async () => false,
         subscribe: () => () => {},
