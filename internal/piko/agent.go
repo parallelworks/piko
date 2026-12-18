@@ -147,6 +147,10 @@ type Agent struct {
 	onPullRequest func(sessionId string)
 	// onDirsChanged, which the daemon installs on the main conversation, hears that an approval opened a directory.
 	onDirsChanged func()
+	// onUsersInput, which the daemon installs on the main conversation, counts the user's direction or own finished work as a turn
+	// reads it, for the turn the user prompted on task to answer, or the main session's when task is empty. It takes the session's
+	// lock, so it runs outside the agent's.
+	onUsersInput func(task string)
 
 	disableTools      bool // set to true if model doesn't support tool calling
 	disableToolsCfg   bool // chat-only mode requested at startup; survives model switches
@@ -335,6 +339,8 @@ type Agent struct {
 	subagentEpoch     int                           // bumped by ClearSubagents; a stale spawn may not register into the new conversation
 	shellTasks        *shellTaskRegistry
 	schedules         *scheduleManager
+	// scheduledWork is the origin of the work running now: set for a scheduled run's, so the background work it starts is quiet.
+	scheduledWork atomic.Bool
 
 	sendToMain func(message string) bool // child-only: queues an interim message for the root session, false = it was dropped
 	decisions  toolDecisions
@@ -358,6 +364,8 @@ type Agent struct {
 	// pendingNotes holds direction sent to this agent mid-turn, injected as user
 	// messages at the next clean model-call boundary so tool pairing stays valid.
 	pendingNotes []userNote
+	// notesClaimed is set while takePendingNotes counts the direction it is about to take, which can't be taken back meanwhile.
+	notesClaimed bool
 	noteSeq      int
 	// pendingCommandRecords holds slash-command records taken mid-turn, delivered
 	// at the turn's own boundary.
@@ -570,6 +578,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 	if cfg.SubagentDepth == 0 {
 		a.shellTasks = newShellTaskRegistry(a.currentSubagentEpoch, a.queueShellExit, a.shellsChanged)
 		a.shellTasks.remote = a.engine.RemoteTurn
+		a.shellTasks.scheduled = a.scheduledWork.Load
 		a.shellTasks.onEvents = a.queueMonitorEvents
 	}
 
@@ -635,6 +644,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		Subagent:           a.depth > 0,
 		ShellTasks:         a.shellTasks,
 		MainShellTasks:     a.mainShellTasks,
+		ScheduledWork:      a.scheduledWork.Load,
 		Detach:             a.detachFunc(),
 		Checkpoints:        a.checkpoints,
 		Schedules:          a.schedules,
@@ -4890,6 +4900,7 @@ func (a *Agent) rebuildTools() {
 		Subagent:           a.depth > 0,
 		ShellTasks:         a.shellTasks,
 		MainShellTasks:     a.mainShellTasks,
+		ScheduledWork:      a.scheduledWork.Load,
 		Detach:             a.detachFunc(),
 		Checkpoints:        a.checkpoints,
 		Schedules:          a.schedules,
@@ -5412,6 +5423,10 @@ func (a *Agent) queueUserNote(note userNote) userNote {
 // withdrawUserNotes takes back the pending notes named, returning the ids of those the model didn't have yet.
 func (a *Agent) withdrawUserNotes(ids []string) []string {
 	a.notesMu.Lock()
+	if a.notesClaimed {
+		a.notesMu.Unlock()
+		return nil
+	}
 	var withdrawn, messages []string
 	a.pendingNotes = slices.DeleteFunc(a.pendingNotes, func(n userNote) bool {
 		if !slices.Contains(ids, n.id) {
@@ -5466,7 +5481,15 @@ func (a *Agent) deliverBetweenRequests(notes []userNote, emit turnEmitter) {
 // takePendingNotes claims the notes waiting for the model, so none can be taken back while they're handed over.
 func (a *Agent) takePendingNotes() []userNote {
 	a.notesMu.Lock()
-	defer a.notesMu.Unlock()
+	// A person's direction counts once read, not as it arrives: they may take it back first. Counted while it still waits, so a
+	// push deciding meanwhile finds it either waiting or read, and claimed, so what is counted is what the model reads.
+	if slices.ContainsFunc(a.pendingNotes, userNote.byPerson) {
+		a.notesClaimed = true
+		a.notesMu.Unlock()
+		a.subagentRoot().tookPersonsDirection(a)
+		a.notesMu.Lock()
+		a.notesClaimed = false
+	}
 	notes := a.pendingNotes
 	// Direction that outlived its original turn still runs at its sender's ceiling.
 	if slices.ContainsFunc(notes, func(note userNote) bool { return note.remote }) {
@@ -5474,7 +5497,47 @@ func (a *Agent) takePendingNotes() []userNote {
 	}
 	a.pendingNotes = nil
 	a.sendNowAsked = false
+	a.notesMu.Unlock()
+	if len(notes) > 0 && (a.parentRoot == nil || slices.ContainsFunc(notes, userNote.byPerson)) {
+		a.scheduledWork.Store(false)
+	}
 	return notes
+}
+
+// byPerson reports direction a person gave, which a task reads unmarked; the main session's carries its marker.
+func (n userNote) byPerson() bool {
+	_, main := splitMainMarker(n.text)
+	return !main
+}
+
+func (a *Agent) tookUsersInput() {
+	if a.onUsersInput != nil {
+		a.onUsersInput("")
+	}
+}
+
+// tookPersonsDirection counts a person's direction that agent read or left unread, for the turn that answers it; a task in the
+// background makes its result theirs instead.
+func (a *Agent) tookPersonsDirection(agent *Agent) {
+	if a.onUsersInput == nil {
+		return
+	}
+	if task, answered := a.answeringTurn(agent); answered {
+		a.onUsersInput(task)
+	}
+}
+
+// personsDirectionWaits reports a person's direction that the running turn has yet to take, on the main session or a task it waits on.
+func (a *Agent) personsDirectionWaits() bool {
+	if a.hasPendingNotes() {
+		return true
+	}
+	a.subagentsMu.Lock()
+	children := slices.Collect(maps.Values(a.subagents))
+	a.subagentsMu.Unlock()
+	return slices.ContainsFunc(children, func(c *Agent) bool {
+		return c.takingDirection() && slices.ContainsFunc(c.pendingUserNotes(), userNote.byPerson) && a.turnWaitsOn(c)
+	})
 }
 
 func (a *Agent) deliverPendingUserNotes(emit turnEmitter) int {
@@ -6841,7 +6904,8 @@ func (a *Agent) runShortcut(ctx context.Context, command string, run shortcutRun
 		_, before = a.repositoryBaseline().check(a.cwd())
 	}
 	task := a.shellTasks.newTask(command, "")
-	task.remote = !run.owner
+	// A `!` is the user's whatever the last turn was, which may have been a scheduled run's.
+	task.remote, task.scheduled = !run.owner, false
 	moved, stopMoving := a.shortcutMover(run.client)
 	output, cause, err := a.shellTasks.foreground(runCtx, task, a.cwd(), run.shell, nil, run.sandbox, foregroundHooks{byUser: moved, watch: run.watch})
 	stopMoving()

@@ -45,6 +45,7 @@ type sessionGoal struct {
 	turns      int
 	checking   bool // an evaluation is in flight; clients render it as activity
 	remote     bool // the origin its loop's turns run at
+	scheduled  bool // a scheduled run's turn set it, and no person has resumed or edited it since
 	lastReason string
 	baseIn     int64
 	baseOut    int64
@@ -136,6 +137,19 @@ func (a *Agent) goalRemote() bool {
 	return a.goal != nil && a.goal.remote
 }
 
+func (a *Agent) goalScheduled() bool {
+	a.goalMu.Lock()
+	defer a.goalMu.Unlock()
+	return a.goal != nil && a.goal.scheduled
+}
+
+// usersGoalPursued reports a goal of the user's still pursued, whose end reports the turns it runs.
+func (a *Agent) usersGoalPursued() bool {
+	a.goalMu.Lock()
+	defer a.goalMu.Unlock()
+	return a.goal != nil && a.goal.state == goalActive && !a.goal.scheduled
+}
+
 func checkGoalLength(condition string) error {
 	if n := utf8.RuneCountInString(condition); n > goalConditionLimit {
 		return problems.GoalTooLong.Newf("goal condition is %d characters; the limit is %d", n, goalConditionLimit)
@@ -194,6 +208,7 @@ func (a *Agent) CreateGoal(condition string) error {
 	}
 	// The calling turn's origin, which the engine holds for exactly that turn.
 	a.startGoalLocked(condition, a.engine.RemoteTurn(), in, out)
+	a.goal.scheduled = a.scheduledWork.Load()
 	a.goalMu.Unlock()
 	a.persistGoal()
 	return nil
@@ -263,7 +278,7 @@ func (a *Agent) editGoalCommand(arg, condition string, remote bool) (output, pro
 	goal.condition = condition
 	goal.lastReason = ""
 	// Paused too: whoever wrote the condition is the authority any later resume runs it at.
-	goal.remote = remote
+	goal.remote, goal.scheduled = remote, false
 	active := goal.state == goalActive
 	a.goalMu.Unlock()
 	a.persistGoal()
@@ -362,6 +377,7 @@ func (a *Agent) restoreGoal(saved *SessionGoal) {
 		condition: saved.Condition,
 		state:     goalState(saved.State),
 		remote:    saved.Remote == nil || *saved.Remote,
+		scheduled: saved.Scheduled,
 		startedAt: now,
 		baseIn:    in,
 		baseOut:   out,
@@ -583,7 +599,7 @@ func (a *Agent) resumeGoalCommand(remote bool) (output, prompt string, err error
 	if goal.unfinished() {
 		state, condition, reason = goal.state, goal.condition, goal.lastReason
 		// Under the lock that read it, so a goal another window sets meanwhile keeps its own origin.
-		goal.remote = remote
+		goal.remote, goal.scheduled = remote, false
 	}
 	a.goalMu.Unlock()
 	switch state {
@@ -709,7 +725,7 @@ func (a *Agent) persistGoal() {
 	goal := a.goal
 	var saved *SessionGoal
 	if goal != nil {
-		saved = &SessionGoal{Condition: goal.condition, State: string(goal.state), Remote: new(goal.remote)}
+		saved = &SessionGoal{Condition: goal.condition, State: string(goal.state), Remote: new(goal.remote), Scheduled: goal.scheduled}
 	}
 	a.goalMu.Unlock()
 	a.updateSessionHeader(func(header *Session) { header.Goal = saved })

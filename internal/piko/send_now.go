@@ -198,7 +198,7 @@ func (a *Agent) detachFunc() detachFunc {
 	}
 	return func(useID, tool string) func(string) {
 		epoch := a.currentSubagentEpoch()
-		remote := a.engine.RemoteTurn()
+		remote, scheduled := a.engine.RemoteTurn(), a.scheduledWork.Load()
 		a.subagentsMu.Lock()
 		if a.detachedCalls == nil {
 			a.detachedCalls = map[string]string{}
@@ -206,7 +206,7 @@ func (a *Agent) detachFunc() detachFunc {
 		a.detachedCalls[useID] = tool
 		a.subagentsMu.Unlock()
 		return func(text string) {
-			a.queueSubagentOutcome(subagentOutcome{id: useID, description: tool, content: text, detached: true, remote: remote}, epoch)
+			a.queueSubagentOutcome(subagentOutcome{id: useID, description: tool, content: text, detached: true, remote: remote, scheduled: scheduled}, epoch)
 			a.subagentsMu.Lock()
 			delete(a.detachedCalls, useID)
 			a.subagentsMu.Unlock()

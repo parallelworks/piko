@@ -100,6 +100,20 @@ func (ls *liveSession) endGoalCheck(gen int64) {
 	}
 }
 
+// goalEnded arms the session's push for a goal loop the check ended.
+func (ls *liveSession) goalEnded(kind string) {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	if ls.closed || ls.archiving || ls.server == nil {
+		return
+	}
+	// The failed turn the check followed has already reported the failure.
+	if kind == attentionFailed && ls.turnOutcome == attentionFailed {
+		return
+	}
+	ls.server.attention.armLocked(ls, kind)
+}
+
 // runGoalCheck evaluates outside the session lock, the check being a model call;
 // a session that turned busy in the meantime re-arms rather than racing the turn
 // it would have to queue behind.
@@ -154,6 +168,9 @@ func (ls *liveSession) runGoalCheck(gen int64) {
 		}
 		ls.endGoalCheck(gen)
 		ls.emitGoal(progress)
+		if progress.Err != "" {
+			ls.goalEnded(attentionFailed)
+		}
 		return
 	}
 	progress := serverapi.GoalProgress{
@@ -171,6 +188,7 @@ func (ls *liveSession) runGoalCheck(gen int64) {
 		progress.ElapsedMs, progress.Tokens = elapsed.Milliseconds(), in+out
 		ls.endGoalCheck(gen)
 		ls.emitGoal(progress)
+		ls.goalEnded(attentionDone)
 	case !ls.goalCheckArmed(gen):
 		// Stranded: the goal was replaced, or a turn started under this check and
 		// its own end arms a fresh one. Nothing here advanced the loop.
@@ -350,9 +368,10 @@ func (ls *liveSession) startGoalTurn(gen int64, prompt string) bool {
 	ls.lastActive = time.Now()
 	ls.goalPending = false
 	ls.startTurnLocked(turnPrompt{
-		resolve: func(context.Context) string { return prompt },
-		remote:  ls.agent.goalRemote(),
-		turnId:  newTurnId(),
+		resolve:   func(context.Context) string { return prompt },
+		remote:    ls.agent.goalRemote(),
+		scheduled: ls.agent.goalScheduled(),
+		turnId:    newTurnId(),
 	})
 	return true
 }
@@ -380,6 +399,9 @@ func (ls *liveSession) goalCommand(args string, remote bool, client string) (str
 	}
 	ls.maybeEmitState()
 	if prompt == "" {
+		if !goalReadOnly(args) {
+			ls.usersActed()
+		}
 		return output, nil
 	}
 	// The archive would shut the session down before the goal's turn runs.
@@ -387,6 +409,18 @@ func (ls *liveSession) goalCommand(args string, remote bool, client string) (str
 	ls.mu.Lock()
 	gen := ls.goalGen
 	ls.mu.Unlock()
-	_ = ls.startGoalTurn(gen, prompt)
+	if !ls.startGoalTurn(gen, prompt) {
+		ls.goalWaitsOnTurn()
+	}
 	return output, nil
+}
+
+// goalWaitsOnTurn counts a goal waiting on the turn holding the slot, whose end answers it; with none, as in a fork's window, the
+// goal's own turn counts it once it runs.
+func (ls *liveSession) goalWaitsOnTurn() {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	if ls.turnActive || len(ls.queued) > 0 {
+		ls.readUsersInputLocked()
+	}
 }
