@@ -211,7 +211,7 @@ func (m FSModel) statusLine() string {
 	return footerRow(left, right, m.lineW())
 }
 
-// remoteBadge is a bare /rc only while the web app can drive the session; a word after it, not just its color, says why it can't.
+// remoteBadge reports the self-connect tunnel, not host-managed connections.
 func (m FSModel) remoteBadge() string {
 	rc := m.agent.RemoteControlStatus()
 	if !rc.Enabled {
@@ -219,6 +219,8 @@ func (m FSModel) remoteBadge() string {
 	}
 	tunnel := rc.Tunnel
 	switch {
+	case tunnel != nil && tunnel.State == serverapi.RemoteTunnelDisabled:
+		return dimStyle.Render("/rc self-connect off")
 	case tunnel != nil && tunnel.State == serverapi.RemoteTunnelConnecting:
 		return warnStyle.Render("/rc connecting")
 	case tunnel != nil && tunnel.State != serverapi.RemoteTunnelConnected:

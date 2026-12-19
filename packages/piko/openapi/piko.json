@@ -10556,7 +10556,8 @@
             "enum": [
               "connected",
               "connecting",
-              "off"
+              "off",
+              "disabled"
             ],
             "type": "string"
           }

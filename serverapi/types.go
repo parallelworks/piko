@@ -1268,15 +1268,16 @@ type EnableExistingResult struct {
 	Skipped int `json:"skipped"`
 }
 
-// RemoteTunnel states. Off carries the reason in Detail.
+// RemoteTunnel states.
 const (
 	RemoteTunnelConnected  = "connected"
 	RemoteTunnelConnecting = "connecting"
 	RemoteTunnelOff        = "off"
+	RemoteTunnelDisabled   = "disabled"
 )
 
 type RemoteTunnel struct {
-	State  string `json:"state" enum:"connected,connecting,off"`
+	State  string `json:"state" enum:"connected,connecting,off,disabled"`
 	Detail string `json:"detail,omitempty"`
 }
 

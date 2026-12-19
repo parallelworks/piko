@@ -3537,7 +3537,7 @@ export interface components {
         RemoteTunnel: {
             detail?: string;
             /** @enum {string} */
-            state: "connected" | "connecting" | "off";
+            state: "connected" | "connecting" | "off" | "disabled";
         };
         RewindCheckpoint: {
             /** Format: date-time */

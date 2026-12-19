@@ -29,11 +29,35 @@ func TestRemoteControlMessageReportsTheTunnel(t *testing.T) {
 	off := base
 	off.Tunnel = &serverapi.RemoteTunnel{State: serverapi.RemoteTunnelOff, Detail: "not signed in to the platform"}
 	msg := off.Message("accept-edits")
-	if !strings.Contains(msg, "not connected to the platform (not signed in to the platform)") {
+	if !strings.Contains(msg, "self-connect tunnel is not connected (not signed in to the platform)") {
 		t.Errorf("a down tunnel must say so and give its reason, got %q", msg)
 	}
-	if !strings.Contains(msg, "only through a pw agent") {
-		t.Errorf("a down tunnel must say how the session can still be reached, got %q", msg)
+	if !strings.Contains(msg, "may still reach this session through a workspace or pw agent connection") {
+		t.Errorf("a down tunnel must describe other possible connections, got %q", msg)
+	}
+}
+
+func TestRemoteControlMessageDistinguishesDisabledSelfConnect(t *testing.T) {
+	s := RemoteControlStatus{
+		Enabled: true, URL: "https://x/code?session=a", Ceiling: "accept-edits",
+		Tunnel: &serverapi.RemoteTunnel{State: serverapi.RemoteTunnelDisabled},
+	}
+	msg := s.Message("accept-edits")
+	if !strings.HasPrefix(msg, "Remote control is on for this session, with self-connect off:\nhttps://x/code?session=a\nPermission ceiling") {
+		t.Errorf("disabled self-connect must not report the machine offline, got %q", msg)
+	}
+	if !strings.Contains(msg, "may still reach this session through a workspace or pw agent connection") {
+		t.Errorf("disabled self-connect must explain other possible connections, got %q", msg)
+	}
+	if strings.Contains(msg, "not connected") || strings.Contains(msg, "and connected") {
+		t.Errorf("disabled self-connect says nothing about the host connection, got %q", msg)
+	}
+	if msg := s.Message("bypass-permissions"); !strings.Contains(msg, "cannot send messages or approve actions") {
+		t.Errorf("disabled self-connect must still explain a view-only session, got %q", msg)
+	}
+	s.Enabled = false
+	if msg := s.Message("accept-edits"); !strings.HasPrefix(msg, "Remote control is off.") || strings.Contains(msg, "may still reach") {
+		t.Errorf("a closed session must not suggest an alternative connection, got %q", msg)
 	}
 }
 
