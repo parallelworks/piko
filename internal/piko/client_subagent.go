@@ -5,8 +5,8 @@ import (
 	"errors"
 
 	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/internal/tui"
 	"github.com/parallelworks/piko/serverapi"
-	"github.com/parallelworks/piko/tui"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 

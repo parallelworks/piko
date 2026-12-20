@@ -4,7 +4,7 @@ import (
 	"fmt"
 
 	"github.com/parallelworks/piko/host"
-	"github.com/parallelworks/piko/tui"
+	"github.com/parallelworks/piko/internal/tui"
 	"github.com/spf13/cobra"
 )
 

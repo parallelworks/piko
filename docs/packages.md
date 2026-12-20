@@ -28,7 +28,7 @@ The public [`agents`](../agents) package exposes `agents.Cmd` and calls `interna
 | Streaming tool calls | [`stream.go`](../internal/piko/stream.go) handles provider events and dispatches calls. [`internal/toolcalls`](../internal/toolcalls) assembles argument fragments and reports ready calls in order. |
 | Daemon and session lifecycle | [`server.go`](../internal/piko/server.go) owns live sessions and queues; [`session.go`](../internal/piko/session.go) defines saved session data. [`internal/hostkey`](../internal/hostkey) resolves stable machine keys for daemon state and session leases. |
 | Pull request links and states | [`internal/prdetect`](../internal/prdetect) matches Bash commands to the pull or merge request URLs they print. [`internal/prstatus`](../internal/prstatus) looks up, caches and refreshes states via `gh` or `glab`. [`pull_request.go`](../internal/piko/pull_request.go) records links and shares state changes across sessions. |
-| Client/server protocol | [`serverapi`](../serverapi) defines wire types shared by the daemon and [`tui`](../tui) without importing the agent. Check the [npm client](../packages/piko/CONTRIBUTING.md) for corresponding types and reducers. |
+| Client/server protocol | [`serverapi`](../serverapi) defines wire types shared by the daemon and [`internal/tui`](../internal/tui) without importing the agent. Check the [npm client](../packages/piko/CONTRIBUTING.md) for corresponding types and reducers. |
 | Workspace diffs | [`workspace_diff.go`](../internal/piko/workspace_diff.go) reads checkpoints, Git and files on disk. [`internal/filediff`](../internal/filediff) compares file versions, builds hunks and limits the file list. |
 | Git indexes | [`internal/gitindex`](../internal/gitindex) reads indexed submodule paths for the repository guard and finds split-index links for the read-only Git view. |
 | Scheduled prompts | [`cron.go`](../internal/piko/cron.go) owns the scheduler and saved jobs. [`internal/cronspec`](../internal/cronspec) parses expressions and calculates times. |
@@ -37,8 +37,8 @@ The public [`agents`](../agents) package exposes `agents.Cmd` and calls `interna
 
 - Preserve the embedding API and the import paths and signatures that Core uses.
   Core imports the root package and `agents`, `appdirs`, `conpty`, `exitstatus`, `host`,
-  `ossandbox`, `owngit`, `podsources`, `problems`, `procgroup`, `serverapi`, `settings`, `tui`
-  and `tunnel`. Core's development tooling also builds `./internal/fakeclaude/claude`.
+  `ossandbox`, `owngit`, `podsources`, `problems`, `procgroup`, `serverapi`, `settings` and
+  `tunnel`. Core's development tooling also builds `./internal/fakeclaude/claude`.
 - Check both ways of running the CLI when changing command names, flags, defaults, or exit
   behavior. The standalone target is `./cmd/piko`; `pw` registers commands directly.
 - Preserve the docs generator's linker setting, `-X github.com/parallelworks/piko/templates.generatingDocs=true`.

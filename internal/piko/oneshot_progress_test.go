@@ -10,8 +10,8 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testwait"
+	"github.com/parallelworks/piko/internal/tui"
 	"github.com/parallelworks/piko/serverapi"
-	"github.com/parallelworks/piko/tui"
 )
 
 // onBuffers points a -p output at buffers and a clock the test moves.

@@ -99,8 +99,8 @@ jobs:
         run: go mod tidy -diff
       - name: Go files are formatted
         run: test -z "$(gofmt -l . | tee /dev/stderr)"
-      # tui/emoji_data_gen.go writes the terminal's table and packages/piko's, which must agree.
+      # internal/tui/emoji_data_gen.go writes the terminal's table and packages/piko's, which must agree.
       - name: Generated files are current
         run: |
-          go generate ./tui
+          go generate ./internal/tui
           git diff --exit-code
