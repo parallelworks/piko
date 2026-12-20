@@ -33,6 +33,7 @@ import {
   resumeCursor,
   reviewingCount,
   subagentFrame,
+  subagentOfFrame,
   subagentSessionDetail,
   type TranscriptState,
   type TranscriptWords,
@@ -5977,6 +5978,53 @@ describe('a subagent’s frames', () => {
       'text',
       'approval',
     ])
+  })
+
+  describe('whose view a frame reaches', () => {
+    const asks = (id: string, subagentId?: string) =>
+      ev(12, 'approval_request', {
+        approval: {
+          id,
+          kind: 'confirm',
+          createdAt: '2026-11-13T10:00:00Z',
+          ...(subagentId ? { subagentId } : {}),
+        },
+      })
+    const resolved = (approvalId: string) =>
+      ev(13, 'approval_resolved', { approvalId })
+
+    it('names the subagent a frame streams under, and none for the main conversation’s', () => {
+      const asked = new Map<string, string>()
+      expect(subagentOfFrame(ev(12, 'chunk', { id: 'task-1' }), asked)).toBe(
+        'task-1'
+      )
+      expect(
+        subagentOfFrame(ev(12, 'subagent_end', { id: 'task-2' }), asked)
+      ).toBe('task-2')
+      expect(subagentOfFrame(ev(12, 'chunk', { content: 'x' }), asked)).toBe(
+        undefined
+      )
+      expect(subagentOfFrame(ev(0, 'chunk', { id: 'task-1' }), asked)).toBe(
+        undefined
+      )
+    })
+
+    it('names every subagent for a gap in the feed', () => {
+      expect(subagentOfFrame(ev(12, 'replay_truncated'), new Map())).toBe('')
+    })
+
+    it('names the one that asked for an approval, and again once it is answered', () => {
+      const asked = new Map<string, string>()
+      expect(subagentOfFrame(asks('ap-1', 'task-1'), asked)).toBe('task-1')
+      expect(subagentOfFrame(asks('ap-2'), asked)).toBe(undefined)
+      expect(subagentOfFrame(resolved('ap-1'), asked)).toBe('task-1')
+      expect(subagentOfFrame(resolved('ap-2'), asked)).toBe(undefined)
+      expect(asked.size).toBe(0)
+    })
+
+    it('names every subagent for an answer to an approval asked before the feed was followed', () => {
+      expect(subagentOfFrame(resolved('ap-9'), new Map())).toBe('')
+    })
   })
 })
 
