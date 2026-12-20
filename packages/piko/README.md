@@ -377,11 +377,12 @@ showing a toast, wording an error. Types are exported beside each.
   session's changes for `/diff`. Each page says which panels it offers, and
   how each renders is the host's to decide.
 - The models a session can run (`isClaudeModel`, `runsClaude`,
-  `canRunModel`, `modelLabel`), and the model picker: the platform's models
-  by provider and the machine's Claude ones (`useModelPicker`, `modelGroups`,
-  `platformModelStatus`, `providerIssueOf`, `useModelCatalog`). For a host
-  with no chat of its own to take them from, `usePlatformDefaults` gives the
-  platform model and allocation a chat would select.
+  `runsAntigravity`, `canRunModel`, `modelLabel`), and the model picker: the
+  platform's models by provider and the machine's Claude ones
+  (`useModelPicker`, `modelGroups`, `platformModelStatus`, `providerIssueOf`,
+  `useModelCatalog`). For a host with no chat of its own to take them from,
+  `usePlatformDefaults` gives the platform model and allocation a chat would
+  select.
 - The allocations a model bills (`useModelAllocations`, `billsAllocation`),
   and the rules behind them (`aiAllocations`, `allocationsForType`,
   `allocationProblem`, `allocationChoice`, `allocationUsage`).

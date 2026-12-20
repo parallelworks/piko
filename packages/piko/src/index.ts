@@ -156,6 +156,7 @@ export {
   isClaudeModel,
   modelLabel,
   type PwCodeModelCatalog,
+  runsAntigravity,
   runsClaude,
   useModelCatalog,
 } from './models'

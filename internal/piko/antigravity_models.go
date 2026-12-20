@@ -87,6 +87,9 @@ func (a *Agent) AntigravityModels(ctx context.Context, refresh bool) ([]parallel
 	if !antigravityInstalled() {
 		return nil, nil
 	}
+	if err := requireAntigravityPolicy(ctx, a.currentClient()); err != nil {
+		return nil, err
+	}
 	return antigravityModels.load(ctx, refresh)
 }
 

@@ -33,6 +33,7 @@ var (
 	ClaudeUsageUnavailable    = define("claude_usage_unavailable", http.StatusBadGateway, "Claude Code usage unavailable", "Claude Code could not report this account's usage. Try again later, or run claude auth status on this computer.")
 	ClaudeAccountRemoving     = define("claude_account_removing", http.StatusConflict, "Claude Code account being removed", "This Claude Code account is being removed from this computer. Use another account, or add it again once the removal finishes.")
 	ClaudeDisabled            = define("claude_disabled", http.StatusForbidden, "Claude Code disabled", "The organization disabled Claude Code through managed settings. Use an approved platform or inference endpoint model.")
+	AntigravityDisabled       = define("antigravity_disabled", http.StatusForbidden, "Antigravity disabled", "The organization or this computer's settings turned off Antigravity. Use an approved platform or inference endpoint model.")
 	OrgManaged                = define("org_managed", http.StatusForbidden, "Set by your organization", "Your organization sets this for its members, so it can't be changed here. An organization admin changes it on the organization's piko page.")
 	AboveRemoteCeiling        = define("above_remote_ceiling", http.StatusForbidden, "Above the remote permission ceiling",
 		"The session runs, or would run, with permissions above the remote permission ceiling. Continue it on the machine hosting it.")

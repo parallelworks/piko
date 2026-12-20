@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/png"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -691,8 +692,15 @@ func TestAntigravityModelsRouteListsNoneWithoutAgy(t *testing.T) {
 	}
 }
 
+// newAntigravityRouteServer serves the daemon's routes with a platform that allows Antigravity.
+func newAntigravityRouteServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	setTestHome(t)
+	return startTestServer(t, newAppServer(t.Context(), orgSettingsServer(t, http.StatusOK, `{"settings":{}}`), "test"))
+}
+
 func TestAntigravityModelsRouteAsksToSignIn(t *testing.T) {
-	_, srv := newTestServer(t)
+	srv := newAntigravityRouteServer(t)
 	installAgyTestBinary(t, fakeagy.Script{})
 	t.Setenv(fakeagy.SignedOutEnv, "1")
 	status, body := do(t, http.MethodGet, srv.URL+"/v1/antigravity/models?refresh=true", nil)
@@ -702,7 +710,7 @@ func TestAntigravityModelsRouteAsksToSignIn(t *testing.T) {
 }
 
 func TestAntigravityModelsRouteListsTheAccountsModels(t *testing.T) {
-	_, srv := newTestServer(t)
+	srv := newAntigravityRouteServer(t)
 	installAgyTestBinary(t, fakeagy.Script{})
 	models := getJSON[[]parallelworks.ModelEntry](t, srv.URL+"/v1/antigravity/models?refresh=true")
 	ids := make([]string, 0, len(models))

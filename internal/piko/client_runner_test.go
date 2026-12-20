@@ -39,14 +39,15 @@ import (
 // clientTestRig hosts a real appServer over httptest plus a fake model
 // backend, and dials it the way a runner would dial the daemon socket.
 type clientTestRig struct {
-	server         *appServer
-	httpServer     *httptest.Server
-	claudeDisabled *atomic.Bool
-	dial           DaemonDialer
-	sdk            *parallelworks.Client
-	ws             string
-	home           string
-	modelURL       string
+	server              *appServer
+	httpServer          *httptest.Server
+	claudeDisabled      *atomic.Bool
+	antigravityDisabled *atomic.Bool
+	dial                DaemonDialer
+	sdk                 *parallelworks.Client
+	ws                  string
+	home                string
+	modelURL            string
 }
 
 func newClientTestRig(t *testing.T) *clientTestRig {
@@ -65,20 +66,23 @@ func newClientTestRigWithModel(t *testing.T, modelURL string, opts ...parallelwo
 	t.Helper()
 	home := setTestHome(t)
 	disabled := &atomic.Bool{}
+	antigravityDisabled := &atomic.Bool{}
 	opts = append(opts, parallelworks.WithMiddleware(func(req *http.Request, next parallelworks.RoundTripFunc) (*http.Response, error) {
 		if req.URL.Path != "/api/code/settings" {
 			return next(req)
 		}
-		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(fmt.Sprintf(`{"settings":{"disableClaudeCode":%t}}`, disabled.Load())))}, nil
+		body := fmt.Sprintf(`{"settings":{"disableClaudeCode":%t,"disableAntigravity":%t}}`, disabled.Load(), antigravityDisabled.Load())
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
 	}))
 	s := newAppServer(t.Context(), parallelworks.NewClient(modelURL, opts...), "test")
 	srv := httptest.NewTestServer(t, s.handler())
 	t.Cleanup(func() { s.shutdownAll("other") })
 	dial := srv.Client().Transport.(*http.Transport).DialContext
 	return &clientTestRig{
-		server:         s,
-		httpServer:     srv,
-		claudeDisabled: disabled,
+		server:              s,
+		httpServer:          srv,
+		claudeDisabled:      disabled,
+		antigravityDisabled: antigravityDisabled,
 		dial: func(ctx context.Context) (net.Conn, error) {
 			return dial(ctx, "tcp", "daemon")
 		},

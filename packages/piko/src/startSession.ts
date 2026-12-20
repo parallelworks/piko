@@ -27,6 +27,7 @@ import {
   canRunModel,
   isAntigravityModel,
   isClaudeModel,
+  runsAntigravity,
   runsClaude,
 } from './models'
 import { startWireMode, wirePermissionModes } from './permissions'
@@ -54,6 +55,7 @@ export interface PwCodeStartMachine extends PwCodeMachine {
   permissionModes?: readonly string[] | null | undefined
   claudeInstalled?: boolean | undefined
   claudeCodeAllowed?: boolean | undefined
+  antigravityAllowed?: boolean | undefined
   /** Its pw code takes an image before a session starts on it. */
   stagedImages?: boolean | undefined
 }
@@ -342,6 +344,9 @@ type ClaudeMachine = Pick<
   'id' | 'claudeInstalled' | 'claudeCodeAllowed'
 >
 
+type ModelMachine = ClaudeMachine &
+  Pick<PwCodeStartMachine, 'antigravityAllowed'>
+
 type StartApi = Pick<
   PwCodeApi,
   | 'useClaudeModels'
@@ -386,13 +391,14 @@ function useRememberedAccount(
 // A chat handed off carries on with the model it was talking to.
 function useRememberedModel(
   api: Pick<StartApi, 'useClaudeModels' | 'useAntigravityModels'>,
-  machine: ClaudeMachine | undefined,
+  machine: ModelMachine | undefined,
   account: string | undefined,
   last: PwCodeLastModel,
   platformModels: readonly { id: string }[] | undefined,
   handedOff: boolean
 ): PwCodeLastModel | null {
   const claudeReady = runsClaude(machine)
+  const antigravityReady = runsAntigravity(machine)
   // The picker asks for the same list, so this adds no request of its own.
   const claudeModels = api.useClaudeModels(
     machine?.id ?? '',
@@ -402,7 +408,7 @@ function useRememberedModel(
   )
   const antigravity = api.useAntigravityModels(
     machine?.id ?? '',
-    !handedOff && isAntigravityModel(last.model)
+    antigravityReady && !handedOff && isAntigravityModel(last.model)
   )
   // A platform that predates the route answers not_found; the machine runs none it can check.
   const antigravityModels =
@@ -412,6 +418,7 @@ function useRememberedModel(
   const runs = canRunModel(
     last.model,
     claudeReady,
+    antigravityReady,
     platformModels,
     claudeModels.data ?? undefined,
     antigravityModels
@@ -464,7 +471,7 @@ export function useStartModel(
     account: accountPreference,
     handedOff,
   }: {
-    machine: ClaudeMachine | undefined
+    machine: ModelMachine | undefined
     /** What picks hold for, as `startTarget` names it; the machine's id by default. */
     target?: string | undefined
     /** The platform's models and the host's selected model and allocation,

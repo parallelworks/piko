@@ -623,7 +623,7 @@ export interface paths {
          * List Antigravity models on a machine
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
-         *     List Antigravity models on a machine. Uses the machine's existing Antigravity CLI login, so the models are those of the Google AI plan signed in there. A machine without the Antigravity CLI, or whose pw predates Antigravity sessions, lists none. The daemon enforces its remote start policy.
+         *     List Antigravity models on a machine. Uses the machine's existing Antigravity CLI login, so the models are those of the Google AI plan signed in there. A machine without the Antigravity CLI, or whose pw predates Antigravity sessions, lists none. Refused when the organization turns Antigravity off. The daemon enforces its remote start policy.
          */
         get: operations["get-agent-machine-antigravity-models"];
         put?: never;
@@ -2298,6 +2298,8 @@ export interface components {
         };
         AgentMachine: {
             agentVersion?: string;
+            /** @description Organization policy allows Antigravity models, and the machine's pw can run them. Absent when either doesn't. Whether the Antigravity CLI is installed and signed in shows in the machine's Antigravity models. */
+            antigravityAllowed?: boolean;
             /** @description The daemon can archive a session once its running turn ends. */
             archiveAfterTurn?: boolean;
             /** @description The daemon can branch a session at a specific message. */

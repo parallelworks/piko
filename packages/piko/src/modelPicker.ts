@@ -153,6 +153,7 @@ export function useModelPicker(
     machine,
     sessionId,
     claudeReady,
+    antigravityReady,
     canStart,
     account,
     open,
@@ -169,6 +170,9 @@ export function useModelPicker(
     sessionId?: string | undefined
     /** Claude Code is installed on the machine and its owner allows it. */
     claudeReady: boolean
+    /** The machine's organization allows Antigravity and its pw can run it,
+     *  as `runsAntigravity` says. */
+    antigravityReady: boolean
     /** A session can start on the machine. */
     canStart: boolean
     account: string | undefined
@@ -202,6 +206,7 @@ export function useModelPicker(
   })
   const antigravity = useAntigravityCatalog(api, {
     machine,
+    antigravityReady,
     canStart,
     model: model.value,
     open,

@@ -65,6 +65,26 @@ Each session keeps its conversations in a folder of its own under piko's state d
 last 20 copies and goes when the session is deleted. Antigravity's log for the session is in the
 folder's `antigravity-cli/log`.
 
+## Turning it off
+
+An organization admin can turn Antigravity off for everyone in the organization with the
+**Antigravity** switch on the organization's piko page, or the `disableAntigravity` managed setting:
+
+```json
+{
+  "disableAntigravity": true
+}
+```
+
+On your own computer, set `"disableAntigravity": true` in `~/.config/pw/code.json`. A workspace's
+settings can't turn it back on.
+
+While it is off, piko refuses to start a session on an Antigravity model or switch one to it, lists
+no Antigravity models on the web, and refuses each turn and helper request of a session already on
+one, on the web and in the terminal. Other models stay available. piko asks the platform for the
+organization's setting each time, and runs nothing on Antigravity while it can't get an answer,
+unless it has had one from the platform before.
+
 ## Limits
 
 - The subagent model picker doesn't list Antigravity models. Subagents an Antigravity session starts

@@ -3,13 +3,10 @@ package piko
 import (
 	"context"
 	"errors"
-	"fmt"
-	"net/http"
 	"slices"
 	"sync"
 	"time"
 
-	"github.com/parallelworks/piko/host"
 	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
@@ -19,8 +16,7 @@ import (
 )
 
 func claudeCodeLocallyDisabled() bool {
-	disabled := settings.LoadCode().DisableClaudeCode
-	return disabled != nil && *disabled
+	return turnedOn(settings.LoadCode().DisableClaudeCode)
 }
 
 func requireClaudeCode(ctx context.Context, client *parallelworks.Client) error {
@@ -62,41 +58,9 @@ func managedClaudePolicy(context.Context) error {
 	return nil
 }
 
-// claudePolicyAnswers holds each identity's last answer, so a lookup the platform doesn't answer, such as one stalled on
-// a dropped connection, keeps that answer rather than failing every Claude turn. It is keyed by IdentityFingerprint
-// rather than the platform host, since one daemon can hold clients of several organizations on a host.
-var claudePolicyAnswers sync.Map
-
 func claudeCodeDisabled(ctx context.Context, client *parallelworks.Client) (bool, error) {
-	identity, named := host.Current().IdentityFingerprint(client)
-	lookupCtx, cancel := context.WithTimeout(ctx, orgSettingsTimeout)
-	defer cancel()
-	config, err := client.GetCodeSettings(lookupCtx)
-	// A sign-in's token is read as the request goes out, so a login saved into its context meanwhile was asked instead.
-	if after, _ := host.Current().IdentityFingerprint(client); after != identity {
-		named = false
-	}
-	if err == nil {
-		disabled := config.Settings.DisableClaudeCode != nil && *config.Settings.DisableClaudeCode
-		if named {
-			claudePolicyAnswers.Store(identity, disabled)
-		}
-		return disabled, nil
-	}
-	if ctx.Err() != nil || platformAnswered(err) {
-		return false, err
-	}
-	if disabled, ok := claudePolicyAnswers.Load(identity); named && ok {
-		return disabled.(bool), nil
-	}
-	return false, fmt.Errorf("could not reach the platform to check the organization's Claude Code policy: %w", err)
-}
-
-// platformAnswered reports whether err is the platform's own answer rather than none: a stall, a dropped connection,
-// or a failure on its side.
-func platformAnswered(err error) bool {
-	apiErr, ok := errors.AsType[*parallelworks.APIError](err)
-	return ok && apiErr.StatusCode < http.StatusInternalServerError && apiErr.StatusCode != http.StatusTooManyRequests
+	policy, err := readOrganizationPolicy(ctx, client, "Claude Code")
+	return turnedOn(policy.DisableClaudeCode), err
 }
 
 // claudeAccountConfig gives an account config that launches Claude Code only while the org and local policy allow it.

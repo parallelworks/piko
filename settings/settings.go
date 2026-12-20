@@ -45,9 +45,10 @@ const privateFilePerm os.FileMode = 0o600
 
 // CodeSettings holds configuration for the piko agent.
 type CodeSettings struct {
-	DisableClaudeCode *bool  `json:"disableClaudeCode,omitempty"`
-	ClaudeModel       string `json:"claudeModel,omitempty"`
-	AntigravityModel  string `json:"antigravityModel,omitempty"`
+	DisableClaudeCode  *bool  `json:"disableClaudeCode,omitempty"`
+	DisableAntigravity *bool  `json:"disableAntigravity,omitempty"`
+	ClaudeModel        string `json:"claudeModel,omitempty"`
+	AntigravityModel   string `json:"antigravityModel,omitempty"`
 	// Backend is the backend new sessions start on: "claude-code", "acp", or empty for native.
 	Backend       string `json:"backend,omitempty"`
 	ClaudeAccount string `json:"claudeAccount,omitempty"`

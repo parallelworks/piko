@@ -1792,7 +1792,7 @@
     },
     "/api/code/machines/{machine}/antigravity/models": {
       "get": {
-        "description": "> This is a user-centric route, so the response will always be in the context of the currently authenticated user.\n\nList Antigravity models on a machine. Uses the machine's existing Antigravity CLI login, so the models are those of the Google AI plan signed in there. A machine without the Antigravity CLI, or whose pw predates Antigravity sessions, lists none. The daemon enforces its remote start policy.",
+        "description": "> This is a user-centric route, so the response will always be in the context of the currently authenticated user.\n\nList Antigravity models on a machine. Uses the machine's existing Antigravity CLI login, so the models are those of the Google AI plan signed in there. A machine without the Antigravity CLI, or whose pw predates Antigravity sessions, lists none. Refused when the organization turns Antigravity off. The daemon enforces its remote start policy.",
         "operationId": "get-agent-machine-antigravity-models",
         "parameters": [
           {
@@ -6903,6 +6903,10 @@
         "properties": {
           "agentVersion": {
             "type": "string"
+          },
+          "antigravityAllowed": {
+            "description": "Organization policy allows Antigravity models, and the machine's pw can run them. Absent when either doesn't. Whether the Antigravity CLI is installed and signed in shows in the machine's Antigravity models.",
+            "type": "boolean"
           },
           "archiveAfterTurn": {
             "description": "The daemon can archive a session once its running turn ends.",
