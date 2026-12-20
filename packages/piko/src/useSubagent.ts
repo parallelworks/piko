@@ -55,6 +55,7 @@ export function usePwCodeSubagent({
   listed,
   usage,
   subscribe,
+  cursor,
   loadPalette,
   describeError,
   sessionLock,
@@ -79,6 +80,12 @@ export function usePwCodeSubagent({
   usage: PwCodeSubagentUsage | undefined
   /** Hands over each frame of the session's feed until the returned call: the main conversation's `subscribe`. */
   subscribe: (listener: (ev: Schemas['AgentStreamEvent']) => void) => () => void
+  /** The last frame of the feed the session has applied: the main
+   *  conversation's `cursor`. A first read of the subagent from before the
+   *  frames handed out before this view followed the feed may lack some of
+   *  them, as a read started ahead (`api.preloadSubagentDetail`) can, so it is
+   *  read again. */
+  cursor?: (() => number) | undefined
   /** The session's palette, which says what typed text is a command. */
   loadPalette: () => Promise<Schemas['AgentPalette'] | null>
   /** Words a refusal or failure for the reader. */
@@ -196,7 +203,27 @@ export function usePwCodeSubagent({
     imageUrl,
     replyApart,
   })
-  useEffect(() => subscribe(onEvent), [subscribe, onEvent])
+  const cursorRef = useRef(cursor)
+  cursorRef.current = cursor
+  // Where the feed stood when this view began to follow it; null once the first read is checked against it.
+  const followedFrom = useRef<number | null | undefined>(undefined)
+  useEffect(() => {
+    if (followedFrom.current === undefined) {
+      followedFrom.current = cursorRef.current?.() ?? null
+    }
+    return subscribe(onEvent)
+  }, [subscribe, onEvent])
+  const readAt = data?.lastSeq
+  useEffect(() => {
+    const from = followedFrom.current
+    if (readAt === undefined || from === undefined || from === null) {
+      return
+    }
+    followedFrom.current = null
+    if (readAt < from) {
+      refresh()
+    }
+  }, [readAt, refresh])
 
   const removeQueued = useCallback(
     async (id: string) => {

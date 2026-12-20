@@ -1152,6 +1152,103 @@ describe('preloadSessionDetail', () => {
   })
 })
 
+// Opened by link on a subagent, its transcript would otherwise wait for its view's code to load.
+describe('preloadSubagentDetail', () => {
+  const sub = (subId: string) => ({
+    id: subId,
+    status: 'done',
+    history: [{ kind: 'user', text: 'Map the routes' }],
+    approvals: [],
+    lastSeq: 3,
+  })
+  const subagentPath = (subId: string) =>
+    `/api/code/machines/m1/sessions/s1/subagents/${subId}`
+  const answered = (call: Call): Reply =>
+    /\/subagents\//.test(call.path)
+      ? { body: sub(call.path.split('/').at(-1) ?? '') }
+      : { body: { id: 's1', machineId: 'm1', status: 'idle', history: [] } }
+  const hanging = (call: Call) =>
+    new Promise<Reply>((_, reject) => {
+      call.signal.addEventListener('abort', () => reject(call.signal.reason))
+    })
+
+  function preloaded(answer: (call: Call) => Reply | Promise<Reply>) {
+    const { client, calls } = fakeApi(answer)
+    const api = createPwCodeApi(client)
+    const wrap = wrapper()
+    const show = (subId: string) =>
+      renderHook(() => api.useSubagentDetail('m1', 's1', subId), {
+        wrapper: wrap,
+      })
+    return { api, calls, wrap, show }
+  }
+
+  it('starts the read the subagent shows, which reads nothing itself', async () => {
+    const { api, calls, show } = preloaded(answered)
+    api.preloadSubagentDetail('m1', 's1', 'task-1')
+    await waitFor(() => expect(calls).toHaveLength(1))
+
+    const shown = show('task-1')
+    await waitFor(() =>
+      expect(shown.result.current.data).toEqual(sub('task-1'))
+    )
+    expect(calls.map(c => c.path)).toEqual([subagentPath('task-1')])
+  })
+
+  // Its view follows the session's feed before it reads, and a read started earlier would miss what the feed brought meanwhile.
+  it('reads nothing in a session already shown', async () => {
+    const { api, calls, wrap } = preloaded(answered)
+    const session = renderHook(
+      () => api.useSessionDetail('m1', 's1', undefined),
+      { wrapper: wrap }
+    )
+    await waitFor(() => expect(session.result.current.fresh).toBe(true))
+
+    api.preloadSubagentDetail('m1', 's1', 'task-1')
+    await act(async () => {})
+    expect(calls.map(c => c.path)).toEqual([
+      '/api/code/machines/m1/sessions/s1',
+    ])
+  })
+
+  it('gives up the read of a subagent opened and left before it was shown', async () => {
+    const { api, calls } = preloaded(hanging)
+    api.preloadSubagentDetail('m1', 's1', 'task-1')
+    api.preloadSubagentDetail('m1', 's1', 'task-2')
+    await waitFor(() => expect(calls).toHaveLength(2))
+    await waitFor(() => expect(calls[0]?.signal.aborted).toBe(true))
+    expect(calls[1]?.signal.aborted).toBe(false)
+  })
+
+  it('reads a subagent again once a read nothing took has ended', async () => {
+    const { api, calls, show } = preloaded(answered)
+    api.preloadSubagentDetail('m1', 's1', 'task-1')
+    await waitFor(() => expect(calls).toHaveLength(1))
+    await act(async () => {})
+
+    api.preloadSubagentDetail('m1', 's1', 'task-1')
+    await waitFor(() => expect(calls).toHaveLength(2))
+    const shown = show('task-1')
+    await waitFor(() =>
+      expect(shown.result.current.data).toEqual(sub('task-1'))
+    )
+    expect(calls).toHaveLength(2)
+  })
+
+  it('shows the refusal of the read it took over', async () => {
+    const { api, calls, show } = preloaded(() => ({
+      status: 502,
+      body: { message: 'unreachable' },
+    }))
+    api.preloadSubagentDetail('m1', 's1', 'task-1')
+    const shown = show('task-1')
+    await waitFor(() => expect(shown.result.current.error).toBeDefined())
+    expect(shown.result.current.error).toMatchObject({ message: 'unreachable' })
+    expect(shown.result.current.data).toBeUndefined()
+    expect(calls).toHaveLength(1)
+  })
+})
+
 // A reader whose connection returns is looking at the list as it stood before.
 describe('a listing that got no answer', () => {
   beforeEach(() => {

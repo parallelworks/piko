@@ -1,19 +1,23 @@
 // @vitest-environment jsdom
-import { act, waitFor } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
 import en from '../locales/en/agents.json'
 import { heldAnswers } from '../test/fakeApi'
 import { lastSocket } from '../test/fakeSocket'
 import { switcherAgent } from './agentSwitcher'
 import { promptHistory } from './useComposer'
 import {
+  describeError,
   frames,
   hostApi,
+  intlWrapper,
   machine,
+  openSession,
   openSubagent,
   opened,
   png,
   subagentDetail,
 } from '../test/sessionHost'
+import { usePwCodeSubagent } from './useSubagent'
 
 type Open = ReturnType<typeof openSubagent>
 
@@ -757,5 +761,61 @@ describe('usePwCodeSubagent', () => {
     expect(view(open).activity).toBeNull()
     act(() => lastSocket().open())
     expect(view(open).composer.locked).toBe(false)
+  })
+
+  // As a read started while the session's page was still loading can be.
+  describe('a first read from before what the feed handed out before its view followed it', () => {
+    async function followedLate(readAt: number) {
+      const host = hostApi()
+      host.state.subagent = subagentDetail({ lastSeq: readAt })
+      const main = await opened(openSession(host))
+      frames({
+        seq: 8,
+        type: 'subagent_action',
+        id: 'task-1',
+        content: 'ReadFile',
+      })
+      const { conversation } = main.hook.result.current
+      expect(conversation.cursor()).toBe(8)
+      const reads = () =>
+        host.calls.filter(c => c.method === 'GET' && c.path === sub).length
+      const before = reads()
+      const shownLate = renderHook(
+        () =>
+          usePwCodeSubagent({
+            api: host.api,
+            machine: 'm1',
+            sessionId: 's1',
+            subId: 'task-1',
+            subagent: host.api.useSubagentDetail('m1', 's1', 'task-1'),
+            listed: undefined,
+            usage: undefined,
+            subscribe: conversation.subscribe,
+            cursor: conversation.cursor,
+            loadPalette: async () => null,
+            describeError,
+            sessionLock: null,
+            onSent: () => {},
+          }),
+        { wrapper: intlWrapper() }
+      )
+      await waitFor(() =>
+        expect(shownLate.result.current.transcript).not.toBeNull()
+      )
+      return { reads: () => reads() - before }
+    }
+
+    it('reads it again', async () => {
+      const late = await followedLate(5)
+      await waitFor(() => expect(late.reads()).toBe(2))
+    })
+
+    it('reads it once when it covers them', async () => {
+      const late = await followedLate(8)
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 50))
+      })
+      expect(late.reads()).toBe(1)
+    })
   })
 })
