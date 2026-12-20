@@ -28,6 +28,8 @@ func TestCloseWithoutOutputReader(t *testing.T) {
 	_, _ = pty.Wait()
 }
 
+// Before Windows 11 24H2, Wait's ClosePseudoConsole blocks on unread output in only some closes, so
+// without Close's drain this fails in only some runs.
 func TestCloseReleasesAWaitClosingTheConsole(t *testing.T) {
 	pty := startTestPty(t, fullOutputCommand)
 	fillOutput(t, pty)
@@ -44,7 +46,7 @@ func TestCloseReleasesAWaitClosingTheConsole(t *testing.T) {
 	select {
 	case <-closed:
 	case <-time.After(time.Second):
-		t.Fatal("ConPTY shutdown waited for an output reader")
+		t.Fatal("Close stayed blocked behind Wait closing the console")
 	}
 	select {
 	case <-waited:

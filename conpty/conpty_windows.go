@@ -270,6 +270,8 @@ func (p *Pty) closeConsole() {
 	close(p.consoleClosed)
 }
 
+// Close ends the process and closes the console, returning once the console has closed, even when
+// Wait is the one closing it.
 func (p *Pty) Close() {
 	p.mu.Lock()
 	if p.closed {
