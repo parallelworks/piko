@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/parallelworks/piko"
-	"github.com/parallelworks/piko/agents"
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/host"
 	"github.com/spf13/cobra"
@@ -29,7 +28,7 @@ func configureRoot() *cobra.Command {
 	contextName := root.PersistentFlags().String("context", "", "ACTIVATE context to use instead of PW_CONTEXT or the current context")
 	platformHost := root.PersistentFlags().String("platform-host", "", "ACTIVATE host to use instead of PW_PLATFORM_HOST or the context's server")
 	host.Set(standalone{newPlatform(contextName, platformHost)})
-	root.AddCommand(agents.Cmd, piko.NewPromptSecretCmd())
+	root.AddCommand(piko.AgentsCmd, piko.NewPromptSecretCmd())
 
 	format := root.Flags().String("version", "", "Print version information (release or json)")
 	root.Flags().Lookup("version").NoOptDefVal = "release"

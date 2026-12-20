@@ -31,11 +31,11 @@ import (
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/process"
 	"github.com/parallelworks/piko/internal/textutil"
+	"github.com/parallelworks/piko/internal/tui"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 	"github.com/parallelworks/piko/templates"
-	"github.com/parallelworks/piko/tui"
 	parallelworks "github.com/parallelworks/sdk/go/v8" //nolint:revive // needed for ChatMessage type
 	"github.com/spf13/cobra"
 	"golang.org/x/term"

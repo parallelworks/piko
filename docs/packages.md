@@ -6,21 +6,22 @@ embedding program, look in [`host`](../host) first.
 
 ## Module-root API
 
-The root package exposes three entry points for embedding Piko:
+The root package exposes four entry points for embedding Piko:
 
 - `piko.Cmd` is the `*cobra.Command` for the Piko CLI.
+- `piko.AgentsCmd` is the `*cobra.Command` that browses and manages Piko sessions on this machine.
 - `piko.NewPromptSecretCmd` creates the hidden credential prompt command for the TUI.
 - `piko.ApiErrorMessage` extracts a user-facing message from an API error.
 
 The application and its tests live in [`internal/piko`](../internal/piko).
-The public [`agents`](../agents) package exposes `agents.Cmd` and calls `internal/piko` directly.
+[`internal/agents`](../internal/agents) implements `piko.AgentsCmd` and calls `internal/piko` directly.
 
 ## Where to start
 
 | Change | Entry points |
 | --- | --- |
 | File content search | [`tools_grep.go`](../internal/piko/tools_grep.go) selects allowed paths and runs ripgrep. [`internal/grep`](../internal/grep) decodes ripgrep results and searches approved files in Go. |
-| Standalone command and host setup | [`cmd/piko`](../cmd/piko) configures `piko.Cmd`, installs a `host.Host` and adds [`agents.Cmd`](../agents). Keep standalone-only flags and overrides here. [`command.go`](../internal/piko/command.go) drives unattended prompts; [`internal/oneshot`](../internal/oneshot) manages waits on background work between goal turns. |
+| Standalone command and host setup | [`cmd/piko`](../cmd/piko) configures `piko.Cmd`, installs a `host.Host` and adds [`piko.AgentsCmd`](../internal/agents). Keep standalone-only flags and overrides here. [`command.go`](../internal/piko/command.go) drives unattended prompts; [`internal/oneshot`](../internal/oneshot) manages waits on background work between goal turns. |
 | Skill metadata | [`skills.go`](../internal/piko/skills.go) discovers skills and sanitizes fields. [`internal/skillmeta`](../internal/skillmeta) decodes and validates YAML frontmatter and parses lists for skills and custom commands. |
 | Input history | [`client_runner.go`](../internal/piko/client_runner.go) selects the current workspace for input recall. [`internal/inputhistory`](../internal/inputhistory) reads, appends and compacts local prompt history. |
 | Settings paths and JSON persistence | [`internal/configdirs`](../internal/configdirs) resolves the vendor-neutral user settings path. [`internal/jsonkeep`](../internal/jsonkeep) preserves unknown JSON fields when settings and session headers are saved. |
@@ -28,7 +29,7 @@ The public [`agents`](../agents) package exposes `agents.Cmd` and calls `interna
 | Streaming tool calls | [`stream.go`](../internal/piko/stream.go) handles provider events and dispatches calls. [`internal/toolcalls`](../internal/toolcalls) assembles argument fragments and reports ready calls in order. |
 | Daemon and session lifecycle | [`server.go`](../internal/piko/server.go) owns live sessions and queues; [`session.go`](../internal/piko/session.go) defines saved session data. [`internal/hostkey`](../internal/hostkey) resolves stable machine keys for daemon state and session leases. |
 | Pull request links and states | [`internal/prdetect`](../internal/prdetect) matches Bash commands to the pull or merge request URLs they print. [`internal/prstatus`](../internal/prstatus) looks up, caches and refreshes states via `gh` or `glab`. [`pull_request.go`](../internal/piko/pull_request.go) records links and shares state changes across sessions. |
-| Client/server protocol | [`serverapi`](../serverapi) defines wire types shared by the daemon and [`tui`](../tui) without importing the agent. Check the [npm client](../packages/piko/CONTRIBUTING.md) for corresponding types and reducers. |
+| Client/server protocol | [`serverapi`](../serverapi) defines wire types shared by the daemon and [`internal/tui`](../internal/tui) without importing the agent. Check the [npm client](../packages/piko/CONTRIBUTING.md) for corresponding types and reducers. |
 | Workspace diffs | [`workspace_diff.go`](../internal/piko/workspace_diff.go) reads checkpoints, Git and files on disk. [`internal/filediff`](../internal/filediff) compares file versions, builds hunks and limits the file list. |
 | Git indexes | [`internal/gitindex`](../internal/gitindex) reads indexed submodule paths for the repository guard and finds split-index links for the read-only Git view. |
 | Scheduled prompts | [`cron.go`](../internal/piko/cron.go) owns the scheduler and saved jobs. [`internal/cronspec`](../internal/cronspec) parses expressions and calculates times. |
@@ -36,9 +37,9 @@ The public [`agents`](../agents) package exposes `agents.Cmd` and calls `interna
 ## Compatibility checklist
 
 - Preserve the embedding API and the import paths and signatures that Core uses.
-  Core imports the root package and `agents`, `appdirs`, `conpty`, `exitstatus`, `host`,
-  `ossandbox`, `owngit`, `podsources`, `problems`, `procgroup`, `serverapi`, `settings`, `tui`
-  and `tunnel`. Core's development tooling also builds `./internal/fakeclaude/claude`.
+  Core imports the root package and `appdirs`, `conpty`, `exitstatus`, `host`, `ossandbox`,
+  `owngit`, `podsources`, `problems`, `procgroup`, `serverapi`, `settings` and `tunnel`.
+  Core's development tooling also builds `./internal/fakeclaude/claude`.
 - Check both ways of running the CLI when changing command names, flags, defaults, or exit
   behavior. The standalone target is `./cmd/piko`; `pw` registers commands directly.
 - Preserve the docs generator's linker setting, `-X github.com/parallelworks/piko/templates.generatingDocs=true`.

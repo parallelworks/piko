@@ -6,8 +6,8 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/internal/tui"
 	"github.com/parallelworks/piko/serverapi"
-	"github.com/parallelworks/piko/tui"
 )
 
 var pwFollowInterval = 500 * time.Millisecond

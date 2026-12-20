@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/parallelworks/piko/internal/tui"
 	"github.com/parallelworks/piko/serverapi"
-	"github.com/parallelworks/piko/tui"
 )
 
 var (
