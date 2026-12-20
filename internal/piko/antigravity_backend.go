@@ -30,6 +30,11 @@ func (antigravityBackend) require(context.Context, *parallelworks.Client) error 
 	return antigravity.Installed("")
 }
 
+// antigravityInstalled reports whether this computer has agy, without which it offers no Antigravity models.
+func antigravityInstalled() bool { return antigravity.Installed("") == nil }
+
+const msgAntigravitySignInRequired = "The Antigravity CLI is not signed in on this computer. Run agy login in a terminal there, then try again."
+
 func antigravityUnsupported(feature string) error {
 	return invalid(problems.CommandUnavailable, "%s is not supported in Antigravity sessions yet", feature)
 }
@@ -130,12 +135,12 @@ func (antigravityBackend) registerRoutes(s *appServer, api huma.API, _ chi.Route
 			return nil, mapSessionErr(errRemoteStartOff)
 		}
 		// A computer without agy offers no Antigravity models, which a picker shows as no group rather than an error.
-		if antigravity.Installed("") != nil {
+		if !antigravityInstalled() {
 			return &output{Body: []parallelworks.ModelEntry{}}, nil
 		}
 		models, err := antigravityModels.load(ctx, in.Refresh)
 		if backend.IsSignInRequired(err) {
-			return nil, problems.AntigravitySignInRequired.New(err.Error()).WithCause(err)
+			return nil, problems.AntigravitySignInRequired.New(msgAntigravitySignInRequired).WithCause(err)
 		}
 		if err != nil {
 			return nil, err

@@ -36,10 +36,9 @@ func realAntigravitySession(t *testing.T) (*clientTestRig, *liveSession) {
 
 func lastReply(t *testing.T, ls *liveSession) string {
 	t.Helper()
-	messages := nonSystemMessages(ls.agent.snapshotMessages())
-	for i := len(messages) - 1; i >= 0; i-- {
-		if messages[i].Role == "assistant" && strings.TrimSpace(contentText(messages[i].Content)) != "" {
-			return contentText(messages[i].Content)
+	for _, m := range slices.Backward(nonSystemMessages(ls.agent.snapshotMessages())) {
+		if m.Role == "assistant" && strings.TrimSpace(contentText(m.Content)) != "" {
+			return contentText(m.Content)
 		}
 	}
 	return ""

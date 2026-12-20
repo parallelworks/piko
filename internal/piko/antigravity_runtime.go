@@ -83,7 +83,8 @@ func removeAntigravityHome(sessionID string) error {
 	return os.RemoveAll(dir)
 }
 
-func (a *Agent) antigravityRuntime() (*antigravityRuntime, error) {
+// antigravityRuntime is the session's runtime, made on its first turn; it outlives ctx, keeping only its values.
+func (a *Agent) antigravityRuntime(ctx context.Context) (*antigravityRuntime, error) {
 	a.antigravityMu.Lock()
 	defer a.antigravityMu.Unlock()
 	if a.antigravity != nil {
@@ -93,7 +94,7 @@ func (a *Agent) antigravityRuntime() (*antigravityRuntime, error) {
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	rt := &antigravityRuntime{home: home, temporary: temporary, ctx: ctx, cancel: cancel}
 	if data, err := os.ReadFile(rt.statePath()); err == nil {
 		_ = json.Unmarshal(data, &rt.state)
@@ -330,14 +331,14 @@ func (rt *antigravityRuntime) settle(ctx context.Context, digest string, clean b
 			saved.ID = checkpoint.ID
 			rt.state.Checkpoints = slices.DeleteFunc(rt.state.Checkpoints, func(c antigravityConversation) bool {
 				if c.Digest == digest {
-					_ = rt.home.Forget(c.ID)
+					rt.forget(c.ID)
 					return true
 				}
 				return false
 			})
 			rt.state.Checkpoints = append(rt.state.Checkpoints, saved)
 			for len(rt.state.Checkpoints) > antigravityCheckpointLimit {
-				_ = rt.home.Forget(rt.state.Checkpoints[0].ID)
+				rt.forget(rt.state.Checkpoints[0].ID)
 				rt.state.Checkpoints = rt.state.Checkpoints[1:]
 			}
 		}

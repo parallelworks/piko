@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -316,6 +315,49 @@ func TestAntigravitySignedOutAsksToSignIn(t *testing.T) {
 	}
 }
 
+func TestAntigravityContextIsWhatAgyReportsTheConversationTakes(t *testing.T) {
+	installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "read the notes", Steps: []fakeagy.Step{
+		{Call: "ReadFile", Args: json.RawMessage(`{"path":"notes.txt"}`)},
+		{Say: "done"},
+	}}}})
+	rig := newClientTestRig(t)
+	if err := os.WriteFile(filepath.Join(rig.ws, "notes.txt"), []byte("notes\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ls := newAntigravitySession(t, rig, "accept-edits")
+	if msg := turnError(runAntigravityTurn(t, ls, "please read the notes")); msg != "" {
+		t.Fatalf("turn failed: %s", msg)
+	}
+	if used := ls.agent.usage.LiveContextTokens(); used != fakeagy.ContextUsed {
+		t.Fatalf("live context = %d, want the %d agy reported", used, fakeagy.ContextUsed)
+	}
+}
+
+func TestAntigravityTurnStopsAtTheStepLimit(t *testing.T) {
+	log := installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "keep going", Steps: []fakeagy.Step{
+		{Say: "one"},
+		{Call: "ReadFile", Args: json.RawMessage(`{"path":"notes.txt"}`)},
+		{Say: "two"},
+		{Wait: true},
+	}}}})
+	rig := newClientTestRig(t)
+	if err := os.WriteFile(filepath.Join(rig.ws, "notes.txt"), []byte("notes\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ls := newAntigravitySession(t, rig, "accept-edits")
+	ls.agent.maxTurns = 1
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	for range ls.agent.RunTurnStreaming(ctx, "keep going") {
+	}
+	if ctx.Err() != nil || !ls.agent.turnHitLimit {
+		t.Fatalf("the turn ran past its step limit: ctx=%v hit=%v", ctx.Err(), ls.agent.turnHitLimit)
+	}
+	if len(agyEntries(agyLog(t, log), "session/cancel")) != 1 {
+		t.Fatal("agy's turn was not cancelled at the step limit")
+	}
+}
+
 func TestAntigravityDigestsNameEachPrefix(t *testing.T) {
 	messages := []parallelworks.ChatMessage{{Role: "system", Content: "s"}, {Role: "user", Content: "a"}, {Role: "assistant", Content: "b"}}
 	digests := antigravityDigests(messages)
@@ -336,7 +378,7 @@ func TestAntigravityArgsLeaveOutAgysSummary(t *testing.T) {
 func TestAntigravityMissedCapsLongParts(t *testing.T) {
 	text := antigravityMissed([]parallelworks.ChatMessage{{Role: "tool", Content: strings.Repeat("x", antigravityMissedLimit+10), ToolCallID: new("c1")}})
 	if !strings.Contains(text, "[10 more bytes left out]") || !strings.Contains(text, `<tool_result id="c1">`) {
-		t.Fatalf("missed = %s", fmt.Sprint(len(text)))
+		t.Fatalf("missed text is %d bytes", len(text))
 	}
 }
 
@@ -506,7 +548,7 @@ func TestAntigravitySendNowLeavesARunningToolCallToItsOwnHandling(t *testing.T) 
 			result = contentText(m.Content)
 		}
 	}
-	if strings.Contains(result, "canceled") || !(strings.Contains(result, "finished") || strings.Contains(result, "Still running")) {
+	if strings.Contains(result, "canceled") || !strings.Contains(result, "finished") && !strings.Contains(result, "Still running") {
 		t.Fatalf("the running call was cut: %q", result)
 	}
 	prompts := agyTurnPrompts(agyLog(t, log))
@@ -555,5 +597,34 @@ func TestAntigravityContentNotesAnImageAgyCantTake(t *testing.T) {
 	}
 	if len(blocks) != 2 || blocks[1].Image == nil || blocks[1].Image.MimeType != "image/png" {
 		t.Fatalf("blocks = %+v", blocks)
+	}
+}
+
+func TestAntigravityTurnCompactsAndStartsAgyOverFromTheSummary(t *testing.T) {
+	log := installAgyTestBinary(t, fakeagy.Script{})
+	ls := newAntigravitySession(t, newClientTestRig(t), "accept-edits")
+	a := ls.agent
+	runAntigravityTurn(t, ls, "first")
+	for _, message := range dropLeadingSystem(compactTestMessages(strings.Repeat("accepted-history-marker ", 300), 14)) {
+		a.appendMessage(message)
+	}
+	a.compactAt = 1_000
+	var notices strings.Builder
+	a.onNotice = func(s string) { notices.WriteString(s) }
+	if _, err := a.RunTurn(t.Context(), "continue the accepted task"); err != nil {
+		t.Fatal(err)
+	}
+	if !a.Compacted() {
+		t.Fatalf("the turn did not compact; notices = %q", notices.String())
+	}
+	entries := agyLog(t, log)
+	sessions := agyTurnSessions(entries)
+	prompts := agyTurnPrompts(entries)
+	if len(sessions) != 2 || len(prompts) != 2 || prompts[1].Session != sessions[1].Session {
+		t.Fatalf("the turn after compaction did not start agy over: sessions=%+v prompts=%+v", sessions, prompts)
+	}
+	summary := contentText(dropLeadingSystem(a.snapshotMessages())[0].Content)
+	if !strings.HasSuffix(prompts[1].Prompt, "continue the accepted task") || !strings.Contains(prompts[1].Prompt, summary) {
+		t.Fatalf("the new conversation did not start from the summary: %q", prompts[1].Prompt)
 	}
 }

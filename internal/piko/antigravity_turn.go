@@ -23,6 +23,9 @@ const antigravityToolInstructions = "piko's tools are functions named " + antigr
 // errAntigravityToolEnded cuts a turn one of its tool calls ended, as one that asks the user something does.
 var errAntigravityToolEnded = errors.New("a tool call ended the turn")
 
+// errAntigravityStepLimit cuts a turn whose replies went past the session's step limit.
+var errAntigravityStepLimit = errors.New("Antigravity went past the step limit")
+
 // antigravityClaimWait is how long a tool call waits for agy to announce it, which comes on another connection.
 const antigravityClaimWait = 2 * time.Second
 
@@ -72,6 +75,15 @@ func (a *Agent) runAntigravityTurn(ctx context.Context, prompt string, pastes []
 	if prepared.continuation && delivered == 0 && !resumedTurn(ctx) {
 		return "", nil
 	}
+	// A compacted history no longer starts with what agy holds, so the next exchange starts agy over from the summary.
+	compaction := new(claudeCompaction)
+	pendingTokens := int64(0)
+	if !prepared.continuation {
+		pendingTokens = estimateMessagesTokens([]parallelworks.ChatMessage{prepared.message})
+	}
+	if _, err := compaction.beforeInput(ctx, a, &prepared, pendingTokens, false, emit); err != nil {
+		return "", err
+	}
 	var userMessage *parallelworks.ChatMessage
 	if !prepared.continuation {
 		if a.depth == 0 {
@@ -81,9 +93,12 @@ func (a *Agent) runAntigravityTurn(ctx context.Context, prompt string, pastes []
 		a.namePlanFile(ctx, displayText(prompt, pastes))
 	}
 	var output strings.Builder
-	for {
+	for exchange := 0; ; exchange++ {
 		if reason := a.stopAtTokenBudget(work, emit); reason != "" {
 			return reason, ctx.Err()
+		}
+		if exchange > 0 {
+			compaction.maybe(ctx, a, 0, false, emit)
 		}
 		if work.finalizing() {
 			a.turnHitLimit = true
@@ -91,6 +106,7 @@ func (a *Agent) runAntigravityTurn(ctx context.Context, prompt string, pastes []
 			return output.String(), nil
 		}
 		text, again, err := a.runAntigravityExchange(ctx, work, userMessage, emit)
+		a.iterations = work.stepCount()
 		output.WriteString(text)
 		if err != nil {
 			if ctx.Err() == nil {
@@ -108,7 +124,7 @@ func (a *Agent) runAntigravityTurn(ctx context.Context, prompt string, pastes []
 
 // runAntigravityExchange runs one prompt in agy, in the conversation holding the most of pw's history, after what it hasn't seen. again asks for another exchange, for messages the user sent to replace the reply.
 func (a *Agent) runAntigravityExchange(ctx context.Context, work *turnWork, userMessage *parallelworks.ChatMessage, emit turnEmitter) (string, bool, error) {
-	rt, err := a.antigravityRuntime()
+	rt, err := a.antigravityRuntime(ctx)
 	if err != nil {
 		return "", false, err
 	}
@@ -148,7 +164,7 @@ func (a *Agent) runAntigravityExchange(ctx context.Context, work *turnWork, user
 	toolCtx, withdrawTools := context.WithCancelCause(ctx)
 	defer withdrawTools(nil)
 	turn := &antigravityTurn{a: a, rt: rt, ctx: runCtx, toolCtx: toolCtx, cut: cutRun, work: work, emit: emit, model: a.Model(),
-		showTask: a.parentRoot != nil || !a.hasSubagentEventSurface(), changed: make(chan struct{}), calls: map[string]*antigravityCall{}}
+		showTask: a.parentRoot != nil || !a.hasSubagentEventSurface(), sequence: newClaudeCallOrder(), changed: make(chan struct{}), calls: map[string]*antigravityCall{}}
 	if userMessage != nil {
 		a.keepPrompt(*userMessage, emit)
 	}
@@ -169,15 +185,23 @@ func (a *Agent) runAntigravityExchange(ctx context.Context, work *turnWork, user
 	turn.waitTools(antigravityToolWithdrawWait)
 	toolEnded := errors.Is(cause, errAntigravityToolEnded) && ctx.Err() == nil
 	sentNow := errors.Is(cause, errSentNow) && ctx.Err() == nil
-	if toolEnded || sentNow {
+	stepLimit := errors.Is(cause, errAntigravityStepLimit) && ctx.Err() == nil
+	cut := toolEnded || sentNow || stepLimit
+	if cut {
 		err = nil
 	}
-	if err == nil && !toolEnded && !sentNow && resp.StopReason == acp.StopReasonCancelled {
+	if err == nil && !cut && resp.StopReason == acp.StopReasonCancelled {
 		err = errors.New("Antigravity cancelled the turn on its own")
 	}
 	turn.finish(err != nil && ctx.Err() == nil)
-	a.usageRecorder(ctx, "conversation").record(turn.model, StreamResult{Content: turn.output.String(), Usage: antigravityUsage(resp.Usage), Err: err}, nil, nil)
-	clean := err == nil && !toolEnded && !sentNow && resp.StopReason == acp.StopReasonEndTurn
+	// agy's usage sums every request of its turn, so the context the conversation takes comes from its usage updates.
+	recorder := a.usageRecorder(ctx, "conversation")
+	recorder.preserveLive = true
+	recorder.record(turn.model, StreamResult{Content: turn.output.String(), Usage: antigravityUsage(resp.Usage), Err: err}, nil, nil)
+	if !turn.reportedContext() {
+		a.usage.SetLiveContextEstimate(a.liveContextEstimate(systemPrompt))
+	}
+	clean := err == nil && !cut && resp.StopReason == acp.StopReasonEndTurn
 	history := nonSystemMessages(a.snapshotMessages())
 	digests := antigravityDigests(history)
 	settleCtx, cancelSettle := context.WithTimeout(context.WithoutCancel(ctx), antigravitySettleTimeout)
@@ -191,7 +215,8 @@ func (a *Agent) runAntigravityExchange(ctx context.Context, work *turnWork, user
 	case acp.StopReasonMaxTurnRequests:
 		emit.notice("\n*Antigravity stopped the turn at its request limit.*\n")
 	}
-	again := false
+	// Past the step limit, the next exchange is the one that reports it.
+	again := stepLimit
 	if sentNow {
 		if notes := a.takePendingNotes(); len(notes) > 0 {
 			a.deliverBetweenRequests(notes, emit)
@@ -301,6 +326,8 @@ type antigravityTurn struct {
 	emit     turnEmitter
 	model    string
 	showTask bool
+	// sequence holds a call that can't overlap others until the calls that arrived before it end, as agy runs calls it reads as read-only side by side.
+	sequence *claudeCallOrder
 
 	// parkMu guards how send now cuts the reply, which only a reply with no piko tool call running parks.
 	parkMu   sync.Mutex
@@ -316,6 +343,14 @@ type antigravityTurn struct {
 	replies []*antigravityReply
 	output  strings.Builder
 	warned  map[string]bool
+	// live reports agy telling how much of the context the conversation takes.
+	live bool
+}
+
+func (t *antigravityTurn) reportedContext() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.live
 }
 
 type antigravityCall struct {
@@ -418,7 +453,9 @@ func (t *antigravityTurn) openReplyLocked() *antigravityReply {
 	}
 	reply := &antigravityReply{}
 	t.replies = append(t.replies, reply)
-	t.work.nextStep()
+	if _, over := t.work.nextStep(); over {
+		t.cut(errAntigravityStepLimit)
+	}
 	return reply
 }
 
@@ -450,6 +487,12 @@ func (t *antigravityTurn) update(u acp.SessionUpdate) {
 		}
 	case u.UsageUpdate != nil:
 		t.a.setAntigravityContextWindow(t.model, u.UsageUpdate.Size)
+		if used := u.UsageUpdate.Used; used > 0 {
+			t.a.usage.SetLiveContext(used, false)
+			t.mu.Lock()
+			t.live = true
+			t.mu.Unlock()
+		}
 	}
 }
 
@@ -579,7 +622,12 @@ func (t *antigravityTurn) execute(name string, input json.RawMessage) bridgetool
 	case name == "Task":
 		outcome = t.a.executeTaskCall(withSendNowSlot(t.toolCtx, t.a), tc)
 	default:
-		outcome = t.a.executeRecovered(withSendNowSlot(t.toolCtx, t.a), tc)
+		if waited := t.sequence.wait(t.toolCtx, call.id, t.a.currentTools().concurrentCall(name, input)); waited != nil {
+			outcome = toolCallOutcome{text: toolErrorText(t.toolCtx, name, waited), isError: true}
+		} else {
+			outcome = t.a.executeRecovered(withSendNowSlot(t.toolCtx, t.a), tc)
+		}
+		t.sequence.finish(call.id)
 	}
 	t.mu.Lock()
 	call.outcome = &outcome

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import type { PwCodeApiError, Schemas } from './apiClient'
 import type { PwCodeApi } from './createPwCodeApi'
 
@@ -52,7 +52,8 @@ export interface PwCodeAntigravityCatalog {
 }
 
 /** The machine's Antigravity models for a model picker, read once the picker
- *  opens or a session could start on one. */
+ *  opens or a session could start on one. While a refresh reads them again,
+ *  the machine's last list stays, so the group doesn't vanish meanwhile. */
 export function useAntigravityCatalog(
   api: Pick<PwCodeApi, 'useAntigravityModels'>,
   {
@@ -74,10 +75,19 @@ export function useAntigravityCatalog(
     canStart && (requested || open || isAntigravityModel(model)),
     forceRefresh
   )
+  const kept = useRef<{
+    machine: string
+    models: Schemas['AgentAntigravityModel'][]
+  }>(undefined)
+  if (list.data) {
+    kept.current = { machine, models: list.data }
+  }
   // A platform that predates the route answers not_found, which means no Antigravity models rather than a failure.
   const error = list.error?.code === 'not_found' ? undefined : list.error
   return {
-    models: list.data ?? [],
+    models:
+      list.data ??
+      (kept.current?.machine === machine ? kept.current.models : []),
     error,
     isLoading: list.isLoading,
     request: () => setRequested(true),

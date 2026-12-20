@@ -96,6 +96,9 @@ func ReadLog(path string) ([]Entry, error) {
 // Models are the models the fake offers, each with two thinking levels.
 var Models = []string{"fake-pro", "fake-flash"}
 
+// ContextUsed is how many tokens the fake reports a conversation takes of its context, which no turn's usage adds up to.
+const ContextUsed = 4321
+
 // Main runs `agy acp --gemini-dir <dir> --agent <name>` on stdio.
 func Main(ctx context.Context) {
 	flags := flag.NewFlagSet("agy", flag.ExitOnError)
@@ -106,7 +109,7 @@ func Main(ctx context.Context) {
 		os.Exit(2)
 	}
 	_ = flags.Parse(os.Args[2:])
-	f := &fake{dir: *dir, sessions: map[string]*session{}}
+	f := &fake{dir: *dir, env: environ(), sessions: map[string]*session{}}
 	f.conn = acp.NewAgentSideConnection(f, os.Stdout, os.Stdin)
 	select {
 	case <-f.conn.Done():
@@ -115,7 +118,9 @@ func Main(ctx context.Context) {
 }
 
 type fake struct {
-	dir      string
+	dir string
+	// env is the environment the fake started with.
+	env      map[string]string
 	conn     *acp.AgentSideConnection
 	mu       sync.Mutex
 	sessions map[string]*session
@@ -129,7 +134,7 @@ type session struct {
 }
 
 func (f *fake) log(entry Entry) {
-	path := os.Getenv(LogEnv)
+	path := f.env[LogEnv]
 	if path == "" {
 		return
 	}
@@ -155,7 +160,7 @@ func (f *fake) system() string {
 }
 
 func (f *fake) start(id string) (acp.SessionId, error) {
-	if os.Getenv(SignedOutEnv) == "1" {
+	if f.env[SignedOutEnv] == "1" {
 		return "", acp.NewAuthRequired(nil)
 	}
 	if err := os.MkdirAll(filepath.Dir(f.conversationPath(id)), 0o700); err != nil {
@@ -313,7 +318,7 @@ func (f *fake) Prompt(ctx context.Context, req acp.PromptRequest) (acp.PromptRes
 	update := func(u acp.SessionUpdate) {
 		_ = f.conn.SessionUpdate(ctx, acp.SessionNotification{SessionId: req.SessionId, Update: u})
 	}
-	update(acp.SessionUpdate{UsageUpdate: &acp.SessionUsageUpdate{SessionUpdate: "usage_update", Size: 500000}})
+	update(acp.SessionUpdate{UsageUpdate: &acp.SessionUsageUpdate{SessionUpdate: "usage_update", Size: 500000, Used: ContextUsed}})
 	for n, step := range steps {
 		switch {
 		case step.Say != "":
@@ -340,7 +345,7 @@ func (f *fake) Prompt(ctx context.Context, req acp.PromptRequest) (acp.PromptRes
 }
 
 func (f *fake) steps(message string) ([]Step, error) {
-	path := os.Getenv(ScriptEnv)
+	path := f.env[ScriptEnv]
 	if path == "" {
 		return []Step{{Say: "ok"}}, nil
 	}
@@ -427,6 +432,15 @@ func (f *fake) call(ctx context.Context, sessionID string, n int, step Step, upd
 			Status: acp.PatchSet(status), Content: acp.PatchSet([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock(joined))})}})
 	}
 	return joined, nil
+}
+
+func environ() map[string]string {
+	env := map[string]string{}
+	for _, entry := range os.Environ() {
+		name, value, _ := strings.Cut(entry, "=")
+		env[name] = value
+	}
+	return env
 }
 
 type headerTransport map[string]string

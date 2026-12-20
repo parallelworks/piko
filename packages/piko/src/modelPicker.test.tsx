@@ -395,6 +395,29 @@ describe('useModelPicker', () => {
     expect(pickModel).toHaveBeenCalledExactlyOnceWith(neon.id)
   })
 
+  it('keeps the Antigravity models while a refresh reads them again', async () => {
+    const neon = { id: 'acp/antigravity/gemini-4-neon', name: 'Gemini Neon' }
+    const { result, calls } = renderPicker({ open: true }, [neon])
+    const group = () =>
+      result.current.entries.find(
+        e => e.label === 'Antigravity (Google AI plan)'
+      )
+    await waitFor(() => expect(group()).toBeDefined())
+    act(() => result.current.pick('refresh'))
+    expect(group()).toMatchObject({
+      description: 'Loading Antigravity models…',
+      items: [{ value: neon.id }],
+    })
+    await waitFor(() =>
+      expect(
+        calls.filter(
+          c => c.path === antigravityModels && c.query['refresh'] === 'true'
+        )
+      ).toHaveLength(1)
+    )
+    await waitFor(() => expect(group()?.description).toBeUndefined())
+  })
+
   it('leaves out the Antigravity group where the machine lists none', async () => {
     const { result, calls } = renderPicker({ open: true }, [])
     await waitFor(() =>

@@ -23,7 +23,12 @@ import {
   splitMachines,
 } from './machine'
 import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
-import { canRunModel, isClaudeModel, runsClaude } from './models'
+import {
+  canRunModel,
+  isAntigravityModel,
+  isClaudeModel,
+  runsClaude,
+} from './models'
 import { startWireMode, wirePermissionModes } from './permissions'
 import { type PwCodeSandboxTarget, sandboxTargetKey } from './sandboxes'
 import {
@@ -341,6 +346,7 @@ type StartApi = Pick<
   PwCodeApi,
   | 'useClaudeModels'
   | 'useClaudeAccountNames'
+  | 'useAntigravityModels'
   | 'createSession'
   | 'sendMessage'
   | 'runSlashAction'
@@ -379,7 +385,7 @@ function useRememberedAccount(
 
 // A chat handed off carries on with the model it was talking to.
 function useRememberedModel(
-  api: Pick<StartApi, 'useClaudeModels'>,
+  api: Pick<StartApi, 'useClaudeModels' | 'useAntigravityModels'>,
   machine: ClaudeMachine | undefined,
   account: string | undefined,
   last: PwCodeLastModel,
@@ -394,11 +400,21 @@ function useRememberedModel(
     account,
     claudeReady && !handedOff && isClaudeModel(last.model)
   )
+  const antigravity = api.useAntigravityModels(
+    machine?.id ?? '',
+    !handedOff && isAntigravityModel(last.model)
+  )
+  // A platform that predates the route answers not_found; the machine runs none it can check.
+  const antigravityModels =
+    antigravity.error?.code === 'not_found'
+      ? []
+      : (antigravity.data ?? undefined)
   const runs = canRunModel(
     last.model,
     claudeReady,
     platformModels,
-    claudeModels.data ?? undefined
+    claudeModels.data ?? undefined,
+    antigravityModels
   )
   return runs && !handedOff ? last : null
 }
@@ -436,7 +452,10 @@ export function startTarget(
  *  it, else on the host's selected one, and on the account saved for the
  *  machine where the machine still lists it. */
 export function useStartModel(
-  api: Pick<StartApi, 'useClaudeModels' | 'useClaudeAccountNames'>,
+  api: Pick<
+    StartApi,
+    'useClaudeModels' | 'useClaudeAccountNames' | 'useAntigravityModels'
+  >,
   {
     machine,
     target = machine?.id,

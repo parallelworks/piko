@@ -46,16 +46,14 @@ type Process struct {
 	Agent string
 	// Images reports agy taking images in a prompt.
 	Images bool
-
-	watchMu sync.Mutex
-	// unwatch stops shutting agy down with the context Start took.
-	unwatch func() bool
 }
 
 // Start runs agy and agrees the protocol with it; the process lasts until Shutdown or ctx ends.
 func Start(ctx context.Context, cfg Config) (*Process, error) {
 	binary := executable(cmp.Or(cfg.Binary, Binary))
-	cmd := exec.Command(binary, "acp", "--gemini-dir", string(cfg.Home), "--agent", agentName)
+	cmd := exec.CommandContext(ctx, binary, "acp", "--gemini-dir", string(cfg.Home), "--agent", agentName)
+	cmd.Cancel = func() error { return procgroup.Interrupt(cmd) }
+	cmd.WaitDelay = 2 * time.Second
 	cmd.Dir = cfg.Home.Workspace()
 	env := cfg.Env
 	if env == nil {
@@ -88,8 +86,6 @@ func Start(ctx context.Context, cfg Config) (*Process, error) {
 	}()
 	p.conn = acp.NewClientSideConnection(p.client, stdin, stdout)
 	p.conn.SetLogger(slog.New(slog.DiscardHandler))
-	stop := context.AfterFunc(ctx, p.Shutdown)
-	defer stop()
 	startCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	init, err := p.conn.Initialize(startCtx, acp.InitializeRequest{
@@ -113,10 +109,6 @@ func Start(ctx context.Context, cfg Config) (*Process, error) {
 		p.Agent = init.AgentInfo.Version
 	}
 	p.Images = init.AgentCapabilities.PromptCapabilities.Image
-	stop()
-	p.watchMu.Lock()
-	p.unwatch = context.AfterFunc(ctx, p.Shutdown)
-	p.watchMu.Unlock()
 	return p, nil
 }
 
@@ -150,11 +142,6 @@ func executable(name string) string {
 func (p *Process) Exited() <-chan struct{} { return p.exited }
 
 func (p *Process) Shutdown() {
-	p.watchMu.Lock()
-	if p.unwatch != nil {
-		p.unwatch()
-	}
-	p.watchMu.Unlock()
 	select {
 	case <-p.exited:
 		return
@@ -243,6 +230,10 @@ const cancelGrace = 5 * time.Second
 
 // Prompt runs one turn, handing each of the session's updates to update until it ends. When ctx ends, it asks agy to stop the turn and returns ctx's cause; an agy that hasn't stopped after cancelGrace is shut down, so the turn's tool calls can't reach a later one.
 func (p *Process) Prompt(ctx context.Context, id string, prompt []acp.ContentBlock, update func(acp.SessionUpdate)) (acp.PromptResponse, error) {
+	// A cancel sent before the prompt reaches no turn, so agy would run it to the end.
+	if ctx.Err() != nil {
+		return acp.PromptResponse{StopReason: acp.StopReasonCancelled}, context.Cause(ctx)
+	}
 	p.client.listen(id, update)
 	defer p.client.listen(id, nil)
 	callCtx, cancelCall := context.WithCancel(context.WithoutCancel(ctx))

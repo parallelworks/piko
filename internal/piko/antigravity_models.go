@@ -36,57 +36,55 @@ const antigravityModelTTL = 5 * time.Minute
 const antigravityFailureTTL = 15 * time.Second
 
 func (c *antigravityModelCache) load(ctx context.Context, refresh bool) ([]parallelworks.ModelEntry, error) {
-	for {
-		c.mu.Lock()
-		if !refresh && time.Now().Before(c.expires) {
-			models := slices.Clone(c.models)
-			c.mu.Unlock()
-			return models, nil
-		}
-		if !refresh && c.err != nil && time.Now().Before(c.failed) {
-			err := c.err
-			c.mu.Unlock()
-			return nil, err
-		}
-		if fetch := c.fetch; fetch != nil {
-			c.mu.Unlock()
-			select {
-			case <-fetch:
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			}
-			c.mu.Lock()
-			err := c.err
-			models := slices.Clone(c.models)
-			c.mu.Unlock()
-			if err != nil {
-				return nil, err
-			}
-			return models, nil
-		}
-		fetch := make(chan struct{})
-		c.fetch = fetch
+	c.mu.Lock()
+	if !refresh && time.Now().Before(c.expires) {
+		models := slices.Clone(c.models)
 		c.mu.Unlock()
-		models, plan, err := discoverAntigravityModels(context.WithoutCancel(ctx))
-		c.mu.Lock()
-		c.fetch, c.err = nil, err
-		if err == nil {
-			c.models, c.plan, c.expires = models, plan, time.Now().Add(antigravityModelTTL)
-		} else {
-			c.failed = time.Now().Add(antigravityFailureTTL)
+		return models, nil
+	}
+	if !refresh && c.err != nil && time.Now().Before(c.failed) {
+		err := c.err
+		c.mu.Unlock()
+		return nil, err
+	}
+	if fetch := c.fetch; fetch != nil {
+		c.mu.Unlock()
+		select {
+		case <-fetch:
+		case <-ctx.Done():
+			return nil, ctx.Err()
 		}
-		close(fetch)
+		c.mu.Lock()
+		err := c.err
+		models := slices.Clone(c.models)
 		c.mu.Unlock()
 		if err != nil {
 			return nil, err
 		}
-		return slices.Clone(models), nil
+		return models, nil
 	}
+	fetch := make(chan struct{})
+	c.fetch = fetch
+	c.mu.Unlock()
+	models, plan, err := discoverAntigravityModels(context.WithoutCancel(ctx))
+	c.mu.Lock()
+	c.fetch, c.err = nil, err
+	if err == nil {
+		c.models, c.plan, c.expires = models, plan, time.Now().Add(antigravityModelTTL)
+	} else {
+		c.failed = time.Now().Add(antigravityFailureTTL)
+	}
+	close(fetch)
+	c.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return slices.Clone(models), nil
 }
 
 // AntigravityModels lists the models agy offers the signed-in account, none where agy isn't installed.
 func (a *Agent) AntigravityModels(ctx context.Context, refresh bool) ([]parallelworks.ModelEntry, error) {
-	if antigravity.Installed("") != nil {
+	if !antigravityInstalled() {
 		return nil, nil
 	}
 	return antigravityModels.load(ctx, refresh)

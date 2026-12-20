@@ -71,7 +71,7 @@ func TestSubagentPickerLeavesOutAntigravity(t *testing.T) {
 
 func TestGoldenAntigravityModels(t *testing.T) {
 	m := sizedFS(t, goldenFS(t), 80, 24)
-	svc := &antigravityTestModels{combinedTestModels: combinedTestModels{stubModels: stubModels{model: "acp/antigravity/gemini-4-neon"}}}
+	svc := &antigravityTestModels{model: "acp/antigravity/gemini-4-neon"}
 	p := newModelPickerSurface(t.Context(), nil, svc, sessionModel, false)
 	p.gen = 1
 	p.sources = 3

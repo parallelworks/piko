@@ -21,6 +21,8 @@ func FunctionName(name string) string {
 
 // ToolHost serves piko's tools to one agy process on loopback.
 type ToolHost struct {
+	// ctx is the context ServeTools took, which shutting the server down keeps the values of.
+	ctx   context.Context
 	host  *bridgetool.Host
 	tools []string
 	names map[string]string
@@ -28,7 +30,7 @@ type ToolHost struct {
 
 func ServeTools(ctx context.Context, tools []bridgetool.Tool) (*ToolHost, error) {
 	server := mcp.NewServer(&mcp.Implementation{Name: "piko", Version: "1"}, nil)
-	t := &ToolHost{names: map[string]string{}}
+	t := &ToolHost{ctx: ctx, names: map[string]string{}}
 	wire := func(tool bridgetool.Tool) string { return strings.TrimPrefix(FunctionName(tool.Name), ToolPrefix) }
 	err := bridgetool.Register(server, tools, wire, func(ctx context.Context, tool bridgetool.Tool, request *mcp.CallToolRequest) (bridgetool.Result, error) {
 		return tool.Execute(ctx, bridgetool.Request{Name: tool.Name, Input: request.Params.Arguments})
@@ -60,7 +62,7 @@ func (t *ToolHost) Tool(function string) (string, bool) {
 }
 
 func (t *ToolHost) Close() {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.ctx), 5*time.Second)
 	defer cancel()
 	t.host.Shutdown(ctx)
 }
