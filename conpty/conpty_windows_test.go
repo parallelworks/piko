@@ -8,16 +8,23 @@ import (
 	"os"
 	"testing"
 	"time"
+	"unsafe"
 
+	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/windows"
 )
 
 func TestCloseWithoutOutputReader(t *testing.T) {
-	pty := startTestPty(t, "echo ready")
-	status, err := windows.WaitForSingleObject(pty.process, 1000)
-	require.NoError(t, err)
-	require.EqualValues(t, windows.WAIT_OBJECT_0, status)
+	// ClosePseudoConsole only waits for a reader once the console is blocked on a full output pipe.
+	pty := startTestPty(t, "for /L %i in (1,1,4096) do @echo 0123456789abcdef")
+	output := windows.Handle(pty.output.Fd())
+	var capacity uint32
+	require.NoError(t, windows.GetNamedPipeInfo(output, nil, nil, &capacity, nil))
+	require.NotZero(t, capacity)
+	testwait.For(t, "the console to fill the unread output pipe", func() bool {
+		return unreadOutput(t, output) >= capacity
+	})
 	done := make(chan struct{})
 	go func() { pty.Close(); close(done) }()
 	select {
@@ -75,4 +82,15 @@ func startTestPty(t *testing.T, command string) *Pty {
 	require.NoError(t, err)
 	t.Cleanup(pty.Close)
 	return pty
+}
+
+var peekNamedPipe = windows.NewLazySystemDLL("kernel32.dll").NewProc("PeekNamedPipe")
+
+// unreadOutput counts the bytes waiting in pipe, including a write still blocked for room.
+func unreadOutput(t *testing.T, pipe windows.Handle) uint32 {
+	t.Helper()
+	var available uint32
+	ok, _, err := peekNamedPipe.Call(uintptr(pipe), 0, 0, 0, uintptr(unsafe.Pointer(&available)), 0)
+	require.NotZero(t, ok, "PeekNamedPipe: %v", err)
+	return available
 }

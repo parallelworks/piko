@@ -11,7 +11,7 @@ import (
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/exitstatus"
 	"github.com/parallelworks/piko/host"
-	"github.com/parallelworks/piko/tui"
+	"github.com/parallelworks/piko/internal/tui"
 	"github.com/stretchr/testify/require"
 )
 

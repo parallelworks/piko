@@ -832,7 +832,7 @@ test. Nor does it use what Hermes lacks, such as `URL.canParse`,
 host's `openSocket`. The reducers need no React at all.
 
 The terminal and this package use the same emoji shortcodes in session names.
-Run `go generate ./tui` from the repository root to regenerate both tables.
+Run `go generate ./internal/tui` from the repository root to regenerate both tables.
 
 ## Versions
 

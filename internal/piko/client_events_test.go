@@ -10,8 +10,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/parallelworks/piko/internal/tui"
 	"github.com/parallelworks/piko/serverapi"
-	"github.com/parallelworks/piko/tui"
 )
 
 // Two goroutines reaching deliver for one turn, which the pump and a submit

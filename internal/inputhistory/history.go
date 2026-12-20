@@ -8,8 +8,8 @@ import (
 	"strings"
 
 	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/tui"
 	"github.com/parallelworks/piko/serverapi"
-	"github.com/parallelworks/piko/tui"
 )
 
 // maxInputHistory caps prompts kept in memory and on load.

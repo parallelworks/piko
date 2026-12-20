@@ -4,8 +4,8 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/tui"
 	"github.com/parallelworks/piko/settings"
-	"github.com/parallelworks/piko/tui"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/stretchr/testify/assert"
 )

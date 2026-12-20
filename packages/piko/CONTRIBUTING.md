@@ -71,7 +71,7 @@ Code moves here only when it runs the same in every host:
 The Go package at the repository root defines the wire protocol. Change this
 package with it. `@parallelworks/ui/ai`'s agent rendering (`agent/toolfmt`,
 `diff`, `transcript`, `classifier` and `ActivityLine`) follows piko's TUI:
-see `toolfmt.go`, `diff.go`, `fs_app.go` and `shared.go` in `tui/`, and
+see `toolfmt.go`, `diff.go`, `fs_app.go` and `shared.go` in `internal/tui/`, and
 `compact.go` at the repository root.
 
 ## Messages
