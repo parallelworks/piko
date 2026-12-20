@@ -5,6 +5,7 @@ package conpty
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"slices"
 	"strings"
@@ -25,9 +26,11 @@ func (e ExitError) Error() string { return fmt.Sprintf("exit status %d", uint32(
 // Pty runs one process attached to a Windows pseudo console.
 type Pty struct {
 	ctx context.Context
-	// ClosePseudoConsole frees the console, so closing zeroes it under consoleMu first.
-	consoleMu sync.Mutex
-	console   windows.Handle
+	// ClosePseudoConsole frees the console, so closing zeroes it under consoleMu first;
+	// consoleClosed closes once ClosePseudoConsole has returned.
+	consoleMu     sync.Mutex
+	console       windows.Handle
+	consoleClosed chan struct{}
 	// output carries everything the process writes (ConPTY merges stdout and
 	// stderr, like a real terminal); input feeds the process's console input.
 	output *os.File
@@ -85,10 +88,11 @@ func StartAs(ctx context.Context, token windows.Token, commandLine string, env [
 	_ = windows.CloseHandle(outputWrite)
 
 	pty := &Pty{
-		ctx:     ctx,
-		console: console,
-		output:  os.NewFile(uintptr(outputRead), "|conpty-out"),
-		input:   os.NewFile(uintptr(inputWrite), "|conpty-in"),
+		ctx:           ctx,
+		console:       console,
+		consoleClosed: make(chan struct{}),
+		output:        os.NewFile(uintptr(outputRead), "|conpty-out"),
+		input:         os.NewFile(uintptr(inputWrite), "|conpty-in"),
 	}
 
 	if err := pty.spawn(token, commandLine, env, dir); err != nil {
@@ -251,17 +255,23 @@ func (p *Pty) killLocked() error {
 	return windows.TerminateProcess(p.process, 1)
 }
 
+// closeConsole closes the console once, returning only after ClosePseudoConsole has, whichever caller ran it.
 func (p *Pty) closeConsole() {
 	p.consoleMu.Lock()
 	console := p.console
 	p.console = 0
 	p.consoleMu.Unlock()
-	// Outside the lock: older Windows releases block here until the output drains.
-	if console != 0 {
-		windows.ClosePseudoConsole(console)
+	if console == 0 {
+		<-p.consoleClosed
+		return
 	}
+	// Outside the lock: older Windows releases block here until the output drains.
+	windows.ClosePseudoConsole(console)
+	close(p.consoleClosed)
 }
 
+// Close ends the process and closes the console, returning once the console has closed, even when
+// Wait is the one closing it.
 func (p *Pty) Close() {
 	p.mu.Lock()
 	if p.closed {
@@ -274,8 +284,16 @@ func (p *Pty) Close() {
 	if err != nil {
 		zerolog.Ctx(p.ctx).Debug().Err(err).Msg("conpty.Close: terminating console process failed")
 	}
-	// Older Windows releases wait for output to drain inside ClosePseudoConsole.
-	p.output.Close()
 	p.input.Close()
+	// Before Windows 11 24H2, ClosePseudoConsole waits for its last output to be read, and closing the
+	// reading end doesn't reliably release it, so Close reads and discards the output until the console
+	// has closed. That also releases a Wait already blocked closing it.
+	drained := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, p.output)
+		close(drained)
+	}()
 	p.closeConsole()
+	p.output.Close()
+	<-drained
 }
