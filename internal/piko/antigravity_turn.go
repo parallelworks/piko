@@ -1,6 +1,7 @@
 package piko
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/antigravity"
 	"github.com/parallelworks/piko/internal/bridgetool"
+	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
@@ -163,7 +165,7 @@ func (a *Agent) runAntigravityExchange(ctx context.Context, work *turnWork, user
 	// piko's tool calls run apart from the reply, so send now cutting the reply leaves a running call to its own send now handling.
 	toolCtx, withdrawTools := context.WithCancelCause(ctx)
 	defer withdrawTools(nil)
-	turn := &antigravityTurn{a: a, rt: rt, ctx: runCtx, toolCtx: toolCtx, cut: cutRun, work: work, emit: emit, model: a.Model(),
+	turn := &antigravityTurn{a: a, rt: rt, ctx: runCtx, toolCtx: toolCtx, cut: cutRun, withdraw: withdrawTools, work: work, emit: emit, model: a.Model(),
 		showTask: a.parentRoot != nil || !a.hasSubagentEventSurface(), sequence: newClaudeCallOrder(), changed: make(chan struct{}), calls: map[string]*antigravityCall{}}
 	if userMessage != nil {
 		a.keepPrompt(*userMessage, emit)
@@ -322,6 +324,7 @@ type antigravityTurn struct {
 	// toolCtx is the context piko's tool calls run on, which outlasts a cut reply.
 	toolCtx  context.Context
 	cut      context.CancelCauseFunc
+	withdraw context.CancelCauseFunc
 	work     *turnWork
 	emit     turnEmitter
 	model    string
@@ -360,7 +363,9 @@ type antigravityCall struct {
 	claimed  bool
 	outcome  *toolCallOutcome
 	recorded bool
-	reply    *antigravityReply
+	// batched marks a call PostToolBatch has had.
+	batched bool
+	reply   *antigravityReply
 }
 
 // antigravityReply is one assistant message, which the conversation records with the first result of its calls.
@@ -368,6 +373,15 @@ type antigravityReply struct {
 	text     strings.Builder
 	calls    []*antigravityCall
 	appended bool
+	results  int
+	// reminders are what PostToolBatch hooks added, which the conversation records after the reply's results.
+	reminders []string
+}
+
+// antigravityFinished is a call of a finished batch, with its outcome.
+type antigravityFinished struct {
+	id, name string
+	outcome  toolCallOutcome
 }
 
 func (t *antigravityTurn) shows(name string) bool { return t.showTask || name != "Task" }
@@ -400,9 +414,13 @@ func (t *antigravityTurn) stopParking() {
 	}
 }
 
-func (t *antigravityTurn) toolStarted() {
+// toolStarted counts a call running; false once agy has answered, when no call of its reply can still run.
+func (t *antigravityTurn) toolStarted() bool {
 	t.parkMu.Lock()
 	defer t.parkMu.Unlock()
+	if t.stopped {
+		return false
+	}
 	t.running++
 	if t.running == 1 {
 		t.idle = make(chan struct{})
@@ -411,6 +429,7 @@ func (t *antigravityTurn) toolStarted() {
 			t.unparkFn = nil
 		}
 	}
+	return true
 }
 
 // toolEnded parks send now's cut of the reply again once no call runs, which cuts it at once if send now came meanwhile.
@@ -460,6 +479,9 @@ func (t *antigravityTurn) openReplyLocked() *antigravityReply {
 }
 
 func (t *antigravityTurn) update(u acp.SessionUpdate) {
+	if t.ended() && (u.AgentMessageChunk != nil || u.AgentThoughtChunk != nil || u.ToolCall != nil) {
+		return
+	}
 	switch {
 	case u.AgentMessageChunk != nil:
 		if text := u.AgentMessageChunk.Content.Text; text != nil && text.Text != "" {
@@ -478,7 +500,11 @@ func (t *antigravityTurn) update(u acp.SessionUpdate) {
 		if u.ToolCall.Name != nil {
 			function = *u.ToolCall.Name
 		}
-		t.declare(string(u.ToolCall.ToolCallId), function, u.ToolCall.RawInput)
+		id := string(u.ToolCall.ToolCallId)
+		t.declare(id, function, u.ToolCall.RawInput)
+		if status := u.ToolCall.Status; status == acp.ToolCallStatusCompleted || status == acp.ToolCallStatusFailed {
+			t.result(id, status == acp.ToolCallStatusFailed, antigravityToolText(u.ToolCall.Content))
+		}
 	case u.ToolCallUpdate != nil:
 		status, _ := u.ToolCallUpdate.Status.Value()
 		if status == acp.ToolCallStatusCompleted || status == acp.ToolCallStatusFailed {
@@ -510,13 +536,13 @@ func antigravityToolText(content []acp.ToolCallContent) string {
 // antigravityArgs are a call's arguments without the summary agy adds to its own record of them.
 func antigravityArgs(raw json.RawMessage) string {
 	var args map[string]json.RawMessage
-	if json.Unmarshal(raw, &args) != nil {
-		return string(raw)
+	if json.Unmarshal(raw, &args) != nil || args == nil {
+		return "{}"
 	}
 	delete(args, "toolSummary")
 	data, err := json.Marshal(args)
 	if err != nil {
-		return string(raw)
+		return "{}"
 	}
 	return string(data)
 }
@@ -553,7 +579,7 @@ func (t *antigravityTurn) declare(id, function string, raw json.RawMessage) {
 		t.emit.warning("Antigravity ran its own tool " + name + ", which piko's permissions don't check.")
 	}
 	if t.shows(name) {
-		t.emit.toolStart(name, args, id)
+		t.emit.toolStartInReply(name, args, id)
 	}
 }
 
@@ -611,8 +637,16 @@ func (t *antigravityTurn) claim(name string, input json.RawMessage) *antigravity
 }
 
 func (t *antigravityTurn) execute(name string, input json.RawMessage) bridgetool.Result {
-	t.toolStarted()
+	if !t.toolStarted() {
+		return bridgetool.Result{Text: toolErrorText(t.toolCtx, name, errors.New("Antigravity's reply had already ended")), IsError: true}
+	}
 	defer t.toolEnded()
+	if t.ended() {
+		return bridgetool.Result{Text: toolErrorText(t.toolCtx, name, context.Cause(t.toolCtx)), IsError: true}
+	}
+	if len(input) == 0 || string(input) == "null" {
+		input = json.RawMessage(`{}`)
+	}
 	call := t.claim(name, input)
 	tc := parallelworks.ToolCall{ID: new(call.id), Type: new("function"), Function: parallelworks.FunctionCall{Name: name, Arguments: string(input)}}
 	var outcome toolCallOutcome
@@ -631,12 +665,92 @@ func (t *antigravityTurn) execute(name string, input json.RawMessage) bridgetool
 	}
 	t.mu.Lock()
 	call.outcome = &outcome
+	batch := t.finishedBatchLocked(call.reply)
 	t.mu.Unlock()
+	// Before agy has the result, so the calls alongside are withdrawn and later ones refused.
+	var reminders []string
+	if stopsAntigravityTurn(name, outcome) {
+		t.stop()
+	} else if len(batch) > 0 {
+		reminders = t.finishBatch(call.reply, batch)
+	}
 	result := bridgetool.Result{Text: outcome.text, IsError: outcome.isError}
+	for _, reminder := range reminders {
+		result.Text += "\n\n" + systemReminder(reminder)
+	}
 	for _, image := range outcome.images {
 		result.Images = append(result.Images, bridgetool.Image{Data: image.Data, MIME: image.Mime})
 	}
 	return result
+}
+
+// finishedBatchLocked is the reply's piko calls PostToolBatch hasn't had, once none of its calls still runs; nil before then.
+func (t *antigravityTurn) finishedBatchLocked(reply *antigravityReply) []antigravityFinished {
+	for _, call := range reply.calls {
+		if !call.foreign && call.outcome == nil && !call.recorded {
+			return nil
+		}
+	}
+	var batch []antigravityFinished
+	for _, call := range reply.calls {
+		if call.foreign || call.batched || call.outcome == nil {
+			continue
+		}
+		call.batched = true
+		batch = append(batch, antigravityFinished{id: call.id, name: call.name, outcome: *call.outcome})
+	}
+	return batch
+}
+
+// finishBatch ends a reply's calls as finishToolBatch ends a batch, while agy still waits for the last result: a hook that ended the turn ends it, else PostToolBatch hooks run. It returns the context they added.
+func (t *antigravityTurn) finishBatch(reply *antigravityReply, batch []antigravityFinished) []string {
+	for _, notice := range t.a.drainHookNotices() {
+		t.emit.notice("\n*" + notice + "*\n")
+	}
+	if t.ctx.Err() != nil || t.toolCtx.Err() != nil {
+		return nil
+	}
+	calls := make([]hooks.BatchToolCall, 0, len(batch))
+	for _, call := range batch {
+		if stopsAntigravityTurn(call.name, call.outcome) {
+			return nil
+		}
+		if call.outcome.endTurn {
+			t.end(cmp.Or(call.outcome.endReason, "Turn ended by hook."))
+			return nil
+		}
+		calls = append(calls, hooks.BatchToolCall{ToolName: call.name, ToolUseID: call.id, IsError: call.outcome.isError})
+	}
+	if !t.a.hooks.HasHooks(hooks.PostToolBatch) {
+		return nil
+	}
+	out := t.a.dispatchHook(t.toolCtx, hooks.PostToolBatch, hooks.PostToolBatchInput(calls))
+	emitHookNotices(out, t.emit.notice)
+	if !out.Continue || out.Block {
+		t.end(blockReason(out, "Turn ended by PostToolBatch hook."))
+		return nil
+	}
+	t.mu.Lock()
+	reply.reminders = append(reply.reminders, out.AdditionalContext...)
+	t.mu.Unlock()
+	return out.AdditionalContext
+}
+
+// end ends the turn for reason, which the user sees.
+func (t *antigravityTurn) end(reason string) {
+	t.emit.notice("\n*" + reason + "*\n")
+	t.stop()
+}
+
+// stop ends the turn at a call: the calls still running are withdrawn, and nothing agy says or calls after counts.
+func (t *antigravityTurn) stop() {
+	t.withdraw(errCallWithdrawn)
+	t.cut(errAntigravityToolEnded)
+}
+
+// ended reports a turn a call or hook ended.
+func (t *antigravityTurn) ended() bool {
+	return errors.Is(context.Cause(t.ctx), errAntigravityToolEnded)
 }
 
 // result records a call's result once agy has it, after the reply that made the call.
@@ -655,9 +769,14 @@ func (t *antigravityTurn) result(id string, failed bool, reported string) {
 	t.mu.Unlock()
 	t.appendReply(call.reply)
 	t.recordResult(call, outcome)
-	if outcome.endTurn || outcome.stopsTurn {
-		t.cut(errAntigravityToolEnded)
+	if outcome.endTurn || stopsAntigravityTurn(call.name, outcome) {
+		t.stop()
 	}
+}
+
+// stopsAntigravityTurn reports a call the user stopped the turn at; a subagent's stop is its own, as in finishToolBatch.
+func stopsAntigravityTurn(name string, outcome toolCallOutcome) bool {
+	return name != "Task" && outcome.stopsTurn
 }
 
 // appendReply records reply in the conversation, once, after the results of earlier replies' calls, which must follow their own reply.
@@ -713,12 +832,18 @@ func (t *antigravityTurn) recordResult(call *antigravityCall, outcome toolCallOu
 	if t.shows(call.name) {
 		t.emit.toolEnd(call.name, "", call.id, outcome.text, outcome.isError, outcome.images)
 	}
-	message := parallelworks.ChatMessage{Role: "tool", Content: outcome.text, ToolCallID: new(call.id)}
-	if activation := outcome.skillActivation; activation != nil {
-		markSkillActivationMessage(&message, activation.Marker)
-		markSkillActivationName(&message, activation.Name)
+	t.a.appendMessage(toolResultMessage(parallelworks.ToolCall{ID: new(call.id)}, outcome))
+	t.mu.Lock()
+	reply := call.reply
+	reply.results++
+	var reminders []string
+	if reply.results == len(reply.calls) {
+		reminders, reply.reminders = reply.reminders, nil
 	}
-	t.a.appendMessage(message)
+	t.mu.Unlock()
+	for _, reminder := range reminders {
+		t.a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: systemReminder(reminder)})
+	}
 }
 
 // finish records what the turn left unrecorded: a reply not yet in the conversation, and a result for each call agy never finished. broken marks a turn agy failed, not one the user stopped.

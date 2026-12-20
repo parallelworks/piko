@@ -22,7 +22,8 @@ import (
 
 // antigravityRuntime is one session's agy process, the server it reaches piko's tools through, and the conversations agy holds for the session.
 type antigravityRuntime struct {
-	home antigravity.Home
+	session string
+	home    antigravity.Home
 	// temporary marks a home made for a session with no ID, which nothing finds again.
 	temporary bool
 	ctx       context.Context
@@ -83,19 +84,24 @@ func removeAntigravityHome(sessionID string) error {
 	return os.RemoveAll(dir)
 }
 
-// antigravityRuntime is the session's runtime, made on its first turn; it outlives ctx, keeping only its values.
+// antigravityRuntime is the session's runtime, made on its first turn; it outlives ctx, keeping only its values. An agent that moved to another session, as /clear and resuming one do, closes the runtime of the session it left.
 func (a *Agent) antigravityRuntime(ctx context.Context) (*antigravityRuntime, error) {
+	session := a.SessionId()
 	a.antigravityMu.Lock()
 	defer a.antigravityMu.Unlock()
-	if a.antigravity != nil {
-		return a.antigravity, nil
+	if rt := a.antigravity; rt != nil {
+		if rt.session == session {
+			return rt, nil
+		}
+		a.antigravity = nil
+		rt.close()
 	}
-	home, temporary, err := antigravityHome(a.SessionId())
+	home, temporary, err := antigravityHome(session)
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	rt := &antigravityRuntime{home: home, temporary: temporary, ctx: ctx, cancel: cancel}
+	rt := &antigravityRuntime{session: session, home: home, temporary: temporary, ctx: ctx, cancel: cancel}
 	if data, err := os.ReadFile(rt.statePath()); err == nil {
 		_ = json.Unmarshal(data, &rt.state)
 	} else if !errors.Is(err, fs.ErrNotExist) {
@@ -286,7 +292,7 @@ func (rt *antigravityRuntime) sync(ctx context.Context, history []parallelworks.
 			}
 		}
 		rt.opened(session)
-		rt.replaceLive(antigravityConversation{ID: session.ID, Digest: digests[c.held], Prompt: wanted, Mode: c.conversation.Mode})
+		rt.replaceLive(ctx, antigravityConversation{ID: session.ID, Digest: digests[c.held], Prompt: wanted, Mode: c.conversation.Mode})
 		return session.ID, history[c.held:], nil
 	}
 	session, err := rt.process.New(ctx)
@@ -294,23 +300,23 @@ func (rt *antigravityRuntime) sync(ctx context.Context, history []parallelworks.
 		return "", nil, err
 	}
 	rt.opened(session)
-	rt.replaceLive(antigravityConversation{ID: session.ID, Digest: digests[0], Prompt: wanted})
+	rt.replaceLive(ctx, antigravityConversation{ID: session.ID, Digest: digests[0], Prompt: wanted})
 	return session.ID, history, nil
 }
 
 // replaceLive makes next the live conversation, letting go of the one before unless a checkpoint is it.
-func (rt *antigravityRuntime) replaceLive(next antigravityConversation) {
+func (rt *antigravityRuntime) replaceLive(ctx context.Context, next antigravityConversation) {
 	previous := rt.state.Live
 	rt.state.Live = next
 	if previous.ID == "" || previous.ID == next.ID || slices.ContainsFunc(rt.state.Checkpoints, func(c antigravityConversation) bool { return c.ID == previous.ID }) {
 		return
 	}
-	rt.forget(previous.ID)
+	rt.forget(ctx, previous.ID)
 }
 
-func (rt *antigravityRuntime) forget(id string) {
+func (rt *antigravityRuntime) forget(ctx context.Context, id string) {
 	if _, ok := rt.open[id]; ok && rt.running() {
-		_ = rt.process.Close(rt.ctx, id)
+		_ = rt.process.Close(ctx, id)
 		delete(rt.open, id)
 	}
 	_ = rt.home.Forget(id)
@@ -331,14 +337,14 @@ func (rt *antigravityRuntime) settle(ctx context.Context, digest string, clean b
 			saved.ID = checkpoint.ID
 			rt.state.Checkpoints = slices.DeleteFunc(rt.state.Checkpoints, func(c antigravityConversation) bool {
 				if c.Digest == digest {
-					rt.forget(c.ID)
+					rt.forget(ctx, c.ID)
 					return true
 				}
 				return false
 			})
 			rt.state.Checkpoints = append(rt.state.Checkpoints, saved)
 			for len(rt.state.Checkpoints) > antigravityCheckpointLimit {
-				rt.forget(rt.state.Checkpoints[0].ID)
+				rt.forget(ctx, rt.state.Checkpoints[0].ID)
 				rt.state.Checkpoints = rt.state.Checkpoints[1:]
 			}
 		}

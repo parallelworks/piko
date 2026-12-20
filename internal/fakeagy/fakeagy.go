@@ -50,6 +50,9 @@ type Step struct {
 	Args json.RawMessage `json:"args,omitempty"`
 	// Unannounced skips the tool_call update a call normally comes with.
 	Unannounced bool `json:"unannounced,omitempty"`
+	// Own announces a tool of agy's own by this name, already completed with OwnResult, as one tool_call update and no other.
+	Own       string `json:"own,omitempty"`
+	OwnResult string `json:"ownResult,omitempty"`
 	// Wait holds the turn until piko cancels it.
 	Wait bool `json:"wait,omitempty"`
 	// Fail fails the prompt with this message.
@@ -325,6 +328,9 @@ func (f *fake) Prompt(ctx context.Context, req acp.PromptRequest) (acp.PromptRes
 			update(acp.UpdateAgentMessageText(step.Say))
 		case step.Think != "":
 			update(acp.UpdateAgentThoughtText(step.Think))
+		case step.Own != "":
+			update(acp.SessionUpdate{ToolCall: &acp.SessionUpdateToolCall{SessionUpdate: "tool_call", ToolCallId: acp.ToolCallId(fmt.Sprintf("own_%s_%d", id, n)), Name: &step.Own, Title: step.Own,
+				Kind: acp.ToolKindOther, Status: acp.ToolCallStatusCompleted, RawInput: json.RawMessage(`{}`), Content: []acp.ToolCallContent{acp.ToolContent(acp.TextBlock(step.OwnResult))}}})
 		case step.Call != "":
 			result, err := f.call(turnCtx, id, n, step, update)
 			if err != nil {

@@ -1,9 +1,12 @@
 package piko
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"image"
+	"image/png"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,6 +18,7 @@ import (
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/backend"
 	"github.com/parallelworks/piko/internal/fakeagy"
+	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -112,8 +116,13 @@ func TestAntigravityTurnRunsPikoToolsAndRecordsTheConversation(t *testing.T) {
 		t.Fatal(err)
 	}
 	ls := newAntigravitySession(t, rig, "accept-edits")
-	if msg := turnError(runAntigravityTurn(t, ls, "please read the notes")); msg != "" {
+	events := runAntigravityTurn(t, ls, "please read the notes")
+	if msg := turnError(events); msg != "" {
 		t.Fatalf("turn failed: %s", msg)
+	}
+	// The call starts before its reply is saved, so a read meanwhile shows it with the reply.
+	if i := slices.IndexFunc(events, func(e AgentStreamEvent) bool { return e.Type == "tool_start" }); i < 0 || !events[i].InReply {
+		t.Fatalf("tool_start = %+v", events)
 	}
 	messages := nonSystemMessages(ls.agent.snapshotMessages())
 	roles := make([]string, 0, len(messages))
@@ -372,6 +381,160 @@ func TestAntigravityDigestsNameEachPrefix(t *testing.T) {
 func TestAntigravityArgsLeaveOutAgysSummary(t *testing.T) {
 	if got := antigravityArgs(json.RawMessage(`{"path":"a","toolSummary":"Read a"}`)); got != `{"path":"a"}` {
 		t.Fatalf("args = %s", got)
+	}
+	// Another backend takes a call's arguments only as an object.
+	for _, raw := range []string{"", "null", `"text"`, "[1]"} {
+		if got := antigravityArgs(json.RawMessage(raw)); got != "{}" {
+			t.Fatalf("args of %q = %s", raw, got)
+		}
+	}
+}
+
+func TestAntigravityClearedConversationKeepsTheSessionsApart(t *testing.T) {
+	installAgyTestBinary(t, fakeagy.Script{})
+	ls := newAntigravitySession(t, newClientTestRig(t), "accept-edits")
+	runAntigravityTurn(t, ls, "first")
+	statePath := func(id string) string {
+		path, err := appdirs.StatePath("antigravity", "sessions", id, "piko.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	before, err := os.ReadFile(statePath(ls.id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleared := NewSessionId()
+	if _, err := clearConversation(t.Context(), ls.agent, cleared, nil); err != nil {
+		t.Fatal(err)
+	}
+	if msg := turnError(runAntigravityTurn(t, ls, "fresh start")); msg != "" {
+		t.Fatalf("turn failed: %s", msg)
+	}
+	if after, err := os.ReadFile(statePath(ls.id)); err != nil || string(after) != string(before) {
+		t.Fatalf("the cleared conversation changed the session it left: %v\nbefore %s\nafter %s", err, before, after)
+	}
+	if _, err := os.Stat(statePath(cleared)); err != nil {
+		t.Fatalf("the cleared conversation kept no state of its own: %v", err)
+	}
+}
+
+func TestAntigravityStoppedCallRefusesTheCallsAfterIt(t *testing.T) {
+	installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "try both", Steps: []fakeagy.Step{
+		// Unannounced, so agy never reports the stopped call and only piko can stop the next one.
+		{Call: "Bash", Args: json.RawMessage(`{"command":"touch denied","description":"touch"}`), Unannounced: true},
+		{Call: "WriteFile", Args: json.RawMessage(`{"path":"after.txt","content":"x"}`)},
+		{Say: "done"},
+	}}}})
+	rig := newClientTestRig(t)
+	ls := newAntigravitySession(t, rig, "accept-edits")
+	ls.agent.SetInteractiveCallbacks(func(context.Context, string, string, string) ConfirmResult { return ConfirmResult{} }, nil, nil)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	if _, err := ls.agent.runTurn(ctx, "try both", nil, turnEmitter{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(rig.ws, "after.txt")); err == nil {
+		t.Fatal("a call agy made after the user stopped the turn ran")
+	}
+}
+
+func TestAntigravityRecordsResultsAsTheyCame(t *testing.T) {
+	installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "look around", Steps: []fakeagy.Step{
+		{Own: "list_resources", OwnResult: "no resources"},
+		{Call: "ReadFile", Args: json.RawMessage(`{"path":"pixel.png"}`)},
+		{Say: "done"},
+	}}}})
+	rig := newClientTestRig(t)
+	var pixel bytes.Buffer
+	if err := png.Encode(&pixel, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rig.ws, "pixel.png"), pixel.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ls := newAntigravitySession(t, rig, "accept-edits")
+	if msg := turnError(runAntigravityTurn(t, ls, "look around")); msg != "" {
+		t.Fatalf("turn failed: %s", msg)
+	}
+	messages := nonSystemMessages(ls.agent.snapshotMessages())
+	roles := make([]string, 0, len(messages))
+	for _, m := range messages {
+		roles = append(roles, m.Role)
+	}
+	// A call agy announced already finished has its result at once, ahead of the replies after it.
+	if !slices.Equal(roles, []string{"user", "assistant", "tool", "assistant", "tool", "assistant"}) || contentText(messages[2].Content) != "no resources" {
+		t.Fatalf("messages = %+v", messages)
+	}
+	// An image a call returned stays in the conversation for a backend the session switches to.
+	blocks, err := claudeHistoryContent(messages[4].Content)
+	if err != nil || !slices.ContainsFunc(blocks, func(b map[string]any) bool { return b["type"] == "image" }) {
+		t.Fatalf("image result = %+v, %v", messages[4], err)
+	}
+}
+
+func TestAntigravityEndsEachReplysCallsAsTheNativeLoopEndsABatch(t *testing.T) {
+	for _, scenario := range []string{"batch feedback", "batch stop", "post-tool stop"} {
+		t.Run(scenario, func(t *testing.T) {
+			log := installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "read the notes", Steps: []fakeagy.Step{
+				{Call: "ReadFile", Args: json.RawMessage(`{"path":"notes.txt"}`)},
+				{Say: "after the batch"},
+			}}}})
+			rig := newClientTestRig(t)
+			if err := os.WriteFile(filepath.Join(rig.ws, "notes.txt"), []byte("pelican\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ls := newAntigravitySession(t, rig, "accept-edits")
+			event, response := "PostToolBatch", `{"continue":false,"stopReason":"PW batch stopped"}`
+			switch scenario {
+			case "batch feedback":
+				response = `{"hookSpecificOutput":{"hookEventName":"PostToolBatch","additionalContext":"batch-feedback-marker"}}`
+			case "post-tool stop":
+				event, response = "PostToolUse", `{"continue":false,"stopReason":"PW post-tool stopped"}`
+			}
+			binding, err := json.Marshal(map[string]any{"hooks": []map[string]string{{"command": "printf '%s\\n' '" + response + "'"}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg, warnings := hooks.ParseConfig([]hooks.Layer{{Source: "test", UserLevel: true, Hooks: map[string][]json.RawMessage{event: {binding}}}})
+			if len(warnings) > 0 {
+				t.Fatal(warnings)
+			}
+			ls.agent.AttachHooks(hooks.NewEngine(t.Context(), cfg, hooks.Deps{Workspace: rig.ws}))
+			events := runAntigravityTurn(t, ls, "please read the notes")
+			if msg := turnError(events); msg != "" {
+				t.Fatalf("turn failed: %s", msg)
+			}
+			messages := nonSystemMessages(ls.agent.snapshotMessages())
+			roles := make([]string, 0, len(messages))
+			for _, m := range messages {
+				roles = append(roles, m.Role)
+			}
+			noticed := func(text string) bool {
+				return slices.ContainsFunc(events, func(e AgentStreamEvent) bool { return e.Type == "notice" && strings.Contains(e.Content, text) })
+			}
+			tools := agyEntries(agyLog(t, log), "tool")
+			if len(tools) != 1 {
+				t.Fatalf("tool calls = %+v", tools)
+			}
+			switch scenario {
+			case "batch feedback":
+				if !slices.Equal(roles, []string{"user", "assistant", "tool", "user", "assistant"}) || !strings.Contains(contentText(messages[3].Content), "batch-feedback-marker") {
+					t.Fatalf("messages = %+v", messages)
+				}
+				if !strings.Contains(tools[0].Result, "batch-feedback-marker") || !strings.Contains(tools[0].Result, "pelican") {
+					t.Fatalf("agy's result = %q", tools[0].Result)
+				}
+			case "batch stop", "post-tool stop":
+				if !slices.Equal(roles, []string{"user", "assistant", "tool"}) {
+					t.Fatalf("messages = %+v", messages)
+				}
+				if reason := map[string]string{"batch stop": "PW batch stopped", "post-tool stop": "PW post-tool stopped"}[scenario]; !noticed(reason) {
+					t.Fatalf("no notice of %q in %+v", reason, events)
+				}
+			}
+		})
 	}
 }
 

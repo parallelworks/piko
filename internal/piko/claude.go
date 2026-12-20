@@ -222,7 +222,6 @@ func (a *Agent) claudeConfig(ctx context.Context) claudecode.Config {
 	return a.claudeConfigWithTools(ctx, nil, nil)
 }
 
-// claudeConfigWithTools builds the config whose bridged tools run pw's; a nil order learns the calls' order as they arrive.
 // externalSystemPrompt is the system prompt an external agent runs the session with in place of its own.
 func (a *Agent) externalSystemPrompt(ctx context.Context) string {
 	systemPrompt := a.fixedSystemPrompt
@@ -240,6 +239,7 @@ func (a *Agent) externalSystemPrompt(ctx context.Context) string {
 	return systemPrompt
 }
 
+// claudeConfigWithTools builds the config whose bridged tools run pw's; a nil order learns the calls' order as they arrive.
 func (a *Agent) claudeConfigWithTools(ctx context.Context, observed func(claudecode.ToolRequest, toolCallOutcome), order *claudeCallOrder) claudecode.Config {
 	systemPrompt := a.externalSystemPrompt(ctx)
 	cfg := claudecode.Config{Binary: "claude", Workspace: a.cwd(), Model: strings.TrimPrefix(a.Model(), serverapi.ClaudeModelPrefix), Effort: a.turnEffort(), AddDirs: a.AddedDirs(),
