@@ -15,7 +15,7 @@ reader's language, with its own components.
 
 <!-- x-release-please-start-version -->
 ```bash
-pnpm add @parallelworks/piko@0.11.0 @parallelworks/ui @parallelworks/problem react openapi-fetch swr use-intl
+pnpm add @parallelworks/piko@0.12.0 @parallelworks/ui @parallelworks/problem react openapi-fetch swr use-intl
 ```
 <!-- x-release-please-end -->
 
@@ -47,7 +47,8 @@ showing a toast, wording an error. Types are exported beside each.
   listed (`useSessions`, `useMachines`, `useMachine`,
   `useWaitingSessionCount`, and `useHeldSessions` for a listing already read,
   which never asks the machines), a session's transcript (`useSessionDetail`,
-  and `preloadSessionDetail` to start reading it as the reader opens it), its
+  and `preloadSessionDetail` to start reading it as the reader opens it, or
+  `preloadSubagentDetail` as the reader opens it on a subagent), its
   live event feed (`useSessionEvents`), what can be done to it
   (`useSessionMutations`, `sendMessage`, `steer`, `withdrawQueued`,
   `withdrawDirection`, `answerApproval`, `resolveTyped`, ...), its settings
@@ -695,6 +696,21 @@ session next takes the read over rather than reading it again. It reads
 nothing for a session already shown, and gives up a read it started for
 another session that nothing took. Call it only for a session being opened,
 not for one a link is only pointed at.
+
+`preloadSubagentDetail(machine, id, subId)` does the same for a session opened
+on one of its subagents, such as by a link that names it: it starts the
+session's read and the subagent's, for `useSubagentDetail` to take over, and
+reads the subagent again if its read is older than the session's, since the
+session's feed resumes after the session's read. A host need not call
+`preloadSessionDetail` as well, though doing so reads the session only once.
+In a session already shown it reads
+nothing and gives up a subagent read that nothing took, since the subagent's
+view reads it once it follows the session's feed. A host that calls it passes
+`conversation.subagentCursor` to `usePwCodeSubagent` as `subagentCursor`: the
+subagent's view then reads it again if the read it takes is older than a frame
+for that subagent the feed handed out before the view followed it. Without
+`subagentCursor` such a frame is missing from its view until the next one
+that has it read again.
 
 `conversation.all` is what the transcript draws: its messages, the one
 streaming, then those queued behind the turn. A host that passes

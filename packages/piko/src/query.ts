@@ -37,6 +37,27 @@ type Reader = {
   ) => Promise<{ data?: unknown; error?: unknown; response?: Response }>
 }
 
+/** A GET of `route` as `useQuery` reads it: what the client answered, or what
+ *  it refused with, thrown. */
+export async function readRoute<T>(
+  client: PwCodeClient,
+  route: string,
+  init: unknown,
+  signal?: AbortSignal
+): Promise<T> {
+  const { data, error, response } = await (client as unknown as Reader).GET(
+    route,
+    signal ? { ...(init as object), signal } : init
+  )
+  if (error) {
+    throw error
+  }
+  if (response?.ok === false) {
+    throw new Error(`HTTP ${response.status}`)
+  }
+  return data as T
+}
+
 /** What a read given up rejects with. It is no answer, so it is never shown
  *  and never retried. */
 const GIVEN_UP = Object.freeze({}) as PwCodeApiError
@@ -91,7 +112,6 @@ function useGivingUp(shown: string | undefined) {
  *  its key is aborted, for a large read only this hook shows: the connection
  *  goes to what the reader moved on to. */
 export function createQuery(client: PwCodeClient) {
-  const reader = client as unknown as Reader
   return function useQuery<P extends ReadPath>(
     path: P,
     init: ReadInit<P> | null,
@@ -115,22 +135,10 @@ export function createQuery(client: PwCodeClient) {
       (read: ReadKey) => {
         const [, route, options] = read
         const name = unstable_serialize(read)
-        const get = async (signal?: AbortSignal) => {
-          if (readWith) {
-            return readWith(name, signal)
-          }
-          const { data, error, response } = await reader.GET(
-            route,
-            signal ? { ...(options as object), signal } : options
-          )
-          if (error) {
-            throw error
-          }
-          if (response?.ok === false) {
-            throw new Error(`HTTP ${response.status}`)
-          }
-          return data as ReadData<P>
-        }
+        const get = (signal?: AbortSignal) =>
+          readWith
+            ? readWith(name, signal)
+            : readRoute<ReadData<P>>(client, route, options, signal)
         return giveUpWhenLeft ? leaving(name, get) : get()
       },
       [giveUpWhenLeft, leaving, readWith]
