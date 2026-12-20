@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 )
@@ -23,7 +24,7 @@ func (w *workspaceAccess) askPath(ctx context.Context, tool string, rawArgs json
 	if w == nil || hooks.AskAnswered(ctx) {
 		return "", escaped, nil
 	}
-	requested = absPath(workspace, requested)
+	requested = fspath.Abs(workspace, requested)
 	d, _, ok := newPathAsks(w.engine, workspace).match(kind, requested, resolved)
 	if !ok {
 		return "", escaped, nil

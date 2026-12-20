@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/textutil"
 )
@@ -55,7 +56,7 @@ const (
 func workspaceRepositoryPrograms(workspace string) []repositoryProgram {
 	trusted := workspaceGitRoots(workspace)
 	repo, _ := discoveredRepository(workspace, trusted)
-	if repo.gitDir == "" || !underAnyRoot(canonicalizeAncestor(repo.gitDir), trusted) {
+	if repo.gitDir == "" || !fspath.UnderAnyRoot(fspath.CanonicalizeAncestor(repo.gitDir), trusted) {
 		return nil
 	}
 	var out []repositoryProgram
@@ -91,7 +92,7 @@ func repositoryProgramsOf(repo repository) []repositoryProgram {
 	var out []repositoryProgram
 	read := map[string]bool{}
 	for i := 0; i < len(files); i++ {
-		file := canonicalizeAncestor(files[i])
+		file := fspath.CanonicalizeAncestor(files[i])
 		if read[file] {
 			continue
 		}
@@ -137,11 +138,11 @@ func repositoryHooks(dir string, workTrees []string, named bool) []repositoryPro
 	var tree []string
 	for _, workTree := range workTrees {
 		if workTree != "" {
-			tree = append(tree, canonicalizeAncestor(workTree))
+			tree = append(tree, fspath.CanonicalizeAncestor(workTree))
 		}
 	}
-	inTree := func(path string) bool { return len(tree) > 0 && !inGitDir(path) && underAnyRoot(path, tree) }
-	at := canonicalizeAncestor(dir)
+	inTree := func(path string) bool { return len(tree) > 0 && !inGitDir(path) && fspath.UnderAnyRoot(path, tree) }
+	at := fspath.CanonicalizeAncestor(dir)
 	for _, name := range gitHookNames {
 		path := filepath.Join(dir, name)
 		info, err := os.Stat(path)
@@ -156,7 +157,7 @@ func repositoryHooks(dir string, workTrees []string, named bool) []repositoryPro
 		if err != nil {
 			continue
 		}
-		real = canonicalizeAncestor(real)
+		real = fspath.CanonicalizeAncestor(real)
 		hook := "link to " + real
 		switch {
 		case named && inTree(at):

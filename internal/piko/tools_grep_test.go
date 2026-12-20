@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/parallelworks/piko/internal/fspath"
 )
 
 // grepFiles is the files a files_with_matches search found, sorted, or its whole output when it found none.
@@ -87,7 +89,7 @@ func TestGrepFallbackStopsOnCanceledContext(t *testing.T) {
 
 func TestGrepOutsideWorkspaceUsesWorkspaceAccess(t *testing.T) {
 	ws := t.TempDir()
-	outside := canonicalizePath(t.TempDir())
+	outside := fspath.Canonicalize(t.TempDir())
 	file := filepath.Join(outside, "a.txt")
 	if err := os.WriteFile(file, []byte("needle\n"), 0o644); err != nil {
 		t.Fatal(err)

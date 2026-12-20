@@ -14,6 +14,7 @@ import (
 
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/configdirs"
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/settings"
@@ -36,14 +37,14 @@ func TestConfigFileWritesConfirm(t *testing.T) {
 	if err != nil || !strings.Contains(out, "Wrote") {
 		t.Fatalf("approved config write = %q, %v", out, err)
 	}
-	if len(prompts) != 1 || prompts[0] != "WriteFile "+canonicalizePath(local)+" | "+protectedConfigReason {
+	if len(prompts) != 1 || prompts[0] != "WriteFile "+fspath.Canonicalize(local)+" | "+protectedConfigReason {
 		t.Fatalf("confirm request = %v", prompts)
 	}
 	editRaw, _ := json.Marshal(editFileArgs{Path: ".agents/settings.local.json", OldString: "curl", NewString: "wget"})
 	if out, err := et.Execute(t.Context(), editRaw); err != nil || !strings.Contains(out, "Edited") {
 		t.Fatalf("approved config edit = %q, %v", out, err)
 	}
-	if len(prompts) != 2 || prompts[1] != "EditFile "+canonicalizePath(local)+" | "+protectedConfigReason {
+	if len(prompts) != 2 || prompts[1] != "EditFile "+fspath.Canonicalize(local)+" | "+protectedConfigReason {
 		t.Fatalf("confirm requests = %v", prompts)
 	}
 

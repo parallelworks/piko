@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/grep"
 	"github.com/parallelworks/piko/internal/permissions"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -51,8 +52,8 @@ func callTool(t *testing.T, a *Agent, name string, args any) string {
 
 func TestPathRuleAnchors(t *testing.T) {
 	home := setTestHome(t)
-	ws := canonicalizePath(t.TempDir())
-	real := canonicalizePath(t.TempDir())
+	ws := fspath.Canonicalize(t.TempDir())
+	real := fspath.Canonicalize(t.TempDir())
 	link := filepath.Join(t.TempDir(), "link")
 	if err := os.Symlink(real, link); err != nil {
 		t.Fatal(err)
@@ -108,7 +109,7 @@ func TestPathRulesHoldInAFolderNamedLikeAGlob(t *testing.T) {
 		want       bool
 	}{
 		{".env", ws + "/.env", true},
-		{".env", canonicalizePath(ws) + "/.env", true},
+		{".env", fspath.Canonicalize(ws) + "/.env", true},
 		{"docs/**", ws + "/docs/a.md", true},
 		{"~/.ssh", home + "/.ssh/id_rsa", true},
 		{".env", sibling + "/.env", false},
@@ -170,7 +171,7 @@ func TestFileToolsRefuseADeniedPathInEverySpelling(t *testing.T) {
 		{"GlobSearch", map[string]string{"pattern": "*", "path": ".env"}, "Error: Permission to read " + env + " has been denied."},
 		{"ReadFile", map[string]string{"path": ".ENV"}, "Error: Permission to read " + filepath.Join(ws, ".ENV") + " has been denied."},
 		{"WriteFile", map[string]string{"path": "doc\u017f/b.md", "content": "x"}, "Error: Permission to edit " + filepath.Join(ws, "doc\u017f", "b.md") + " has been denied."},
-		{"ReadFile", map[string]string{"path": "/System/Volumes/Data" + canonicalizePath(env)}, "Error: Permission to read /System/Volumes/Data" + canonicalizePath(env) + " has been denied."},
+		{"ReadFile", map[string]string{"path": "/System/Volumes/Data" + fspath.Canonicalize(env)}, "Error: Permission to read /System/Volumes/Data" + fspath.Canonicalize(env) + " has been denied."},
 	} {
 		if got := callTool(t, a, c.tool, c.args); got != c.want {
 			t.Errorf("%s %v = %q, want %q", c.tool, c.args, got, c.want)

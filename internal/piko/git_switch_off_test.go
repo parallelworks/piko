@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 )
 
@@ -35,7 +36,7 @@ func TestOtherNamePatternsMatchEveryOtherName(t *testing.T) {
 // switchOffFixture is a workspace repository whose fsmonitor and post-index-change hook are the user's own, with a repository at each of names under it whose config and hooks plant the programs the switch-off covers. Each program leaves a file named after its repository and itself in marks.
 func switchOffFixture(t *testing.T, names ...string) (ws, marks string) {
 	t.Helper()
-	ws, marks = canonicalizePath(t.TempDir()), t.TempDir()
+	ws, marks = fspath.Canonicalize(t.TempDir()), t.TempDir()
 	plant := func(dir, label string) {
 		gitRepoAt(t, dir, "user.email", label+"@local")
 		writeTestFile(t, filepath.Join(dir, "f"), "a\n")
@@ -204,7 +205,7 @@ func TestAgentShellsKeepTheUsersProgramsInNestedRepositories(t *testing.T) {
 // The user's own environment entries come after the switch-off, so they still win, and the setting for bare repositories comes last.
 func TestAgentShellEnvPutsTheUsersEntriesAfterTheSwitchOff(t *testing.T) {
 	isolateUserGit(t)
-	ws := canonicalizePath(t.TempDir())
+	ws := fspath.Canonicalize(t.TempDir())
 	t.Setenv("GIT_CONFIG_COUNT", "1")
 	t.Setenv("GIT_CONFIG_KEY_0", "core.sshCommand")
 	t.Setenv("GIT_CONFIG_VALUE_0", "mine")

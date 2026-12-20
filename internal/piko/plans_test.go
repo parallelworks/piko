@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -82,20 +83,20 @@ func TestPlanDirIsPreApprovedForWrites(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PlanDir: %v", err)
 	}
-	if !a.approvedWriteDirs.contains(canonicalizeAncestor(filepath.Join(dir, "plan.md"))) {
+	if !a.approvedWriteDirs.contains(fspath.CanonicalizeAncestor(filepath.Join(dir, "plan.md"))) {
 		t.Error("plan directory is not pre-approved for writes")
 	}
-	if !a.approvedReadDirs.contains(canonicalizeAncestor(filepath.Join(dir, "plan.md"))) {
+	if !a.approvedReadDirs.contains(fspath.CanonicalizeAncestor(filepath.Join(dir, "plan.md"))) {
 		t.Error("plan directory is not pre-approved for reads")
 	}
 
 	// A child cannot leave plan mode, so it has no business writing the plan the
 	// user is reviewing; pre-approving it would let one do that with no prompt.
 	child := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModePlan, SubagentDepth: 1})
-	if child.approvedWriteDirs.contains(canonicalizeAncestor(filepath.Join(dir, "plan.md"))) {
+	if child.approvedWriteDirs.contains(fspath.CanonicalizeAncestor(filepath.Join(dir, "plan.md"))) {
 		t.Error("a subagent may write the session's plan file without a prompt")
 	}
-	if !child.approvedReadDirs.contains(canonicalizeAncestor(filepath.Join(dir, "plan.md"))) {
+	if !child.approvedReadDirs.contains(fspath.CanonicalizeAncestor(filepath.Join(dir, "plan.md"))) {
 		t.Error("a subagent cannot read the plan it is researching for")
 	}
 

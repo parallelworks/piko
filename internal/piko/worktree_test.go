@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/configdirs"
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
@@ -26,7 +27,7 @@ import (
 func worktreeTestAgent(t *testing.T, mode permissions.Mode, confirm ConfirmFunc) (*Agent, string) {
 	t.Helper()
 	setTestHome(t)
-	repo := canonicalizePath(t.TempDir())
+	repo := fspath.Canonicalize(t.TempDir())
 	gitInit(t, repo)
 	runGit(t, repo, "branch", "-M", "main")
 	a := NewAgent(AgentConfig{Workspace: repo, SessionId: "wt-session", Mode: mode, ConfirmDangerous: confirm})
@@ -178,7 +179,7 @@ func TestEnterWorktreeReopensANameAndRemovesTheFoldersItMade(t *testing.T) {
 
 func TestEnterWorktreeRefusesASymlinkedAgentsFolder(t *testing.T) {
 	a, repo := worktreeTestAgent(t, permissions.ModeAcceptEdits, nil)
-	elsewhere := canonicalizePath(t.TempDir())
+	elsewhere := fspath.Canonicalize(t.TempDir())
 	if err := os.Symlink(elsewhere, filepath.Join(repo, ".agents")); err != nil {
 		t.Fatal(err)
 	}
@@ -193,10 +194,10 @@ func TestEnterWorktreeRefusesASymlinkedAgentsFolder(t *testing.T) {
 func cloneTestRepo(t *testing.T) (remote, repo string) {
 	t.Helper()
 	setTestHome(t)
-	remote = canonicalizePath(t.TempDir())
+	remote = fspath.Canonicalize(t.TempDir())
 	gitInit(t, remote)
 	runGit(t, remote, "branch", "-M", "main")
-	repo = filepath.Join(canonicalizePath(t.TempDir()), "clone")
+	repo = filepath.Join(fspath.Canonicalize(t.TempDir()), "clone")
 	if out, err := exec.CommandContext(t.Context(), "git", "clone", "-q", remote, repo).CombinedOutput(); err != nil {
 		t.Fatalf("clone: %v %s", err, out)
 	}
@@ -286,7 +287,7 @@ func TestFreshWorktreeFetchesADefaultBranchADayOld(t *testing.T) {
 
 func TestWorktreeHooksMakeAndRemoveTheWorktree(t *testing.T) {
 	a, repo := worktreeTestAgent(t, permissions.ModeAcceptEdits, nil)
-	store := canonicalizePath(t.TempDir())
+	store := fspath.Canonicalize(t.TempDir())
 	create := fmt.Sprintf(`d=%s/$(sed -n 's/.*"name":"\([^"]*\)".*/\1/p'); mkdir -p "$d" && echo "made $d" >&2 && printf 'banner\n%%s\n' "$d"`, store)
 	remove := `rm -rf "$(sed -n 's/.*"worktree_path":"\([^"]*\)".*/\1/p')"`
 	attachUserHooks(t, a, map[hooks.Event]string{hooks.WorktreeCreate: create, hooks.WorktreeRemove: remove})
@@ -322,9 +323,9 @@ func TestWorktreeHooksMakeAndRemoveTheWorktree(t *testing.T) {
 }
 
 func TestWorktreeStateHookUncertainty(t *testing.T) {
-	gitDir := canonicalizePath(t.TempDir())
+	gitDir := fspath.Canonicalize(t.TempDir())
 	gitInit(t, gitDir)
-	outer := canonicalizePath(t.TempDir())
+	outer := fspath.Canonicalize(t.TempDir())
 	gitInit(t, outer)
 	nested := filepath.Join(outer, "nested")
 	writeTestFile(t, filepath.Join(nested, "nested.txt"), "work")
@@ -445,8 +446,8 @@ func TestWorktreeWorkCountsOnlyCommitsRemovalDeletes(t *testing.T) {
 }
 
 func TestHookWorktreePath(t *testing.T) {
-	ranIn := canonicalizePath(t.TempDir())
-	repo := canonicalizePath(t.TempDir())
+	ranIn := fspath.Canonicalize(t.TempDir())
+	repo := fspath.Canonicalize(t.TempDir())
 	if err := os.MkdirAll(filepath.Join(ranIn, "rel"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -488,7 +489,7 @@ func TestEnterWorktreeByPathAsksAPersonOutsideBypass(t *testing.T) {
 				}
 				return ConfirmResult{Allowed: allow}
 			})
-			manual := filepath.Join(canonicalizePath(t.TempDir()), "manual")
+			manual := filepath.Join(fspath.Canonicalize(t.TempDir()), "manual")
 			runGit(t, repo, "worktree", "add", "-q", "-b", "manual", manual)
 
 			out, err := a.enterWorktree(t.Context(), "", manual)
@@ -533,7 +534,7 @@ func TestEnterWorktreeByPathUnderAgentsWorktreesNeedsNoApproval(t *testing.T) {
 
 func TestEnterWorktreeByPathRefusesWhatIsNotAWorktreeOfTheRepository(t *testing.T) {
 	a, repo := worktreeTestAgent(t, permissions.ModeBypass, nil)
-	other := canonicalizePath(t.TempDir())
+	other := fspath.Canonicalize(t.TempDir())
 	gitInit(t, other)
 	for path, want := range map[string]string{
 		other:                       "is not in a worktree of the repository",
@@ -557,7 +558,7 @@ func TestEnterWorktreeByPathRefusesWhatIsNotAWorktreeOfTheRepository(t *testing.
 }
 
 func TestWorktreeIsolationRefusesShellAimedAtTheMainCheckout(t *testing.T) {
-	main := canonicalizePath(t.TempDir())
+	main := fspath.Canonicalize(t.TempDir())
 	wt := filepath.Join(main, ".agents", "worktrees", "feature")
 	if err := os.MkdirAll(wt, 0o755); err != nil {
 		t.Fatal(err)
@@ -605,7 +606,7 @@ func TestWorktreeIsolationRefusesShellAimedAtTheMainCheckout(t *testing.T) {
 
 func TestAgentsWorktreesFolderIsNotProtectedConfig(t *testing.T) {
 	setTestHome(t)
-	repo := canonicalizePath(t.TempDir())
+	repo := fspath.Canonicalize(t.TempDir())
 	if reason, _ := protectedPathReason(repo, filepath.Join(repo, ".agents", "worktrees", "x", "a.go")); reason != "" {
 		t.Errorf("a file in a worktree under .agents/worktrees reads as protected: %s", reason)
 	}
@@ -689,7 +690,7 @@ func TestATurnLeavesAWorktreeDeletedSinceTheLastTurn(t *testing.T) {
 		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Done\"}}]}\n\ndata: [DONE]\n\n")
 	}))
 	defer srv.Close()
-	repo := canonicalizePath(t.TempDir())
+	repo := fspath.Canonicalize(t.TempDir())
 	gitInit(t, repo)
 	a := NewAgent(AgentConfig{Client: parallelworks.NewClient(srv.URL), Model: "test", Workspace: repo, SessionId: NewSessionId(), Mode: permissions.ModeAcceptEdits, DisableTools: true})
 	a.modelMetadataLoaded = true
@@ -749,7 +750,7 @@ func TestSubagentEntersOnlyWorktreesUnderAgentsWorktrees(t *testing.T) {
 	if _, err := a.exitWorktree(t.Context(), "keep", false); err != nil {
 		t.Fatal(err)
 	}
-	manual := filepath.Join(canonicalizePath(t.TempDir()), "manual")
+	manual := filepath.Join(fspath.Canonicalize(t.TempDir()), "manual")
 	runGit(t, repo, "worktree", "add", "-q", "-b", "manual", manual)
 
 	spec := childSpec{workspace: repo, mode: permissions.ModeAcceptEdits, ceiling: permissions.ModeAcceptEdits, sessionId: SubagentSessionId("wt-session", "task-1")}
@@ -871,8 +872,8 @@ func TestWorktreeRoundTripKeepsLaunchAgentApprovals(t *testing.T) {
 
 func TestProjectHooksTrustedAtLaunchStayTrustedInAWorktreeWithTheSameHooks(t *testing.T) {
 	setTestHome(t)
-	launch := canonicalizePath(t.TempDir())
-	wt := canonicalizePath(t.TempDir())
+	launch := fspath.Canonicalize(t.TempDir())
+	wt := fspath.Canonicalize(t.TempDir())
 	same := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"true"}]}]}}`
 	writeTestFile(t, filepath.Join(launch, ".agents", "settings.json"), same)
 	writeTestFile(t, filepath.Join(wt, ".agents", "settings.json"), same)

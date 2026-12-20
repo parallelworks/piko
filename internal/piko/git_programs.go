@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitindex"
 )
 
@@ -396,7 +397,7 @@ func submodules(repo repository, set commandGit) ([]repository, string) {
 				hashLen = 32
 			case entry.key == "core.worktree" && entry.value != "":
 				// A relative one is read from the git directory.
-				roots = append(roots, absPath(repo.gitDir, entry.value))
+				roots = append(roots, fspath.Abs(repo.gitDir, entry.value))
 			}
 		}
 	}

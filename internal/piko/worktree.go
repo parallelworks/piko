@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/env"
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/owngit"
@@ -63,8 +64,8 @@ func (iso *worktreeIsolation) blocks(path string) bool {
 	if iso == nil || path == "" {
 		return false
 	}
-	p := canonicalizeAncestor(path)
-	return underAnyRoot(p, iso.mains) && !underRoot(p, iso.root)
+	p := fspath.CanonicalizeAncestor(path)
+	return fspath.UnderAnyRoot(p, iso.mains) && !fspath.UnderRoot(p, iso.root)
 }
 
 // refuseWrite is the file tools' refusal for a write into a checkout the session left.
@@ -210,11 +211,11 @@ func (a *Agent) leavesWorktrees() bool {
 func mainCheckoutRoot(ctx context.Context, dir string) string {
 	if common, err := runGitCmd(ctx, dir, "rev-parse", "--path-format=absolute", "--git-common-dir"); err == nil {
 		if common = strings.TrimSpace(common); filepath.Base(common) == ".git" {
-			return canonicalizePath(filepath.Dir(common))
+			return fspath.Canonicalize(filepath.Dir(common))
 		}
 	}
 	if root := gitRoot(ctx, dir); root != "" {
-		return canonicalizePath(root)
+		return fspath.Canonicalize(root)
 	}
 	return ""
 }
@@ -236,12 +237,12 @@ func worktreeMains(ctx context.Context, start string) []string {
 		if dir == "" {
 			continue
 		}
-		if dir = canonicalizePath(dir); !slices.Contains(mains, dir) {
+		if dir = fspath.Canonicalize(dir); !slices.Contains(mains, dir) {
 			mains = append(mains, dir)
 		}
 	}
 	if len(mains) == 0 {
-		mains = append(mains, canonicalizePath(start))
+		mains = append(mains, fspath.Canonicalize(start))
 	}
 	return mains
 }
@@ -259,7 +260,7 @@ func listWorktrees(ctx context.Context, dir string) []string {
 	var roots []string
 	for line := range strings.SplitSeq(out, "\n") {
 		if p, ok := strings.CutPrefix(line, "worktree "); ok {
-			roots = append(roots, canonicalizePath(p))
+			roots = append(roots, fspath.Canonicalize(p))
 		}
 	}
 	return roots
@@ -282,7 +283,7 @@ func symlinkBelow(root, path string) string {
 		if err != nil {
 			return ""
 		}
-		if info.Mode()&os.ModeSymlink != 0 && underRoot(canonicalizePath(cur), root) {
+		if info.Mode()&os.ModeSymlink != 0 && fspath.UnderRoot(fspath.Canonicalize(cur), root) {
 			return next
 		}
 		cur = next
@@ -551,26 +552,26 @@ func hookWorktreePath(ranIn, path, repoRoot string) (string, error) {
 			}
 		}
 	}
-	dir := absPath(ranIn, path)
+	dir := fspath.Abs(ranIn, path)
 	if link := symlinkBelow(repoRoot, dir); link != "" {
 		return "", fmt.Errorf("the WorktreeCreate hook named %s, which runs through the symlink %s inside the repository; return a path that doesn't", path, link)
 	}
 	if !isDirectory(dir) {
 		return "", fmt.Errorf("the WorktreeCreate hook named %s, which is not a directory piko can enter", dir)
 	}
-	return canonicalizePath(dir), nil
+	return fspath.Canonicalize(dir), nil
 }
 
 // existingWorktree checks a path EnterWorktree may switch into. A nil worktree comes with what to tell the model, or
 // the rejection of the approval it needed.
 func (a *Agent) existingWorktree(ctx context.Context, path string, current *activeWorktree) (*activeWorktree, string, error) {
-	dir := canonicalizePath(absPath(a.cwd(), path))
+	dir := fspath.Canonicalize(fspath.Abs(a.cwd(), path))
 	if !isDirectory(dir) {
 		return nil, fmt.Sprintf("Error: %s is not a directory.", dir), nil
 	}
 	root := ""
 	if top := gitRoot(ctx, dir); top != "" {
-		root = canonicalizePath(top)
+		root = fspath.Canonicalize(top)
 	}
 	if root == "" || !slices.Contains(listWorktrees(ctx, a.workspace), root) {
 		return nil, fmt.Sprintf("Error: %s is not in a worktree of the repository at %s (see git worktree list).", dir, a.workspace), nil
@@ -584,7 +585,7 @@ func (a *Agent) existingWorktree(ctx context.Context, path string, current *acti
 	}
 	managed := false
 	if dirs := managedWorktreesDir(ctx, a.workspace); dirs != "" {
-		managed = underRoot(root, dirs)
+		managed = fspath.UnderRoot(root, dirs)
 	}
 	if !managed {
 		switch {
@@ -838,7 +839,7 @@ func lostWorktree(ctx context.Context, rec SessionWorktree, workspace string) st
 	switch {
 	case !isDirectory(rec.Dir):
 		return missingWorktreeNotice(rec.Root, workspace)
-	case !rec.Hook && !slices.Contains(listWorktrees(ctx, workspace), canonicalizePath(rec.Root)):
+	case !rec.Hook && !slices.Contains(listWorktrees(ctx, workspace), fspath.Canonicalize(rec.Root)):
 		return fmt.Sprintf("%s is no longer a worktree of the repository at %s, so the session continues there instead.", rec.Root, workspace)
 	}
 	return ""
@@ -877,7 +878,7 @@ func (a *Agent) WorktreeState(ctx context.Context, remote bool) serverapi.Sessio
 func worktreeState(ctx context.Context, wt SessionWorktree, unaccepted func(dir string) string) serverapi.SessionWorktree {
 	out := serverapi.SessionWorktree{Root: wt.Root, Name: wt.Name, Branch: wt.Branch, Hook: wt.Hook, Removable: wt.Name != "" && !wt.Hook}
 	// A hook's worktree that isn't its own checkout would report the status of the repository around it.
-	if wt.Name != "" && (!wt.Hook || canonicalizePath(gitRoot(ctx, wt.Root)) == canonicalizePath(wt.Root)) {
+	if wt.Name != "" && (!wt.Hook || fspath.Canonicalize(gitRoot(ctx, wt.Root)) == fspath.Canonicalize(wt.Root)) {
 		work := readWorktreeWork(ctx, wt, unaccepted)
 		out.FileCount, out.Files, out.CommitCount, out.Commits = work.fileCount, work.files, work.commitCount, work.commits
 		out.Unchecked = len(work.failures) > 0
@@ -916,7 +917,7 @@ func (a *Agent) workingWorktree() *activeWorktree {
 		return wt
 	}
 	wt := a.subagentRoot().worktree.Load()
-	if wt == nil || !underRoot(canonicalizePath(a.cwd()), wt.Root) {
+	if wt == nil || !fspath.UnderRoot(fspath.Canonicalize(a.cwd()), wt.Root) {
 		return nil
 	}
 	return wt

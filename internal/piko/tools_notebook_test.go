@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
@@ -239,7 +240,7 @@ func TestNotebookEditConfirmsProtectedPaths(t *testing.T) {
 		return ConfirmResult{DenyMessage: "hands off"}
 	})
 	// A standing grant over the user's settings lets the read through but must not lift the edit's confirmation.
-	access.grant(accessWrite, canonicalizePath(filepath.Dir(filepath.Dir(codeFile)))+string(filepath.Separator))
+	access.grant(accessWrite, fspath.Canonicalize(filepath.Dir(filepath.Dir(codeFile)))+string(filepath.Separator))
 	edit := &NotebookEditTool{workspace: ws, access: access}
 	read := &NotebookReadTool{workspace: ws, access: access}
 	for path, reason := range targets {

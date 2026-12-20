@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/textutil"
@@ -246,8 +247,8 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 	workdir, workspace := t.workspace, t.workspace
 	var outsideWorkspace error
 	if args.Workdir != "" {
-		workdir, outsideWorkspace = ResolveSandboxedPath(t.workspace, args.Workdir)
-		workspace = canonicalizePath(t.workspace)
+		workdir, outsideWorkspace = fspath.ResolveSandboxed(t.workspace, args.Workdir)
+		workspace = fspath.Canonicalize(t.workspace)
 		info, err := os.Stat(workdir)
 		if err != nil {
 			return shellCall{}, fmt.Sprintf("Error: invalid workdir %q: %v", args.Workdir, err), nil

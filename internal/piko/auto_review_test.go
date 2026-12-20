@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/fakeclaude"
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -470,7 +471,7 @@ func TestReviewerIsToldTheTurnsOrigin(t *testing.T) {
 	_, listed, _ := strings.Cut(remote.reviews[0], settingsLine)
 	listed, _, _ = strings.Cut(listed, "\n")
 	entries := strings.Split(listed, ", ")
-	for _, want := range []string{canonicalizeAncestor(filepath.Dir(codeFile)), filepath.Dir(codeFile)} {
+	for _, want := range []string{fspath.CanonicalizeAncestor(filepath.Dir(codeFile)), filepath.Dir(codeFile)} {
 		if !slices.Contains(entries, want) {
 			t.Errorf("a web turn's review lists user settings %q, want %q among them", entries, want)
 		}

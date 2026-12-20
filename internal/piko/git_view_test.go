@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/fspath"
 )
 
 func openGitView(t *testing.T, dir string) *gitView {
@@ -25,14 +26,14 @@ func openGitView(t *testing.T, dir string) *gitView {
 
 func TestGitViewReadsWorktreeWithoutLiveConfig(t *testing.T) {
 	setTestHome(t)
-	repo := canonicalizePath(t.TempDir())
+	repo := fspath.Canonicalize(t.TempDir())
 	gitInit(t, repo)
 	writeTestFile(t, filepath.Join(repo, "tracked"), "committed\n")
 	runGit(t, repo, "add", "tracked")
 	runGit(t, repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "tracked")
 	root := filepath.Join(t.TempDir(), "linked")
 	runGit(t, repo, "worktree", "add", "-qb", "feature/view", root)
-	root = canonicalizePath(root)
+	root = fspath.Canonicalize(root)
 	global := filepath.Join(t.TempDir(), "global-ignore")
 	writeTestFile(t, global, "*.local\n")
 	runGit(t, root, "config", "--global", "core.excludesFile", global)
@@ -103,7 +104,7 @@ func TestGitViewDeclinesRedirectedWorktree(t *testing.T) {
 
 func TestGitViewAcceptsAWorkspaceSpelledInAnotherCase(t *testing.T) {
 	setTestHome(t)
-	parent := canonicalizePath(t.TempDir())
+	parent := fspath.Canonicalize(t.TempDir())
 	repo := filepath.Join(parent, "CaseRepo")
 	if err := os.Mkdir(repo, 0o700); err != nil {
 		t.Fatal(err)

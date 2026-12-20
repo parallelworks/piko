@@ -15,6 +15,7 @@ import (
 
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/env"
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitindex"
 	"github.com/parallelworks/piko/owngit"
 )
@@ -84,7 +85,7 @@ func newGitView(ctx context.Context, dir string) (*gitView, error) {
 	if err != nil {
 		return nil, err
 	}
-	if state = canonicalizePath(state); underRoot(state, v.root) {
+	if state = fspath.Canonicalize(state); fspath.UnderRoot(state, v.root) {
 		rel, err := filepath.Rel(v.root, state)
 		if err != nil || rel == "." {
 			return nil, errors.New("cannot display pw's own state directory as a Git worktree")

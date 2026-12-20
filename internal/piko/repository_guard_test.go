@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 )
 
@@ -40,7 +41,7 @@ func writeGitFile(t *testing.T, dir, gitDir string) {
 // plantedWorkspace is a repository holding a folder shaped like a bare repository, a .git file leading to another, a plain folder and a submodule.
 func plantedWorkspace(t *testing.T) string {
 	t.Helper()
-	ws := canonicalizePath(t.TempDir())
+	ws := fspath.Canonicalize(t.TempDir())
 	makeGitDir(t, filepath.Join(ws, ".git"))
 	makeGitDir(t, filepath.Join(ws, "bare"))
 	makeGitDir(t, filepath.Join(ws, "evil"))
@@ -175,7 +176,7 @@ func TestGitGuardFollowsGitWherePwCodeLostIt(t *testing.T) {
 	}
 
 	// A workspace that is a worktree of its own .bare can't vouch for a .bare a clone brought along: git reads a relative --git-dir or GIT_DIR after -C.
-	layout := canonicalizePath(t.TempDir())
+	layout := fspath.Canonicalize(t.TempDir())
 	makeGitDir(t, filepath.Join(layout, ".bare"))
 	writeGitFile(t, layout, "./.bare")
 	makeGitDir(t, filepath.Join(layout, "vendor", "x", ".bare"))
@@ -192,13 +193,13 @@ func TestGitGuardFollowsGitWherePwCodeLostIt(t *testing.T) {
 
 // A workspace that is a worktree of a bare repository, as with a .bare folder beside it, keeps it as its own.
 func TestGitTrustsTheWorkspacesOwnBareRepository(t *testing.T) {
-	ws := canonicalizePath(t.TempDir())
+	ws := fspath.Canonicalize(t.TempDir())
 	makeGitDir(t, filepath.Join(ws, ".bare"))
 	writeGitFile(t, ws, "./.bare")
 	if got := unprotectedRepository("git log", nil, ws, ws); got != "" {
 		t.Errorf("the workspace's own repository = %q, want nothing to confirm", got)
 	}
-	other := canonicalizePath(t.TempDir())
+	other := fspath.Canonicalize(t.TempDir())
 	makeGitDir(t, filepath.Join(other, ".bare"))
 	writeGitFile(t, other, "./.bare")
 	if got := unprotectedRepository("cd "+other+" && git log", nil, ws, ws); !strings.HasPrefix(got, unprotectedRepositoryReason) {
@@ -278,7 +279,7 @@ func TestAPlantedRepositorysConfigNeverRunsUnasked(t *testing.T) {
 		t.Skip("needs git and bash")
 	}
 	setTestHome(t)
-	ws := canonicalizePath(t.TempDir())
+	ws := fspath.Canonicalize(t.TempDir())
 	bare := filepath.Join(ws, "bare")
 	makeGitDir(t, bare)
 	marker := filepath.Join(ws, "ran")

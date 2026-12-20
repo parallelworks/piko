@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/regularfile"
 )
@@ -66,7 +67,7 @@ func gitCallFrom(args []string, pwd string) gitCall {
 		}
 		switch name {
 		case "-C":
-			dir = absPath(dir, value)
+			dir = fspath.Abs(dir, value)
 			call.dir = dir
 		case "--git-dir":
 			gitDir = value
@@ -79,10 +80,10 @@ func gitCallFrom(args []string, pwd string) gitCall {
 	call.cwd = dir
 	// git moves for every -C before it reads --git-dir or --work-tree, so a relative one is read from the last.
 	if gitDir != "" {
-		call.gitDir = absPath(dir, gitDir)
+		call.gitDir = fspath.Abs(dir, gitDir)
 	}
 	if workTree != "" {
-		call.workTree = absPath(dir, workTree)
+		call.workTree = fspath.Abs(dir, workTree)
 	}
 	return call
 }
@@ -118,8 +119,8 @@ func unprotectedRepository(command string, env map[string]string, workspace, wor
 	// Only the workspace's own git directories: the .aws beside them holds files a checkout brings.
 	trusted := workspaceGitRoots(workspace)
 	unprotected := func(path string) (string, bool) {
-		dir := canonicalizeAncestor(path)
-		return dir, !inGitDir(dir) && !underAnyRoot(dir, trusted)
+		dir := fspath.CanonicalizeAncestor(path)
+		return dir, !inGitDir(dir) && !fspath.UnderAnyRoot(dir, trusted)
 	}
 	// repos are the protected repositories git may use, whose config and hooks are read below.
 	var repos []repository
@@ -170,7 +171,7 @@ func unprotectedRepository(command string, env map[string]string, workspace, wor
 		}
 	}
 	for _, repo := range repos {
-		if underAnyRoot(repo.gitDir, trusted) {
+		if fspath.UnderAnyRoot(repo.gitDir, trusted) {
 			continue
 		}
 		if what := programmedRepository(repo, use, set); what != "" {
@@ -204,7 +205,7 @@ type repository struct {
 
 // discoveredRepository looks up from start as git does for its repository, and returns the one it finds or says what makes it unprotected: a .git file or link that leads outside any .git directory, or a folder shaped like a bare repository. The zero repository when there is none.
 func discoveredRepository(start string, trusted []string) (found repository, problem string) {
-	for dir := canonicalizeAncestor(start); ; dir = filepath.Dir(dir) {
+	for dir := fspath.CanonicalizeAncestor(start); ; dir = filepath.Dir(dir) {
 		dotGit := filepath.Join(dir, ".git")
 		if info, err := os.Lstat(dotGit); err == nil {
 			switch {
@@ -218,13 +219,13 @@ func discoveredRepository(start string, trusted []string) (found repository, pro
 				if !ok {
 					return repository{}, ""
 				}
-				if inGitDir(target) || underAnyRoot(target, trusted) {
+				if inGitDir(target) || fspath.UnderAnyRoot(target, trusted) {
 					return repository{gitDir: target, workTree: dir}, ""
 				}
 				return repository{}, fmt.Sprintf("%s leads to %s, outside any .git directory", dotGit, target)
 			}
 		}
-		if gitDirectory(dir) && !inGitDir(dir) && !underAnyRoot(dir, trusted) {
+		if gitDirectory(dir) && !inGitDir(dir) && !fspath.UnderAnyRoot(dir, trusted) {
 			return repository{}, dir + " is shaped like a bare repository"
 		}
 		if filepath.Dir(dir) == dir {
@@ -265,7 +266,7 @@ func gitLinkTarget(dotGit string) (string, bool) {
 	if target = strings.TrimSpace(target); !filepath.IsAbs(target) {
 		target = filepath.Join(filepath.Dir(dotGit), target)
 	}
-	return canonicalizeAncestor(target), true
+	return fspath.CanonicalizeAncestor(target), true
 }
 
 // objectName is a HEAD git reads as a commit: an object name at its start, whatever follows, in either case and either hash.

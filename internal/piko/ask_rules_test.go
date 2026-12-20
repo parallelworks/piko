@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/claudecode"
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/ossandbox"
@@ -373,7 +374,7 @@ func TestPathAskRuleNamesWhereALinkLeads(t *testing.T) {
 		return ConfirmResult{Allowed: true}
 	}, nil, nil)
 	callTool(t, a, "ReadFile", map[string]string{"path": ".env"})
-	if want := "ReadFile " + canonicalizePath(filepath.Join(outside, "id_rsa")); !slices.Equal(asked, []string{want}) {
+	if want := "ReadFile " + fspath.Canonicalize(filepath.Join(outside, "id_rsa")); !slices.Equal(asked, []string{want}) {
 		t.Errorf("asked about %q, want %q", asked, want)
 	}
 }

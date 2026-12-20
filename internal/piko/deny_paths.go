@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/bmatcuk/doublestar/v4"
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/grep"
 	"github.com/parallelworks/piko/internal/pathfold"
 	"github.com/parallelworks/piko/internal/permissions"
@@ -70,7 +71,7 @@ func anchorPathPattern(pattern, workspace, home string) string {
 // canonicalPattern resolves the symlinks in a pattern's literal leading directories, so /tmp/x also covers /private/tmp/x.
 func canonicalPattern(pattern string) string {
 	dir, rest := literalDir(pattern)
-	prefix := escapeGlob(filepath.ToSlash(canonicalizeAncestor(filepath.FromSlash(dir))))
+	prefix := escapeGlob(filepath.ToSlash(fspath.CanonicalizeAncestor(filepath.FromSlash(dir))))
 	return path.Join(append([]string{prefix}, rest...)...)
 }
 
@@ -188,18 +189,11 @@ func (w *workspaceAccess) denyPath(workspace string, kind accessKind, requested,
 }
 
 func (ds pathRules) refuse(workspace string, kind accessKind, requested, resolved string) string {
-	requested = absPath(workspace, requested)
+	requested = fspath.Abs(workspace, requested)
 	if _, linked, ok := ds.match(kind, requested, resolved); ok {
 		return "Error: " + deniedPathText(kind, requested, linked)
 	}
 	return ""
-}
-
-func absPath(dir, p string) string {
-	if !filepath.IsAbs(p) {
-		p = filepath.Join(dir, p)
-	}
-	return filepath.Clean(p)
 }
 
 // walkDenied reports whether a search leaves out a walked entry: a symlink is judged by its target too.
@@ -209,7 +203,7 @@ func (ds pathRules) walkDenied(p string, info os.FileInfo) bool {
 	}
 	resolved := p
 	if info != nil && info.Mode()&os.ModeSymlink != 0 {
-		resolved = canonicalizePath(p)
+		resolved = fspath.Canonicalize(p)
 	}
 	_, _, ok := ds.match(accessRead, p, resolved)
 	return ok
@@ -364,12 +358,12 @@ func (ds pathRules) shellCovered(paths shellReading, workdir string, kind access
 	for _, named := range paths.named {
 		for _, value := range optionValues(named) {
 			for _, candidate := range paths.under(value) {
-				requested := absPath(workdir, candidate)
+				requested := fspath.Abs(workdir, candidate)
 				if seen[requested] {
 					continue
 				}
 				seen[requested] = true
-				if d, linked, ok := ds.match(kind, requested, canonicalizeAncestor(requested)); ok {
+				if d, linked, ok := ds.match(kind, requested, fspath.CanonicalizeAncestor(requested)); ok {
 					return pathHit{ok: true, rule: d, path: requested, linked: linked}
 				}
 			}
@@ -399,9 +393,9 @@ func namesRuleFile(read shellReading, workdir, workspace string) bool {
 	if namesRoot(read, workdir, files) {
 		return true
 	}
-	root := canonicalizeAncestor(workspace)
+	root := fspath.CanonicalizeAncestor(workspace)
 	for resolved := range namedPaths(read, workdir) {
-		if !strings.EqualFold(resolved, root) && slices.ContainsFunc(files, func(f string) bool { return underRoot(f, resolved) }) {
+		if !strings.EqualFold(resolved, root) && slices.ContainsFunc(files, func(f string) bool { return fspath.UnderRoot(f, resolved) }) {
 			return true
 		}
 	}
@@ -412,11 +406,11 @@ func namesRuleFile(read shellReading, workdir, workspace string) bool {
 func ruleFiles(workspace string) []string {
 	var files []string
 	if p, err := settings.ReadPath(); err == nil {
-		files = append(files, canonicalizeAncestor(p))
+		files = append(files, fspath.CanonicalizeAncestor(p))
 	}
 	for _, layer := range settingsLayers(workspace) {
 		if layer.rules != "" && filepath.IsAbs(layer.source) {
-			files = append(files, canonicalizeAncestor(layer.source))
+			files = append(files, fspath.CanonicalizeAncestor(layer.source))
 		}
 	}
 	return files

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 )
 
@@ -38,16 +39,16 @@ func TestBashWorkdirIsPerCommand(t *testing.T) {
 			if !filepath.IsAbs(want) {
 				want = filepath.Join(workspace, want)
 			}
-			if got := executeBash(t, tool, bashArgs{Command: "pwd -P", Workdir: workdir}); got != canonicalizePath(want) {
-				t.Fatalf("pwd = %q, want %q", got, canonicalizePath(want))
+			if got := executeBash(t, tool, bashArgs{Command: "pwd -P", Workdir: workdir}); got != fspath.Canonicalize(want) {
+				t.Fatalf("pwd = %q, want %q", got, fspath.Canonicalize(want))
 			}
-			if got := executeBash(t, tool, bashArgs{Command: "pwd -P"}); got != canonicalizePath(workspace) {
+			if got := executeBash(t, tool, bashArgs{Command: "pwd -P"}); got != fspath.Canonicalize(workspace) {
 				t.Fatalf("next call inherited workdir: %q", got)
 			}
 		})
 	}
 	executeBash(t, tool, bashArgs{Command: "cd nested; export PW_CODE_WORKDIR_TEST=set", Workdir: "sub"})
-	if got := executeBash(t, tool, bashArgs{Command: "pwd -P; printf '%s' \"${PW_CODE_WORKDIR_TEST:-unset}\""}); got != canonicalizePath(workspace)+"\nunset" {
+	if got := executeBash(t, tool, bashArgs{Command: "pwd -P; printf '%s' \"${PW_CODE_WORKDIR_TEST:-unset}\""}); got != fspath.Canonicalize(workspace)+"\nunset" {
 		t.Fatalf("shell state carried over: %q", got)
 	}
 }
@@ -90,7 +91,7 @@ func TestBashWorkdirOutsideRequiresConfirmation(t *testing.T) {
 				allow, prompts := false, 0
 				tool.ConfirmDangerous = func(_ context.Context, _, command, reason string) ConfirmResult {
 					prompts++
-					if command != args.Command || !strings.Contains(reason, canonicalizePath(outside)) {
+					if command != args.Command || !strings.Contains(reason, fspath.Canonicalize(outside)) {
 						t.Errorf("confirmation omitted execution context: %q, %q", command, reason)
 					}
 					return ConfirmResult{Allowed: allow, DenyMessage: "stay in the workspace"}
@@ -99,7 +100,7 @@ func TestBashWorkdirOutsideRequiresConfirmation(t *testing.T) {
 				_, err := tool.Execute(t.Context(), raw)
 				declined(t, err)
 				allow = true
-				if out := executeBash(t, tool, args); out != canonicalizePath(outside) {
+				if out := executeBash(t, tool, args); out != fspath.Canonicalize(outside) {
 					t.Fatalf("approved command ran in %q", out)
 				}
 				if prompts != 2 {
@@ -109,7 +110,7 @@ func TestBashWorkdirOutsideRequiresConfirmation(t *testing.T) {
 		}
 	}
 	tool := &BashTool{workspace: workspace, engine: permissions.NewEngine(permissions.ModeBypass, nil)}
-	if out := executeBash(t, tool, bashArgs{Command: "pwd -P", Workdir: outside}); out != canonicalizePath(outside) {
+	if out := executeBash(t, tool, bashArgs{Command: "pwd -P", Workdir: outside}); out != fspath.Canonicalize(outside) {
 		t.Fatalf("bypass command = %q", out)
 	}
 }
@@ -158,7 +159,7 @@ func TestBashWorkdirBackground(t *testing.T) {
 		}
 		task := waitShellExit(t, exited)
 		output, _ := task.consume()
-		if got, want := strings.TrimSpace(output), canonicalizePath(filepath.Join(workspace, workdir)); got != want {
+		if got, want := strings.TrimSpace(output), fspath.Canonicalize(filepath.Join(workspace, workdir)); got != want {
 			t.Fatalf("background pwd = %q, want %q", got, want)
 		}
 	}

@@ -14,6 +14,7 @@ import (
 
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/atomicfile"
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/owngit"
 	"github.com/rs/zerolog"
 )
@@ -46,7 +47,7 @@ func gitDirIgnoresCase() bool {
 
 // nestedGitDirPatterns match every git directory under workspace but its own, as includeIf.gitdir patterns: each names one folder directly under the workspace, other than those its own git directories take, such as .git, and both it and everything below it.
 func nestedGitDirPatterns(workspace string) []string {
-	root := canonicalizePath(workspace)
+	root := fspath.Canonicalize(workspace)
 	own := []string{".git"}
 	for _, dir := range workspaceGitRoots(root) {
 		if rel, err := filepath.Rel(root, dir); err == nil && rel != "." && !strings.HasPrefix(rel, "..") {
@@ -256,14 +257,14 @@ func gitIncludePath(value, from string) string {
 			return filepath.Join(home, rest)
 		}
 	}
-	return absPath(filepath.Dir(from), value)
+	return fspath.Abs(filepath.Dir(from), value)
 }
 
 // gitIncludeCondition is a condition as it reads from another file: git takes a gitdir pattern starting with ./ from the folder of the file naming it, its links followed.
 func gitIncludeCondition(condition, from string) string {
 	for _, kind := range []string{"gitdir:", "gitdir/i:"} {
 		if rest, ok := strings.CutPrefix(condition, kind+"./"); ok {
-			return kind + escapeWildmatch(filepath.ToSlash(filepath.Dir(canonicalizePath(from)))) + "/" + rest
+			return kind + escapeWildmatch(filepath.ToSlash(filepath.Dir(fspath.Canonicalize(from)))) + "/" + rest
 		}
 	}
 	return condition

@@ -23,6 +23,7 @@ import (
 	"github.com/parallelworks/piko/host"
 	"github.com/parallelworks/piko/internal/configdirs"
 	"github.com/parallelworks/piko/internal/env"
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
@@ -99,7 +100,7 @@ func (w *workspaceAccess) grant(kind accessKind, target string) {
 	w.set(kind).add(grantRoot(target))
 }
 
-// target is canonical (ResolveSandboxedPath's result); a trailing separator marks a directory, as in Bash approvals.
+// target is canonical (fspath.ResolveSandboxed's result); a trailing separator marks a directory, as in Bash approvals.
 func (w *workspaceAccess) authorize(ctx context.Context, tool string, rawArgs json.RawMessage, target string, kind accessKind) (deny string, err error) {
 	path := filepath.Clean(target)
 	if w == nil {
@@ -212,7 +213,7 @@ func (w *workspaceAccess) authorizeProtected(ctx context.Context, tool string, r
 	}
 	if w.engine != nil && w.engine.TurnMode() == permissions.ModeBypass {
 		// Except in a file ask and deny rules load from while one is set, since the write could drop it.
-		if !hasAskOrDenyRules(w.engine) || !underAnyRoot(target, ruleFiles(workspace)) {
+		if !hasAskOrDenyRules(w.engine) || !fspath.UnderAnyRoot(target, ruleFiles(workspace)) {
 			return "", nil
 		}
 		reason, denied = ruleFileReason, ruleFileDenied
@@ -456,11 +457,11 @@ func failClosedProtected(target, denied string) string {
 // protectedPathReason says why a write to resolved needs confirmation ahead of any grant, with the denial wording; "" when it doesn't.
 func protectedPathReason(workspace, resolved string) (reason, denied string) {
 	switch {
-	case underAnyRoot(resolved, userSettingsRoots(workspace)) && !underAnyRoot(resolved, userSettingsExempt()):
+	case fspath.UnderAnyRoot(resolved, userSettingsRoots(workspace)) && !fspath.UnderAnyRoot(resolved, userSettingsExempt()):
 		return userSettingsReason, userSettingsDenied
-	case underAnyRoot(resolved, protectedConfigRoots(workspace)) && !underAnyRoot(resolved, protectedConfigExempt(workspace)):
+	case fspath.UnderAnyRoot(resolved, protectedConfigRoots(workspace)) && !fspath.UnderAnyRoot(resolved, protectedConfigExempt(workspace)):
 		return protectedConfigReason, protectedConfigDenied
-	case underAnyRoot(resolved, protectedMetadataRoots(workspace)) || inGitDir(resolved):
+	case fspath.UnderAnyRoot(resolved, protectedMetadataRoots(workspace)) || inGitDir(resolved):
 		return protectedMetadataReason, protectedMetadataDenied
 	}
 	return "", ""
@@ -483,7 +484,7 @@ func inGitDir(path string) bool {
 
 // protectedMetadataRoots are the repository's .git and the workspace's .aws: a hook, an fsmonitor or a credential written there runs or is used later without review.
 func protectedMetadataRoots(workspace string) []string {
-	return append(workspaceGitRoots(workspace), canonicalizeAncestor(filepath.Join(canonicalizePath(workspace), ".aws")))
+	return append(workspaceGitRoots(workspace), fspath.CanonicalizeAncestor(filepath.Join(fspath.Canonicalize(workspace), ".aws")))
 }
 
 // workspaceGitRoots are the git directories of the repository the workspace is in, from the nearest .git above it.
@@ -496,7 +497,7 @@ func workspaceGitRoots(workspace string) []string {
 
 // dotGitAbove is the .git of the repository holding dir, under dir's resolved path, or "".
 func dotGitAbove(dir string) string {
-	for dir = canonicalizePath(dir); ; dir = filepath.Dir(dir) {
+	for dir = fspath.Canonicalize(dir); ; dir = filepath.Dir(dir) {
 		dotGit := filepath.Join(dir, ".git")
 		if _, err := os.Lstat(dotGit); err == nil {
 			return dotGit
@@ -509,7 +510,7 @@ func dotGitAbove(dir string) string {
 
 // gitMetadataRoots are .git and, when it is a file as in a linked worktree, the git directory it names and the common one holding the hooks and config.
 func gitMetadataRoots(dotGit string) []string {
-	roots := []string{canonicalizeAncestor(dotGit)}
+	roots := []string{fspath.CanonicalizeAncestor(dotGit)}
 	data, err := os.ReadFile(dotGit)
 	if err != nil {
 		return roots
@@ -522,13 +523,13 @@ func gitMetadataRoots(dotGit string) []string {
 	if !filepath.IsAbs(gitDir) {
 		gitDir = filepath.Join(filepath.Dir(dotGit), gitDir)
 	}
-	roots = append(roots, canonicalizeAncestor(gitDir))
+	roots = append(roots, fspath.CanonicalizeAncestor(gitDir))
 	if common, err := os.ReadFile(filepath.Join(gitDir, "commondir")); err == nil {
 		commonDir := strings.TrimSpace(string(common))
 		if !filepath.IsAbs(commonDir) {
 			commonDir = filepath.Join(gitDir, commonDir)
 		}
-		roots = append(roots, canonicalizeAncestor(commonDir))
+		roots = append(roots, fspath.CanonicalizeAncestor(commonDir))
 	}
 	return roots
 }
@@ -540,10 +541,10 @@ func protectedConfigRoots(workspace string) []string {
 
 // workspaceConfigRoots are the workspace's own configuration: its .mcp.json and .agents, and what is loaded from above a subdirectory or worktree workspace, its ancestors' skills and the repository-root local file.
 func workspaceConfigRoots(workspace string) []string {
-	workspace = canonicalizePath(workspace)
-	roots := []string{canonicalizeAncestor(filepath.Join(workspace, ".mcp.json")), canonicalizeAncestor(filepath.Join(workspace, ".agents"))}
+	workspace = fspath.Canonicalize(workspace)
+	roots := []string{fspath.CanonicalizeAncestor(filepath.Join(workspace, ".mcp.json")), fspath.CanonicalizeAncestor(filepath.Join(workspace, ".agents"))}
 	for _, loaded := range append(settings.WorkspaceSkillRoots(workspace), settings.ProjectSettingsPath(workspace, "settings.local.json")) {
-		if resolved := canonicalizeAncestor(loaded); !underAnyRoot(resolved, roots) {
+		if resolved := fspath.CanonicalizeAncestor(loaded); !fspath.UnderAnyRoot(resolved, roots) {
 			roots = append(roots, resolved)
 		}
 	}
@@ -563,7 +564,7 @@ func productConfigPaths() []string {
 
 // userConfigRoots are the user's own pw, piko and agents configuration, apart from one holding the workspace.
 func userConfigRoots(workspace string) []string {
-	return rootsAroundWorkspace(canonicalizePath(workspace), userConfigPaths())
+	return rootsAroundWorkspace(fspath.Canonicalize(workspace), userConfigPaths())
 }
 
 func userConfigPaths() []string {
@@ -578,7 +579,7 @@ func userConfigPaths() []string {
 }
 
 func userSettingsRoots(workspace string) []string {
-	return rootsAroundWorkspace(canonicalizePath(workspace), userSettingsPaths())
+	return rootsAroundWorkspace(fspath.Canonicalize(workspace), userSettingsPaths())
 }
 
 func userSettingsPaths() []string {
@@ -612,9 +613,9 @@ func userStatePaths() []string {
 func userSettingsHolders(workspace string) []string {
 	var homes []string
 	if home, err := os.UserHomeDir(); err == nil {
-		homes = []string{home, canonicalizeAncestor(home)}
+		homes = []string{home, fspath.CanonicalizeAncestor(home)}
 	}
-	workspace = canonicalizePath(workspace)
+	workspace = fspath.Canonicalize(workspace)
 	// piko's own worktrees are in its state directory, so the exception would open it to every session started in one.
 	if pwWorktreesDir(workspace) != "" {
 		workspace = ""
@@ -622,15 +623,15 @@ func userSettingsHolders(workspace string) []string {
 	var out []string
 	add := func(dir string) {
 		for ; filepath.IsAbs(dir); dir = filepath.Dir(dir) {
-			resolved := canonicalizeAncestor(dir)
-			if underRoot(workspace, resolved) {
+			resolved := fspath.CanonicalizeAncestor(dir)
+			if fspath.UnderRoot(workspace, resolved) {
 				return
 			}
 			if !slices.Contains(out, resolved) {
 				out = append(out, resolved)
 			}
 			parent := filepath.Dir(dir)
-			if !slices.ContainsFunc(homes, func(home string) bool { return !strings.EqualFold(parent, home) && underRoot(parent, home) }) {
+			if !slices.ContainsFunc(homes, func(home string) bool { return !strings.EqualFold(parent, home) && fspath.UnderRoot(parent, home) }) {
 				return
 			}
 		}
@@ -648,7 +649,7 @@ func userSettingsHolders(workspace string) []string {
 	// Walked as spelled and as resolved: a link on either path moves what it holds when it is moved.
 	for _, dir := range dirs {
 		add(dir)
-		add(canonicalizeAncestor(dir))
+		add(fspath.CanonicalizeAncestor(dir))
 	}
 	return out
 }
@@ -661,7 +662,7 @@ func userSettingsExempt() []string {
 	}
 	exempt, _ := filepath.Glob(filepath.Join(filepath.Dir(p), "claude-code", "accounts", "*", "projects"))
 	for i, dir := range exempt {
-		exempt[i] = canonicalizeAncestor(dir)
+		exempt[i] = fspath.CanonicalizeAncestor(dir)
 	}
 	return exempt
 }
@@ -669,23 +670,11 @@ func userSettingsExempt() []string {
 func rootsAroundWorkspace(workspace string, user []string) []string {
 	var roots []string
 	for _, root := range user {
-		if root = canonicalizeAncestor(root); filepath.IsAbs(root) && !underRoot(workspace, root) {
+		if root = fspath.CanonicalizeAncestor(root); filepath.IsAbs(root) && !fspath.UnderRoot(workspace, root) {
 			roots = append(roots, root)
 		}
 	}
 	return roots
-}
-
-func underAnyRoot(path string, roots []string) bool {
-	return slices.ContainsFunc(roots, func(root string) bool { return underRoot(path, root) })
-}
-
-// Case is folded because a case-insensitive filesystem makes .Agents the same directory.
-func underRoot(path, root string) bool {
-	if len(path) < len(root) || !strings.EqualFold(path[:len(root)], root) {
-		return false
-	}
-	return len(path) == len(root) || path[len(root)] == filepath.Separator
 }
 
 // Inspections keep the ordinary shell confirm; other commands naming piko's config confirm ahead of any rule, except in bypass, which a remote turn has only under a bypass ceiling.
@@ -787,13 +776,13 @@ func namesProtectedConfig(command, workspace, workdir string) string {
 
 // protectedConfigExempt is the folder inside .agents that holds no configuration: the worktrees EnterWorktree makes.
 func protectedConfigExempt(workspace string) []string {
-	return []string{canonicalizeAncestor(filepath.Join(canonicalizePath(workspace), ".agents", "worktrees"))}
+	return []string{fspath.CanonicalizeAncestor(filepath.Join(fspath.Canonicalize(workspace), ".agents", "worktrees"))}
 }
 
 // namesRoot reports a command naming a path in roots, leaving out what lies in exempt.
 func namesRoot(read shellReading, workdir string, roots []string, exempt ...string) bool {
 	for resolved := range namedPaths(read, workdir) {
-		if underAnyRoot(resolved, roots) && !underAnyRoot(resolved, exempt) {
+		if fspath.UnderAnyRoot(resolved, roots) && !fspath.UnderAnyRoot(resolved, exempt) {
 			return true
 		}
 	}
@@ -860,7 +849,7 @@ func globWithin(workdir, glob string, roots []string) bool {
 		}
 		prefix = append(prefix, unescapeGlob(c))
 	}
-	return underAnyRoot(canonicalizeAncestor(filepath.Join(prefix...)), roots)
+	return fspath.UnderAnyRoot(fspath.CanonicalizeAncestor(filepath.Join(prefix...)), roots)
 }
 
 // namedPaths are the paths a command's reading names, resolved, each once.
@@ -889,7 +878,7 @@ func (r shellReading) resolve(workdir, candidate string) string {
 	if resolved, ok := r.resolved[key]; ok {
 		return resolved
 	}
-	resolved, _ := ResolveSandboxedPath(workdir, candidate)
+	resolved, _ := fspath.ResolveSandboxed(workdir, candidate)
 	if r.resolved != nil {
 		r.resolved[key] = resolved
 	}
@@ -1198,12 +1187,12 @@ func shellPaths(command, workdir string, overrides map[string]string) shellReadi
 		read.gitDirs = append(read.gitDirs, permissions.GitDirectories(args, pwd)...)
 		for _, name := range []string{"GIT_DIR", "GIT_WORK_TREE"} {
 			if v := env.Get(name); v.IsSet() && v.String() != "" {
-				read.gitDirs = append(read.gitDirs, absPath(pwd, v.String()))
+				read.gitDirs = append(read.gitDirs, fspath.Abs(pwd, v.String()))
 			}
 		}
 		for _, a := range assigned {
 			if k, v, ok := strings.Cut(a, "="); ok && v != "" && (k == "GIT_DIR" || k == "GIT_WORK_TREE") {
-				read.gitDirs = append(read.gitDirs, absPath(pwd, v))
+				read.gitDirs = append(read.gitDirs, fspath.Abs(pwd, v))
 			}
 		}
 		call := gitCallFrom(args, pwd)
@@ -1229,13 +1218,13 @@ func shellPaths(command, workdir string, overrides map[string]string) shellReadi
 			case name == "GIT_WORK_TREE":
 				// --work-tree overrides it.
 				if call.workTree == "" {
-					call.workTree = absPath(base, v)
+					call.workTree = fspath.Abs(base, v)
 				}
 			case name == "GIT_COMMON_DIR":
-				call.commonDir = absPath(base, v)
+				call.commonDir = fspath.Abs(base, v)
 			case call.gitDir == "":
 				// --git-dir overrides it.
-				call.gitDir = absPath(base, v)
+				call.gitDir = fspath.Abs(base, v)
 			}
 		}
 		read.gitCalls = append(read.gitCalls, call)
@@ -1828,7 +1817,7 @@ func globComponents(glob string) []string {
 		prefix = append(prefix, unescapeGlob(c))
 	}
 	var out []string
-	for c := range strings.SplitSeq(strings.TrimPrefix(canonicalizeAncestor(filepath.Join(prefix...)), "/"), "/") {
+	for c := range strings.SplitSeq(strings.TrimPrefix(fspath.CanonicalizeAncestor(filepath.Join(prefix...)), "/"), "/") {
 		if c != "" {
 			out = append(out, pattern.QuoteMeta(c, 0))
 		}

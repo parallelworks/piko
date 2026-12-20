@@ -20,6 +20,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/parallelworks/foundation/problem"
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/sleep"
 	"github.com/parallelworks/piko/internal/textutil"
@@ -127,7 +128,7 @@ func reviewedUserSettings(workspace string) []string {
 	roots := userSettingsRoots(workspace)
 	named := slices.Clone(roots)
 	for _, p := range userSettingsPaths() {
-		if !slices.Contains(named, p) && underAnyRoot(canonicalizeAncestor(p), roots) {
+		if !slices.Contains(named, p) && fspath.UnderAnyRoot(fspath.CanonicalizeAncestor(p), roots) {
 			named = append(named, p)
 		}
 	}

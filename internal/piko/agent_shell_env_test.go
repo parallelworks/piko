@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 )
 
@@ -99,7 +100,7 @@ func TestAgentShellsRefuseAPlantedBareRepository(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			ws := canonicalizePath(t.TempDir())
+			ws := fspath.Canonicalize(t.TempDir())
 			marker := plantFsmonitor(t, ws)
 			out := executeBash(t, tool(ws), bashArgs{Command: "git status", Workdir: "bare"})
 			if _, err := os.Stat(marker); !os.IsNotExist(err) {
@@ -112,7 +113,7 @@ func TestAgentShellsRefuseAPlantedBareRepository(t *testing.T) {
 	}
 
 	t.Run("background", func(t *testing.T) {
-		ws := canonicalizePath(t.TempDir())
+		ws := fspath.Canonicalize(t.TempDir())
 		marker := plantFsmonitor(t, ws)
 		exited := make(chan *shellTask, 1)
 		tool := &BashTool{workspace: ws, engine: permissions.NewEngine(permissions.ModeBypass, nil), shells: newShellTaskRegistry(nil, func(task *shellTask) { exited <- task }, nil)}
@@ -127,7 +128,7 @@ func TestAgentShellsRefuseAPlantedBareRepository(t *testing.T) {
 	})
 
 	t.Run("monitor", func(t *testing.T) {
-		ws := canonicalizePath(t.TempDir())
+		ws := fspath.Canonicalize(t.TempDir())
 		marker := plantFsmonitor(t, ws)
 		exited := make(chan *shellTask, 1)
 		shells := newShellTaskRegistry(nil, func(task *shellTask) { exited <- task }, nil)
@@ -146,7 +147,7 @@ func TestAgentShellsRefuseAPlantedBareRepository(t *testing.T) {
 	})
 
 	t.Run("skill placeholder", func(t *testing.T) {
-		ws := canonicalizePath(t.TempDir())
+		ws := fspath.Canonicalize(t.TempDir())
 		marker := plantFsmonitor(t, ws)
 		runShellInjection(t.Context(), ws, "cd bare && git status", func(string) (shellOrigin, string) { return shellOrigin{mode: permissions.ModeBypass}, "" })
 		if _, err := os.Stat(marker); !os.IsNotExist(err) {
@@ -159,7 +160,7 @@ func TestAgentShellsRefuseAPlantedBareRepository(t *testing.T) {
 func TestAgentShellsKeepTheUsersGitConfig(t *testing.T) {
 	requireGitSafeBare(t)
 	setTestHome(t)
-	ws := canonicalizePath(t.TempDir())
+	ws := fspath.Canonicalize(t.TempDir())
 	if out, err := exec.CommandContext(t.Context(), "git", "init", "-q", ws).CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v %s", err, out)
 	}

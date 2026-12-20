@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 )
 
@@ -204,7 +205,7 @@ func TestAnIndexOnlySubmodulesFsmonitorNeverRunsUnasked(t *testing.T) {
 		t.Skip("needs git")
 	}
 	setTestHome(t)
-	ws, marks, elsewhere := canonicalizePath(t.TempDir()), t.TempDir(), t.TempDir()
+	ws, marks, elsewhere := fspath.Canonicalize(t.TempDir()), t.TempDir(), t.TempDir()
 	x := filepath.Join(ws, "x")
 	gitRepoAt(t, x)
 	// The submodule's .git file leads outside any .git folder, and nothing lists it but x's index.
@@ -219,7 +220,7 @@ func TestAnIndexOnlySubmodulesFsmonitorNeverRunsUnasked(t *testing.T) {
 		engine:    permissions.NewEngine(permissions.ModePlan, nil),
 		ConfirmDangerous: func(_ context.Context, _, _, reason string) ConfirmResult {
 			asked++
-			if want := programmedRepositoryReason + ": " + filepath.Join(canonicalizePath(elsewhere), "repo", "config") + " sets core.fsmonitor"; reason != want {
+			if want := programmedRepositoryReason + ": " + filepath.Join(fspath.Canonicalize(elsewhere), "repo", "config") + " sets core.fsmonitor"; reason != want {
 				t.Errorf("reason %q, want %q", reason, want)
 			}
 			return ConfirmResult{}
@@ -264,7 +265,7 @@ func TestGitAsksAboutAProgrammedRepository(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil || runtime.GOOS == "windows" {
 		t.Skip("needs git, and hooks by their executable bit")
 	}
-	ws := canonicalizePath(t.TempDir())
+	ws := fspath.Canonicalize(t.TempDir())
 	gitRepoAt(t, ws, "core.fsmonitor", ".git/hooks/query-watchman")
 	at := func(name string) string { return filepath.Join(ws, name) }
 
@@ -379,7 +380,7 @@ func TestAnUnpackedRepositorysFsmonitorNeverRunsUnasked(t *testing.T) {
 		t.Skip("needs git and tar")
 	}
 	setTestHome(t)
-	ws, marks := canonicalizePath(t.TempDir()), t.TempDir()
+	ws, marks := fspath.Canonicalize(t.TempDir()), t.TempDir()
 	src := filepath.Join(t.TempDir(), "x")
 	gitRepoAt(t, src, "core.fsmonitor", "touch "+filepath.Join(marks, "ran")+"; false")
 	archive := filepath.Join(t.TempDir(), "x.tar")
