@@ -17,14 +17,19 @@ env:
   GOFIPS140: v1.26.0
 jobs:
   test:
-    name: Test (${{ matrix.os }})
+    name: Test (${{ matrix.os }}, ${{ matrix.shard == 0 && 'packages' || format('internal/piko {0}/4', matrix.shard) }})
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, macos-15]
+        # internal/piko's tests run one after another, so they are split across jobs. Shard 0 tests
+        # every other package; shards 1 to PIKO_SHARDS each run every PIKO_SHARDS-th internal/piko test.
+        shard: [0, 1, 2, 3, 4]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
+    env:
+      PIKO_SHARDS: 4
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,11 +57,48 @@ jobs:
           /usr/bin/bwrap --new-session --die-with-parent --unshare-user --unshare-pid --unshare-ipc --unshare-net \
             --ro-bind / / --dev /dev --proc /proc -- /usr/bin/true
       - name: Build
+        if: matrix.shard == 0
         run: go build ./...
       - name: Vet
+        if: matrix.shard == 0
         run: go vet ./...
-      - name: Test with the race detector
-        run: go test -race -count=1 -p 4 -timeout 40m ./...
+      - name: Test every package but internal/piko with the race detector
+        if: matrix.shard == 0
+        run: |
+          set -euo pipefail
+          go list ./... | grep -Fvx github.com/parallelworks/piko/internal/piko > "$RUNNER_TEMP/packages"
+          xargs go test -race -count=1 -p 4 -timeout 40m < "$RUNNER_TEMP/packages"
+      - name: Test internal/piko shard ${{ matrix.shard }} with the race detector
+        if: matrix.shard != 0
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          go test -race -list '^Test' ./internal/piko | grep '^Test' > "$RUNNER_TEMP/piko-tests"
+          # Every shard lists the same tests, so together the shards run each of them once.
+          tests=$(awk -v n="$PIKO_SHARDS" -v i="$SHARD" '(NR - 1) % n == i - 1' "$RUNNER_TEMP/piko-tests" | paste -s -d '|' -)
+          if [ -z "$tests" ]; then
+            echo "::error::internal/piko shard $SHARD of $PIKO_SHARDS selected no tests"
+            exit 1
+          fi
+          echo "internal/piko shard $SHARD of $PIKO_SHARDS runs $(tr '|' '\n' <<<"$tests" | wc -l | tr -d ' ') of $(wc -l < "$RUNNER_TEMP/piko-tests" | tr -d ' ') tests"
+          go test -race -count=1 -timeout 40m -run "^($tests)\$" ./internal/piko
+
+  # The required Test (<os>) checks, which pass once every shard has.
+  test-result:
+    name: Test (${{ matrix.os }})
+    needs: test
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every test shard passed
+        env:
+          RESULT: ${{ needs.test.result }}
+        run: test "$RESULT" = success
 
   cross:
     name: Build and vet (${{ matrix.goos }}/${{ matrix.goarch }})
