@@ -6,21 +6,22 @@ embedding program, look in [`host`](../host) first.
 
 ## Module-root API
 
-The root package exposes three entry points for embedding Piko:
+The root package exposes four entry points for embedding Piko:
 
 - `piko.Cmd` is the `*cobra.Command` for the Piko CLI.
+- `piko.AgentsCmd` is the `*cobra.Command` that browses and manages Piko sessions on this machine.
 - `piko.NewPromptSecretCmd` creates the hidden credential prompt command for the TUI.
 - `piko.ApiErrorMessage` extracts a user-facing message from an API error.
 
 The application and its tests live in [`internal/piko`](../internal/piko).
-The public [`agents`](../agents) package exposes `agents.Cmd` and calls `internal/piko` directly.
+[`internal/agents`](../internal/agents) implements `piko.AgentsCmd` and calls `internal/piko` directly.
 
 ## Where to start
 
 | Change | Entry points |
 | --- | --- |
 | File content search | [`tools_grep.go`](../internal/piko/tools_grep.go) selects allowed paths and runs ripgrep. [`internal/grep`](../internal/grep) decodes ripgrep results and searches approved files in Go. |
-| Standalone command and host setup | [`cmd/piko`](../cmd/piko) configures `piko.Cmd`, installs a `host.Host` and adds [`agents.Cmd`](../agents). Keep standalone-only flags and overrides here. [`command.go`](../internal/piko/command.go) drives unattended prompts; [`internal/oneshot`](../internal/oneshot) manages waits on background work between goal turns. |
+| Standalone command and host setup | [`cmd/piko`](../cmd/piko) configures `piko.Cmd`, installs a `host.Host` and adds [`piko.AgentsCmd`](../internal/agents). Keep standalone-only flags and overrides here. [`command.go`](../internal/piko/command.go) drives unattended prompts; [`internal/oneshot`](../internal/oneshot) manages waits on background work between goal turns. |
 | Skill metadata | [`skills.go`](../internal/piko/skills.go) discovers skills and sanitizes fields. [`internal/skillmeta`](../internal/skillmeta) decodes and validates YAML frontmatter and parses lists for skills and custom commands. |
 | Input history | [`client_runner.go`](../internal/piko/client_runner.go) selects the current workspace for input recall. [`internal/inputhistory`](../internal/inputhistory) reads, appends and compacts local prompt history. |
 | Settings paths and JSON persistence | [`internal/configdirs`](../internal/configdirs) resolves the vendor-neutral user settings path. [`internal/jsonkeep`](../internal/jsonkeep) preserves unknown JSON fields when settings and session headers are saved. |
@@ -36,9 +37,9 @@ The public [`agents`](../agents) package exposes `agents.Cmd` and calls `interna
 ## Compatibility checklist
 
 - Preserve the embedding API and the import paths and signatures that Core uses.
-  Core imports the root package and `agents`, `appdirs`, `conpty`, `exitstatus`, `host`,
-  `ossandbox`, `owngit`, `podsources`, `problems`, `procgroup`, `serverapi`, `settings` and
-  `tunnel`. Core's development tooling also builds `./internal/fakeclaude/claude`.
+  Core imports the root package and `appdirs`, `conpty`, `exitstatus`, `host`, `ossandbox`,
+  `owngit`, `podsources`, `problems`, `procgroup`, `serverapi`, `settings` and `tunnel`.
+  Core's development tooling also builds `./internal/fakeclaude/claude`.
 - Check both ways of running the CLI when changing command names, flags, defaults, or exit
   behavior. The standalone target is `./cmd/piko`; `pw` registers commands directly.
 - Preserve the docs generator's linker setting, `-X github.com/parallelworks/piko/templates.generatingDocs=true`.
