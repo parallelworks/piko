@@ -52,7 +52,7 @@ func TestConfigRunsProgram(t *testing.T) {
 		{"sendemail.smtpserver", "/usr/local/bin/msmtp"}: true,
 	} {
 		if got := ConfigRunsProgram(key[0], key[1]); got != want {
-			t.Errorf("configRunsProgram(%q, %q) = %v, want %v", key[0], key[1], got, want)
+			t.Errorf("ConfigRunsProgram(%q, %q) = %v, want %v", key[0], key[1], got, want)
 		}
 	}
 	// A write is still checked against the broader list.
@@ -154,7 +154,7 @@ func TestGitConfigWritesThatNameAProgramConfirm(t *testing.T) {
 	} {
 		got := SetsProgram(command, ws)
 		if want == "" && got != "" || want != "" && got != ProgramConfigReason+": "+want {
-			t.Errorf("setsGitProgram(%q) = %q, want %q", command, got, want)
+			t.Errorf("SetsProgram(%q) = %q, want %q", command, got, want)
 		}
 	}
 }

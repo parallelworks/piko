@@ -32,9 +32,9 @@ func TestReadFollowsDirectories(t *testing.T) {
 		fmt.Fprintf(&deep, "cd d%d; ", i)
 	}
 	for _, c := range []struct {
-		command              string
-		dirs                 []string
-		complete, unknownDir bool
+		command           string
+		dirs              []string
+		complete, unknown bool
 	}{
 		{"cd a && cd b", []string{wd, at("a"), at("a", "b")}, true, false},
 		{"pushd a && popd && cd b", []string{wd, at("a"), at("b")}, true, false},
@@ -45,8 +45,8 @@ func TestReadFollowsDirectories(t *testing.T) {
 		{deep.String(), []string{wd, at("d0"), at("d0", "d1"), at("d0", "d1", "d2"), at("d0", "d1", "d2", "d3"), at("d0", "d1", "d2", "d3", "d4"), at("d0", "d1", "d2", "d3", "d4", "d5"), at("d0", "d1", "d2", "d3", "d4", "d5", "d6")}, false, true},
 	} {
 		got := Read(c.command, wd, nil)
-		if !slices.Equal(got.Dirs, c.dirs) || got.Complete != c.complete || got.UnknownDir != c.unknownDir {
-			t.Errorf("Read(%q): dirs %q, complete %v, unknown dir %v; want %q, %v, %v", c.command, got.Dirs, got.Complete, got.UnknownDir, c.dirs, c.complete, c.unknownDir)
+		if !slices.Equal(got.Dirs, c.dirs) || got.Complete != c.complete || got.UnknownDir != c.unknown {
+			t.Errorf("Read(%q): dirs %q, complete %v, unknown dir %v; want %q, %v, %v", c.command, got.Dirs, got.Complete, got.UnknownDir, c.dirs, c.complete, c.unknown)
 		}
 	}
 }

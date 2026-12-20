@@ -103,6 +103,7 @@ func ConfigRunsProgram(key, value string) bool {
 	return slices.ContainsFunc(gitProgramSettings, func(re *regexp.Regexp) bool { return re.MatchString(key) })
 }
 
+// SetsProgram says why a git call in command, run from workdir, writes config that names a program, as ProgramConfigReason and the key or template it writes; "" when none does.
 func SetsProgram(command, workdir string) string {
 	if writes := gitProgramWrites(command, workdir); len(writes) > 0 {
 		return ProgramConfigReason + ": " + writes[0].what
@@ -110,6 +111,7 @@ func SetsProgram(command, workdir string) string {
 	return ""
 }
 
+// ConfigPrograms are the key, lowercased, and value of each setting a git call in command writes that names a program; a template directory, which has neither, is left out.
 func ConfigPrograms(command, workdir string) [][2]string {
 	var out [][2]string
 	for _, w := range gitProgramWrites(command, workdir) {
@@ -339,7 +341,7 @@ const (
 	MaxSubmodules = 64
 	// maxModuleDirs caps the folders read looking for one repository's submodules.
 	maxModuleDirs = 256
-	// maxSubmodulePaths caps the paths an index or .gitmodules records that are looked at for a submodule, most of which may not be checked out; maxSubmodules caps those that are.
+	// maxSubmodulePaths caps the paths an index or .gitmodules records that are looked at for a submodule, most of which may not be checked out; MaxSubmodules caps those that are.
 	maxSubmodulePaths = 1024
 )
 

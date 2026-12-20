@@ -28,7 +28,7 @@ type GitCall struct {
 	WorkTree string
 	// IndexFile is a GIT_INDEX_FILE the command sets, as given: git reads a relative one from the working tree's root.
 	IndexFile string
-	// Sub is its subcommand, "" for none, and args what follows it.
+	// Sub is its subcommand, "" for none, and Args what follows it.
 	Sub  string
 	Args []string
 }

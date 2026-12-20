@@ -19,6 +19,7 @@ func Child() []string {
 
 var commandEnvName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
+// ValidateOverrides rejects an override whose name isn't a shell variable name or whose value holds a NUL byte.
 func ValidateOverrides(overrides map[string]string) error {
 	for _, name := range slices.Sorted(maps.Keys(overrides)) {
 		if !commandEnvName.MatchString(name) {
@@ -41,6 +42,7 @@ func SetsLoader(overrides map[string]string) bool {
 	return false
 }
 
+// ChildWith is Child with overrides set, each replacing a variable of the same name.
 func ChildWith(overrides map[string]string) []string {
 	return Merge(Child(), func(name string) bool {
 		_, replaced := overrides[name]

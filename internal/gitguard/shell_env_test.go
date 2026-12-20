@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestAgentShellEnvAddsSafeBareRepository(t *testing.T) {
+func TestShellOverridesAddSafeBareRepository(t *testing.T) {
 	t.Setenv("GIT_CONFIG_COUNT", "")
 	want := map[string]string{"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.bareRepository", "GIT_CONFIG_VALUE_0": "explicit"}
 	if got := ShellOverrides(t.Context(), "", nil, false); !maps.Equal(got, want) {

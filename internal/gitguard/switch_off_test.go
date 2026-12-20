@@ -28,7 +28,7 @@ func TestOtherNamePatternsMatchEveryOtherName(t *testing.T) {
 }
 
 // A command that clears or overrides the variables carrying the switch-off is caught, wherever it does so, and everyday commands aren't.
-func TestDropsGitSwitchOff(t *testing.T) {
+func TestDropsSwitchOff(t *testing.T) {
 	for command, want := range map[string]bool{
 		"env -u GIT_CONFIG_COUNT make":                        true,
 		"GIT_CONFIG_COUNT=0 ./test.sh":                        true,
@@ -65,13 +65,13 @@ func TestDropsGitSwitchOff(t *testing.T) {
 		"environ -i":                                          false,
 	} {
 		if got := DropsSwitchOff(command) != ""; got != want {
-			t.Errorf("dropsGitSwitchOff(%q) = %v, want %v", command, got, want)
+			t.Errorf("DropsSwitchOff(%q) = %v, want %v", command, got, want)
 		}
 	}
 }
 
 // The user's own environment entries come after the switch-off, so they still win, and the setting for bare repositories comes last.
-func TestAgentShellEnvPutsTheUsersEntriesAfterTheSwitchOff(t *testing.T) {
+func TestShellOverridesPutTheUsersEntriesAfterTheSwitchOff(t *testing.T) {
 	isolateUserGit(t)
 	ws := fspath.Canonicalize(t.TempDir())
 	t.Setenv("GIT_CONFIG_COUNT", "1")

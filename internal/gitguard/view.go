@@ -20,13 +20,16 @@ import (
 	"github.com/parallelworks/piko/owngit"
 )
 
+// ErrNotWorktree is NewView's error for a directory in no Git worktree.
 var ErrNotWorktree = errors.New("not a Git worktree")
 
+// View is a read-only view of a Git worktree: git run through it reads the worktree's files and a private copy of its metadata, never the repository's live config.
 type View struct {
 	root, private, git, excludeState string
 	env, settings                    []string
 }
 
+// NewView opens a view of the worktree holding dir, which the caller closes; ErrNotWorktree when dir is in none.
 // Only metadata probes see the original config. In particular, never enumerate filter names and then run against live config.
 func NewView(ctx context.Context, dir string) (*View, error) {
 	dir, err := filepath.Abs(dir)
@@ -258,11 +261,13 @@ func copyGitViewFile(src, dst string) error {
 	return os.Chtimes(dst, st.ModTime(), st.ModTime())
 }
 
+// Close removes the view's private copy of the repository's metadata.
 func (v *View) Close() { _ = os.RemoveAll(v.private) }
 
 // Root is the top of the worktree the view shows, where its git commands run.
 func (v *View) Root() string { return v.root }
 
+// Command is git with these arguments, run in Root against the view's private metadata; status, diff and ls-files leave out pw's state directory when the worktree holds it.
 func (v *View) Command(ctx context.Context, args ...string) *exec.Cmd {
 	// Older Git ignores GIT_NO_LAZY_FETCH. No probe traverses objects, the view has no promisor remote, and GIT_ALLOW_PROTOCOL permits no transports.
 	options := []string{"--no-pager", "--no-optional-locks", "--no-replace-objects"}
@@ -286,6 +291,7 @@ func (v *View) Command(ctx context.Context, args ...string) *exec.Cmd {
 	return cmd
 }
 
+// Run runs Command and returns its standard output; when git fails, the error is its *exec.ExitError.
 func (v *View) Run(ctx context.Context, args ...string) (string, error) {
 	out, err := v.Command(ctx, args...).Output()
 	if err != nil {

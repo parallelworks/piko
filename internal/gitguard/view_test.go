@@ -60,7 +60,7 @@ func writeTestFile(t *testing.T, path, content string) {
 	}
 }
 
-func openGitView(t *testing.T, dir string) *View {
+func openView(t *testing.T, dir string) *View {
 	t.Helper()
 	view, err := NewView(t.Context(), dir)
 	if err != nil {
@@ -70,7 +70,7 @@ func openGitView(t *testing.T, dir string) *View {
 	return view
 }
 
-func TestGitViewReadsWorktreeWithoutLiveConfig(t *testing.T) {
+func TestViewReadsWorktreeWithoutLiveConfig(t *testing.T) {
 	setTestHome(t)
 	repo := fspath.Canonicalize(t.TempDir())
 	gitInit(t, repo)
@@ -96,7 +96,7 @@ func TestGitViewReadsWorktreeWithoutLiveConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	view := openGitView(t, sub)
+	view := openView(t, sub)
 	if view.root != root {
 		t.Fatalf("view root %s, want %s", view.root, root)
 	}
@@ -135,7 +135,7 @@ func TestGitViewReadsWorktreeWithoutLiveConfig(t *testing.T) {
 	}
 }
 
-func TestGitViewDeclinesRedirectedWorktree(t *testing.T) {
+func TestViewDeclinesRedirectedWorktree(t *testing.T) {
 	setTestHome(t)
 	repo := t.TempDir()
 	gitInit(t, repo)
@@ -148,7 +148,7 @@ func TestGitViewDeclinesRedirectedWorktree(t *testing.T) {
 	}
 }
 
-func TestGitViewAcceptsAWorkspaceSpelledInAnotherCase(t *testing.T) {
+func TestViewAcceptsAWorkspaceSpelledInAnotherCase(t *testing.T) {
 	setTestHome(t)
 	parent := fspath.Canonicalize(t.TempDir())
 	repo := filepath.Join(parent, "CaseRepo")
@@ -167,7 +167,7 @@ func TestGitViewAcceptsAWorkspaceSpelledInAnotherCase(t *testing.T) {
 	}
 }
 
-func TestGitViewReadsSplitIndex(t *testing.T) {
+func TestViewReadsSplitIndex(t *testing.T) {
 	setTestHome(t)
 	for _, format := range []string{"sha1", "sha256"} {
 		t.Run(format, func(t *testing.T) {
@@ -181,7 +181,7 @@ func TestGitViewReadsSplitIndex(t *testing.T) {
 			if err := os.Chtimes(base, stamp, stamp); err != nil {
 				t.Fatal(err)
 			}
-			view := openGitView(t, repo)
+			view := openView(t, repo)
 			if out, err := view.Run(t.Context(), "status", "--porcelain"); err != nil || out != "A  note\n" {
 				t.Errorf("split index status = %q, %v", out, err)
 			}
@@ -195,7 +195,7 @@ func TestGitViewReadsSplitIndex(t *testing.T) {
 	}
 }
 
-func TestGitViewHomeWorktreeOmitsPrivateState(t *testing.T) {
+func TestViewHomeWorktreeOmitsPrivateState(t *testing.T) {
 	home := setTestHome(t)
 	gitInit(t, home)
 	state, err := appdirs.StateDir()
@@ -205,8 +205,8 @@ func TestGitViewHomeWorktreeOmitsPrivateState(t *testing.T) {
 	writeTestFile(t, filepath.Join(state, "tracked-state"), "pw state")
 	writeTestFile(t, filepath.Join(home, "staged"), "user file")
 	runGit(t, home, "add", "--", filepath.Join(state, "tracked-state"), "staged")
-	v := openGitView(t, home)
-	openGitView(t, home) // A concurrent view must also stay out of the result.
+	v := openView(t, home)
+	openView(t, home) // A concurrent view must also stay out of the result.
 	writeTestFile(t, filepath.Join(home, "visible"), "user file")
 	for _, tc := range []struct {
 		args []string
@@ -222,7 +222,7 @@ func TestGitViewHomeWorktreeOmitsPrivateState(t *testing.T) {
 	}
 }
 
-func TestGitViewVersionFloor(t *testing.T) {
+func TestViewVersionFloor(t *testing.T) {
 	for version, want := range map[string]bool{
 		"git version 2.37.8": false, "git version 2.38.0": true, "git version 2.43.5": true,
 		"git version 2.50.1 (Apple Git-155)": true, "unrecognized version": false,
@@ -233,13 +233,13 @@ func TestGitViewVersionFloor(t *testing.T) {
 	}
 }
 
-func TestGitViewUnbornSHA256(t *testing.T) {
+func TestViewUnbornSHA256(t *testing.T) {
 	setTestHome(t)
 	repo := t.TempDir()
 	runGit(t, repo, "init", "--object-format=sha256", "-q")
 	writeTestFile(t, filepath.Join(repo, "new"), "new file")
 	runGit(t, repo, "add", "new")
-	v := openGitView(t, repo)
+	v := openView(t, repo)
 	if obj, err := v.Run(t.Context(), "hash-object", "-t", "tree", "--stdin"); err != nil || len(strings.TrimSpace(obj)) != 64 {
 		t.Fatalf("hash in SHA-256 worktree: %q, %v", obj, err)
 	}

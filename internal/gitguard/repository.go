@@ -22,7 +22,7 @@ const UnprotectedRepositoryReason = "runs git on a repository whose config piko 
 
 var gitWord = regexp.MustCompile(`(^|[^A-Za-z0-9_.-])git([^A-Za-z0-9_.-]|$)`)
 
-// UnprotectedRepositoryUse is unprotectedRepository except in bypass, which a remote turn has only under a bypass ceiling, as the configuration guard is.
+// UnprotectedRepositoryUse is UnprotectedRepository except in bypass, which a remote turn has only under a bypass ceiling, as the configuration guard is.
 func UnprotectedRepositoryUse(engine *permissions.Engine, command string, env map[string]string, workspace, workdir string) string {
 	if engine.TurnMode() == permissions.ModeBypass {
 		return ""

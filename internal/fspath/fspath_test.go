@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func TestResolveSandboxedPath(t *testing.T) {
+func TestResolveSandboxed(t *testing.T) {
 	tests := []struct {
 		name      string
 		workspace string
@@ -28,20 +28,20 @@ func TestResolveSandboxedPath(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := ResolveSandboxed(tt.workspace, tt.requested)
 			if (err != nil) != tt.wantErr {
-				t.Errorf("ResolveSandboxedPath() error = %v, wantErr %v", err, tt.wantErr)
+				t.Errorf("ResolveSandboxed() error = %v, wantErr %v", err, tt.wantErr)
 				return
 			}
 			if !tt.wantErr && got != tt.want {
-				t.Errorf("ResolveSandboxedPath() = %q, want %q", got, tt.want)
+				t.Errorf("ResolveSandboxed() = %q, want %q", got, tt.want)
 			}
 		})
 	}
 }
 
-// TestResolveSandboxedPathSymlinkEscape verifies that a symlink inside the
+// TestResolveSandboxedSymlinkEscape verifies that a symlink inside the
 // workspace pointing outside it cannot be used to read or write past the
 // boundary — the canonicalized target is rejected.
-func TestResolveSandboxedPathSymlinkEscape(t *testing.T) {
+func TestResolveSandboxedSymlinkEscape(t *testing.T) {
 	ws := t.TempDir()
 	outside := t.TempDir()
 	secret := filepath.Join(outside, "secret.txt")

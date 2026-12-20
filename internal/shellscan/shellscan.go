@@ -48,7 +48,7 @@ var (
 	errValueTooLong  = errors.New("value too long to track")
 )
 
-// Resolve is candidate resolved against workdir, read from the filesystem once per reading.
+// Resolve is candidate resolved against workdir, read from the filesystem once per reading; one outside workdir resolves all the same.
 func (r Reading) Resolve(workdir, candidate string) string {
 	key := [2]string{workdir, candidate}
 	if resolved, ok := r.resolved[key]; ok {
@@ -107,11 +107,11 @@ func (e *shellEnv) Set(name string, vr expand.Variable) error {
 // Reading is what the guard reads from a command.
 type Reading struct {
 	Named, Globs []string
-	// Programs index the entries of named that a call only runs.
+	// Programs index the entries of Named that a call only runs.
 	Programs []int
-	// Scripts index the entries of named that an interpreter runs as its script.
+	// Scripts index the entries of Named that an interpreter runs as its script.
 	Scripts []int
-	// InlineCode index the entries of named read as text from an interpreter's code.
+	// InlineCode index the entries of Named read as text from an interpreter's code.
 	InlineCode []int
 	// Dirs are where a relative path may resolve: the workdir first, then each directory the command changes to.
 	Dirs []string
@@ -128,11 +128,11 @@ type Reading struct {
 	// UnboundVars is set when the command reads a variable neither it nor its environment sets, as a for loop's, read's or printf -v's, which holds a value only known when it runs.
 	UnboundVars bool
 	Complete    bool
-	// resolved holds the paths resolved so far, by workdir and path; the copies without makes share it, so a guard resolves each path once.
+	// resolved holds the paths resolved so far, by workdir and path; the copies Without makes share it, so a guard resolves each path once.
 	resolved map[[2]string]string
 }
 
-// Without leaves out the entries of named at these indexes, for a guard on what the command changes; a deny rule covers running a file too, so it reads them all.
+// Without leaves out the entries of Named at these indexes, for a guard on what the command changes; a deny rule covers running a file too, so it reads them all.
 func (r Reading) Without(indexes ...[]int) Reading {
 	drop := map[int]bool{}
 	for _, at := range slices.Concat(indexes...) {

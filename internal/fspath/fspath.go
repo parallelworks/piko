@@ -8,6 +8,7 @@ import (
 	"strings"
 )
 
+// ResolveSandboxed is requestedPath, read from workspace, resolved as CanonicalizeAncestor resolves it; outside the workspace it returns the resolved path along with the error.
 func ResolveSandboxed(workspace, requestedPath string) (string, error) {
 	root := Canonicalize(workspace)
 	resolved := CanonicalizeAncestor(Abs(root, requestedPath))
@@ -17,6 +18,7 @@ func ResolveSandboxed(workspace, requestedPath string) (string, error) {
 	return resolved, nil
 }
 
+// CanonicalizeAncestor is p with the symbolic links of its deepest existing ancestor resolved and the parts below it kept as they are; when no ancestor resolves, it returns p as given, not cleaned.
 func CanonicalizeAncestor(p string) string {
 	dir := filepath.Clean(p)
 	var missing []string
@@ -34,6 +36,7 @@ func CanonicalizeAncestor(p string) string {
 	}
 }
 
+// Canonicalize is p cleaned and its symbolic links resolved; when p doesn't resolve, as when it doesn't exist, it is p cleaned.
 func Canonicalize(p string) string {
 	p = filepath.Clean(p)
 	if resolved, err := filepath.EvalSymlinks(p); err == nil {
@@ -42,6 +45,7 @@ func Canonicalize(p string) string {
 	return p
 }
 
+// Abs is p, read from dir when relative, cleaned; it doesn't look at the filesystem.
 func Abs(dir, p string) string {
 	if !filepath.IsAbs(p) {
 		p = filepath.Join(dir, p)
@@ -49,10 +53,12 @@ func Abs(dir, p string) string {
 	return filepath.Clean(p)
 }
 
+// UnderAnyRoot reports whether path is under one of roots, as UnderRoot reads it.
 func UnderAnyRoot(path string, roots []string) bool {
 	return slices.ContainsFunc(roots, func(root string) bool { return UnderRoot(path, root) })
 }
 
+// UnderRoot reports whether path is root or starts with root and a separator, comparing them as given, neither cleaned nor resolved.
 // Case is folded because a case-insensitive filesystem makes .Agents the same directory.
 func UnderRoot(path, root string) bool {
 	if len(path) < len(root) || !strings.EqualFold(path[:len(root)], root) {
