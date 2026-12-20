@@ -23,16 +23,16 @@ const UnprotectedRepositoryReason = "runs git on a repository whose config piko 
 var gitWord = regexp.MustCompile(`(^|[^A-Za-z0-9_.-])git([^A-Za-z0-9_.-]|$)`)
 
 // UnprotectedRepositoryUse is UnprotectedRepository except in bypass, which a remote turn has only under a bypass ceiling, as the configuration guard is.
-func UnprotectedRepositoryUse(engine *permissions.Engine, command string, env map[string]string, workspace, workdir string) string {
+func UnprotectedRepositoryUse(engine *permissions.Engine, command string, overrides map[string]string, workspace, workdir string) string {
 	if engine.TurnMode() == permissions.ModeBypass {
 		return ""
 	}
-	return UnprotectedRepository(command, env, workspace, workdir)
+	return UnprotectedRepository(command, overrides, workspace, workdir)
 }
 
 // UnprotectedRepository says why a git call in command, run with these environment overrides, could run what a repository's config names without review: the repository it finds or is pointed at lies outside any .git directory and isn't the workspace's own, so piko never confirmed a write to its config. "" when every git call uses one piko protects.
-func UnprotectedRepository(command string, env map[string]string, workspace, workdir string) string {
-	read := shellscan.Read(command, workdir, env)
+func UnprotectedRepository(command string, overrides map[string]string, workspace, workdir string) string {
+	read := shellscan.Read(command, workdir, overrides)
 	// A command name only known as it runs could be git too; only a command whose text says git is asked about.
 	if read.Opaque != "" && (len(read.GitCalls) > 0 || gitWord.MatchString(command)) {
 		return fmt.Sprintf("%s: piko can't tell which repository it uses, as %s", UnprotectedRepositoryReason, read.Opaque)

@@ -263,7 +263,7 @@ func (t *shellTask) launch(ctx context.Context, workspace, shell string, overrid
 	}
 	defer sandboxed.Close()
 	cmd.Dir = workspace
-	cmd.Env = env.ChildWith(sb.environ(overrides))
+	cmd.Env = env.ChildWith(sb.withOverrides(overrides))
 	procgroup.Set(cmd)
 	// Kill the whole process group on cancel so backgrounded children don't outlive the command.
 	cmd.Cancel = func() error { return procgroup.Kill(cmd) }
@@ -701,7 +701,7 @@ func (t *BashTool) runMovable(ctx context.Context, args bashArgs, call shellCall
 	task.sandboxHint = call.sandbox.deniedHint()
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	before, cause, err := shells.foreground(runCtx, task, call.workdir, "bash", call.env, call.sandbox, foregroundHooks{sendNow: sendNow, byUser: shells.backgroundAsked()})
+	before, cause, err := shells.foreground(runCtx, task, call.workdir, "bash", call.overrides, call.sandbox, foregroundHooks{sendNow: sendNow, byUser: shells.backgroundAsked()})
 	if err != nil {
 		return before, err
 	}

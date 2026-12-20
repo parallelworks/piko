@@ -447,14 +447,14 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 	// The user's standing yes, or an approved prompt that named the programs a repository's config or hooks hold, lets them run.
 	keepPrograms := mode == permissions.ModeBypass || strings.HasPrefix(reason, gitguard.ProgrammedRepositoryReason)
 	shellOverrides := gitguard.ShellOverrides(ctx, t.workspace, args.Env, keepPrograms)
-	return shellCall{workdir: workdir, env: shellOverrides, sandbox: sb, unsandboxed: unsandboxed, remote: origin.remote}, "", nil
+	return shellCall{workdir: workdir, overrides: shellOverrides, sandbox: sb, unsandboxed: unsandboxed, remote: origin.remote}, "", nil
 }
 
 // shellCall is how an authorized shell command runs: where, with which variables, and in which sandbox, with why it runs outside the one the sandbox setting asked for.
 type shellCall struct {
 	remote      bool
 	workdir     string
-	env         map[string]string
+	overrides   map[string]string
 	sandbox     *shellSandbox
 	unsandboxed string
 }
@@ -467,7 +467,7 @@ func (t *BashTool) runBackground(ctx context.Context, args bashArgs, call shellC
 	if args.Description != nil {
 		description = *args.Description
 	}
-	task, err := t.shells.Start(ctx, call.workdir, args.Command, description, call.env, call.sandbox)
+	task, err := t.shells.Start(ctx, call.workdir, args.Command, description, call.overrides, call.sandbox)
 	if err != nil {
 		//nolint:nilerr // A failed start is serialized into the tool result for the model.
 		return "Error: failed to start background command: " + err.Error(), nil
@@ -480,7 +480,7 @@ func (t *BashTool) runBackground(ctx context.Context, args bashArgs, call shellC
 // one formatted string; the returned error is always nil (failures are in the
 // string).
 func runShellCommand(ctx context.Context, workspace, shell, command string, timeout time.Duration, overrides map[string]string, sb *shellSandbox) (string, error) {
-	return (shellCall{workdir: workspace, env: overrides, sandbox: sb}).runForeground(ctx, shell, command, timeout, "")
+	return (shellCall{workdir: workspace, overrides: overrides, sandbox: sb}).runForeground(ctx, shell, command, timeout, "")
 }
 
 func (call shellCall) runForeground(ctx context.Context, shell, command string, timeout time.Duration, deniedHint string) (string, error) {
@@ -494,7 +494,7 @@ func (call shellCall) runForeground(ctx context.Context, shell, command string, 
 	}
 	defer sandboxed.Close()
 	cmd.Dir = call.workdir
-	cmd.Env = env.ChildWith(call.sandbox.environ(call.env))
+	cmd.Env = env.ChildWith(call.sandbox.withOverrides(call.overrides))
 	procgroup.Set(cmd)
 	// Kill the whole process group on cancel so backgrounded children don't outlive the timeout.
 	cmd.Cancel = func() error { return procgroup.Kill(cmd) }

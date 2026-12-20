@@ -283,7 +283,7 @@ func (ds pathRules) searchDenied(p string) bool {
 const uncheckedDenyPathsReason = "names paths piko can't check against the deny rules"
 
 // shellDenials applies the deny rules to a command as bash would run it: refusal when it names a path a rule covers, and otherwise unchecked, the reason to ask first when a part only known as it runs could match a rule or, in bypass mode, when it writes a file ask and deny rules load from. A rule on a writing tool spares a command that only inspects.
-func shellDenials(engine *permissions.Engine, command string, env map[string]string, workspace, workdir string, mode permissions.Mode) (refusal, unchecked string) {
+func shellDenials(engine *permissions.Engine, command string, overrides map[string]string, workspace, workdir string, mode permissions.Mode) (refusal, unchecked string) {
 	if engine == nil {
 		return "", ""
 	}
@@ -291,12 +291,12 @@ func shellDenials(engine *permissions.Engine, command string, env map[string]str
 	var read *shellscan.Reading
 	reading := func() shellscan.Reading {
 		if read == nil {
-			r := shellscan.Read(command, workdir, env)
+			r := shellscan.Read(command, workdir, overrides)
 			read = &r
 		}
 		return *read
 	}
-	reasons := []string{engine.Denylist().Unchecked(command, env)}
+	reasons := []string{engine.Denylist().Unchecked(command, overrides)}
 	// Bypass lifts the configuration guard, but not from the files ask and deny rules load from while one is set, since a write there could drop it.
 	if mode == permissions.ModeBypass && kind == accessWrite && hasAskOrDenyRules(engine) && namesRuleFile(reading(), workdir, workspace) {
 		reasons = append(reasons, ruleFileReason)
@@ -305,7 +305,7 @@ func shellDenials(engine *permissions.Engine, command string, env map[string]str
 	if len(ds) == 0 {
 		return "", joinReasons(reasons)
 	}
-	hit, open := ds.shellMatch(command, env, reading(), workdir, kind)
+	hit, open := ds.shellMatch(command, overrides, reading(), workdir, kind)
 	if hit.ok {
 		return deniedPathText(hit.access(), hit.path, hit.linked), ""
 	}
@@ -340,14 +340,14 @@ func (h pathHit) access() accessKind {
 }
 
 // shellMatch finds the rule covering a path a command names, else reports open when a path only known as it runs could be covered by one.
-func (ds pathRules) shellMatch(command string, env map[string]string, paths shellscan.Reading, workdir string, kind accessKind) (hit pathHit, open bool) {
+func (ds pathRules) shellMatch(command string, overrides map[string]string, paths shellscan.Reading, workdir string, kind accessKind) (hit pathHit, open bool) {
 	if hit := ds.shellCovered(paths, workdir, kind); hit.ok {
 		return hit, false
 	}
-	quoted, unread := permissions.RunTimeCode(command, env)
+	quoted, unread := permissions.RunTimeCode(command, overrides)
 	// Quoted code runs only if something evaluates it, so a path it names asks first, as a Bash rule matching it does.
 	open = unread || !paths.Complete || paths.UnboundVars || slices.ContainsFunc(quoted, func(code string) bool {
-		held := shellscan.Read(code, workdir, env)
+		held := shellscan.Read(code, workdir, overrides)
 		return !held.Complete || held.UnboundVars || ds.shellCovered(held, workdir, kind).ok
 	})
 	return pathHit{}, open && slices.ContainsFunc(ds, func(d pathRule) bool { return kind == accessWrite || !d.writes })

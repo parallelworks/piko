@@ -18,7 +18,7 @@ func ResolveSandboxed(workspace, requestedPath string) (string, error) {
 	return resolved, nil
 }
 
-// CanonicalizeAncestor is p with the symbolic links of its deepest existing ancestor resolved and the parts below it kept as they are; when no ancestor resolves, it returns p as given, not cleaned.
+// CanonicalizeAncestor resolves the symbolic links of the longest leading part of p whose links resolve, p itself included, and keeps what follows by name, such as a dangling link or a part it can't read; when no part resolves, it returns p as given, not cleaned.
 func CanonicalizeAncestor(p string) string {
 	dir := filepath.Clean(p)
 	var missing []string

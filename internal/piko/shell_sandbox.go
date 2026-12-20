@@ -438,7 +438,7 @@ func (sb *shellSandbox) allowsApproval() bool {
 	return sb != nil && sb.err == nil && sb.ownerAllowsApproval && sb.policy.AllowsApproval(sb.method)
 }
 
-func (sb *shellSandbox) environ(overrides map[string]string) map[string]string {
+func (sb *shellSandbox) withOverrides(overrides map[string]string) map[string]string {
 	if sb == nil {
 		return overrides
 	}

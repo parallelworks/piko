@@ -2,6 +2,7 @@ package shellscan
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -83,22 +84,55 @@ func TestReadGitCalls(t *testing.T) {
 		command   string
 		overrides map[string]string
 		want      GitCall
+		// dirs are the GitDirs Read returns, checked when not nil.
+		dirs []string
 	}{
-		{"git -C sub --git-dir=.g log -1", nil, GitCall{Dir: at("sub"), GitDir: at("sub", ".g"), Cwd: at("sub"), Sub: "log", Args: []string{"-1"}}},
-		{"GIT_DIR=.g GIT_WORK_TREE=tree git -C sub status", nil, GitCall{Dir: at("sub"), GitDir: at("sub", ".g"), WorkTree: at("sub", "tree"), Cwd: at("sub"), Sub: "status"}},
-		{"GIT_WORK_TREE=other git --work-tree=w status", nil, GitCall{WorkTree: at("w"), Cwd: wd, Sub: "status"}},
-		{"git init repo", map[string]string{"GIT_COMMON_DIR": common, "GIT_INDEX_FILE": "idx", "GIT_TEMPLATE_DIR": template}, GitCall{CommonDir: common, IndexFile: "idx", Config: []string{"init.templatedir=" + template}, Cwd: wd, Sub: "init", Args: []string{"repo"}}},
-		{"git -c core.pager=cat log", nil, GitCall{Config: []string{"core.pager=cat"}, Cwd: wd, Sub: "log"}},
-		{"cd sub && git status", nil, GitCall{Cwd: at("sub"), Sub: "status"}},
-		{`git config core.fsmonitor "$V"`, nil, GitCall{Computed: true, Cwd: wd, Sub: "config", Args: []string{"core.fsmonitor", "x"}}},
-		{"env GIT_DIR=.g git status", nil, GitCall{GitDir: at(".g"), Cwd: wd, Sub: "status"}},
-		{"nice -n 5 git status", nil, GitCall{Cwd: wd, Sub: "status"}},
-		{"xargs git log", nil, GitCall{Unknown: true, Cwd: wd, Sub: "log"}},
-		{"sudo -D sub git status", nil, GitCall{Unknown: true, Cwd: wd, Sub: "status"}},
+		{"git -C sub --git-dir=.g log -1", nil, GitCall{Dir: at("sub"), GitDir: at("sub", ".g"), Cwd: at("sub"), Sub: "log", Args: []string{"-1"}}, []string{at("sub"), at("sub", ".g")}},
+		{"GIT_DIR=.g GIT_WORK_TREE=tree git -C sub status", nil, GitCall{Dir: at("sub"), GitDir: at("sub", ".g"), WorkTree: at("sub", "tree"), Cwd: at("sub"), Sub: "status"}, nil},
+		{"GIT_DIR=.g git log", nil, GitCall{GitDir: at(".g"), Cwd: wd, Sub: "log"}, []string{at(".g")}},
+		{"GIT_WORK_TREE=other git --work-tree=w status", nil, GitCall{WorkTree: at("w"), Cwd: wd, Sub: "status"}, []string{at("w"), at("other")}},
+		{"git init repo", map[string]string{"GIT_COMMON_DIR": common, "GIT_INDEX_FILE": "idx", "GIT_TEMPLATE_DIR": template}, GitCall{CommonDir: common, IndexFile: "idx", Config: []string{"init.templatedir=" + template}, Cwd: wd, Sub: "init", Args: []string{"repo"}}, []string{}},
+		{"git status", map[string]string{"GIT_DIR": ".g", "GIT_WORK_TREE": "tree"}, GitCall{GitDir: at(".g"), WorkTree: at("tree"), Cwd: wd, Sub: "status"}, []string{at(".g"), at("tree")}},
+		{"git -c core.pager=cat log", nil, GitCall{Config: []string{"core.pager=cat"}, Cwd: wd, Sub: "log"}, []string{}},
+		{"cd sub && git status", nil, GitCall{Cwd: at("sub"), Sub: "status"}, nil},
+		{`git config core.fsmonitor "$V"`, nil, GitCall{Computed: true, Cwd: wd, Sub: "config", Args: []string{"core.fsmonitor", "x"}}, nil},
+		{"env GIT_DIR=.g git status", nil, GitCall{GitDir: at(".g"), Cwd: wd, Sub: "status"}, []string{at(".g")}},
+		{"nice -n 5 git status", nil, GitCall{Cwd: wd, Sub: "status"}, nil},
+		{"xargs git log", nil, GitCall{Unknown: true, Cwd: wd, Sub: "log"}, nil},
+		{"sudo -D sub git status", nil, GitCall{Unknown: true, Cwd: wd, Sub: "status"}, nil},
 	} {
-		calls := Read(c.command, wd, c.overrides).GitCalls
-		if len(calls) != 1 || !sameCall(calls[0], c.want) {
-			t.Errorf("Read(%q) git calls %+v, want %+v", c.command, calls, c.want)
+		read := Read(c.command, wd, c.overrides)
+		if len(read.GitCalls) != 1 || !sameCall(read.GitCalls[0], c.want) {
+			t.Errorf("Read(%q) git calls %+v, want %+v", c.command, read.GitCalls, c.want)
+		}
+		if c.dirs != nil && !slices.Equal(read.GitDirs, c.dirs) {
+			t.Errorf("Read(%q) git dirs %q, want %q", c.command, read.GitDirs, c.dirs)
+		}
+	}
+}
+
+// Named holds each word a command's paths may be, its redirections' targets too; Globs the patterns among them, and Programs which entries a call only runs, when its name stays one word.
+func TestReadNamesPaths(t *testing.T) {
+	isolate(t)
+	wd := t.TempDir()
+	for _, name := range []string{"a.go", "b.go"} {
+		if err := os.WriteFile(filepath.Join(wd, name), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		command      string
+		named, globs []string
+		programs     []int
+	}{
+		{"echo hi > out.txt", []string{"echo", "hi", "out.txt"}, nil, []int{0}},
+		{"ls *.go", []string{"ls", "a.go", "b.go"}, []string{"*.go"}, []int{0}},
+		{"./bin/tool --out=x.json && /usr/bin/sort -o sorted names", []string{"./bin/tool", "--out=x.json", "/usr/bin/sort", "-o", "sorted", "names"}, nil, []int{0, 2}},
+		{"{tee,.mcp.json} x", []string{"tee", ".mcp.json", "x"}, nil, nil},
+	} {
+		got := Read(c.command, wd, nil)
+		if !slices.Equal(got.Named, c.named) || !slices.Equal(got.Globs, c.globs) || !slices.Equal(got.Programs, c.programs) {
+			t.Errorf("Read(%q): named %q, globs %q, programs %v; want %q, %q, %v", c.command, got.Named, got.Globs, got.Programs, c.named, c.globs, c.programs)
 		}
 	}
 }

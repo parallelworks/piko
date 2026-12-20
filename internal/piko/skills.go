@@ -1619,10 +1619,10 @@ func runShellInjection(ctx context.Context, workspace, command string, gate shel
 	if notice != "" {
 		return notice
 	}
-	env := gitguard.ShellOverrides(ctx, workspace, nil, false)
+	overrides := gitguard.ShellOverrides(ctx, workspace, nil, false)
 	// Only the workspace and the temp folders are writable: a placeholder gathers context, and runs without asking.
 	sb, unsandboxed := shellSandboxFor(ctx, workspace, nil, origin, false)
-	out, err := runShellCommand(ctx, workspace, "bash", command, skillShellTimeout, env, sb)
+	out, err := runShellCommand(ctx, workspace, "bash", command, skillShellTimeout, overrides, sb)
 	if err != nil {
 		return "Shell placeholder did not run: " + err.Error()
 	}

@@ -291,7 +291,7 @@ func (v *View) Command(ctx context.Context, args ...string) *exec.Cmd {
 	return cmd
 }
 
-// Run runs Command and returns its standard output; when git fails, the error is its *exec.ExitError.
+// Run runs Command and returns its standard output; when git exits non-zero, the error is its *exec.ExitError.
 func (v *View) Run(ctx context.Context, args ...string) (string, error) {
 	out, err := v.Command(ctx, args...).Output()
 	if err != nil {

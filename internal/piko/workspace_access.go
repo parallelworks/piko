@@ -628,11 +628,11 @@ func changesProtectedConfig(v permissions.BashValidationResult, command, workspa
 }
 
 // changesUserSettings reports a command, read with its environment overrides, that names the user's settings for more than inspecting them.
-func changesUserSettings(v permissions.BashValidationResult, command, workspace, workdir string, env map[string]string) bool {
+func changesUserSettings(v permissions.BashValidationResult, command, workspace, workdir string, overrides map[string]string) bool {
 	if onlyInspects(v, command) {
 		return false
 	}
-	read := shellscan.Read(command, workdir, env)
+	read := shellscan.Read(command, workdir, overrides)
 	words := read.Without(read.Programs)
 	return namesRoot(words, workdir, userSettingsRoots(workspace), userSettingsExempt()...) || namesDir(words, workdir, userSettingsHolders(workspace))
 }
