@@ -14,6 +14,7 @@ import (
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/stretchr/testify/require"
 )
 
@@ -88,6 +89,17 @@ func TestAntigravityPolicyLookupFailsClosed(t *testing.T) {
 	sdk = orgSettingsServer(t, http.StatusOK, `{"settings":{"disableClaudeCode":true}}`)
 	require.NoError(t, requireAntigravityPolicy(t.Context(), sdk), "turning Claude Code off turned Antigravity off")
 	requireClaudeDisabled(t, requireClaudeCodePolicy(t.Context(), sdk))
+}
+
+func TestOrganizationPolicyRefusalShowsThePlatformsMessage(t *testing.T) {
+	setTestHome(t)
+	sdk := orgSettingsServer(t, http.StatusUnauthorized, `{"error":true,"message":"Your session expired.","code":"unauthorized"}`)
+	for _, err := range []error{requireClaudeCodePolicy(t.Context(), sdk), requireAntigravityPolicy(t.Context(), sdk)} {
+		require.EqualError(t, err, "API error 401 Unauthorized: Your session expired.")
+		apiErr, ok := errors.AsType[*parallelworks.APIError](err)
+		require.True(t, ok)
+		require.Equal(t, http.StatusUnauthorized, apiErr.StatusCode)
+	}
 }
 
 // One answer holds both integrations' policy, so a check for either keeps it while the platform gives none.

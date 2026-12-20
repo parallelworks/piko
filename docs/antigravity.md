@@ -106,5 +106,6 @@ subscribers in a list of third-party apps.
 - **The Antigravity CLI isn't installed:** install it from
   [antigravity.google/download](https://antigravity.google/download), or put `agy` on the daemon's
   `PATH`. After changing that `PATH`, restart the daemon with `pw piko daemon stop`.
-- **No Antigravity group in `/model`:** the computer has no `agy`, or the web client reaches a piko
-  daemon older than Antigravity support.
+- **No Antigravity group in `/model`:** the computer has no `agy`, Antigravity is
+  [turned off](#turning-it-off), or the web client reaches a piko daemon older than Antigravity
+  support.

@@ -35,6 +35,8 @@ func readOrganizationPolicy(ctx context.Context, client *parallelworks.Client, i
 	}
 	if err == nil {
 		err = json.Unmarshal(body, &answer)
+	} else {
+		err = platformError(err)
 	}
 	// A sign-in's token is read as the request goes out, so a login saved into its context meanwhile was asked instead.
 	if after, _ := host.Current().IdentityFingerprint(client); after != identity {
@@ -60,6 +62,19 @@ func readOrganizationPolicy(ctx context.Context, client *parallelworks.Client, i
 func platformAnswered(err error) bool {
 	apiErr, ok := errors.AsType[*parallelworks.APIError](err)
 	return ok && apiErr.StatusCode < http.StatusInternalServerError && apiErr.StatusCode != http.StatusTooManyRequests
+}
+
+// platformError gives a raw request's error by the platform's message, as the typed client would, rather than its whole body.
+func platformError(err error) error {
+	apiErr, ok := errors.AsType[*parallelworks.APIError](err)
+	if !ok {
+		return err
+	}
+	answer := &parallelworks.ErrorResponse{APIError: apiErr}
+	if json.Unmarshal(apiErr.Body, &answer.Detail) != nil {
+		return err
+	}
+	return answer
 }
 
 func turnedOn(setting *bool) bool { return setting != nil && *setting }

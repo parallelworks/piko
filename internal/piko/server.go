@@ -673,10 +673,10 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	if _, known := backends.ForName(req.Backend); req.Backend != "" && !known {
 		return nil, invalid(problems.ModelInvalid, "unknown backend %q", req.Backend)
 	}
-	claudeReady := false
+	readyBackend := ""
 	if req.Backend == "" && req.Model == "" && req.Allocation == "" && resumeSession == nil && (mainDef == nil || mainDef.Model == "") {
 		req.Backend = rememberedBackend(s.ctx, s.sdkClient(), cfgSettings)
-		claudeReady = req.Backend == backendClaudeCode
+		readyBackend = req.Backend
 	}
 
 	// A resumed session's own model outranks the user's default: adoption happens
@@ -723,7 +723,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	}
 	defer releaseAccount()
 	if runsOnClaudeCode(model) {
-		if !claudeReady {
+		if readyBackend != backendClaudeCode {
 			if err := requireClaudeCode(s.ctx, s.sdkClient()); err != nil {
 				return nil, err
 			}
@@ -736,8 +736,10 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		if strings.TrimPrefix(model, serverapi.ClaudeModelPrefix) == "" {
 			return nil, invalid(problems.ModelInvalid, "a Claude model or 'default' is required")
 		}
-	} else if err := requireBackend(s.ctx, s.sdkClient(), model); err != nil {
-		return nil, err
+	} else if backends.ForModel(model).Name() != readyBackend {
+		if err := requireBackend(s.ctx, s.sdkClient(), model); err != nil {
+			return nil, err
+		}
 	}
 
 	// A session this daemon unloaded for its own reasons comes back on what it
