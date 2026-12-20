@@ -2,6 +2,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -222,9 +223,13 @@ export function sessionEvents(
     }
   }
 
-  /** The machines a session feed is open to. */
-  function useFedMachines(): ReadonlySet<string> {
-    return useSyncExternalStore(subscribe, () => fedMachines)
+  /** Which of `among` a session feed is open to: the same set until a feed
+   *  to one of them opens or closes, so a feed to any other draws nothing. */
+  function useFedMachines(among: readonly string[]): ReadonlySet<string> {
+    const fed = useSyncExternalStore(subscribe, () =>
+      among.filter(id => fedMachines.has(id)).join('\n')
+    )
+    return useMemo(() => new Set(fed ? fed.split('\n') : []), [fed])
   }
 
   /** The transcript owns the cursor; this only reconnects from it. Frames are

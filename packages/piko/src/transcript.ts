@@ -1354,6 +1354,34 @@ export function subagentFrame(
   return ev.type.startsWith('subagent_') ? 'refetch' : frame
 }
 
+/** Whose view `subagentFrame` hands `ev` to: a subagent's id, `''` for every
+ *  subagent's, or undefined for none. `asked` keeps who asked each approval
+ *  until it is answered, `''` for the main conversation. */
+export function subagentOfFrame(
+  ev: PwCodeStreamEvent,
+  asked: Map<string, string>
+): string | undefined {
+  if (ev.type === 'replay_truncated') {
+    return ''
+  }
+  if (ev.type === 'approval_request') {
+    const by = ev.approval?.subagentId ?? ''
+    if (ev.approval?.id) {
+      asked.set(ev.approval.id, by)
+    }
+    return by || undefined
+  }
+  if (ev.type === 'approval_resolved') {
+    const by = ev.approvalId ? asked.get(ev.approvalId) : undefined
+    if (ev.approvalId) {
+      asked.delete(ev.approvalId)
+    }
+    // One asked before the feed was followed could be any subagent's.
+    return by === undefined ? '' : by || undefined
+  }
+  return ev.id && ev.seq !== 0 ? ev.id : undefined
+}
+
 /** Approvals still waiting: on the streaming reply, and a subagent's in the reply it was asked in. */
 export function pendingApprovals(transcript: TranscriptState): ApprovalPart[] {
   const waiting = (p: MessagePart): p is ApprovalPart =>

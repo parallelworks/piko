@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -250,14 +251,16 @@ func TestAntigravityInterruptedTurnContinuesFromTheCheckpointBeforeIt(t *testing
 	runAntigravityTurn(t, ls, "first")
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
+	var shown atomic.Bool
 	go func() {
 		defer close(done)
-		for range ls.agent.RunTurnStreaming(ctx, "hold on") {
+		for event := range ls.agent.RunTurnStreaming(ctx, "hold on") {
+			if e, ok := event.(AgentStreamEvent); ok && e.Type == "chunk" && strings.Contains(e.Content, "partial") {
+				shown.Store(true)
+			}
 		}
 	}()
-	testwait.Within(t, 10*time.Second, "agy to start the held turn", func() bool {
-		return len(agyTurnPrompts(agyLog(t, log))) == 2
-	})
+	testwait.Within(t, 10*time.Second, "piko to show agy's partial reply", shown.Load)
 	cancel()
 	<-done
 	runAntigravityTurn(t, ls, "after")
@@ -628,6 +631,59 @@ func TestAntigravityHookEndsTheTurnOnceAgyAnswersTheRestOfItsReply(t *testing.T)
 	}
 }
 
+func TestAntigravityRunsBatchHooksOnceAgyAnswersTheLastCallOfItsReply(t *testing.T) {
+	for _, scenario := range []string{"batch feedback", "batch stop"} {
+		t.Run(scenario, func(t *testing.T) {
+			log := installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "read and write", Steps: []fakeagy.Step{
+				{Batch: []fakeagy.Step{
+					{Call: "ReadFile", Args: json.RawMessage(`{"path":"notes.txt"}`)},
+					{Call: "WriteFile", Args: json.RawMessage(`{"path":"second.txt","content":"x"}`), Refuse: "agy rejected the call"},
+				}},
+				{Say: "after the batch"},
+			}}}})
+			rig := newClientTestRig(t)
+			if err := os.WriteFile(filepath.Join(rig.ws, "notes.txt"), []byte("pelican\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ls := newAntigravitySession(t, rig, "accept-edits")
+			bindings := map[string][]json.RawMessage{}
+			if scenario == "batch feedback" {
+				bindings["PostToolBatch"] = []json.RawMessage{printingHook(t, "", `{"hookSpecificOutput":{"hookEventName":"PostToolBatch","additionalContext":"batch-feedback-marker"}}`)}
+			} else {
+				bindings["PostToolBatch"] = []json.RawMessage{printingHook(t, "", `{"continue":false,"stopReason":"PW batch stopped"}`)}
+				bindings["Stop"] = []json.RawMessage{printingHook(t, "", `{"decision":"block","reason":"keep working"}`)}
+			}
+			attachTestHooks(t, ls, rig.ws, bindings)
+			events := runAntigravityTurn(t, ls, "please read and write")
+			if msg := turnError(events); msg != "" {
+				t.Fatalf("turn failed: %s", msg)
+			}
+			prompts := agyTurnPrompts(agyLog(t, log))
+			switch scenario {
+			case "batch feedback":
+				// agy had every result of the reply before the hook ran, so it reads what the hook added with a prompt of its own.
+				if len(prompts) != 2 || !strings.Contains(prompts[1].Prompt, "batch-feedback-marker") {
+					t.Fatalf("prompts = %+v", prompts)
+				}
+				if !slices.ContainsFunc(ls.agent.snapshotMessages(), func(m parallelworks.ChatMessage) bool {
+					return m.Role == "user" && strings.Contains(contentText(m.Content), "batch-feedback-marker")
+				}) {
+					t.Fatalf("messages = %+v", nonSystemMessages(ls.agent.snapshotMessages()))
+				}
+			case "batch stop":
+				if !slices.ContainsFunc(events, func(e AgentStreamEvent) bool {
+					return e.Type == "notice" && strings.Contains(e.Content, "PW batch stopped")
+				}) {
+					t.Fatalf("no notice of the hook's reason in %+v", events)
+				}
+				if len(prompts) != 1 {
+					t.Fatalf("the ended turn went on: %+v", prompts)
+				}
+			}
+		})
+	}
+}
+
 func TestAntigravityStepLimitRefusesTheCallsPastIt(t *testing.T) {
 	installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "keep writing", Steps: []fakeagy.Step{
 		{Say: "one"},
@@ -651,6 +707,66 @@ func TestAntigravityStepLimitRefusesTheCallsPastIt(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(rig.ws, "after.txt")); err == nil {
 		t.Fatal("a call past the step limit ran")
+	}
+}
+
+func TestAntigravityStepLimitDropsWhatAgySaysPastIt(t *testing.T) {
+	installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "keep going", Steps: []fakeagy.Step{
+		{Say: "one"},
+		{Call: "ReadFile", Args: json.RawMessage(`{"path":"notes.txt"}`)},
+		// The reply past the limit, which agy goes on with until it takes the cancel in.
+		{Say: "two"},
+		{Say: "past-the-limit-marker"},
+		{Wait: true},
+	}}}})
+	rig := newClientTestRig(t)
+	if err := os.WriteFile(filepath.Join(rig.ws, "notes.txt"), []byte("notes\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ls := newAntigravitySession(t, rig, "accept-edits")
+	ls.agent.maxTurns = 1
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	var events []AgentStreamEvent
+	for event := range ls.agent.RunTurnStreaming(ctx, "keep going") {
+		if e, ok := event.(AgentStreamEvent); ok {
+			events = append(events, e)
+		}
+	}
+	if ctx.Err() != nil || !ls.agent.turnHitLimit {
+		t.Fatalf("the turn didn't stop at its step limit: ctx=%v hit=%v", ctx.Err(), ls.agent.turnHitLimit)
+	}
+	pastTheLimit := func(text string) bool {
+		return strings.Contains(text, "two") || strings.Contains(text, "past-the-limit-marker")
+	}
+	if slices.ContainsFunc(events, func(e AgentStreamEvent) bool { return e.Type == "chunk" && pastTheLimit(e.Content) }) {
+		t.Fatalf("what agy said past the step limit was shown: %+v", events)
+	}
+	if slices.ContainsFunc(ls.agent.snapshotMessages(), func(m parallelworks.ChatMessage) bool {
+		return m.Role == "assistant" && pastTheLimit(contentText(m.Content))
+	}) {
+		t.Fatalf("what agy said past the step limit was recorded: %+v", nonSystemMessages(ls.agent.snapshotMessages()))
+	}
+	// No final summary follows, so the notice doesn't promise one.
+	if !slices.ContainsFunc(events, func(e AgentStreamEvent) bool {
+		return e.Type == "notice" && strings.Contains(e.Content, stepLimitFallback(1))
+	}) || slices.ContainsFunc(events, func(e AgentStreamEvent) bool { return strings.Contains(e.Content, "requesting a final summary") }) {
+		t.Fatalf("step limit notices = %+v", events)
+	}
+}
+
+func TestAntigravityCallAgyNeverAnnouncedBeforeTheTurnEndedIsNotRecorded(t *testing.T) {
+	runCtx, cutRun := context.WithCancel(t.Context())
+	cutRun()
+	toolCtx, withdraw := context.WithCancelCause(t.Context())
+	withdraw(errCallWithdrawn)
+	turn := &antigravityTurn{ctx: runCtx, toolCtx: toolCtx, changed: make(chan struct{}), calls: map[string]*antigravityCall{}}
+	result := turn.execute("ReadFile", json.RawMessage(`{"path":"notes.txt"}`))
+	if !result.IsError {
+		t.Fatalf("result = %+v", result)
+	}
+	if len(turn.order) != 0 || len(turn.replies) != 0 {
+		t.Fatalf("a call that never ran was recorded: %+v", turn.order)
 	}
 }
 

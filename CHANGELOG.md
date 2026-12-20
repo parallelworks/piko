@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.12.0](https://github.com/parallelworks/piko/compare/v0.11.0...v0.12.0) (2026-12-20)
+
+
+### ⚠ BREAKING CHANGES
+
+* internalize the terminal UI and agents command packages ([#114](https://github.com/parallelworks/piko/issues/114))
+
+### Bug Fixes
+
+* **conpty:** closing a pseudo console no longer hangs when nothing reads its output ([#117](https://github.com/parallelworks/piko/issues/117)) ([0d5604a](https://github.com/parallelworks/piko/commit/0d5604a5a9669dac3d15fddcbc7e1b4dad1ede83))
+
+
+### Performance Improvements
+
+* **client:** a subagent opened by its link appears sooner on a slow connection ([#110](https://github.com/parallelworks/piko/issues/110)) ([78ed86b](https://github.com/parallelworks/piko/commit/78ed86b82c1c2c5837e8b3f9d666f5c0d8b68cbc))
+* **client:** switching between sessions on one computer no longer redraws its header and session list ([#111](https://github.com/parallelworks/piko/issues/111)) ([b8c3ccb](https://github.com/parallelworks/piko/commit/b8c3ccb6db7c44f92fb8ec8326615014a0ed43a6))
+
+
+### Code Refactoring
+
+* internalize the terminal UI and agents command packages ([#114](https://github.com/parallelworks/piko/issues/114)) ([19283b7](https://github.com/parallelworks/piko/commit/19283b7796dd9dba1c80fa212fcbc66deb9c7597))
+
 ## [0.11.0](https://github.com/parallelworks/piko/compare/v0.10.0...v0.11.0) (2026-12-18)
 
 

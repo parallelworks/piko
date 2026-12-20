@@ -13,6 +13,7 @@ import { claudeApi } from './claudeApi'
 import { commandsApi } from './commandsApi'
 import { directoriesApi } from './directories'
 import { keptTranscripts, TRANSCRIPTS_KEPT } from './keptTranscripts'
+import { isConnected } from './machine'
 import { createQuery } from './query'
 import { sandboxesApi } from './sandboxes'
 import {
@@ -76,7 +77,12 @@ export function createPwCodeApi<P extends {}>(
    *  listing can lose a machine it still reaches. */
   function useMachines(): Schemas['AgentMachine'][] {
     const { data } = sessions.useSessions()
-    const fed = useFedMachines()
+    // A feed reads only for a machine the listing does not show connected.
+    const lost = useMemo(
+      () => (data?.machines ?? []).filter(m => !isConnected(m)).map(m => m.id),
+      [data]
+    )
+    const fed = useFedMachines(lost)
     return useMemo(() => reachedByFeed(data?.machines ?? [], fed), [data, fed])
   }
 
