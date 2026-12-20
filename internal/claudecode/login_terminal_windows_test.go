@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/parallelworks/piko/conpty"
 	"github.com/parallelworks/piko/internal/testwait"
@@ -36,16 +37,29 @@ func windowsLoginHelper() int {
 	fmt.Printf("arguments=auth|login\r\ncwd=%s\r\nprofile=%s\r\n", wd, os.Getenv("CLAUDE_CONFIG_DIR"))
 	switch os.Getenv("PW_CLAUDE_LOGIN_SCENARIO") {
 	case "input":
+		startColumns, startRows, err := term.GetSize(int(os.Stdout.Fd()))
+		if err != nil {
+			return 17
+		}
 		fmt.Print("login-ready\r\n")
 		line, err := bufio.NewReader(os.Stdin).ReadString('\n')
 		if err != nil {
 			return 16
 		}
-		columns, rows, err := term.GetSize(int(os.Stdout.Fd()))
-		if err != nil {
-			return 17
+		// ConPTY applies a resize on its own thread, so input written after one can arrive first.
+		poll := time.NewTicker(5 * time.Millisecond)
+		defer poll.Stop()
+		for {
+			columns, rows, err := term.GetSize(int(os.Stdout.Fd()))
+			if err != nil {
+				return 17
+			}
+			if columns != startColumns || rows != startRows {
+				fmt.Printf("accepted=%s\r\nsize=%dx%d\r\n", strings.TrimSpace(line), columns, rows)
+				return 0
+			}
+			<-poll.C
 		}
-		fmt.Printf("accepted=%s\r\nsize=%dx%d\r\n", strings.TrimSpace(line), columns, rows)
 	case "failure":
 		fmt.Print("official-login-failed\r\n")
 		return 7
