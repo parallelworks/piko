@@ -14,6 +14,7 @@ import (
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/grep"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/shellscan"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
@@ -360,7 +361,7 @@ func TestBashAsksAboutPathsKnownOnlyAsItRuns(t *testing.T) {
 	setTestHome(t)
 	ws := t.TempDir()
 	writeFileContents(t, ws, map[string]string{".env": "SECRET=1", "sub/ok.txt": "fine"})
-	for i := range maxGlobEntries {
+	for i := range shellscan.MaxGlobEntries {
 		writeFileContents(t, ws, map[string]string{fmt.Sprintf("many/%d", i): ""})
 	}
 	engine := denyEngine("ReadFile(.env)")

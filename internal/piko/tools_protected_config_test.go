@@ -17,6 +17,7 @@ import (
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/shellscan"
 	"github.com/parallelworks/piko/settings"
 )
 
@@ -1044,7 +1045,7 @@ func TestBraceExpansionIsBounded(t *testing.T) {
 	// Copying the word once per group for each expansion would allocate gigabytes at the most groups a word may hold.
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	got := namesProtectedConfig("echo "+strings.Repeat("{a,b}", maxWordBraces), ws, ws)
+	got := namesProtectedConfig("echo "+strings.Repeat("{a,b}", shellscan.MaxWordBraces), ws, ws)
 	runtime.ReadMemStats(&after)
 	if got != uncheckedPathsReason {
 		t.Fatalf("the most groups a word may hold: %q, want %q", got, uncheckedPathsReason)
@@ -1137,8 +1138,8 @@ func TestConfigGuardStaysSmall(t *testing.T) {
 	for _, command := range []string{
 		"x=a" + strings.Repeat("; x=$x$x", 40) + "; echo $x",
 		"x=" + strings.Repeat("a", 200) + "; echo ${x//?/${x//?/${x//?/${x//?/$x}}}}",
-		"echo " + strings.Repeat("$HOME", maxWordParams+1),
-		"x=" + strings.Repeat("a", 4000) + "; echo " + strings.Repeat("{a,b}", 12) + strings.Repeat("$x", maxWordParams),
+		"echo " + strings.Repeat("$HOME", shellscan.MaxWordParams+1),
+		"x=" + strings.Repeat("a", 4000) + "; echo " + strings.Repeat("{a,b}", 12) + strings.Repeat("$x", shellscan.MaxWordParams),
 	} {
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)

@@ -12,6 +12,7 @@ import (
 	"github.com/parallelworks/piko/internal/grep"
 	"github.com/parallelworks/piko/internal/pathfold"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/shellscan"
 	"github.com/parallelworks/piko/settings"
 )
 
@@ -287,10 +288,10 @@ func shellDenials(engine *permissions.Engine, command string, env map[string]str
 		return "", ""
 	}
 	kind := shellAccess(command)
-	var read *shellReading
-	reading := func() shellReading {
+	var read *shellscan.Reading
+	reading := func() shellscan.Reading {
 		if read == nil {
-			r := shellPaths(command, workdir, env)
+			r := shellscan.Paths(command, workdir, env)
 			read = &r
 		}
 		return *read
@@ -339,25 +340,25 @@ func (h pathHit) access() accessKind {
 }
 
 // shellMatch finds the rule covering a path a command names, else reports open when a path only known as it runs could be covered by one.
-func (ds pathRules) shellMatch(command string, env map[string]string, paths shellReading, workdir string, kind accessKind) (hit pathHit, open bool) {
+func (ds pathRules) shellMatch(command string, env map[string]string, paths shellscan.Reading, workdir string, kind accessKind) (hit pathHit, open bool) {
 	if hit := ds.shellCovered(paths, workdir, kind); hit.ok {
 		return hit, false
 	}
 	quoted, unread := permissions.RunTimeCode(command, env)
 	// Quoted code runs only if something evaluates it, so a path it names asks first, as a Bash rule matching it does.
-	open = unread || !paths.complete || paths.unboundVars || slices.ContainsFunc(quoted, func(code string) bool {
-		held := shellPaths(code, workdir, env)
-		return !held.complete || held.unboundVars || ds.shellCovered(held, workdir, kind).ok
+	open = unread || !paths.Complete || paths.UnboundVars || slices.ContainsFunc(quoted, func(code string) bool {
+		held := shellscan.Paths(code, workdir, env)
+		return !held.Complete || held.UnboundVars || ds.shellCovered(held, workdir, kind).ok
 	})
 	return pathHit{}, open && slices.ContainsFunc(ds, func(d pathRule) bool { return kind == accessWrite || !d.writes })
 }
 
 // shellCovered is the first path a command's reading names that a rule covers.
-func (ds pathRules) shellCovered(paths shellReading, workdir string, kind accessKind) pathHit {
+func (ds pathRules) shellCovered(paths shellscan.Reading, workdir string, kind accessKind) pathHit {
 	seen := map[string]bool{}
-	for _, named := range paths.named {
+	for _, named := range paths.Named {
 		for _, value := range optionValues(named) {
-			for _, candidate := range paths.under(value) {
+			for _, candidate := range paths.Under(value) {
 				requested := fspath.Abs(workdir, candidate)
 				if seen[requested] {
 					continue
@@ -388,7 +389,7 @@ func hasAskOrDenyRules(engine *permissions.Engine) bool {
 }
 
 // namesRuleFile reports a command naming a file ask and deny rules load from, or a folder holding one, which a move or delete takes with it; the workspace itself is left out, since commands name it all the time.
-func namesRuleFile(read shellReading, workdir, workspace string) bool {
+func namesRuleFile(read shellscan.Reading, workdir, workspace string) bool {
 	files := ruleFiles(workspace)
 	if namesRoot(read, workdir, files) {
 		return true

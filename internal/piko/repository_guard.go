@@ -13,85 +13,11 @@ import (
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/regularfile"
+	"github.com/parallelworks/piko/internal/shellscan"
 )
 
 // unprotectedRepositoryReason confirms a git call that would use a repository outside any .git directory, whose config could name a program to run that no review saw written.
 const unprotectedRepositoryReason = "runs git on a repository whose config piko doesn't protect"
-
-// gitCall is where a git call looks for its repository, beyond the directories the command runs from, and what it runs there.
-type gitCall struct {
-	// dir is where -C moves it, "" when it stays.
-	dir string
-	// gitDir is the repository --git-dir or a GIT_DIR the command sets points it at, "" when git looks for one.
-	gitDir string
-	// commonDir is where a GIT_COMMON_DIR the command sets points git for its config, "" when it doesn't.
-	commonDir string
-	// unknown is set when a wrapper moves it or fills in its arguments as it runs.
-	unknown bool
-	// computed is set when a word after git is only known as it runs.
-	computed bool
-	// cwd is where git starts looking for its repository: the last -C, or where the command runs it.
-	cwd string
-	// config are the settings -c, --config-env or GIT_TEMPLATE_DIR give it, as key=value.
-	config []string
-	// workTree is where --work-tree or a GIT_WORK_TREE the command sets puts its working tree, "" when neither does.
-	workTree string
-	// indexFile is a GIT_INDEX_FILE the command sets, as given: git reads a relative one from the working tree's root.
-	indexFile string
-	// sub is its subcommand, "" for none, and args what follows it.
-	sub  string
-	args []string
-}
-
-func gitCallFrom(args []string, pwd string) gitCall {
-	var call gitCall
-	dir, gitDir, workTree := pwd, "", ""
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if arg == "--" {
-			break
-		}
-		if !strings.HasPrefix(arg, "-") {
-			call.sub, call.args = arg, args[i+1:]
-			break
-		}
-		name, value, inline := strings.Cut(arg, "=")
-		if !inline {
-			if !permissions.GitGlobalFlagTakesValue(arg) {
-				continue
-			}
-			if i++; i == len(args) {
-				break
-			}
-			value = args[i]
-		}
-		switch name {
-		case "-C":
-			dir = fspath.Abs(dir, value)
-			call.dir = dir
-		case "--git-dir":
-			gitDir = value
-		case "--work-tree":
-			workTree = value
-		case "-c", "--config-env":
-			call.config = append(call.config, value)
-		}
-	}
-	call.cwd = dir
-	// git moves for every -C before it reads --git-dir or --work-tree, so a relative one is read from the last.
-	if gitDir != "" {
-		call.gitDir = fspath.Abs(dir, gitDir)
-	}
-	if workTree != "" {
-		call.workTree = fspath.Abs(dir, workTree)
-	}
-	return call
-}
-
-// movesOrFills reports a wrapper word that runs git elsewhere or with arguments only known as it runs: env -C, sudo -D, xargs.
-func movesOrFills(word string) bool {
-	return filepath.Base(word) == "xargs" || word == "-C" || word == "-D" || strings.HasPrefix(word, "--chdir")
-}
 
 var gitWord = regexp.MustCompile(`(^|[^A-Za-z0-9_.-])git([^A-Za-z0-9_.-]|$)`)
 
@@ -105,15 +31,15 @@ func unprotectedRepositoryUse(engine *permissions.Engine, command string, env ma
 
 // unprotectedRepository says why a git call in command, run with these environment overrides, could run what a repository's config names without review: the repository it finds or is pointed at lies outside any .git directory and isn't the workspace's own, so piko never confirmed a write to its config. "" when every git call uses one piko protects.
 func unprotectedRepository(command string, env map[string]string, workspace, workdir string) string {
-	read := shellPaths(command, workdir, env)
+	read := shellscan.Paths(command, workdir, env)
 	// A command name only known as it runs could be git too; only a command whose text says git is asked about.
-	if read.opaque != "" && (len(read.gitCalls) > 0 || gitWord.MatchString(command)) {
-		return fmt.Sprintf("%s: piko can't tell which repository it uses, as %s", unprotectedRepositoryReason, read.opaque)
+	if read.Opaque != "" && (len(read.GitCalls) > 0 || gitWord.MatchString(command)) {
+		return fmt.Sprintf("%s: piko can't tell which repository it uses, as %s", unprotectedRepositoryReason, read.Opaque)
 	}
-	if len(read.gitCalls) == 0 {
+	if len(read.GitCalls) == 0 {
 		return ""
 	}
-	if read.unknownDir || slices.ContainsFunc(read.gitCalls, func(c gitCall) bool { return c.unknown }) {
+	if read.UnknownDir || slices.ContainsFunc(read.GitCalls, func(c shellscan.GitCall) bool { return c.Unknown }) {
 		return unprotectedRepositoryReason + ": it runs from a directory piko can't read before it runs"
 	}
 	// Only the workspace's own git directories: the .aws beside them holds files a checkout brings.
@@ -125,29 +51,29 @@ func unprotectedRepository(command string, env map[string]string, workspace, wor
 	// repos are the protected repositories git may use, whose config and hooks are read below.
 	var repos []repository
 	// A subshell or popd can take git back to any directory the command passed through, so each is checked.
-	starts := slices.Clone(read.dirs)
-	for _, call := range read.gitCalls {
+	starts := slices.Clone(read.Dirs)
+	for _, call := range read.GitCalls {
 		if dir := notYetMade(call); dir != "" {
 			return fmt.Sprintf("%s: it runs git in %s, which doesn't exist until the command runs", unprotectedRepositoryReason, dir)
 		}
-		if call.commonDir != "" {
-			dir, bad := unprotected(call.commonDir)
+		if call.CommonDir != "" {
+			dir, bad := unprotected(call.CommonDir)
 			if bad {
 				return fmt.Sprintf("%s: it points git's common directory, which holds its config, at %s, outside any .git directory", unprotectedRepositoryReason, dir)
 			}
 			repos = append(repos, repository{gitDir: dir})
 		}
-		if call.gitDir != "" {
-			dir, bad := unprotected(call.gitDir)
+		if call.GitDir != "" {
+			dir, bad := unprotected(call.GitDir)
 			if bad {
 				return fmt.Sprintf("%s: it points git at %s, outside any .git directory", unprotectedRepositoryReason, dir)
 			}
 			// Pointed at a repository and given no working tree, git takes the directory it runs in for one.
-			repos = append(repos, repository{gitDir: dir, workTree: cmp.Or(call.workTree, call.cwd)})
+			repos = append(repos, repository{gitDir: dir, workTree: cmp.Or(call.WorkTree, call.Cwd)})
 			continue
 		}
-		if call.dir != "" {
-			starts = append(starts, call.dir)
+		if call.Dir != "" {
+			starts = append(starts, call.Dir)
 		}
 	}
 	for _, start := range starts {
@@ -160,14 +86,14 @@ func unprotectedRepository(command string, env map[string]string, workspace, wor
 		}
 	}
 	// The workspace's own repository is the user's; another's config and hooks may have come with files no review read, such as an archive's.
-	use := gitHookUse(read.gitCalls)
+	use := gitHookUse(read.GitCalls)
 	var set commandGit
-	for _, call := range read.gitCalls {
-		if call.indexFile != "" {
-			set.indexFiles = append(set.indexFiles, call.indexFile)
+	for _, call := range read.GitCalls {
+		if call.IndexFile != "" {
+			set.indexFiles = append(set.indexFiles, call.IndexFile)
 		}
-		if call.workTree != "" {
-			set.workTrees = append(set.workTrees, call.workTree)
+		if call.WorkTree != "" {
+			set.workTrees = append(set.workTrees, call.WorkTree)
 		}
 	}
 	for _, repo := range repos {
@@ -182,13 +108,13 @@ func unprotectedRepository(command string, env map[string]string, workspace, wor
 }
 
 // notYetMade is where a git call looks for its repository when nothing is there yet, so an earlier part of the command, such as tar xf, makes it after piko has read it; "" when it exists or the call makes the repository itself.
-func notYetMade(call gitCall) string {
-	if call.sub == "" || call.sub == "init" || call.sub == "clone" {
+func notYetMade(call shellscan.GitCall) string {
+	if call.Sub == "" || call.Sub == "init" || call.Sub == "clone" {
 		return ""
 	}
-	dirs := []string{call.commonDir, call.gitDir}
-	if call.gitDir == "" {
-		dirs = append(dirs, call.cwd)
+	dirs := []string{call.CommonDir, call.GitDir}
+	if call.GitDir == "" {
+		dirs = append(dirs, call.Cwd)
 	}
 	for _, dir := range dirs {
 		if _, err := os.Stat(dir); dir != "" && err != nil {

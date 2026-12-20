@@ -11,6 +11,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitindex"
+	"github.com/parallelworks/piko/internal/shellscan"
 )
 
 const (
@@ -125,8 +126,8 @@ type gitProgramWrite struct {
 
 func gitProgramWrites(command, workdir string) []gitProgramWrite {
 	var out []gitProgramWrite
-	for _, call := range shellPaths(command, workdir, nil).gitCalls {
-		switch call.sub {
+	for _, call := range shellscan.Paths(command, workdir, nil).GitCalls {
+		switch call.Sub {
 		case "config":
 			out = append(out, configWrites(call)...)
 		case "clone", "init":
@@ -157,8 +158,8 @@ var (
 	}
 )
 
-func configWrites(call gitCall) []gitProgramWrite {
-	args := call.args
+func configWrites(call shellscan.GitCall) []gitProgramWrite {
+	args := call.Args
 	if len(args) > 0 {
 		switch args[0] {
 		case "set":
@@ -201,7 +202,7 @@ scan:
 	// An option piko doesn't know may take the word after it, so each pair of neighbours is read as a key and its value.
 	var out []gitProgramWrite
 	for i := 0; i+1 < len(operands); i++ {
-		if w, ok := programSetting(operands[i], operands[i+1], call.computed); ok {
+		if w, ok := programSetting(operands[i], operands[i+1], call.Computed); ok {
 			out = append(out, w)
 		}
 	}
@@ -218,33 +219,33 @@ var (
 	initValueOptions = []string{"initial-branch", "object-format", "ref-format", "separate-git-dir", "template"}
 )
 
-func newRepositoryWrites(call gitCall) []gitProgramWrite {
+func newRepositoryWrites(call shellscan.GitCall) []gitProgramWrite {
 	var out []gitProgramWrite
 	template := func(what, dir string) {
 		switch {
 		case dir != "":
 			out = append(out, gitProgramWrite{what: what + " " + dir})
-		case call.computed:
+		case call.Computed:
 			out = append(out, gitProgramWrite{what: what})
 		}
 	}
-	for _, setting := range call.config {
+	for _, setting := range call.Config {
 		if key, dir, _ := strings.Cut(setting, "="); strings.EqualFold(key, "init.templatedir") {
 			template("init.templatedir", dir)
 		}
 	}
-	clone := call.sub == "clone"
+	clone := call.Sub == "clone"
 	longValues, shortValues := initValueOptions, "b"
 	if clone {
 		longValues, shortValues = cloneValueOptions, "bcjou"
 	}
 	setting := func(value string) {
 		key, v, _ := strings.Cut(value, "=")
-		if w, ok := programSetting(key, v, call.computed); ok {
+		if w, ok := programSetting(key, v, call.Computed); ok {
 			out = append(out, w)
 		}
 	}
-	args := call.args
+	args := call.Args
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
@@ -306,12 +307,12 @@ var hooklessGit = map[string]bool{
 	"help": true, "var": true, "config": true,
 }
 
-func gitHookUse(calls []gitCall) hookUse {
+func gitHookUse(calls []shellscan.GitCall) hookUse {
 	use := noHooks
 	for _, call := range calls {
 		switch {
-		case call.sub == "" || hooklessGit[call.sub]:
-		case call.sub == "status" || call.sub == "diff" || call.sub == "describe":
+		case call.Sub == "" || hooklessGit[call.Sub]:
+		case call.Sub == "status" || call.Sub == "diff" || call.Sub == "describe":
 			use = max(use, indexHooks)
 		default:
 			return allHooks

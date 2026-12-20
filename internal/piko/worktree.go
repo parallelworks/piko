@@ -19,6 +19,7 @@ import (
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/shellscan"
 	"github.com/parallelworks/piko/owngit"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -86,21 +87,21 @@ func (iso *worktreeIsolation) refuseShell(command string, env map[string]string,
 	if iso.blocks(workdir) {
 		return fmt.Sprintf("the command would run in the main checkout %s, and this session works in the worktree at %s. Run it in the worktree, or leave the worktree with ExitWorktree first.", workdir, iso.root)
 	}
-	read := shellPaths(command, workdir, env)
-	if read.opaque != "" {
-		return fmt.Sprintf("piko can't verify that this command keeps git inside the worktree at %s: %s. Split it into plain, separate commands whose names and git options are spelled out, run from the worktree.", iso.root, read.opaque)
+	read := shellscan.Paths(command, workdir, env)
+	if read.Opaque != "" {
+		return fmt.Sprintf("piko can't verify that this command keeps git inside the worktree at %s: %s. Split it into plain, separate commands whose names and git options are spelled out, run from the worktree.", iso.root, read.Opaque)
 	}
-	for _, dir := range read.dirs[1:] {
+	for _, dir := range read.Dirs[1:] {
 		if iso.blocks(dir) {
 			return fmt.Sprintf("the command changes to %s in the main checkout, and this session works in the worktree at %s.", dir, iso.root)
 		}
 	}
-	for _, dir := range read.gitDirs {
+	for _, dir := range read.GitDirs {
 		if iso.blocks(dir) {
 			return fmt.Sprintf("the command points git at %s in the main checkout, and this session works in the worktree at %s.", dir, iso.root)
 		}
 	}
-	if read.unknownDir {
+	if read.UnknownDir {
 		return fmt.Sprintf("the command changes to a directory piko can't read before it runs, which could be the main checkout this session left for the worktree at %s. Set workdir instead.", iso.root)
 	}
 	return ""
