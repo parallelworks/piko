@@ -52,9 +52,11 @@ connection to Google runs outside piko's sandbox, as Claude Code's connection to
 piko's history is the session's record; Antigravity holds a copy of it.
 
 - Each turn continues the same Antigravity conversation.
-- After each turn, piko asks Antigravity to save a copy of the conversation. Rewinding or branching
-  to a turn continues from the copy saved at that turn, so Antigravity keeps its own record of
-  everything before it.
+- After each turn, piko asks Antigravity to save a copy of the conversation. Rewinding to a turn
+  continues from the copy saved at that turn, so Antigravity keeps its own record of everything
+  before it.
+- A branch or fork is a session of its own, without the copies. Its first Antigravity turn starts a
+  new conversation, which reads the history before it written out in full.
 - Turns another model took, such as after switching away and back, reach Antigravity in its next
   prompt, written out in full with each tool call's arguments and result. Very long results are cut
   short with a note.

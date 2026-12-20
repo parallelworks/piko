@@ -20,12 +20,25 @@ func antigravityDigests(messages []parallelworks.ChatMessage) []string {
 	digests = append(digests, hex.EncodeToString(chain[:]))
 	for _, message := range messages {
 		if portable, ok := portableMessage(message); ok {
-			data, _ := json.Marshal(portable)
-			chain = sha256.Sum256(append(chain[:], data...))
+			chain = sha256.Sum256(append(chain[:], canonicalMessageJSON(portable)...))
 		}
 		digests = append(digests, hex.EncodeToString(chain[:]))
 	}
 	return digests
+}
+
+// canonicalMessageJSON is message as JSON in the form a transcript read back from disk gives it, whose content parts are maps rather than the structs a live session holds.
+func canonicalMessageJSON(message parallelworks.ChatMessage) []byte {
+	data, _ := json.Marshal(message)
+	var decoded any
+	if json.Unmarshal(data, &decoded) != nil {
+		return data
+	}
+	canonical, err := json.Marshal(decoded)
+	if err != nil {
+		return data
+	}
+	return canonical
 }
 
 const antigravityImageOmitted = "[An image was attached here, but this Antigravity CLI doesn't take images.]"

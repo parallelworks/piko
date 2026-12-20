@@ -118,8 +118,8 @@ func (a *Agent) runAntigravityTurn(ctx context.Context, prompt string, pastes []
 			return output.String(), err
 		}
 		userMessage = nil
-		// A turn a call or hook ended ends there, as the native loop's does, without a Stop hook taking it up again.
-		if again || !ended && a.continueAfterStopHook(ctx, emit, text) {
+		// A turn a call or hook ended ends there, as the native loop's does, without a Stop hook taking it up again; one at the step limit ends without the todo nudge.
+		if again || !ended && (a.continueAfterStopHook(ctx, emit, text) || !work.finalizing() && a.nudgeOpenTodos()) {
 			continue
 		}
 		return output.String(), nil
@@ -183,6 +183,7 @@ func (a *Agent) runAntigravityExchange(ctx context.Context, work *turnWork, user
 	rt.state.Live.Mode = mode
 
 	resp, err := rt.process.Prompt(runCtx, id, blocks, turn.update)
+	turn.closeUpdates()
 	// A PostToolBatch hook agy didn't wait for can still end the turn.
 	turn.late.Wait()
 	cause := context.Cause(runCtx)
@@ -364,6 +365,21 @@ type antigravityTurn struct {
 	live bool
 	// unseen is what PostToolBatch hooks added once agy already had every result of their reply, which it reads with its next prompt.
 	unseen []string
+	// over marks a turn whose prompt returned. An agy that exited can leave updates the connection still hands over, which no longer count.
+	over bool
+}
+
+// closeUpdates ends what agy's updates can change, before the turn records what they left.
+func (t *antigravityTurn) closeUpdates() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.over = true
+}
+
+func (t *antigravityTurn) updatesClosed() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.over
 }
 
 func (t *antigravityTurn) reportedContext() bool {
@@ -392,6 +408,8 @@ type antigravityReply struct {
 	results  int
 	// reminders are what PostToolBatch hooks added, which the conversation records after the reply's results.
 	reminders []string
+	// todo is the TodoWrite nudge sent with the reply's last result, which the conversation records after its reminders.
+	todo string
 }
 
 // antigravityFinished is a call of a finished batch, with its outcome.
@@ -495,6 +513,9 @@ func (t *antigravityTurn) openReplyLocked() *antigravityReply {
 }
 
 func (t *antigravityTurn) update(u acp.SessionUpdate) {
+	if t.updatesClosed() {
+		return
+	}
 	// Once a call or hook ended the turn, or it went past the step limit, nothing agy says or calls before it takes the cancel in counts.
 	if t.refuses() && (u.AgentMessageChunk != nil || u.AgentThoughtChunk != nil || u.ToolCall != nil) {
 		return
@@ -584,6 +605,12 @@ func (t *antigravityTurn) declare(id, function string, raw json.RawMessage) {
 		t.mu.Unlock()
 		return
 	}
+	reply := t.openReplyLocked()
+	// A call that opens the reply past the step limit is cut with it, as its text is.
+	if t.refuses() {
+		t.mu.Unlock()
+		return
+	}
 	warn := !ok && !antigravityPlumbing[name] && !t.warned[name]
 	if warn {
 		if t.warned == nil {
@@ -591,7 +618,6 @@ func (t *antigravityTurn) declare(id, function string, raw json.RawMessage) {
 		}
 		t.warned[name] = true
 	}
-	reply := t.openReplyLocked()
 	call := &antigravityCall{id: id, name: name, args: args, foreign: !ok, reply: reply}
 	reply.calls = append(reply.calls, call)
 	t.calls[id] = call
@@ -651,12 +677,14 @@ func (t *antigravityTurn) claim(name string, input json.RawMessage) *antigravity
 			// The turn ended before agy announced the call, which then never runs.
 			return nil
 		}
-		// agy never announced it: the conversation still records the call it ran.
+		// agy never announced it: the conversation still records the call it ran, unless it opened the reply past the step limit.
 		id := "call_" + uuid.NewString()
 		t.declare(id, antigravity.FunctionName(name), input)
 		t.mu.Lock()
 		call := t.calls[id]
-		call.claimed = true
+		if call != nil {
+			call.claimed = true
+		}
 		t.mu.Unlock()
 		return call
 	}
@@ -675,7 +703,12 @@ func (t *antigravityTurn) execute(name string, input json.RawMessage) bridgetool
 	}
 	call := t.claim(name, input)
 	if call == nil {
-		return bridgetool.Result{Text: toolErrorText(t.toolCtx, name, context.Cause(t.toolCtx)), IsError: true}
+		// Withdrawn before agy announced it, or past the step limit, which cuts the reply without withdrawing its calls yet.
+		cause := context.Cause(t.toolCtx)
+		if cause == nil {
+			cause = context.Cause(t.ctx)
+		}
+		return bridgetool.Result{Text: toolErrorText(t.toolCtx, name, cause), IsError: true}
 	}
 	tc := parallelworks.ToolCall{ID: new(call.id), Type: new("function"), Function: parallelworks.FunctionCall{Name: name, Arguments: string(input)}}
 	var outcome toolCallOutcome
@@ -734,7 +767,7 @@ func (t *antigravityTurn) finishedBatchLocked(reply *antigravityReply) []antigra
 	return batch
 }
 
-// finishBatch ends a reply's calls as finishToolBatch ends a batch, while agy still waits for the last result: a hook that ended the turn ends it, else PostToolBatch hooks run. It returns the context they added.
+// finishBatch ends a reply's calls as finishToolBatch ends a batch, while agy still waits for the last result: a hook that ended the turn ends it, else PostToolBatch hooks run, and the TodoWrite nudge follows when one is due. It returns the context they added.
 func (t *antigravityTurn) finishBatch(reply *antigravityReply, batch []antigravityFinished) []string {
 	for _, notice := range t.a.drainHookNotices() {
 		t.emit.notice("\n*" + notice + "*\n")
@@ -743,9 +776,24 @@ func (t *antigravityTurn) finishBatch(reply *antigravityReply, batch []antigravi
 		return nil
 	}
 	reminders := t.postToolBatch(batch)
+	todo := ""
+	if !t.refuses() {
+		// Counting the reply, which agy hasn't reported a result of yet, as the native loop counts the reply it just recorded.
+		var pending []parallelworks.ChatMessage
+		t.mu.Lock()
+		if !reply.appended {
+			pending = append(pending, t.replyMessageLocked(reply))
+		}
+		t.mu.Unlock()
+		todo = t.a.todoReminder(pending...)
+	}
 	t.mu.Lock()
 	reply.reminders = append(reply.reminders, reminders...)
+	reply.todo = todo
 	t.mu.Unlock()
+	if todo != "" {
+		reminders = append(slices.Clip(reminders), todo)
+	}
 	return reminders
 }
 
@@ -839,6 +887,12 @@ func (t *antigravityTurn) result(id string, failed bool, reported string) {
 	}
 	// agy answered a piko call itself, finishing its reply's calls: a hook that ended the turn at one of them ends it, and PostToolBatch runs apart from agy's updates, which holding up would stall the connection.
 	if len(batch) > 0 && !t.endsAtBatch(batch) && t.a.hooks.HasHooks(hooks.PostToolBatch) {
+		// Started under mu, so none starts once the turn waits for them.
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		if t.over {
+			return
+		}
 		t.late.Go(func() {
 			if reminders := t.postToolBatch(batch); len(reminders) > 0 {
 				t.mu.Lock()
@@ -864,13 +918,19 @@ func (t *antigravityTurn) appendReply(reply *antigravityReply) {
 	}
 	reply.appended = true
 	text := reply.text.String()
-	message := parallelworks.ChatMessage{Role: "assistant", Content: text}
-	for _, call := range reply.calls {
-		message.ToolCalls = append(message.ToolCalls, parallelworks.ToolCall{ID: new(call.id), Type: new("function"), Function: parallelworks.FunctionCall{Name: call.name, Arguments: call.args}})
-	}
+	message := t.replyMessageLocked(reply)
 	t.mu.Unlock()
 	t.a.appendMessage(message)
 	t.a.messageDisplayed(text)
+}
+
+// replyMessageLocked is reply as the conversation records it.
+func (t *antigravityTurn) replyMessageLocked(reply *antigravityReply) parallelworks.ChatMessage {
+	message := parallelworks.ChatMessage{Role: "assistant", Content: reply.text.String()}
+	for _, call := range reply.calls {
+		message.ToolCalls = append(message.ToolCalls, parallelworks.ToolCall{ID: new(call.id), Type: new("function"), Function: parallelworks.FunctionCall{Name: call.name, Arguments: call.args}})
+	}
+	return message
 }
 
 // recordEarlierResults records the result of each call an earlier reply made that piko ran but agy hasn't reported yet.
@@ -912,12 +972,17 @@ func (t *antigravityTurn) recordResult(call *antigravityCall, outcome toolCallOu
 	reply := call.reply
 	reply.results++
 	var reminders []string
+	var todo string
 	if reply.results == len(reply.calls) {
 		reminders, reply.reminders = reply.reminders, nil
+		todo, reply.todo = reply.todo, ""
 	}
 	t.mu.Unlock()
 	for _, reminder := range reminders {
 		t.a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: systemReminder(reminder)})
+	}
+	if todo != "" {
+		t.a.appendMessage(todoReminderMessage(todo))
 	}
 }
 
