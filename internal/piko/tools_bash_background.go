@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/parallelworks/piko/internal/env"
 	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/procgroup"
 	"github.com/parallelworks/piko/serverapi"
@@ -247,7 +248,7 @@ func (r *shellTaskRegistry) newTask(command, description string) *shellTask {
 	return t
 }
 
-func (t *shellTask) launch(ctx context.Context, workspace, shell string, env map[string]string, sb *shellSandbox, stdout, stderr io.Writer) error {
+func (t *shellTask) launch(ctx context.Context, workspace, shell string, overrides map[string]string, sb *shellSandbox, stdout, stderr io.Writer) error {
 	// WithoutCancel below would start a command already stopped, as a `!` waiting for the turn ahead can be.
 	if err := ctx.Err(); err != nil {
 		return err
@@ -262,7 +263,7 @@ func (t *shellTask) launch(ctx context.Context, workspace, shell string, env map
 	}
 	defer sandboxed.Close()
 	cmd.Dir = workspace
-	cmd.Env = commandEnv(sb.environ(env))
+	cmd.Env = env.Command(sb.environ(overrides))
 	procgroup.Set(cmd)
 	// Kill the whole process group on cancel so backgrounded children don't outlive the command.
 	cmd.Cancel = func() error { return procgroup.Kill(cmd) }

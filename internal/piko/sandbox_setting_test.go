@@ -16,6 +16,7 @@ import (
 
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/ossandbox"
@@ -305,8 +306,8 @@ func TestSandboxReviewUsesEnforcedPolicy(t *testing.T) {
 				{"new git directory", bashArgs{Command: "mkdir -p new/.git"}, "", protectedMetadataReason},
 				{"outside write", bashArgs{Command: "touch " + filepath.Join(elsewhere, "notes")}, "", serverapi.OutsideWriteConfirmReason},
 				{"outside workdir", bashArgs{Command: "pwd", Workdir: elsewhere}, "", "outside the workspace"},
-				{"nested repository", bashArgs{Command: "git -C sub status"}, "", programmedRepositoryReason},
-				{"git environment", bashArgs{Command: "echo $GIT_CONFIG_COUNT"}, "", gitSwitchOffDroppedReason},
+				{"nested repository", bashArgs{Command: "git -C sub status"}, "", gitguard.ProgrammedRepositoryReason},
+				{"git environment", bashArgs{Command: "echo $GIT_CONFIG_COUNT"}, "", gitguard.SwitchOffDroppedReason},
 				{"destructive command", bashArgs{Command: "rm -rf build"}, "recursive or forced deletion with rm", "recursive or forced deletion with rm"},
 			} {
 				t.Run(c.name, func(t *testing.T) {

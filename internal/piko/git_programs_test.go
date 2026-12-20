@@ -12,155 +12,9 @@ import (
 	"testing"
 
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/permissions"
 )
-
-// Reading a nested repository's config asks only about a setting git runs a program from, not the ordinary ones a write is still asked about.
-func TestConfigRunsProgram(t *testing.T) {
-	for key, want := range map[[2]string]bool{
-		{"merge.ff", "false"}:                            false,
-		{"pager.branch", "false"}:                        false,
-		{"diff.algorithm", "histogram"}:                  false,
-		{"gpg.format", "ssh"}:                            false,
-		{"alias.co", "checkout"}:                         false,
-		{"submodule.x.update", "rebase"}:                 false,
-		{"core.fsmonitor", "true"}:                       false,
-		{"protocol.ext.allow", "never"}:                  false,
-		{"protocol.https.allow", "always"}:               false,
-		{"ssh.variant", "ssh"}:                           false,
-		{"diff.tool", "vimdiff"}:                         false,
-		{"core.fsmonitor", "touch x"}:                    true,
-		{"pager.log", "touch x; less"}:                   true,
-		{"alias.st", "!sh -c id"}:                        true,
-		{"submodule.x.update", "!sh"}:                    true,
-		{"diff.external", "./x"}:                         true,
-		{"diff.pdf.textconv", "./x"}:                     true,
-		{"merge.ours.driver", "./x"}:                     true,
-		{"filter.lfs.smudge", "git-lfs smudge %f"}:       true,
-		{"filter.x.process", "./x"}:                      true,
-		{"credential.helper", "store"}:                   true,
-		{"credential.https://e.com.helper", "./x"}:       true,
-		{"gpg.program", "./x"}:                           true,
-		{"gpg.ssh.program", "./x"}:                       true,
-		{"gpg.ssh.defaultKeyCommand", "./x"}:             true,
-		{"include.path", "true"}:                         true,
-		{"includeif.gitdir:~/x.path", "y"}:               true,
-		{"hook.probe.command", "./x"}:                    true,
-		{"remote.origin.uploadpack", "./x"}:              true,
-		{"protocol.ext.allow", "always"}:                 true,
-		{"core.sshCommand", "./x"}:                       true,
-		{"difftool.x.cmd", "./x"}:                        true,
-		{"man.x.path", "./x"}:                            true,
-		{"trailer.sign.command", "./x"}:                  true,
-		{"sendemail.smtpserver", "/usr/local/bin/msmtp"}: true,
-	} {
-		if got := configRunsProgram(key[0], key[1]); got != want {
-			t.Errorf("configRunsProgram(%q, %q) = %v, want %v", key[0], key[1], got, want)
-		}
-	}
-	// A write is still checked against the broader list.
-	if !namesGitProgram("merge.ff", "false") {
-		t.Error("git config merge.ff false is no longer asked about")
-	}
-}
-
-func TestNamesGitProgram(t *testing.T) {
-	for key, want := range map[[2]string]bool{
-		{"core.fsmonitor", "touch x"}:              true,
-		{"core.fsmonitor", "true"}:                 false,
-		{"core.fsmonitor", ""}:                     false,
-		{"CORE.FsMonitor", ".git/hooks/query"}:     true,
-		{"core.hooksPath", ".husky"}:               true,
-		{"diff.tool.textconv", "x"}:                true,
-		{"filter.lfs.smudge", "git-lfs smudge %f"}: true,
-		{"gpg.ssh.program", "x"}:                   true,
-		{"alias.st", "!sh"}:                        true,
-		{"include.path", "../x"}:                   true,
-		{"includeIf.gitdir:~/.path", "x"}:          true,
-		{"hook.probe.command", "x"}:                true,
-		{"remote.origin.uploadpack", "x"}:          true,
-		{"remote.origin.url", "x"}:                 false,
-		{"submodule.x.update", "!sh"}:              true,
-		{"user.name", "x"}:                         false,
-		{"core.bare", "false"}:                     false,
-	} {
-		if got := namesGitProgram(key[0], key[1]); got != want {
-			t.Errorf("namesGitProgram(%q, %q) = %v, want %v", key[0], key[1], got, want)
-		}
-	}
-}
-
-func TestParseGitConfig(t *testing.T) {
-	got := parseGitConfig(`# a comment
-[core]
-	repositoryformatversion = 0
-	bare
-[core] fsmonitor = "touch x; false" ; trailing comment
-[remote "Origin"]
-	url = https://example.com/r.git
-[branch.main]
-	remote = origin
-	; a comment
-[alias]
-	st = !echo \
-	  continued
-`)
-	want := []gitConfigEntry{
-		{"core.repositoryformatversion", "0"},
-		{"core.bare", ""},
-		{"core.fsmonitor", "touch x; false"},
-		{"remote.origin.url", "https://example.com/r.git"},
-		{"branch.main.remote", "origin"},
-		{"alias.st", "!echo 	  continued"},
-	}
-	if fmt.Sprint(got) != fmt.Sprint(want) {
-		t.Errorf("parseGitConfig = %v, want %v", got, want)
-	}
-	// git skips a byte order mark ahead of the first section.
-	if got := parseGitConfig("\xef\xbb\xbf[core]\n\tfsmonitor = x\n"); fmt.Sprint(got) != fmt.Sprint([]gitConfigEntry{{"core.fsmonitor", "x"}}) {
-		t.Errorf("parseGitConfig after a byte order mark = %v", got)
-	}
-}
-
-func TestGitConfigWritesThatNameAProgramConfirm(t *testing.T) {
-	ws := t.TempDir()
-	for command, want := range map[string]string{
-		"git config core.fsmonitor 'touch x; false'":               "core.fsmonitor",
-		"git -C sub config --add alias.st '!sh -c id'":             "alias.st",
-		"git config --global gpg.program ./x":                      "gpg.program",
-		"git config set core.pager ./x":                            "core.pager",
-		"git config --file .git/../x include.path y":               "include.path",
-		"g''it config hook.probe.command ./x":                      "hook.probe.command",
-		"git clone -c core.fsmonitor=./x https://example.com/r v":  "core.fsmonitor",
-		"git clone --config=core.sshCommand=./x https://e.com/r v": "core.sshcommand",
-		"git clone -ccore.hooksPath=h https://e.com/r v":           "core.hookspath",
-		"git init --template=/tmp/t v":                             "--template /tmp/t",
-		"git clone --template t https://e.com/r v":                 "--template t",
-		"git config -t path core.fsmonitor /tmp/x.sh":              "core.fsmonitor",
-		`git config core.fsmonitor "$(printf 'touch x')"`:          "core.fsmonitor",
-		`git config core.fsmonitor "${V:-true}"`:                   "core.fsmonitor",
-		"git clone -qc core.fsmonitor=./x https://e.com/r v":       "core.fsmonitor",
-		"git clone --conf=core.fsmonitor=./x https://e.com/r v":    "core.fsmonitor",
-		"git init --templ=/tmp/t v":                                "--template /tmp/t",
-		"git -c init.templateDir=/tmp/t init v":                    "init.templatedir /tmp/t",
-		"GIT_TEMPLATE_DIR=/tmp/t git init v":                       "init.templatedir /tmp/t",
-		"git clone -o upstream https://e.com/r v":                  "",
-		"git config core.fsmonitor true":                           "",
-		"git config --get core.fsmonitor":                          "",
-		"git config --unset core.fsmonitor":                        "",
-		"git config get core.pager":                                "",
-		"git config user.name me":                                  "",
-		"git clone https://example.com/r v":                        "",
-		"git clone -c user.name=me https://example.com/r v":        "",
-		"git init --template= v":                                   "",
-		"echo git config core.fsmonitor x":                         "",
-	} {
-		got := setsGitProgram(command, ws)
-		if want == "" && got != "" || want != "" && got != gitProgramConfigReason+": "+want {
-			t.Errorf("setsGitProgram(%q) = %q, want %q", command, got, want)
-		}
-	}
-}
 
 // An allow rule for git config doesn't lift it, as one for a config file's path doesn't.
 func TestBashConfirmsGitConfigNamingAProgram(t *testing.T) {
@@ -178,11 +32,11 @@ func TestBashConfirmsGitConfigNamingAProgram(t *testing.T) {
 	raw, _ := json.Marshal(bashArgs{Command: "git config core.fsmonitor 'touch x; false'"})
 	_, err := tool.Execute(t.Context(), raw)
 	declined(t, err)
-	if len(reasons) != 1 || reasons[0] != gitProgramConfigReason+": core.fsmonitor" {
+	if len(reasons) != 1 || reasons[0] != gitguard.ProgramConfigReason+": core.fsmonitor" {
 		t.Errorf("reasons %q, want the git config reason", reasons)
 	}
 	verdict, reason := checkShellCommand(permissions.NewEngine(permissions.ModeAcceptEdits, nil), "git config alias.x '!sh'", ws, false, permissions.ModeAcceptEdits, false, nil)
-	if verdict != shellConfig || reason != gitProgramConfigReason+": alias.x" {
+	if verdict != shellConfig || reason != gitguard.ProgramConfigReason+": alias.x" {
 		t.Errorf("a skill's placeholder: %v %q, want it skipped as a config edit", verdict, reason)
 	}
 }
@@ -220,7 +74,7 @@ func TestAnIndexOnlySubmodulesFsmonitorNeverRunsUnasked(t *testing.T) {
 		engine:    permissions.NewEngine(permissions.ModePlan, nil),
 		ConfirmDangerous: func(_ context.Context, _, _, reason string) ConfirmResult {
 			asked++
-			if want := programmedRepositoryReason + ": " + filepath.Join(fspath.Canonicalize(elsewhere), "repo", "config") + " sets core.fsmonitor"; reason != want {
+			if want := gitguard.ProgrammedRepositoryReason + ": " + filepath.Join(fspath.Canonicalize(elsewhere), "repo", "config") + " sets core.fsmonitor"; reason != want {
 				t.Errorf("reason %q, want %q", reason, want)
 			}
 			return ConfirmResult{}
@@ -312,7 +166,7 @@ func TestGitAsksAboutAProgrammedRepository(t *testing.T) {
 	// More submodules listed than piko reads repositories of, none checked out.
 	gitRepoAt(t, at("many"))
 	var modules strings.Builder
-	for i := range maxSubmodules + 1 {
+	for i := range gitguard.MaxSubmodules + 1 {
 		fmt.Fprintf(&modules, "[submodule \"m%d\"]\n\tpath = m%d\n", i, i)
 	}
 	writeTestFile(t, at("many/.gitmodules"), modules.String())
@@ -325,12 +179,12 @@ func TestGitAsksAboutAProgrammedRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := large.WriteString("#" + strings.Repeat(" ", maxGitConfigBytes) + "\n[core]\n\tfsmonitor = x\n"); err != nil {
+	if _, err := large.WriteString("#" + strings.Repeat(" ", gitguard.MaxGitConfigBytes) + "\n[core]\n\tfsmonitor = x\n"); err != nil {
 		t.Fatal(err)
 	}
 	large.Close()
 
-	monitored := programmedRepositoryReason + ": " + at("monitored/.git/config") + " sets core.fsmonitor"
+	monitored := gitguard.ProgrammedRepositoryReason + ": " + at("monitored/.git/config") + " sets core.fsmonitor"
 	for _, c := range []struct{ command, want string }{
 		{"git log", ""},
 		{"git status", ""},
@@ -340,35 +194,35 @@ func TestGitAsksAboutAProgrammedRepository(t *testing.T) {
 		{"git -C daemon status", ""},
 		{"git -C ordinary status", ""},
 		{"git -C ordinary commit -m x", ""},
-		{"git -C indexhook status", programmedRepositoryReason + ": " + at("indexhook/.git/hooks/post-index-change") + " is a hook git may run"},
-		{"git -C indexhook diff", programmedRepositoryReason + ": " + at("indexhook/.git/hooks/post-index-change") + " is a hook git may run"},
+		{"git -C indexhook status", gitguard.ProgrammedRepositoryReason + ": " + at("indexhook/.git/hooks/post-index-change") + " is a hook git may run"},
+		{"git -C indexhook diff", gitguard.ProgrammedRepositoryReason + ": " + at("indexhook/.git/hooks/post-index-change") + " is a hook git may run"},
 		{"git -C indexhook log", ""},
 		{"git -C committed status", ""},
-		{"git -C committed commit -m x", programmedRepositoryReason + ": " + at("committed/.git/hooks/pre-commit") + " is a hook git may run"},
+		{"git -C committed commit -m x", gitguard.ProgrammedRepositoryReason + ": " + at("committed/.git/hooks/pre-commit") + " is a hook git may run"},
 		{"git -C unexecutable commit -m x", ""},
 		{"git -C husky log", ""},
-		{"git -C husky commit -m x", programmedRepositoryReason + ": " + at("husky/.husky/pre-commit") + " is a hook git may run"},
-		{"git -C confighook log", programmedRepositoryReason + ": " + at("confighook/.git/config") + " sets hook.probe.command"},
+		{"git -C husky commit -m x", gitguard.ProgrammedRepositoryReason + ": " + at("husky/.husky/pre-commit") + " is a hook git may run"},
+		{"git -C confighook log", gitguard.ProgrammedRepositoryReason + ": " + at("confighook/.git/config") + " sets hook.probe.command"},
 		{"git -C sub status", ""},
-		{"git -C indexhook describe --dirty", programmedRepositoryReason + ": " + at("indexhook/.git/hooks/post-index-change") + " is a hook git may run"},
-		{"git -C absorbed status", programmedRepositoryReason + ": " + at("absorbed/.git/modules/s/.git/config") + " sets core.fsmonitor"},
-		{"git -C listed status", programmedRepositoryReason + ": " + at("listed/e/.git/config") + " sets core.fsmonitor"},
-		{"git -C indexed status", programmedRepositoryReason + ": " + at("indexed/s/.git/config") + " sets core.fsmonitor"},
+		{"git -C indexhook describe --dirty", gitguard.ProgrammedRepositoryReason + ": " + at("indexhook/.git/hooks/post-index-change") + " is a hook git may run"},
+		{"git -C absorbed status", gitguard.ProgrammedRepositoryReason + ": " + at("absorbed/.git/modules/s/.git/config") + " sets core.fsmonitor"},
+		{"git -C listed status", gitguard.ProgrammedRepositoryReason + ": " + at("listed/e/.git/config") + " sets core.fsmonitor"},
+		{"git -C indexed status", gitguard.ProgrammedRepositoryReason + ": " + at("indexed/s/.git/config") + " sets core.fsmonitor"},
 		{"git -C alternate status", ""},
-		{"GIT_INDEX_FILE=alt git -C alternate status", programmedRepositoryReason + ": " + at("alternate/s/.git/config") + " sets core.fsmonitor"},
-		{"env GIT_INDEX_FILE=alt git -C alternate status", programmedRepositoryReason + ": " + at("alternate/s/.git/config") + " sets core.fsmonitor"},
-		{"git -C relocated status", programmedRepositoryReason + ": " + at("tree/m/.git/config") + " sets core.fsmonitor"},
-		{"git -C perworktree status", programmedRepositoryReason + ": " + at("tree2/m/.git/config") + " sets core.fsmonitor"},
+		{"GIT_INDEX_FILE=alt git -C alternate status", gitguard.ProgrammedRepositoryReason + ": " + at("alternate/s/.git/config") + " sets core.fsmonitor"},
+		{"env GIT_INDEX_FILE=alt git -C alternate status", gitguard.ProgrammedRepositoryReason + ": " + at("alternate/s/.git/config") + " sets core.fsmonitor"},
+		{"git -C relocated status", gitguard.ProgrammedRepositoryReason + ": " + at("tree/m/.git/config") + " sets core.fsmonitor"},
+		{"git -C perworktree status", gitguard.ProgrammedRepositoryReason + ": " + at("tree2/m/.git/config") + " sets core.fsmonitor"},
 		{"git -C many status", ""},
-		{"cd top && git --git-dir=../gd/.git status", programmedRepositoryReason + ": " + at("top/s2/.git/config") + " sets core.fsmonitor"},
-		{"git --git-dir=gd/.git --work-tree=top status", programmedRepositoryReason + ": " + at("top/s2/.git/config") + " sets core.fsmonitor"},
-		{"GIT_WORK_TREE=top git --git-dir=gd/.git status", programmedRepositoryReason + ": " + at("top/s2/.git/config") + " sets core.fsmonitor"},
+		{"cd top && git --git-dir=../gd/.git status", gitguard.ProgrammedRepositoryReason + ": " + at("top/s2/.git/config") + " sets core.fsmonitor"},
+		{"git --git-dir=gd/.git --work-tree=top status", gitguard.ProgrammedRepositoryReason + ": " + at("top/s2/.git/config") + " sets core.fsmonitor"},
+		{"GIT_WORK_TREE=top git --git-dir=gd/.git status", gitguard.ProgrammedRepositoryReason + ": " + at("top/s2/.git/config") + " sets core.fsmonitor"},
 		{"git --git-dir=gd/.git status", ""},
-		{"git -C large log", programmedRepositoryReason + ": " + at("large/.git/config") + " is larger than piko reads"},
-		{"tar xf x.tar && git -C fresh status", unprotectedRepositoryReason + ": it runs git in " + at("fresh") + ", which doesn't exist until the command runs"},
+		{"git -C large log", gitguard.ProgrammedRepositoryReason + ": " + at("large/.git/config") + " is larger than piko reads"},
+		{"tar xf x.tar && git -C fresh status", gitguard.UnprotectedRepositoryReason + ": it runs git in " + at("fresh") + ", which doesn't exist until the command runs"},
 		{"mkdir fresh && git -C fresh init", ""},
 	} {
-		if got := unprotectedRepository(c.command, nil, ws, ws); got != c.want {
+		if got := gitguard.UnprotectedRepository(c.command, nil, ws, ws); got != c.want {
 			t.Errorf("%s = %q, want %q", c.command, got, c.want)
 		}
 	}
@@ -396,7 +250,7 @@ func TestAnUnpackedRepositorysFsmonitorNeverRunsUnasked(t *testing.T) {
 		engine:    permissions.NewEngine(permissions.ModePlan, nil),
 		ConfirmDangerous: func(_ context.Context, _, _, reason string) ConfirmResult {
 			asked++
-			if !strings.HasPrefix(reason, programmedRepositoryReason) {
+			if !strings.HasPrefix(reason, gitguard.ProgrammedRepositoryReason) {
 				t.Errorf("reason %q, want the programmed repository", reason)
 			}
 			return ConfirmResult{}

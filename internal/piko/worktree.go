@@ -513,7 +513,7 @@ func fetchedWithin(ctx context.Context, dir string, d time.Duration) bool {
 func quietGit(ctx context.Context, dir string, args ...string) error {
 	cmd := exec.CommandContext(ctx, owngit.Path(), owngit.Args(args...)...)
 	cmd.Dir = dir
-	cmd.Env = append(childEnv(), "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never", "SSH_ASKPASS_REQUIRE=never")
+	cmd.Env = append(env.Child(), "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never", "SSH_ASKPASS_REQUIRE=never")
 	if env.GitSSHCommand() == "" {
 		cmd.Env = append(cmd.Env, "GIT_SSH_COMMAND=ssh -o BatchMode=yes")
 	}

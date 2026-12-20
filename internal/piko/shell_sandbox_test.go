@@ -14,7 +14,9 @@ import (
 
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/exitstatus"
+	"github.com/parallelworks/piko/internal/env"
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/ossandbox"
 	"github.com/parallelworks/piko/owngit"
 )
@@ -61,7 +63,7 @@ func TestShellSandboxPolicy(t *testing.T) {
 			t.Errorf("Locked holds %s, in the state directory the policy handles whole", root)
 		}
 	}
-	contains("StateReadable", p.StateReadable, filepath.Join(p.StateDir, gitSwitchOffDir))
+	contains("StateReadable", p.StateReadable, filepath.Join(p.StateDir, gitguard.SwitchOffDir))
 	if len(p.Unlocked) != 0 {
 		t.Errorf("Unlocked = %q for a workspace outside the state directory", p.Unlocked)
 	}
@@ -452,7 +454,7 @@ func runSandboxed(t *testing.T, p ossandbox.Policy, ws, command string) (bool, s
 	cmd := exec.CommandContext(t.Context(), sandboxed.Argv[0], sandboxed.Argv[1:]...)
 	cmd.Dir = ws
 	cmd.ExtraFiles = sandboxed.Files
-	cmd.Env = commandEnv(agentShellEnv(t.Context(), ws, p.Environ(sandboxed.Method), false))
+	cmd.Env = env.Command(gitguard.AgentShellEnv(t.Context(), ws, p.Environ(sandboxed.Method), false))
 	if err := sandboxed.Prepare(cmd); err != nil {
 		t.Fatal(err)
 	}

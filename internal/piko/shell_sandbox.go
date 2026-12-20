@@ -17,6 +17,7 @@ import (
 	"github.com/parallelworks/piko/host"
 	"github.com/parallelworks/piko/internal/env"
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/ossandbox"
 	"github.com/parallelworks/piko/owngit"
@@ -136,7 +137,7 @@ func shellSandboxPolicy(ctx context.Context, workspace string, writable []string
 		for _, root := range p.NoGit {
 			for _, dotGit := range nestedGitPaths(root) {
 				spell = append(spell, dotGit)
-				for _, path := range gitMetadataRoots(dotGit) {
+				for _, path := range gitguard.MetadataRoots(dotGit) {
 					add(&p.Git, path)
 				}
 			}
@@ -157,14 +158,14 @@ func shellSandboxPolicy(ctx context.Context, workspace string, writable []string
 	for _, root := range configRoots {
 		add(&p.Dirs, root)
 	}
-	for _, name := range []string{gitSwitchOffDir, "code-tool-output", "plans"} {
+	for _, name := range []string{gitguard.SwitchOffDir, "code-tool-output", "plans"} {
 		add(&p.StateReadable, filepath.Join(p.StateDir, name))
 	}
 	// piko's own worktrees, a session's and an isolated subagent's, are in its state directory; the rest of it stays locked whatever the workspace.
 	if dir := pwWorktreesDir(ws); dir != "" {
 		add(&p.Unlocked, ws)
 		// git reads the checkout from its root, above a workspace in one of its folders.
-		if root := filepath.Dir(dotGitAbove(ws)); root != ws && fspath.UnderRoot(root, dir) {
+		if root := filepath.Dir(gitguard.DotGitAbove(ws)); root != ws && fspath.UnderRoot(root, dir) {
 			add(&p.StateReadable, root)
 		}
 	}
@@ -304,12 +305,12 @@ func repositoryGitPaths(ctx context.Context, dir string) []string {
 			out = append(out, path)
 		}
 	}
-	dotGit := dotGitAbove(dir)
+	dotGit := gitguard.DotGitAbove(dir)
 	if dotGit == "" {
 		return nil
 	}
 	add(dotGit)
-	roots := gitMetadataRoots(dotGit)
+	roots := gitguard.MetadataRoots(dotGit)
 	for _, root := range roots {
 		add(root)
 	}

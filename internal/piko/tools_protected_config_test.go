@@ -15,6 +15,7 @@ import (
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/configdirs"
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/shellscan"
@@ -483,7 +484,7 @@ func TestRemoteTurnCantChangeUserSettings(t *testing.T) {
 	}
 	socket := filepath.Join(state, "code-test.sock")
 	trust := filepath.Join(state, "code-hooks-trust.json")
-	switchOff := filepath.Join(state, gitSwitchOffDir, "switch-off-test")
+	switchOff := filepath.Join(state, gitguard.SwitchOffDir, "switch-off-test")
 	sessions, err := sessionDirPath()
 	if err != nil {
 		t.Fatal(err)

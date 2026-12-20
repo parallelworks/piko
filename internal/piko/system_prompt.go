@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/parallelworks/piko/internal/env"
+	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/osinfo"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/owngit"
@@ -449,8 +451,8 @@ func getGitContext(ctx context.Context, workspace string) string {
 	defer cancel()
 	// Git errors can quote repository config. Never put them into the system prompt.
 	const statusNotRead = "- Git status: not read\n"
-	view, err := newGitView(ctx, workspace)
-	if errors.Is(err, errNotGitWorktree) {
+	view, err := gitguard.NewView(ctx, workspace)
+	if errors.Is(err, gitguard.ErrNotGitWorktree) {
 		return ""
 	}
 	if err != nil {
@@ -459,10 +461,10 @@ func getGitContext(ctx context.Context, workspace string) string {
 	defer view.Close()
 
 	var b strings.Builder
-	if branch, err := view.run(ctx, "rev-parse", "--abbrev-ref", "HEAD"); err == nil {
+	if branch, err := view.Run(ctx, "rev-parse", "--abbrev-ref", "HEAD"); err == nil {
 		fmt.Fprintf(&b, "- Git branch: %s\n", strings.TrimSpace(branch))
 	}
-	status, err := view.run(ctx, "status", "--porcelain=v1", "--untracked-files=normal")
+	status, err := view.Run(ctx, "status", "--porcelain=v1", "--untracked-files=normal")
 	switch {
 	case err != nil:
 		b.WriteString(statusNotRead)
@@ -472,7 +474,7 @@ func getGitContext(ctx context.Context, workspace string) string {
 		fmt.Fprintf(&b, "- Git status: %d file(s) changed\n", strings.Count(strings.TrimSuffix(status, "\n"), "\n")+1)
 	}
 
-	logOutput, err := view.run(ctx, "log", "--oneline", "-5", "--no-decorate", "--no-color", "--no-show-signature", "--no-notes", "--no-patch")
+	logOutput, err := view.Run(ctx, "log", "--oneline", "-5", "--no-decorate", "--no-color", "--no-show-signature", "--no-notes", "--no-patch")
 	if err == nil && logOutput != "" {
 		b.WriteString("- Recent commits:\n")
 		for line := range strings.SplitSeq(strings.TrimSpace(logOutput), "\n") {
@@ -488,7 +490,7 @@ func getGitContext(ctx context.Context, workspace string) string {
 func runGitCmd(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, owngit.Path(), owngit.ReadArgs(args...)...)
 	cmd.Dir = dir
-	cmd.Env = childEnv()
+	cmd.Env = env.Child()
 	out, err := cmd.Output()
 	if err != nil {
 		return "", err

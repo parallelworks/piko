@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/textutil"
 )
@@ -52,30 +53,30 @@ const (
 	maxHookBytes = 1 << 20
 )
 
-// workspaceRepositoryPrograms are what the repository workspace lies in, and each submodule kept in its git directory, name for git to run: the settings configRunsProgram counts in the config files git reads for it and every file they include, whatever its condition, and the hooks in its hooks folder and each one core.hooksPath names. A submodule with its own repository in the working tree is another repository, which the guard and the switch-off cover.
+// workspaceRepositoryPrograms are what the repository workspace lies in, and each submodule kept in its git directory, name for git to run: the settings gitguard.ConfigRunsProgram counts in the config files git reads for it and every file they include, whatever its condition, and the hooks in its hooks folder and each one core.hooksPath names. A submodule with its own repository in the working tree is another repository, which the guard and the switch-off cover.
 func workspaceRepositoryPrograms(workspace string) []repositoryProgram {
-	trusted := workspaceGitRoots(workspace)
-	repo, _ := discoveredRepository(workspace, trusted)
-	if repo.gitDir == "" || !fspath.UnderAnyRoot(fspath.CanonicalizeAncestor(repo.gitDir), trusted) {
+	trusted := gitguard.WorkspaceGitRoots(workspace)
+	repo, _ := gitguard.DiscoveredRepository(workspace, trusted)
+	if repo.GitDir == "" || !fspath.UnderAnyRoot(fspath.CanonicalizeAncestor(repo.GitDir), trusted) {
 		return nil
 	}
 	var out []repositoryProgram
-	pending, seen := []repository{repo}, map[string]bool{}
+	pending, seen := []gitguard.Repository{repo}, map[string]bool{}
 	for len(pending) > 0 {
 		next := pending[0]
 		pending = pending[1:]
-		if seen[next.gitDir] {
+		if seen[next.GitDir] {
 			continue
 		}
-		if len(seen) == maxSubmodules {
-			out = append(out, repositoryProgram{File: repo.gitDir, Problem: "has more submodules than piko reads"})
+		if len(seen) == gitguard.MaxSubmodules {
+			out = append(out, repositoryProgram{File: repo.GitDir, Problem: "has more submodules than piko reads"})
 			break
 		}
-		seen[next.gitDir] = true
+		seen[next.GitDir] = true
 		out = append(out, repositoryProgramsOf(next)...)
-		subs, ok := moduleRepositories(gitCommonDir(next.gitDir))
+		subs, ok := gitguard.ModuleRepositories(gitguard.CommonDir(next.GitDir))
 		if !ok {
-			out = append(out, repositoryProgram{File: next.gitDir, Problem: "has more submodules than piko reads"})
+			out = append(out, repositoryProgram{File: next.GitDir, Problem: "has more submodules than piko reads"})
 			continue
 		}
 		pending = append(pending, subs...)
@@ -85,10 +86,10 @@ func workspaceRepositoryPrograms(workspace string) []repositoryProgram {
 }
 
 // repositoryProgramsOf are what one repository's config files and hooks name.
-func repositoryProgramsOf(repo repository) []repositoryProgram {
-	common := gitCommonDir(repo.gitDir)
+func repositoryProgramsOf(repo gitguard.Repository) []repositoryProgram {
+	common := gitguard.CommonDir(repo.GitDir)
 	hookDirs := []string(nil)
-	files := []string{filepath.Join(common, "config"), filepath.Join(repo.gitDir, "config.worktree")}
+	files := []string{filepath.Join(common, "config"), filepath.Join(repo.GitDir, "config.worktree")}
 	var out []repositoryProgram
 	read := map[string]bool{}
 	for i := 0; i < len(files); i++ {
@@ -101,27 +102,27 @@ func repositoryProgramsOf(repo repository) []repositoryProgram {
 			break
 		}
 		read[file] = true
-		entries, complete := gitConfigEntries(file)
+		entries, complete := gitguard.ConfigEntries(file)
 		if !complete {
 			out = append(out, repositoryProgram{File: file, Problem: "is larger than piko reads"})
 			continue
 		}
 		for _, e := range entries {
 			switch {
-			case e.key == "core.hookspath":
-				hookDirs = append(hookDirs, hooksPath(e.value, repo))
+			case e.Key == "core.hookspath":
+				hookDirs = append(hookDirs, gitguard.HooksPath(e.Value, repo))
 				// Recorded as a setting, so moving the hooks asks even when they lie in the working tree.
-				out = append(out, repositoryProgram{File: file, Key: e.key, Value: e.value})
-			case e.key == "include.path" || strings.HasPrefix(e.key, "includeif.") && strings.HasSuffix(e.key, ".path"):
-				files = append(files, gitIncludePath(e.value, file))
+				out = append(out, repositoryProgram{File: file, Key: e.Key, Value: e.Value})
+			case e.Key == "include.path" || strings.HasPrefix(e.Key, "includeif.") && strings.HasSuffix(e.Key, ".path"):
+				files = append(files, gitguard.IncludePath(e.Value, file))
 			}
-			if configRunsProgram(e.key, e.value) {
-				out = append(out, repositoryProgram{File: file, Key: e.key, Value: e.value})
+			if gitguard.ConfigRunsProgram(e.Key, e.Value) {
+				out = append(out, repositoryProgram{File: file, Key: e.Key, Value: e.Value})
 			}
 		}
 	}
 	// A linked worktree counts the main checkout too, as git names it, so a hook linked there keeps the identity the main checkout records.
-	trees := []string{repo.workTree}
+	trees := []string{repo.WorkTree}
 	if filepath.Base(common) == ".git" {
 		trees = append(trees, filepath.Dir(common))
 	}
@@ -141,9 +142,11 @@ func repositoryHooks(dir string, workTrees []string, named bool) []repositoryPro
 			tree = append(tree, fspath.CanonicalizeAncestor(workTree))
 		}
 	}
-	inTree := func(path string) bool { return len(tree) > 0 && !inGitDir(path) && fspath.UnderAnyRoot(path, tree) }
+	inTree := func(path string) bool {
+		return len(tree) > 0 && !gitguard.InGitDir(path) && fspath.UnderAnyRoot(path, tree)
+	}
 	at := fspath.CanonicalizeAncestor(dir)
-	for _, name := range gitHookNames {
+	for _, name := range gitguard.HookNames {
 		path := filepath.Join(dir, name)
 		info, err := os.Stat(path)
 		if err != nil || !info.Mode().IsRegular() {
@@ -163,7 +166,7 @@ func repositoryHooks(dir string, workTrees []string, named bool) []repositoryPro
 		case named && inTree(at):
 			continue
 		case !inTree(real):
-			text, _ := readFileCapped(real, maxHookBytes)
+			text, _ := gitguard.ReadFileCapped(real, maxHookBytes)
 			sum := sha256.Sum256([]byte(text))
 			hook = fmt.Sprintf("%s:%d", hex.EncodeToString(sum[:12]), info.Size())
 		}

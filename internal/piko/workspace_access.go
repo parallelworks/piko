@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
 
@@ -17,6 +16,7 @@ import (
 	"github.com/parallelworks/piko/host"
 	"github.com/parallelworks/piko/internal/configdirs"
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/shellscan"
@@ -454,77 +454,15 @@ func protectedPathReason(workspace, resolved string) (reason, denied string) {
 		return userSettingsReason, userSettingsDenied
 	case fspath.UnderAnyRoot(resolved, protectedConfigRoots(workspace)) && !fspath.UnderAnyRoot(resolved, protectedConfigExempt(workspace)):
 		return protectedConfigReason, protectedConfigDenied
-	case fspath.UnderAnyRoot(resolved, protectedMetadataRoots(workspace)) || inGitDir(resolved):
+	case fspath.UnderAnyRoot(resolved, protectedMetadataRoots(workspace)) || gitguard.InGitDir(resolved):
 		return protectedMetadataReason, protectedMetadataDenied
 	}
 	return "", ""
 }
 
-// inGitDir reports a path with a .git component, the metadata of any repository, nested or not: git runs its hooks and the programs its config names later without review.
-func inGitDir(path string) bool {
-	for c := range strings.SplitSeq(filepath.ToSlash(path), "/") {
-		if runtime.GOOS == "windows" {
-			// NTFS reads .git::$INDEX_ALLOCATION as .git.
-			c, _, _ = strings.Cut(c, ":")
-		}
-		// Windows drops trailing dots and spaces, and a case-insensitive filesystem makes .GIT the same folder.
-		if strings.EqualFold(strings.TrimRight(c, ". "), ".git") {
-			return true
-		}
-	}
-	return false
-}
-
 // protectedMetadataRoots are the repository's .git and the workspace's .aws: a hook, an fsmonitor or a credential written there runs or is used later without review.
 func protectedMetadataRoots(workspace string) []string {
-	return append(workspaceGitRoots(workspace), fspath.CanonicalizeAncestor(filepath.Join(fspath.Canonicalize(workspace), ".aws")))
-}
-
-// workspaceGitRoots are the git directories of the repository the workspace is in, from the nearest .git above it.
-func workspaceGitRoots(workspace string) []string {
-	if dotGit := dotGitAbove(workspace); dotGit != "" {
-		return gitMetadataRoots(dotGit)
-	}
-	return nil
-}
-
-// dotGitAbove is the .git of the repository holding dir, under dir's resolved path, or "".
-func dotGitAbove(dir string) string {
-	for dir = fspath.Canonicalize(dir); ; dir = filepath.Dir(dir) {
-		dotGit := filepath.Join(dir, ".git")
-		if _, err := os.Lstat(dotGit); err == nil {
-			return dotGit
-		}
-		if filepath.Dir(dir) == dir {
-			return ""
-		}
-	}
-}
-
-// gitMetadataRoots are .git and, when it is a file as in a linked worktree, the git directory it names and the common one holding the hooks and config.
-func gitMetadataRoots(dotGit string) []string {
-	roots := []string{fspath.CanonicalizeAncestor(dotGit)}
-	data, err := os.ReadFile(dotGit)
-	if err != nil {
-		return roots
-	}
-	gitDir, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "gitdir:")
-	if !ok {
-		return roots
-	}
-	gitDir = strings.TrimSpace(gitDir)
-	if !filepath.IsAbs(gitDir) {
-		gitDir = filepath.Join(filepath.Dir(dotGit), gitDir)
-	}
-	roots = append(roots, fspath.CanonicalizeAncestor(gitDir))
-	if common, err := os.ReadFile(filepath.Join(gitDir, "commondir")); err == nil {
-		commonDir := strings.TrimSpace(string(common))
-		if !filepath.IsAbs(commonDir) {
-			commonDir = filepath.Join(gitDir, commonDir)
-		}
-		roots = append(roots, fspath.CanonicalizeAncestor(commonDir))
-	}
-	return roots
+	return append(gitguard.WorkspaceGitRoots(workspace), fspath.CanonicalizeAncestor(filepath.Join(fspath.Canonicalize(workspace), ".aws")))
 }
 
 // A workspace kept under a user root, such as ~/.agents/proj, keeps only its own roots; otherwise every file in it would confirm.
@@ -593,7 +531,7 @@ func userStatePaths() []string {
 	if p, err := hooksTrustPath(); err == nil {
 		out = append(out, p)
 	}
-	if p, err := appdirs.StatePath(gitSwitchOffDir); err == nil {
+	if p, err := appdirs.StatePath(gitguard.SwitchOffDir); err == nil {
 		out = append(out, p)
 	}
 	if p, err := sessionDirPath(); err == nil {
@@ -686,7 +624,7 @@ func changesProtectedConfig(v permissions.BashValidationResult, command, workspa
 		return reason
 	}
 	// git writes a repository's config or hooks without naming a .git path.
-	return setsGitProgram(command, workdir)
+	return gitguard.SetsGitProgram(command, workdir)
 }
 
 // changesUserSettings reports a command, read with its environment overrides, that names the user's settings for more than inspecting them.
@@ -783,7 +721,7 @@ func namesDir(read shellscan.Reading, workdir string, dirs []string) bool {
 // namesGitDir reports a command naming a path in any repository's .git, or a glob that could name one.
 func namesGitDir(read shellscan.Reading, workdir string) bool {
 	for resolved := range namedPaths(read, workdir) {
-		if inGitDir(resolved) {
+		if gitguard.InGitDir(resolved) {
 			return true
 		}
 	}

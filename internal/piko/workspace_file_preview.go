@@ -16,6 +16,7 @@ import (
 
 	"github.com/parallelworks/foundation/problem"
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/serverapi"
 )
 
@@ -71,7 +72,7 @@ func (a *Agent) readWorkspacePreview(ctx context.Context, name string, remote bo
 	}
 	// Git names the metadata directories; reading the .git entry covers a separate git-dir when git itself fails.
 	roots := workspacePreviewGitRoots(ctx, workspace)
-	metadata := append(roots, gitMetadataRoots(filepath.Join(workspace, ".git"))...)
+	metadata := append(roots, gitguard.MetadataRoots(filepath.Join(workspace, ".git"))...)
 	if wt := a.worktree.Load(); wt != nil {
 		if !pathWithin(wt.Root, workspace) || lostWorktree(ctx, wt.SessionWorktree, a.workspace) != "" {
 			return "", unavailable
@@ -112,7 +113,7 @@ func workspacePreviewGitRoots(ctx context.Context, workspace string) []string {
 }
 
 func (a *Agent) previewDenied(workspace, path, rel string, remote bool) bool {
-	if a.isolation().blocks(path) || inGitDir(path) || fspath.UnderAnyRoot(path, userSettingsRoots("")) || privatePreviewPath(rel) || workspaceCredentialDirectory(workspace) {
+	if a.isolation().blocks(path) || gitguard.InGitDir(path) || fspath.UnderAnyRoot(path, userSettingsRoots("")) || privatePreviewPath(rel) || workspaceCredentialDirectory(workspace) {
 		return true
 	}
 	rules := append(newPathDenials(a.engine, workspace), newPathAsks(a.engine, workspace)...)

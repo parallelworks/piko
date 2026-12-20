@@ -1,4 +1,5 @@
-package piko
+// Package gitguard checks what git could run in a command without review: a program a repository's config, hooks or submodules name, git config a command writes that names one, and the git config that switches nested repositories' programs off in the agent's shell. It also opens a read-only view of a Git worktree.
+package gitguard
 
 import (
 	"cmp"
@@ -16,60 +17,60 @@ import (
 	"github.com/parallelworks/piko/internal/shellscan"
 )
 
-// unprotectedRepositoryReason confirms a git call that would use a repository outside any .git directory, whose config could name a program to run that no review saw written.
-const unprotectedRepositoryReason = "runs git on a repository whose config piko doesn't protect"
+// UnprotectedRepositoryReason confirms a git call that would use a repository outside any .git directory, whose config could name a program to run that no review saw written.
+const UnprotectedRepositoryReason = "runs git on a repository whose config piko doesn't protect"
 
 var gitWord = regexp.MustCompile(`(^|[^A-Za-z0-9_.-])git([^A-Za-z0-9_.-]|$)`)
 
-// unprotectedRepositoryUse is unprotectedRepository except in bypass, which a remote turn has only under a bypass ceiling, as the configuration guard is.
-func unprotectedRepositoryUse(engine *permissions.Engine, command string, env map[string]string, workspace, workdir string) string {
+// UnprotectedRepositoryUse is unprotectedRepository except in bypass, which a remote turn has only under a bypass ceiling, as the configuration guard is.
+func UnprotectedRepositoryUse(engine *permissions.Engine, command string, env map[string]string, workspace, workdir string) string {
 	if engine.TurnMode() == permissions.ModeBypass {
 		return ""
 	}
-	return unprotectedRepository(command, env, workspace, workdir)
+	return UnprotectedRepository(command, env, workspace, workdir)
 }
 
-// unprotectedRepository says why a git call in command, run with these environment overrides, could run what a repository's config names without review: the repository it finds or is pointed at lies outside any .git directory and isn't the workspace's own, so piko never confirmed a write to its config. "" when every git call uses one piko protects.
-func unprotectedRepository(command string, env map[string]string, workspace, workdir string) string {
+// UnprotectedRepository says why a git call in command, run with these environment overrides, could run what a repository's config names without review: the repository it finds or is pointed at lies outside any .git directory and isn't the workspace's own, so piko never confirmed a write to its config. "" when every git call uses one piko protects.
+func UnprotectedRepository(command string, env map[string]string, workspace, workdir string) string {
 	read := shellscan.Paths(command, workdir, env)
 	// A command name only known as it runs could be git too; only a command whose text says git is asked about.
 	if read.Opaque != "" && (len(read.GitCalls) > 0 || gitWord.MatchString(command)) {
-		return fmt.Sprintf("%s: piko can't tell which repository it uses, as %s", unprotectedRepositoryReason, read.Opaque)
+		return fmt.Sprintf("%s: piko can't tell which repository it uses, as %s", UnprotectedRepositoryReason, read.Opaque)
 	}
 	if len(read.GitCalls) == 0 {
 		return ""
 	}
 	if read.UnknownDir || slices.ContainsFunc(read.GitCalls, func(c shellscan.GitCall) bool { return c.Unknown }) {
-		return unprotectedRepositoryReason + ": it runs from a directory piko can't read before it runs"
+		return UnprotectedRepositoryReason + ": it runs from a directory piko can't read before it runs"
 	}
 	// Only the workspace's own git directories: the .aws beside them holds files a checkout brings.
-	trusted := workspaceGitRoots(workspace)
+	trusted := WorkspaceGitRoots(workspace)
 	unprotected := func(path string) (string, bool) {
 		dir := fspath.CanonicalizeAncestor(path)
-		return dir, !inGitDir(dir) && !fspath.UnderAnyRoot(dir, trusted)
+		return dir, !InGitDir(dir) && !fspath.UnderAnyRoot(dir, trusted)
 	}
 	// repos are the protected repositories git may use, whose config and hooks are read below.
-	var repos []repository
+	var repos []Repository
 	// A subshell or popd can take git back to any directory the command passed through, so each is checked.
 	starts := slices.Clone(read.Dirs)
 	for _, call := range read.GitCalls {
 		if dir := notYetMade(call); dir != "" {
-			return fmt.Sprintf("%s: it runs git in %s, which doesn't exist until the command runs", unprotectedRepositoryReason, dir)
+			return fmt.Sprintf("%s: it runs git in %s, which doesn't exist until the command runs", UnprotectedRepositoryReason, dir)
 		}
 		if call.CommonDir != "" {
 			dir, bad := unprotected(call.CommonDir)
 			if bad {
-				return fmt.Sprintf("%s: it points git's common directory, which holds its config, at %s, outside any .git directory", unprotectedRepositoryReason, dir)
+				return fmt.Sprintf("%s: it points git's common directory, which holds its config, at %s, outside any .git directory", UnprotectedRepositoryReason, dir)
 			}
-			repos = append(repos, repository{gitDir: dir})
+			repos = append(repos, Repository{GitDir: dir})
 		}
 		if call.GitDir != "" {
 			dir, bad := unprotected(call.GitDir)
 			if bad {
-				return fmt.Sprintf("%s: it points git at %s, outside any .git directory", unprotectedRepositoryReason, dir)
+				return fmt.Sprintf("%s: it points git at %s, outside any .git directory", UnprotectedRepositoryReason, dir)
 			}
 			// Pointed at a repository and given no working tree, git takes the directory it runs in for one.
-			repos = append(repos, repository{gitDir: dir, workTree: cmp.Or(call.WorkTree, call.Cwd)})
+			repos = append(repos, Repository{GitDir: dir, WorkTree: cmp.Or(call.WorkTree, call.Cwd)})
 			continue
 		}
 		if call.Dir != "" {
@@ -77,11 +78,11 @@ func unprotectedRepository(command string, env map[string]string, workspace, wor
 		}
 	}
 	for _, start := range starts {
-		found, problem := discoveredRepository(start, trusted)
+		found, problem := DiscoveredRepository(start, trusted)
 		if problem != "" {
-			return unprotectedRepositoryReason + ": " + problem
+			return UnprotectedRepositoryReason + ": " + problem
 		}
-		if found.gitDir != "" {
+		if found.GitDir != "" {
 			repos = append(repos, found)
 		}
 	}
@@ -97,11 +98,11 @@ func unprotectedRepository(command string, env map[string]string, workspace, wor
 		}
 	}
 	for _, repo := range repos {
-		if fspath.UnderAnyRoot(repo.gitDir, trusted) {
+		if fspath.UnderAnyRoot(repo.GitDir, trusted) {
 			continue
 		}
 		if what := programmedRepository(repo, use, set); what != "" {
-			return programmedRepositoryReason + ": " + what
+			return ProgrammedRepositoryReason + ": " + what
 		}
 	}
 	return ""
@@ -124,13 +125,13 @@ func notYetMade(call shellscan.GitCall) string {
 	return ""
 }
 
-// repository is a git directory git would use, with the root of its working tree when known.
-type repository struct {
-	gitDir, workTree string
+// Repository is a git directory git would use, with the root of its working tree when known.
+type Repository struct {
+	GitDir, WorkTree string
 }
 
-// discoveredRepository looks up from start as git does for its repository, and returns the one it finds or says what makes it unprotected: a .git file or link that leads outside any .git directory, or a folder shaped like a bare repository. The zero repository when there is none.
-func discoveredRepository(start string, trusted []string) (found repository, problem string) {
+// DiscoveredRepository looks up from start as git does for its repository, and returns the one it finds or says what makes it unprotected: a .git file or link that leads outside any .git directory, or a folder shaped like a bare repository. The zero repository when there is none.
+func DiscoveredRepository(start string, trusted []string) (found Repository, problem string) {
 	for dir := fspath.CanonicalizeAncestor(start); ; dir = filepath.Dir(dir) {
 		dotGit := filepath.Join(dir, ".git")
 		if info, err := os.Lstat(dotGit); err == nil {
@@ -138,24 +139,24 @@ func discoveredRepository(start string, trusted []string) (found repository, pro
 			case info.IsDir():
 				// git passes over a .git folder that holds no repository.
 				if gitDirectory(dotGit) {
-					return repository{gitDir: dotGit, workTree: dir}, ""
+					return Repository{GitDir: dotGit, WorkTree: dir}, ""
 				}
 			case info.Mode()&os.ModeSymlink != 0 || info.Mode().IsRegular():
 				target, ok := gitLinkTarget(dotGit)
 				if !ok {
-					return repository{}, ""
+					return Repository{}, ""
 				}
-				if inGitDir(target) || fspath.UnderAnyRoot(target, trusted) {
-					return repository{gitDir: target, workTree: dir}, ""
+				if InGitDir(target) || fspath.UnderAnyRoot(target, trusted) {
+					return Repository{GitDir: target, WorkTree: dir}, ""
 				}
-				return repository{}, fmt.Sprintf("%s leads to %s, outside any .git directory", dotGit, target)
+				return Repository{}, fmt.Sprintf("%s leads to %s, outside any .git directory", dotGit, target)
 			}
 		}
-		if gitDirectory(dir) && !inGitDir(dir) && !fspath.UnderAnyRoot(dir, trusted) {
-			return repository{}, dir + " is shaped like a bare repository"
+		if gitDirectory(dir) && !InGitDir(dir) && !fspath.UnderAnyRoot(dir, trusted) {
+			return Repository{}, dir + " is shaped like a bare repository"
 		}
 		if filepath.Dir(dir) == dir {
-			return repository{}, ""
+			return Repository{}, ""
 		}
 	}
 }
@@ -203,7 +204,7 @@ func gitDirectory(dir string) bool {
 	if !validHead(filepath.Join(dir, "HEAD")) {
 		return false
 	}
-	common := gitCommonDir(dir)
+	common := CommonDir(dir)
 	for _, sub := range []string{"objects", "refs"} {
 		if _, err := os.Stat(filepath.Join(common, sub)); err != nil {
 			return false
@@ -212,8 +213,8 @@ func gitDirectory(dir string) bool {
 	return true
 }
 
-// gitCommonDir is the folder holding a git directory's objects, refs, config and hooks: the one its commondir file names, or itself.
-func gitCommonDir(dir string) string {
+// CommonDir is the folder holding a git directory's objects, refs, config and hooks: the one its commondir file names, or itself.
+func CommonDir(dir string) string {
 	named, ok := readSmallFile(filepath.Join(dir, "commondir"))
 	if named = strings.TrimRight(named, "\r\n"); !ok || named == "" {
 		return dir
@@ -248,11 +249,11 @@ func validHead(head string) bool {
 
 // readSmallFile reads up to 4 KiB of a regular file, following links; a FIFO is never opened, as reading one would block until a writer comes.
 func readSmallFile(path string) (string, bool) {
-	return readFileCapped(path, 4096)
+	return ReadFileCapped(path, 4096)
 }
 
-// readFileCapped reads up to limit bytes of a regular file, as readSmallFile does.
-func readFileCapped(path string, limit int64) (string, bool) {
+// ReadFileCapped reads up to limit bytes of a regular file, as readSmallFile does.
+func ReadFileCapped(path string, limit int64) (string, bool) {
 	data, ok := regularfile.ReadCapped(path, limit)
 	return string(data), ok
 }

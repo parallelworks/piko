@@ -1,4 +1,4 @@
-package piko
+package gitguard
 
 import (
 	"context"
@@ -20,20 +20,20 @@ import (
 	"github.com/parallelworks/piko/owngit"
 )
 
-var errNotGitWorktree = errors.New("not a Git worktree")
+var ErrNotGitWorktree = errors.New("not a Git worktree")
 
-type gitView struct {
-	root, private, git, excludeState string
+type View struct {
+	Root, private, git, excludeState string
 	env, settings                    []string
 }
 
 // Only metadata probes see the original config. In particular, never enumerate filter names and then run against live config.
-func newGitView(ctx context.Context, dir string) (*gitView, error) {
+func NewView(ctx context.Context, dir string) (*View, error) {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
 	}
-	v := &gitView{git: owngit.Path(), root: dir}
+	v := &View{git: owngit.Path(), Root: dir}
 	if !filepath.IsAbs(v.git) {
 		return nil, errors.New("no pinned Git executable for the read-only view")
 	}
@@ -42,22 +42,22 @@ func newGitView(ctx context.Context, dir string) (*gitView, error) {
 			return nil, fmt.Errorf("read-only Git view does not support %s", key)
 		}
 	}
-	v.env = env.Merge(childEnv(), func(name string) bool {
+	v.env = env.Merge(env.Child(), func(name string) bool {
 		return strings.HasPrefix(name, "GIT_") && !strings.HasPrefix(name, "GIT_CONFIG_")
 	}, map[string]string{"LC_ALL": "C", "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "", "GIT_TERMINAL_PROMPT": "0"})
-	version, err := v.run(ctx, "--version")
+	version, err := v.Run(ctx, "--version")
 	if err != nil {
 		return nil, err
 	}
 	if !gitViewSupportsVersion(version) {
 		return nil, errors.New("read-only Git view requires Git 2.38 or newer")
 	}
-	layout, err := v.run(ctx, "rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir", "--git-common-dir", "--show-object-format")
+	layout, err := v.Run(ctx, "rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir", "--git-common-dir", "--show-object-format")
 	if err != nil {
 		if exit, ok := errors.AsType[*exec.ExitError](err); ok {
 			why := string(exit.Stderr)
 			if exit.ExitCode() == 128 && (strings.HasPrefix(why, "fatal: not a git repository (") || strings.HasPrefix(why, "fatal: cannot use bare repository '") || why == "fatal: this operation must be run in a work tree\n") {
-				return nil, errNotGitWorktree
+				return nil, ErrNotGitWorktree
 			}
 		}
 		return nil, err
@@ -66,9 +66,9 @@ func newGitView(ctx context.Context, dir string) (*gitView, error) {
 	if len(fields) != 4 || !filepath.IsAbs(fields[0]) || !filepath.IsAbs(fields[1]) || !filepath.IsAbs(fields[2]) || (fields[3] != "sha1" && fields[3] != "sha256") {
 		return nil, errors.New("unsupported Git repository layout")
 	}
-	v.root = filepath.Clean(fields[0])
+	v.Root = filepath.Clean(fields[0])
 	// core.worktree must not redirect a display of this checkout to some other directory. Compared as files: on macOS the workspace may be spelled in another case than the one Git reports.
-	if dot := dotGitAbove(dir); dot == "" || !sameDirectory(filepath.Dir(dot), v.root) {
+	if dot := DotGitAbove(dir); dot == "" || !sameDirectory(filepath.Dir(dot), v.Root) {
 		return nil, errors.New("unsupported redirected Git worktree")
 	}
 	gitDir, common, format := fields[1], fields[2], fields[3]
@@ -85,8 +85,8 @@ func newGitView(ctx context.Context, dir string) (*gitView, error) {
 	if err != nil {
 		return nil, err
 	}
-	if state = fspath.Canonicalize(state); fspath.UnderRoot(state, v.root) {
-		rel, err := filepath.Rel(v.root, state)
+	if state = fspath.Canonicalize(state); fspath.UnderRoot(state, v.Root) {
+		rel, err := filepath.Rel(v.Root, state)
 		if err != nil || rel == "." {
 			return nil, errors.New("cannot display pw's own state directory as a Git worktree")
 		}
@@ -103,7 +103,7 @@ func newGitView(ctx context.Context, dir string) (*gitView, error) {
 		return nil, err
 	}
 	v.env = env.Merge(v.env, func(name string) bool { return strings.HasPrefix(name, "GIT_CONFIG_") }, map[string]string{
-		"GIT_DIR": private, "GIT_WORK_TREE": v.root, "GIT_CONFIG_GLOBAL": os.DevNull, "GIT_CONFIG_NOSYSTEM": "1",
+		"GIT_DIR": private, "GIT_WORK_TREE": v.Root, "GIT_CONFIG_GLOBAL": os.DevNull, "GIT_CONFIG_NOSYSTEM": "1",
 	})
 	return v, nil
 }
@@ -111,10 +111,10 @@ func newGitView(ctx context.Context, dir string) (*gitView, error) {
 // Only pass fixed, comparison-only keys to the private Git. Values stay single argv elements, not config-file text.
 var gitViewCoreKeys = []string{"attributesfile", "autocrlf", "eol", "excludesfile", "filemode", "ignorecase", "precomposeunicode", "sparsecheckout", "sparsecheckoutcone", "symlinks"}
 
-func (v *gitView) comparisonSettings(ctx context.Context) ([]string, error) {
+func (v *View) comparisonSettings(ctx context.Context) ([]string, error) {
 	pattern := `^core\.(` + strings.Join(gitViewCoreKeys, "|") + `)$`
-	out, err := v.run(ctx, "config", "--includes", "--null", "--get-regexp", pattern)
-	if gitViewExit(err, 1) {
+	out, err := v.Run(ctx, "config", "--includes", "--null", "--get-regexp", pattern)
+	if ViewExit(err, 1) {
 		return nil, nil
 	}
 	if err != nil {
@@ -151,15 +151,15 @@ func gitViewSupportsVersion(version string) bool {
 	return err == nil && (major > 2 || major == 2 && minor >= 38)
 }
 
-func (v *gitView) headFiles(ctx context.Context, format string, main bool) (head, packed string, err error) {
+func (v *View) headFiles(ctx context.Context, format string, main bool) (head, packed string, err error) {
 	// Porcelain uses full OIDs from the ref store, without looking up, peeling, or abbreviating an object.
-	out, err := v.run(ctx, "worktree", "list", "--porcelain", "-z")
+	out, err := v.Run(ctx, "worktree", "list", "--porcelain", "-z")
 	if err != nil {
 		return "", "", err
 	}
 	for i, record := range strings.Split(strings.TrimSuffix(out, "\x00\x00"), "\x00\x00") {
 		fields := strings.Split(record, "\x00")
-		if main && i != 0 || !main && fields[0] != "worktree "+v.root {
+		if main && i != 0 || !main && fields[0] != "worktree "+v.Root {
 			continue
 		}
 		if len(fields) < 3 {
@@ -188,7 +188,7 @@ func (v *gitView) headFiles(ctx context.Context, format string, main bool) (head
 	return "", "", errors.New("cannot identify Git worktree HEAD")
 }
 
-func (v *gitView) populate(gitDir, common, format, head, packed string) error {
+func (v *View) populate(gitDir, common, format, head, packed string) error {
 	for _, dir := range []string{"objects/info", "refs", "info"} {
 		if err := os.MkdirAll(filepath.Join(v.private, dir), 0o700); err != nil {
 			return err
@@ -258,9 +258,9 @@ func copyGitViewFile(src, dst string) error {
 	return os.Chtimes(dst, st.ModTime(), st.ModTime())
 }
 
-func (v *gitView) Close() { _ = os.RemoveAll(v.private) }
+func (v *View) Close() { _ = os.RemoveAll(v.private) }
 
-func (v *gitView) command(ctx context.Context, args ...string) *exec.Cmd {
+func (v *View) Command(ctx context.Context, args ...string) *exec.Cmd {
 	// Older Git ignores GIT_NO_LAZY_FETCH. No probe traverses objects, the view has no promisor remote, and GIT_ALLOW_PROTOCOL permits no transports.
 	options := []string{"--no-pager", "--no-optional-locks", "--no-replace-objects"}
 	options = append(options, v.settings...)
@@ -279,19 +279,19 @@ func (v *gitView) command(ctx context.Context, args ...string) *exec.Cmd {
 		}
 	}
 	cmd := exec.CommandContext(ctx, v.git, owngit.ReadArgs(append(options, args...)...)...)
-	cmd.Dir, cmd.Env = v.root, v.env
+	cmd.Dir, cmd.Env = v.Root, v.env
 	return cmd
 }
 
-func (v *gitView) run(ctx context.Context, args ...string) (string, error) {
-	out, err := v.command(ctx, args...).Output()
+func (v *View) Run(ctx context.Context, args ...string) (string, error) {
+	out, err := v.Command(ctx, args...).Output()
 	if err != nil {
 		return "", err
 	}
 	return string(out), nil
 }
 
-func gitViewExit(err error, n int) bool {
+func ViewExit(err error, n int) bool {
 	var exit *exec.ExitError
 	return errors.As(err, &exit) && exit.ExitCode() == n
 }

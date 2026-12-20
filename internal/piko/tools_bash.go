@@ -13,7 +13,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/parallelworks/piko/internal/env"
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/textutil"
@@ -241,7 +243,7 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 	if args.Command == "" {
 		return shellCall{}, "", errors.New("command is required")
 	}
-	if err := validateCommandEnv(args.Env); err != nil {
+	if err := env.ValidateCommand(args.Env); err != nil {
 		return shellCall{}, "", err
 	}
 	workdir, workspace := t.workspace, t.workspace
@@ -323,12 +325,12 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 		}
 		if !destructive && configReason == "" && !autoContained {
 			// Inspections included: git log runs what its repository's config names.
-			repositoryReason = unprotectedRepositoryUse(t.engine, args.Command, args.Env, t.workspace, workdir)
+			repositoryReason = gitguard.UnprotectedRepositoryUse(t.engine, args.Command, args.Env, t.workspace, workdir)
 		}
 		// The switch-off rides in the environment, so a command that clears it would undo it for every git it runs; bypass keeps the programs anyway.
 		switchOffReason := ""
 		if !destructive && mode != permissions.ModeBypass && !autoContained {
-			switchOffReason = dropsGitSwitchOff(args.Command)
+			switchOffReason = gitguard.DropsGitSwitchOff(args.Command)
 		}
 		switch {
 		case destructive:
@@ -342,7 +344,7 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 			needConfirm, reason = true, switchOffReason
 		case outsideWorkspace != nil && !bypass && !autoContained:
 			needConfirm, reason = true, "command runs outside the workspace"
-		case len(args.Env) > 0 && !bypass && (!autoContained || loaderEnv(args.Env)):
+		case len(args.Env) > 0 && !bypass && (!autoContained || env.Loader(args.Env)):
 			// Overrides can change executables through PATH or load startup code through BASH_ENV.
 			needConfirm, reason = true, "shell command with environment overrides"
 		case validation.NeedsConfirm && !bypass && (!autoContained || !strings.HasPrefix(validation.ConfirmReason, serverapi.OutsideWriteConfirmReason)):
@@ -438,13 +440,13 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 	if baselineReason != "" {
 		baseline.adopt(baselineCurrent)
 	}
-	if strings.HasPrefix(configReason, gitProgramConfigReason) {
-		baseline.expect(gitConfigPrograms(args.Command, workdir))
+	if strings.HasPrefix(configReason, gitguard.ProgramConfigReason) {
+		baseline.expect(gitguard.ConfigPrograms(args.Command, workdir))
 	}
 
 	// The user's standing yes, or an approved prompt that named the programs a repository's config or hooks hold, lets them run.
-	keepPrograms := mode == permissions.ModeBypass || strings.HasPrefix(reason, programmedRepositoryReason)
-	env := agentShellEnv(ctx, t.workspace, args.Env, keepPrograms)
+	keepPrograms := mode == permissions.ModeBypass || strings.HasPrefix(reason, gitguard.ProgrammedRepositoryReason)
+	env := gitguard.AgentShellEnv(ctx, t.workspace, args.Env, keepPrograms)
 	return shellCall{workdir: workdir, env: env, sandbox: sb, unsandboxed: unsandboxed, remote: origin.remote}, "", nil
 }
 
@@ -492,7 +494,7 @@ func (call shellCall) runForeground(ctx context.Context, shell, command string, 
 	}
 	defer sandboxed.Close()
 	cmd.Dir = call.workdir
-	cmd.Env = commandEnv(call.sandbox.environ(call.env))
+	cmd.Env = env.Command(call.sandbox.environ(call.env))
 	procgroup.Set(cmd)
 	// Kill the whole process group on cancel so backgrounded children don't outlive the timeout.
 	cmd.Cancel = func() error { return procgroup.Kill(cmd) }
