@@ -102,9 +102,10 @@ func (a *Agent) runAntigravityTurn(ctx context.Context, prompt string, pastes []
 		if exchange > 0 {
 			compaction.maybe(ctx, a, 0, false, emit)
 		}
+		// agy can't be kept from calling tools, so unlike the native loop it isn't asked for a final summary.
 		if work.finalizing() {
 			a.turnHitLimit = true
-			emit.notice(stepLimitNotice(a.maxTurns))
+			emit.notice("\n*" + stepLimitFallback(a.maxTurns) + "*\n")
 			return output.String(), nil
 		}
 		text, again, ended, err := a.runAntigravityExchange(ctx, work, userMessage, emit)
@@ -182,6 +183,8 @@ func (a *Agent) runAntigravityExchange(ctx context.Context, work *turnWork, user
 	rt.state.Live.Mode = mode
 
 	resp, err := rt.process.Prompt(runCtx, id, blocks, turn.update)
+	// A PostToolBatch hook agy didn't wait for can still end the turn.
+	turn.late.Wait()
 	cause := context.Cause(runCtx)
 	turn.stopParking()
 	withdrawTools(errCallWithdrawn)
@@ -225,6 +228,13 @@ func (a *Agent) runAntigravityExchange(ctx context.Context, work *turnWork, user
 			a.deliverBetweenRequests(notes, emit)
 		}
 		again = true
+	}
+	// After settling, so the conversation agy holds leaves out what it hasn't read, which it then reads with a prompt of its own.
+	if reminders := turn.takeUnseen(); len(reminders) > 0 {
+		for _, reminder := range reminders {
+			a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: systemReminder(reminder)})
+		}
+		again = again || !toolEnded
 	}
 	if err != nil && ctx.Err() != nil {
 		err = context.Cause(ctx)
@@ -340,6 +350,9 @@ type antigravityTurn struct {
 	idle     chan struct{}
 	stopped  bool
 
+	// late runs PostToolBatch for a reply whose last piko call agy answered itself, apart from agy's updates, which mustn't wait on it.
+	late sync.WaitGroup
+
 	mu      sync.Mutex
 	changed chan struct{}
 	calls   map[string]*antigravityCall
@@ -349,6 +362,8 @@ type antigravityTurn struct {
 	warned  map[string]bool
 	// live reports agy telling how much of the context the conversation takes.
 	live bool
+	// unseen is what PostToolBatch hooks added once agy already had every result of their reply, which it reads with its next prompt.
+	unseen []string
 }
 
 func (t *antigravityTurn) reportedContext() bool {
@@ -480,14 +495,21 @@ func (t *antigravityTurn) openReplyLocked() *antigravityReply {
 }
 
 func (t *antigravityTurn) update(u acp.SessionUpdate) {
-	if t.ended() && (u.AgentMessageChunk != nil || u.AgentThoughtChunk != nil || u.ToolCall != nil) {
+	// Once a call or hook ended the turn, or it went past the step limit, nothing agy says or calls before it takes the cancel in counts.
+	if t.refuses() && (u.AgentMessageChunk != nil || u.AgentThoughtChunk != nil || u.ToolCall != nil) {
 		return
 	}
 	switch {
 	case u.AgentMessageChunk != nil:
 		if text := u.AgentMessageChunk.Content.Text; text != nil && text.Text != "" {
 			t.mu.Lock()
-			t.openReplyLocked().text.WriteString(text.Text)
+			reply := t.openReplyLocked()
+			// The text that opens the reply past the step limit is cut with it.
+			if t.refuses() {
+				t.mu.Unlock()
+				return
+			}
+			reply.text.WriteString(text.Text)
 			t.output.WriteString(text.Text)
 			t.mu.Unlock()
 			t.emit.chunk(text.Text)
@@ -587,7 +609,7 @@ func (t *antigravityTurn) declare(id, function string, raw json.RawMessage) {
 // antigravityPlumbing are agy's own tools that reach no file, command or network: its MCP lookup, which reaches only piko's server, and its background tasks, which nothing starts.
 var antigravityPlumbing = map[string]bool{"call_mcp_tool": true, "list_resources": true, "read_resource": true, "manage_task": true}
 
-// claim matches a call agy made to piko's server with the call it announced: by arguments, else, once no announcement matches them for a moment, by name when only one call of that name waits. A call matched by name records the arguments it ran with.
+// claim matches a call agy made to piko's server with the call it announced: by arguments, else, once no announcement matches them for a moment, by name when only one call of that name waits; nil when the turn ended before agy announced it. A call matched by name records the arguments it ran with.
 func (t *antigravityTurn) claim(name string, input json.RawMessage) *antigravityCall {
 	exact := time.NewTimer(antigravityExactWait)
 	defer exact.Stop()
@@ -626,6 +648,8 @@ func (t *antigravityTurn) claim(name string, input json.RawMessage) *antigravity
 			continue
 		case <-deadline.C:
 		case <-t.toolCtx.Done():
+			// The turn ended before agy announced the call, which then never runs.
+			return nil
 		}
 		// agy never announced it: the conversation still records the call it ran.
 		id := "call_" + uuid.NewString()
@@ -650,6 +674,9 @@ func (t *antigravityTurn) execute(name string, input json.RawMessage) bridgetool
 		input = json.RawMessage(`{}`)
 	}
 	call := t.claim(name, input)
+	if call == nil {
+		return bridgetool.Result{Text: toolErrorText(t.toolCtx, name, context.Cause(t.toolCtx)), IsError: true}
+	}
 	tc := parallelworks.ToolCall{ID: new(call.id), Type: new("function"), Function: parallelworks.FunctionCall{Name: name, Arguments: string(input)}}
 	var outcome toolCallOutcome
 	switch {
@@ -715,12 +742,21 @@ func (t *antigravityTurn) finishBatch(reply *antigravityReply, batch []antigravi
 	if t.endsAtBatch(batch) {
 		return nil
 	}
+	reminders := t.postToolBatch(batch)
+	t.mu.Lock()
+	reply.reminders = append(reply.reminders, reminders...)
+	t.mu.Unlock()
+	return reminders
+}
+
+// postToolBatch runs PostToolBatch hooks on a finished batch, ending the turn when one ends it, and returns the context they added.
+func (t *antigravityTurn) postToolBatch(batch []antigravityFinished) []string {
+	if !t.a.hooks.HasHooks(hooks.PostToolBatch) {
+		return nil
+	}
 	calls := make([]hooks.BatchToolCall, 0, len(batch))
 	for _, call := range batch {
 		calls = append(calls, hooks.BatchToolCall{ToolName: call.name, ToolUseID: call.id, IsError: call.outcome.isError})
-	}
-	if !t.a.hooks.HasHooks(hooks.PostToolBatch) {
-		return nil
 	}
 	out := t.a.dispatchHook(t.toolCtx, hooks.PostToolBatch, hooks.PostToolBatchInput(calls))
 	emitHookNotices(out, t.emit.notice)
@@ -728,10 +764,15 @@ func (t *antigravityTurn) finishBatch(reply *antigravityReply, batch []antigravi
 		t.end(blockReason(out, "Turn ended by PostToolBatch hook."))
 		return nil
 	}
-	t.mu.Lock()
-	reply.reminders = append(reply.reminders, out.AdditionalContext...)
-	t.mu.Unlock()
 	return out.AdditionalContext
+}
+
+func (t *antigravityTurn) takeUnseen() []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	unseen := t.unseen
+	t.unseen = nil
+	return unseen
 }
 
 // endsAtBatch reports a finished batch that leaves the turn ended or stopped, ending it when a hook ended it at one of the batch's calls.
@@ -796,9 +837,15 @@ func (t *antigravityTurn) result(id string, failed bool, reported string) {
 	if stopsAntigravityTurn(call.name, outcome) {
 		t.stop()
 	}
-	// agy answered a piko call itself, finishing its reply's calls. PostToolBatch can't run here without holding up agy's updates, but a hook that ended the turn at one of them still ends it.
-	if len(batch) > 0 {
-		t.endsAtBatch(batch)
+	// agy answered a piko call itself, finishing its reply's calls: a hook that ended the turn at one of them ends it, and PostToolBatch runs apart from agy's updates, which holding up would stall the connection.
+	if len(batch) > 0 && !t.endsAtBatch(batch) && t.a.hooks.HasHooks(hooks.PostToolBatch) {
+		t.late.Go(func() {
+			if reminders := t.postToolBatch(batch); len(reminders) > 0 {
+				t.mu.Lock()
+				t.unseen = append(t.unseen, reminders...)
+				t.mu.Unlock()
+			}
+		})
 	}
 }
 
