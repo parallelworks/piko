@@ -438,12 +438,12 @@ func (sb *shellSandbox) allowsApproval() bool {
 	return sb != nil && sb.err == nil && sb.ownerAllowsApproval && sb.policy.AllowsApproval(sb.method)
 }
 
-func (sb *shellSandbox) environ(env map[string]string) map[string]string {
+func (sb *shellSandbox) environ(overrides map[string]string) map[string]string {
 	if sb == nil {
-		return env
+		return overrides
 	}
-	out := make(map[string]string, len(env)+len(sb.policy.Env)+2)
-	maps.Copy(out, env)
+	out := make(map[string]string, len(overrides)+len(sb.policy.Env)+2)
+	maps.Copy(out, overrides)
 	// The result and child must agree about the sandbox and its separate caches.
 	maps.Copy(out, sb.policy.Environ(sb.method))
 	return out

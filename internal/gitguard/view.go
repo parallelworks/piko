@@ -20,10 +20,10 @@ import (
 	"github.com/parallelworks/piko/owngit"
 )
 
-var ErrNotGitWorktree = errors.New("not a Git worktree")
+var ErrNotWorktree = errors.New("not a Git worktree")
 
 type View struct {
-	Root, private, git, excludeState string
+	root, private, git, excludeState string
 	env, settings                    []string
 }
 
@@ -33,7 +33,7 @@ func NewView(ctx context.Context, dir string) (*View, error) {
 	if err != nil {
 		return nil, err
 	}
-	v := &View{git: owngit.Path(), Root: dir}
+	v := &View{git: owngit.Path(), root: dir}
 	if !filepath.IsAbs(v.git) {
 		return nil, errors.New("no pinned Git executable for the read-only view")
 	}
@@ -57,7 +57,7 @@ func NewView(ctx context.Context, dir string) (*View, error) {
 		if exit, ok := errors.AsType[*exec.ExitError](err); ok {
 			why := string(exit.Stderr)
 			if exit.ExitCode() == 128 && (strings.HasPrefix(why, "fatal: not a git repository (") || strings.HasPrefix(why, "fatal: cannot use bare repository '") || why == "fatal: this operation must be run in a work tree\n") {
-				return nil, ErrNotGitWorktree
+				return nil, ErrNotWorktree
 			}
 		}
 		return nil, err
@@ -66,9 +66,9 @@ func NewView(ctx context.Context, dir string) (*View, error) {
 	if len(fields) != 4 || !filepath.IsAbs(fields[0]) || !filepath.IsAbs(fields[1]) || !filepath.IsAbs(fields[2]) || (fields[3] != "sha1" && fields[3] != "sha256") {
 		return nil, errors.New("unsupported Git repository layout")
 	}
-	v.Root = filepath.Clean(fields[0])
+	v.root = filepath.Clean(fields[0])
 	// core.worktree must not redirect a display of this checkout to some other directory. Compared as files: on macOS the workspace may be spelled in another case than the one Git reports.
-	if dot := DotGitAbove(dir); dot == "" || !sameDirectory(filepath.Dir(dot), v.Root) {
+	if dot := DotGitAbove(dir); dot == "" || !sameDirectory(filepath.Dir(dot), v.root) {
 		return nil, errors.New("unsupported redirected Git worktree")
 	}
 	gitDir, common, format := fields[1], fields[2], fields[3]
@@ -85,8 +85,8 @@ func NewView(ctx context.Context, dir string) (*View, error) {
 	if err != nil {
 		return nil, err
 	}
-	if state = fspath.Canonicalize(state); fspath.UnderRoot(state, v.Root) {
-		rel, err := filepath.Rel(v.Root, state)
+	if state = fspath.Canonicalize(state); fspath.UnderRoot(state, v.root) {
+		rel, err := filepath.Rel(v.root, state)
 		if err != nil || rel == "." {
 			return nil, errors.New("cannot display pw's own state directory as a Git worktree")
 		}
@@ -103,7 +103,7 @@ func NewView(ctx context.Context, dir string) (*View, error) {
 		return nil, err
 	}
 	v.env = env.Merge(v.env, func(name string) bool { return strings.HasPrefix(name, "GIT_CONFIG_") }, map[string]string{
-		"GIT_DIR": private, "GIT_WORK_TREE": v.Root, "GIT_CONFIG_GLOBAL": os.DevNull, "GIT_CONFIG_NOSYSTEM": "1",
+		"GIT_DIR": private, "GIT_WORK_TREE": v.root, "GIT_CONFIG_GLOBAL": os.DevNull, "GIT_CONFIG_NOSYSTEM": "1",
 	})
 	return v, nil
 }
@@ -114,7 +114,7 @@ var gitViewCoreKeys = []string{"attributesfile", "autocrlf", "eol", "excludesfil
 func (v *View) comparisonSettings(ctx context.Context) ([]string, error) {
 	pattern := `^core\.(` + strings.Join(gitViewCoreKeys, "|") + `)$`
 	out, err := v.Run(ctx, "config", "--includes", "--null", "--get-regexp", pattern)
-	if ViewExit(err, 1) {
+	if gitViewExit(err, 1) {
 		return nil, nil
 	}
 	if err != nil {
@@ -159,7 +159,7 @@ func (v *View) headFiles(ctx context.Context, format string, main bool) (head, p
 	}
 	for i, record := range strings.Split(strings.TrimSuffix(out, "\x00\x00"), "\x00\x00") {
 		fields := strings.Split(record, "\x00")
-		if main && i != 0 || !main && fields[0] != "worktree "+v.Root {
+		if main && i != 0 || !main && fields[0] != "worktree "+v.root {
 			continue
 		}
 		if len(fields) < 3 {
@@ -260,6 +260,9 @@ func copyGitViewFile(src, dst string) error {
 
 func (v *View) Close() { _ = os.RemoveAll(v.private) }
 
+// Root is the top of the worktree the view shows, where its git commands run.
+func (v *View) Root() string { return v.root }
+
 func (v *View) Command(ctx context.Context, args ...string) *exec.Cmd {
 	// Older Git ignores GIT_NO_LAZY_FETCH. No probe traverses objects, the view has no promisor remote, and GIT_ALLOW_PROTOCOL permits no transports.
 	options := []string{"--no-pager", "--no-optional-locks", "--no-replace-objects"}
@@ -279,7 +282,7 @@ func (v *View) Command(ctx context.Context, args ...string) *exec.Cmd {
 		}
 	}
 	cmd := exec.CommandContext(ctx, v.git, owngit.ReadArgs(append(options, args...)...)...)
-	cmd.Dir, cmd.Env = v.Root, v.env
+	cmd.Dir, cmd.Env = v.root, v.env
 	return cmd
 }
 
@@ -291,7 +294,7 @@ func (v *View) Run(ctx context.Context, args ...string) (string, error) {
 	return string(out), nil
 }
 
-func ViewExit(err error, n int) bool {
+func gitViewExit(err error, n int) bool {
 	var exit *exec.ExitError
 	return errors.As(err, &exit) && exit.ExitCode() == n
 }

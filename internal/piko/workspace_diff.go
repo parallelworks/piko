@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -182,7 +183,7 @@ func uncommittedDiff(ctx context.Context, workspace string) *serverapi.DiffSourc
 	ctx, cancel := context.WithTimeout(ctx, gitDiffTimeout)
 	defer cancel()
 	files, err := gitChangedFiles(ctx, workspace)
-	if errors.Is(err, gitguard.ErrNotGitWorktree) {
+	if errors.Is(err, gitguard.ErrNotWorktree) {
 		return nil
 	}
 	if err != nil {
@@ -224,7 +225,7 @@ func gitChangedFiles(ctx context.Context, workspace string) (serverapi.DiffSourc
 	if err != nil {
 		return serverapi.DiffSource{}, err
 	}
-	root, err := os.OpenRoot(view.Root)
+	root, err := os.OpenRoot(view.Root())
 	if err != nil {
 		return serverapi.DiffSource{}, err
 	}
@@ -251,11 +252,16 @@ func gitChangedFiles(ctx context.Context, workspace string) (serverapi.DiffSourc
 
 func gitDiffBase(ctx context.Context, view *gitguard.View) (string, error) {
 	base, err := view.Run(ctx, "rev-parse", "--verify", "--quiet", "HEAD")
-	if gitguard.ViewExit(err, 1) {
+	if gitViewExit(err, 1) {
 		// An unborn HEAD has no object. Hash the empty tree without writing it, in the repository's object format.
 		base, err = view.Run(ctx, "hash-object", "-t", "tree", "--stdin")
 	}
 	return strings.TrimSpace(base), err
+}
+
+func gitViewExit(err error, n int) bool {
+	var exit *exec.ExitError
+	return errors.As(err, &exit) && exit.ExitCode() == n
 }
 
 type rawDiffEntry struct{ oldMode, newMode, oldOID, newOID string }

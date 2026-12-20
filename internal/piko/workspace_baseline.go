@@ -15,6 +15,7 @@ import (
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/regularfile"
 	"github.com/parallelworks/piko/internal/textutil"
 )
 
@@ -146,7 +147,7 @@ func repositoryHooks(dir string, workTrees []string, named bool) []repositoryPro
 		return len(tree) > 0 && !gitguard.InGitDir(path) && fspath.UnderAnyRoot(path, tree)
 	}
 	at := fspath.CanonicalizeAncestor(dir)
-	for _, name := range gitguard.HookNames {
+	for name := range gitguard.HookNames() {
 		path := filepath.Join(dir, name)
 		info, err := os.Stat(path)
 		if err != nil || !info.Mode().IsRegular() {
@@ -166,8 +167,8 @@ func repositoryHooks(dir string, workTrees []string, named bool) []repositoryPro
 		case named && inTree(at):
 			continue
 		case !inTree(real):
-			text, _ := gitguard.ReadFileCapped(real, maxHookBytes)
-			sum := sha256.Sum256([]byte(text))
+			data, _ := regularfile.ReadCapped(real, maxHookBytes)
+			sum := sha256.Sum256(data)
 			hook = fmt.Sprintf("%s:%d", hex.EncodeToString(sum[:12]), info.Size())
 		}
 		out = append(out, repositoryProgram{File: filepath.Join(at, name), Hook: hook})

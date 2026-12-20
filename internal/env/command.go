@@ -19,7 +19,7 @@ func Child() []string {
 
 var commandEnvName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-func ValidateCommand(overrides map[string]string) error {
+func ValidateOverrides(overrides map[string]string) error {
 	for _, name := range slices.Sorted(maps.Keys(overrides)) {
 		if !commandEnvName.MatchString(name) {
 			return fmt.Errorf("invalid env name %q: use letters, digits, and underscores, without a leading digit", name)
@@ -31,8 +31,8 @@ func ValidateCommand(overrides map[string]string) error {
 	return nil
 }
 
-// Loader reports an override the dynamic loader reads, such as LD_PRELOAD: the sandbox's launcher, bubblewrap, starts with the command's environment outside the sandbox, so it would load the code it names there.
-func Loader(overrides map[string]string) bool {
+// SetsLoader reports an override the dynamic loader reads, such as LD_PRELOAD: the sandbox's launcher, bubblewrap, starts with the command's environment outside the sandbox, so it would load the code it names there.
+func SetsLoader(overrides map[string]string) bool {
 	for name := range overrides {
 		if strings.HasPrefix(name, "LD_") || strings.HasPrefix(name, "DYLD_") {
 			return true
@@ -41,7 +41,7 @@ func Loader(overrides map[string]string) bool {
 	return false
 }
 
-func Command(overrides map[string]string) []string {
+func ChildWith(overrides map[string]string) []string {
 	return Merge(Child(), func(name string) bool {
 		_, replaced := overrides[name]
 		return replaced

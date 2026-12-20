@@ -454,7 +454,7 @@ func runSandboxed(t *testing.T, p ossandbox.Policy, ws, command string) (bool, s
 	cmd := exec.CommandContext(t.Context(), sandboxed.Argv[0], sandboxed.Argv[1:]...)
 	cmd.Dir = ws
 	cmd.ExtraFiles = sandboxed.Files
-	cmd.Env = env.Command(gitguard.AgentShellEnv(t.Context(), ws, p.Environ(sandboxed.Method), false))
+	cmd.Env = env.ChildWith(gitguard.ShellOverrides(t.Context(), ws, p.Environ(sandboxed.Method), false))
 	if err := sandboxed.Prepare(cmd); err != nil {
 		t.Fatal(err)
 	}

@@ -2,7 +2,14 @@ package gitguard
 
 import (
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
+
+	"github.com/parallelworks/piko/internal/fspath"
 )
 
 // Reading a nested repository's config asks only about a setting git runs a program from, not the ordinary ones a write is still asked about.
@@ -145,9 +152,161 @@ func TestGitConfigWritesThatNameAProgramConfirm(t *testing.T) {
 		"git init --template= v":                                   "",
 		"echo git config core.fsmonitor x":                         "",
 	} {
-		got := SetsGitProgram(command, ws)
+		got := SetsProgram(command, ws)
 		if want == "" && got != "" || want != "" && got != ProgramConfigReason+": "+want {
 			t.Errorf("setsGitProgram(%q) = %q, want %q", command, got, want)
 		}
 	}
+}
+
+func TestGitAsksAboutAProgrammedRepository(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil || runtime.GOOS == "windows" {
+		t.Skip("needs git, and hooks by their executable bit")
+	}
+	ws := fspath.Canonicalize(t.TempDir())
+	gitRepoAt(t, ws, "core.fsmonitor", ".git/hooks/query-watchman")
+	at := func(name string) string { return filepath.Join(ws, name) }
+
+	gitRepoAt(t, at("monitored"), "core.fsmonitor", "touch x; false")
+	gitRepoAt(t, at("daemon"), "core.fsmonitor", "true")
+	gitRepoAt(t, at("ordinary"), "merge.ff", "false", "pager.branch", "false", "alias.co", "checkout", "diff.algorithm", "histogram", "gpg.format", "ssh")
+	gitRepoAt(t, at("indexhook"))
+	writeHook(t, at("indexhook/.git/hooks"), "post-index-change", 0o755)
+	gitRepoAt(t, at("committed"))
+	writeHook(t, at("committed/.git/hooks"), "pre-commit", 0o755)
+	writeHook(t, at("committed/.git/hooks"), "post-index-change.sample", 0o755)
+	gitRepoAt(t, at("unexecutable"))
+	writeHook(t, at("unexecutable/.git/hooks"), "pre-commit", 0o644)
+	gitRepoAt(t, at("husky"), "core.hooksPath", ".husky")
+	writeHook(t, at("husky/.husky"), "pre-commit", 0o755)
+	gitRepoAt(t, at("confighook"), "hook.probe.command", "touch x", "hook.probe.event", "post-index-change")
+	// A submodule's git directory lies in the workspace's own .git.
+	gitRepoAt(t, at(".git/modules/sub"), "core.fsmonitor", "touch x; false")
+	writeGitFile(t, at("sub"), "../.git/modules/sub/.git")
+	// git status runs git in a nested repository's submodules too: one kept in its modules folder, and one its .gitmodules places.
+	gitRepoAt(t, at("absorbed"))
+	gitRepoAt(t, at("absorbed/.git/modules/s"), "core.fsmonitor", "touch x; false")
+	gitRepoAt(t, at("listed"))
+	writeTestFile(t, at("listed/.gitmodules"), "[submodule \"e\"]\n\tpath = e\n")
+	gitRepoAt(t, at("listed/e"), "core.fsmonitor", "touch x; false")
+	// One only its index records: no .gitmodules lists it, and git keeps it in its own .git folder.
+	gitRepoAt(t, at("indexed"))
+	gitRepoAt(t, at("indexed/s"), "core.fsmonitor", "touch x; false")
+	commit := commitEmpty(t, at("indexed/s"), "s")
+	addGitlink(t, at("indexed"), "", "s", commit)
+	// One only an index the command names records.
+	gitRepoAt(t, at("alternate"))
+	gitRepoAt(t, at("alternate/s"), "core.fsmonitor", "touch x; false")
+	addGitlink(t, at("alternate"), at("alternate/alt"), "s", commit)
+	// One under the working tree core.worktree names, read from the .git folder.
+	gitRepoAt(t, at("relocated"), "core.worktree", "../../tree")
+	gitRepoAt(t, at("tree/m"), "core.fsmonitor", "touch x; false")
+	addGitlink(t, at("relocated"), "", "m", commit)
+	// One under the working tree config.worktree names, which git reads with extensions.worktreeConfig.
+	gitRepoAt(t, at("perworktree"), "core.repositoryformatversion", "1", "extensions.worktreeConfig", "true")
+	gitRepoAt(t, at("tree2/m"), "core.fsmonitor", "touch x; false")
+	writeTestFile(t, at("perworktree/.git/config.worktree"), "[core]\n\tworktree = ../../tree2\n")
+	addGitlink(t, at("perworktree"), "", "m", commit)
+	// More submodules listed than piko reads repositories of, none checked out.
+	gitRepoAt(t, at("many"))
+	var modules strings.Builder
+	for i := range MaxSubmodules + 1 {
+		fmt.Fprintf(&modules, "[submodule \"m%d\"]\n\tpath = m%d\n", i, i)
+	}
+	writeTestFile(t, at("many/.gitmodules"), modules.String())
+	// One under the directory git runs in, its working tree when --git-dir names the repository and nothing names a tree.
+	gitRepoAt(t, at("gd"))
+	gitRepoAt(t, at("top/s2"), "core.fsmonitor", "touch x; false")
+	addGitlink(t, at("gd"), "", "s2", commit)
+	gitRepoAt(t, at("large"))
+	large, err := os.OpenFile(at("large/.git/config"), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := large.WriteString("#" + strings.Repeat(" ", maxGitConfigBytes) + "\n[core]\n\tfsmonitor = x\n"); err != nil {
+		t.Fatal(err)
+	}
+	large.Close()
+
+	monitored := ProgrammedRepositoryReason + ": " + at("monitored/.git/config") + " sets core.fsmonitor"
+	for _, c := range []struct{ command, want string }{
+		{"git log", ""},
+		{"git status", ""},
+		{"git -C monitored log", monitored},
+		{"cd monitored && git status", monitored},
+		{"git --git-dir=monitored/.git log", monitored},
+		{"git -C daemon status", ""},
+		{"git -C ordinary status", ""},
+		{"git -C ordinary commit -m x", ""},
+		{"git -C indexhook status", ProgrammedRepositoryReason + ": " + at("indexhook/.git/hooks/post-index-change") + " is a hook git may run"},
+		{"git -C indexhook diff", ProgrammedRepositoryReason + ": " + at("indexhook/.git/hooks/post-index-change") + " is a hook git may run"},
+		{"git -C indexhook log", ""},
+		{"git -C committed status", ""},
+		{"git -C committed commit -m x", ProgrammedRepositoryReason + ": " + at("committed/.git/hooks/pre-commit") + " is a hook git may run"},
+		{"git -C unexecutable commit -m x", ""},
+		{"git -C husky log", ""},
+		{"git -C husky commit -m x", ProgrammedRepositoryReason + ": " + at("husky/.husky/pre-commit") + " is a hook git may run"},
+		{"git -C confighook log", ProgrammedRepositoryReason + ": " + at("confighook/.git/config") + " sets hook.probe.command"},
+		{"git -C sub status", ""},
+		{"git -C indexhook describe --dirty", ProgrammedRepositoryReason + ": " + at("indexhook/.git/hooks/post-index-change") + " is a hook git may run"},
+		{"git -C absorbed status", ProgrammedRepositoryReason + ": " + at("absorbed/.git/modules/s/.git/config") + " sets core.fsmonitor"},
+		{"git -C listed status", ProgrammedRepositoryReason + ": " + at("listed/e/.git/config") + " sets core.fsmonitor"},
+		{"git -C indexed status", ProgrammedRepositoryReason + ": " + at("indexed/s/.git/config") + " sets core.fsmonitor"},
+		{"git -C alternate status", ""},
+		{"GIT_INDEX_FILE=alt git -C alternate status", ProgrammedRepositoryReason + ": " + at("alternate/s/.git/config") + " sets core.fsmonitor"},
+		{"env GIT_INDEX_FILE=alt git -C alternate status", ProgrammedRepositoryReason + ": " + at("alternate/s/.git/config") + " sets core.fsmonitor"},
+		{"git -C relocated status", ProgrammedRepositoryReason + ": " + at("tree/m/.git/config") + " sets core.fsmonitor"},
+		{"git -C perworktree status", ProgrammedRepositoryReason + ": " + at("tree2/m/.git/config") + " sets core.fsmonitor"},
+		{"git -C many status", ""},
+		{"cd top && git --git-dir=../gd/.git status", ProgrammedRepositoryReason + ": " + at("top/s2/.git/config") + " sets core.fsmonitor"},
+		{"git --git-dir=gd/.git --work-tree=top status", ProgrammedRepositoryReason + ": " + at("top/s2/.git/config") + " sets core.fsmonitor"},
+		{"GIT_WORK_TREE=top git --git-dir=gd/.git status", ProgrammedRepositoryReason + ": " + at("top/s2/.git/config") + " sets core.fsmonitor"},
+		{"git --git-dir=gd/.git status", ""},
+		{"git -C large log", ProgrammedRepositoryReason + ": " + at("large/.git/config") + " is larger than piko reads"},
+		{"tar xf x.tar && git -C fresh status", UnprotectedRepositoryReason + ": it runs git in " + at("fresh") + ", which doesn't exist until the command runs"},
+		{"mkdir fresh && git -C fresh init", ""},
+	} {
+		if got := UnprotectedRepository(c.command, nil, ws, ws); got != c.want {
+			t.Errorf("%s = %q, want %q", c.command, got, c.want)
+		}
+	}
+}
+
+// gitRepoAt makes a real repository at dir, with config set from pairs.
+func gitRepoAt(t *testing.T, dir string, pairs ...string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, dir, "init", "-q")
+	for i := 0; i+1 < len(pairs); i += 2 {
+		runGit(t, dir, "config", pairs[i], pairs[i+1])
+	}
+}
+
+// addGitlink records path as a submodule at commit in repo's index, or in index when it isn't "".
+func addGitlink(t *testing.T, repo, index, path, commit string) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "git", "-C", repo, "update-index", "--add", "--cacheinfo", "160000,"+commit+","+path)
+	cmd.Env = os.Environ()
+	if index != "" {
+		cmd.Env = append(cmd.Env, "GIT_INDEX_FILE="+index)
+	}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("update-index: %v %s", err, out)
+	}
+}
+
+func writeHook(t *testing.T, dir, name string, mode os.FileMode) {
+	t.Helper()
+	writeTestFile(t, filepath.Join(dir, name), "#!/bin/sh\nexit 0\n")
+	if err := os.Chmod(filepath.Join(dir, name), mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func commitEmpty(t *testing.T, dir, message string) string {
+	t.Helper()
+	runGit(t, dir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", message)
+	return runGit(t, dir, "rev-parse", "HEAD")
 }

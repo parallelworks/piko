@@ -10,8 +10,8 @@ import (
 	"github.com/parallelworks/piko/internal/env"
 )
 
-// AgentShellEnv adds git config to the overrides a command the agent runs gets, through GIT_CONFIG_COUNT, so git that another program runs gets it too. Unless keepPrograms, git includes the switch-off for each repository under workspace other than its own, ahead of the entries the user's environment sets so theirs still win; then safe.bareRepository=explicit, so git refuses a repository it finds in a folder shaped like a bare one, even in a command someone approved. git before 2.38 ignores that one; an unreadable inherited count is left alone.
-func AgentShellEnv(ctx context.Context, workspace string, overrides map[string]string, keepPrograms bool) map[string]string {
+// ShellOverrides adds git config to the overrides a command the agent runs gets, through GIT_CONFIG_COUNT, so git that another program runs gets it too. Unless keepPrograms, git includes the switch-off for each repository under workspace other than its own, ahead of the entries the user's environment sets so theirs still win; then safe.bareRepository=explicit, so git refuses a repository it finds in a folder shaped like a bare one, even in a command someone approved. git before 2.38 ignores that one; an unreadable inherited count is left alone.
+func ShellOverrides(ctx context.Context, workspace string, overrides map[string]string, keepPrograms bool) map[string]string {
 	count, ok := overrides["GIT_CONFIG_COUNT"]
 	if !ok {
 		count = env.GitConfigCount()

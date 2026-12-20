@@ -452,7 +452,7 @@ func getGitContext(ctx context.Context, workspace string) string {
 	// Git errors can quote repository config. Never put them into the system prompt.
 	const statusNotRead = "- Git status: not read\n"
 	view, err := gitguard.NewView(ctx, workspace)
-	if errors.Is(err, gitguard.ErrNotGitWorktree) {
+	if errors.Is(err, gitguard.ErrNotWorktree) {
 		return ""
 	}
 	if err != nil {

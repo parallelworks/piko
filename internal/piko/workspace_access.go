@@ -624,7 +624,7 @@ func changesProtectedConfig(v permissions.BashValidationResult, command, workspa
 		return reason
 	}
 	// git writes a repository's config or hooks without naming a .git path.
-	return gitguard.SetsGitProgram(command, workdir)
+	return gitguard.SetsProgram(command, workdir)
 }
 
 // changesUserSettings reports a command, read with its environment overrides, that names the user's settings for more than inspecting them.
@@ -632,7 +632,7 @@ func changesUserSettings(v permissions.BashValidationResult, command, workspace,
 	if onlyInspects(v, command) {
 		return false
 	}
-	read := shellscan.Paths(command, workdir, env)
+	read := shellscan.Read(command, workdir, env)
 	words := read.Without(read.Programs)
 	return namesRoot(words, workdir, userSettingsRoots(workspace), userSettingsExempt()...) || namesDir(words, workdir, userSettingsHolders(workspace))
 }
@@ -652,7 +652,7 @@ const (
 
 // namesProtectedConfig reads command as bash does and answers why it may touch piko's configuration; "" when it doesn't.
 func namesProtectedConfig(command, workspace, workdir string) string {
-	read := shellscan.Paths(command, workdir, nil)
+	read := shellscan.Read(command, workdir, nil)
 	protections := []struct {
 		roots, exempt []string
 		// anyGitDir counts a path in any repository's .git too, not only the workspace's.

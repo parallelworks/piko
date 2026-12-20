@@ -291,7 +291,7 @@ func shellDenials(engine *permissions.Engine, command string, env map[string]str
 	var read *shellscan.Reading
 	reading := func() shellscan.Reading {
 		if read == nil {
-			r := shellscan.Paths(command, workdir, env)
+			r := shellscan.Read(command, workdir, env)
 			read = &r
 		}
 		return *read
@@ -347,7 +347,7 @@ func (ds pathRules) shellMatch(command string, env map[string]string, paths shel
 	quoted, unread := permissions.RunTimeCode(command, env)
 	// Quoted code runs only if something evaluates it, so a path it names asks first, as a Bash rule matching it does.
 	open = unread || !paths.Complete || paths.UnboundVars || slices.ContainsFunc(quoted, func(code string) bool {
-		held := shellscan.Paths(code, workdir, env)
+		held := shellscan.Read(code, workdir, env)
 		return !held.Complete || held.UnboundVars || ds.shellCovered(held, workdir, kind).ok
 	})
 	return pathHit{}, open && slices.ContainsFunc(ds, func(d pathRule) bool { return kind == accessWrite || !d.writes })

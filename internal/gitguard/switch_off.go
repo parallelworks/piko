@@ -34,7 +34,7 @@ func gitSwitchOffEntries(ctx context.Context, workspace string) [][2]string {
 		condition = "gitdir/i:"
 	}
 	var out [][2]string
-	for _, pattern := range NestedGitDirPatterns(workspace) {
+	for _, pattern := range nestedGitDirPatterns(workspace) {
 		out = append(out, [2]string{"includeIf." + condition + pattern + ".path", file})
 	}
 	return out
@@ -45,8 +45,8 @@ func gitDirIgnoresCase() bool {
 	return runtime.GOOS == "darwin" || runtime.GOOS == "windows"
 }
 
-// NestedGitDirPatterns match every git directory under workspace but its own, as includeIf.gitdir patterns: each names one folder directly under the workspace, other than those its own git directories take, such as .git, and both it and everything below it.
-func NestedGitDirPatterns(workspace string) []string {
+// nestedGitDirPatterns match every git directory under workspace but its own, as includeIf.gitdir patterns: each names one folder directly under the workspace, other than those its own git directories take, such as .git, and both it and everything below it.
+func nestedGitDirPatterns(workspace string) []string {
 	root := fspath.Canonicalize(workspace)
 	own := []string{".git"}
 	for _, dir := range WorkspaceGitRoots(root) {
@@ -124,8 +124,8 @@ var (
 	computedName = regexp.MustCompile(`(?:^|[\s;&|()` + "`" + `'"])(?:unset|export|declare|typeset|local|readonly)(?:\s+-\S*)*\s+[^\s=;&|]*[$` + "`" + `]`)
 )
 
-// DropsGitSwitchOff says how a command could change or clear the git config the agent's shell hands git: it names a variable that carries it, clears the environment with env or exec, or sets or unsets a variable whose name it computes. It reads the text, so a shell's -c string or eval counts too. "" when it does none of these.
-func DropsGitSwitchOff(command string) string {
+// DropsSwitchOff says how a command could change or clear the git config the agent's shell hands git: it names a variable that carries it, clears the environment with env or exec, or sets or unsets a variable whose name it computes. It reads the text, so a shell's -c string or eval counts too. "" when it does none of these.
+func DropsSwitchOff(command string) string {
 	switch {
 	case gitConfigEnvName.MatchString(command):
 		return SwitchOffDroppedReason + ": it names " + strings.TrimSuffix(gitConfigEnvName.FindString(command), "_")
@@ -146,7 +146,7 @@ func gitSwitchOffSettings() string {
 	writeGitSetting(&b, "core", "", "hooksPath", os.DevNull)
 	writeGitSetting(&b, "log", "", "showSignature", "false")
 	writeGitSetting(&b, "merge", "", "verifySignatures", "false")
-	for _, event := range HookNames {
+	for _, event := range gitHookNames {
 		writeGitSetting(&b, "hook", event, "enabled", "false")
 	}
 	return b.String()
@@ -217,7 +217,7 @@ func (w gitSwitchOffWriter) write(prefix, content string) (string, error) {
 
 // userPrograms copies the program settings of the user's config file at path, as gitProgramDefaults lists them, in order, with what its includes give: an include read in place, and a conditional one kept around a copy of its own, so git still decides it for each repository.
 func (w gitSwitchOffWriter) userPrograms(path string, depth int) (string, error) {
-	text, ok := ReadFileCapped(path, MaxGitConfigBytes)
+	text, ok := readFileCapped(path, maxGitConfigBytes)
 	if !ok || depth > maxGitIncludeDepth {
 		return "", nil
 	}

@@ -32,7 +32,7 @@ func UnprotectedRepositoryUse(engine *permissions.Engine, command string, env ma
 
 // UnprotectedRepository says why a git call in command, run with these environment overrides, could run what a repository's config names without review: the repository it finds or is pointed at lies outside any .git directory and isn't the workspace's own, so piko never confirmed a write to its config. "" when every git call uses one piko protects.
 func UnprotectedRepository(command string, env map[string]string, workspace, workdir string) string {
-	read := shellscan.Paths(command, workdir, env)
+	read := shellscan.Read(command, workdir, env)
 	// A command name only known as it runs could be git too; only a command whose text says git is asked about.
 	if read.Opaque != "" && (len(read.GitCalls) > 0 || gitWord.MatchString(command)) {
 		return fmt.Sprintf("%s: piko can't tell which repository it uses, as %s", UnprotectedRepositoryReason, read.Opaque)
@@ -249,11 +249,11 @@ func validHead(head string) bool {
 
 // readSmallFile reads up to 4 KiB of a regular file, following links; a FIFO is never opened, as reading one would block until a writer comes.
 func readSmallFile(path string) (string, bool) {
-	return ReadFileCapped(path, 4096)
+	return readFileCapped(path, 4096)
 }
 
-// ReadFileCapped reads up to limit bytes of a regular file, as readSmallFile does.
-func ReadFileCapped(path string, limit int64) (string, bool) {
+// readFileCapped reads up to limit bytes of a regular file, as readSmallFile does.
+func readFileCapped(path string, limit int64) (string, bool) {
 	data, ok := regularfile.ReadCapped(path, limit)
 	return string(data), ok
 }

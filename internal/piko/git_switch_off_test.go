@@ -79,7 +79,7 @@ func isolateUserGit(t *testing.T) string {
 func runAs(t *testing.T, ws string, overrides map[string]string, command string) string {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), "sh", "-c", command)
-	cmd.Dir, cmd.Env = ws, env.Command(overrides)
+	cmd.Dir, cmd.Env = ws, env.ChildWith(overrides)
 	out, _ := cmd.CombinedOutput()
 	return string(out)
 }
@@ -103,13 +103,13 @@ func TestAgentShellsSwitchOffNestedRepositoriesPrograms(t *testing.T) {
 	isolateUserGit(t)
 	nested := []string{"nested", "a/b/deep", ".hidden/x", ".g/x", ".gi/x", ".gitx/y", "we[ir]d*/x"}
 	ws, marks := switchOffFixture(t, nested...)
-	env := gitguard.AgentShellEnv(t.Context(), ws, nil, false)
+	overrides := gitguard.ShellOverrides(t.Context(), ws, nil, false)
 	ranPrograms(t, marks)
 
 	for i, name := range nested {
 		dir := "'" + filepath.Join(ws, name) + "'"
 		stamp := "touch -t 2000010203" + strconv.Itoa(10+i) + " " + dir + "/f && echo b >> " + dir + "/f"
-		if out := runAs(t, ws, env, stamp+" && cd "+dir+" && git status >/dev/null && git diff >/dev/null && \"$(command -v git)\" -C . status >/dev/null"); out != "" {
+		if out := runAs(t, ws, overrides, stamp+" && cd "+dir+" && git status >/dev/null && git diff >/dev/null && \"$(command -v git)\" -C . status >/dev/null"); out != "" {
 			t.Errorf("git in %s failed: %s", name, out)
 		}
 		if got := ranPrograms(t, marks); len(got) > 0 {
@@ -117,17 +117,17 @@ func TestAgentShellsSwitchOffNestedRepositoriesPrograms(t *testing.T) {
 		}
 	}
 
-	if got := strings.TrimSpace(runAs(t, ws, env, "cd nested && git config core.sshCommand")); got != "ssh" {
+	if got := strings.TrimSpace(runAs(t, ws, overrides, "cd nested && git config core.sshCommand")); got != "ssh" {
 		t.Errorf("a nested repository's core.sshCommand = %q, want ssh, which git runs when none is set", got)
 	}
 
-	runAs(t, ws, env, "touch -t 200001020304 f && git status >/dev/null")
+	runAs(t, ws, overrides, "touch -t 200001020304 f && git status >/dev/null")
 	if got := ranPrograms(t, marks); !slices.Contains(got, "own-fsmonitor") || !slices.Contains(got, "own-hook") {
 		t.Errorf("the workspace's own repository ran %v, want its own fsmonitor and hook", got)
 	}
 
 	// The same commands without the switch-off do run them, so the fixture plants them where git looks.
-	runAs(t, ws, gitguard.AgentShellEnv(t.Context(), ws, nil, true), "touch -t 200001020350 nested/f && cd nested && git status >/dev/null && git diff >/dev/null")
+	runAs(t, ws, gitguard.ShellOverrides(t.Context(), ws, nil, true), "touch -t 200001020350 nested/f && cd nested && git status >/dev/null && git diff >/dev/null")
 	got := ranPrograms(t, marks)
 	for _, want := range []string{"nested-fsmonitor", "nested-hook", "nested-confighook"} {
 		if !slices.Contains(got, want) {
@@ -155,10 +155,10 @@ func TestAgentShellsKeepTheUsersProgramsInNestedRepositories(t *testing.T) {
 		"[includeIf \"gitdir:"+filepath.ToSlash(ws)+"/\"]\n\tpath = work.gitconfig\n[includeIf \"gitdir:/elsewhere/\"]\n\tpath = other.gitconfig\n")
 	writeTestFile(t, filepath.Join(home, "work.gitconfig"), "[core]\n\tsshCommand = ssh -i ~/.ssh/work\n[user]\n\temail = user@work\n")
 	writeTestFile(t, filepath.Join(home, "other.gitconfig"), "[core]\n\tsshCommand = ssh -i ~/.ssh/other\n")
-	env := gitguard.AgentShellEnv(t.Context(), ws, nil, false)
+	overrides := gitguard.ShellOverrides(t.Context(), ws, nil, false)
 
 	get := func(args string) string {
-		return strings.TrimSpace(runAs(t, ws, env, "cd nested && git config "+args))
+		return strings.TrimSpace(runAs(t, ws, overrides, "cd nested && git config "+args))
 	}
 	for key, want := range map[string]string{
 		"user.email":                            "nested@local",
@@ -182,32 +182,8 @@ func TestAgentShellsKeepTheUsersProgramsInNestedRepositories(t *testing.T) {
 	if planted < 0 || cleared < planted || !slices.Equal(helpers[cleared:], []string{"", "osxkeychain"}) {
 		t.Errorf("credential helpers in order = %q, want the planted one cleared and the user's after", helpers)
 	}
-	if got := strings.TrimSpace(runAs(t, ws, env, "git config core.fsmonitor")); !strings.HasPrefix(got, "touch ") {
+	if got := strings.TrimSpace(runAs(t, ws, overrides, "git config core.fsmonitor")); !strings.HasPrefix(got, "touch ") {
 		t.Errorf("the workspace's own core.fsmonitor = %q, want it left as it is", got)
-	}
-}
-
-// The user's own environment entries come after the switch-off, so they still win, and the setting for bare repositories comes last.
-func TestAgentShellEnvPutsTheUsersEntriesAfterTheSwitchOff(t *testing.T) {
-	isolateUserGit(t)
-	ws := fspath.Canonicalize(t.TempDir())
-	t.Setenv("GIT_CONFIG_COUNT", "1")
-	t.Setenv("GIT_CONFIG_KEY_0", "core.sshCommand")
-	t.Setenv("GIT_CONFIG_VALUE_0", "mine")
-	got := gitguard.AgentShellEnv(t.Context(), ws, nil, false)
-	n := len(gitguard.NestedGitDirPatterns(ws))
-	key := func(i int) string { return got["GIT_CONFIG_KEY_"+strconv.Itoa(i)] }
-	if !strings.HasPrefix(key(0), "includeIf.gitdir") {
-		t.Fatalf("entry 0 = %q, want the switch-off", key(0))
-	}
-	if key(n) != "core.sshCommand" || got["GIT_CONFIG_VALUE_"+strconv.Itoa(n)] != "mine" {
-		t.Errorf("entry %d = %q, want the user's", n, key(n))
-	}
-	if got["GIT_CONFIG_COUNT"] != strconv.Itoa(n+2) || key(n+1) != "safe.bareRepository" {
-		t.Errorf("count %q, last %q; want %d entries ending in safe.bareRepository", got["GIT_CONFIG_COUNT"], key(n+1), n+2)
-	}
-	if kept := gitguard.AgentShellEnv(t.Context(), ws, nil, true); kept["GIT_CONFIG_COUNT"] != "2" || kept["GIT_CONFIG_KEY_0"] != "core.sshCommand" {
-		t.Errorf("keeping the programs: %v, want the user's entry and the bare setting only", kept)
 	}
 }
 

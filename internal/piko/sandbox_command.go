@@ -134,7 +134,7 @@ func newSandboxCmdWithBroker(newBroker func(registrybroker.Policy) sandboxbroker
 				}()
 			}
 			// Before Wrap: the git config this writes in pw's state is shown to the command only if it exists then.
-			overrides := gitguard.AgentShellEnv(ctx, dir, policy.Environ(method), false)
+			overrides := gitguard.ShellOverrides(ctx, dir, policy.Environ(method), false)
 			sandboxed, err := ossandbox.WrapMethod(ctx, method, policy, bash, command, dir)
 			if err != nil {
 				return err
@@ -151,7 +151,7 @@ func newSandboxCmdWithBroker(newBroker func(registrybroker.Policy) sandboxbroker
 				run.WaitDelay = time.Second
 			}
 			run.Dir = dir
-			run.Env = env.Command(overrides)
+			run.Env = env.ChildWith(overrides)
 			run.ExtraFiles = sandboxed.Files
 			run.Stdin, run.Stdout, run.Stderr = cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr()
 			if err := sandboxed.Prepare(run); err != nil {

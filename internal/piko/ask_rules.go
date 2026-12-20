@@ -58,7 +58,7 @@ func shellPathAsk(engine *permissions.Engine, command string, env map[string]str
 	if len(as) == 0 {
 		return ""
 	}
-	hit, open := as.shellMatch(command, env, shellscan.Paths(command, workdir, env), workdir, shellAccess(command))
+	hit, open := as.shellMatch(command, env, shellscan.Read(command, workdir, env), workdir, shellAccess(command))
 	switch {
 	case hit.ok:
 		return permissions.AskReason(hit.rule.rule)

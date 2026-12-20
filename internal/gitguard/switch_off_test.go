@@ -1,9 +1,14 @@
 package gitguard
 
 import (
+	"os"
 	"path"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
+
+	"github.com/parallelworks/piko/internal/fspath"
 )
 
 // Together the patterns match every folder name but the ones left out.
@@ -59,8 +64,44 @@ func TestDropsGitSwitchOff(t *testing.T) {
 		"execute -c x":                                        false,
 		"environ -i":                                          false,
 	} {
-		if got := DropsGitSwitchOff(command) != ""; got != want {
+		if got := DropsSwitchOff(command) != ""; got != want {
 			t.Errorf("dropsGitSwitchOff(%q) = %v, want %v", command, got, want)
 		}
 	}
+}
+
+// The user's own environment entries come after the switch-off, so they still win, and the setting for bare repositories comes last.
+func TestAgentShellEnvPutsTheUsersEntriesAfterTheSwitchOff(t *testing.T) {
+	isolateUserGit(t)
+	ws := fspath.Canonicalize(t.TempDir())
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "core.sshCommand")
+	t.Setenv("GIT_CONFIG_VALUE_0", "mine")
+	got := ShellOverrides(t.Context(), ws, nil, false)
+	n := len(nestedGitDirPatterns(ws))
+	key := func(i int) string { return got["GIT_CONFIG_KEY_"+strconv.Itoa(i)] }
+	if !strings.HasPrefix(key(0), "includeIf.gitdir") {
+		t.Fatalf("entry 0 = %q, want the switch-off", key(0))
+	}
+	if key(n) != "core.sshCommand" || got["GIT_CONFIG_VALUE_"+strconv.Itoa(n)] != "mine" {
+		t.Errorf("entry %d = %q, want the user's", n, key(n))
+	}
+	if got["GIT_CONFIG_COUNT"] != strconv.Itoa(n+2) || key(n+1) != "safe.bareRepository" {
+		t.Errorf("count %q, last %q; want %d entries ending in safe.bareRepository", got["GIT_CONFIG_COUNT"], key(n+1), n+2)
+	}
+	if kept := ShellOverrides(t.Context(), ws, nil, true); kept["GIT_CONFIG_COUNT"] != "2" || kept["GIT_CONFIG_KEY_0"] != "core.sshCommand" {
+		t.Errorf("keeping the programs: %v, want the user's entry and the bare setting only", kept)
+	}
+}
+
+// isolateUserGit has git read only the global config a test writes into the home it returns.
+func isolateUserGit(t *testing.T) string {
+	t.Helper()
+	home := setTestHome(t)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	for _, name := range []string{"GIT_CONFIG_COUNT", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_DIR", "GIT_WORK_TREE", "GIT_EDITOR", "GIT_SSH_COMMAND"} {
+		t.Setenv(name, "")
+		_ = os.Unsetenv(name)
+	}
+	return home
 }

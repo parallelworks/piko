@@ -2,6 +2,7 @@ package gitguard
 
 import (
 	"fmt"
+	"iter"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -102,7 +103,7 @@ func ConfigRunsProgram(key, value string) bool {
 	return slices.ContainsFunc(gitProgramSettings, func(re *regexp.Regexp) bool { return re.MatchString(key) })
 }
 
-func SetsGitProgram(command, workdir string) string {
+func SetsProgram(command, workdir string) string {
 	if writes := gitProgramWrites(command, workdir); len(writes) > 0 {
 		return ProgramConfigReason + ": " + writes[0].what
 	}
@@ -126,7 +127,7 @@ type gitProgramWrite struct {
 
 func gitProgramWrites(command, workdir string) []gitProgramWrite {
 	var out []gitProgramWrite
-	for _, call := range shellscan.Paths(command, workdir, nil).GitCalls {
+	for _, call := range shellscan.Read(command, workdir, nil).GitCalls {
 		switch call.Sub {
 		case "config":
 			out = append(out, configWrites(call)...)
@@ -321,14 +322,17 @@ func gitHookUse(calls []shellscan.GitCall) hookUse {
 	return use
 }
 
-// HookNames are the hooks git runs, from githooks(5).
-var HookNames = []string{
+// gitHookNames are the hooks git runs, from githooks(5).
+var gitHookNames = []string{
 	"applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit", "pre-merge-commit", "prepare-commit-msg",
 	"commit-msg", "post-commit", "pre-rebase", "post-checkout", "post-merge", "pre-push", "pre-receive", "update",
 	"proc-receive", "post-receive", "post-update", "reference-transaction", "push-to-checkout", "pre-auto-gc",
 	"post-rewrite", "sendemail-validate", "fsmonitor-watchman", "p4-changelist", "p4-prepare-changelist",
 	"p4-post-changelist", "p4-pre-submit", "post-index-change",
 }
+
+// HookNames lists the hooks git runs, from githooks(5).
+func HookNames() iter.Seq[string] { return slices.Values(gitHookNames) }
 
 const (
 	// MaxSubmodules caps the repositories read for one repository git uses: it and its submodules.
@@ -530,7 +534,7 @@ func HooksPath(value string, repo Repository) string {
 
 // runnableHook is the first hook in dir that git would run for these calls, "" for none.
 func runnableHook(dir string, use hookUse) string {
-	names := HookNames
+	names := gitHookNames
 	switch use {
 	case noHooks:
 		return ""
@@ -557,16 +561,16 @@ type ConfigEntry struct {
 	Key, Value string
 }
 
-// MaxGitConfigBytes caps what is read of one git config file.
-const MaxGitConfigBytes = 1 << 20
+// maxGitConfigBytes caps what is read of one git config file.
+const maxGitConfigBytes = 1 << 20
 
 // ConfigEntries reads the keys a git config file sets, as git parses it; nothing for a file that doesn't exist or isn't a regular file, and false for one larger than maxGitConfigBytes, whose rest git reads too.
 func ConfigEntries(path string) ([]ConfigEntry, bool) {
-	text, ok := ReadFileCapped(path, MaxGitConfigBytes+1)
+	text, ok := readFileCapped(path, maxGitConfigBytes+1)
 	if !ok {
 		return nil, true
 	}
-	if len(text) > MaxGitConfigBytes {
+	if len(text) > maxGitConfigBytes {
 		return nil, false
 	}
 	return parseGitConfig(text), true

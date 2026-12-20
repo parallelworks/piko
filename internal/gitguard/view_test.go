@@ -97,12 +97,12 @@ func TestGitViewReadsWorktreeWithoutLiveConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	view := openGitView(t, sub)
-	if view.Root != root {
-		t.Fatalf("view root %s, want %s", view.Root, root)
+	if view.root != root {
+		t.Fatalf("view root %s, want %s", view.root, root)
 	}
 	// A setting added after the view was opened cannot reach its git commands.
 	runGit(t, root, "config", "view.marker", "written later")
-	if _, err := view.Run(t.Context(), "config", "--get", "view.marker"); !ViewExit(err, 1) {
+	if _, err := view.Run(t.Context(), "config", "--get", "view.marker"); !gitViewExit(err, 1) {
 		t.Fatalf("private config lookup: %v", err)
 	}
 	writeTestFile(t, filepath.Join(root, "tracked"), "working tree\n")
@@ -140,7 +140,7 @@ func TestGitViewDeclinesRedirectedWorktree(t *testing.T) {
 	repo := t.TempDir()
 	gitInit(t, repo)
 	runGit(t, repo, "config", "core.worktree", t.TempDir())
-	if v, err := NewView(t.Context(), repo); err == nil || errors.Is(err, ErrNotGitWorktree) {
+	if v, err := NewView(t.Context(), repo); err == nil || errors.Is(err, ErrNotWorktree) {
 		if v != nil {
 			v.Close()
 		}

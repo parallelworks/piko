@@ -160,8 +160,8 @@ func (r Reading) Under(path string) []string {
 	return out
 }
 
-// Paths expands command's words as bash would, run with these environment overrides: the paths they name, the globs among them, where the command moves, and whether every word was read.
-func Paths(command, workdir string, overrides map[string]string) Reading {
+// Read expands command's words as bash would, run with these environment overrides: the paths they name, the globs among them, where the command moves, and whether every word was read.
+func Read(command, workdir string, overrides map[string]string) Reading {
 	home, _ := os.UserHomeDir()
 	pairs := os.Environ()
 	for _, name := range slices.Sorted(maps.Keys(overrides)) {
@@ -172,12 +172,12 @@ func Paths(command, workdir string, overrides map[string]string) Reading {
 	if old := env.OldPWD(); old != "" {
 		pairs = append(pairs, "HOME -="+old)
 	}
-	env := &shellEnv{Environ: expand.ListEnviron(pairs...), set: map[string]expand.Variable{}}
+	vars := &shellEnv{Environ: expand.ListEnviron(pairs...), set: map[string]expand.Variable{}}
 	budget := MaxGlobEntries
 	// exhausted is set once a glob may have matched less than bash would, past the budget.
 	exhausted := false
 	cfg := &expand.Config{
-		Env: env,
+		Env: vars,
 		// A substitution's output is unknown until it runs; the words inside it are read where they stand.
 		CmdSubst:  func(io.Writer, *syntax.CmdSubst) error { return nil },
 		ProcSubst: func(*syntax.ProcSubst) (string, error) { return os.DevNull, nil },
@@ -249,7 +249,7 @@ func Paths(command, workdir string, overrides map[string]string) Reading {
 		return out, true
 	}
 	setString := func(name, v string) {
-		_ = env.Set(name, expand.Variable{Set: true, Kind: expand.String, Str: v})
+		_ = vars.Set(name, expand.Variable{Set: true, Kind: expand.String, Str: v})
 	}
 	opaque := func(why string) {
 		if read.Opaque == "" {
@@ -264,7 +264,7 @@ func Paths(command, workdir string, overrides map[string]string) Reading {
 			case *syntax.CmdSubst, *syntax.ProcSubst:
 				found = true
 			case *syntax.ParamExp:
-				found = n.Param == nil || n.Excl || !env.Get(n.Param.Value).IsSet()
+				found = n.Param == nil || n.Excl || !vars.Get(n.Param.Value).IsSet()
 			}
 			return !found
 		})
@@ -323,7 +323,7 @@ func Paths(command, workdir string, overrides map[string]string) Reading {
 	readGit := func(args, assigned []string, unknown bool) {
 		read.GitDirs = append(read.GitDirs, permissions.GitDirectories(args, pwd)...)
 		for _, name := range []string{"GIT_DIR", "GIT_WORK_TREE"} {
-			if v := env.Get(name); v.IsSet() && v.String() != "" {
+			if v := vars.Get(name); v.IsSet() && v.String() != "" {
 				read.GitDirs = append(read.GitDirs, fspath.Abs(pwd, v.String()))
 			}
 		}
@@ -338,7 +338,7 @@ func Paths(command, workdir string, overrides map[string]string) Reading {
 		base := cmp.Or(call.Dir, pwd)
 		for _, name := range []string{"GIT_DIR", "GIT_COMMON_DIR", "GIT_TEMPLATE_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"} {
 			v := overrides[name]
-			if set, ok := env.set[name]; ok {
+			if set, ok := vars.set[name]; ok {
 				v = set.String()
 			}
 			for _, a := range assigned {
@@ -380,7 +380,7 @@ func Paths(command, workdir string, overrides map[string]string) Reading {
 			if name == "pushd" {
 				pushed = append(pushed, pwd)
 			}
-			moveTo(cdPathTarget(dir, pwd, env.Get("CDPATH").String()))
+			moveTo(cdPathTarget(dir, pwd, vars.Get("CDPATH").String()))
 		case "popd":
 			if n := len(pushed); n > 0 {
 				moveTo(pushed[n-1])
@@ -432,7 +432,7 @@ func Paths(command, workdir string, overrides map[string]string) Reading {
 			opaque(parsed.opaque)
 		}
 		for _, name := range parsed.unbound {
-			read.UnboundVars = read.UnboundVars || !env.Environ.Get(name).IsSet()
+			read.UnboundVars = read.UnboundVars || !vars.Environ.Get(name).IsSet()
 		}
 		for _, w := range parsed.words {
 			switch {
@@ -503,9 +503,9 @@ func Paths(command, workdir string, overrides map[string]string) Reading {
 					}
 				}
 				if w.array.Append {
-					list = append(slices.Clone(env.Get(w.array.Name.Value).List), list...)
+					list = append(slices.Clone(vars.Get(w.array.Name.Value).List), list...)
 				}
-				_ = env.Set(w.array.Name.Value, expand.Variable{Set: true, Kind: expand.Indexed, List: list})
+				_ = vars.Set(w.array.Name.Value, expand.Variable{Set: true, Kind: expand.Indexed, List: list})
 				continue
 			}
 			if unboundedWord(w.word) {
@@ -555,14 +555,14 @@ func Paths(command, workdir string, overrides map[string]string) Reading {
 				}
 				if v, ok := value(w.word); ok {
 					if a.Append {
-						v = env.Get(a.Name.Value).String() + v
+						v = vars.Get(a.Name.Value).String() + v
 					}
 					setString(a.Name.Value, v)
 				}
 			}
 		}
 	}
-	read.Complete = read.Complete && !env.overflow && !exhausted
+	read.Complete = read.Complete && !vars.overflow && !exhausted
 	return read
 }
 

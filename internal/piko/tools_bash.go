@@ -243,7 +243,7 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 	if args.Command == "" {
 		return shellCall{}, "", errors.New("command is required")
 	}
-	if err := env.ValidateCommand(args.Env); err != nil {
+	if err := env.ValidateOverrides(args.Env); err != nil {
 		return shellCall{}, "", err
 	}
 	workdir, workspace := t.workspace, t.workspace
@@ -330,7 +330,7 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 		// The switch-off rides in the environment, so a command that clears it would undo it for every git it runs; bypass keeps the programs anyway.
 		switchOffReason := ""
 		if !destructive && mode != permissions.ModeBypass && !autoContained {
-			switchOffReason = gitguard.DropsGitSwitchOff(args.Command)
+			switchOffReason = gitguard.DropsSwitchOff(args.Command)
 		}
 		switch {
 		case destructive:
@@ -344,7 +344,7 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 			needConfirm, reason = true, switchOffReason
 		case outsideWorkspace != nil && !bypass && !autoContained:
 			needConfirm, reason = true, "command runs outside the workspace"
-		case len(args.Env) > 0 && !bypass && (!autoContained || env.Loader(args.Env)):
+		case len(args.Env) > 0 && !bypass && (!autoContained || env.SetsLoader(args.Env)):
 			// Overrides can change executables through PATH or load startup code through BASH_ENV.
 			needConfirm, reason = true, "shell command with environment overrides"
 		case validation.NeedsConfirm && !bypass && (!autoContained || !strings.HasPrefix(validation.ConfirmReason, serverapi.OutsideWriteConfirmReason)):
@@ -446,8 +446,8 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 
 	// The user's standing yes, or an approved prompt that named the programs a repository's config or hooks hold, lets them run.
 	keepPrograms := mode == permissions.ModeBypass || strings.HasPrefix(reason, gitguard.ProgrammedRepositoryReason)
-	env := gitguard.AgentShellEnv(ctx, t.workspace, args.Env, keepPrograms)
-	return shellCall{workdir: workdir, env: env, sandbox: sb, unsandboxed: unsandboxed, remote: origin.remote}, "", nil
+	shellOverrides := gitguard.ShellOverrides(ctx, t.workspace, args.Env, keepPrograms)
+	return shellCall{workdir: workdir, env: shellOverrides, sandbox: sb, unsandboxed: unsandboxed, remote: origin.remote}, "", nil
 }
 
 // shellCall is how an authorized shell command runs: where, with which variables, and in which sandbox, with why it runs outside the one the sandbox setting asked for.
@@ -479,8 +479,8 @@ func (t *BashTool) runBackground(ctx context.Context, args bashArgs, call shellC
 // user's $SHELL) in workspace, folding stdout, stderr, and the exit code into
 // one formatted string; the returned error is always nil (failures are in the
 // string).
-func runShellCommand(ctx context.Context, workspace, shell, command string, timeout time.Duration, env map[string]string, sb *shellSandbox) (string, error) {
-	return (shellCall{workdir: workspace, env: env, sandbox: sb}).runForeground(ctx, shell, command, timeout, "")
+func runShellCommand(ctx context.Context, workspace, shell, command string, timeout time.Duration, overrides map[string]string, sb *shellSandbox) (string, error) {
+	return (shellCall{workdir: workspace, env: overrides, sandbox: sb}).runForeground(ctx, shell, command, timeout, "")
 }
 
 func (call shellCall) runForeground(ctx context.Context, shell, command string, timeout time.Duration, deniedHint string) (string, error) {
@@ -494,7 +494,7 @@ func (call shellCall) runForeground(ctx context.Context, shell, command string, 
 	}
 	defer sandboxed.Close()
 	cmd.Dir = call.workdir
-	cmd.Env = env.Command(call.sandbox.environ(call.env))
+	cmd.Env = env.ChildWith(call.sandbox.environ(call.env))
 	procgroup.Set(cmd)
 	// Kill the whole process group on cancel so backgrounded children don't outlive the timeout.
 	cmd.Cancel = func() error { return procgroup.Kill(cmd) }

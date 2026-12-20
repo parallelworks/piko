@@ -80,14 +80,14 @@ func (iso *worktreeIsolation) refuseWrite(path string) string {
 // refuseShell says why a command can't run: it runs in, moves to or points git at a checkout the session left, or
 // piko can't tell from its text where it moves or what it runs. Which files a command writes is left to the
 // permission mode.
-func (iso *worktreeIsolation) refuseShell(command string, env map[string]string, workdir string) string {
+func (iso *worktreeIsolation) refuseShell(command string, overrides map[string]string, workdir string) string {
 	if iso == nil {
 		return ""
 	}
 	if iso.blocks(workdir) {
 		return fmt.Sprintf("the command would run in the main checkout %s, and this session works in the worktree at %s. Run it in the worktree, or leave the worktree with ExitWorktree first.", workdir, iso.root)
 	}
-	read := shellscan.Paths(command, workdir, env)
+	read := shellscan.Read(command, workdir, overrides)
 	if read.Opaque != "" {
 		return fmt.Sprintf("piko can't verify that this command keeps git inside the worktree at %s: %s. Split it into plain, separate commands whose names and git options are spelled out, run from the worktree.", iso.root, read.Opaque)
 	}
