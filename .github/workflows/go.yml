@@ -16,21 +16,19 @@ env:
   # pw builds piko in FIPS 140-3 mode; test it the way it ships.
   GOFIPS140: v1.26.0
 jobs:
-  test:
-    name: Test (${{ matrix.os }}, ${{ matrix.shard == 0 && 'packages' || format('internal/piko {0}/4', matrix.shard) }})
+  # internal/piko's tests run one after another, so each OS splits them across jobs: shard 0 builds,
+  # vets and tests every other package, and each other shard runs its share of internal/piko's tests.
+  # The shard list alone sets how many shares there are.
+  test-ubuntu:
+    name: Test (ubuntu-24.04, ${{ matrix.shard == 0 && 'packages' || format('internal/piko shard {0}', matrix.shard) }})
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    strategy:
+    strategy: &test-strategy
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
-        # internal/piko's tests run one after another, so they are split across jobs. Shard 0 tests
-        # every other package; shards 1 to PIKO_SHARDS each run every PIKO_SHARDS-th internal/piko test.
         shard: [0, 1, 2, 3, 4]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
-    env:
-      PIKO_SHARDS: 4
-    steps:
+    steps: &test-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -72,32 +70,51 @@ jobs:
         if: matrix.shard != 0
         env:
           SHARD: ${{ matrix.shard }}
+          JOBS: ${{ strategy.job-total }}
         run: |
           set -euo pipefail
+          shards=$((JOBS - 1))
           go test -race -list '^Test' ./internal/piko | grep '^Test' > "$RUNNER_TEMP/piko-tests"
           # Every shard lists the same tests, so together the shards run each of them once.
-          tests=$(awk -v n="$PIKO_SHARDS" -v i="$SHARD" '(NR - 1) % n == i - 1' "$RUNNER_TEMP/piko-tests" | paste -s -d '|' -)
+          tests=$(awk -v n="$shards" -v i="$SHARD" '(NR - 1) % n == i - 1' "$RUNNER_TEMP/piko-tests" | paste -s -d '|' -)
           if [ -z "$tests" ]; then
-            echo "::error::internal/piko shard $SHARD of $PIKO_SHARDS selected no tests"
+            echo "::error::internal/piko shard $SHARD of $shards selected no tests"
             exit 1
           fi
-          echo "internal/piko shard $SHARD of $PIKO_SHARDS runs $(tr '|' '\n' <<<"$tests" | wc -l | tr -d ' ') of $(wc -l < "$RUNNER_TEMP/piko-tests" | tr -d ' ') tests"
+          echo "internal/piko shard $SHARD of $shards runs $(tr '|' '\n' <<<"$tests" | wc -l | tr -d ' ') of $(wc -l < "$RUNNER_TEMP/piko-tests" | tr -d ' ') tests"
           go test -race -count=1 -timeout 40m -run "^($tests)\$" ./internal/piko
 
-  # The required Test (<os>) checks, which pass once every shard has.
-  test-result:
-    name: Test (${{ matrix.os }})
-    needs: test
+  test-macos:
+    name: Test (macos-15, ${{ matrix.shard == 0 && 'packages' || format('internal/piko shard {0}', matrix.shard) }})
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    strategy: *test-strategy
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps: *test-steps
+
+  # The required Test (<os>) checks, each passing once every shard on its OS has.
+  test-ubuntu-result:
+    name: Test (ubuntu-24.04)
+    needs: test-ubuntu
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
-    strategy:
-      matrix:
-        os: [ubuntu-24.04, macos-15]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Every test shard passed
         env:
-          RESULT: ${{ needs.test.result }}
+          RESULT: ${{ needs.test-ubuntu.result }}
+        run: test "$RESULT" = success
+
+  test-macos-result:
+    name: Test (macos-15)
+    needs: test-macos
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every test shard passed
+        env:
+          RESULT: ${{ needs.test-macos.result }}
         run: test "$RESULT" = success
 
   cross:
