@@ -92,11 +92,16 @@ jobs:
     timeout-minutes: 40
     steps: *test-steps
 
-  # The required Test (<os>) checks, each passing once every shard on its OS has.
+  # The required Test (<os>) checks, each passing once every shard on its OS has. They run even when
+  # the run is cancelled, so a cancelled shard fails them. A skipped job reports success, so each
+  # takes its name from a one-entry matrix: a skipped one (on a draft) never posts the required name.
   test-ubuntu-result:
-    name: Test (ubuntu-24.04)
+    name: Test (${{ matrix.os }})
     needs: test-ubuntu
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    if: ${{ always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    strategy:
+      matrix:
+        os: [ubuntu-24.04]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -106,9 +111,12 @@ jobs:
         run: test "$RESULT" = success
 
   test-macos-result:
-    name: Test (macos-15)
+    name: Test (${{ matrix.os }})
     needs: test-macos
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    if: ${{ always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    strategy:
+      matrix:
+        os: [macos-15]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
