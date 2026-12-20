@@ -21,6 +21,7 @@ import (
 	"github.com/parallelworks/foundation/problem"
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/internal/agentdef"
 	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/internal/claudeusage"
 	"github.com/parallelworks/piko/internal/hooks"
@@ -645,7 +646,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 
 	// The agent definition is resolved per session — the CLI's launch-time
 	// global cannot serve a daemon hosting many sessions at once.
-	var adhoc map[string]AgentDef
+	var adhoc map[string]agentdef.Def
 	if req.AgentsJSON != "" {
 		parsed, err := ParseAgentDefsJSON(req.AgentsJSON)
 		if err != nil {
@@ -655,7 +656,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	}
 	agents := newAgentCatalog(ws, defsWorkspace, adhoc)
 	agentTypes, _ := agents.listed()
-	var mainDef *AgentDef
+	var mainDef *agentdef.Def
 	if req.Agent != "" {
 		def, ok := agentTypes[req.Agent]
 		if !ok {

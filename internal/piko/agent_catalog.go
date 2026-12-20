@@ -13,12 +13,13 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/parallelworks/piko/internal/agentdef"
 	"golang.org/x/sync/singleflight"
 )
 
 // agentCatalog owns a session's subagent types and the project definition contents the user approved.
 type agentCatalog struct {
-	adhoc map[string]AgentDef
+	adhoc map[string]agentdef.Def
 	fixed bool
 
 	asking        singleflight.Group // spawns waiting on the same content share one question and its answer
@@ -26,19 +27,19 @@ type agentCatalog struct {
 	folder        string // where project definitions are read; "" while the workspace has files nobody approved
 	launch        string // folder as decided at launch, which leaving a worktree returns to
 	stamp         string
-	scan          agentDefScan
-	defs          map[string]AgentDef
+	scan          agentdef.Scan
+	defs          map[string]agentdef.Def
 	version       int
 	approved      map[string]bool
 	announced     map[string]bool
 	listedVersion int
-	listedTypes   map[string]AgentDef
+	listedTypes   map[string]agentdef.Def
 	listedPending []string
 }
 
 type agentEntry struct {
-	def     AgentDef
-	source  agentDefSource // set only for a project definition
+	def     agentdef.Def
+	source  agentdef.Source // set only for a project definition
 	pending bool
 }
 
@@ -46,7 +47,7 @@ type agentEntry struct {
 var plainAgentName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`).MatchString
 
 // newAgentCatalog reads project definitions from dir, approved when defs, dir's definitionWorkspace, names it.
-func newAgentCatalog(dir, defs string, adhoc map[string]AgentDef) *agentCatalog {
+func newAgentCatalog(dir, defs string, adhoc map[string]agentdef.Def) *agentCatalog {
 	c := &agentCatalog{adhoc: adhoc, approved: map[string]bool{}, announced: map[string]bool{}}
 	c.read(dir, defs)
 	c.mu.Lock()
@@ -56,8 +57,8 @@ func newAgentCatalog(dir, defs string, adhoc map[string]AgentDef) *agentCatalog 
 	return c
 }
 
-func staticAgentCatalog(defs map[string]AgentDef) *agentCatalog {
-	c := &agentCatalog{fixed: true, defs: withBuiltInAgentDefs(defs)}
+func staticAgentCatalog(defs map[string]agentdef.Def) *agentCatalog {
+	c := &agentCatalog{fixed: true, defs: agentdef.WithBuiltIn(defs)}
 	c.listLocked()
 	return c
 }
@@ -89,9 +90,9 @@ func (c *agentCatalog) read(dir, defs string) {
 	if defs == "" {
 		return
 	}
-	for _, src := range c.scan.project {
-		if !c.approved[src.key()] {
-			c.approved[src.key()] = true
+	for _, src := range c.scan.Project {
+		if !c.approved[src.Key()] {
+			c.approved[src.Key()] = true
 			c.version++
 		}
 	}
@@ -102,22 +103,22 @@ func (c *agentCatalog) refreshLocked() {
 	if c.fixed {
 		return
 	}
-	files, overflowed := agentDefFiles(c.folder)
+	files, overflowed := agentdef.Files(c.folder)
 	stamp := agentDefStamp(files, overflowed)
 	if c.defs != nil && stamp == c.stamp {
 		return
 	}
-	c.stamp, c.scan = stamp, readAgentDefs(files, overflowed)
-	custom := maps.Clone(c.scan.defs)
+	c.stamp, c.scan = stamp, agentdef.Read(files, overflowed)
+	custom := maps.Clone(c.scan.Defs)
 	maps.Copy(custom, c.adhoc)
-	c.defs = withBuiltInAgentDefs(custom)
+	c.defs = agentdef.WithBuiltIn(custom)
 	c.version++
 }
 
-func agentDefStamp(files []agentDefFile, overflowed []string) string {
+func agentDefStamp(files []agentdef.File, overflowed []string) string {
 	h := sha256.New()
 	for _, f := range files {
-		fmt.Fprintf(h, "%s\x00%d\x00%d\x00%d\x00", f.path, f.info.Size(), f.info.ModTime().UnixNano(), f.info.Mode())
+		fmt.Fprintf(h, "%s\x00%d\x00%d\x00%d\x00", f.Path, f.Info.Size(), f.Info.ModTime().UnixNano(), f.Info.Mode())
 	}
 	for _, dir := range overflowed {
 		fmt.Fprintf(h, "overflowed\x00%s\x00", dir)
@@ -126,10 +127,10 @@ func agentDefStamp(files []agentDefFile, overflowed []string) string {
 }
 
 // A pending project definition still shadows a same-named user or built-in type, so an override is seen when used.
-func (c *agentCatalog) entryLocked(def AgentDef) agentEntry {
+func (c *agentCatalog) entryLocked(def agentdef.Def) agentEntry {
 	e := agentEntry{def: def}
-	if src, ok := c.scan.project[def.Name]; ok && src.path == def.Source {
-		e.source, e.pending = src, !c.approved[src.key()]
+	if src, ok := c.scan.Project[def.Name]; ok && src.Path == def.Source {
+		e.source, e.pending = src, !c.approved[src.Key()]
 	}
 	return e
 }
@@ -168,7 +169,7 @@ var errAskerStopped = errors.New("the spawn asking to run this agent definition 
 
 // approve records only the approved content, so a later edit is pending again.
 func (c *agentCatalog) approve(ctx context.Context, e agentEntry, ask func() (string, error)) (string, error) {
-	key := e.source.key()
+	key := e.source.Key()
 	for {
 		answer := c.asking.DoChan(key, func() (any, error) {
 			c.mu.Lock()
@@ -205,7 +206,7 @@ func (c *agentCatalog) approve(ctx context.Context, e agentEntry, ask func() (st
 	}
 }
 
-func (c *agentCatalog) listed() (map[string]AgentDef, []string) {
+func (c *agentCatalog) listed() (map[string]agentdef.Def, []string) {
 	if c == nil {
 		return nil, nil
 	}
@@ -218,7 +219,7 @@ func (c *agentCatalog) listLocked() bool {
 	if c.listedTypes != nil && c.listedVersion == c.version {
 		return false
 	}
-	types := map[string]AgentDef{}
+	types := map[string]agentdef.Def{}
 	var pending []string
 	for name, def := range c.defs {
 		switch {
@@ -240,25 +241,25 @@ func (c *agentCatalog) publish() (bool, []string) {
 	c.refreshLocked()
 	changed := c.listLocked()
 	var notices, unapproved []string
-	for _, dir := range c.scan.overflowed {
+	for _, dir := range c.scan.Overflowed {
 		if !c.announced[dir] {
 			c.announced[dir] = true
-			notices = append(notices, overflowedAgentDefsWarning(promptLine(dir)))
+			notices = append(notices, agentdef.OverflowedWarning(promptLine(dir)))
 		}
 	}
-	for _, src := range c.scan.broken {
-		if !c.announced[src.key()] {
-			c.announced[src.key()] = true
-			notices = append(notices, brokenAgentDefWarning(promptLine(src.path)))
+	for _, src := range c.scan.Broken {
+		if !c.announced[src.Key()] {
+			c.announced[src.Key()] = true
+			notices = append(notices, agentdef.BrokenWarning(promptLine(src.Path)))
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(c.defs)) {
 		e := c.entryLocked(c.defs[name])
-		if !e.pending || c.announced[e.source.key()] {
+		if !e.pending || c.announced[e.source.Key()] {
 			continue
 		}
-		c.announced[e.source.key()] = true
-		path := e.source.path
+		c.announced[e.source.Key()] = true
+		path := e.source.Path
 		if rel, err := filepath.Rel(c.folder, path); err == nil {
 			path = rel
 		}
@@ -280,13 +281,13 @@ func (a *Agent) approveAgentType(ctx context.Context, name string) error {
 	if remote, _ := a.preloadOrigin(ctx); remote {
 		a.engine.SetRemoteTurn(true)
 	}
-	args, err := json.Marshal(map[string]string{"subagent_type": name, "path": e.source.path, "definition": e.source.text})
+	args, err := json.Marshal(map[string]string{"subagent_type": name, "path": e.source.Path, "definition": e.source.Text})
 	if err != nil {
 		return err
 	}
 	tools := a.currentTools()
 	deny, err := a.agents.approve(ctx, e, func() (string, error) {
-		return tools.access.authorizeProtected(ctx, "Task", args, tools.workspace, e.source.path, changedAgentDefReason, changedAgentDefDenied)
+		return tools.access.authorizeProtected(ctx, "Task", args, tools.workspace, e.source.Path, changedAgentDefReason, changedAgentDefDenied)
 	})
 	if deny != "" {
 		return errors.New(strings.TrimPrefix(deny, "Error: "))

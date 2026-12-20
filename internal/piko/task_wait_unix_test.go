@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/agentdef"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
@@ -61,7 +62,7 @@ func TestHandoffKeepsCustomAgentLocal(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			root := NewAgent(AgentConfig{
 				Client: parallelworks.NewClient(srv.URL), Model: "m", Workspace: t.TempDir(), Mode: permissions.ModeBypass,
-				Agents: staticAgentCatalog(map[string]AgentDef{name: {Name: name, Source: adhocAgentSource, PermissionMode: "read-only"}}),
+				Agents: staticAgentCatalog(map[string]agentdef.Def{name: {Name: name, Source: adhocAgentSource, PermissionMode: "read-only"}}),
 			})
 			t.Cleanup(func() { require.NoError(t, root.Close(t.Context())) })
 			root.modelMetadataLoaded = true
@@ -106,7 +107,7 @@ func TestHandoffPinsBuiltInTaskDefinition(t *testing.T) {
 
 	adopted := NewAgent(AgentConfig{
 		Model: "m", Workspace: root.workspace, Mode: permissions.ModeBypass, SessionId: root.sessionId,
-		Agents: staticAgentCatalog(map[string]AgentDef{"explore": {Name: "explore", Source: adhocAgentSource, Prompt: "custom prompt"}}),
+		Agents: staticAgentCatalog(map[string]agentdef.Def{"explore": {Name: "explore", Source: adhocAgentSource, Prompt: "custom prompt"}}),
 	})
 	t.Cleanup(func() { require.NoError(t, adopted.Close(t.Context())) })
 	adopted.rehydrateSubagents(t.Context(), transferredTaskWaits(t, root)...)
@@ -114,7 +115,7 @@ func TestHandoffPinsBuiltInTaskDefinition(t *testing.T) {
 	require.NotNil(t, revived)
 	require.Equal(t, permissions.ModeReadOnly, revived.engine.Mode())
 	require.False(t, revived.hasTool("WriteFile"))
-	require.Contains(t, revived.promptSuffix(), builtInAgentDefs()["explore"].Prompt)
+	require.Contains(t, revived.promptSuffix(), agentdef.BuiltIn()["explore"].Prompt)
 	require.Equal(t, permissions.ModeBypass, idle.engine.Mode())
 	require.Contains(t, idle.promptSuffix(), "custom prompt")
 	idle.limitWaitHandoff.Store(true)
