@@ -29,6 +29,10 @@ jobs:
         run: go vet ./...
       - name: Test pseudo console shutdown and draining
         run: go test -v -p 2 -count=1 ./conpty
+      # Before Windows 11 24H2, ClosePseudoConsole blocks on unread output in only some closes, so a
+      # broken Close fails only some runs of the shutdown tests.
+      - name: Repeat pseudo console shutdown
+        run: go test -count=10 -run '^TestClose' ./conpty
       - name: Test the Claude Code sign-in terminal
         run: go test -v -p 2 -count=1 -run 'TestLoginTerminalWindows' ./internal/claudecode
       # core never ran piko's whole suite on Windows; run it, without blocking, to find out what it needs.
