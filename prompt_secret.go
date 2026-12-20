@@ -8,7 +8,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// NewPromptSecretCmd is tui.PromptSecretCommand, which the program running piko adds to its root command.
+// NewPromptSecretCmd creates the hidden credential prompt command, __prompt-secret, which the program running piko adds to its root command.
 func NewPromptSecretCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:    tui.PromptSecretCommand,
