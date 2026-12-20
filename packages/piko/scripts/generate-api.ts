@@ -41,6 +41,7 @@ export const ROUTES = [
   '/api/code/machines/{machine}/claude-code/logins',
   '/api/code/machines/{machine}/claude-code/logins/{loginId}',
   '/api/code/machines/{machine}/claude-code/logins/{loginId}/input',
+  '/api/code/machines/{machine}/antigravity/models',
   session,
   ...[
     'approvals/{approvalId}',

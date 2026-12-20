@@ -19,6 +19,21 @@ func (a *Agent) setClaudeContextWindow(account, model string, window int64) {
 	if account != a.ClaudeAccount() || account != a.ownClaudeAccount() {
 		return
 	}
+	a.recordContextWindowLocked(model, window)
+}
+
+// setAntigravityContextWindow records the window agy reports for model.
+func (a *Agent) setAntigravityContextWindow(model string, window int64) {
+	if window <= 0 {
+		return
+	}
+	a.modelMetadataMu.Lock()
+	defer a.modelMetadataMu.Unlock()
+	a.recordContextWindowLocked(model, window)
+}
+
+// recordContextWindowLocked records the window an external agent reports for model.
+func (a *Agent) recordContextWindowLocked(model string, window int64) {
 	if learned := a.learnedWindows[model]; learned > 0 {
 		window = min(window, learned)
 	}

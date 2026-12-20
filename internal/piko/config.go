@@ -137,6 +137,7 @@ func loadSettings(user settings.CodeSettings, workspace string, trusted bool) se
 		base.DisableSkillShellExecution = globalDisableShell
 	}
 	base.ClaudeModel = user.ClaudeModel
+	base.AntigravityModel = user.AntigravityModel
 	if !workspaceModel {
 		base.Backend = user.Backend
 	}
@@ -418,8 +419,11 @@ func mcpServersAt(dir, launch string) (map[string]settings.MCPServerConfig, map[
 
 // SaveLastModel persists the last-used model via the shared settings package.
 func SaveLastModel(model string) error {
-	if runsOnClaudeCode(model) {
+	switch backends.ForModel(model).Name() {
+	case backendClaudeCode:
 		return settings.SaveCodeClaudeModel(model)
+	case backendACP:
+		return settings.SaveCodeAntigravityModel(model)
 	}
 	return settings.SaveCodeModel(model)
 }

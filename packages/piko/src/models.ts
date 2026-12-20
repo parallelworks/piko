@@ -6,6 +6,10 @@ import type { PwCodeApi } from './createPwCodeApi'
 export const isClaudeModel = (model: string | null | undefined): boolean =>
   !!model?.startsWith('claude-code/')
 
+/** A model the machine's Antigravity CLI runs on its Google AI plan, which bills no allocation. */
+export const isAntigravityModel = (model: string | null | undefined): boolean =>
+  !!model?.startsWith('acp/antigravity/')
+
 /** Claude Code runs only where it is installed and its owner allows it. */
 export function runsClaude(
   machine:
@@ -24,13 +28,67 @@ export function canRunModel(
   model: string | undefined,
   claudeReady: boolean,
   platformModels: readonly { id: string }[] | undefined,
-  claudeModels: readonly { id: string }[] | undefined
+  claudeModels: readonly { id: string }[] | undefined,
+  antigravityModels?: readonly { id: string }[] | undefined
 ): boolean {
   if (isClaudeModel(model) && !claudeReady) {
     return false
   }
-  const offered = isClaudeModel(model) ? claudeModels : platformModels
+  const offered = isClaudeModel(model)
+    ? claudeModels
+    : isAntigravityModel(model)
+      ? antigravityModels
+      : platformModels
   return !offered || offered.some(m => m.id === model)
+}
+
+/** The Antigravity models a model picker offers on a machine, and how their list stands. */
+export interface PwCodeAntigravityCatalog {
+  models: Schemas['AgentAntigravityModel'][]
+  error: PwCodeApiError | undefined
+  isLoading: boolean
+  request: () => void
+  refresh: () => void
+}
+
+/** The machine's Antigravity models for a model picker, read once the picker
+ *  opens or a session could start on one. */
+export function useAntigravityCatalog(
+  api: Pick<PwCodeApi, 'useAntigravityModels'>,
+  {
+    machine,
+    canStart,
+    model,
+    open,
+  }: {
+    machine: string
+    canStart: boolean
+    model: string | null | undefined
+    open: boolean
+  }
+): PwCodeAntigravityCatalog {
+  const [requested, setRequested] = useState(false)
+  const [forceRefresh, setForceRefresh] = useState(false)
+  const list = api.useAntigravityModels(
+    machine,
+    canStart && (requested || open || isAntigravityModel(model)),
+    forceRefresh
+  )
+  // A platform that predates the route answers not_found, which means no Antigravity models rather than a failure.
+  const error = list.error?.code === 'not_found' ? undefined : list.error
+  return {
+    models: list.data ?? [],
+    error,
+    isLoading: list.isLoading,
+    request: () => setRequested(true),
+    refresh: () => {
+      if (forceRefresh) {
+        void list.mutate()
+      } else {
+        setForceRefresh(true)
+      }
+    },
+  }
 }
 
 /** A model's name, or its id without the provider when it has none. */

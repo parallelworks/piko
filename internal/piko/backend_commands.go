@@ -45,6 +45,15 @@ func backendPalette(ctx context.Context, client *parallelworks.Client, remote bo
 	return commands
 }
 
+// externalLoopRunsCommand reports a built-in a session runs when another program runs its agent loop over piko's history and tools, as Claude Code and Antigravity do.
+func externalLoopRunsCommand(name string) bool {
+	switch name {
+	case "claude-code", "help", "status", "recap", "diff", "version", "upgrade", "settings", "agents", "hooks", "mcp", "tasks", "skills", "cost", "usage", "retry", "context", "model", "effort", "permissions", "add-dir", "plan", "approve", "clear", "compact", "autocompact", "goal", "loop", "resume", "archive", "rename", "rewind", "branch", "fork", "subtask", "rc", "remote-control", "web", "auth", "quit", "exit":
+		return true
+	}
+	return false
+}
+
 func (nativeBackend) refuseCommand(string) error { return nil }
 
 func (nativeBackend) slashCommands() []SlashCommand { return nil }

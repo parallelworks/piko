@@ -1,0 +1,346 @@
+package piko
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"sync/atomic"
+
+	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/antigravity"
+	"github.com/parallelworks/piko/internal/atomicfile"
+	"github.com/parallelworks/piko/internal/bridgetool"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
+)
+
+// antigravityRuntime is one session's agy process, the server it reaches piko's tools through, and the conversations agy holds for the session.
+type antigravityRuntime struct {
+	home antigravity.Home
+	// temporary marks a home made for a session with no ID, which nothing finds again.
+	temporary bool
+	ctx       context.Context
+	cancel    context.CancelFunc
+	// mu is held through a turn, which is the only time agy runs.
+	mu      sync.Mutex
+	process *antigravity.Process
+	tools   *antigravity.ToolHost
+	catalog [32]byte
+	prompt  string
+	// open is the conversations the running process has open, with their options.
+	open  map[string]antigravity.Options
+	state antigravityState
+	plan  atomic.Pointer[string]
+	turn  atomic.Pointer[antigravityTurn]
+}
+
+// antigravityState is what piko records about a session's conversations, which outlives agy and the daemon.
+type antigravityState struct {
+	Live antigravityConversation `json:"live"`
+	// Checkpoints are copies of the live conversation as each turn ended, oldest first, which rewinding and branching continue from.
+	Checkpoints []antigravityConversation `json:"checkpoints,omitempty"`
+}
+
+type antigravityConversation struct {
+	ID string `json:"id"`
+	// Digest names the part of pw's history the conversation holds, from antigravityDigests; "" once it may hold something pw didn't record.
+	Digest string `json:"digest,omitempty"`
+	// Prompt digests the system prompt the conversation started with.
+	Prompt string `json:"prompt,omitempty"`
+	// Mode is the permission mode instructions it last read.
+	Mode string `json:"mode,omitempty"`
+}
+
+const antigravityCheckpointLimit = 20
+
+// antigravityHome is a session's folder for agy, temporary for a session with no ID. A subagent's ID is a path under its root session's, so its folder is inside the root's, which goes with the root's.
+func antigravityHome(sessionID string) (home antigravity.Home, temporary bool, err error) {
+	if !filepath.IsLocal(sessionID) {
+		dir, err := appdirs.MkdirStateTemp("antigravity", "session-")
+		return antigravity.Home(dir), true, err
+	}
+	dir, err := appdirs.StatePath("antigravity", "sessions", sessionID)
+	if err != nil {
+		return "", false, err
+	}
+	return antigravity.Home(dir), false, os.MkdirAll(dir, 0o700)
+}
+
+func removeAntigravityHome(sessionID string) error {
+	if !filepath.IsLocal(sessionID) {
+		return nil
+	}
+	dir, err := appdirs.StatePath("antigravity", "sessions", sessionID)
+	if err != nil {
+		return err
+	}
+	return os.RemoveAll(dir)
+}
+
+func (a *Agent) antigravityRuntime() (*antigravityRuntime, error) {
+	a.antigravityMu.Lock()
+	defer a.antigravityMu.Unlock()
+	if a.antigravity != nil {
+		return a.antigravity, nil
+	}
+	home, temporary, err := antigravityHome(a.SessionId())
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	rt := &antigravityRuntime{home: home, temporary: temporary, ctx: ctx, cancel: cancel}
+	if data, err := os.ReadFile(rt.statePath()); err == nil {
+		_ = json.Unmarshal(data, &rt.state)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		cancel()
+		return nil, err
+	}
+	a.antigravity = rt
+	return rt, nil
+}
+
+func (a *Agent) closeAntigravity() {
+	a.antigravityMu.Lock()
+	rt := a.antigravity
+	a.antigravity = nil
+	a.antigravityMu.Unlock()
+	if rt != nil {
+		rt.close()
+	}
+}
+
+// antigravityPlan is the Google AI plan agy last reported for this session's account.
+func (a *Agent) antigravityPlan() string {
+	a.antigravityMu.Lock()
+	rt := a.antigravity
+	a.antigravityMu.Unlock()
+	if rt != nil {
+		if plan := rt.plan.Load(); plan != nil {
+			return *plan
+		}
+	}
+	_, plan := antigravityModels.cached()
+	return plan
+}
+
+func (rt *antigravityRuntime) statePath() string { return filepath.Join(string(rt.home), "piko.json") }
+
+func (rt *antigravityRuntime) save() error {
+	data, err := json.MarshalIndent(rt.state, "", "  ")
+	if err != nil {
+		return err
+	}
+	return atomicfile.WriteFile(rt.statePath(), data, 0o600)
+}
+
+// close ends a running turn by stopping agy, then lets the turn finish.
+func (rt *antigravityRuntime) close() {
+	rt.cancel()
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	rt.stop()
+	if rt.temporary {
+		_ = os.RemoveAll(string(rt.home))
+	}
+}
+
+func (rt *antigravityRuntime) stop() {
+	if rt.process != nil {
+		rt.process.Shutdown()
+		rt.process = nil
+	}
+	if rt.tools != nil {
+		rt.tools.Close()
+		rt.tools = nil
+	}
+	rt.open = nil
+}
+
+func (rt *antigravityRuntime) running() bool {
+	if rt.process == nil {
+		return false
+	}
+	select {
+	case <-rt.process.Exited():
+		return false
+	default:
+		return true
+	}
+}
+
+// ensure runs agy with these tools and system prompt. Different tools restart it, as agy reads its MCP servers once; a different prompt only rewrites the agent, which a conversation started or forked after reads.
+func (rt *antigravityRuntime) ensure(tools []bridgetool.Tool, prompt string) error {
+	catalog := claudeCatalogDigest(tools)
+	if rt.running() && catalog == rt.catalog {
+		if prompt == rt.prompt {
+			return nil
+		}
+		if err := rt.home.Prepare(prompt, rt.server()); err != nil {
+			return err
+		}
+		rt.prompt = prompt
+		return nil
+	}
+	rt.stop()
+	var host *antigravity.ToolHost
+	if len(tools) > 0 {
+		var err error
+		if host, err = antigravity.ServeTools(rt.ctx, tools); err != nil {
+			return err
+		}
+	}
+	rt.tools = host
+	if err := rt.home.Prepare(prompt, rt.server()); err != nil {
+		rt.stop()
+		return err
+	}
+	cfg := antigravityConfig()
+	cfg.Home = rt.home
+	process, err := antigravity.Start(rt.ctx, cfg)
+	if err != nil {
+		rt.stop()
+		return err
+	}
+	rt.process, rt.catalog, rt.prompt, rt.open = process, catalog, prompt, map[string]antigravity.Options{}
+	return nil
+}
+
+func (rt *antigravityRuntime) server() *antigravity.Server {
+	if rt.tools == nil {
+		return nil
+	}
+	return rt.tools.Server()
+}
+
+func (rt *antigravityRuntime) opened(session antigravity.Session) antigravity.Options {
+	rt.open[session.ID] = session.Options
+	if session.Plan != "" {
+		rt.plan.Store(&session.Plan)
+	}
+	return session.Options
+}
+
+// reopen opens a conversation the running process doesn't have open, as after agy restarted.
+func (rt *antigravityRuntime) reopen(ctx context.Context, id string) error {
+	if _, ok := rt.open[id]; ok {
+		return nil
+	}
+	session, err := rt.process.Resume(ctx, id)
+	if err != nil {
+		return err
+	}
+	rt.opened(session)
+	return nil
+}
+
+func promptDigest(prompt string) string {
+	sum := sha256.Sum256([]byte(prompt))
+	return hex.EncodeToString(sum[:])
+}
+
+// sync picks the conversation to continue history in, and the messages of history it hasn't seen: the live conversation when it holds part of history and read this system prompt, else a copy of the checkpoint holding the most of it, else a new conversation.
+func (rt *antigravityRuntime) sync(ctx context.Context, history []parallelworks.ChatMessage, prompt string) (string, []parallelworks.ChatMessage, error) {
+	digests := antigravityDigests(history)
+	held := func(digest string) int {
+		if digest == "" {
+			return -1
+		}
+		return slices.Index(digests, digest)
+	}
+	wanted := promptDigest(prompt)
+	live := rt.state.Live
+	if k := held(live.Digest); k >= 0 && live.Prompt == wanted {
+		if err := rt.reopen(ctx, live.ID); err == nil {
+			return live.ID, history[k:], nil
+		}
+	}
+	type candidate struct {
+		conversation antigravityConversation
+		held         int
+	}
+	var candidates []candidate
+	if k := held(live.Digest); k >= 0 {
+		candidates = append(candidates, candidate{live, k})
+	}
+	for _, checkpoint := range rt.state.Checkpoints {
+		if k := held(checkpoint.Digest); k >= 0 {
+			candidates = append(candidates, candidate{checkpoint, k})
+		}
+	}
+	slices.SortStableFunc(candidates, func(x, y candidate) int { return y.held - x.held })
+	for _, c := range candidates {
+		session, err := rt.process.Fork(ctx, c.conversation.ID)
+		if err != nil {
+			if rt.reopen(ctx, c.conversation.ID) != nil {
+				continue
+			}
+			if session, err = rt.process.Fork(ctx, c.conversation.ID); err != nil {
+				continue
+			}
+		}
+		rt.opened(session)
+		rt.replaceLive(antigravityConversation{ID: session.ID, Digest: digests[c.held], Prompt: wanted, Mode: c.conversation.Mode})
+		return session.ID, history[c.held:], nil
+	}
+	session, err := rt.process.New(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	rt.opened(session)
+	rt.replaceLive(antigravityConversation{ID: session.ID, Digest: digests[0], Prompt: wanted})
+	return session.ID, history, nil
+}
+
+// replaceLive makes next the live conversation, letting go of the one before unless a checkpoint is it.
+func (rt *antigravityRuntime) replaceLive(next antigravityConversation) {
+	previous := rt.state.Live
+	rt.state.Live = next
+	if previous.ID == "" || previous.ID == next.ID || slices.ContainsFunc(rt.state.Checkpoints, func(c antigravityConversation) bool { return c.ID == previous.ID }) {
+		return
+	}
+	rt.forget(previous.ID)
+}
+
+func (rt *antigravityRuntime) forget(id string) {
+	if _, ok := rt.open[id]; ok && rt.running() {
+		_ = rt.process.Close(rt.ctx, id)
+		delete(rt.open, id)
+	}
+	_ = rt.home.Forget(id)
+}
+
+// settle records how a turn left the live conversation: holding history up to digest when it ended cleanly, with a checkpoint of it; holding something pw didn't record otherwise.
+func (rt *antigravityRuntime) settle(ctx context.Context, digest string, clean bool) error {
+	if !clean {
+		rt.state.Live.Digest = ""
+		return rt.save()
+	}
+	rt.state.Live.Digest = digest
+	if rt.running() {
+		if checkpoint, err := rt.process.Fork(ctx, rt.state.Live.ID); err == nil {
+			// A checkpoint is copied from, never run, so it needn't stay open.
+			_ = rt.process.Close(ctx, checkpoint.ID)
+			saved := rt.state.Live
+			saved.ID = checkpoint.ID
+			rt.state.Checkpoints = slices.DeleteFunc(rt.state.Checkpoints, func(c antigravityConversation) bool {
+				if c.Digest == digest {
+					_ = rt.home.Forget(c.ID)
+					return true
+				}
+				return false
+			})
+			rt.state.Checkpoints = append(rt.state.Checkpoints, saved)
+			for len(rt.state.Checkpoints) > antigravityCheckpointLimit {
+				_ = rt.home.Forget(rt.state.Checkpoints[0].ID)
+				rt.state.Checkpoints = rt.state.Checkpoints[1:]
+			}
+		}
+	}
+	return rt.save()
+}

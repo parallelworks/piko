@@ -1499,10 +1499,8 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 		return "", fmt.Errorf("subagent_type %q is unusable from this agent: %w", req.Type, err)
 	}
 	inlineMCP, mcpSkipNote := resolveAgentMCPServers(root.hasMCPServer, def.MCPServers)
-	if runsOnClaudeCode(model) {
-		if err := requireClaudeCode(ctx, a.currentClient()); err != nil {
-			return "", err
-		}
+	if err := requireBackend(ctx, a.currentClient(), model); err != nil {
+		return "", err
 	}
 
 	// Nested (inline) spawns ride the parent's slot: the parent blocks for the
@@ -2020,7 +2018,8 @@ func (a *Agent) shareModelMetadata(child *Agent) {
 	// Metadata for a local provider cannot resolve another provider's model.
 	parentModel, childModel := a.Model(), child.Model()
 	if inference.IsModel(parentModel) && !inference.IsModel(childModel) ||
-		runsOnClaudeCode(parentModel) && !runsOnClaudeCode(childModel) {
+		runsOnClaudeCode(parentModel) && !runsOnClaudeCode(childModel) ||
+		runsOnAntigravity(parentModel) && !runsOnAntigravity(childModel) {
 		return
 	}
 	a.modelMetadataMu.RLock()
@@ -2438,6 +2437,7 @@ func (a *Agent) ClearSubagents(ctx context.Context) {
 		for _, child := range children {
 			child.WaitForTurnTimeout(subagentReapWait)
 			_ = child.closeOwnMCP()
+			child.closeAntigravity()
 		}
 		for _, wt := range worktrees {
 			removeSubagentWorktreeIfClean(cleanupCtx, workspace, wt, a.unacceptedRepositoryChange)

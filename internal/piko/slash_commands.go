@@ -992,13 +992,17 @@ func (nativeBackend) usage(ctx context.Context, agent *Agent, _ bool) (string, e
 }
 
 func handleModel(ctx context.Context, agent *Agent, args string) (string, error) {
-	if runsOnClaudeCode(args) || (args != "" && !strings.Contains(args, "/") && runsOnClaudeCode(agent.Model())) {
-		if err := requireClaudeCode(ctx, agent.currentClient()); err != nil {
-			return "", err
+	// A bare name is a model of the backend the session runs on.
+	if args != "" && !strings.Contains(args, "/") {
+		switch {
+		case runsOnClaudeCode(agent.Model()):
+			args = serverapi.ClaudeModelPrefix + args
+		case runsOnAntigravity(agent.Model()):
+			args = serverapi.AntigravityModelPrefix + args
 		}
 	}
-	if runsOnClaudeCode(agent.Model()) && args != "" && !strings.Contains(args, "/") {
-		args = serverapi.ClaudeModelPrefix + args
+	if err := requireBackend(ctx, agent.currentClient(), args); err != nil {
+		return "", err
 	}
 	if args == "" {
 		return fmt.Sprintf("Current model: %s\nUsage: /model owner:provider/model-name", agent.modelName(agent.Model())), nil

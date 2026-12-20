@@ -1,0 +1,151 @@
+package piko
+
+import (
+	"context"
+	"net/http"
+	"slices"
+	"strconv"
+	"sync"
+	"time"
+
+	acp "github.com/coder/acp-go-sdk"
+
+	"github.com/parallelworks/piko/internal/antigravity"
+	"github.com/parallelworks/piko/serverapi"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
+)
+
+const antigravityProvider = "Antigravity"
+
+// antigravityModelCache is the models agy offers the signed-in account, which every session on this computer shares.
+type antigravityModelCache struct {
+	mu      sync.Mutex
+	models  []parallelworks.ModelEntry
+	plan    string
+	expires time.Time
+	fetch   chan struct{}
+	err     error
+	// failed is when the last failure stops being the answer, so a picker reopened meanwhile doesn't start agy again.
+	failed time.Time
+}
+
+var antigravityModels antigravityModelCache
+
+const antigravityModelTTL = 5 * time.Minute
+
+const antigravityFailureTTL = 15 * time.Second
+
+func (c *antigravityModelCache) load(ctx context.Context, refresh bool) ([]parallelworks.ModelEntry, error) {
+	for {
+		c.mu.Lock()
+		if !refresh && time.Now().Before(c.expires) {
+			models := slices.Clone(c.models)
+			c.mu.Unlock()
+			return models, nil
+		}
+		if !refresh && c.err != nil && time.Now().Before(c.failed) {
+			err := c.err
+			c.mu.Unlock()
+			return nil, err
+		}
+		if fetch := c.fetch; fetch != nil {
+			c.mu.Unlock()
+			select {
+			case <-fetch:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			c.mu.Lock()
+			err := c.err
+			models := slices.Clone(c.models)
+			c.mu.Unlock()
+			if err != nil {
+				return nil, err
+			}
+			return models, nil
+		}
+		fetch := make(chan struct{})
+		c.fetch = fetch
+		c.mu.Unlock()
+		models, plan, err := discoverAntigravityModels(context.WithoutCancel(ctx))
+		c.mu.Lock()
+		c.fetch, c.err = nil, err
+		if err == nil {
+			c.models, c.plan, c.expires = models, plan, time.Now().Add(antigravityModelTTL)
+		} else {
+			c.failed = time.Now().Add(antigravityFailureTTL)
+		}
+		close(fetch)
+		c.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		return slices.Clone(models), nil
+	}
+}
+
+// AntigravityModels lists the models agy offers the signed-in account, none where agy isn't installed.
+func (a *Agent) AntigravityModels(ctx context.Context, refresh bool) ([]parallelworks.ModelEntry, error) {
+	if antigravity.Installed("") != nil {
+		return nil, nil
+	}
+	return antigravityModels.load(ctx, refresh)
+}
+
+// AntigravityModels asks the daemon, which runs agy, for its models; a daemon that predates Antigravity sessions has none.
+func (r *ClientRunner) AntigravityModels(ctx context.Context, refresh bool) ([]parallelworks.ModelEntry, error) {
+	var models []parallelworks.ModelEntry
+	err := r.conn.call(ctx, http.MethodGet, "/v1/antigravity/models?refresh="+strconv.FormatBool(refresh), nil, &models)
+	if daemonRouteMissing(err) {
+		return nil, nil
+	}
+	return models, err
+}
+
+// cached is the catalog as last listed, without asking agy again.
+func (c *antigravityModelCache) cached() ([]parallelworks.ModelEntry, string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.models, c.plan
+}
+
+func discoverAntigravityModels(ctx context.Context) ([]parallelworks.ModelEntry, string, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	dir, err := antigravityScratch()
+	if err != nil {
+		return nil, "", err
+	}
+	models, account, err := antigravity.Discover(ctx, dir, antigravityConfig())
+	if err != nil {
+		return nil, "", err
+	}
+	entries := make([]parallelworks.ModelEntry, 0, len(models))
+	for _, model := range models {
+		entries = append(entries, parallelworks.ModelEntry{
+			ID: serverapi.AntigravityModelPrefix + model.ID, Name: new(model.Name), OwnedBy: antigravityProvider,
+			ProviderName: new(antigravityProvider), ToolCallingMode: "native", ReasoningEfforts: model.Efforts,
+		})
+	}
+	return entries, account.Plan, nil
+}
+
+// antigravityUsage is agy's report of a turn's tokens, whose input leaves out the cached tokens piko counts in it.
+func antigravityUsage(usage *acp.Usage) *parallelworks.Usage {
+	if usage == nil {
+		return nil
+	}
+	cached := deref(usage.CachedReadTokens) + deref(usage.CachedWriteTokens)
+	input := usage.InputTokens + cached
+	return &parallelworks.Usage{
+		PromptTokens: input, CompletionTokens: usage.OutputTokens, TotalTokens: input + usage.OutputTokens,
+		PromptTokensDetails: &parallelworks.PromptTokensDetails{CachedTokens: deref(usage.CachedReadTokens)},
+	}
+}
+
+func deref(n *int64) int64 {
+	if n == nil {
+		return 0
+	}
+	return *n
+}

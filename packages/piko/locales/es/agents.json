@@ -596,6 +596,10 @@
     "waitingFor": "esperando {when}",
     "answerInSession": "Esperando una respuesta. Abre la sesión para responder."
   },
+  "antigravity": {
+    "models": "Antigravity (plan de Google AI)",
+    "loadingModels": "Cargando modelos de Antigravity…"
+  },
   "claude": {
     "disabled": "Tu organización ha deshabilitado Claude Code. Usa un modelo de plataforma o de un endpoint de inferencia aprobado.",
     "notInstalled": "Claude Code no está instalado en este host de agente. Para usar /claude-code, instálalo con el instalador oficial o añade claude al PATH con el que se ejecuta piko.",

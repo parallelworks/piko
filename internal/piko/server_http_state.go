@@ -418,14 +418,20 @@ func (ls *liveSession) applySettings(ctx context.Context, p serverapi.SessionSet
 	if p.Model != nil {
 		model = *p.Model
 	}
-	if runsOnClaudeCode(model) || p.SubagentModel != nil && runsOnClaudeCode(*p.SubagentModel) {
-		if err := requireClaudeCode(ctx, agent.currentClient()); err != nil {
+	if err := requireBackend(ctx, agent.currentClient(), model); err != nil {
+		return err
+	}
+	if p.SubagentModel != nil {
+		if err := requireBackend(ctx, agent.currentClient(), *p.SubagentModel); err != nil {
 			return err
 		}
 	}
-	if runsOnClaudeCode(model) {
-		if p.Allocation != nil && *p.Allocation != "" {
+	if p.Allocation != nil && *p.Allocation != "" {
+		if runsOnClaudeCode(model) {
 			return claudeUnsupported("allocations")
+		}
+		if runsOnAntigravity(model) {
+			return antigravityUnsupported("allocations")
 		}
 	}
 	if remote && p.RemoteControl != nil {

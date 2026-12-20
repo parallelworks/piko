@@ -596,6 +596,10 @@
     "waitingFor": "已等待 {when}",
     "answerInSession": "正在等待回答。打开会话进行回复。"
   },
+  "antigravity": {
+    "models": "Antigravity（Google AI 方案）",
+    "loadingModels": "正在加载 Antigravity 模型…"
+  },
   "claude": {
     "disabled": "您的组织已禁用 Claude Code。请使用获批的平台模型或推理端点模型。",
     "notInstalled": "此代理主机未安装 Claude Code。要使用 /claude-code，请用官方安装程序安装它，或将 claude 添加到 piko 运行时使用的 PATH 中。",

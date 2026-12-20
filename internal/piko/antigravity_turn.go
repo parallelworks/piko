@@ -1,0 +1,710 @@
+package piko
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	acp "github.com/coder/acp-go-sdk"
+	"github.com/google/uuid"
+
+	"github.com/parallelworks/piko/internal/antigravity"
+	"github.com/parallelworks/piko/internal/bridgetool"
+	"github.com/parallelworks/piko/serverapi"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
+)
+
+const antigravityToolInstructions = "piko's tools are functions named " + antigravity.ToolPrefix + "<tool name>. When piko's instructions refer to a tool by its short name, call the matching " + antigravity.ToolPrefix + " function with its advertised arguments."
+
+// errAntigravityToolEnded cuts a turn one of its tool calls ended, as one that asks the user something does.
+var errAntigravityToolEnded = errors.New("a tool call ended the turn")
+
+// antigravityClaimWait is how long a tool call waits for agy to announce it, which comes on another connection.
+const antigravityClaimWait = 2 * time.Second
+
+// antigravityExactWait is how long a call waits for the announcement matching its arguments before matching one by name alone.
+const antigravityExactWait = 500 * time.Millisecond
+
+// antigravityToolWithdrawWait is how long a turn waits for piko tool calls it withdrew to stop.
+const antigravityToolWithdrawWait = 10 * time.Second
+
+// antigravitySettleTimeout bounds checkpointing a turn, so a stuck agy can't hold the session.
+const antigravitySettleTimeout = 30 * time.Second
+
+func (a *Agent) runAntigravityTurn(ctx context.Context, prompt string, pastes []pasteRecord, emit turnEmitter, images []ImageAttachment) (string, error) {
+	a.promptDropped = prompt != "" || len(images) > 0
+	defer a.engine.ResetSkillAllowedTools()
+	if err := antigravity.Installed(""); err != nil {
+		a.discardUnpreparedPrompt(prompt)
+		return "", err
+	}
+	ctx, work := a.withTurnWork(ctx)
+	a.iterations = work.stepCount()
+	a.stopHookActive = false
+	a.consecStopBlocks = 0
+	a.turnHitLimit = false
+	a.reviewDenials.reset()
+	a.wake()
+	if a.parentRoot != nil {
+		if note, started := a.connectOwnMCP(ctx); started && note != "" {
+			emit.notice(note)
+		}
+	}
+	a.waitMCPReady(ctx)
+	if a.parentRoot != nil {
+		a.rebuildTools()
+	}
+	delivered := a.deliverTurnNotices(emit)
+	prepared, err := a.prepareTurnPrompt(ctx, prompt, pastes, images, emit)
+	if err != nil {
+		return "", err
+	}
+	a.nameSession(ctx, prepared.namingRequest())
+	defer func() {
+		if prepared.skill && a.promptDropped {
+			a.skillRuntime.RollbackActivation(prepared.activation.Marker)
+		}
+	}()
+	if prepared.continuation && delivered == 0 && !resumedTurn(ctx) {
+		return "", nil
+	}
+	var userMessage *parallelworks.ChatMessage
+	if !prepared.continuation {
+		if a.depth == 0 {
+			a.checkpoints.startTurn(emit, prepared.rewindLabel(), prepared.rewindExpanded(), a.MessageCount(), messageId(prepared.message), a.skillRuntime.ActiveRecords(), a.retained.nextOrder())
+		}
+		userMessage = &prepared.message
+		a.namePlanFile(ctx, displayText(prompt, pastes))
+	}
+	var output strings.Builder
+	for {
+		if reason := a.stopAtTokenBudget(work, emit); reason != "" {
+			return reason, ctx.Err()
+		}
+		if work.finalizing() {
+			a.turnHitLimit = true
+			emit.notice(stepLimitNotice(a.maxTurns))
+			return output.String(), nil
+		}
+		text, again, err := a.runAntigravityExchange(ctx, work, userMessage, emit)
+		output.WriteString(text)
+		if err != nil {
+			if ctx.Err() == nil {
+				a.fireStopFailure(err)
+			}
+			return output.String(), err
+		}
+		userMessage = nil
+		if again || a.continueAfterStopHook(ctx, emit, text) {
+			continue
+		}
+		return output.String(), nil
+	}
+}
+
+// runAntigravityExchange runs one prompt in agy, in the conversation holding the most of pw's history, after what it hasn't seen. again asks for another exchange, for messages the user sent to replace the reply.
+func (a *Agent) runAntigravityExchange(ctx context.Context, work *turnWork, userMessage *parallelworks.ChatMessage, emit turnEmitter) (string, bool, error) {
+	rt, err := a.antigravityRuntime()
+	if err != nil {
+		return "", false, err
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	// A subagent stays registered for follow-ups, so its agy stops between turns rather than idling with the session; its next turn resumes the conversation.
+	if a.parentRoot != nil {
+		defer rt.stop()
+	}
+	tools := a.antigravityTools(rt)
+	systemPrompt := a.externalSystemPrompt(ctx)
+	if len(tools) > 0 {
+		systemPrompt += "\n\n" + antigravityToolInstructions
+	}
+	if err := rt.ensure(tools, systemPrompt); err != nil {
+		return "", false, err
+	}
+	id, missing, err := rt.sync(ctx, nonSystemMessages(a.snapshotMessages()), systemPrompt)
+	if err != nil {
+		return "", false, err
+	}
+	if err := a.applyAntigravityOptions(ctx, rt, id); err != nil {
+		return "", false, err
+	}
+	mode := ""
+	if a.fixedSystemPrompt == "" {
+		mode = a.modeInstructions(antigravity.FunctionName("ExitPlanMode"))
+	}
+	blocks, err := antigravityPrompt(missing, userMessage, mode, rt.state.Live.Mode, rt.process.Images)
+	if err != nil {
+		return "", false, err
+	}
+
+	runCtx, cutRun := context.WithCancelCause(ctx)
+	defer cutRun(nil)
+	// piko's tool calls run apart from the reply, so send now cutting the reply leaves a running call to its own send now handling.
+	toolCtx, withdrawTools := context.WithCancelCause(ctx)
+	defer withdrawTools(nil)
+	turn := &antigravityTurn{a: a, rt: rt, ctx: runCtx, toolCtx: toolCtx, cut: cutRun, work: work, emit: emit, model: a.Model(),
+		showTask: a.parentRoot != nil || !a.hasSubagentEventSurface(), changed: make(chan struct{}), calls: map[string]*antigravityCall{}}
+	if userMessage != nil {
+		a.keepPrompt(*userMessage, emit)
+	}
+	a.recordProjectInstructions()
+	if !turn.park() {
+		// Send now came before agy started, so the user's messages go with the next prompt instead.
+		a.deliverBetweenRequests(a.takePendingNotes(), emit)
+		return "", true, nil
+	}
+	rt.turn.Store(turn)
+	defer rt.turn.Store(nil)
+	rt.state.Live.Mode = mode
+
+	resp, err := rt.process.Prompt(runCtx, id, blocks, turn.update)
+	cause := context.Cause(runCtx)
+	turn.stopParking()
+	withdrawTools(errCallWithdrawn)
+	turn.waitTools(antigravityToolWithdrawWait)
+	toolEnded := errors.Is(cause, errAntigravityToolEnded) && ctx.Err() == nil
+	sentNow := errors.Is(cause, errSentNow) && ctx.Err() == nil
+	if toolEnded || sentNow {
+		err = nil
+	}
+	if err == nil && !toolEnded && !sentNow && resp.StopReason == acp.StopReasonCancelled {
+		err = errors.New("Antigravity cancelled the turn on its own")
+	}
+	turn.finish(err != nil && ctx.Err() == nil)
+	a.usageRecorder(ctx, "conversation").record(turn.model, StreamResult{Content: turn.output.String(), Usage: antigravityUsage(resp.Usage), Err: err}, nil, nil)
+	clean := err == nil && !toolEnded && !sentNow && resp.StopReason == acp.StopReasonEndTurn
+	history := nonSystemMessages(a.snapshotMessages())
+	digests := antigravityDigests(history)
+	settleCtx, cancelSettle := context.WithTimeout(context.WithoutCancel(ctx), antigravitySettleTimeout)
+	_ = rt.settle(settleCtx, digests[len(digests)-1], clean)
+	cancelSettle()
+	switch resp.StopReason {
+	case acp.StopReasonMaxTokens:
+		emit.notice("\n*Antigravity stopped the reply at the model's output limit.*\n")
+	case acp.StopReasonRefusal:
+		emit.notice("\n*The model declined to continue.*\n")
+	case acp.StopReasonMaxTurnRequests:
+		emit.notice("\n*Antigravity stopped the turn at its request limit.*\n")
+	}
+	again := false
+	if sentNow {
+		if notes := a.takePendingNotes(); len(notes) > 0 {
+			a.deliverBetweenRequests(notes, emit)
+		}
+		again = true
+	}
+	if err != nil && ctx.Err() != nil {
+		err = context.Cause(ctx)
+	}
+	return turn.output.String(), again, err
+}
+
+func nonSystemMessages(messages []parallelworks.ChatMessage) []parallelworks.ChatMessage {
+	return slices.DeleteFunc(messages, func(m parallelworks.ChatMessage) bool { return m.Role == "system" })
+}
+
+// applyAntigravityOptions sets the conversation's model and thinking level to the session's.
+func (a *Agent) applyAntigravityOptions(ctx context.Context, rt *antigravityRuntime, id string) error {
+	options := rt.open[id]
+	var err error
+	if model := antigravityModelID(a.Model()); model != "" && model != options.Model {
+		if !options.Offers(antigravity.OptionModel, model) {
+			return antigravityUnsupported("the model " + model)
+		}
+		if options, err = rt.process.Set(ctx, id, antigravity.OptionModel, model); err != nil {
+			return err
+		}
+		rt.open[id] = options
+	}
+	offered := make([]string, 0, len(options.Efforts))
+	for _, choice := range options.Efforts {
+		offered = append(offered, choice.Value)
+	}
+	if effort := serverapi.ModelEffort(a.turnEffort(), offered); effort != "" && effort != options.Effort && options.Offers(antigravity.OptionEffort, effort) {
+		if options, err = rt.process.Set(ctx, id, antigravity.OptionEffort, effort); err != nil {
+			return err
+		}
+		rt.open[id] = options
+	}
+	return nil
+}
+
+// antigravityPrompt is what agy reads next: the mode when it changed, the messages it missed, and the user's message.
+func antigravityPrompt(missing []parallelworks.ChatMessage, userMessage *parallelworks.ChatMessage, mode, read string, images bool) ([]acp.ContentBlock, error) {
+	var blocks []acp.ContentBlock
+	if mode != "" && mode != read {
+		blocks = append(blocks, acp.TextBlock(systemReminder(mode)))
+	}
+	onlyUser := !slices.ContainsFunc(missing, func(m parallelworks.ChatMessage) bool { return m.Role != "user" })
+	if onlyUser {
+		// Direction and reminders pw added since agy's last reply read as they would have.
+		for _, message := range missing {
+			content, err := antigravityContent(message.Content, images)
+			if err != nil {
+				return nil, err
+			}
+			blocks = append(blocks, content...)
+		}
+	} else if text := antigravityMissed(missing); text != "" {
+		blocks = append(blocks, acp.TextBlock(text))
+	}
+	if userMessage != nil {
+		content, err := antigravityContent(userMessage.Content, images)
+		if err != nil {
+			return nil, err
+		}
+		blocks = append(blocks, content...)
+	}
+	if len(blocks) == 0 {
+		blocks = append(blocks, acp.TextBlock(systemReminder("Continue the existing task.")))
+	}
+	return blocks, nil
+}
+
+// antigravityTools are the session's tools as agy calls them, each running in whichever turn agy calls it during.
+func (a *Agent) antigravityTools(rt *antigravityRuntime) []bridgetool.Tool {
+	if a.ToolsEffectivelyDisabled() {
+		return nil
+	}
+	registry := a.currentTools()
+	visible := registry.visible()
+	slices.SortFunc(visible, func(x, y ToolImpl) int { return strings.Compare(x.Name(), y.Name()) })
+	tools := make([]bridgetool.Tool, 0, len(visible))
+	for _, tool := range visible {
+		name := tool.Name()
+		tools = append(tools, bridgetool.Tool{Name: name, Description: tool.Description(), Parameters: tool.Parameters(), ReadOnly: registry.overlapsSometimes(name),
+			Execute: func(_ context.Context, request bridgetool.Request) (bridgetool.Result, error) {
+				turn := rt.turn.Load()
+				if turn == nil {
+					return bridgetool.Result{}, errors.New("Antigravity called a piko tool outside a turn")
+				}
+				return turn.execute(name, request.Input), nil
+			}})
+	}
+	return tools
+}
+
+// antigravityTurn is one prompt agy runs: what it says and calls, which pw records as it goes.
+type antigravityTurn struct {
+	a   *Agent
+	rt  *antigravityRuntime
+	ctx context.Context
+	// toolCtx is the context piko's tool calls run on, which outlasts a cut reply.
+	toolCtx  context.Context
+	cut      context.CancelCauseFunc
+	work     *turnWork
+	emit     turnEmitter
+	model    string
+	showTask bool
+
+	// parkMu guards how send now cuts the reply, which only a reply with no piko tool call running parks.
+	parkMu   sync.Mutex
+	unparkFn func()
+	running  int
+	idle     chan struct{}
+	stopped  bool
+
+	mu      sync.Mutex
+	changed chan struct{}
+	calls   map[string]*antigravityCall
+	order   []*antigravityCall
+	replies []*antigravityReply
+	output  strings.Builder
+	warned  map[string]bool
+}
+
+type antigravityCall struct {
+	id, name, args string
+	// foreign marks a tool of agy's own, which pw doesn't run.
+	foreign  bool
+	claimed  bool
+	outcome  *toolCallOutcome
+	recorded bool
+	reply    *antigravityReply
+}
+
+// antigravityReply is one assistant message, which the conversation records with the first result of its calls.
+type antigravityReply struct {
+	text     strings.Builder
+	calls    []*antigravityCall
+	appended bool
+}
+
+func (t *antigravityTurn) shows(name string) bool { return t.showTask || name != "Task" }
+
+// park lets send now cut the reply; false when send now already waits, so the reply mustn't start.
+func (t *antigravityTurn) park() bool {
+	t.parkMu.Lock()
+	defer t.parkMu.Unlock()
+	return t.parkLocked()
+}
+
+func (t *antigravityTurn) parkLocked() bool {
+	unpark, asked := t.a.parkSendNow(func() { t.cut(errSentNow) })
+	if asked {
+		t.cut(errSentNow)
+		return false
+	}
+	t.unparkFn = unpark
+	return true
+}
+
+// stopParking ends send now's hold on the reply once agy has answered.
+func (t *antigravityTurn) stopParking() {
+	t.parkMu.Lock()
+	defer t.parkMu.Unlock()
+	t.stopped = true
+	if t.unparkFn != nil {
+		t.unparkFn()
+		t.unparkFn = nil
+	}
+}
+
+func (t *antigravityTurn) toolStarted() {
+	t.parkMu.Lock()
+	defer t.parkMu.Unlock()
+	t.running++
+	if t.running == 1 {
+		t.idle = make(chan struct{})
+		if t.unparkFn != nil {
+			t.unparkFn()
+			t.unparkFn = nil
+		}
+	}
+}
+
+// toolEnded parks send now's cut of the reply again once no call runs, which cuts it at once if send now came meanwhile.
+func (t *antigravityTurn) toolEnded() {
+	t.parkMu.Lock()
+	defer t.parkMu.Unlock()
+	t.running--
+	if t.running == 0 {
+		close(t.idle)
+		if !t.stopped && t.ctx.Err() == nil {
+			t.parkLocked()
+		}
+	}
+}
+
+func (t *antigravityTurn) waitTools(limit time.Duration) {
+	t.parkMu.Lock()
+	running, idle := t.running, t.idle
+	t.parkMu.Unlock()
+	if running == 0 {
+		return
+	}
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	select {
+	case <-idle:
+	case <-timer.C:
+	}
+}
+
+func (t *antigravityTurn) signalLocked() {
+	close(t.changed)
+	t.changed = make(chan struct{})
+}
+
+// openReplyLocked is the reply new text and calls join, starting one after a reply the conversation recorded.
+func (t *antigravityTurn) openReplyLocked() *antigravityReply {
+	if n := len(t.replies); n > 0 && !t.replies[n-1].appended {
+		return t.replies[n-1]
+	}
+	reply := &antigravityReply{}
+	t.replies = append(t.replies, reply)
+	t.work.nextStep()
+	return reply
+}
+
+func (t *antigravityTurn) update(u acp.SessionUpdate) {
+	switch {
+	case u.AgentMessageChunk != nil:
+		if text := u.AgentMessageChunk.Content.Text; text != nil && text.Text != "" {
+			t.mu.Lock()
+			t.openReplyLocked().text.WriteString(text.Text)
+			t.output.WriteString(text.Text)
+			t.mu.Unlock()
+			t.emit.chunk(text.Text)
+		}
+	case u.AgentThoughtChunk != nil:
+		if text := u.AgentThoughtChunk.Content.Text; text != nil && text.Text != "" {
+			t.emit.reasoning(text.Text)
+		}
+	case u.ToolCall != nil:
+		function := u.ToolCall.Title
+		if u.ToolCall.Name != nil {
+			function = *u.ToolCall.Name
+		}
+		t.declare(string(u.ToolCall.ToolCallId), function, u.ToolCall.RawInput)
+	case u.ToolCallUpdate != nil:
+		status, _ := u.ToolCallUpdate.Status.Value()
+		if status == acp.ToolCallStatusCompleted || status == acp.ToolCallStatusFailed {
+			content, _ := u.ToolCallUpdate.Content.Value()
+			t.result(string(u.ToolCallUpdate.ToolCallId), status == acp.ToolCallStatusFailed, antigravityToolText(content))
+		}
+	case u.UsageUpdate != nil:
+		t.a.setAntigravityContextWindow(t.model, u.UsageUpdate.Size)
+	}
+}
+
+// antigravityToolText is a tool result's text as agy reported it.
+func antigravityToolText(content []acp.ToolCallContent) string {
+	var parts []string
+	for _, item := range content {
+		if item.Content != nil && item.Content.Content.Text != nil {
+			parts = append(parts, item.Content.Content.Text.Text)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+// antigravityArgs are a call's arguments without the summary agy adds to its own record of them.
+func antigravityArgs(raw json.RawMessage) string {
+	var args map[string]json.RawMessage
+	if json.Unmarshal(raw, &args) != nil {
+		return string(raw)
+	}
+	delete(args, "toolSummary")
+	data, err := json.Marshal(args)
+	if err != nil {
+		return string(raw)
+	}
+	return string(data)
+}
+
+func (t *antigravityTurn) declare(id, function string, raw json.RawMessage) {
+	name, ok := "", false
+	if t.rt.tools != nil {
+		name, ok = t.rt.tools.Tool(function)
+	}
+	if !ok {
+		name = function
+	}
+	args := antigravityArgs(raw)
+	t.mu.Lock()
+	if _, seen := t.calls[id]; seen || id == "" {
+		t.mu.Unlock()
+		return
+	}
+	warn := !ok && !antigravityPlumbing[name] && !t.warned[name]
+	if warn {
+		if t.warned == nil {
+			t.warned = map[string]bool{}
+		}
+		t.warned[name] = true
+	}
+	reply := t.openReplyLocked()
+	call := &antigravityCall{id: id, name: name, args: args, foreign: !ok, reply: reply}
+	reply.calls = append(reply.calls, call)
+	t.calls[id] = call
+	t.order = append(t.order, call)
+	t.signalLocked()
+	t.mu.Unlock()
+	if warn {
+		t.emit.warning("Antigravity ran its own tool " + name + ", which piko's permissions don't check.")
+	}
+	if t.shows(name) {
+		t.emit.toolStart(name, args, id)
+	}
+}
+
+// antigravityPlumbing are agy's own tools that reach no file, command or network: its MCP lookup, which reaches only piko's server, and its background tasks, which nothing starts.
+var antigravityPlumbing = map[string]bool{"call_mcp_tool": true, "list_resources": true, "read_resource": true, "manage_task": true}
+
+// claim matches a call agy made to piko's server with the call it announced: by arguments, else, once no announcement matches them for a moment, by name when only one call of that name waits. A call matched by name records the arguments it ran with.
+func (t *antigravityTurn) claim(name string, input json.RawMessage) *antigravityCall {
+	exact := time.NewTimer(antigravityExactWait)
+	defer exact.Stop()
+	deadline := time.NewTimer(antigravityClaimWait)
+	defer deadline.Stop()
+	byNameAllowed := false
+	for {
+		t.mu.Lock()
+		var byName []*antigravityCall
+		for _, call := range t.order {
+			if call.claimed || call.foreign || call.name != name {
+				continue
+			}
+			if bridgetool.InputsEqual(json.RawMessage(call.args), input) {
+				call.claimed = true
+				t.mu.Unlock()
+				return call
+			}
+			byName = append(byName, call)
+		}
+		if byNameAllowed && len(byName) == 1 {
+			call := byName[0]
+			call.claimed = true
+			call.args = string(input)
+			t.mu.Unlock()
+			return call
+		}
+		changed := t.changed
+		t.mu.Unlock()
+		select {
+		case <-changed:
+			continue
+		case <-exact.C:
+			byNameAllowed = true
+			continue
+		case <-deadline.C:
+		case <-t.toolCtx.Done():
+		}
+		// agy never announced it: the conversation still records the call it ran.
+		id := "call_" + uuid.NewString()
+		t.declare(id, antigravity.FunctionName(name), input)
+		t.mu.Lock()
+		call := t.calls[id]
+		call.claimed = true
+		t.mu.Unlock()
+		return call
+	}
+}
+
+func (t *antigravityTurn) execute(name string, input json.RawMessage) bridgetool.Result {
+	t.toolStarted()
+	defer t.toolEnded()
+	call := t.claim(name, input)
+	tc := parallelworks.ToolCall{ID: new(call.id), Type: new("function"), Function: parallelworks.FunctionCall{Name: name, Arguments: string(input)}}
+	var outcome toolCallOutcome
+	switch {
+	case t.toolCtx.Err() != nil:
+		outcome = toolCallOutcome{text: toolErrorText(t.toolCtx, name, context.Cause(t.toolCtx)), isError: true}
+	case name == "Task":
+		outcome = t.a.executeTaskCall(withSendNowSlot(t.toolCtx, t.a), tc)
+	default:
+		outcome = t.a.executeRecovered(withSendNowSlot(t.toolCtx, t.a), tc)
+	}
+	t.mu.Lock()
+	call.outcome = &outcome
+	t.mu.Unlock()
+	result := bridgetool.Result{Text: outcome.text, IsError: outcome.isError}
+	for _, image := range outcome.images {
+		result.Images = append(result.Images, bridgetool.Image{Data: image.Data, MIME: image.Mime})
+	}
+	return result
+}
+
+// result records a call's result once agy has it, after the reply that made the call.
+func (t *antigravityTurn) result(id string, failed bool, reported string) {
+	t.mu.Lock()
+	call := t.calls[id]
+	if call == nil || call.recorded {
+		t.mu.Unlock()
+		return
+	}
+	call.recorded = true
+	outcome := toolCallOutcome{text: reported, isError: failed}
+	if call.outcome != nil {
+		outcome = *call.outcome
+	}
+	t.mu.Unlock()
+	t.appendReply(call.reply)
+	t.recordResult(call, outcome)
+	if outcome.endTurn || outcome.stopsTurn {
+		t.cut(errAntigravityToolEnded)
+	}
+}
+
+// appendReply records reply in the conversation, once, after the results of earlier replies' calls, which must follow their own reply.
+func (t *antigravityTurn) appendReply(reply *antigravityReply) {
+	t.recordEarlierResults(reply)
+	t.mu.Lock()
+	if reply.appended {
+		t.mu.Unlock()
+		return
+	}
+	reply.appended = true
+	text := reply.text.String()
+	message := parallelworks.ChatMessage{Role: "assistant", Content: text}
+	for _, call := range reply.calls {
+		message.ToolCalls = append(message.ToolCalls, parallelworks.ToolCall{ID: new(call.id), Type: new("function"), Function: parallelworks.FunctionCall{Name: call.name, Arguments: call.args}})
+	}
+	t.mu.Unlock()
+	t.a.appendMessage(message)
+	t.a.messageDisplayed(text)
+}
+
+// recordEarlierResults records the result of each call an earlier reply made that piko ran but agy hasn't reported yet.
+func (t *antigravityTurn) recordEarlierResults(reply *antigravityReply) {
+	t.mu.Lock()
+	var pending []*antigravityCall
+	for _, earlier := range t.replies {
+		if earlier == reply {
+			break
+		}
+		if !earlier.appended {
+			continue
+		}
+		for _, call := range earlier.calls {
+			if !call.recorded && call.outcome != nil {
+				call.recorded = true
+				pending = append(pending, call)
+			}
+		}
+	}
+	t.mu.Unlock()
+	for _, call := range pending {
+		t.recordResult(call, *call.outcome)
+	}
+}
+
+func (t *antigravityTurn) recordResult(call *antigravityCall, outcome toolCallOutcome) {
+	for _, notice := range outcome.hookNotices {
+		t.emit.notice("\n*" + notice + "*\n")
+	}
+	for _, warning := range outcome.warnings {
+		t.emit.warning(warning)
+	}
+	if t.shows(call.name) {
+		t.emit.toolEnd(call.name, "", call.id, outcome.text, outcome.isError, outcome.images)
+	}
+	message := parallelworks.ChatMessage{Role: "tool", Content: outcome.text, ToolCallID: new(call.id)}
+	if activation := outcome.skillActivation; activation != nil {
+		markSkillActivationMessage(&message, activation.Marker)
+		markSkillActivationName(&message, activation.Name)
+	}
+	t.a.appendMessage(message)
+}
+
+// finish records what the turn left unrecorded: a reply not yet in the conversation, and a result for each call agy never finished. broken marks a turn agy failed, not one the user stopped.
+func (t *antigravityTurn) finish(broken bool) {
+	t.mu.Lock()
+	replies := slices.Clone(t.replies)
+	t.mu.Unlock()
+	for i, reply := range replies {
+		t.mu.Lock()
+		appended, calls := reply.appended, slices.Clone(reply.calls)
+		last := i == len(replies)-1
+		if !appended && last && len(calls) == 0 && broken && reply.text.Len() > 0 {
+			text := interruptedAssistantContent(StreamResult{Content: reply.text.String()})
+			reply.text.Reset()
+			reply.text.WriteString(text)
+		}
+		empty := reply.text.Len() == 0 && len(calls) == 0
+		t.mu.Unlock()
+		if !empty {
+			t.appendReply(reply)
+		}
+		for _, call := range calls {
+			t.mu.Lock()
+			recorded := call.recorded
+			call.recorded = true
+			outcome := call.outcome
+			t.mu.Unlock()
+			if recorded {
+				continue
+			}
+			if outcome == nil {
+				outcome = &toolCallOutcome{text: toolErrorText(t.ctx, call.name, errors.New("Antigravity ended without passing on its result")), isError: true}
+			}
+			t.recordResult(call, *outcome)
+		}
+	}
+}

@@ -248,35 +248,59 @@ func installClaudeTestBinary(t *testing.T) {
 	t.Setenv(fakeclaude.LimitSummaryEnv, limitSummaryInstruction)
 }
 
-// fakeClaudeBuild builds the fake claude CLI once, as prepareFakeClaude set it up.
-var fakeClaudeBuild struct {
-	once                      sync.Once
-	goTool, workdir, dir, bin string
-	env                       []string
-	err                       error
+// fakeBuilds builds each fake CLI once, as prepareFakeBinaries set them up.
+var fakeBuilds struct {
+	goTool, workdir, dir string
+	env                  []string
+	err                  error
+	mu                   sync.Mutex
+	built                map[string]*fakeBuild
 }
 
-// prepareFakeClaude records what building the fake claude CLI needs before any test moves HOME, TMPDIR or the working directory.
-func prepareFakeClaude() (remove func()) {
-	b := &fakeClaudeBuild
+type fakeBuild struct {
+	once sync.Once
+	bin  string
+	err  error
+}
+
+// prepareFakeBinaries records what building the fake CLIs needs before any test moves HOME, TMPDIR or the working directory.
+func prepareFakeBinaries() (remove func()) {
+	b := &fakeBuilds
 	b.workdir, _ = os.Getwd()
 	b.env = os.Environ()
 	if b.goTool, _ = exec.LookPath("go"); b.goTool == "" {
 		b.goTool = "go"
 	}
-	b.dir, b.err = os.MkdirTemp("", "pw-fake-claude-")
+	b.built = map[string]*fakeBuild{}
+	b.dir, b.err = os.MkdirTemp("", "pw-fake-cli-")
 	return func() { _ = os.RemoveAll(b.dir) }
 }
 
 func fakeClaudeBinary(t *testing.T) string {
+	return fakeBinary(t, "claude", "github.com/parallelworks/piko/internal/fakeclaude/claude")
+}
+
+func fakeAgyBinary(t *testing.T) string {
+	return fakeBinary(t, "agy", "github.com/parallelworks/piko/internal/fakeagy/agy")
+}
+
+func fakeBinary(t *testing.T, name, pkg string) string {
 	t.Helper()
-	b := &fakeClaudeBuild
-	b.once.Do(func() {
+	b := &fakeBuilds
+	b.mu.Lock()
+	build := b.built[name]
+	if build == nil {
+		build = &fakeBuild{}
+		b.built[name] = build
+	}
+	b.mu.Unlock()
+	build.once.Do(func() {
 		if b.err != nil {
+			build.err = b.err
 			return
 		}
-		b.bin = filepath.Join(b.dir, "claude")
-		args := []string{"build", "-o", b.bin}
+		build.bin = filepath.Join(b.dir, name)
+		args := []string{"build", "-o", build.bin}
 		// The test binary's own flags let the build reuse the packages compiled for it.
 		if info, ok := debug.ReadBuildInfo(); ok {
 			for _, setting := range info.Settings {
@@ -285,14 +309,14 @@ func fakeClaudeBinary(t *testing.T) string {
 				}
 			}
 		}
-		cmd := exec.CommandContext(t.Context(), b.goTool, append(args, "github.com/parallelworks/piko/internal/fakeclaude/claude")...)
+		cmd := exec.CommandContext(t.Context(), b.goTool, append(args, pkg)...)
 		cmd.Dir, cmd.Env = b.workdir, b.env
 		if out, err := cmd.CombinedOutput(); err != nil {
-			b.err = fmt.Errorf("build the fake claude CLI: %w\n%s", err, out)
+			build.err = fmt.Errorf("build the fake %s CLI: %w\n%s", name, err, out)
 		}
 	})
-	if b.err != nil {
-		t.Fatal(b.err)
+	if build.err != nil {
+		t.Fatal(build.err)
 	}
-	return b.bin
+	return build.bin
 }

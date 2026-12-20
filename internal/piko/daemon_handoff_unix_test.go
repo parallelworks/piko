@@ -1843,9 +1843,9 @@ func TestUpdatedDaemonTakesOverWithTheBackendsInUse(t *testing.T) {
 		replacement string
 		backends    []string
 	}{
-		{name: "a Claude session, a build with both backends", model: serverapi.ClaudeModelPrefix + "sonnet", backends: []string{backendNative, backendClaudeCode}},
+		{name: "a Claude session, a build with every backend", model: serverapi.ClaudeModelPrefix + "sonnet", backends: []string{backendNative, backendClaudeCode, backendACP}},
 		{name: "a native session, a build with the native backend alone", model: "o:p/m", replacement: backendNative, backends: []string{backendNative}},
-		{name: "a Claude session, an older pw", model: serverapi.ClaudeModelPrefix + "sonnet", replacement: handoffTestOlderPw, backends: []string{backendNative, backendClaudeCode}},
+		{name: "a Claude session, an older pw", model: serverapi.ClaudeModelPrefix + "sonnet", replacement: handoffTestOlderPw, backends: []string{backendNative, backendClaudeCode, backendACP}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			setTestHome(t)

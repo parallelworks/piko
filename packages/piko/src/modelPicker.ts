@@ -3,7 +3,7 @@ import type { Schemas } from './apiClient'
 import { billsAllocation } from './allocations'
 import type { PwCodeApi } from './createPwCodeApi'
 import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
-import { modelLabel, useModelCatalog } from './models'
+import { modelLabel, useAntigravityCatalog, useModelCatalog } from './models'
 
 type PlatformModel = Pick<
   Schemas['ModelEntry'],
@@ -142,12 +142,13 @@ export interface PwCodeModelPicker {
   allocation: BoundSetting | null
 }
 
-/** One picker for the platform's models and the machine's Claude ones. A
- *  model picked is remembered with the allocation it bills; the Claude
- *  accounts choice opens them instead, and the refresh choice reads both
- *  lists again. Which model and allocation stand before a pick is the host's. */
+/** One picker for the platform's models and the machine's Claude and
+ *  Antigravity ones. A model picked is remembered with the allocation it
+ *  bills; the Claude accounts choice opens them instead, and the refresh
+ *  choice reads every list again. Which model and allocation stand before a
+ *  pick is the host's. */
 export function useModelPicker(
-  api: Pick<PwCodeApi, 'useClaudeModels'>,
+  api: Pick<PwCodeApi, 'useClaudeModels' | 'useAntigravityModels'>,
   {
     machine,
     sessionId,
@@ -199,6 +200,12 @@ export function useModelPicker(
     account,
     open,
   })
+  const antigravity = useAntigravityCatalog(api, {
+    machine,
+    canStart,
+    model: model.value,
+    open,
+  })
   const groups = modelGroups(
     platform.models,
     platform.providerIssues,
@@ -230,10 +237,26 @@ export function useModelPicker(
       ],
     })
   }
+  // A machine without the Antigravity CLI lists none, so the group shows only once it lists models or fails.
+  if (antigravity.models.length > 0 || antigravity.error) {
+    groups.push({
+      label: t('antigravity.models'),
+      description: antigravity.error
+        ? errorMessage(antigravity.error)
+        : antigravity.isLoading
+          ? t('antigravity.loadingModels')
+          : undefined,
+      items: antigravity.models.map(entry => ({
+        value: entry.id,
+        label: modelLabel(entry.id, entry.name),
+      })),
+    })
+  }
   const id = model.value ?? ''
   const listed =
     platform.models.find(m => m.id === model.value) ??
-    claudeModels.find(m => m.id === model.value)
+    claudeModels.find(m => m.id === model.value) ??
+    antigravity.models.find(m => m.id === model.value)
   return {
     entries: [
       ...groups,
@@ -242,12 +265,16 @@ export function useModelPicker(
     label:
       modelLabel(id, names?.[id] ?? listed?.name) ||
       words('modelPicker.select'),
-    opened: catalog.request,
+    opened: () => {
+      catalog.request()
+      antigravity.request()
+    },
     pick: value => {
       if (value === ACCOUNTS_CHOICE) {
         onAccounts()
       } else if (value === REFRESH_CHOICE) {
         catalog.refresh()
+        antigravity.refresh()
         platform.refresh()
       } else if (value) {
         remember(value, allocation.value)

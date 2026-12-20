@@ -596,6 +596,10 @@
     "waitingFor": "{when} 待機中",
     "answerInSession": "回答を待っています。セッションを開いて応答してください。"
   },
+  "antigravity": {
+    "models": "Antigravity（Google AI プラン）",
+    "loadingModels": "Antigravity モデルを読み込み中…"
+  },
   "claude": {
     "disabled": "組織により Claude Code が無効になっています。承認済みのプラットフォームモデルまたは推論エンドポイントのモデルを使用してください。",
     "notInstalled": "このエージェントホストには Claude Code がインストールされていません。/claude-code を使うには、公式インストーラーでインストールするか、piko の実行時の PATH に claude を追加してください。",

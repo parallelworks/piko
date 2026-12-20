@@ -42,6 +42,8 @@ import (
 // Agent orchestrates the agentic coding loop.
 type Agent struct {
 	claudeModels  *claudeModelCache
+	antigravityMu sync.Mutex
+	antigravity   *antigravityRuntime
 	claudeUsage   *claudeUsageCache
 	client        *parallelworks.Client
 	username      string     // authenticated platform username, resolved lazily by FetchUsername
@@ -1080,8 +1082,10 @@ func (a *Agent) Close(ctx context.Context) error {
 	var errs []error
 	for _, child := range a.liveSubagents() {
 		errs = append(errs, child.closeOwnMCP())
+		child.closeAntigravity()
 	}
 	errs = append(errs, a.closeOwnMCP())
+	a.closeAntigravity()
 	return errors.Join(errs...)
 }
 
@@ -2570,8 +2574,11 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRe
 	}
 	for {
 		run := a.runPlatformTurn
-		if runsOnClaudeCode(a.Model()) {
+		switch {
+		case runsOnClaudeCode(a.Model()):
 			run = a.runClaudeTurn
+		case runsOnAntigravity(a.Model()):
+			run = a.runAntigravityTurn
 		}
 		text, err := run(ctx, userPrompt, pastes, emit, images)
 		if handoff, ok := errors.AsType[*waitHandoff](err); ok {
@@ -2966,7 +2973,7 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 			}
 			if errors.Is(result.Err, errMovedDuringWait) {
 				a.iterations = work.retryStep()
-				if runsOnClaudeCode(a.Model()) {
+				if runsExternally(a.Model()) {
 					acceptUserMessage()
 					a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: systemReminder(switchedModelReminder)})
 					return "", errSwitchedRuntime
@@ -3872,6 +3879,15 @@ func (a *Agent) effortsFor(model string) []string {
 		cache.mu.Lock()
 		defer cache.mu.Unlock()
 		for _, entry := range cache.models {
+			if entry.ID == model {
+				return slices.Clone(entry.ReasoningEfforts)
+			}
+		}
+		return nil
+	}
+	if runsOnAntigravity(model) {
+		models, _ := antigravityModels.cached()
+		for _, entry := range models {
 			if entry.ID == model {
 				return slices.Clone(entry.ReasoningEfforts)
 			}
@@ -4938,7 +4954,7 @@ func (a *Agent) UsageTokens() (input, output int64) {
 // ensureModelMetadata resolves per-model pricing and capabilities once per
 // session; non-fatal — models without a rate contribute no cost.
 func (a *Agent) ensureModelMetadata(ctx context.Context) {
-	if runsOnClaudeCode(a.Model()) {
+	if runsExternally(a.Model()) {
 		return
 	}
 	a.modelMetadataMu.RLock()
@@ -5042,9 +5058,9 @@ func (a *Agent) SetModelCatalog(models []parallelworks.ModelEntry) {
 	// between an outside read and the writes below would pin the old model's
 	// window durably, since modelMetadataLoaded=true suppresses the re-resolve.
 	model := a.Model()
-	// The platform catalog never lists Claude subscription models; their windows come from Claude Code.
+	// The platform catalog never lists Claude Code or Antigravity models; their windows come from those programs.
 	for id, window := range a.contextWindows {
-		if runsOnClaudeCode(id) {
+		if runsExternally(id) {
 			contextWindows[id] = window
 		}
 	}

@@ -31,6 +31,10 @@ Run `piko agents` to browse sessions or `piko --resume` to resume one.
 Use `--context` to select a saved ACTIVATE sign-in shared with `pw`.
 The standalone command does not require `pw`. For `attach` and `pod`, use `pw piko`.
 
+Besides ACTIVATE's models, a session can run on [inference servers](docs/inference-servers.md) you
+configure, a Claude subscription through Claude Code (`--backend claude-code`), or a
+[Google AI plan through Antigravity](docs/antigravity.md) (`--backend acp`).
+
 ## Run from source
 
 ```sh

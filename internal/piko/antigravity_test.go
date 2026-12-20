@@ -1,0 +1,559 @@
+package piko
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/backend"
+	"github.com/parallelworks/piko/internal/fakeagy"
+	"github.com/parallelworks/piko/internal/testwait"
+	"github.com/parallelworks/piko/serverapi"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
+)
+
+// installAgyTestBinary puts the fake agy on PATH, running script, and returns the log it writes.
+func installAgyTestBinary(t *testing.T, script fakeagy.Script) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "agy"), []byte("#!/bin/sh\nexec '"+strings.ReplaceAll(fakeAgyBinary(t), "'", "'\\''")+"' \"$@\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scriptPath, logPath := filepath.Join(dir, "script.json"), filepath.Join(dir, "log.jsonl")
+	if err := os.WriteFile(scriptPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv(fakeagy.ScriptEnv, scriptPath)
+	t.Setenv(fakeagy.LogEnv, logPath)
+	return logPath
+}
+
+func agyLog(t *testing.T, path string) []fakeagy.Entry {
+	t.Helper()
+	entries, err := fakeagy.ReadLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return entries
+}
+
+func agyEntries(entries []fakeagy.Entry, method string) []fakeagy.Entry {
+	return slices.DeleteFunc(slices.Clone(entries), func(e fakeagy.Entry) bool { return e.Method != method })
+}
+
+// agyTurnSessions are the conversations a session's turns started, leaving out those naming the session started without tools.
+func agyTurnSessions(entries []fakeagy.Entry) []fakeagy.Entry {
+	return slices.DeleteFunc(agyEntries(entries, "session/new"), func(e fakeagy.Entry) bool { return !strings.Contains(e.System, antigravityToolInstructions) })
+}
+
+// agyTurnPrompts are the prompts of conversations that turns started or forked, leaving out those naming the session.
+func agyTurnPrompts(entries []fakeagy.Entry) []fakeagy.Entry {
+	turns := map[string]bool{}
+	for _, e := range entries {
+		if (e.Method == "session/new" || e.Method == "session/fork") && strings.Contains(e.System, antigravityToolInstructions) {
+			turns[e.Session] = true
+		}
+	}
+	return slices.DeleteFunc(agyEntries(entries, "session/prompt"), func(e fakeagy.Entry) bool { return !turns[e.Session] })
+}
+
+const antigravityTestModel = serverapi.AntigravityModelPrefix + "fake-flash"
+
+func newAntigravitySession(t *testing.T, rig *clientTestRig, mode string) *liveSession {
+	t.Helper()
+	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: antigravityTestModel, PermissionMode: mode}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ls
+}
+
+func runAntigravityTurn(t *testing.T, ls *liveSession, prompt string) []AgentStreamEvent {
+	t.Helper()
+	var events []AgentStreamEvent
+	for event := range ls.agent.RunTurnStreaming(t.Context(), prompt) {
+		if e, ok := event.(AgentStreamEvent); ok {
+			events = append(events, e)
+		}
+	}
+	return events
+}
+
+func turnError(events []AgentStreamEvent) string {
+	for _, event := range events {
+		if event.Type == "error" {
+			return event.Content
+		}
+	}
+	return ""
+}
+
+func TestAntigravityTurnRunsPikoToolsAndRecordsTheConversation(t *testing.T) {
+	log := installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "read the notes", Steps: []fakeagy.Step{
+		{Say: "Reading them."},
+		{Call: "ReadFile", Args: json.RawMessage(`{"path":"notes.txt"}`)},
+		{Say: "The word is pelican."},
+	}}}})
+	rig := newClientTestRig(t)
+	if err := os.WriteFile(filepath.Join(rig.ws, "notes.txt"), []byte("the secret word is pelican\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ls := newAntigravitySession(t, rig, "accept-edits")
+	if msg := turnError(runAntigravityTurn(t, ls, "please read the notes")); msg != "" {
+		t.Fatalf("turn failed: %s", msg)
+	}
+	messages := nonSystemMessages(ls.agent.snapshotMessages())
+	roles := make([]string, 0, len(messages))
+	for _, m := range messages {
+		roles = append(roles, m.Role)
+	}
+	if !slices.Equal(roles, []string{"user", "assistant", "tool", "assistant"}) {
+		t.Fatalf("roles = %v, messages = %+v", roles, messages)
+	}
+	if calls := messages[1].ToolCalls; len(calls) != 1 || calls[0].Function.Name != "ReadFile" || contentText(messages[1].Content) != "Reading them." {
+		t.Fatalf("assistant = %+v", messages[1])
+	}
+	if !strings.Contains(contentText(messages[2].Content), "pelican") || *messages[2].ToolCallID != *messages[1].ToolCalls[0].ID {
+		t.Fatalf("tool result = %+v", messages[2])
+	}
+	if contentText(messages[3].Content) != "The word is pelican." {
+		t.Fatalf("reply = %+v", messages[3])
+	}
+	entries := agyLog(t, log)
+	// Naming the session asks agy too, in a tool-less folder of its own.
+	if len(agyTurnSessions(entries)) != 1 {
+		t.Fatalf("new sessions = %+v", agyEntries(entries, "session/new"))
+	}
+	if sets := agyEntries(entries, "session/set_config_option"); !slices.ContainsFunc(sets, func(e fakeagy.Entry) bool { return e.Option == "model" && e.Value == "fake-flash" }) {
+		t.Fatalf("the session's model was not chosen: %+v", sets)
+	}
+	if tools := agyEntries(entries, "tool"); len(tools) != 1 || !strings.Contains(tools[0].Result, "pelican") {
+		t.Fatalf("tool calls = %+v", tools)
+	}
+	if ls.agent.antigravityPlan() != "Fake AI Ultra" {
+		t.Fatalf("plan = %q", ls.agent.antigravityPlan())
+	}
+}
+
+func TestAntigravityPolicyDecidesItsToolCalls(t *testing.T) {
+	log := installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "write it", Steps: []fakeagy.Step{
+		{Call: "WriteFile", Args: json.RawMessage(`{"path":"out.txt","content":"x"}`)},
+		{Say: "tried"},
+	}}}})
+	rig := newClientTestRig(t)
+	ls := newAntigravitySession(t, rig, "read-only")
+	runAntigravityTurn(t, ls, "write it")
+	if _, err := os.Stat(filepath.Join(rig.ws, "out.txt")); err == nil {
+		t.Fatal("a read-only session wrote a file for Antigravity")
+	}
+	tools := agyEntries(agyLog(t, log), "tool")
+	if len(tools) != 1 || tools[0].Result == "" {
+		t.Fatalf("tool calls = %+v", tools)
+	}
+	messages := nonSystemMessages(ls.agent.snapshotMessages())
+	if !slices.ContainsFunc(messages, func(m parallelworks.ChatMessage) bool { return m.Role == "tool" }) {
+		t.Fatalf("the refused call has no result: %+v", messages)
+	}
+}
+
+func TestAntigravityContinuesItsConversationAndCheckpointsEachTurn(t *testing.T) {
+	log := installAgyTestBinary(t, fakeagy.Script{})
+	ls := newAntigravitySession(t, newClientTestRig(t), "accept-edits")
+	runAntigravityTurn(t, ls, "first")
+	runAntigravityTurn(t, ls, "second")
+	entries := agyLog(t, log)
+	prompts := agyTurnPrompts(entries)
+	if len(agyTurnSessions(entries)) != 1 || len(prompts) != 2 || prompts[0].Session != prompts[1].Session {
+		t.Fatalf("entries = %+v", entries)
+	}
+	if prompts[1].Prompt != "second" {
+		t.Fatalf("the second prompt repeated history: %q", prompts[1].Prompt)
+	}
+	if forks := agyEntries(entries, "session/fork"); len(forks) != 2 || forks[0].From != prompts[0].Session {
+		t.Fatalf("checkpoints = %+v", forks)
+	}
+}
+
+func TestAntigravityCatchesUpOnAnotherModelsTurn(t *testing.T) {
+	log := installAgyTestBinary(t, fakeagy.Script{})
+	rig := newClientTestRig(t)
+	ls := newAntigravitySession(t, rig, "accept-edits")
+	runAntigravityTurn(t, ls, "first")
+	if err := ls.applySettings(t.Context(), serverapi.SessionSettingsPatch{Model: new("owner:provider/model")}, false); err != nil {
+		t.Fatal(err)
+	}
+	if msg := turnError(runAntigravityTurn(t, ls, "on the platform")); msg != "" {
+		t.Fatalf("native turn failed: %s", msg)
+	}
+	if err := ls.applySettings(t.Context(), serverapi.SessionSettingsPatch{Model: new(antigravityTestModel)}, false); err != nil {
+		t.Fatal(err)
+	}
+	runAntigravityTurn(t, ls, "back again")
+	prompts := agyTurnPrompts(agyLog(t, log))
+	if len(prompts) != 2 || prompts[0].Session != prompts[1].Session {
+		t.Fatalf("prompts = %+v", prompts)
+	}
+	last := prompts[1].Prompt
+	if !strings.Contains(last, "<conversation>") || !strings.Contains(last, "on the platform") || !strings.Contains(last, "answer") || !strings.HasSuffix(last, "back again") {
+		t.Fatalf("the platform turn was not passed on: %q", last)
+	}
+}
+
+func TestAntigravityRewindContinuesFromTheTurnsCheckpoint(t *testing.T) {
+	log := installAgyTestBinary(t, fakeagy.Script{})
+	ls := newAntigravitySession(t, newClientTestRig(t), "accept-edits")
+	runAntigravityTurn(t, ls, "first")
+	afterFirst := ls.agent.snapshotMessages()
+	runAntigravityTurn(t, ls, "second")
+	ls.agent.SetMessages(afterFirst, nil)
+	runAntigravityTurn(t, ls, "instead")
+	entries := agyLog(t, log)
+	forks := agyEntries(entries, "session/fork")
+	prompts := agyTurnPrompts(entries)
+	if len(forks) < 3 || len(prompts) != 3 {
+		t.Fatalf("entries = %+v", entries)
+	}
+	firstCheckpoint := forks[0].Session
+	rewound := slices.IndexFunc(forks, func(e fakeagy.Entry) bool { return e.From == firstCheckpoint })
+	if rewound < 0 || prompts[2].Session != forks[rewound].Session || prompts[2].Prompt != "instead" {
+		t.Fatalf("the rewound turn did not continue from the first checkpoint: forks=%+v prompts=%+v", forks, prompts)
+	}
+}
+
+func TestAntigravityInterruptedTurnContinuesFromTheCheckpointBeforeIt(t *testing.T) {
+	log := installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "hold on", Steps: []fakeagy.Step{{Say: "partial"}, {Wait: true}}}}})
+	ls := newAntigravitySession(t, newClientTestRig(t), "accept-edits")
+	runAntigravityTurn(t, ls, "first")
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range ls.agent.RunTurnStreaming(ctx, "hold on") {
+		}
+	}()
+	testwait.Within(t, 10*time.Second, "agy to start the held turn", func() bool {
+		return len(agyTurnPrompts(agyLog(t, log))) == 2
+	})
+	cancel()
+	<-done
+	runAntigravityTurn(t, ls, "after")
+	entries := agyLog(t, log)
+	if len(agyEntries(entries, "session/cancel")) != 1 {
+		t.Fatalf("the interrupted turn was not cancelled: %+v", entries)
+	}
+	forks := agyEntries(entries, "session/fork")
+	prompts := agyTurnPrompts(entries)
+	last := prompts[len(prompts)-1]
+	from := slices.IndexFunc(forks, func(e fakeagy.Entry) bool { return e.Session == last.Session })
+	if from < 0 || forks[from].From != forks[0].Session || !strings.Contains(last.Prompt, "partial") || !strings.HasSuffix(last.Prompt, "after") {
+		t.Fatalf("the turn after the interruption: forks=%+v last=%+v", forks, last)
+	}
+}
+
+func TestAntigravityModelSwitchKeepsTheConversation(t *testing.T) {
+	log := installAgyTestBinary(t, fakeagy.Script{})
+	ls := newAntigravitySession(t, newClientTestRig(t), "accept-edits")
+	runAntigravityTurn(t, ls, "first")
+	if err := ls.applySettings(t.Context(), serverapi.SessionSettingsPatch{Model: new(serverapi.AntigravityModelPrefix + "fake-pro")}, false); err != nil {
+		t.Fatal(err)
+	}
+	runAntigravityTurn(t, ls, "second")
+	entries := agyLog(t, log)
+	prompts := agyTurnPrompts(entries)
+	if len(agyTurnSessions(entries)) != 1 || prompts[0].Session != prompts[1].Session {
+		t.Fatalf("entries = %+v", entries)
+	}
+	if !slices.ContainsFunc(agyEntries(entries, "session/set_config_option"), func(e fakeagy.Entry) bool {
+		return e.Session == prompts[1].Session && e.Option == "model" && e.Value == "fake-pro"
+	}) {
+		t.Fatalf("the model did not change in place: %+v", entries)
+	}
+}
+
+func TestAntigravityDaemonRestartResumesTheConversation(t *testing.T) {
+	log := installAgyTestBinary(t, fakeagy.Script{})
+	rig := newClientTestRig(t)
+	ls := newAntigravitySession(t, rig, "accept-edits")
+	id := ls.id
+	runAntigravityTurn(t, ls, "first")
+	rig.server.shutdownAll("other")
+	s := newAppServer(t.Context(), rig.sdk, "test")
+	defer s.shutdownAll("other")
+	resumed, err := s.createSession(id, serverapi.CreateSessionRequest{Workspace: rig.ws}, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runAntigravityTurn(t, resumed, "second")
+	entries := agyLog(t, log)
+	prompts := agyTurnPrompts(entries)
+	resumes := agyEntries(entries, "session/resume")
+	if len(prompts) != 2 || len(resumes) != 1 || resumes[0].Session != prompts[0].Session || prompts[1].Session != prompts[0].Session || prompts[1].Prompt != "second" {
+		t.Fatalf("entries = %+v", entries)
+	}
+}
+
+func TestAntigravitySignedOutAsksToSignIn(t *testing.T) {
+	installAgyTestBinary(t, fakeagy.Script{})
+	t.Setenv(fakeagy.SignedOutEnv, "1")
+	ls := newAntigravitySession(t, newClientTestRig(t), "accept-edits")
+	_, err := ls.agent.runTurn(t.Context(), "hello", nil, turnEmitter{}, nil)
+	if !backend.IsSignInRequired(err) || !strings.Contains(err.Error(), "agy login") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestAntigravityDigestsNameEachPrefix(t *testing.T) {
+	messages := []parallelworks.ChatMessage{{Role: "system", Content: "s"}, {Role: "user", Content: "a"}, {Role: "assistant", Content: "b"}}
+	digests := antigravityDigests(messages)
+	if len(digests) != 4 || digests[0] != digests[1] || digests[1] == digests[2] || digests[2] == digests[3] {
+		t.Fatalf("digests = %v", digests)
+	}
+	if again := antigravityDigests(messages[:2]); !slices.Equal(again, digests[:3]) {
+		t.Fatalf("a prefix's digests differ: %v %v", again, digests[:3])
+	}
+}
+
+func TestAntigravityArgsLeaveOutAgysSummary(t *testing.T) {
+	if got := antigravityArgs(json.RawMessage(`{"path":"a","toolSummary":"Read a"}`)); got != `{"path":"a"}` {
+		t.Fatalf("args = %s", got)
+	}
+}
+
+func TestAntigravityMissedCapsLongParts(t *testing.T) {
+	text := antigravityMissed([]parallelworks.ChatMessage{{Role: "tool", Content: strings.Repeat("x", antigravityMissedLimit+10), ToolCallID: new("c1")}})
+	if !strings.Contains(text, "[10 more bytes left out]") || !strings.Contains(text, `<tool_result id="c1">`) {
+		t.Fatalf("missed = %s", fmt.Sprint(len(text)))
+	}
+}
+
+func TestAntigravityModelsRouteListsNoneWithoutAgy(t *testing.T) {
+	_, srv := newTestServer(t)
+	t.Setenv("PATH", t.TempDir())
+	models := getJSON[[]parallelworks.ModelEntry](t, srv.URL+"/v1/antigravity/models?refresh=true")
+	if models == nil || len(models) != 0 {
+		t.Fatalf("models = %#v", models)
+	}
+}
+
+func TestAntigravityModelsRouteAsksToSignIn(t *testing.T) {
+	_, srv := newTestServer(t)
+	installAgyTestBinary(t, fakeagy.Script{})
+	t.Setenv(fakeagy.SignedOutEnv, "1")
+	status, body := do(t, http.MethodGet, srv.URL+"/v1/antigravity/models?refresh=true", nil)
+	if status != http.StatusConflict || !strings.Contains(string(body), `"code":"antigravity_sign_in_required"`) {
+		t.Fatalf("status = %d, body = %s", status, body)
+	}
+}
+
+func TestAntigravityModelsRouteListsTheAccountsModels(t *testing.T) {
+	_, srv := newTestServer(t)
+	installAgyTestBinary(t, fakeagy.Script{})
+	models := getJSON[[]parallelworks.ModelEntry](t, srv.URL+"/v1/antigravity/models?refresh=true")
+	ids := make([]string, 0, len(models))
+	for _, model := range models {
+		ids = append(ids, model.ID)
+		if !slices.Equal(model.ReasoningEfforts, []string{"low", "high"}) {
+			t.Fatalf("efforts of %s = %v", model.ID, model.ReasoningEfforts)
+		}
+	}
+	if !slices.Equal(ids, []string{serverapi.AntigravityModelPrefix + "fake-pro", serverapi.AntigravityModelPrefix + "fake-flash"}) {
+		t.Fatalf("models = %v", ids)
+	}
+}
+
+func TestAntigravitySubagentRunsInItsOwnFolderUnderTheSession(t *testing.T) {
+	log := installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{
+		{When: "delegate it", Steps: []fakeagy.Step{
+			{Call: "Task", Args: json.RawMessage(`{"description":"sub","prompt":"the subtask","background":false}`)},
+			{Say: "delegated"},
+		}},
+		{When: "the subtask", Steps: []fakeagy.Step{{Say: "subtask finished"}}},
+	}})
+	ls := newAntigravitySession(t, newClientTestRig(t), "accept-edits")
+	if msg := turnError(runAntigravityTurn(t, ls, "delegate it")); msg != "" {
+		t.Fatalf("turn failed: %s", msg)
+	}
+	tools := agyEntries(agyLog(t, log), "tool")
+	if len(tools) != 1 || !strings.Contains(tools[0].Result, "subtask finished") {
+		t.Fatalf("Task result = %+v", tools)
+	}
+	if prompts := agyTurnPrompts(agyLog(t, log)); len(prompts) != 2 || prompts[0].Session == prompts[1].Session {
+		t.Fatalf("the subagent did not run its own conversation: %+v", prompts)
+	}
+	subagents, err := appdirs.StatePath("antigravity", "sessions", ls.id, "subagents")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := os.ReadDir(subagents); err != nil || len(entries) != 1 {
+		t.Fatalf("subagent folders = %v, %v", entries, err)
+	}
+	for _, child := range ls.agent.liveSubagents() {
+		child.antigravityMu.Lock()
+		rt := child.antigravity
+		child.antigravityMu.Unlock()
+		if rt != nil && rt.running() {
+			t.Fatal("the subagent's agy kept running after its turn")
+		}
+	}
+	if err := removeSessionAttachments(ls.id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(subagents); !os.IsNotExist(err) {
+		t.Fatalf("deleting the session left its subagents' folders: %v", err)
+	}
+}
+
+func TestAntigravityModelsRouteRefusesARemoteCallerWithRemoteStartOff(t *testing.T) {
+	_, srv := newTestServer(t)
+	installAgyTestBinary(t, fakeagy.Script{})
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/v1/antigravity/models", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-PW-User", "remote")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 400 {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+}
+
+func TestAntigravityInterruptedTurnEndsWithItsCancellation(t *testing.T) {
+	log := installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "hold on", Steps: []fakeagy.Step{{Say: "partial"}, {Wait: true}}}}})
+	ls := newAntigravitySession(t, newClientTestRig(t), "accept-edits")
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		_, err := ls.agent.runTurn(ctx, "hold on", nil, turnEmitter{}, nil)
+		done <- err
+	}()
+	testwait.Within(t, 10*time.Second, "agy to start the held turn", func() bool {
+		return len(agyTurnPrompts(agyLog(t, log))) == 1
+	})
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
+	}
+	if prompts := agyTurnPrompts(agyLog(t, log)); len(prompts) != 1 {
+		t.Fatalf("the cancelled turn went on: %+v", prompts)
+	}
+}
+
+func TestAntigravitySendNowBeforeAgyStartsCarriesTheMessages(t *testing.T) {
+	log := installAgyTestBinary(t, fakeagy.Script{})
+	ls := newAntigravitySession(t, newClientTestRig(t), "accept-edits")
+	a := ls.agent
+	a.queueUserNote(userNote{text: "also this"})
+	a.SendNow()
+	ctx, work := a.withTurnWork(t.Context())
+	first := parallelworks.ChatMessage{Role: "user", Content: "first"}
+	if _, again, err := a.runAntigravityExchange(ctx, work, &first, turnEmitter{}); err != nil || !again {
+		t.Fatalf("again = %t, err = %v", again, err)
+	}
+	if prompts := agyTurnPrompts(agyLog(t, log)); len(prompts) != 0 {
+		t.Fatalf("agy started the reply send now replaced: %+v", prompts)
+	}
+	if _, again, err := a.runAntigravityExchange(ctx, work, nil, turnEmitter{}); err != nil || again {
+		t.Fatalf("again = %t, err = %v", again, err)
+	}
+	prompts := agyTurnPrompts(agyLog(t, log))
+	if len(prompts) != 1 || !strings.Contains(prompts[0].Prompt, "first") || !strings.Contains(prompts[0].Prompt, "also this") {
+		t.Fatalf("prompts = %+v", prompts)
+	}
+}
+
+func TestAntigravitySendNowLeavesARunningToolCallToItsOwnHandling(t *testing.T) {
+	log := installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "run it", Steps: []fakeagy.Step{
+		{Call: "Bash", Args: json.RawMessage(`{"command":"touch started && while [ ! -f gate ]; do sleep 0.05; done && echo finished","description":"wait for the gate"}`)},
+		{Say: "ran"},
+	}}}})
+	rig := newClientTestRig(t)
+	ls := newAntigravitySession(t, rig, "bypass-permissions")
+	events := ls.agent.RunTurnStreaming(t.Context(), "run it")
+	testwait.Within(t, 10*time.Second, "the call to start", func() bool {
+		_, err := os.Stat(filepath.Join(rig.ws, "started"))
+		return err == nil
+	})
+	if _, delivered := ls.agent.Steer("also this"); !delivered {
+		t.Fatal("the running turn didn't take the direction")
+	}
+	ls.agent.SendNow()
+	if err := os.WriteFile(filepath.Join(rig.ws, "gate"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for range events {
+	}
+	var result string
+	for _, m := range ls.agent.snapshotMessages() {
+		if m.Role == "tool" {
+			result = contentText(m.Content)
+		}
+	}
+	if strings.Contains(result, "canceled") || !(strings.Contains(result, "finished") || strings.Contains(result, "Still running")) {
+		t.Fatalf("the running call was cut: %q", result)
+	}
+	prompts := agyTurnPrompts(agyLog(t, log))
+	if len(prompts) < 2 || !strings.Contains(prompts[len(prompts)-1].Prompt, "also this") {
+		t.Fatalf("the message didn't follow the call: %+v", prompts)
+	}
+}
+
+func TestAntigravityRecordsACallAgyNeverAnnounced(t *testing.T) {
+	installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "read quietly", Steps: []fakeagy.Step{
+		{Call: "ReadFile", Args: json.RawMessage(`{"path":"notes.txt"}`), Unannounced: true},
+		{Say: "read"},
+	}}}})
+	rig := newClientTestRig(t)
+	if err := os.WriteFile(filepath.Join(rig.ws, "notes.txt"), []byte("quiet words\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ls := newAntigravitySession(t, rig, "accept-edits")
+	if msg := turnError(runAntigravityTurn(t, ls, "read quietly")); msg != "" {
+		t.Fatalf("turn failed: %s", msg)
+	}
+	messages := nonSystemMessages(ls.agent.snapshotMessages())
+	i := slices.IndexFunc(messages, func(m parallelworks.ChatMessage) bool {
+		return len(m.ToolCalls) == 1 && m.ToolCalls[0].Function.Name == "ReadFile"
+	})
+	if i < 0 || i+1 >= len(messages) || messages[i+1].Role != "tool" || !strings.Contains(contentText(messages[i+1].Content), "quiet words") {
+		t.Fatalf("messages = %+v", messages)
+	}
+}
+
+func TestAntigravityContentNotesAnImageAgyCantTake(t *testing.T) {
+	content := []map[string]any{
+		{"type": "text", "text": "look"},
+		{"type": "image_url", "image_url": map[string]string{"url": "data:image/png;base64,AAAA"}},
+	}
+	blocks, err := antigravityContent(content, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(blocks) != 2 || blocks[1].Text == nil || blocks[1].Text.Text != antigravityImageOmitted || blocks[1].Image != nil {
+		t.Fatalf("blocks = %+v", blocks)
+	}
+	blocks, err = antigravityContent(content, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(blocks) != 2 || blocks[1].Image == nil || blocks[1].Image.MimeType != "image/png" {
+		t.Fatalf("blocks = %+v", blocks)
+	}
+}

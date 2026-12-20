@@ -155,21 +155,3 @@ func refusesHookURL(event Event, endpoint string) bool {
 	}
 	return false
 }
-
-// bypassProxy keeps Claude Code's requests to PW's loopback host off any proxy, which can't reach it.
-func bypassProxy(environment []string, host string) []string {
-	exclusions := []string{}
-	for _, name := range []string{"NO_PROXY", "no_proxy"} {
-		value := ""
-		for _, entry := range environment {
-			if existing, found := strings.CutPrefix(entry, name+"="); found {
-				value = existing
-			}
-		}
-		if value != "" && !slices.Contains(exclusions, value) {
-			exclusions = append(exclusions, value)
-		}
-	}
-	merged := strings.Join(append(exclusions, host), ",")
-	return append(environment, "NO_PROXY="+merged, "no_proxy="+merged)
-}
