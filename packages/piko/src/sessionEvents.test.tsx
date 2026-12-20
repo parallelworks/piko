@@ -451,6 +451,48 @@ describe('useMachines', () => {
     feed.unmount()
     expect(statuses()).toEqual(['unreachable', 'unreachable'])
   })
+
+  // As the reader switches between two sessions on one machine.
+  it('draws nothing again as feeds to a machine the listing shows connected open and close', async () => {
+    const { client } = fakeApi(() => ({
+      body: {
+        machines: [
+          { ...lostMachine, id: 'm1', name: 'mbp', status: 'connected' },
+        ],
+        sessions: [],
+      },
+    }))
+    const api = createPwCodeApi(client, { openSocket: openFakeSocket })
+    const cache = new Map()
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <SWRConfig value={{ provider: () => cache }}>{children}</SWRConfig>
+    )
+    let renders = 0
+    const machines = renderHook(
+      () => {
+        renders++
+        return api.useMachines()
+      },
+      { wrapper }
+    )
+    await waitFor(() => expect(machines.result.current).toHaveLength(1))
+    const drawn = renders
+    const shown = machines.result.current
+
+    const feed = renderHook(() =>
+      api.useSessionEvents(
+        'm1',
+        's1',
+        () => 0,
+        () => {}
+      )
+    )
+    act(() => last().open())
+    feed.unmount()
+
+    expect(renders).toBe(drawn)
+    expect(machines.result.current).toBe(shown)
+  })
 })
 
 describe('reachedByFeed', () => {
