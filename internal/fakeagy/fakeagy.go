@@ -50,6 +50,10 @@ type Step struct {
 	Args json.RawMessage `json:"args,omitempty"`
 	// Unannounced skips the tool_call update a call normally comes with.
 	Unannounced bool `json:"unannounced,omitempty"`
+	// Batch announces these calls together, as the calls of one reply, then makes them one after another.
+	Batch []Step `json:"batch,omitempty"`
+	// Refuse, in a batch, reports the announced call failed with this text without making it, as agy answers a call it rejects.
+	Refuse string `json:"refuse,omitempty"`
 	// Own announces a tool of agy's own by this name, already completed with OwnResult, as one tool_call update and no other.
 	Own       string `json:"own,omitempty"`
 	OwnResult string `json:"ownResult,omitempty"`
@@ -332,11 +336,34 @@ func (f *fake) Prompt(ctx context.Context, req acp.PromptRequest) (acp.PromptRes
 			update(acp.SessionUpdate{ToolCall: &acp.SessionUpdateToolCall{SessionUpdate: "tool_call", ToolCallId: acp.ToolCallId(fmt.Sprintf("own_%s_%d", id, n)), Name: &step.Own, Title: step.Own,
 				Kind: acp.ToolKindOther, Status: acp.ToolCallStatusCompleted, RawInput: json.RawMessage(`{}`), Content: []acp.ToolCallContent{acp.ToolContent(acp.TextBlock(step.OwnResult))}}})
 		case step.Call != "":
-			result, err := f.call(turnCtx, id, n, step, update)
-			if err != nil {
+			callID := acp.ToolCallId(fmt.Sprintf("call_%s_%d", id, n))
+			if !step.Unannounced {
+				announce(callID, step, update)
+			}
+			if err := f.call(turnCtx, id, callID, step, update); err != nil {
 				return acp.PromptResponse{}, err
 			}
-			f.log(Entry{Method: "tool", Session: id, Value: step.Call, Result: result})
+		case len(step.Batch) > 0:
+			ids := make([]acp.ToolCallId, len(step.Batch))
+			for i, call := range step.Batch {
+				ids[i] = acp.ToolCallId(fmt.Sprintf("call_%s_%d_%d", id, n, i))
+				if !call.Unannounced {
+					announce(ids[i], call, update)
+				}
+			}
+			for i, call := range step.Batch {
+				if call.Refuse != "" {
+					update(acp.SessionUpdate{ToolCallUpdate: &acp.SessionToolCallUpdate{SessionUpdate: "tool_call_update", ToolCallId: ids[i],
+						Status: acp.PatchSet(acp.ToolCallStatusFailed), Content: acp.PatchSet([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock(call.Refuse))})}})
+					continue
+				}
+				if err := f.call(turnCtx, id, ids[i], call, update); err != nil {
+					return acp.PromptResponse{}, err
+				}
+				if turnCtx.Err() != nil {
+					break
+				}
+			}
 		case step.Wait:
 			<-turnCtx.Done()
 		case step.Fail != "":
@@ -374,8 +401,31 @@ func (f *fake) steps(message string) ([]Step, error) {
 	return []Step{{Say: "ok"}}, nil
 }
 
-// call runs one of piko's tools over the MCP server piko configured, announcing it as agy does.
-func (f *fake) call(ctx context.Context, sessionID string, n int, step Step, update func(acp.SessionUpdate)) (string, error) {
+// announce reports a call as agy does before it makes it, with the summary agy adds to its arguments.
+func announce(callID acp.ToolCallId, step Step, update func(acp.SessionUpdate)) {
+	function := antigravity.FunctionName(step.Call)
+	args := step.Args
+	if len(args) == 0 {
+		args = json.RawMessage(`{}`)
+	}
+	var announced map[string]any
+	_ = json.Unmarshal(args, &announced)
+	announced["toolSummary"] = "Run " + step.Call
+	raw, _ := json.Marshal(announced)
+	update(acp.SessionUpdate{ToolCall: &acp.SessionUpdateToolCall{SessionUpdate: "tool_call", ToolCallId: callID, Name: &function, Title: "Run " + function, Kind: acp.ToolKindOther, Status: acp.ToolCallStatusInProgress, RawInput: raw}})
+}
+
+// call runs one of piko's tools over the MCP server piko configured, reporting its result as agy does, and logs it.
+func (f *fake) call(ctx context.Context, sessionID string, callID acp.ToolCallId, step Step, update func(acp.SessionUpdate)) error {
+	result, err := f.run(ctx, callID, step, update)
+	if err != nil {
+		return err
+	}
+	f.log(Entry{Method: "tool", Session: sessionID, Value: step.Call, Result: result})
+	return nil
+}
+
+func (f *fake) run(ctx context.Context, callID acp.ToolCallId, step Step, update func(acp.SessionUpdate)) (string, error) {
 	var config struct {
 		MCPServers map[string]struct {
 			ServerURL string            `json:"serverUrl"`
@@ -394,17 +444,9 @@ func (f *fake) call(ctx context.Context, sessionID string, n int, step Step, upd
 		return "", errors.New("piko configured no tool server")
 	}
 	function := antigravity.FunctionName(step.Call)
-	callID := acp.ToolCallId(fmt.Sprintf("call_%s_%d", sessionID, n))
 	args := step.Args
 	if len(args) == 0 {
 		args = json.RawMessage(`{}`)
-	}
-	var announced map[string]any
-	_ = json.Unmarshal(args, &announced)
-	announced["toolSummary"] = "Run " + step.Call
-	raw, _ := json.Marshal(announced)
-	if !step.Unannounced {
-		update(acp.SessionUpdate{ToolCall: &acp.SessionUpdateToolCall{SessionUpdate: "tool_call", ToolCallId: callID, Name: &function, Title: "Run " + function, Kind: acp.ToolKindOther, Status: acp.ToolCallStatusInProgress, RawInput: raw}})
 	}
 	client := mcp.NewClient(&mcp.Implementation{Name: "fake-agy", Version: "0"}, nil)
 	transport := &mcp.StreamableClientTransport{Endpoint: server.ServerURL, HTTPClient: &http.Client{Transport: headerTransport(server.Headers)}, MaxRetries: -1}

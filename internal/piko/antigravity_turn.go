@@ -107,7 +107,7 @@ func (a *Agent) runAntigravityTurn(ctx context.Context, prompt string, pastes []
 			emit.notice(stepLimitNotice(a.maxTurns))
 			return output.String(), nil
 		}
-		text, again, err := a.runAntigravityExchange(ctx, work, userMessage, emit)
+		text, again, ended, err := a.runAntigravityExchange(ctx, work, userMessage, emit)
 		a.iterations = work.stepCount()
 		output.WriteString(text)
 		if err != nil {
@@ -117,18 +117,19 @@ func (a *Agent) runAntigravityTurn(ctx context.Context, prompt string, pastes []
 			return output.String(), err
 		}
 		userMessage = nil
-		if again || a.continueAfterStopHook(ctx, emit, text) {
+		// A turn a call or hook ended ends there, as the native loop's does, without a Stop hook taking it up again.
+		if again || !ended && a.continueAfterStopHook(ctx, emit, text) {
 			continue
 		}
 		return output.String(), nil
 	}
 }
 
-// runAntigravityExchange runs one prompt in agy, in the conversation holding the most of pw's history, after what it hasn't seen. again asks for another exchange, for messages the user sent to replace the reply.
-func (a *Agent) runAntigravityExchange(ctx context.Context, work *turnWork, userMessage *parallelworks.ChatMessage, emit turnEmitter) (string, bool, error) {
+// runAntigravityExchange runs one prompt in agy, in the conversation holding the most of pw's history, after what it hasn't seen. again asks for another exchange, for messages the user sent to replace the reply; ended reports a call or hook that ended the turn.
+func (a *Agent) runAntigravityExchange(ctx context.Context, work *turnWork, userMessage *parallelworks.ChatMessage, emit turnEmitter) (string, bool, bool, error) {
 	rt, err := a.antigravityRuntime(ctx)
 	if err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
@@ -142,14 +143,14 @@ func (a *Agent) runAntigravityExchange(ctx context.Context, work *turnWork, user
 		systemPrompt += "\n\n" + antigravityToolInstructions
 	}
 	if err := rt.ensure(tools, systemPrompt); err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	id, missing, err := rt.sync(ctx, nonSystemMessages(a.snapshotMessages()), systemPrompt)
 	if err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	if err := a.applyAntigravityOptions(ctx, rt, id); err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	mode := ""
 	if a.fixedSystemPrompt == "" {
@@ -157,7 +158,7 @@ func (a *Agent) runAntigravityExchange(ctx context.Context, work *turnWork, user
 	}
 	blocks, err := antigravityPrompt(missing, userMessage, mode, rt.state.Live.Mode, rt.process.Images)
 	if err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 
 	runCtx, cutRun := context.WithCancelCause(ctx)
@@ -174,7 +175,7 @@ func (a *Agent) runAntigravityExchange(ctx context.Context, work *turnWork, user
 	if !turn.park() {
 		// Send now came before agy started, so the user's messages go with the next prompt instead.
 		a.deliverBetweenRequests(a.takePendingNotes(), emit)
-		return "", true, nil
+		return "", true, false, nil
 	}
 	rt.turn.Store(turn)
 	defer rt.turn.Store(nil)
@@ -228,7 +229,7 @@ func (a *Agent) runAntigravityExchange(ctx context.Context, work *turnWork, user
 	if err != nil && ctx.Err() != nil {
 		err = context.Cause(ctx)
 	}
-	return turn.output.String(), again, err
+	return turn.output.String(), again, toolEnded, err
 }
 
 func nonSystemMessages(messages []parallelworks.ChatMessage) []parallelworks.ChatMessage {
@@ -597,7 +598,8 @@ func (t *antigravityTurn) claim(name string, input json.RawMessage) *antigravity
 		t.mu.Lock()
 		var byName []*antigravityCall
 		for _, call := range t.order {
-			if call.claimed || call.foreign || call.name != name {
+			// A call agy already reported is one it answered without piko, never the one piko now runs.
+			if call.claimed || call.foreign || call.recorded || call.name != name {
 				continue
 			}
 			if bridgetool.InputsEqual(json.RawMessage(call.args), input) {
@@ -641,8 +643,8 @@ func (t *antigravityTurn) execute(name string, input json.RawMessage) bridgetool
 		return bridgetool.Result{Text: toolErrorText(t.toolCtx, name, errors.New("Antigravity's reply had already ended")), IsError: true}
 	}
 	defer t.toolEnded()
-	if t.ended() {
-		return bridgetool.Result{Text: toolErrorText(t.toolCtx, name, context.Cause(t.toolCtx)), IsError: true}
+	if t.refuses() {
+		return bridgetool.Result{Text: toolErrorText(t.toolCtx, name, context.Cause(t.ctx)), IsError: true}
 	}
 	if len(input) == 0 || string(input) == "null" {
 		input = json.RawMessage(`{}`)
@@ -653,6 +655,9 @@ func (t *antigravityTurn) execute(name string, input json.RawMessage) bridgetool
 	switch {
 	case t.toolCtx.Err() != nil:
 		outcome = toolCallOutcome{text: toolErrorText(t.toolCtx, name, context.Cause(t.toolCtx)), isError: true}
+	// A call agy never announced opens its reply as piko claims it, which can take the turn past the step limit.
+	case t.refuses():
+		outcome = toolCallOutcome{text: toolErrorText(t.toolCtx, name, context.Cause(t.ctx)), isError: true}
 	case name == "Task":
 		outcome = t.a.executeTaskCall(withSendNowSlot(t.toolCtx, t.a), tc)
 	default:
@@ -707,18 +712,11 @@ func (t *antigravityTurn) finishBatch(reply *antigravityReply, batch []antigravi
 	for _, notice := range t.a.drainHookNotices() {
 		t.emit.notice("\n*" + notice + "*\n")
 	}
-	if t.ctx.Err() != nil || t.toolCtx.Err() != nil {
+	if t.endsAtBatch(batch) {
 		return nil
 	}
 	calls := make([]hooks.BatchToolCall, 0, len(batch))
 	for _, call := range batch {
-		if stopsAntigravityTurn(call.name, call.outcome) {
-			return nil
-		}
-		if call.outcome.endTurn {
-			t.end(cmp.Or(call.outcome.endReason, "Turn ended by hook."))
-			return nil
-		}
 		calls = append(calls, hooks.BatchToolCall{ToolName: call.name, ToolUseID: call.id, IsError: call.outcome.isError})
 	}
 	if !t.a.hooks.HasHooks(hooks.PostToolBatch) {
@@ -734,6 +732,23 @@ func (t *antigravityTurn) finishBatch(reply *antigravityReply, batch []antigravi
 	reply.reminders = append(reply.reminders, out.AdditionalContext...)
 	t.mu.Unlock()
 	return out.AdditionalContext
+}
+
+// endsAtBatch reports a finished batch that leaves the turn ended or stopped, ending it when a hook ended it at one of the batch's calls.
+func (t *antigravityTurn) endsAtBatch(batch []antigravityFinished) bool {
+	if t.ctx.Err() != nil || t.toolCtx.Err() != nil {
+		return true
+	}
+	for _, call := range batch {
+		if stopsAntigravityTurn(call.name, call.outcome) {
+			return true
+		}
+		if call.outcome.endTurn {
+			t.end(cmp.Or(call.outcome.endReason, "Turn ended by hook."))
+			return true
+		}
+	}
+	return false
 }
 
 // end ends the turn for reason, which the user sees.
@@ -753,6 +768,11 @@ func (t *antigravityTurn) ended() bool {
 	return errors.Is(context.Cause(t.ctx), errAntigravityToolEnded)
 }
 
+// refuses reports a turn that runs no more of agy's calls: one a call or hook ended, or one past the step limit.
+func (t *antigravityTurn) refuses() bool {
+	return t.ended() || errors.Is(context.Cause(t.ctx), errAntigravityStepLimit)
+}
+
 // result records a call's result once agy has it, after the reply that made the call.
 func (t *antigravityTurn) result(id string, failed bool, reported string) {
 	t.mu.Lock()
@@ -763,14 +783,22 @@ func (t *antigravityTurn) result(id string, failed bool, reported string) {
 	}
 	call.recorded = true
 	outcome := toolCallOutcome{text: reported, isError: failed}
+	var batch []antigravityFinished
 	if call.outcome != nil {
 		outcome = *call.outcome
+	} else if !call.foreign && !call.claimed {
+		batch = t.finishedBatchLocked(call.reply)
 	}
 	t.mu.Unlock()
 	t.appendReply(call.reply)
 	t.recordResult(call, outcome)
-	if outcome.endTurn || stopsAntigravityTurn(call.name, outcome) {
+	// A hook that ended the turn at this call ends it once the calls of its reply finish, in finishBatch, as the native loop ends a batch.
+	if stopsAntigravityTurn(call.name, outcome) {
 		t.stop()
+	}
+	// agy answered a piko call itself, finishing its reply's calls. PostToolBatch can't run here without holding up agy's updates, but a hook that ended the turn at one of them still ends it.
+	if len(batch) > 0 {
+		t.endsAtBatch(batch)
 	}
 }
 

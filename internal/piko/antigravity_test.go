@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/antigravity"
 	"github.com/parallelworks/piko/internal/backend"
 	"github.com/parallelworks/piko/internal/fakeagy"
 	"github.com/parallelworks/piko/internal/hooks"
@@ -486,22 +487,20 @@ func TestAntigravityEndsEachReplysCallsAsTheNativeLoopEndsABatch(t *testing.T) {
 				t.Fatal(err)
 			}
 			ls := newAntigravitySession(t, rig, "accept-edits")
-			event, response := "PostToolBatch", `{"continue":false,"stopReason":"PW batch stopped"}`
+			bindings := map[string][]json.RawMessage{}
 			switch scenario {
 			case "batch feedback":
-				response = `{"hookSpecificOutput":{"hookEventName":"PostToolBatch","additionalContext":"batch-feedback-marker"}}`
+				bindings["PostToolBatch"] = []json.RawMessage{printingHook(t, "", `{"hookSpecificOutput":{"hookEventName":"PostToolBatch","additionalContext":"batch-feedback-marker"}}`)}
+			case "batch stop":
+				bindings["PostToolBatch"] = []json.RawMessage{printingHook(t, "", `{"continue":false,"stopReason":"PW batch stopped"}`)}
 			case "post-tool stop":
-				event, response = "PostToolUse", `{"continue":false,"stopReason":"PW post-tool stopped"}`
+				bindings["PostToolUse"] = []json.RawMessage{printingHook(t, "", `{"continue":false,"stopReason":"PW post-tool stopped"}`)}
 			}
-			binding, err := json.Marshal(map[string]any{"hooks": []map[string]string{{"command": "printf '%s\\n' '" + response + "'"}}})
-			if err != nil {
-				t.Fatal(err)
+			if scenario != "batch feedback" {
+				// A turn a hook ended ends there, as in the native loop: a Stop hook doesn't take it up again.
+				bindings["Stop"] = []json.RawMessage{printingHook(t, "", `{"decision":"block","reason":"keep working"}`)}
 			}
-			cfg, warnings := hooks.ParseConfig([]hooks.Layer{{Source: "test", UserLevel: true, Hooks: map[string][]json.RawMessage{event: {binding}}}})
-			if len(warnings) > 0 {
-				t.Fatal(warnings)
-			}
-			ls.agent.AttachHooks(hooks.NewEngine(t.Context(), cfg, hooks.Deps{Workspace: rig.ws}))
+			attachTestHooks(t, ls, rig.ws, bindings)
 			events := runAntigravityTurn(t, ls, "please read the notes")
 			if msg := turnError(events); msg != "" {
 				t.Fatalf("turn failed: %s", msg)
@@ -533,8 +532,146 @@ func TestAntigravityEndsEachReplysCallsAsTheNativeLoopEndsABatch(t *testing.T) {
 				if reason := map[string]string{"batch stop": "PW batch stopped", "post-tool stop": "PW post-tool stopped"}[scenario]; !noticed(reason) {
 					t.Fatalf("no notice of %q in %+v", reason, events)
 				}
+				if prompts := agyTurnPrompts(agyLog(t, log)); len(prompts) != 1 {
+					t.Fatalf("the ended turn went on: %+v", prompts)
+				}
 			}
 		})
+	}
+}
+
+// printingHook is a hook binding whose command prints response, for the tools matcher names, or for all of them when it is "".
+func printingHook(t *testing.T, matcher, response string) json.RawMessage {
+	t.Helper()
+	group := map[string]any{"hooks": []map[string]string{{"command": "printf '%s\\n' '" + response + "'"}}}
+	if matcher != "" {
+		group["matcher"] = matcher
+	}
+	binding, err := json.Marshal(group)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return binding
+}
+
+func attachTestHooks(t *testing.T, ls *liveSession, workspace string, bindings map[string][]json.RawMessage) {
+	t.Helper()
+	cfg, warnings := hooks.ParseConfig([]hooks.Layer{{Source: "test", UserLevel: true, Hooks: bindings}})
+	if len(warnings) > 0 {
+		t.Fatal(warnings)
+	}
+	ls.agent.AttachHooks(hooks.NewEngine(t.Context(), cfg, hooks.Deps{Workspace: workspace}))
+}
+
+func TestAntigravityHookEndedCallLetsTheRestOfItsReplyRun(t *testing.T) {
+	installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "read and write", Steps: []fakeagy.Step{
+		{Batch: []fakeagy.Step{
+			{Call: "ReadFile", Args: json.RawMessage(`{"path":"notes.txt"}`)},
+			{Call: "WriteFile", Args: json.RawMessage(`{"path":"second.txt","content":"x"}`)},
+		}},
+		{Say: "after the batch"},
+	}}}})
+	rig := newClientTestRig(t)
+	if err := os.WriteFile(filepath.Join(rig.ws, "notes.txt"), []byte("pelican\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ls := newAntigravitySession(t, rig, "accept-edits")
+	attachTestHooks(t, ls, rig.ws, map[string][]json.RawMessage{"PostToolUse": {printingHook(t, "ReadFile", `{"continue":false,"stopReason":"PW post-tool stopped"}`)}})
+	events := runAntigravityTurn(t, ls, "please read and write")
+	if msg := turnError(events); msg != "" {
+		t.Fatalf("turn failed: %s", msg)
+	}
+	// As in the native loop, a hook ending the turn at one call lets the calls of its reply finish, then ends the turn with its reason.
+	if _, err := os.Stat(filepath.Join(rig.ws, "second.txt")); err != nil {
+		t.Fatalf("the reply's other call didn't run: %v", err)
+	}
+	if !slices.ContainsFunc(events, func(e AgentStreamEvent) bool {
+		return e.Type == "notice" && strings.Contains(e.Content, "PW post-tool stopped")
+	}) {
+		t.Fatalf("no notice of the hook's reason in %+v", events)
+	}
+	if slices.ContainsFunc(ls.agent.snapshotMessages(), func(m parallelworks.ChatMessage) bool {
+		return strings.Contains(contentText(m.Content), "after the batch")
+	}) {
+		t.Fatal("the turn went on past the hook that ended it")
+	}
+}
+
+func TestAntigravityHookEndsTheTurnOnceAgyAnswersTheRestOfItsReply(t *testing.T) {
+	installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "read and write", Steps: []fakeagy.Step{
+		{Batch: []fakeagy.Step{
+			{Call: "ReadFile", Args: json.RawMessage(`{"path":"notes.txt"}`)},
+			{Call: "WriteFile", Args: json.RawMessage(`{"path":"second.txt","content":"x"}`), Refuse: "agy rejected the call"},
+		}},
+		{Say: "after the batch"},
+	}}}})
+	rig := newClientTestRig(t)
+	if err := os.WriteFile(filepath.Join(rig.ws, "notes.txt"), []byte("pelican\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ls := newAntigravitySession(t, rig, "accept-edits")
+	attachTestHooks(t, ls, rig.ws, map[string][]json.RawMessage{"PostToolUse": {printingHook(t, "ReadFile", `{"continue":false,"stopReason":"PW post-tool stopped"}`)}})
+	events := runAntigravityTurn(t, ls, "please read and write")
+	if msg := turnError(events); msg != "" {
+		t.Fatalf("turn failed: %s", msg)
+	}
+	if !slices.ContainsFunc(events, func(e AgentStreamEvent) bool {
+		return e.Type == "notice" && strings.Contains(e.Content, "PW post-tool stopped")
+	}) {
+		t.Fatalf("no notice of the hook's reason in %+v", events)
+	}
+	if slices.ContainsFunc(ls.agent.snapshotMessages(), func(m parallelworks.ChatMessage) bool {
+		return strings.Contains(contentText(m.Content), "after the batch")
+	}) {
+		t.Fatal("the turn went on past the hook that ended it")
+	}
+}
+
+func TestAntigravityStepLimitRefusesTheCallsPastIt(t *testing.T) {
+	installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "keep writing", Steps: []fakeagy.Step{
+		{Say: "one"},
+		{Call: "ReadFile", Args: json.RawMessage(`{"path":"notes.txt"}`)},
+		// Unannounced, so the reply past the limit opens only once piko has the call.
+		{Call: "WriteFile", Args: json.RawMessage(`{"path":"after.txt","content":"x"}`), Unannounced: true},
+		{Say: "done"},
+	}}}})
+	rig := newClientTestRig(t)
+	if err := os.WriteFile(filepath.Join(rig.ws, "notes.txt"), []byte("notes\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ls := newAntigravitySession(t, rig, "accept-edits")
+	ls.agent.maxTurns = 1
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	for range ls.agent.RunTurnStreaming(ctx, "keep writing") {
+	}
+	if ctx.Err() != nil || !ls.agent.turnHitLimit {
+		t.Fatalf("the turn didn't stop at its step limit: ctx=%v hit=%v", ctx.Err(), ls.agent.turnHitLimit)
+	}
+	if _, err := os.Stat(filepath.Join(rig.ws, "after.txt")); err == nil {
+		t.Fatal("a call past the step limit ran")
+	}
+}
+
+func TestAntigravityRunsACallAsItsOwnOnceAgyReportedAnotherByThatName(t *testing.T) {
+	installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "read again", Steps: []fakeagy.Step{
+		// agy reports a call of piko's tool it never made, then makes one without announcing it.
+		{Own: antigravity.FunctionName("ReadFile"), OwnResult: "agy refused the first try"},
+		{Call: "ReadFile", Args: json.RawMessage(`{"path":"notes.txt"}`), Unannounced: true},
+		{Say: "read"},
+	}}}})
+	rig := newClientTestRig(t)
+	if err := os.WriteFile(filepath.Join(rig.ws, "notes.txt"), []byte("second try words\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ls := newAntigravitySession(t, rig, "accept-edits")
+	if msg := turnError(runAntigravityTurn(t, ls, "read again")); msg != "" {
+		t.Fatalf("turn failed: %s", msg)
+	}
+	if !slices.ContainsFunc(ls.agent.snapshotMessages(), func(m parallelworks.ChatMessage) bool {
+		return m.Role == "tool" && strings.Contains(contentText(m.Content), "second try words")
+	}) {
+		t.Fatalf("the call piko ran has no result: %+v", nonSystemMessages(ls.agent.snapshotMessages()))
 	}
 }
 
@@ -669,13 +806,13 @@ func TestAntigravitySendNowBeforeAgyStartsCarriesTheMessages(t *testing.T) {
 	a.SendNow()
 	ctx, work := a.withTurnWork(t.Context())
 	first := parallelworks.ChatMessage{Role: "user", Content: "first"}
-	if _, again, err := a.runAntigravityExchange(ctx, work, &first, turnEmitter{}); err != nil || !again {
+	if _, again, _, err := a.runAntigravityExchange(ctx, work, &first, turnEmitter{}); err != nil || !again {
 		t.Fatalf("again = %t, err = %v", again, err)
 	}
 	if prompts := agyTurnPrompts(agyLog(t, log)); len(prompts) != 0 {
 		t.Fatalf("agy started the reply send now replaced: %+v", prompts)
 	}
-	if _, again, err := a.runAntigravityExchange(ctx, work, nil, turnEmitter{}); err != nil || again {
+	if _, again, _, err := a.runAntigravityExchange(ctx, work, nil, turnEmitter{}); err != nil || again {
 		t.Fatalf("again = %t, err = %v", again, err)
 	}
 	prompts := agyTurnPrompts(agyLog(t, log))
