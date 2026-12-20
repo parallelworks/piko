@@ -366,6 +366,17 @@ function readsAhead<T>() {
       }
       return started.read
     },
+    /** The read started for `name`, which stays for the hook that shows it. */
+    peek(name: string) {
+      return ahead.get(name)?.read
+    },
+    /** Gives up every read nothing took. */
+    drop() {
+      for (const started of ahead.values()) {
+        started.stop.abort()
+      }
+      ahead.clear()
+    },
     /** Starts `read` for `name`, unless one is on its way. A read that ended
      *  untaken, or was started for anything else, belongs to an open that
      *  never showed it, and is given up. */
@@ -522,23 +533,38 @@ export function sessionsApi(
   const subagentAhead = readsAhead<Schemas['SubagentDetail']>()
 
   /** Starts reading a subagent's transcript as the reader opens the session
-   *  on it, as `preloadSessionDetail` does the session's, for the
-   *  `useSubagentDetail` that shows it next. It reads nothing in a session
-   *  shown already: its view reads the subagent once it follows the session's
-   *  feed, and a read from before that would miss what the feed brought it
-   *  meanwhile. */
+   *  on it, with the session's own as `preloadSessionDetail` does, for the
+   *  `useSubagentDetail` that shows it next. The read is never older than
+   *  the session's: the session's feed resumes after the session's read, so
+   *  what came before that reaches the subagent's view only in its read. It
+   *  reads nothing in a session shown already, whose view of the subagent
+   *  reads it once it follows the session's feed, and gives up what it read
+   *  for an open that never showed it. */
   function preloadSubagentDetail(
     machine: string,
     id: string,
     subId: string
   ): void {
-    if (inView.has(detailName(detailInit(machine, id)))) {
+    const session = detailName(detailInit(machine, id))
+    if (inView.has(session)) {
+      subagentAhead.drop()
       return
     }
+    preloadSessionDetail(machine, id)
+    const sessionRead = ahead.peek(session)
     const init = subagentInit(machine, id, subId)
-    subagentAhead.start(subagentName(init), signal =>
-      readSubagent(init, signal)
-    )
+    subagentAhead.start(subagentName(init), async signal => {
+      const [read, sessionAt] = await Promise.all([
+        readSubagent(init, signal),
+        sessionRead?.then(
+          detail => detail.lastSeq,
+          () => undefined
+        ),
+      ])
+      return sessionAt !== undefined && read.lastSeq < sessionAt
+        ? readSubagent(init, signal)
+        : read
+    })
   }
 
   /** A session's history before the end its transcript was read with, a page

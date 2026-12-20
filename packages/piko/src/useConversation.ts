@@ -35,6 +35,7 @@ import {
   pendingApprovals,
   pendingMessages,
   type StreamEffect,
+  subagentOfFrame,
   type TranscriptState,
 } from './transcript'
 import type { PwCodeImageRef, PwCodeSessionState } from './types'
@@ -563,6 +564,17 @@ export function usePwCodeConversation({
       feedListeners.current.delete(listener)
     }
   }, [])
+  // By subagent, `''` for all of them: the last frame handed out that its view applies.
+  const subagentSeqs = useRef(new Map<string, number>())
+  const approvalsAsked = useRef(new Map<string, string>())
+  const subagentCursor = useCallback(
+    (subId: string) =>
+      Math.max(
+        subagentSeqs.current.get(subId) ?? 0,
+        subagentSeqs.current.get('') ?? 0
+      ),
+    []
+  )
   // Whether the main conversation's own turn runs, as the feed last said; the fetch's word until it has.
   const [mainTurn, setMainTurn] = useState<boolean | null>(null)
   // A turn someone prompted on a subagent has no frame of its own to start it; its first frame is the first word of it.
@@ -570,6 +582,13 @@ export function usePwCodeConversation({
   const onEvent = useCallback(
     (ev: StreamEvent) => {
       applyEvent(ev)
+      const concerned = subagentOfFrame(ev, approvalsAsked.current)
+      if (
+        concerned !== undefined &&
+        ev.seq > (subagentSeqs.current.get(concerned) ?? 0)
+      ) {
+        subagentSeqs.current.set(concerned, ev.seq)
+      }
       for (const listener of feedListeners.current) {
         listener(ev)
       }
@@ -719,6 +738,9 @@ export function usePwCodeConversation({
     cursor,
     /** Hands every frame of the feed to `listener` until the returned call, as a subagent's view reads it. */
     subscribe,
+    /** The last frame `subscribe` handed out that the view of subagent
+     *  `subId` applies, for `usePwCodeSubagent`'s `subagentCursor`. */
+    subagentCursor,
     notice,
     dismissNotice,
     warn,

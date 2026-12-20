@@ -339,6 +339,7 @@ export function openSubagent(
         listed,
         usage: main.conversation.liveState?.subagentUsage?.['task-1'],
         subscribe: main.conversation.subscribe,
+        subagentCursor: main.conversation.subagentCursor,
         loadPalette: main.composer.loadPalette,
         describeError,
         sessionLock: main.composer.sessionLock,
