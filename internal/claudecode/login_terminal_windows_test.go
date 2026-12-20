@@ -47,8 +47,10 @@ func windowsLoginHelper() int {
 			return 16
 		}
 		// ConPTY applies a resize on its own thread, so input written after one can arrive first.
+		// Give up before the test's own wait does, reporting the size seen so its assertion names it.
 		poll := time.NewTicker(5 * time.Millisecond)
 		defer poll.Stop()
+		giveUp := time.After(5 * time.Second)
 		for {
 			columns, rows, err := term.GetSize(int(os.Stdout.Fd()))
 			if err != nil {
@@ -58,7 +60,12 @@ func windowsLoginHelper() int {
 				fmt.Printf("accepted=%s\r\nsize=%dx%d\r\n", strings.TrimSpace(line), columns, rows)
 				return 0
 			}
-			<-poll.C
+			select {
+			case <-poll.C:
+			case <-giveUp:
+				fmt.Printf("accepted=%s\r\nsize=%dx%d\r\n", strings.TrimSpace(line), columns, rows)
+				return 0
+			}
 		}
 	case "failure":
 		fmt.Print("official-login-failed\r\n")
