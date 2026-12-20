@@ -493,6 +493,46 @@ describe('useMachines', () => {
     expect(renders).toBe(drawn)
     expect(machines.result.current).toBe(shown)
   })
+
+  it('counts a machine as connected when the listing loses it after its feed opened', async () => {
+    let status = 'connected'
+    const { client } = fakeApi(() => ({
+      body: {
+        machines: [{ ...lostMachine, id: 'm1', name: 'mbp', status }],
+        sessions: [],
+      },
+    }))
+    const api = createPwCodeApi(client, { openSocket: openFakeSocket })
+    const cache = new Map()
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <SWRConfig value={{ provider: () => cache }}>{children}</SWRConfig>
+    )
+    const page = renderHook(
+      () => ({
+        machines: api.useMachines(),
+        listing: api.useSessions(),
+      }),
+      { wrapper }
+    )
+    const statuses = () => page.result.current.machines.map(m => m.status)
+    await waitFor(() => expect(statuses()).toEqual(['connected']))
+    const feed = renderHook(() =>
+      api.useSessionEvents(
+        'm1',
+        's1',
+        () => 0,
+        () => {}
+      )
+    )
+    act(() => last().open())
+
+    status = 'unreachable'
+    await act(() => page.result.current.listing.mutate())
+    expect(statuses()).toEqual(['connected'])
+
+    feed.unmount()
+    expect(statuses()).toEqual(['unreachable'])
+  })
 })
 
 describe('reachedByFeed', () => {
