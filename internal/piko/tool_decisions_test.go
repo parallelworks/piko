@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/agentdef"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -166,7 +167,7 @@ func askTheDaemon(t *testing.T, ls *liveSession, asker string, turn context.Cont
 	events := make(chan any, 1)
 	confirm := turnConfirmFunc(turn, events, ls.agent.applyConfirmAnswer)
 	if asker == "a subagent" {
-		p.agent = ls.agent.newChildAgent(ls.agent, childSpec{taskId: "task-1", description: "Check the build", model: "o:p/m", workspace: ls.agent.workspace, mode: ls.agent.engine.Mode(), ceiling: childModeCeiling(AgentDef{})})
+		p.agent = ls.agent.newChildAgent(ls.agent, childSpec{taskId: "task-1", description: "Check the build", model: "o:p/m", workspace: ls.agent.workspace, mode: ls.agent.engine.Mode(), ceiling: childModeCeiling(agentdef.Def{})})
 		confirm = ls.agent.subagentConfirmFunc(turn, SubagentRequest{ID: "task-1", Description: "Check the build"}, p.agent)
 	} else {
 		// The turn's pump: its prompts reach the daemon through its events, where a subagent's go on their own.

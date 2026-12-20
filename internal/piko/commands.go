@@ -95,7 +95,7 @@ func LoadCustomCommands(workspace string) map[string]CustomCommand {
 				continue
 			}
 			path := filepath.Join(location.dir, e.Name())
-			// Regular files only, matching LoadAgentDefs and the trust digest: a
+			// Regular files only, matching agentdef.Load and the trust digest: a
 			// symlink to a device or FIFO would otherwise hang or OOM the read.
 			if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() {
 				continue

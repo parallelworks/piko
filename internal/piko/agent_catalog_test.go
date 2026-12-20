@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
+
+	"github.com/parallelworks/piko/internal/agentdef"
 )
 
 func userAgentDir(home string) string { return filepath.Join(home, ".config", "agents", "agents") }
@@ -102,7 +104,7 @@ func TestAgentCatalogPendingProjectDefinitionShadowsBuiltIn(t *testing.T) {
 
 func TestAgentCatalogKeepsAdhocAndBuiltInTypesAcrossRereads(t *testing.T) {
 	home := setTestHome(t)
-	c := newAgentCatalog("", "", map[string]AgentDef{"helper": {Name: "helper", Source: "--agents"}})
+	c := newAgentCatalog("", "", map[string]agentdef.Def{"helper": {Name: "helper", Source: "--agents"}})
 	writeAgentDef(t, userAgentDir(home), "helper", "---\ndescription: from disk\n---\nH.")
 	c.publish()
 	types, _ := c.listed()
@@ -135,7 +137,7 @@ func TestAgentCatalogIgnoresAFolderPastTheEntryLimit(t *testing.T) {
 	c := newAgentCatalog(ws, "", nil)
 	dir := filepath.Join(ws, ".agents", "agents")
 	writeAgentDef(t, dir, "reviewer", "---\ndescription: from the repo\n---\nR.")
-	for i := range maxAgentDefEntriesPerRoot {
+	for i := range agentdef.MaxEntriesPerRoot {
 		writeTestFile(t, filepath.Join(dir, "notes", fmt.Sprintf("%d.txt", i)), "")
 	}
 

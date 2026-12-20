@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/agentdef"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -681,7 +682,7 @@ func TestSubagentPreambleReflectsIsolationAndNesting(t *testing.T) {
 
 func TestUnknownSubagentTypeDoesNotConsumeBudget(t *testing.T) {
 	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass,
-		Agents: staticAgentCatalog(map[string]AgentDef{"researcher": {Name: "researcher"}})})
+		Agents: staticAgentCatalog(map[string]agentdef.Def{"researcher": {Name: "researcher"}})})
 	_, err := a.runSubagentBlocking(t.Context(), SubagentRequest{ID: "task-1", Description: "x", Prompt: "y", Type: "resercher"})
 	if err == nil || !strings.Contains(err.Error(), "unknown subagent_type") {
 		t.Fatalf("err = %v, want unknown subagent_type", err)
@@ -699,7 +700,7 @@ func TestTaskToolDescriptionMatchesCapabilities(t *testing.T) {
 	if !strings.Contains(plain, "no filesystem isolation") || !strings.Contains(plain, "spawn nested subagents") {
 		t.Errorf("default description wrong: %q", plain)
 	}
-	rich := (&TaskTool{nestable: true, types: map[string]AgentDef{
+	rich := (&TaskTool{nestable: true, types: map[string]agentdef.Def{
 		"sandboxed": {Name: "sandboxed", Description: "risky edits", Isolation: "worktree"},
 	}}).Description()
 	if strings.Contains(rich, "no filesystem isolation") || !strings.Contains(rich, "isolated: runs in its own git worktree") {
@@ -713,7 +714,7 @@ func TestTaskToolDescriptionMatchesCapabilities(t *testing.T) {
 // A caller picks a subagent_type from this list, so each entry has to say what
 // the type can reach; otherwise a restricted type gets handed work it cannot do.
 func TestTaskToolDescriptionPublishesToolScope(t *testing.T) {
-	desc := (&TaskTool{types: withBuiltInAgentDefs(map[string]AgentDef{
+	desc := (&TaskTool{types: agentdef.WithBuiltIn(map[string]agentdef.Def{
 		"scout":  {Name: "scout", Description: "narrow", Tools: []string{"ReadFile"}},
 		"warden": {Name: "warden", Description: "mixed", Tools: []string{"ReadFile", "Bash"}, Disallowed: []string{"Bash"}},
 	})}).Description()
@@ -794,7 +795,7 @@ func TestTaskToolBackgroundDefaultsTrue(t *testing.T) {
 func TestBackgroundFrontmatterForcesDetach(t *testing.T) {
 	var got SubagentRequest
 	tool := &TaskTool{
-		agents: staticAgentCatalog(map[string]AgentDef{"watcher": {Name: "watcher", Background: true}}),
+		agents: staticAgentCatalog(map[string]agentdef.Def{"watcher": {Name: "watcher", Background: true}}),
 		spawn: func(_ context.Context, req SubagentRequest) (string, bool, error) {
 			got = req
 			return backgroundStartedPrefix + " " + req.ID + " (d).", true, nil
@@ -846,7 +847,7 @@ func TestRestrictedParentCannotMintToolsForGrandchildren(t *testing.T) {
 		Workspace: t.TempDir(), Mode: permissions.ModeBypass,
 		OnlyTools: []string{"ReadFile", "Task"}, DenyTools: []string{"WebFetch"},
 		MaxSubagentDepth: 2,
-		Agents:           staticAgentCatalog(map[string]AgentDef{"builder": {Name: "builder", Tools: []string{"Bash"}}}),
+		Agents:           staticAgentCatalog(map[string]agentdef.Def{"builder": {Name: "builder", Tools: []string{"Bash"}}}),
 	})
 	parent.modelMetadataLoaded = true
 
