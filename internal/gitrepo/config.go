@@ -232,12 +232,12 @@ func sectionParts(header string) ConfigSetting {
 	}
 	sub = strings.TrimSuffix(strings.TrimSpace(sub), "\"")
 	if strings.Contains(sub, `\`) {
-		sub = subsectionEscapes.Replace(sub)
+		sub = subsectionBackslashes.Replace(sub)
 	}
 	return ConfigSetting{Section: strings.ToLower(strings.TrimSpace(name)), Subsection: sub, HasSubsection: true}
 }
 
-var subsectionEscapes = strings.NewReplacer(`\"`, `"`, `\\`, `\`)
+var subsectionBackslashes = strings.NewReplacer(`\"`, `"`, `\\`, `\`)
 
 // configValue is a value as git reads it: quotes removed, escapes read, and a comment outside quotes dropped.
 func configValue(raw string) string {
