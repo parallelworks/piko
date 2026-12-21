@@ -197,7 +197,9 @@ func (s *appServer) readClaudeAccounts(ctx context.Context, namesOnly, cached, r
 			}
 		}
 	}
+	labels := claudecode.AccountDisplayNames(names)
 	for i := range accounts {
+		accounts[i].DisplayName = labels[accounts[i].Name]
 		if remote && accounts[i].ErrorCode != "" {
 			accounts[i].Error = claudeUsageFailureDetail(problem.Code(accounts[i].ErrorCode))
 		}
@@ -383,6 +385,26 @@ func (s *appServer) registerClaudeAccountRoutes(api huma.API) {
 		return &struct{}{}, nil
 	})
 
+	type renameInput struct {
+		Name       string `path:"name" pattern:"^[A-Za-z0-9_.@-]{1,64}$"`
+		RemoteUser string `header:"X-PW-User"`
+		Body       serverapi.ClaudeAccountRenameRequest
+	}
+	huma.Post(api, "/v1/claude-code/accounts/{name}/rename", func(ctx context.Context, in *renameInput) (*struct{}, error) {
+		if _, err := s.authorizeClaudeAccounts(ctx, "", in.RemoteUser); err != nil {
+			return nil, err
+		}
+		release, err := claudeAccountUse.claim(in.Name)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+		if err := claudecode.RenameAccount(ctx, in.Name, in.Body.DisplayName); err != nil {
+			return nil, claudeAccountRenameErr(in.Name, err)
+		}
+		return &struct{}{}, nil
+	})
+
 	type moveInput struct {
 		Name       string `path:"name"`
 		RemoteUser string `header:"X-PW-User"`
@@ -455,6 +477,20 @@ func (s *appServer) registerClaudeAccountRoutes(api huma.API) {
 		}
 		return &output{Body: accounts}, nil
 	})
+}
+
+func claudeAccountRenameErr(name string, err error) error {
+	switch {
+	case errors.Is(err, claudecode.ErrAccountNameTaken):
+		return problems.ClaudeAccountNameTaken.New(err.Error()).WithCause(err)
+	case errors.Is(err, claudecode.ErrDefaultAccount):
+		return problem.Status(http.StatusUnprocessableEntity, "default is reserved for your existing Claude login and cannot be renamed").WithCause(err)
+	case errors.Is(err, claudecode.ErrInvalidAccountName):
+		return problem.Status(http.StatusUnprocessableEntity, err.Error()).WithCause(err)
+	case errors.Is(err, fs.ErrNotExist):
+		return problem.Status(http.StatusNotFound, "Claude account "+name+" is not on this computer").WithCause(err)
+	}
+	return err
 }
 
 // claudeAccountRemoveErr keeps a refused removal from reaching a remote caller as a 500, which reads as "may have run".

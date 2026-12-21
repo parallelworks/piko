@@ -91,6 +91,7 @@ type Status struct {
 	InferenceServers bool `json:"inferenceServers,omitempty"`
 	// ClaudeAccountRemove reports that a remote caller may remove Claude Code accounts.
 	ClaudeAccountRemove bool `json:"claudeAccountRemove,omitempty"`
+	ClaudeAccountRename bool `json:"claudeAccountRename,omitempty" doc:"The daemon supports changing Claude Code account display names."`
 	// SessionImages reports that /v1/sessions/{id}/images/{ref} serves an image's original.
 	SessionImages bool `json:"sessionImages,omitempty"`
 	// StagedImages reports that POST /v1/images stages an image before a session exists, and that a session's image
@@ -2158,6 +2159,7 @@ type ClaudeAccount struct {
 	FiveHourUsedPercent *float64   `json:"fiveHourUsedPercent,omitempty"`
 	WeeklyUsedPercent   *float64   `json:"weeklyUsedPercent,omitempty"`
 	Name                string     `json:"name"`
+	DisplayName         string     `json:"displayName,omitempty" doc:"Local account label when it differs from the stable name used for requests."`
 	Email               string     `json:"email,omitempty"`
 	Plan                string     `json:"plan,omitempty"`
 	Usage               string     `json:"usage,omitempty"`
@@ -2177,4 +2179,8 @@ type ClaudeAccountMoveRequest struct {
 
 type ClaudeAccountMoveResponse struct {
 	Moved []string `json:"moved"`
+}
+
+type ClaudeAccountRenameRequest struct {
+	DisplayName string `json:"displayName" pattern:"^[A-Za-z0-9_.@-]{1,64}$"`
 }

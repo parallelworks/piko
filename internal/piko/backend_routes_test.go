@@ -93,6 +93,7 @@ var daemonRoutes = []string{
 	"POST /v1/claude-code/account post-v1-claude-code-account",
 	"POST /v1/claude-code/accounts/{name}/hold",
 	"POST /v1/claude-code/accounts/{name}/move post-v1-claude-code-accounts-by-name-move",
+	"POST /v1/claude-code/accounts/{name}/rename post-v1-claude-code-accounts-by-name-rename",
 	"POST /v1/claude-code/logins post-v1-claude-code-logins",
 	"POST /v1/claude-code/logins/{loginId}/input post-v1-claude-code-logins-by-login-id-input",
 	"POST /v1/images post-v1-images",
