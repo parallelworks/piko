@@ -940,6 +940,16 @@ func TestRemoteTurnCantOpenALocalSession(t *testing.T) {
 		"env pnpm -F @parallelworks/piko test",
 		"./pnpm -F @parallelworks/piko test",
 		"pnpm --dir=piko exec ./piko",
+		"npm exec piko",
+		"npm exec @parallelworks/piko",
+		"npm run piko",
+		"./npm view @parallelworks/piko version",
+		"env npm view @parallelworks/piko version",
+		"npm view --git=piko",
+		"npm view --git piko",
+		"npm view ./piko",
+		"npm view @parallelworks/piko --git=piko",
+		"npm view @parallelworks/piko version && piko",
 		// A program may run a variable's value, as git log, an inspection, does GIT_PAGER.
 		"GIT_PAGER=piko git log",
 		"GIT_EXTERNAL_DIFF=piko git diff",
@@ -999,6 +1009,13 @@ func TestRemoteTurnCantOpenALocalSession(t *testing.T) {
 		"pnpm -r -s --filter @parallelworks/web --filter-prod @parallelworks/piko check-types",
 		"pnpm -C ~/src/piko install",
 		"pnpm --dir=packages/piko lint",
+		"npm view @parallelworks/piko version",
+		"npm view --json @parallelworks/piko versions",
+		"npm info piko version",
+		"npm show @org/piko",
+		"npm v piko",
+		"gh pr view 125 -R parallelworks/piko --json state,mergedAt,mergeCommit,url; " +
+			"gh release view -R parallelworks/piko --json tagName,publishedAt,url; npm view @parallelworks/piko version",
 	} {
 		if got := opensLocalSession(command); got != "" {
 			t.Errorf("opensLocalSession(%q) = %q, want none", command, got)
