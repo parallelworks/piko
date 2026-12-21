@@ -53,7 +53,7 @@ func checkShellCommand(engine *permissions.Engine, command, workspace string, re
 	}
 	// A local bypass is the user's own standing yes; a remote origin never has one.
 	if remote || mode != permissions.ModeBypass {
-		if reason := changesProtectedConfig(validation, command, workspace, workspace); reason != "" {
+		if reason := changesProtectedConfig(validation, command, workspace, workspace, nil); reason != "" {
 			return shellConfig, reason
 		}
 		if reason := gitguard.UnprotectedRepository(command, nil, workspace, workspace); reason != "" {
