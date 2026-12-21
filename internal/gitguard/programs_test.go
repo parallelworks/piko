@@ -365,6 +365,30 @@ func TestGitAsksAboutGitThatXargsFillsIn(t *testing.T) {
 	}
 }
 
+// A script that git runs in is asked about by the variables an env before its shell gives it, past a command piko doesn't list as a wrapper too.
+func TestGitAsksAboutAScriptsVariablesPastAnUnlistedCommand(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil || runtime.GOOS == "windows" {
+		t.Skip("needs git, and reads commands as bash")
+	}
+	ws := fspath.Canonicalize(t.TempDir())
+	gitRepoAt(t, ws)
+	gitRepoAt(t, filepath.Join(ws, "x"))
+	if err := os.Rename(filepath.Join(ws, "x", ".git"), filepath.Join(ws, "x", ".g")); err != nil {
+		t.Fatal(err)
+	}
+	for command, asked := range map[string]bool{
+		"env GIT_DIR=x/.g sh -c 'git status'":                           true,
+		"env caffeinate env GIT_DIR=x/.g sh -c 'git status'":            true,
+		"nice arch -arm64 env GIT_COMMON_DIR=x/.g bash -c 'git status'": true,
+		"nice find . -exec env GIT_DIR=x/.g sh -c 'git status' \\;":     true,
+		"env caffeinate env A=1 sh -c 'git status'":                     false,
+	} {
+		if got := UnprotectedRepository(command, nil, ws, ws); strings.HasPrefix(got, UnprotectedRepositoryReason) != asked {
+			t.Errorf("%s = %q, want it asked about: %v", command, got, asked)
+		}
+	}
+}
+
 // gitRepoAt makes a real repository at dir, with config set from pairs.
 func gitRepoAt(t *testing.T, dir string, pairs ...string) {
 	t.Helper()

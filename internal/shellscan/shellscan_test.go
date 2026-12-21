@@ -746,6 +746,15 @@ func TestReadScriptsTakeTheirCallsVariables(t *testing.T) {
 		{"env -u sh GIT_DIR=x sh -c 'git status'", []string{at("x")}},
 		{"env -u bash -u sh GIT_WORK_TREE=t bash -c 'git status'", []string{at("t")}},
 		{"exec -a sh env GIT_DIR=x bash -c 'git status'", []string{at("x")}},
+		// A command piko doesn't list as a wrapper runs another env, whose words count up to the shell.
+		{"nice arch -arm64 env GIT_DIR=x sh -c 'git status'", []string{at("x")}},
+		{"env caffeinate env GIT_WORK_TREE=t sh -c 'git status'", []string{at("t")}},
+		{"timeout 5 find . -maxdepth 0 -exec env GIT_COMMON_DIR=c bash -c 'git status' \\;", []string{at("c")}},
+		{"xargs frobnicate env GIT_INDEX_FILE=i sh -c 'git status'", []string{at("i")}},
+		{"env -u sh arch env -u bash GIT_DIR=x sh -c 'git status'", []string{at("x")}},
+		// find doesn't pass a later NAME=value on, and env does, so a variable given again is read both ways.
+		{"env GIT_DIR=x find . GIT_DIR=y -exec sh -c 'git status' \\;", []string{at("x"), at("y")}},
+		{"env GIT_DIR=x arch env GIT_DIR=y sh -c 'git status'", []string{at("x"), at("y")}},
 		// The string env -S splits into the command it runs, attached or in the next word.
 		{"env -S'git -C sub status'", []string{at("sub")}},
 		{"env -S 'git -C sub status'", []string{at("sub")}},

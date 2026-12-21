@@ -160,7 +160,7 @@ type wrappers struct {
 	xargsAt int
 }
 
-// readWrappers reads the wrappers at the head of args, up to the command they run.
+// readWrappers reads the wrappers at the head of args, up to the command they run: next is 0 when args starts with none.
 func readWrappers(args []string) wrappers {
 	w := wrappers{xargsAt: -1}
 	for w.next < len(args) && gitWrappers[filepath.Base(args[w.next])] {

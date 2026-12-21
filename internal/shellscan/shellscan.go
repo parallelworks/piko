@@ -722,19 +722,31 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 			opaque("env -S's string holds a backslash, which env reads as a sequence of its own, such as \\_ between words")
 		}
 		if texts := append(permissions.ShellScripts(args), held...); len(texts) > 0 {
-			// A script runs where its call does, with the variables set as it runs and the NAME=value words its prefix and a wrapper such as env give it. The wrappers' own words end where the command they run starts, which a shell named as an option's value, as in env -u sh, doesn't.
+			// A script runs where its call does, with the variables set as it runs and the NAME=value words its prefix and a wrapper such as env give it, up to the shell: a command piko doesn't list as a wrapper, such as arch, can run another env. A shell named among the wrappers' own words, as in env -u sh, isn't the one that runs the script.
 			set, env := scriptEnv(assigns)
-			ctx := sourceContext{pwd: pwd, vars: set, env: env, moved: moved, runTime: slices.Clone(callRunTime)}
+			envs := [][]string{env}
 			var w wrappers
 			if gitWrappers[filepath.Base(args[0])] {
 				w = readWrappers(args)
-				ctx.env = slices.Concat(env, slices.DeleteFunc(slices.Clone(args[1:w.next]), func(a string) bool { return !assignmentWord.MatchString(a) }))
+				shell := w.next
+				for shell < len(args) && !permissions.IsShell(args[shell]) {
+					shell += max(1, readWrappers(args[shell:]).next)
+				}
+				own, later := slices.Concat(env, assignmentWords(args[1:w.next])), assignmentWords(args[w.next:shell])
+				envs = [][]string{slices.Concat(own, later)}
+				// find, unlike env, doesn't pass a later NAME=value on, so a variable given again is read both ways.
+				if slices.ContainsFunc(later, func(a string) bool {
+					name, _, _ := strings.Cut(a, "=")
+					return slices.ContainsFunc(own, func(b string) bool { return strings.HasPrefix(b, name+"=") })
+				}) {
+					envs = append(envs, own)
+				}
 			}
 			for _, text := range texts {
-				ctx := ctx
-				ctx.moved = cmp.Or(ctx.moved, w.scriptMovedBy(text, ctx.env))
-				// A line with nothing left to unquote reads back as itself.
-				queue(text, ctx)
+				for _, env := range envs {
+					// A line with nothing left to unquote reads back as itself.
+					queue(text, sourceContext{pwd: pwd, vars: set, env: env, moved: cmp.Or(moved, w.scriptMovedBy(text, env)), runTime: slices.Clone(callRunTime)})
+				}
 			}
 		}
 		if scoped {
@@ -1136,6 +1148,11 @@ func (c sourceContext) same(o sourceContext) bool {
 
 // assignmentWord is a NAME=value word, as env passes on to what it runs.
 var assignmentWord = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
+
+// assignmentWords are the NAME=value words among words.
+func assignmentWords(words []string) []string {
+	return slices.DeleteFunc(slices.Clone(words), func(a string) bool { return !assignmentWord.MatchString(a) })
+}
 
 // gitWrappers run the command their arguments name, as env, nice or sudo do.
 var gitWrappers = map[string]bool{
