@@ -87,7 +87,8 @@ const (
 	// maxQueuedMessages caps steering messages waiting on a busy session. Far
 	// past anything a person types; it exists so a looping client cannot grow
 	// the queue, and the session's own memory, without bound.
-	maxQueuedMessages = 64
+	maxQueuedMessages   = 64
+	maxWithdrawnNoteIds = 64
 )
 
 // appServer hosts live agent sessions and serves them to any number of
@@ -488,7 +489,8 @@ type liveSession struct {
 	// clients prompting one child get a conflict instead of interleaved turns.
 	childTurns map[string]bool
 	// childReplies is reply for each subagent answering a turn the user prompted on it.
-	childReplies map[string]streamedReply
+	childReplies     map[string]streamedReply
+	withdrawnNoteIds map[string][]string
 	// lastUserMessageAt is when the newest user_message was numbered; the subagents started since belong to its turn.
 	lastUserMessageAt time.Time
 }
@@ -1994,6 +1996,7 @@ func (ls *liveSession) clear(ctx context.Context, client string, fresh func() er
 	ls.lastError = ""
 	ls.signedOut = nil
 	ls.timing = turnTiming{}
+	ls.withdrawnNoteIds = nil
 	s.sessions[newId] = ls
 	ls.mu.Unlock()
 	s.mu.Unlock()
@@ -3156,8 +3159,9 @@ func (ls *liveSession) subagentDetail(subId string) (serverapi.SubagentDetail, b
 	// duplicate rather than vanishing from both. The approvals and the streaming reply are read with it.
 	ls.mu.Lock()
 	detail := serverapi.SubagentDetail{
-		LastSeq:   ls.seq,
-		Approvals: ls.pendingApprovalsLocked(func(req serverapi.ApprovalRequest) bool { return req.SubagentId == subId }),
+		LastSeq:          ls.seq,
+		WithdrawnNoteIds: slices.Clone(ls.withdrawnNoteIds[subId]),
+		Approvals:        ls.pendingApprovalsLocked(func(req serverapi.ApprovalRequest) bool { return req.SubagentId == subId }),
 	}
 	reply := ls.childReplies[subId]
 	ls.mu.Unlock()
@@ -3248,6 +3252,16 @@ func (ls *liveSession) emitEventLocked(ev serverapi.StreamEvent, touch bool) {
 	}
 	if ev.Type == serverapi.EventUserMessage {
 		ls.lastUserMessageAt = time.Now()
+	}
+	if ev.Type == serverapi.EventUserNoteWithdrawn {
+		if ls.withdrawnNoteIds == nil {
+			ls.withdrawnNoteIds = make(map[string][]string)
+		}
+		ids := ls.withdrawnNoteIds[ev.Id]
+		if len(ids) == maxWithdrawnNoteIds {
+			ids = slices.Delete(ids, 0, 1)
+		}
+		ls.withdrawnNoteIds[ev.Id] = append(ids, ev.NoteId)
 	}
 	if listChangingEvent(ev.Type) {
 		ls.notifyList()

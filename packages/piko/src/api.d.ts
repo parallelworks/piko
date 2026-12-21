@@ -2700,6 +2700,7 @@ export interface components {
             /** Format: date-time */
             usageLimitResumeAt?: string;
             waitingForUsageLimit?: boolean;
+            withdrawnNoteIds?: string[] | null;
             workspace: string;
             workspaceUntrusted?: boolean;
             worktree?: string;
@@ -3889,6 +3890,7 @@ export interface components {
             /** @enum {string} */
             status: "running" | "done" | "failed" | "stopped";
             usage?: components["schemas"]["SubagentUsage"];
+            withdrawnNoteIds?: string[] | null;
         };
         SubagentUsage: {
             /** Format: int64 */

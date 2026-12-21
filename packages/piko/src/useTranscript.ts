@@ -86,6 +86,8 @@ interface Unechoed {
   steered?: boolean
   /** The id the machine named a steered message by, which takes it back. */
   noteId?: string
+  beforeReceipt?: Map<string, 'withdrawn' | 'read'>
+  provisional?: PwCodePendingMessage[]
   /** The first frame seen of the turn it started. */
   placedSeq?: number
   /** Read from the machine's queue rather than sent from this window; it goes once a read no longer lists it. */
@@ -113,7 +115,13 @@ interface Outbox {
 
 type OutboxEvent =
   | {
-      type: 'started' | 'refused' | 'accepted' | 'withdrawn'
+      type:
+        | 'started'
+        | 'adopted'
+        | 'refused'
+        | 'accepted'
+        | 'withdrawn'
+        | 'read'
       localId: string
       sent: Unechoed
     }
@@ -146,13 +154,72 @@ function sessionOutbox(history: PwCodeSessionHistory | undefined): Outbox {
 function publish(box: Outbox, event: OutboxEvent) {
   if (event.type === 'started') {
     box.active = event.sent
+  }
+  if (event.type === 'started' || event.type === 'adopted') {
     box.unechoed.set(event.localId, event.sent)
-  } else if (event.type === 'refused' || event.type === 'withdrawn') {
-    box.unechoed.delete(event.localId)
+  } else if (
+    event.type === 'refused' ||
+    event.type === 'withdrawn' ||
+    event.type === 'read'
+  ) {
+    const { localId, sent } = event
+    if (
+      box.unechoed.delete(localId) &&
+      event.type === 'withdrawn' &&
+      sent.previous !== undefined
+    ) {
+      for (const later of box.unechoed.values()) {
+        if (
+          later.text === sent.text &&
+          later.previous !== undefined &&
+          later.previous > sent.previous
+        ) {
+          later.previous--
+        }
+      }
+    }
   }
   for (const listener of box.listeners) {
     listener(event)
   }
+}
+
+function rememberBeforeReceipt(
+  box: Outbox,
+  noteId: string,
+  outcome: 'withdrawn' | 'read'
+) {
+  const sent = box.active
+  if (!sent?.steered || sent.noteId) {
+    return
+  }
+  const outcomes = (sent.beforeReceipt ??= new Map())
+  outcomes.set(noteId, outcome)
+  const oldest = outcomes.keys().next().value
+  if (outcomes.size > MAX_REPLAY_FRAMES && oldest !== undefined) {
+    outcomes.delete(oldest)
+  }
+}
+
+function unmatchedNote(box: Outbox, noteId: string, text: string) {
+  for (const sent of box.unechoed.values()) {
+    if (sent.steered && sent.text === text && sent.previous !== undefined) {
+      sent.previous++
+    }
+  }
+  if (box.active?.text === text) {
+    rememberBeforeReceipt(box, noteId, 'read')
+  }
+}
+
+function noteWithdrawn(box: Outbox, noteId: string) {
+  for (const [localId, sent] of box.unechoed) {
+    if (sent.noteId === noteId) {
+      publish(box, { type: 'withdrawn', localId, sent })
+      return
+    }
+  }
+  rememberBeforeReceipt(box, noteId, 'withdrawn')
 }
 
 type CheckDelivery = () => Promise<PwCodeSessionDetail>
@@ -182,6 +249,47 @@ async function confirmLost(sent: Unechoed, check: CheckDelivery | undefined) {
   }
 }
 
+function receivedWithoutId(sent: Unechoed, lost: boolean) {
+  if (lost && sent.confirmed) {
+    return 'read'
+  }
+  for (const outcome of sent.beforeReceipt?.values() ?? []) {
+    if (outcome === 'read') {
+      return outcome
+    }
+  }
+  return undefined
+}
+
+function resolveProvisional(box: Outbox, sent: Unechoed, delivered: boolean) {
+  const candidates = sent.provisional
+  if (!candidates) {
+    return
+  }
+  delete sent.provisional
+  let previous = sent.previous ?? 0
+  for (const pending of candidates) {
+    if (!pending.noteId || sent.beforeReceipt?.has(pending.noteId)) {
+      continue
+    }
+    if (pending.noteId === sent.noteId) {
+      sent.adopted = true
+      sent.previous = previous++
+    } else {
+      const adopted = adoptedSend(pending, true)
+      adopted.previous = previous++
+      publish(box, {
+        type: 'adopted',
+        localId: `own-${++box.seq}`,
+        sent: adopted,
+      })
+    }
+  }
+  if (delivered && !sent.adopted) {
+    sent.previous = previous
+  }
+}
+
 async function trySteer(
   box: Outbox,
   localId: string,
@@ -191,17 +299,27 @@ async function trySteer(
 ): Promise<Delivery | false> {
   publish(box, { type: 'started', localId, sent })
   const result = await steer(sent.text, sent.pastes, sent.images)
-  if ('delivered' in result && result.delivered) {
-    if (result.id) {
-      sent.noteId = result.id
-    }
-    return null
-  }
-  if ('lost' in result) {
+  const delivered = 'delivered' in result && result.delivered
+  if (delivered && result.id) {
+    sent.noteId = result.id
+  } else if ('lost' in result) {
     await confirmLost(sent, check)
   }
-  if (sent.confirmed) {
-    return 'lost' in result ? null : false
+  resolveProvisional(box, sent, delivered || !!sent.confirmed)
+  if (delivered || 'lost' in result) {
+    const outcome = sent.noteId
+      ? sent.beforeReceipt?.get(sent.noteId)
+      : receivedWithoutId(sent, !delivered)
+    delete sent.beforeReceipt
+    if (outcome && box.unechoed.has(localId)) {
+      publish(box, { type: outcome, localId, sent })
+      return outcome === 'withdrawn' ? 'withdrawn' : null
+    }
+    if (delivered || sent.confirmed) {
+      return null
+    }
+  } else if (sent.confirmed) {
+    return false
   }
   publish(box, { type: 'refused', localId, sent })
   // A direction whose reply was lost must not run again as a turn.
@@ -442,7 +560,7 @@ function echoedSend(
     }
     const echoed = sent.turnId
       ? sent.turnId === ev.turnId
-      : sent.noteId && ev.noteId
+      : steered && ev.noteId
         ? sent.noteId === ev.noteId
         : sent.text === ev.content
     if (echoed) {
@@ -494,15 +612,19 @@ function sentImages(
 
 /** Adopts what the read holds that this window doesn't show or `replay` echoed, and drops adopted ones it no longer lists. */
 function adoptPending(
-  unechoed: Map<string, Unechoed>,
+  box: Outbox,
   detail: PwCodeSessionDetail,
   replay: readonly PwCodeStreamEvent[],
-  nextId: () => string
+  next: TranscriptState
 ) {
+  const { unechoed } = box
+  const pendingIds = box.sendNowQueue.current()?.ids
   const echoed = (pending: PwCodePendingMessage, steered: boolean) =>
     replay.some(ev =>
       steered
-        ? ev.type === 'user_note' && ev.noteId === pending.noteId
+        ? !ev.id &&
+          (ev.type === 'user_note' || ev.type === 'user_note_withdrawn') &&
+          ev.noteId === pending.noteId
         : ev.type === 'user_message' && ev.turnId === pending.turnId
     )
   const listed = [
@@ -512,13 +634,22 @@ function adoptPending(
     ({ pending, steered }) =>
       (steered ? pending.noteId : pending.turnId) && !echoed(pending, steered)
   )
+  const active = box.active
+  const unconfirmed =
+    active?.steered && !active.noteId && !active.confirmed ? active : null
+  if (active) {
+    delete active.provisional
+  }
   for (const [localId, sent] of unechoed) {
+    if (sent === unconfirmed) {
+      continue
+    }
     const match = listed.findIndex(({ pending, steered }) =>
       isPending(sent, pending, steered)
     )
     const held = listed[match]
     if (!held) {
-      if (leftQueue(sent, detail)) {
+      if (!pendingIds?.has(localId) && leftQueue(sent, detail)) {
         unechoed.delete(localId)
       }
       continue
@@ -534,7 +665,21 @@ function adoptPending(
     }
   }
   for (const { pending, steered } of listed) {
-    unechoed.set(nextId(), adoptedSend(pending, steered))
+    if (steered && unconfirmed?.text === pending.text) {
+      const candidates = (unconfirmed.provisional ??= [])
+      candidates.push(pending)
+      continue
+    }
+    const sent = adoptedSend(pending, steered)
+    if (steered) {
+      sent.previous = occurrences(sent.text, next, detail)
+      for (const earlier of unechoed.values()) {
+        if (earlier.steered && earlier.text === sent.text) {
+          sent.previous++
+        }
+      }
+    }
+    unechoed.set(`own-${++box.seq}`, sent)
   }
 }
 
@@ -967,7 +1112,7 @@ export function usePwCodeTranscript({
           unreadTurns.current.delete(turn)
         }
       }
-      adoptPending(unechoed.current, read, replay, () => `own-${++box.seq}`)
+      adoptPending(box, read, replay, next)
       for (const [localId, sent] of unechoed.current) {
         if (sent.turnId && !sent.gap && !ownTurnIds.current.has(sent.turnId)) {
           ownTurnIds.current.add(sent.turnId)
@@ -989,6 +1134,9 @@ export function usePwCodeTranscript({
       appliedSinceSeed.current = []
       onEffectRef.current({ type: 'refetch' })
       return
+    }
+    for (const noteId of detail.withdrawnNoteIds ?? []) {
+      noteWithdrawn(box, noteId)
     }
     if (subagent) {
       forgetPlaced(unechoed.current, detail)
@@ -1064,7 +1212,14 @@ export function usePwCodeTranscript({
         sent: openingPrompt,
       })
     }
-    if (!subagent) {
+    if (subagent) {
+      for (const [localId, sent] of unechoed.current) {
+        if (sent.steered && placedByRead(sent, detail, next)) {
+          sent.confirmed = true
+          unechoed.current.delete(localId)
+        }
+      }
+    } else {
       adopt(detail, replay, next)
     }
     // Queued as the machine says, even where the read shows no turn running, as while a session forks.
@@ -1234,6 +1389,9 @@ export function usePwCodeTranscript({
       if (!ev) {
         return
       }
+      if (ev.type === 'user_note_withdrawn' && !ev.id && ev.noteId) {
+        noteWithdrawn(box, ev.noteId)
+      }
       const current = transcriptRef.current
       if (!current) {
         // The session's feed is already open when a subagent's page loads; the seed replays what it predates.
@@ -1292,6 +1450,8 @@ export function usePwCodeTranscript({
         keepForSeed(appliedSinceSeed.current, ev)
         if (echoOf) {
           confirmEcho(unechoed.current, echoOf, ev)
+        } else if (ev.type === 'user_note' && !ev.id && ev.noteId) {
+          unmatchedNote(box, ev.noteId, ev.content ?? '')
         }
         forgetSettled(unechoed.current, current, state)
       }
@@ -1372,7 +1532,7 @@ export function usePwCodeTranscript({
         return
       }
       const { localId, sent } = event
-      if (event.type === 'started') {
+      if (event.type === 'started' || event.type === 'adopted') {
         if (!sent.steered) {
           ownTexts.current.add(sent.text)
         }
@@ -1382,7 +1542,11 @@ export function usePwCodeTranscript({
         return
       }
       ownTexts.current.delete(sent.text)
-      if (event.type === 'refused' || event.type === 'withdrawn') {
+      if (
+        event.type === 'refused' ||
+        event.type === 'withdrawn' ||
+        event.type === 'read'
+      ) {
         if (sent.turnId) {
           ownTurnIds.current.delete(sent.turnId)
           unreadTurns.current.delete(sent.turnId)

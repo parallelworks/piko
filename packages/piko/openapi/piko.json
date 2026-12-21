@@ -8133,6 +8133,15 @@
           "waitingForUsageLimit": {
             "type": "boolean"
           },
+          "withdrawnNoteIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "workspace": {
             "type": "string"
           },
@@ -11542,6 +11551,15 @@
           },
           "usage": {
             "$ref": "#/components/schemas/SubagentUsage"
+          },
+          "withdrawnNoteIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           }
         },
         "required": [
