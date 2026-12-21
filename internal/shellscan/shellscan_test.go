@@ -339,7 +339,7 @@ func TestReadCapsGitPaths(t *testing.T) {
 	}
 }
 
-// A repository's config is read once for all the git calls that find it, streamed, so 300 git calls in a repository with a 4 MiB config cost a few times what one does, and less memory than the config holds.
+// A repository's config is read once for all the git calls that find it, and streamed, so 200 git calls in a repository with a 4 MiB config cost a few times what one does, and none of the config stays in memory.
 func TestReadLongConfigIsBounded(t *testing.T) {
 	isolate(t)
 	wd := fspath.Canonicalize(t.TempDir())
@@ -353,7 +353,7 @@ func TestReadLongConfigIsBounded(t *testing.T) {
 		t.Fatal(err)
 	}
 	var calls strings.Builder
-	for i := range 300 {
+	for i := range 200 {
 		if err := os.MkdirAll(filepath.Join(wd, "r", strconv.Itoa(i)), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -361,9 +361,10 @@ func TestReadLongConfigIsBounded(t *testing.T) {
 	}
 	// Reading the config for each call would read it 32 times before maxCommandConfigBytes stops it, at about 30 times what one call costs.
 	var read Reading
-	alloc := boundCost(t, "300 git calls in a repository with a 4 MiB config", 10, func() { Read("git -C r/0 status", wd, nil) }, func() { read = Read(calls.String(), wd, nil) })
+	alloc := boundCost(t, "200 git calls in a repository with a 4 MiB config", 10, func() { Read("git -C r/0 status", wd, nil) }, func() { read = Read(calls.String(), wd, nil) })
+	// The calls take about 5 MiB, to which holding the config would add another 4.
 	if alloc > 8<<20 {
-		t.Errorf("300 git calls in a repository with a 4 MiB config allocated %d MiB", alloc>>20)
+		t.Errorf("200 git calls in a repository with a 4 MiB config allocated %d MiB", alloc>>20)
 	}
 	if read.Opaque != "" || !slices.Contains(read.GitDirs, filepath.Join(wd, "tree")) {
 		t.Errorf("opaque %q, git dirs %q; want %s among them", read.Opaque, read.GitDirs, filepath.Join(wd, "tree"))
