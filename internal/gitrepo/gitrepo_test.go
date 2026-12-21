@@ -9,8 +9,8 @@ import (
 	"testing"
 )
 
-// Root looks up from the real path as git does: it passes over a .git folder git doesn't take for a repository, empty or with objects it can't search, stops at a .git file or a folder that is a repository itself, and, given a common directory, takes a .git folder with a HEAD for a repository when that directory holds objects and refs.
-func TestRootLooksUpAsGitDoes(t *testing.T) {
+// Discover looks up from the real path as git does: it passes over a .git folder git doesn't take for a repository, empty or with objects it can't search, stops at a .git file or a folder that is a repository itself, and, given a common directory, takes a .git folder with a HEAD for a repository when that directory holds objects and refs.
+func TestDiscoverLooksUpAsGitDoes(t *testing.T) {
 	root, _ := filepath.EvalSymlinks(t.TempDir())
 	at := func(name string) string { return filepath.Join(root, name) }
 	repository := func(dir string) {
@@ -67,8 +67,9 @@ func TestRootLooksUpAsGitDoes(t *testing.T) {
 		{at("repo/headonly"), at("common"), at("repo/headonly")},
 		{at("repo/empty/in"), at("missing"), at("repo/empty/in")},
 	} {
-		if got := Root(c.start, c.common); got != c.want {
-			t.Errorf("Root(%s, %q) = %s, want %s", c.start, c.common, got, c.want)
+		found := Discover(c.start, c.common)
+		if got := found[len(found)-1].Root; got != c.want {
+			t.Errorf("Discover(%s, %q) takes the root %s, want %s", c.start, c.common, got, c.want)
 		}
 	}
 	// Discover lists a .git folder git passes over, nearest first, before the repository git takes.

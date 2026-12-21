@@ -17,7 +17,7 @@ type Found struct {
 	Root, GitDir string
 }
 
-// Discover is where git may look for its repository from start, nearest first: each .git folder on the way that is shaped like a repository but that git passes over, since a command that makes its objects or refs searchable makes git take it, and then the repository git takes, whose root Root returns. common, when set, is an absolute GIT_COMMON_DIR, where git looks for a candidate's objects and refs in place of its own.
+// Discover is where git may look for its repository from start, nearest first: each .git folder on the way that is shaped like a repository but that git passes over, since a command that makes its objects or refs searchable makes git take it, and last the repository git takes. Its Root is the folder git takes for its working tree's root, and moves to: the nearest folder at or above start's real path holding a .git file, or a .git folder git takes for a repository, or that is itself one; start's real path, with no GitDir, when none is. git walks the real path, after links, and passes over a .git folder it doesn't take for a repository, as IsGitDir reads it. common, when set, is an absolute GIT_COMMON_DIR, where git looks for a candidate's objects and refs in place of its own.
 func Discover(start, common string) []Found {
 	real := fspath.CanonicalizeAncestor(start)
 	repository := func(dir string, ok func(string) bool) bool {
@@ -51,12 +51,6 @@ func Discover(start, common string) []Found {
 			return append(out, Found{Root: real})
 		}
 	}
-}
-
-// Root is the folder git takes for its working tree's root, and moves to, when it looks for its repository from start: the nearest folder at or above start's real path holding a .git file, or a .git folder git takes for a repository, or that is itself one; start's real path when none is. git walks the real path, after links, and passes over a .git folder it doesn't take for a repository, as IsGitDir reads it. common is as Discover reads it.
-func Root(start, common string) string {
-	found := Discover(start, common)
-	return found[len(found)-1].Root
 }
 
 // IsGitDir reports a folder git takes for a repository, as its is_git_directory does: a HEAD naming a branch or a commit, and objects and refs it can search, in the folder or in the common directory its commondir file names.
