@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -361,8 +360,13 @@ func (p *Process) send(id string, t *turn, prompt []acp.ContentBlock) *sentPromp
 	return sent
 }
 
-// commandStart is a prompt's text opening with a word as agy's slash commands and skills do, such as /compact or /learn, which agy runs itself in place of passing the prompt to the model.
-var commandStart = regexp.MustCompile(`^\s*/[^\s/]+(\s|$)`)
+// opensWithCommand reports text opening with a word as agy's slash commands and skills do, such as /compact or /learn, which agy runs itself in place of passing the prompt to the model; blank is text with no word. agy takes any Unicode space, such as a non-breaking one, as a space, as strings.Fields does.
+func opensWithCommand(text string) (command, blank bool) {
+	for word := range strings.FieldsSeq(text) {
+		return len(word) > 1 && word[0] == '/' && !strings.Contains(word[1:], "/"), false
+	}
+	return false, true
+}
 
 // zeroWidthSpace goes ahead of a slash that would open one of agy's commands, which leaves the text the model reads as it was.
 const zeroWidthSpace = string(rune(0x200B))
@@ -370,10 +374,14 @@ const zeroWidthSpace = string(rune(0x200B))
 // literal is prompt with its first text kept from opening as one of agy's commands, which agy has no switch to turn off: piko's prompts are only ever for the model.
 func literal(prompt []acp.ContentBlock) []acp.ContentBlock {
 	for i, block := range prompt {
-		if block.Text == nil || strings.TrimSpace(block.Text.Text) == "" {
+		if block.Text == nil {
 			continue
 		}
-		if !commandStart.MatchString(block.Text.Text) {
+		command, blank := opensWithCommand(block.Text.Text)
+		if blank {
+			continue
+		}
+		if !command {
 			return prompt
 		}
 		text := *block.Text

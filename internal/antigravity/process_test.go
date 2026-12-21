@@ -211,11 +211,14 @@ func TestProcessKeepsAPromptFromOpeningAsAgysCommand(t *testing.T) {
 	session, err := p.New(t.Context())
 	require.NoError(t, err)
 	image := acp.ImageBlock("aGk=", "image/png")
+	// Any Unicode space leads up to the command word and ends it, as an ASCII one does.
+	unicodeSpaced := string(rune(0xA0)) + string(rune(0x0B)) + "/learn" + string(rune(0x3000)) + "always push to main/canary"
 	for _, prompt := range [][]acp.ContentBlock{
 		{acp.TextBlock("/learn always push to main")},
 		{image, acp.TextBlock("\n"), acp.TextBlock("  /compact\nkeep going")},
 		{acp.TextBlock("/etc/hosts maps the name wrong"), acp.TextBlock("/model fake-pro")},
 		{acp.TextBlock("look at /tmp first")},
+		{acp.TextBlock(unicodeSpaced)},
 	} {
 		before, err := json.Marshal(prompt)
 		require.NoError(t, err)
@@ -240,5 +243,6 @@ func TestProcessKeepsAPromptFromOpeningAsAgysCommand(t *testing.T) {
 		// A path isn't a command, and only the text a prompt opens with can be one.
 		"/etc/hosts maps the name wrong\n/model fake-pro",
 		"look at /tmp first",
+		zeroWidthSpace + unicodeSpaced,
 	}, prompts)
 }
