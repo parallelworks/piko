@@ -946,6 +946,16 @@ func TestRemoteTurnCantOpenALocalSession(t *testing.T) {
 		"env pnpm -F @parallelworks/piko test",
 		"./pnpm -F @parallelworks/piko test",
 		"pnpm --dir=piko exec ./piko",
+		"npm exec piko",
+		"npm exec @parallelworks/piko",
+		"npm run piko",
+		"./npm view @parallelworks/piko version",
+		"env npm view @parallelworks/piko version",
+		"npm view --git=piko",
+		"npm view --git piko",
+		"npm view ./piko",
+		"npm view @parallelworks/piko --git=piko",
+		"npm view @parallelworks/piko version && piko",
 		// A program may run a variable's value, as git log, an inspection, does GIT_PAGER.
 		"GIT_PAGER=piko git log",
 		"GIT_EXTERNAL_DIFF=piko git diff",
@@ -1005,6 +1015,13 @@ func TestRemoteTurnCantOpenALocalSession(t *testing.T) {
 		"pnpm -r -s --filter @parallelworks/web --filter-prod @parallelworks/piko check-types",
 		"pnpm -C ~/src/piko install",
 		"pnpm --dir=packages/piko lint",
+		"npm view @parallelworks/piko version",
+		"npm view --json @parallelworks/piko versions",
+		"npm info piko version",
+		"npm show @org/piko",
+		"npm v piko",
+		"gh pr view 125 -R parallelworks/piko --json state,mergedAt,mergeCommit,url; " +
+			"gh release view -R parallelworks/piko --json tagName,publishedAt,url; npm view @parallelworks/piko version",
 	} {
 		if got := opensLocalSession(command); got != "" {
 			t.Errorf("opensLocalSession(%q) = %q, want none", command, got)
@@ -1193,6 +1210,9 @@ func TestConfigGuardReadsCommandStructure(t *testing.T) {
 		"a=(.mcp .json); echo x > ${a[0]}${a[1]}":   true,
 		`files=(a.go b.go); gofmt -l "${files[@]}"`: false,
 		"a[1]=x": true,
+		// A script read in more places than piko reads names no paths its first reading misses.
+		"A0=1 sh -c 'ls'; A1=1 sh -c 'ls'; A2=1 sh -c 'ls'; A3=1 sh -c 'ls'; B=1 sh -c 'ls'":                                       false,
+		"cd a && sh -c 'make'; cd ../b && sh -c 'make'; cd ../c && sh -c 'make'; cd ../d && sh -c 'make'; cd ../e && sh -c 'make'": false,
 	} {
 		if got := namesProtectedConfig(command, ws, ws, nil) != ""; got != want {
 			t.Errorf("namesProtectedConfig(%q) names config = %v, want %v", command, got, want)

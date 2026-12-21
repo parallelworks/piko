@@ -223,16 +223,19 @@ func likelySandboxDenied(out string) bool {
 	return slices.ContainsFunc(sandboxDeniedKeywords, func(k string) bool { return strings.Contains(lower, k) })
 }
 
+func (args bashArgs) timeout() time.Duration {
+	if args.Timeout != nil && *args.Timeout > 0 {
+		return min(time.Duration(*args.Timeout)*time.Millisecond, 10*time.Minute)
+	}
+	return 120 * time.Second
+}
+
 func (t *BashTool) run(ctx context.Context, args bashArgs, call shellCall) (string, error) {
 	if args.RunInBackground != nil && *args.RunInBackground {
 		return t.runBackground(ctx, args, call)
 	}
 
-	timeout := 120 * time.Second
-	if args.Timeout != nil && *args.Timeout > 0 {
-		timeout = min(time.Duration(*args.Timeout)*time.Millisecond, 10*time.Minute)
-	}
-
+	timeout := args.timeout()
 	if t.canMoveToBackground() {
 		return t.runMovable(ctx, args, call, timeout, moveSignal(ctx))
 	}

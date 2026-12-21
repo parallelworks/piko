@@ -45,7 +45,7 @@ func orderCells(a, b cell) (cell, cell) {
 	return a, b
 }
 
-// multiClickWindow is how soon a press on the same cell counts as a double or triple click.
+// multiClickWindow is how soon a press on the clicked word counts as a double or triple click.
 const multiClickWindow = 500 * time.Millisecond
 
 var clickClock = time.Now
@@ -57,45 +57,56 @@ type selection struct {
 	anchor    cell
 	cursor    cell
 	text      string // captured at the release; a mismatch later means the rows shifted
-	clicks    int
+	clicks    int    // presses on the clicked word within multiClickWindow: 2 select it and 3 its line
 	lastPress time.Time
 	pressedAt cell
+	pivot     [2]int // the clicked word's display columns on pressedAt's row, or its line's after a triple click
 }
 
-func (s *selection) press(c cell) {
+// press starts a drag at c. A second press on the clicked word within the window selects the word at
+// once, so a drag then extends by whole words; a third press selects the line, and a drag then extends by whole lines.
+func (s *selection) press(c cell, lines []string) {
 	now := clickClock()
-	if s.clicks > 0 && s.clicks < 3 && c == s.pressedAt && now.Sub(s.lastPress) <= multiClickWindow {
+	if s.clicks > 0 && s.clicks < 3 && now.Sub(s.lastPress) <= multiClickWindow && s.onPivot(c) {
 		s.clicks++
 	} else {
 		s.clicks = 1
 	}
 	s.lastPress, s.pressedAt = now, c
-	s.dragging = true
-	s.shown = false
-	s.anchor = c
-	s.cursor = c
+	s.dragging, s.shown = true, false
+	s.anchor, s.cursor = c, c
+	s.pivot = [2]int{c.col, c.col + 1}
+	if s.clicks == 1 {
+		// A second press anywhere on the word under a first press still counts as the double click.
+		if w := wordAt(lines, c); w[0] < w[1] {
+			s.pivot = w
+		}
+		return
+	}
+	s.expandClick(lines)
 }
 
-// expandClick widens a bare double click to the word under it and a triple click to its line.
+// onPivot reports whether c is on the clicked word, so the press counts in the run of clicks.
+func (s selection) onPivot(c cell) bool {
+	return c.row == s.pressedAt.row && c.col >= s.pivot[0] && c.col < s.pivot[1]
+}
+
+// expandClick widens the press to the word under it on a double click and to its line on a triple click.
 func (s *selection) expandClick(lines []string) bool {
-	if s.anchor != s.cursor {
-		// A drag ends the run of clicks, so a quick click after it starts over.
-		s.clicks = 0
-		return false
-	}
 	if s.clicks < 2 || s.anchor.row < 0 || s.anchor.row >= len(lines) {
 		return false
 	}
-	line := strings.TrimRight(lines[s.anchor.row], " ")
-	start, end := 0, ansi.StringWidth(line)
+	span := [2]int{0, lineEnd(lines, s.anchor.row)}
 	if s.clicks == 2 {
-		start, end = clickWordSpan(line, s.anchor.col)
+		span = wordAt(lines, s.anchor)
 	}
-	if start >= end {
+	if span[0] >= span[1] {
 		return false
 	}
-	s.anchor = cell{row: s.anchor.row, col: start}
-	s.cursor = cell{row: s.anchor.row, col: end}
+	s.pivot = span
+	s.anchor = cell{row: s.anchor.row, col: span[0]}
+	s.cursor = cell{row: s.anchor.row, col: span[1]}
+	s.shown = true
 	return true
 }
 
@@ -116,15 +127,19 @@ const (
 	classOther
 )
 
+// isWordRune bounds the identifiers diff.go highlights; a double click also keeps wordJoins together.
 func isWordRune(r rune) bool {
 	return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r)
 }
+
+// wordJoins is the punctuation that keeps a host, path or URL one word for a double click, as terminals do.
+const wordJoins = "-./:@~+#%&=?!*$^\\"
 
 func classify(r rune) runeClass {
 	switch {
 	case unicode.IsSpace(r):
 		return classSpace
-	case isWordRune(r):
+	case isWordRune(r) || strings.ContainsRune(wordJoins, r):
 		return classWord
 	}
 	return classOther
@@ -152,14 +167,75 @@ func clickWordSpan(line string, col int) (int, int) {
 	return start, at
 }
 
-func (s *selection) drag(c cell) {
-	s.cursor = c
+// wordAt is the word under c as display columns of its row, empty off the text.
+func wordAt(lines []string, c cell) [2]int {
+	if c.row < 0 || c.row >= len(lines) {
+		return [2]int{}
+	}
+	start, end := clickWordSpan(strings.TrimRight(lines[c.row], " "), c.col)
+	return [2]int{start, end}
+}
+
+// lineEnd is the display width of a row's text without its padding, or 0 off the rows.
+func lineEnd(lines []string, row int) int {
+	if row < 0 || row >= len(lines) {
+		return 0
+	}
+	return ansi.StringWidth(strings.TrimRight(lines[row], " "))
+}
+
+// drag moves the selection's end to c. After a double or triple click the end snaps past the word or
+// line under the pointer, so the drag selects whole words or lines.
+func (s *selection) drag(c cell, lines []string) {
+	switch s.clicks {
+	case 2:
+		s.dragByWord(c, lines)
+	case 3:
+		s.dragByLine(c, lines)
+	default:
+		s.cursor = c
+	}
 	s.shown = s.anchor != s.cursor
 }
 
+// dragByWord keeps the clicked word and reaches to the far side of the word under the pointer, or to
+// the pointer itself over whitespace.
+func (s *selection) dragByWord(c cell, lines []string) {
+	start, stop := cell{row: s.pressedAt.row, col: s.pivot[0]}, cell{row: s.pressedAt.row, col: s.pivot[1]}
+	switch {
+	case readsBefore(c, start):
+		if w := wordAt(lines, c); w[0] < w[1] {
+			c.col = w[0]
+		}
+		s.anchor, s.cursor = c, stop
+	case readsBefore(stop, c):
+		if w := wordAt(lines, c); w[0] < w[1] {
+			c.col = w[1]
+		}
+		s.anchor, s.cursor = start, c
+	default:
+		s.anchor, s.cursor = start, stop
+	}
+}
+
+// dragByLine keeps the clicked line and reaches through the pointer's line.
+func (s *selection) dragByLine(c cell, lines []string) {
+	top, bottom := c.row, s.pressedAt.row
+	if bottom < top {
+		top, bottom = bottom, top
+	}
+	s.anchor, s.cursor = cell{row: top}, cell{row: bottom, col: lineEnd(lines, bottom)}
+}
+
+// readsBefore reports whether a reads before b.
+func readsBefore(a, b cell) bool {
+	return a.row < b.row || a.row == b.row && a.col < b.col
+}
+
+// release ends a drag: a bare click returns clicked, and a drag returns the text it copies.
 func (s *selection) release(lines []string, keepWhitespace bool) (clicked bool, text string) {
 	s.dragging = false
-	if !s.expandClick(lines) && s.anchor == s.cursor {
+	if s.anchor == s.cursor {
 		s.shown = false
 		return true, ""
 	}
@@ -169,7 +245,18 @@ func (s *selection) release(lines []string, keepWhitespace bool) (clicked bool, 
 	}
 	s.text = text
 	s.shown = keepWhitespace || text != ""
+	// A drag past the clicked word or line ends the run of clicks, so a quick click after it starts over.
+	if !s.selectsPivot() {
+		s.clicks = 0
+	}
 	return false, text
+}
+
+// selectsPivot reports whether the drag still selects only the clicked word or line, as a double or
+// triple click left it.
+func (s selection) selectsPivot() bool {
+	a, b := cell{row: s.pressedAt.row, col: s.pivot[0]}, cell{row: s.pressedAt.row, col: s.pivot[1]}
+	return s.clicks > 1 && s.anchor == a && s.cursor == b
 }
 
 func (s *selection) clear() {

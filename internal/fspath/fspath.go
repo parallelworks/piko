@@ -3,6 +3,8 @@ package fspath
 
 import (
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -43,6 +45,40 @@ func Canonicalize(p string) string {
 		return resolved
 	}
 	return p
+}
+
+// Walk is p read from dir as the filesystem reads it: from dir's real path, one part at a time, following a link before the next part, so a .. after a link leaves the folder the link leads to, where Abs would drop the link. A part that doesn't exist, and what follows it, is kept by name. Each part is read from the real path the parts before it led to, so a long p costs one lookup a part.
+func Walk(dir, p string) string {
+	cur := CanonicalizeAncestor(dir)
+	if filepath.IsAbs(p) {
+		vol := filepath.VolumeName(p)
+		cur, p = vol+string(filepath.Separator), p[len(vol):]
+	}
+	// missing counts the parts at the end of cur that don't resolve, under which nothing else can.
+	missing := 0
+	for part := range strings.SplitSeq(filepath.ToSlash(p), "/") {
+		switch part {
+		case "", ".":
+		case "..":
+			cur, missing = filepath.Dir(cur), max(missing-1, 0)
+		default:
+			next := filepath.Join(cur, part)
+			if missing > 0 {
+				cur, missing = next, missing+1
+				continue
+			}
+			switch info, err := os.Lstat(next); {
+			case err != nil:
+				cur, missing = next, 1
+			case info.Mode()&(fs.ModeSymlink|fs.ModeIrregular) != 0:
+				cur = CanonicalizeAncestor(next)
+			default:
+				cur = next
+			}
+		}
+	}
+	// EvalSymlinks spells the path as the filesystem does, as on Windows, where it corrects a part's case.
+	return CanonicalizeAncestor(cur)
 }
 
 // Abs is p, read from dir when relative, cleaned; it doesn't look at the filesystem.

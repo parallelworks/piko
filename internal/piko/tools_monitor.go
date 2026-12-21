@@ -432,6 +432,13 @@ func (t *MonitorTool) Parameters() map[string]any {
 	}
 }
 
+func (args monitorArgs) timeout() time.Duration {
+	if args.TimeoutMs == nil {
+		return defaultMonitorTimeout
+	}
+	return time.Duration(min(max(int64(*args.TimeoutMs), minMonitorTimeout.Milliseconds()), maxMonitorTimeout.Milliseconds())) * time.Millisecond
+}
+
 func (t *MonitorTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string, error) {
 	args, err := parseArgs[monitorArgs](rawArgs)
 	if err != nil {
@@ -451,10 +458,7 @@ func (t *MonitorTool) Execute(ctx context.Context, rawArgs json.RawMessage) (str
 	if refused != "" || err != nil {
 		return refused, err
 	}
-	timeout := defaultMonitorTimeout
-	if args.TimeoutMs != nil {
-		timeout = time.Duration(min(max(int64(*args.TimeoutMs), minMonitorTimeout.Milliseconds()), maxMonitorTimeout.Milliseconds())) * time.Millisecond
-	}
+	timeout := args.timeout()
 	task, err := t.shells.StartMonitor(ctx, call.workdir, args.Command, args.Description, timeout, call.overrides, call.sandbox)
 	if err != nil {
 		//nolint:nilerr

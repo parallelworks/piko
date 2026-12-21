@@ -14,8 +14,8 @@ type GitCall struct {
 	Dir string
 	// GitDir is the repository --git-dir or a GIT_DIR the command sets points it at, "" when git looks for one.
 	GitDir string
-	// CommonDir is where a GIT_COMMON_DIR the command sets points git for its config, "" when it doesn't.
-	CommonDir string
+	// CommonDirs are where a GIT_COMMON_DIR the command sets may point git for its config, nil when it sets none. git reads a relative one from where it starts and, once it moves there, from its working tree's root, so each is listed.
+	CommonDirs []string
 	// Unknown is set when a wrapper moves it or fills in its arguments as it runs.
 	Unknown bool
 	// Computed is set when a word after git is only known as it runs.
@@ -31,11 +31,19 @@ type GitCall struct {
 	// Sub is its subcommand, "" for none, and Args what follows it.
 	Sub  string
 	Args []string
+	// realCwd is Cwd as the filesystem reads it, each -C followed through links in turn.
+	realCwd string
+	// gitDirValue and workTreeValue are what --git-dir, --work-tree, GIT_DIR or GIT_WORK_TREE give, as written.
+	gitDirValue, workTreeValue string
+	// pastPathMax is set when a -C value is longer than maxGitPathBytes, which realCwd then doesn't follow.
+	pastPathMax bool
 }
 
-func gitCallFrom(args []string, pwd string) GitCall {
+// gitCallFrom reads a git call's arguments run from pwd, following each -C through links with walk.
+func gitCallFrom(args []string, pwd string, walk func(dir, p string) string) GitCall {
 	var call GitCall
 	dir, gitDir, workTree := pwd, "", ""
+	real := fspath.CanonicalizeAncestor(pwd)
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
@@ -57,7 +65,10 @@ func gitCallFrom(args []string, pwd string) GitCall {
 		}
 		switch name {
 		case "-C":
-			dir = fspath.Abs(dir, value)
+			call.pastPathMax = call.pastPathMax || len(value) > maxGitPathBytes
+			if dir = fspath.Abs(dir, value); !call.pastPathMax {
+				real = walk(real, value)
+			}
 			call.Dir = dir
 		case "--git-dir":
 			gitDir = value
@@ -67,13 +78,13 @@ func gitCallFrom(args []string, pwd string) GitCall {
 			call.Config = append(call.Config, value)
 		}
 	}
-	call.Cwd = dir
+	call.Cwd, call.realCwd = dir, real
 	// git moves for every -C before it reads --git-dir or --work-tree, so a relative one is read from the last.
 	if gitDir != "" {
-		call.GitDir = fspath.Abs(dir, gitDir)
+		call.GitDir, call.gitDirValue = fspath.Abs(dir, gitDir), gitDir
 	}
 	if workTree != "" {
-		call.WorkTree = fspath.Abs(dir, workTree)
+		call.WorkTree, call.workTreeValue = fspath.Abs(dir, workTree), workTree
 	}
 	return call
 }

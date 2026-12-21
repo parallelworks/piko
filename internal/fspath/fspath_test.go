@@ -80,3 +80,37 @@ func TestResolveSandboxedSymlinkEscape(t *testing.T) {
 		t.Errorf("expected in-workspace path with new parent dirs to resolve, got %v", err)
 	}
 }
+
+// Walk follows a link before the .. after it, as the filesystem does, where Abs cleans the .. away first.
+func TestWalkFollowsLinksBeforeDotDot(t *testing.T) {
+	root := Canonicalize(t.TempDir())
+	if err := os.MkdirAll(filepath.Join(root, "far", "deep"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "far", "deep"), filepath.Join(root, "s")); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+	if err := os.Symlink(filepath.Join(root, "none"), filepath.Join(root, "dangling")); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ dir, p, want string }{
+		{root, "s/..", filepath.Join(root, "far")},
+		{root, "s/../x/y", filepath.Join(root, "far", "x", "y")},
+		{filepath.Join(root, "s"), "..", filepath.Join(root, "far")},
+		{root, root + string(filepath.Separator) + "s" + string(filepath.Separator) + ".." + string(filepath.Separator) + "z", filepath.Join(root, "far", "z")},
+		{root, "a/../b", filepath.Join(root, "b")},
+		// A part that doesn't exist is kept by name, and what climbs back out of it reads links again.
+		{root, "none/x/../../s/..", filepath.Join(root, "far")},
+		{root, "s/none/../..", filepath.Join(root, "far")},
+		{root, "dangling/x", filepath.Join(root, "dangling", "x")},
+		{root, "dangling/../s/..", filepath.Join(root, "far")},
+		{filepath.Join(root, "none", "x"), "../../s/..", filepath.Join(root, "far")},
+	} {
+		if got := Walk(c.dir, c.p); got != c.want {
+			t.Errorf("Walk(%s, %s) = %s, want %s", c.dir, c.p, got, c.want)
+		}
+	}
+	if got := Abs(root, "s/.."); got != root {
+		t.Errorf("Abs(%s, s/..) = %s, want %s", root, got, root)
+	}
+}

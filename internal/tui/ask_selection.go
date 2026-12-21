@@ -44,21 +44,21 @@ func (a *askPrompt) selectMouse(msg tea.MouseMsg, row int) (tea.MouseMsg, string
 	case tea.MouseClickMsg:
 		if e.Button == tea.MouseLeft {
 			if row >= 0 && row < len(s.lines) {
-				s.sel.press(s.cell(e.X, row))
+				s.sel.press(s.cell(e.X, row), s.lines)
 				return nil, ""
 			}
 			s.sel.clear()
 		}
 	case tea.MouseMotionMsg:
 		if s.sel.dragging {
-			s.sel.drag(s.cell(e.X, row))
+			s.sel.drag(s.cell(e.X, row), s.lines)
 			return nil, ""
 		}
 	case tea.MouseReleaseMsg:
 		if e.Button != tea.MouseLeft || !s.sel.dragging {
 			return nil, ""
 		}
-		s.sel.drag(s.cell(e.X, row))
+		s.sel.drag(s.cell(e.X, row), s.lines)
 		clicked, text := s.sel.release(s.lines, false)
 		if clicked {
 			return tea.MouseClickMsg(e), ""
