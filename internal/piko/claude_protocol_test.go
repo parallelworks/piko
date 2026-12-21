@@ -33,6 +33,7 @@ import (
 func TestMain(m *testing.M) {
 	ossandbox.DispatchHelper()
 	host.Set(hosttest.DevelopmentBuild)
+	loginSessionEnded = func() bool { return false }
 	if os.Getenv("PW_CLAUDE_PROTOCOL_HOOK") == "1" && slices.Equal(os.Args[1:], host.Current().Args("claude-hook")) {
 		ctx, cancel := context.WithTimeout(context.TODO(), 30*time.Second)
 		defer cancel()
