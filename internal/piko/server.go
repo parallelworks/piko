@@ -136,7 +136,8 @@ type appServer struct {
 	handingOver atomic.Bool
 	// handoffRefused is the binary a successor failed to start from; the
 	// handoff waits for the next update rather than retrying it.
-	handoffRefused refusedBuild
+	handoffRefused    refusedBuild
+	successorRequests chan *successorRequest
 	// peerRows caches each other daemon's listing, so a burst of list
 	// refreshes reads it once.
 	peerRows peerRowCache
@@ -289,6 +290,8 @@ func newAppServerWithPullRequestLookup(ctx context.Context, client *parallelwork
 		clearedTo: map[string]*liveSession{},
 		creating:  map[string]chan struct{}{},
 		unloaded:  map[string]unloadedSession{},
+
+		successorRequests: make(chan *successorRequest),
 	}
 	s.lastActivity = time.Now().UnixNano()
 	s.refreshRemotePolicy()
@@ -316,7 +319,7 @@ func newAppServerWithPullRequestLookup(ctx context.Context, client *parallelwork
 // runs stale code. Clients read it from /v1/status and replace the daemon.
 func (s *appServer) daemonHealth() string {
 	health := s.executableHealth()
-	if health != serverapi.HealthExecutableDeleted && loginSessionEnded() {
+	if health != serverapi.HealthExecutableDeleted && !s.handingOver.Load() && loginSessionEnded() {
 		return serverapi.HealthLoginSessionEnded
 	}
 	return health

@@ -95,6 +95,7 @@ var daemonRoutes = []string{
 	"POST /v1/claude-code/accounts/{name}/move post-v1-claude-code-accounts-by-name-move",
 	"POST /v1/claude-code/logins post-v1-claude-code-logins",
 	"POST /v1/claude-code/logins/{loginId}/input post-v1-claude-code-logins-by-login-id-input",
+	"POST /v1/daemon/successor",
 	"POST /v1/images post-v1-images",
 	"POST /v1/remote-policy/enable-existing post-v1-remote-policy-enable-existing",
 	"POST /v1/sessions post-v1-sessions",
