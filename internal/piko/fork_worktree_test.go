@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/serverapi"
 )
@@ -116,7 +117,7 @@ func TestForkWorksInAWorktreeOfItsOwn(t *testing.T) {
 // The copy works in the directory of its worktree that the session works in, and a clean checkout leaves nothing out.
 func TestForkWorksInTheSessionsDirectoryOfItsWorktree(t *testing.T) {
 	s, srv := newTestServer(t)
-	repo := canonicalizePath(t.TempDir())
+	repo := fspath.Canonicalize(t.TempDir())
 	gitInit(t, repo)
 	writeTestFile(t, filepath.Join(repo, "pkg", "main.go"), "package main")
 	runGit(t, repo, "add", "pkg")
@@ -192,7 +193,7 @@ func TestForkSharesTheCheckoutWhereItCantHaveAWorktree(t *testing.T) {
 
 func TestPlaceForkWithoutARecordedBaseline(t *testing.T) {
 	setTestHome(t)
-	repo := canonicalizePath(t.TempDir())
+	repo := fspath.Canonicalize(t.TempDir())
 	gitInit(t, repo)
 	copied := &Session{Id: NewSessionId(), Workspace: repo, PermissionMode: "accept-edits"}
 	place, err := placeFork(t.Context(), copied, true)
@@ -209,7 +210,7 @@ func TestPlaceForkChecksBothCheckouts(t *testing.T) {
 	for _, changed := range []string{"workspace", "entered"} {
 		t.Run(changed, func(t *testing.T) {
 			setTestHome(t)
-			repo := canonicalizePath(t.TempDir())
+			repo := fspath.Canonicalize(t.TempDir())
 			entered := filepath.Join(repo, ".agents", "worktrees", "entered")
 			gitInit(t, repo)
 			runGit(t, repo, "config", "extensions.worktreeConfig", "true")

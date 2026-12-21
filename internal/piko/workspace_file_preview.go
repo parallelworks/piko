@@ -15,6 +15,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/parallelworks/foundation/problem"
+	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/serverapi"
 )
 
@@ -70,7 +72,7 @@ func (a *Agent) readWorkspacePreview(ctx context.Context, name string, remote bo
 	}
 	// Git names the metadata directories; reading the .git entry covers a separate git-dir when git itself fails.
 	roots := workspacePreviewGitRoots(ctx, workspace)
-	metadata := append(roots, gitMetadataRoots(filepath.Join(workspace, ".git"))...)
+	metadata := append(roots, gitguard.MetadataRoots(filepath.Join(workspace, ".git"))...)
 	if wt := a.worktree.Load(); wt != nil {
 		if !pathWithin(wt.Root, workspace) || lostWorktree(ctx, wt.SessionWorktree, a.workspace) != "" {
 			return "", unavailable
@@ -83,7 +85,7 @@ func (a *Agent) readWorkspacePreview(ctx context.Context, name string, remote bo
 		}
 	}
 	path := filepath.Join(workspace, rel)
-	if underAnyRoot(path, metadata) || a.previewDenied(workspace, path, rel, remote) {
+	if fspath.UnderAnyRoot(path, metadata) || a.previewDenied(workspace, path, rel, remote) {
 		return "", problem.Status(http.StatusForbidden, "the session does not allow previewing this file")
 	}
 	root, err := os.OpenRoot(workspace)
@@ -107,11 +109,11 @@ func workspacePreviewGitRoots(ctx context.Context, workspace string) []string {
 	if !ok || !filepath.IsAbs(dir) || !filepath.IsAbs(common) {
 		return nil
 	}
-	return []string{canonicalizeAncestor(dir), canonicalizeAncestor(common)}
+	return []string{fspath.CanonicalizeAncestor(dir), fspath.CanonicalizeAncestor(common)}
 }
 
 func (a *Agent) previewDenied(workspace, path, rel string, remote bool) bool {
-	if a.isolation().blocks(path) || inGitDir(path) || underAnyRoot(path, userSettingsRoots("")) || privatePreviewPath(rel) || workspaceCredentialDirectory(workspace) {
+	if a.isolation().blocks(path) || gitguard.InGitDir(path) || fspath.UnderAnyRoot(path, userSettingsRoots("")) || privatePreviewPath(rel) || workspaceCredentialDirectory(workspace) {
 		return true
 	}
 	rules := append(newPathDenials(a.engine, workspace), newPathAsks(a.engine, workspace)...)

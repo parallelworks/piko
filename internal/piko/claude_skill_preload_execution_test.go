@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 	"github.com/stretchr/testify/assert"
@@ -42,7 +43,7 @@ func TestWorkflowPreloadedSkillTrustAndExplicitRefresh(t *testing.T) {
 					require.NoError(t, os.WriteFile(filepath.Join(skillDir, "resource.txt"), []byte("original resource"), 0o600))
 					writeSkill(t, filepath.Join(rig.home, ".agents", "skills"), "auxiliary", "!`printf x >> auxiliary-runs.txt`")
 					writeJSON(t, filepath.Join(rig.home, ".config", "pw", "code.json"), map[string]any{"disableSkillShellExecution": shellDisabled})
-					require.NoError(t, settings.SaveWorkspaceSettingsTrust(canonicalizePath(rig.ws), true))
+					require.NoError(t, settings.SaveWorkspaceSettingsTrust(fspath.Canonicalize(rig.ws), true))
 					request.Agent = "preloader"
 					request.AgentsJSON = `{"preloader":{"description":"Preload execution specialist","prompt":"stable-preload-role-framing","tools":["ReadFile"],"skills":["domain","auxiliary"]}}`
 				})

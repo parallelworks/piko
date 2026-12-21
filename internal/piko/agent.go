@@ -27,6 +27,7 @@ import (
 	"github.com/parallelworks/piko/host"
 	"github.com/parallelworks/piko/internal/backend"
 	"github.com/parallelworks/piko/internal/env"
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/inference"
 	"github.com/parallelworks/piko/internal/mcpclient"
@@ -553,7 +554,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 	// write would raise an out-of-workspace confirmation the user never asked for.
 	if dir, err := PlanDir(); err == nil {
 		// The directory may not exist yet; a write's target resolves through its deepest existing ancestor, so this must too.
-		canon := canonicalizeAncestor(dir)
+		canon := fspath.CanonicalizeAncestor(dir)
 		a.approvedReadDirs.add(canon, true)
 		// Writing there is the session root's: a child cannot leave plan mode, and
 		// pre-approving it would let one overwrite the plan under review with no

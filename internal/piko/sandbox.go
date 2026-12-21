@@ -1,24 +1,15 @@
 package piko
 
 import (
-	"fmt"
 	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/serverapi"
 )
-
-func ResolveSandboxedPath(workspace, requestedPath string) (string, error) {
-	root := canonicalizePath(workspace)
-	resolved := canonicalizeAncestor(absPath(root, requestedPath))
-	if resolved != root && !strings.HasPrefix(resolved, root+string(filepath.Separator)) {
-		return resolved, fmt.Errorf("%s is outside the workspace %s", resolved, root)
-	}
-	return resolved, nil
-}
 
 // dirSetContains reports whether path is an approved root or, when the root's value marks a subtree, below one.
 func dirSetContains(set map[string]bool, path string) bool {
@@ -50,7 +41,7 @@ func (d *approvedDirectories) contains(path string) bool {
 	if d == nil {
 		return false
 	}
-	path = canonicalizePath(path)
+	path = fspath.Canonicalize(path)
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	return dirSetContains(d.dirs, path)
@@ -60,7 +51,7 @@ func (d *approvedDirectories) add(root string, subtree bool) {
 	if d == nil {
 		return
 	}
-	root = canonicalizePath(root)
+	root = fspath.Canonicalize(root)
 	d.mu.Lock()
 	d.dirs[root] = d.dirs[root] || subtree
 	d.mu.Unlock()
@@ -70,7 +61,7 @@ func (d *approvedDirectories) remove(root string) {
 	if d == nil {
 		return
 	}
-	root = canonicalizePath(root)
+	root = fspath.Canonicalize(root)
 	d.mu.Lock()
 	delete(d.dirs, root)
 	d.mu.Unlock()
@@ -91,7 +82,7 @@ func (d *approvedDirectories) roots() []string {
 	approved := d.snapshot()
 	maps.DeleteFunc(approved, func(_ string, subtree bool) bool { return !subtree })
 	if dir, err := PlanDir(); err == nil {
-		delete(approved, canonicalizeAncestor(dir))
+		delete(approved, fspath.CanonicalizeAncestor(dir))
 	}
 	return slices.Sorted(maps.Keys(approved))
 }
@@ -121,30 +112,5 @@ func (d *approvedDirectories) finish(root string, pending *pendingDirectoryAppro
 
 func grantRoot(target string) (root string, subtree bool) {
 	root, subtree = serverapi.GrantRoot(target)
-	return canonicalizePath(root), subtree
-}
-
-func canonicalizeAncestor(p string) string {
-	dir := filepath.Clean(p)
-	var missing []string
-	for {
-		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
-			slices.Reverse(missing)
-			return filepath.Join(resolved, strings.Join(missing, string(filepath.Separator)))
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			return p
-		}
-		missing = append(missing, filepath.Base(dir))
-		dir = parent
-	}
-}
-
-func canonicalizePath(p string) string {
-	p = filepath.Clean(p)
-	if resolved, err := filepath.EvalSymlinks(p); err == nil {
-		return resolved
-	}
-	return p
+	return fspath.Canonicalize(root), subtree
 }

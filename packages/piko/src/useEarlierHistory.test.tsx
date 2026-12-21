@@ -130,7 +130,7 @@ describe('a long session read from its end', () => {
     page.forEach((m, i) => expect(conversation(open).messages[i]).toBe(m))
   })
 
-  it('reads the end anew, letting go of the pages, once a page says the history was rewritten', async () => {
+  it('reads the end anew, letting go of the pages, once a page says the history was rewritten, then reads on above it', async () => {
     const paged = { tail: 4, page: 3, epoch: 0 }
     const { host, asked } = pagedHost(talk(14), paged)
     const open = await opened(openSession(host))
@@ -143,8 +143,66 @@ describe('a long session read from its end', () => {
     await waitFor(() => expect(asked('transcript')).toHaveLength(2))
     expect(asked('transcript')[1]).not.toHaveProperty('since')
     await waitFor(() =>
-      expect(ids(open)).toEqual(['h-u-8', 'h-a-9', 'h-u-10', 'h-a-11'])
+      expect(ids(open)).toEqual([
+        'h-a-5',
+        'h-u-6',
+        'h-a-7',
+        'h-u-8',
+        'h-a-9',
+        'h-u-10',
+        'h-a-11',
+      ])
     )
+    expect(conversation(open).earlier.loadingStart).toBe(false)
+    expect(asked('history').at(-1)).toEqual({ before: '8', prefix: 'e1:8' })
+  })
+
+  // The view asks again only once its first message changes, and the end read again can start with the same one.
+  it('reads on above the end read again after a rewrite, though it starts where the end did', async () => {
+    const paged = { tail: 4, page: 3, epoch: 0 }
+    const { host, asked } = pagedHost(talk(14), paged)
+    const open = await opened(openSession(host))
+
+    paged.epoch = 1
+    act(() => conversation(open).earlier.onReachStart?.())
+    await waitFor(() => expect(ids(open)).toHaveLength(7))
+    expect(ids(open).slice(0, 3)).toEqual(['h-a-7', 'h-u-8', 'h-a-9'])
+    expect(asked('history')).toEqual([
+      { before: '10', prefix: 'e0:10' },
+      { before: '10', prefix: 'e1:10' },
+    ])
+    expect(conversation(open).earlier.loadingStart).toBe(false)
+  })
+
+  it('says why the end could not be read again after a rewrite, and reads it and the page above when asked', async () => {
+    const paged = { tail: 4, page: 3, epoch: 0 }
+    const { host, asked } = pagedHost(talk(14), paged)
+    let endFails = false
+    host.state.routes[`GET ${SESSION}`] = call =>
+      call.query['older'] === 'omit' && endFails
+        ? { status: 502, body: { code: 'machine_unreachable' } }
+        : { body: host.state.detail }
+    const open = await opened(openSession(host))
+
+    paged.epoch = 1
+    endFails = true
+    act(() => conversation(open).earlier.onReachStart?.())
+    await waitFor(() =>
+      expect(conversation(open).earlier.failed).toMatchObject({
+        code: 'machine_unreachable',
+      })
+    )
+    expect(conversation(open).earlier.loadingStart).toBe(false)
+    expect(ids(open)).toEqual(['h-u-10', 'h-a-11', 'h-u-12', 'h-a-13'])
+
+    endFails = false
+    act(() => conversation(open).earlier.retry())
+    expect(conversation(open).earlier.failed).toBeNull()
+    expect(conversation(open).earlier.loadingStart).toBe(true)
+    await waitFor(() => expect(ids(open)).toHaveLength(7))
+    expect(ids(open).slice(0, 3)).toEqual(['h-a-7', 'h-u-8', 'h-a-9'])
+    expect(asked('transcript')).toHaveLength(3)
+    expect(conversation(open).earlier.loadingStart).toBe(false)
   })
 
   it('lets go of the pages when the end is read again from somewhere else', async () => {
@@ -229,6 +287,39 @@ describe('a long session read from its end', () => {
     // The page holds the prompt the turn starts with, which is now drawn.
     expect(conversation(open).earlier.earlierPrompt).toBeUndefined()
     expect(conversation(open).typed).toEqual(typed)
+  })
+
+  it('keeps the earlier prompt over a page that holds a turn’s end but no prompt, as a background agent’s result wakes the session', async () => {
+    const history: PwCodeHistoryItem[] = [
+      { kind: 'user', text: 'go' },
+      { kind: 'assistant', text: 'started an agent' },
+      { kind: 'assistant', text: 'waiting on it' },
+      {
+        kind: 'turn_end',
+        turnEnd: {
+          durationMs: 1000,
+          endedAt: '2026-12-17T12:00:00Z',
+          pendingAgents: 1,
+        },
+      },
+      { kind: 'notice', text: 'the agent finished' },
+      { kind: 'assistant', text: 'picking it up' },
+      { kind: 'assistant', text: 'still going' },
+      { kind: 'assistant', text: 'done' },
+    ]
+    const { host } = pagedHost(history, { tail: 3, page: 3 })
+    host.state.detail = detail({ history, earlier: { prompt: 'go' } })
+    const open = await opened(openSession(host))
+    expect(conversation(open).transcript?.start).toBe(5)
+    expect(conversation(open).earlier.earlierPrompt).toBe('go')
+
+    act(() => conversation(open).earlier.onReachStart?.())
+    await waitFor(() => expect(conversation(open).transcript?.start).toBe(2))
+    expect(conversation(open).earlier.earlierPrompt).toBe('go')
+
+    act(() => conversation(open).earlier.onReachStart?.())
+    await waitFor(() => expect(conversation(open).transcript?.start).toBe(0))
+    expect(conversation(open).earlier.earlierPrompt).toBeUndefined()
   })
 
   it('reads back to the start of a reply that began above what it holds, for copying it whole', async () => {
@@ -339,6 +430,50 @@ describe('a long session read from its end', () => {
     act(() => conversation(open).earlier.onReachStart?.())
     await waitFor(() => expect(ids(open)[0]).toBe('h-u-0'))
     expect(asked('history')).toHaveLength(2)
+  })
+
+  it('reads back from a turn still running that is longer than the end read, to the prompt it answers', async () => {
+    const work = Array.from({ length: 12 }, (_, i) => [
+      { kind: 'assistant' as const, text: `step ${i}` },
+      {
+        kind: 'tool_call' as const,
+        toolName: 'Bash',
+        toolArgs: '{}',
+        callId: `c${i}`,
+      },
+      { kind: 'tool_result' as const, text: 'ok' },
+    ]).flat()
+    const history: PwCodeHistoryItem[] = [
+      ...talk(2),
+      { kind: 'user', text: 'go' },
+      ...work,
+    ]
+    const { host } = pagedHost(history, { tail: 4, page: 6 })
+    host.state.detail = detail({
+      history,
+      status: 'running',
+      turnId: 't1',
+      lastSeq: 2,
+    })
+    const open = await opened(openSession(host))
+    // The end read is all the reply still being written: no message of its own.
+    expect(ids(open)).toEqual([])
+    const reply = conversation(open).transcript?.streaming
+    expect(reply?.continues).toBe(true)
+
+    // As the view asks, once for each first message it is given.
+    for (let asked = 0; conversation(open).earlier.onReachStart; asked++) {
+      expect(asked).toBeLessThan(10)
+      const was = ids(open)[0]
+      act(() => conversation(open).earlier.onReachStart?.())
+      await waitFor(() => {
+        expect(conversation(open).earlier.loadingStart).toBe(false)
+        expect(ids(open)[0]).not.toBe(was)
+      })
+    }
+    expect(ids(open).slice(0, 3)).toEqual(['h-u-0', 'h-a-1', 'h-u-2'])
+    expect(conversation(open).transcript?.streaming).toBe(reply)
+    expect(conversation(open).earlier.earlierPrompt).toBeUndefined()
   })
 
   it('stops asking for pages once it holds the session’s first message', async () => {

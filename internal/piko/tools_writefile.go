@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/serverapi"
 )
@@ -61,7 +62,7 @@ func (t *WriteFileTool) Execute(ctx context.Context, rawArgs json.RawMessage) (s
 		return "", errors.New("path is required")
 	}
 
-	resolved, err := ResolveSandboxedPath(t.workspace, args.Path)
+	resolved, err := fspath.ResolveSandboxed(t.workspace, args.Path)
 	if deny := t.access.denyPath(t.workspace, accessWrite, args.Path, resolved); deny != "" {
 		return deny, nil
 	}

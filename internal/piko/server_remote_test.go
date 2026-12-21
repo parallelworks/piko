@@ -23,6 +23,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
@@ -559,7 +560,7 @@ func TestRemoteOriginAddsSessionDirectoriesOnly(t *testing.T) {
 	if status, body := command("add-dir", ""); status != http.StatusOK || strings.Contains(body, "--remember") || !strings.Contains(body, "Usage: /add-dir <path>") {
 		t.Errorf("bare /add-dir from a remote origin: status %d, body %s; want a usage without --remember", status, body)
 	}
-	want := []serverapi.AddedDirectory{{Path: canonicalizePath(created)}, {Path: canonicalizePath(saved), Scopes: []string{"local"}}, {Path: canonicalizePath(added)}}
+	want := []serverapi.AddedDirectory{{Path: fspath.Canonicalize(created)}, {Path: fspath.Canonicalize(saved), Scopes: []string{"local"}}, {Path: fspath.Canonicalize(added)}}
 	if got := ls.stateSnapshot().AddDirs; !slices.EqualFunc(got, want, func(a, b serverapi.AddedDirectory) bool { return a.Path == b.Path && slices.Equal(a.Scopes, b.Scopes) }) {
 		t.Errorf("state addDirs = %+v, want %+v", got, want)
 	}

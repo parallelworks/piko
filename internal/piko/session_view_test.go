@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
@@ -286,7 +287,7 @@ func worktreeOf(t *testing.T, url, id string) serverapi.SessionWorktree {
 
 func TestCreateSessionInWorktree(t *testing.T) {
 	_, srv := newTestServer(t)
-	repo := canonicalizePath(t.TempDir())
+	repo := fspath.Canonicalize(t.TempDir())
 	gitInit(t, repo)
 	worktrees := filepath.Join(repo, ".agents", "worktrees")
 
@@ -333,7 +334,7 @@ func TestCreateSessionInWorktree(t *testing.T) {
 
 func TestWorktreeSessionShowsTheWorktreeBranch(t *testing.T) {
 	_, srv := newTestServer(t)
-	repo := canonicalizePath(t.TempDir())
+	repo := fspath.Canonicalize(t.TempDir())
 	gitInit(t, repo)
 	branch := workspaceBranch(repo)
 
@@ -353,7 +354,7 @@ func TestWorktreeSessionShowsTheWorktreeBranch(t *testing.T) {
 
 func TestWorktreeStateSaysWhenAnotherSessionWorksThere(t *testing.T) {
 	_, srv := newTestServer(t)
-	repo := canonicalizePath(t.TempDir())
+	repo := fspath.Canonicalize(t.TempDir())
 	gitInit(t, repo)
 
 	first, wt := postWorktreeSession(t, srv.URL, repo, "fix-login")

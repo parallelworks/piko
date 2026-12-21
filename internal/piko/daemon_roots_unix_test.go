@@ -11,6 +11,7 @@ import (
 
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 	"github.com/stretchr/testify/require"
@@ -88,11 +89,11 @@ func TestDaemonProductRoots(t *testing.T) {
 	ws := t.TempDir()
 	policy, err := shellSandboxPolicy(t.Context(), ws, nil, false)
 	require.NoError(t, err)
-	require.Equal(t, canonicalizeAncestor(filepath.Join(state, app)), policy.StateDir)
-	require.Equal(t, canonicalizeAncestor(filepath.Join(state, other)), policy.OtherStateDir)
+	require.Equal(t, fspath.CanonicalizeAncestor(filepath.Join(state, app)), policy.StateDir)
+	require.Equal(t, fspath.CanonicalizeAncestor(filepath.Join(state, other)), policy.OtherStateDir)
 	require.Contains(t, userSettingsRoots(ws), policy.OtherStateDir)
 	for _, product := range []string{app, other} {
-		root := canonicalizeAncestor(filepath.Join(config, product))
+		root := fspath.CanonicalizeAncestor(filepath.Join(config, product))
 		require.Contains(t, policy.Locked, root)
 		require.Contains(t, policy.Dirs, root)
 		require.Contains(t, userSettingsRoots(ws), root)

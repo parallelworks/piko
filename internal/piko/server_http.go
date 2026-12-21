@@ -571,7 +571,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 
 	// A reader of the end of a transcript reads what came before it a page at a time.
 	huma.Get(api, "/v1/sessions/{id}/history", func(ctx context.Context, input *historyPageInput) (*historyPageOutput, error) {
-		detail, err := s.sessionRead(input.Id, true)
+		detail, unread, err := s.pagedRead(input.Id)
 		if err != nil {
 			return nil, err
 		}
@@ -583,9 +583,17 @@ func (s *appServer) registerRoutes(api huma.API) {
 		at := serverapi.PageStart(history, input.Before, input.Limit, serverapi.MaxHistoryPageBytes, func(item *serverapi.HistoryItem) int {
 			return sentSize(item, byRef)
 		})
+		// What can be read after the line standing in for what can't is sent first; the page of
+		// the line alone answers why it can't be read.
+		if unread != nil && at == 0 && input.Before > 1 {
+			at = 1
+		}
 		prefixes := serverapi.HistoryPrefixes(history, at, input.Before)
 		if prefixes[1] != input.Prefix {
 			return nil, historyChanged()
+		}
+		if unread != nil && at == 0 {
+			return nil, compactedUnread(unread)
 		}
 		page := withStartLines(history[at:input.Before], detail.Workspace)
 		if byRef {
@@ -596,7 +604,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 
 	// A search tells a reader of part of a transcript where in the rest it matched.
 	huma.Get(api, "/v1/sessions/{id}/search", func(ctx context.Context, input *historySearchInput) (*historySearchOutput, error) {
-		detail, err := s.sessionRead(input.Id, true)
+		detail, unread, err := s.pagedRead(input.Id)
 		if err != nil {
 			return nil, err
 		}
@@ -608,7 +616,8 @@ func (s *appServer) registerRoutes(api huma.API) {
 		if matches == nil {
 			matches = []int{}
 		}
-		return &historySearchOutput{Body: serverapi.HistorySearch{Matches: matches, Truncated: truncated}}, nil
+		// What can't be read is older than every match, and may hold more.
+		return &historySearchOutput{Body: serverapi.HistorySearch{Matches: matches, Truncated: truncated || unread != nil}}, nil
 	})
 
 	// The remote gate covers this as it covers the transcript it is part of.
@@ -1122,12 +1131,17 @@ func (s *appServer) readTranscript(id, previews string, remote bool) (*serverapi
 // readTranscriptEnd is readTranscript with the end of the history alone, the prefix of what came
 // before it and what its reader needs of that, and the tag of what is sent.
 func (s *appServer) readTranscriptEnd(input *transcriptInput) (*serverapi.SessionDetail, string, error) {
-	detail, err := s.sessionRead(input.Id, true)
+	detail, unread, err := s.pagedRead(input.Id)
 	if err != nil {
 		return nil, "", err
 	}
 	history := detail.History
 	at := serverapi.TailFrom(history, input.Tail, input.Since)
+	if unread != nil {
+		// The line standing in for what can't be read is left before the end, so its reader still
+		// knows history comes before it.
+		at = max(at, 1)
+	}
 	detail.History = withStartLines(history[at:], detail.Workspace)
 	detail.HistoryStart = at
 	prefixes := serverapi.HistoryPrefixes(history, at, len(history))
@@ -1436,8 +1450,36 @@ func (s *appServer) sessionDetailWith(id string, withHistory bool) (*serverapi.S
 // sessionRead is sessionDetailWith with no edit numbered by its start line, which a reader of
 // part of the history numbers in that part alone.
 func (s *appServer) sessionRead(id string, withHistory bool) (*serverapi.SessionDetail, error) {
+	detail, _, err := s.sessionReadAll(id, withHistory)
+	return detail, err
+}
+
+// pagedRead is sessionRead for a reader of the history a part at a time. A compacted hosted
+// session whose file can't be read is read with one compaction line at the start, standing in
+// for what compaction took out, and unread says why the file can't be read: the end then still
+// says history comes before it, and the page that reaches the line answers why instead.
+func (s *appServer) pagedRead(id string) (detail *serverapi.SessionDetail, unread error, err error) {
+	detail, unread, err = s.sessionReadAll(id, true)
+	if err == nil && unread != nil {
+		detail.History = append([]serverapi.HistoryItem{{Kind: "compaction"}}, detail.History...)
+	}
+	return detail, unread, err
+}
+
+// compactedUnread is the problem a reader is answered with when what compaction took out of a
+// session can't be read from its file.
+func compactedUnread(err error) error {
+	if p, ok := errors.AsType[*problem.Problem](mapSessionErr(err)); ok {
+		return p
+	}
+	return problem.Status(http.StatusInternalServerError, "cannot read what compaction took out of the session").WithCause(err)
+}
+
+// sessionReadAll is sessionRead, then why what compaction took out of a hosted session, left out
+// of its history, can't be read from its file, then why the session can't be read.
+func (s *appServer) sessionReadAll(id string, withHistory bool) (*serverapi.SessionDetail, error, error) {
 	if err := checkSessionId(id); err != nil {
-		return nil, mapSessionErr(err)
+		return nil, nil, mapSessionErr(err)
 	}
 	ls := s.get(id)
 	var summary SessionSummary
@@ -1457,15 +1499,15 @@ func (s *appServer) sessionRead(id string, withHistory bool) (*serverapi.Session
 		case errors.Is(err, os.ErrNotExist):
 			summary = ls.summary()
 		default:
-			return nil, mapSessionErr(err)
+			return nil, nil, mapSessionErr(err)
 		}
 	} else {
 		var err error
 		if saved, err = s.readSavedTranscript(id, withHistory); err != nil {
 			if !errors.Is(err, os.ErrNotExist) {
-				return nil, mapSessionErr(err)
+				return nil, nil, mapSessionErr(err)
 			}
-			return nil, problem.Status(http.StatusNotFound, "session not found")
+			return nil, nil, problem.Status(http.StatusNotFound, "session not found")
 		}
 		summary, claudeAccount = saved.summary, saved.claudeAccount
 	}
@@ -1498,13 +1540,17 @@ func (s *appServer) sessionRead(id string, withHistory bool) (*serverapi.Session
 		detail.Goal = ls.agent.GoalStatus()
 		detail.AddDirs = ls.agent.addedDirectories()
 		detail.AllowedDirs = ls.agent.allowedDirectories()
+		var unread error
 		if withHistory {
 			var history []serverapi.HistoryItem
 			skip := 0
 			if ls.agent.Compacted() {
 				// Only now is the transcript worth reading: it alone holds what
 				// compaction took out of the conversation.
-				if compacted, err := s.readCompacted(id); err == nil {
+				compacted, err := s.readCompacted(id)
+				if err != nil {
+					unread = err
+				} else {
 					history = withDecisions(compacted.history, ls.agent.decisions.snapshot())
 					skip = compacted.skip
 				}
@@ -1514,12 +1560,12 @@ func (s *appServer) sessionRead(id string, withHistory bool) (*serverapi.Session
 		}
 		detail.Approvals = ls.pendingApprovals()
 		detail.WorkspaceUntrusted = ls.untrustedDefs
-		return detail, nil
+		return detail, unread, nil
 	}
 	if withHistory {
 		detail.History = wireHistory(saved.history)
 	}
-	return detail, nil
+	return detail, nil, nil
 }
 
 // readSavedTranscript reads a session nobody hosts from its file, or from what was kept of the file as it still is.

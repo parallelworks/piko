@@ -21,6 +21,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/parallelworks/piko/internal/env"
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/serverapi"
 	"golang.org/x/sync/semaphore"
 )
@@ -180,7 +182,7 @@ func (t *ReadVideoTool) ExecuteResult(ctx context.Context, rawArgs json.RawMessa
 		return ToolResult{}, errors.New("path is required")
 	}
 
-	resolved, err := ResolveSandboxedPath(t.workspace, args.Path)
+	resolved, err := fspath.ResolveSandboxed(t.workspace, args.Path)
 	if deny := t.access.denyPath(t.workspace, accessRead, args.Path, resolved); deny != "" {
 		return TextResult(deny), nil
 	}
@@ -669,7 +671,7 @@ func (r videoRead) run(ctx context.Context, program string, args func(input stri
 	cmd := exec.CommandContext(ctx, program, args("file:/dev/fd/3")...)
 	cmd.ExtraFiles = []*os.File{f}
 	cmd.Dir = r.tool.workspace
-	cmd.Env = childEnv()
+	cmd.Env = env.Child()
 	var log boundedCommandOutput
 	cmd.Stderr = &log
 	stdout, err := cmd.StdoutPipe()

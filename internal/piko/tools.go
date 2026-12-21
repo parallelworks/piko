@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/parallelworks/piko/internal/atomicfile"
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/textutil"
@@ -429,7 +430,7 @@ func approvedDirSet(dirs []string) map[string]bool {
 		if err != nil {
 			continue
 		}
-		set[canonicalizePath(abs)] = true
+		set[fspath.Canonicalize(abs)] = true
 	}
 	return set
 }

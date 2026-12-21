@@ -4,7 +4,7 @@ Branch from `canary`. The Go agent, daemon, terminal UI, session protocol and sh
 
 ## Check a change
 
-Use the Go version in `go.mod` (currently 1.27.5). Install ripgrep to exercise both search implementations, and ffmpeg (with ffprobe) to run the ReadVideo tests, which skip without it. ReadVideo requires Unix file-descriptor passing and is unavailable on Windows. The Linux sandbox tests also need bubblewrap and support for unprivileged user namespaces. Run focused tests while developing, then check the affected packages and their consumers. CI runs the Go suite with the race detector:
+Use the Go version in `go.mod` (currently 1.27.5). Install ripgrep to exercise both search implementations, and ffmpeg (with ffprobe) to run the ReadVideo tests, which skip without it. ReadVideo requires Unix file-descriptor passing and is unavailable on Windows. The Linux sandbox tests also need bubblewrap and support for unprivileged user namespaces. Run focused tests while developing, then check the affected packages and their consumers. CI runs the Go suite with the race detector, splitting `internal/piko`'s tests across parallel jobs; these are the same checks in one run:
 
 ```sh
 go mod tidy -diff
@@ -13,7 +13,7 @@ go vet ./...
 GOFIPS140=v1.26.0 GOFLAGS=-trimpath go test -race -count=1 -p 4 -timeout 40m ./...
 ```
 
-`gofmt -l .` should print nothing. If you change the emoji source, run `go generate ./tui` and commit both generated tables. If you add, rename or remove a built-in command or skill, run `go test -run TestPackageDaemonCommandsAreCurrent ./internal/piko -args -update` and commit `packages/piko/src/daemonCommands.ts`. For workflow edits, run `actionlint`.
+`gofmt -l .` should print nothing. If you change the emoji source, run `go generate ./internal/tui` and commit both generated tables. If you add, rename or remove a built-in command or skill, run `go test -run TestPackageDaemonCommandsAreCurrent ./internal/piko -args -update` and commit `packages/piko/src/daemonCommands.ts`. For workflow edits, run `actionlint`.
 
 For the shared client, use Node.js 26 and the pnpm version in the root `package.json`. From the repository root:
 

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/serverapi"
 )
 
@@ -81,7 +82,7 @@ func (t *ReadFileTool) ExecuteResult(ctx context.Context, rawArgs json.RawMessag
 		return ToolResult{}, errors.New("path is required")
 	}
 
-	resolved, err := ResolveSandboxedPath(t.workspace, args.Path)
+	resolved, err := fspath.ResolveSandboxed(t.workspace, args.Path)
 	if deny := t.access.denyPath(t.workspace, accessRead, args.Path, resolved); deny != "" {
 		return TextResult(deny), nil
 	}
@@ -185,9 +186,9 @@ func openReadFile(workspace, resourceRoot, resolved string) (*os.File, error) {
 }
 
 func openReadFileFlags(workspace, resourceRoot, resolved string, flags int) (*os.File, error) {
-	rootPath := canonicalizePath(workspace)
+	rootPath := fspath.Canonicalize(workspace)
 	if workspace == "" || !pathWithin(rootPath, resolved) {
-		rootPath = canonicalizePath(resourceRoot)
+		rootPath = fspath.Canonicalize(resourceRoot)
 	}
 	if rootPath != "" && pathWithin(rootPath, resolved) {
 		root, err := os.OpenRoot(rootPath)

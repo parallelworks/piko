@@ -25,17 +25,18 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/gorilla/websocket"
 	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/internal/agentdef"
 	"github.com/parallelworks/piko/internal/inference"
 	"github.com/parallelworks/piko/internal/mcp"
 	"github.com/parallelworks/piko/internal/oneshot"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/process"
 	"github.com/parallelworks/piko/internal/textutil"
+	"github.com/parallelworks/piko/internal/tui"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 	"github.com/parallelworks/piko/templates"
-	"github.com/parallelworks/piko/tui"
 	parallelworks "github.com/parallelworks/sdk/go/v8" //nolint:revive // needed for ChatMessage type
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -64,7 +65,7 @@ var (
 	flagAgents          string
 
 	// Resolved per invocation from the definition files plus --agents/--agent.
-	mainAgentDef *AgentDef
+	mainAgentDef *agentdef.Def
 )
 
 // Cmd is the top-level `pw piko` command.
@@ -399,7 +400,7 @@ func run(cmd *cobra.Command, args []string) error {
 
 	// Resolve agent definitions and, with --agent, run one as the main session:
 	// its model and permission mode fill in when no flag overrides them.
-	agentTypes := LoadAgentDefs(defsWorkspace)
+	agentTypes := agentdef.Load(defsWorkspace)
 	if flagAgents != "" {
 		adhoc, err := ParseAgentDefsJSON(flagAgents)
 		if err != nil {
@@ -407,12 +408,12 @@ func run(cmd *cobra.Command, args []string) error {
 		}
 		maps.Copy(agentTypes, adhoc)
 	}
-	// withBuiltInAgentDefs drops a "fork" definition for every caller; only an
+	// agentdef.WithBuiltIn drops a "fork" definition for every caller; only an
 	// interactive run can tell the author about it.
 	if _, ok := agentTypes["fork"]; ok {
 		fmt.Fprintln(os.Stderr, `Warning: ignoring agent definition "fork": the name is reserved for the builtin /subtask agent`)
 	}
-	agentTypes = withBuiltInAgentDefs(agentTypes)
+	agentTypes = agentdef.WithBuiltIn(agentTypes)
 	mainAgentDef = nil
 	if flagAgent != "" {
 		def, ok := agentTypes[flagAgent]
@@ -1659,7 +1660,7 @@ type JSONUsage struct {
 // matched nothing, which would otherwise start a session with no tools at all.
 // With mcpPending the servers have not connected yet, so a definition naming
 // one of their tools is not yet known to be wrong.
-func agentToolMatchError(agent *Agent, def *AgentDef, name string, mcpPending bool) error {
+func agentToolMatchError(agent *Agent, def *agentdef.Def, name string, mcpPending bool) error {
 	if def == nil || len(def.Tools) == 0 || len(agent.Tools().Definitions()) > 0 {
 		return nil
 	}

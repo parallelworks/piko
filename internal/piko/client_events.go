@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/parallelworks/piko/internal/tui"
 	"github.com/parallelworks/piko/serverapi"
-	"github.com/parallelworks/piko/tui"
 )
 
 // wireEvent adapts one stream event to the getter interface the TUI's event

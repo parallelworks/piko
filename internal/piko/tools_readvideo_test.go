@@ -18,6 +18,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 )
 
@@ -562,7 +563,7 @@ func TestReadVideoDecodesOnlyCommonCodecs(t *testing.T) {
 func TestReadVideoOpensOnlyWhatWasResolved(t *testing.T) {
 	tool, ws := videoTool(t)
 	path := filepath.Join(ws, "clip.mp4")
-	resolved, err := ResolveSandboxedPath(ws, path)
+	resolved, err := fspath.ResolveSandboxed(ws, path)
 	if err != nil {
 		t.Fatal(err)
 	}

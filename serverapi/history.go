@@ -130,7 +130,7 @@ func Earlier(history []HistoryItem, at int) *HistoryEarlier {
 	earlier := &HistoryEarlier{
 		Prompts:  recentPrompts(history[:at]),
 		ImageSeq: imageSeq(history[:at]),
-		Prompt:   turnPrompt(history, at),
+		Prompt:   promptBefore(history, at),
 	}
 	if !slices.ContainsFunc(history[at:], holdsTodos) {
 		for _, item := range slices.Backward(history[:at]) {
@@ -232,15 +232,14 @@ func imageSeq(history []HistoryItem) int {
 	return seq
 }
 
-// turnPrompt is the prompt the turn history[at] is part of answers, when it comes before at.
-func turnPrompt(history []HistoryItem, at int) string {
+// promptBefore is the last prompt before history[at], which a reader pins over it, when history[at]
+// is not one itself. A turn no prompt opened, such as one a background agent's result woke, still
+// pins the prompt before it, as the terminal does.
+func promptBefore(history []HistoryItem, at int) string {
 	if at < len(history) && opensTurn(&history[at]) {
 		return ""
 	}
 	for i := at - 1; i >= 0; i-- {
-		if history[i].Kind == "turn_end" {
-			return ""
-		}
 		if opensTurn(&history[i]) {
 			return history[i].Text
 		}

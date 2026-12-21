@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/parallelworks/piko/internal/env"
 	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/procgroup"
 	"github.com/parallelworks/piko/serverapi"
@@ -208,13 +209,13 @@ var (
 	errShellExited  = errors.New("the command already exited")
 )
 
-func (r *shellTaskRegistry) Start(ctx context.Context, workspace, command, description string, env map[string]string, sb *shellSandbox) (*shellTask, error) {
+func (r *shellTaskRegistry) Start(ctx context.Context, workspace, command, description string, overrides map[string]string, sb *shellSandbox) (*shellTask, error) {
 	if r.isClosed() {
 		return nil, errShellsClosed
 	}
 	t := r.newTask(command, description)
 	t.sandboxHint = sb.deniedHint()
-	if err := t.launch(ctx, workspace, "bash", env, sb, &t.out, &t.out); err != nil {
+	if err := t.launch(ctx, workspace, "bash", overrides, sb, &t.out, &t.out); err != nil {
 		return nil, err
 	}
 	if r.launched != nil {
@@ -247,7 +248,7 @@ func (r *shellTaskRegistry) newTask(command, description string) *shellTask {
 	return t
 }
 
-func (t *shellTask) launch(ctx context.Context, workspace, shell string, env map[string]string, sb *shellSandbox, stdout, stderr io.Writer) error {
+func (t *shellTask) launch(ctx context.Context, workspace, shell string, overrides map[string]string, sb *shellSandbox, stdout, stderr io.Writer) error {
 	// WithoutCancel below would start a command already stopped, as a `!` waiting for the turn ahead can be.
 	if err := ctx.Err(); err != nil {
 		return err
@@ -262,7 +263,7 @@ func (t *shellTask) launch(ctx context.Context, workspace, shell string, env map
 	}
 	defer sandboxed.Close()
 	cmd.Dir = workspace
-	cmd.Env = commandEnv(sb.environ(env))
+	cmd.Env = env.ChildWith(sb.withOverrides(overrides))
 	procgroup.Set(cmd)
 	// Kill the whole process group on cancel so backgrounded children don't outlive the command.
 	cmd.Cancel = func() error { return procgroup.Kill(cmd) }
@@ -327,11 +328,11 @@ func (r *shellTaskRegistry) adopt(t *shellTask, moveOutput func()) error {
 }
 
 // launchForeground launches t unless the registry closed, outside r.mu so a launch hung on a dead mount cannot stall KillAllAndWait; foreground stops one a close lands during.
-func (r *shellTaskRegistry) launchForeground(ctx context.Context, t *shellTask, workdir, shell string, env map[string]string, sb *shellSandbox, stdout, stderr io.Writer) error {
+func (r *shellTaskRegistry) launchForeground(ctx context.Context, t *shellTask, workdir, shell string, overrides map[string]string, sb *shellSandbox, stdout, stderr io.Writer) error {
 	if r.isClosed() {
 		return errShellsClosed
 	}
-	return t.launch(ctx, workdir, shell, env, sb, stdout, stderr)
+	return t.launch(ctx, workdir, shell, overrides, sb, stdout, stderr)
 }
 
 // enterForeground counts t among the commands KillAllAndWait stops, refusing it once the registry is closed.
@@ -700,7 +701,7 @@ func (t *BashTool) runMovable(ctx context.Context, args bashArgs, call shellCall
 	task.sandboxHint = call.sandbox.deniedHint()
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	before, cause, err := shells.foreground(runCtx, task, call.workdir, "bash", call.env, call.sandbox, foregroundHooks{sendNow: sendNow, byUser: shells.backgroundAsked()})
+	before, cause, err := shells.foreground(runCtx, task, call.workdir, "bash", call.overrides, call.sandbox, foregroundHooks{sendNow: sendNow, byUser: shells.backgroundAsked()})
 	if err != nil {
 		return before, err
 	}
@@ -735,7 +736,7 @@ type foregroundHooks struct {
 const foregroundWatchEvery = 500 * time.Millisecond
 
 // foreground runs t until it exits, ctx ends or the registry closes, or moves it into the registry once a hook asks; it returns the output so far, what moved it, and errShellsClosed once the registry closed on it.
-func (r *shellTaskRegistry) foreground(ctx context.Context, t *shellTask, workdir, shell string, env map[string]string, sb *shellSandbox, hooks foregroundHooks) (string, moveCause, error) {
+func (r *shellTaskRegistry) foreground(ctx context.Context, t *shellTask, workdir, shell string, overrides map[string]string, sb *shellSandbox, hooks foregroundHooks) (string, moveCause, error) {
 	var stdout, stderr movableOutput
 	var out, errOut io.Writer = &stdout, &stderr
 	var watching <-chan time.Time
@@ -754,7 +755,7 @@ func (r *shellTaskRegistry) foreground(ctx context.Context, t *shellTask, workdi
 	if r.entered != nil {
 		r.entered(t)
 	}
-	if err := r.launchForeground(ctx, t, workdir, shell, env, sb, out, errOut); errors.Is(err, errShellsClosed) {
+	if err := r.launchForeground(ctx, t, workdir, shell, overrides, sb, out, errOut); errors.Is(err, errShellsClosed) {
 		return "", notMoved, err
 	} else if err != nil {
 		return "Error: " + err.Error(), notMoved, nil

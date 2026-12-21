@@ -1,5 +1,59 @@
 # Changelog
 
+## [0.12.0](https://github.com/parallelworks/piko/compare/v0.11.0...v0.12.0) (2026-12-20)
+
+
+### ⚠ BREAKING CHANGES
+
+* internalize the terminal UI and agents command packages ([#114](https://github.com/parallelworks/piko/issues/114))
+
+### Bug Fixes
+
+* **conpty:** closing a pseudo console no longer hangs when nothing reads its output ([#117](https://github.com/parallelworks/piko/issues/117)) ([0d5604a](https://github.com/parallelworks/piko/commit/0d5604a5a9669dac3d15fddcbc7e1b4dad1ede83))
+
+
+### Performance Improvements
+
+* **client:** a subagent opened by its link appears sooner on a slow connection ([#110](https://github.com/parallelworks/piko/issues/110)) ([78ed86b](https://github.com/parallelworks/piko/commit/78ed86b82c1c2c5837e8b3f9d666f5c0d8b68cbc))
+* **client:** switching between sessions on one computer no longer redraws its header and session list ([#111](https://github.com/parallelworks/piko/issues/111)) ([b8c3ccb](https://github.com/parallelworks/piko/commit/b8c3ccb6db7c44f92fb8ec8326615014a0ed43a6))
+
+
+### Code Refactoring
+
+* internalize the terminal UI and agents command packages ([#114](https://github.com/parallelworks/piko/issues/114)) ([19283b7](https://github.com/parallelworks/piko/commit/19283b7796dd9dba1c80fa212fcbc66deb9c7597))
+
+## [0.11.0](https://github.com/parallelworks/piko/compare/v0.10.0...v0.11.0) (2026-12-18)
+
+
+### ⚠ BREAKING CHANGES
+
+* internalize the registry broker ([#91](https://github.com/parallelworks/piko/issues/91))
+* **client:** branch buttons and the branched prompt come from the package ([#97](https://github.com/parallelworks/piko/issues/97))
+* internalize provider, MCP, hook, permission and text packages ([#100](https://github.com/parallelworks/piko/issues/100))
+
+### Features
+
+* **daemon:** workspace file previews from session workspaces ([#83](https://github.com/parallelworks/piko/issues/83)) ([03b7b7d](https://github.com/parallelworks/piko/commit/03b7b7d98bb5b27fdef826de7af4cf7596f4b95d))
+* **preview:** the mobile app speaks the reader's language when you long-press a message, reopen a session or start a sandbox ([#56](https://github.com/parallelworks/piko/issues/56)) ([e015951](https://github.com/parallelworks/piko/commit/e015951c330300674644d2b286360d0148e77197))
+
+
+### Bug Fixes
+
+* **client:** a starting, stopped or failed sandbox lists each of its sessions twice ([#106](https://github.com/parallelworks/piko/issues/106)) ([1b88f2e](https://github.com/parallelworks/piko/commit/1b88f2e6e2b1fb7681549ee3cc047f05826a7e59))
+* **client:** the Claude Code accounts panel lists a signed-out default account only while it is the selected one ([#99](https://github.com/parallelworks/piko/issues/99)) ([318cc69](https://github.com/parallelworks/piko/commit/318cc69794156753af9accc6c1ac34ab443137e7))
+* **daemon:** a session with a command still running in the background shows as idle ([#105](https://github.com/parallelworks/piko/issues/105)) ([a2bed89](https://github.com/parallelworks/piko/commit/a2bed8903952ba60467b110d6340f130a9509073))
+* no prompt is pinned while scrolling up through work that continued after a turn ended ([#108](https://github.com/parallelworks/piko/issues/108)) ([c2e4572](https://github.com/parallelworks/piko/commit/c2e45721c29b9fc6058b3ba359e993d0bce9b6ac))
+* **preview:** a conversation's rows keep their place when it is read again ([#60](https://github.com/parallelworks/piko/issues/60)) ([871c107](https://github.com/parallelworks/piko/commit/871c1075f1eef5fa36b0d27a6ee473fabb098eb9))
+* scrolling up a session stops loading earlier messages without saying why ([#109](https://github.com/parallelworks/piko/issues/109)) ([c157ac6](https://github.com/parallelworks/piko/commit/c157ac6abec5ee9dae4d3a2994be35916b77cfb8))
+* **server:** a session's teardown waits for its Claude metadata query ([#103](https://github.com/parallelworks/piko/issues/103)) ([542c9d4](https://github.com/parallelworks/piko/commit/542c9d49fc2da693f3c03226a06a3020480aefdf))
+
+
+### Code Refactoring
+
+* **client:** branch buttons and the branched prompt come from the package ([#97](https://github.com/parallelworks/piko/issues/97)) ([5720bc3](https://github.com/parallelworks/piko/commit/5720bc38426e5794e557f3b27d604951e3d491cb))
+* internalize provider, MCP, hook, permission and text packages ([#100](https://github.com/parallelworks/piko/issues/100)) ([3f7df06](https://github.com/parallelworks/piko/commit/3f7df06e5cffd70ee9848a03c0cc3c000d778d38))
+* internalize the registry broker ([#91](https://github.com/parallelworks/piko/issues/91)) ([74f9e1b](https://github.com/parallelworks/piko/commit/74f9e1b5ab03f345bb7a0a48ce996136e4cd541e))
+
 ## [0.10.0](https://github.com/parallelworks/piko/compare/v0.9.1...v0.10.0) (2026-12-15)
 
 

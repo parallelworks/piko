@@ -411,10 +411,12 @@ func ensureDaemon(ctx context.Context) error {
 	status, err := DaemonStatus(ctx)
 	if err == nil {
 		replace, notice := daemonReplacementNeeded(status)
+		if notice != "" {
+			fmt.Fprintln(os.Stderr, notice)
+		}
 		if !replace {
 			return nil
 		}
-		fmt.Fprintln(os.Stderr, notice)
 		if _, err := shutdownDaemon(ctx); err != nil {
 			return err
 		}
@@ -450,8 +452,21 @@ func daemonReplacementNeeded(status *serverapi.Status) (bool, string) {
 		if status.Sessions == 0 {
 			return true, fmt.Sprintf("Restarting the piko daemon (pid %d): pw was updated since it started.", status.Pid)
 		}
+	case serverapi.HealthLoginSessionEnded:
+		return loginSessionReplacement(status)
 	}
 	return false, ""
+}
+
+func loginSessionReplacement(status *serverapi.Status) (bool, string) {
+	command := host.Current().PikoCommand()
+	switch {
+	case loginSessionEnded():
+		return false, fmt.Sprintf("The piko daemon (pid %d) and this shell have both lost their macOS login session, so neither can look up users, resolve host names or verify certificates. Run `%s` in a new terminal to replace the daemon.", status.Pid, command)
+	case status.Busy:
+		return false, fmt.Sprintf("The piko daemon (pid %d) outlived the macOS login session it started in, so it can't look up users, resolve host names or verify certificates. `%[2]s` replaces it once it isn't running anything; to stop its work and replace it now, run `%[2]s daemon stop`, then `%[2]s`.", status.Pid, command)
+	}
+	return true, fmt.Sprintf("Restarting the piko daemon (pid %d): the macOS login session it started in ended, so it could no longer look up users, resolve host names or verify certificates.", status.Pid)
 }
 
 func newDaemonStatusCmd() *cobra.Command {

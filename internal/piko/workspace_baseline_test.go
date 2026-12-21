@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
 )
@@ -21,7 +22,7 @@ func baselineWorkspace(t *testing.T) string {
 	if _, err := exec.LookPath("git"); err != nil || runtime.GOOS == "windows" {
 		t.Skip("needs git, and hooks by their executable bit")
 	}
-	ws := canonicalizePath(t.TempDir())
+	ws := fspath.Canonicalize(t.TempDir())
 	gitRepoAt(t, ws, "core.fsmonitor", ".git/hooks/fsmonitor-watchman", "core.hooksPath", ".husky")
 	writeHook(t, filepath.Join(ws, ".git", "hooks"), "pre-commit", 0o755)
 	writeHook(t, filepath.Join(ws, ".husky"), "pre-commit", 0o755)
@@ -42,7 +43,7 @@ func appendConfig(t *testing.T, path, text string) {
 
 func TestSessionBaselinePrecedesFirstCommand(t *testing.T) {
 	setTestHome(t)
-	ws := canonicalizePath(t.TempDir())
+	ws := fspath.Canonicalize(t.TempDir())
 	runGit(t, ws, "init", "-q", "--template=")
 	root := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAcceptEdits})
 	// A missing include names no executable; its addition should still be noticed.
@@ -58,7 +59,7 @@ func TestSessionBaselinePrecedesFirstCommand(t *testing.T) {
 
 func TestSessionBaselineCapturedOnLegacyResume(t *testing.T) {
 	setTestHome(t)
-	ws := canonicalizePath(t.TempDir())
+	ws := fspath.Canonicalize(t.TempDir())
 	runGit(t, ws, "init", "-q", "--template=")
 	h := &Session{Id: NewSessionId(), Workspace: ws}
 	if err := SaveSession(h); err != nil {
@@ -78,7 +79,7 @@ func TestSessionBaselineCapturedOnLegacyResume(t *testing.T) {
 
 func TestSessionBaselineRestoredBeforeForkPreloads(t *testing.T) {
 	s, _ := newTestServer(t)
-	ws := canonicalizePath(t.TempDir())
+	ws := fspath.Canonicalize(t.TempDir())
 	runGit(t, ws, "init", "-q", "--template=")
 	writeSkill(t, filepath.Join(os.Getenv("HOME"), ".agents", "skills"), "domain", "Current directory: !`pwd`")
 	parent := serverapi.CreateSessionRequest{Workspace: ws, Model: "o:p/m", PermissionMode: "accept-edits"}
@@ -412,7 +413,7 @@ func TestRepositoryBaselineRecordsAHookLinkByWhereItLeads(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil || runtime.GOOS == "windows" {
 		t.Skip("needs git, and hooks by their executable bit")
 	}
-	ws := canonicalizePath(t.TempDir())
+	ws := fspath.Canonicalize(t.TempDir())
 	gitRepoAt(t, ws)
 	hooks := filepath.Join(ws, ".git", "hooks")
 	writeHook(t, filepath.Join(ws, "scripts"), "pre-commit", 0o755)
@@ -455,7 +456,7 @@ func TestRepositoryBaselineKeepsAMainCheckoutHookLinkFromAWorktree(t *testing.T)
 		t.Skip("needs git, and hooks by their executable bit")
 	}
 	setTestHome(t)
-	repo := canonicalizePath(t.TempDir())
+	repo := fspath.Canonicalize(t.TempDir())
 	gitInit(t, repo)
 	writeHook(t, filepath.Join(repo, "scripts"), "pre-commit", 0o755)
 	hooks := filepath.Join(repo, ".git", "hooks")
@@ -489,7 +490,7 @@ func TestRepositoryBaselineAsksAboutAHooksFolderLinkedIntoTheTree(t *testing.T) 
 	if _, err := exec.LookPath("git"); err != nil || runtime.GOOS == "windows" {
 		t.Skip("needs git, and hooks by their executable bit")
 	}
-	ws := canonicalizePath(t.TempDir())
+	ws := fspath.Canonicalize(t.TempDir())
 	gitRepoAt(t, ws)
 	b := &repositoryBaseline{}
 	b.check(ws)

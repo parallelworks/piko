@@ -5,8 +5,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parallelworks/piko/internal/tui"
 	"github.com/parallelworks/piko/settings"
-	"github.com/parallelworks/piko/tui"
 )
 
 // launchAnnouncement picks this launch's announcement; from names the organization when the announcements are its.

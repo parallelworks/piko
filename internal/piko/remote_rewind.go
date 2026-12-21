@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/problems"
 )
 
@@ -49,7 +50,7 @@ func (a *Agent) restoreRemoteCheckpointFiles(ctx context.Context, dir string, st
 			return 0, refused
 		}
 		// A previously active worktree may still live under the current checkout, even after its .git file is gone.
-		if underRoot(path, filepath.Join(workspace, ".agents")) || underAnyRoot(path, settings) || !safeRewindTarget(root, rel) {
+		if fspath.UnderRoot(path, filepath.Join(workspace, ".agents")) || fspath.UnderAnyRoot(path, settings) || !safeRewindTarget(root, rel) {
 			return 0, refused
 		}
 		if reason, _ := protectedPathReason(workspace, path); reason != "" || rules.refuse(workspace, accessWrite, path, path) != "" {

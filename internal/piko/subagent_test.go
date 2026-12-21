@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/parallelworks/piko/internal/agentdef"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -718,13 +719,13 @@ func TestChildTurnPanicReleasesTurn(t *testing.T) {
 // An unparseable permissionMode must fail safe to a read-only ceiling, never
 // the session's full authority; empty means "track the session" (bypass ceiling).
 func TestChildModeCeilingFailsSafe(t *testing.T) {
-	if got := childModeCeiling(AgentDef{PermissionMode: ""}); got != permissions.ModeBypass {
+	if got := childModeCeiling(agentdef.Def{PermissionMode: ""}); got != permissions.ModeBypass {
 		t.Errorf("empty permissionMode ceiling = %v, want bypass (tracks session)", got)
 	}
-	if got := childModeCeiling(AgentDef{PermissionMode: "read-only"}); got != permissions.ModeReadOnly {
+	if got := childModeCeiling(agentdef.Def{PermissionMode: "read-only"}); got != permissions.ModeReadOnly {
 		t.Errorf("read-only ceiling = %v, want read-only", got)
 	}
-	if got := childModeCeiling(AgentDef{PermissionMode: "acceptEdits"}); got != permissions.ModeReadOnly {
+	if got := childModeCeiling(agentdef.Def{PermissionMode: "acceptEdits"}); got != permissions.ModeReadOnly {
 		t.Errorf("invalid permissionMode ceiling = %v, want read-only (fail safe)", got)
 	}
 }
@@ -845,7 +846,7 @@ func TestSubagentUsesSessionDefaultsUnlessTypeOverrides(t *testing.T) {
 		Client: parallelworks.NewClient(srv.URL), Model: "glm-4.6",
 		Workspace: t.TempDir(), Mode: permissions.ModeBypass,
 		SubagentMaxTurns: 8, SubagentTimeoutMinutes: 6,
-		Agents: staticAgentCatalog(map[string]AgentDef{
+		Agents: staticAgentCatalog(map[string]agentdef.Def{
 			"short": {Name: "short", MaxTurns: 3, TimeoutMinutes: 2},
 		}),
 	})
@@ -911,7 +912,7 @@ func TestSubagentModelResolutionOrder(t *testing.T) {
 		a := NewAgent(AgentConfig{
 			Client: parallelworks.NewClient(srv.URL), Model: "session/model",
 			Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits,
-			Agents: staticAgentCatalog(map[string]AgentDef{
+			Agents: staticAgentCatalog(map[string]agentdef.Def{
 				"typed": {Name: "typed", Model: "def/model"},
 				"plain": {Name: "plain"},
 			}),
@@ -979,7 +980,7 @@ func TestRunningChildTracksSessionPermissionMode(t *testing.T) {
 	parent := NewAgent(AgentConfig{
 		Client: parallelworks.NewClient(srv.URL), Model: "m",
 		Workspace: t.TempDir(), Mode: permissions.ModeReadOnly,
-		Agents: staticAgentCatalog(map[string]AgentDef{
+		Agents: staticAgentCatalog(map[string]agentdef.Def{
 			"scout": {Name: "scout", PermissionMode: "read-only"},
 		}),
 	})
@@ -1243,7 +1244,7 @@ func TestSpawnIsolationFailureFailsSafeReadOnly(t *testing.T) {
 	parent := NewAgent(AgentConfig{
 		Client: parallelworks.NewClient(srv.URL), Model: "m",
 		Workspace: t.TempDir(), Mode: permissions.ModeBypass, // a plain temp dir: worktree add fails
-		Agents: staticAgentCatalog(map[string]AgentDef{
+		Agents: staticAgentCatalog(map[string]agentdef.Def{
 			"iso": {Name: "iso", Isolation: "worktree", PermissionMode: "accept-edits"},
 		}),
 	})
@@ -1487,7 +1488,7 @@ func TestRehydrateFailsSafeForNestedChild(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass, SessionId: parentId, Agents: staticAgentCatalog(map[string]AgentDef{
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass, SessionId: parentId, Agents: staticAgentCatalog(map[string]agentdef.Def{
 		"helper": {Name: "helper", Tools: []string{"WebFetch"}, PermissionMode: "accept-edits"},
 	})})
 	a.rehydrateSubagents(t.Context())
@@ -1558,7 +1559,7 @@ func TestRehydrateFailsSafeWhenTypeDefinitionMissing(t *testing.T) {
 // at spawn, never silently run at the session's full authority (mode) or in the
 // shared tree its author believed was sandboxed (isolation).
 func TestSpawnRejectsInvalidDefinitionFields(t *testing.T) {
-	root := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass, Agents: staticAgentCatalog(map[string]AgentDef{
+	root := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass, Agents: staticAgentCatalog(map[string]agentdef.Def{
 		"badmode": {Name: "badmode", PermissionMode: "nonsense"},
 		"badiso":  {Name: "badiso", Isolation: "worktre"},
 	})})
@@ -1660,7 +1661,7 @@ func TestRehydrateIsolationGoneKeepsDeclaredTools(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass, SessionId: parentId, Agents: staticAgentCatalog(map[string]AgentDef{
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass, SessionId: parentId, Agents: staticAgentCatalog(map[string]agentdef.Def{
 		"iso": {Name: "iso", Isolation: "worktree", Tools: []string{"WebFetch"}},
 	})})
 	a.rehydrateSubagents(t.Context())
@@ -2059,7 +2060,7 @@ func TestUnknownSubagentTypeNamesFork(t *testing.T) {
 
 	typed := NewAgent(AgentConfig{
 		Workspace: t.TempDir(), Mode: permissions.ModeBypass,
-		Agents: staticAgentCatalog(map[string]AgentDef{"scout": {Name: "scout"}}),
+		Agents: staticAgentCatalog(map[string]agentdef.Def{"scout": {Name: "scout"}}),
 	})
 	_, err = typed.runSubagentBlocking(t.Context(), SubagentRequest{ID: "task-1", Description: "d", Prompt: "p", Type: "reviewer"})
 	if err == nil || !strings.Contains(err.Error(), "default, explore, scout, fork") {
@@ -2166,7 +2167,7 @@ func TestSpawnPreloadsDefinitionSkills(t *testing.T) {
 		Client: parallelworks.NewClient(srv.URL), Model: "m",
 		Workspace: ws, Mode: permissions.ModeBypass,
 		Skills: loadSkills(ws),
-		Agents: staticAgentCatalog(map[string]AgentDef{
+		Agents: staticAgentCatalog(map[string]agentdef.Def{
 			"deployer": {Name: "deployer", Skills: []string{"deploy", "hidden", "missing"}},
 		}),
 	})
@@ -2210,7 +2211,7 @@ func TestSpawnPreloadsDefinitionSkills(t *testing.T) {
 
 func TestResolveAgentMCPServers(t *testing.T) {
 	configured := func(name string) bool { return name == "github" }
-	inline, note := resolveAgentMCPServers(configured, []AgentMCPServer{
+	inline, note := resolveAgentMCPServers(configured, []agentdef.MCPServer{
 		{Name: "github"},
 		{Name: "missing"},
 		{Name: "github", Config: &settings.MCPServerConfig{Command: "x"}},
@@ -2229,7 +2230,7 @@ func TestResolveAgentMCPServers(t *testing.T) {
 	if strings.Contains(note, "sqlite") {
 		t.Errorf("note names the server that was honored: %q", note)
 	}
-	if inline, note := resolveAgentMCPServers(configured, []AgentMCPServer{{Name: "github"}}); inline != nil || note != "" {
+	if inline, note := resolveAgentMCPServers(configured, []agentdef.MCPServer{{Name: "github"}}); inline != nil || note != "" {
 		t.Errorf("a valid reference produced %+v / %q", inline, note)
 	}
 
@@ -2262,14 +2263,14 @@ func TestSpawnConnectsInlineMCPServers(t *testing.T) {
 		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n")
 	}))
 	defer model.Close()
-	inline := []AgentMCPServer{{Name: "greeter", Config: &settings.MCPServerConfig{URL: url}}}
+	inline := []agentdef.MCPServer{{Name: "greeter", Config: &settings.MCPServerConfig{URL: url}}}
 	root := NewAgent(AgentConfig{
 		Client: parallelworks.NewClient(model.URL), Model: "glm-4.6",
 		Workspace: t.TempDir(), Mode: permissions.ModeBypass,
-		Agents: staticAgentCatalog(map[string]AgentDef{
+		Agents: staticAgentCatalog(map[string]agentdef.Def{
 			"greeter": {Name: "greeter", MCPServers: inline},
 			"narrow":  {Name: "narrow", Tools: []string{"mcp__greeter__greet"}, MCPServers: inline},
-			"dead":    {Name: "dead", MCPServers: []AgentMCPServer{{Name: "nowhere", Config: &settings.MCPServerConfig{URL: "http://127.0.0.1:1/mcp", Timeout: settings.MCPDuration(time.Second)}}, {Name: "unknown"}}},
+			"dead":    {Name: "dead", MCPServers: []agentdef.MCPServer{{Name: "nowhere", Config: &settings.MCPServerConfig{URL: "http://127.0.0.1:1/mcp", Timeout: settings.MCPDuration(time.Second)}}, {Name: "unknown"}}},
 		}),
 	})
 	root.modelMetadataLoaded = true
@@ -2361,7 +2362,7 @@ func TestRevivedChildConnectsInlineMCPOnFirstTurn(t *testing.T) {
 	root := NewAgent(AgentConfig{
 		Client: parallelworks.NewClient(model.URL), Model: "glm-4.6",
 		Workspace: t.TempDir(), Mode: permissions.ModeBypass, SessionId: parentId,
-		Agents: staticAgentCatalog(map[string]AgentDef{"greeter": {Name: "greeter", MCPServers: []AgentMCPServer{{Name: "greeter", Config: &settings.MCPServerConfig{URL: url}}}}}),
+		Agents: staticAgentCatalog(map[string]agentdef.Def{"greeter": {Name: "greeter", MCPServers: []agentdef.MCPServer{{Name: "greeter", Config: &settings.MCPServerConfig{URL: url}}}}}),
 	})
 	root.modelMetadataLoaded = true
 	root.rehydrateSubagents(t.Context())

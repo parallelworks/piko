@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/parallelworks/piko/internal/configdirs"
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/orgsettings"
 	"github.com/parallelworks/piko/internal/permissions"
@@ -211,7 +212,7 @@ func loadSettingsDirectories(workspace string) []settingsDirectory {
 
 // directorySources names the settings files listing dir; none means it is open for this session only.
 func directorySources(workspace, dir string) []permissions.RuleSource {
-	dir = canonicalizePath(dir)
+	dir = fspath.Canonicalize(dir)
 	var sources []permissions.RuleSource
 	for _, d := range loadSettingsDirectories(workspace) {
 		if d.dir == dir && !slices.Contains(sources, d.source) {
@@ -225,7 +226,7 @@ func directorySources(workspace, dir string) []permissions.RuleSource {
 func sessionAddDirs(workspace string, requested, kept []string) ([]string, error) {
 	var dirs []string
 	add := func(dir string) {
-		if !slices.ContainsFunc(dirs, func(d string) bool { return canonicalizePath(d) == canonicalizePath(dir) }) {
+		if !slices.ContainsFunc(dirs, func(d string) bool { return fspath.Canonicalize(d) == fspath.Canonicalize(dir) }) {
 			dirs = append(dirs, dir)
 		}
 	}

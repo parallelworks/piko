@@ -3,7 +3,6 @@ package piko
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,40 +12,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 )
-
-func TestAgentShellEnvAddsSafeBareRepository(t *testing.T) {
-	t.Setenv("GIT_CONFIG_COUNT", "")
-	want := map[string]string{"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.bareRepository", "GIT_CONFIG_VALUE_0": "explicit"}
-	if got := agentShellEnv(t.Context(), "", nil, false); !maps.Equal(got, want) {
-		t.Errorf("no inherited count: %v, want %v", got, want)
-	}
-
-	t.Setenv("GIT_CONFIG_COUNT", "2")
-	if got := agentShellEnv(t.Context(), "", nil, false); got["GIT_CONFIG_COUNT"] != "3" || got["GIT_CONFIG_KEY_2"] != "safe.bareRepository" || got["GIT_CONFIG_VALUE_2"] != "explicit" {
-		t.Errorf("an inherited count of 2: %v, want the third entry", got)
-	}
-
-	overrides := map[string]string{"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "user.name", "GIT_CONFIG_VALUE_0": "x", "FOO": "bar"}
-	got := agentShellEnv(t.Context(), "", overrides, false)
-	if got["GIT_CONFIG_COUNT"] != "2" || got["GIT_CONFIG_KEY_1"] != "safe.bareRepository" || got["GIT_CONFIG_KEY_0"] != "user.name" || got["FOO"] != "bar" {
-		t.Errorf("the Bash tool's own count: %v, want its entries kept and the second added", got)
-	}
-	if len(overrides) != 4 {
-		t.Errorf("the overrides passed in changed: %v", overrides)
-	}
-
-	impossible := map[string]string{"GIT_CONFIG_COUNT": strconv.Itoa(len(os.Environ()) + 1)}
-	if got := agentShellEnv(t.Context(), "", impossible, false); !maps.Equal(got, impossible) {
-		t.Errorf("a count past the available variables: %v, want it left for Git to reject", got)
-	}
-
-	t.Setenv("GIT_CONFIG_COUNT", "bogus")
-	if got := agentShellEnv(t.Context(), "", nil, false); got != nil {
-		t.Errorf("an unreadable inherited count: %v, want it left alone", got)
-	}
-}
 
 // requireGitSafeBare skips unless git reads safe.bareRepository, which came in 2.38.
 func requireGitSafeBare(t *testing.T) {
@@ -99,7 +67,7 @@ func TestAgentShellsRefuseAPlantedBareRepository(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			ws := canonicalizePath(t.TempDir())
+			ws := fspath.Canonicalize(t.TempDir())
 			marker := plantFsmonitor(t, ws)
 			out := executeBash(t, tool(ws), bashArgs{Command: "git status", Workdir: "bare"})
 			if _, err := os.Stat(marker); !os.IsNotExist(err) {
@@ -112,7 +80,7 @@ func TestAgentShellsRefuseAPlantedBareRepository(t *testing.T) {
 	}
 
 	t.Run("background", func(t *testing.T) {
-		ws := canonicalizePath(t.TempDir())
+		ws := fspath.Canonicalize(t.TempDir())
 		marker := plantFsmonitor(t, ws)
 		exited := make(chan *shellTask, 1)
 		tool := &BashTool{workspace: ws, engine: permissions.NewEngine(permissions.ModeBypass, nil), shells: newShellTaskRegistry(nil, func(task *shellTask) { exited <- task }, nil)}
@@ -127,7 +95,7 @@ func TestAgentShellsRefuseAPlantedBareRepository(t *testing.T) {
 	})
 
 	t.Run("monitor", func(t *testing.T) {
-		ws := canonicalizePath(t.TempDir())
+		ws := fspath.Canonicalize(t.TempDir())
 		marker := plantFsmonitor(t, ws)
 		exited := make(chan *shellTask, 1)
 		shells := newShellTaskRegistry(nil, func(task *shellTask) { exited <- task }, nil)
@@ -146,7 +114,7 @@ func TestAgentShellsRefuseAPlantedBareRepository(t *testing.T) {
 	})
 
 	t.Run("skill placeholder", func(t *testing.T) {
-		ws := canonicalizePath(t.TempDir())
+		ws := fspath.Canonicalize(t.TempDir())
 		marker := plantFsmonitor(t, ws)
 		runShellInjection(t.Context(), ws, "cd bare && git status", func(string) (shellOrigin, string) { return shellOrigin{mode: permissions.ModeBypass}, "" })
 		if _, err := os.Stat(marker); !os.IsNotExist(err) {
@@ -159,7 +127,7 @@ func TestAgentShellsRefuseAPlantedBareRepository(t *testing.T) {
 func TestAgentShellsKeepTheUsersGitConfig(t *testing.T) {
 	requireGitSafeBare(t)
 	setTestHome(t)
-	ws := canonicalizePath(t.TempDir())
+	ws := fspath.Canonicalize(t.TempDir())
 	if out, err := exec.CommandContext(t.Context(), "git", "init", "-q", ws).CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v %s", err, out)
 	}

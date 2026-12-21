@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/shellscan"
 )
 
 // uncheckedAskPathsReason confirms a command whose paths piko can't all read while an ask rule on paths could cover one.
@@ -23,7 +25,7 @@ func (w *workspaceAccess) askPath(ctx context.Context, tool string, rawArgs json
 	if w == nil || hooks.AskAnswered(ctx) {
 		return "", escaped, nil
 	}
-	requested = absPath(workspace, requested)
+	requested = fspath.Abs(workspace, requested)
 	d, _, ok := newPathAsks(w.engine, workspace).match(kind, requested, resolved)
 	if !ok {
 		return "", escaped, nil
@@ -42,21 +44,21 @@ func (w *workspaceAccess) askPath(ctx context.Context, tool string, rawArgs json
 }
 
 // shellAsk is why the ask rules confirm a command: one names it or a path it names, or could where a part is only known when it runs; "" when none does.
-func shellAsk(engine *permissions.Engine, command string, env map[string]string, workspace, workdir string) string {
+func shellAsk(engine *permissions.Engine, command string, overrides map[string]string, workspace, workdir string) string {
 	ask := engine.Asklist()
 	if reason, ok := ask.Asks("Bash", bashInput(command)); ok {
 		return reason
 	}
-	return joinReasons([]string{ask.Unchecked(command, env), shellPathAsk(engine, command, env, workspace, workdir)})
+	return joinReasons([]string{ask.Unchecked(command, overrides), shellPathAsk(engine, command, overrides, workspace, workdir)})
 }
 
 // shellPathAsk is why the ask rules on paths confirm a command: one covers a path it names, or paths only known as it runs could be covered; "" when neither.
-func shellPathAsk(engine *permissions.Engine, command string, env map[string]string, workspace, workdir string) string {
+func shellPathAsk(engine *permissions.Engine, command string, overrides map[string]string, workspace, workdir string) string {
 	as := newPathAsks(engine, workspace)
 	if len(as) == 0 {
 		return ""
 	}
-	hit, open := as.shellMatch(command, env, shellPaths(command, workdir, env), workdir, shellAccess(command))
+	hit, open := as.shellMatch(command, overrides, shellscan.Read(command, workdir, overrides), workdir, shellAccess(command))
 	switch {
 	case hit.ok:
 		return permissions.AskReason(hit.rule.rule)

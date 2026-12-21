@@ -1,5 +1,5 @@
 import type { ChatMessage } from '@parallelworks/ui/ai/headless'
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { TranscriptState } from './transcript'
 import type { PwCodeSessionHistory } from './transcriptRead'
 import type { PwCodeSessionDetail } from './types'
@@ -57,7 +57,21 @@ export function useEarlierHistory({
   const paged = start !== undefined && start > 0
   const [reading, setReading] = useState(0)
   const [failed, setFailed] = useState<unknown>(null)
+  // A page found what was held rewritten, and its end is read again: the page above that end
+  // follows once the transcript holds it.
+  const [rewritten, setRewritten] = useState(false)
+  const [rereads, setRereads] = useState(0)
   const mounted = useMounted()
+
+  useEffect(
+    () =>
+      history.subscribe(event => {
+        if (event.type === 'reread') {
+          setRereads(n => n + 1)
+        }
+      }),
+    [history]
+  )
 
   const read = useCallback(async () => {
     setReading(n => n + 1)
@@ -74,11 +88,26 @@ export function useEarlierHistory({
   // draws nothing is followed by the one above it.
   const loadEarlier = useCallback(() => {
     setFailed(null)
+    setRewritten(false)
     const first = () => latest()?.messages[0]?.id
     const until = async () => {
       const was = first()
-      while ((await read()) && first() === was) {
-        // Read on.
+      for (;;) {
+        const page = await read()
+        if (!page) {
+          // Short of the history's start, what was held was rewritten.
+          if (
+            mounted.current &&
+            history.start() === undefined &&
+            (latest()?.start ?? 0) > 0
+          ) {
+            setRewritten(true)
+          }
+          return
+        }
+        if (first() !== was) {
+          return
+        }
       }
     }
     until().catch(error => {
@@ -86,7 +115,21 @@ export function useEarlierHistory({
         setFailed(error)
       }
     })
-  }, [read, latest, mounted])
+  }, [read, latest, mounted, history])
+
+  useEffect(() => {
+    if (!rewritten) {
+      return
+    }
+    const reason = history.rereadFailed()
+    if (reason !== undefined) {
+      setRewritten(false)
+      setFailed(reason)
+    } else if (detail && history.holds(detail)) {
+      setRewritten(false)
+      loadEarlier()
+    }
+  }, [rewritten, rereads, detail, history, loadEarlier])
 
   const loadReplyStart = useCallback(
     async (id: string) => {
@@ -109,18 +152,16 @@ export function useEarlierHistory({
     if (!prompt || !detail || start === 0) {
       return undefined
     }
-    // A page that holds a turn's prompt or its end leaves which turn comes before it unknown.
+    // A page that may hold a prompt leaves which one comes before it unknown.
     const crossed = history
       .pagesAbove(detail)
-      .some(page =>
-        page.items.some(i => i.kind === 'user' || i.kind === 'turn_end')
-      )
+      .some(page => page.items.some(i => i.kind === 'user'))
     return crossed ? undefined : prompt
   }, [detail, history, start])
 
   return {
     onReachStart: paged ? loadEarlier : undefined,
-    loadingStart: reading > 0,
+    loadingStart: reading > 0 || rewritten,
     failed,
     retry: loadEarlier,
     earlierPrompt,

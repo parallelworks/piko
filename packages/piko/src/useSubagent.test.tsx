@@ -1,19 +1,24 @@
 // @vitest-environment jsdom
-import { act, waitFor } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
 import en from '../locales/en/agents.json'
 import { heldAnswers } from '../test/fakeApi'
 import { lastSocket } from '../test/fakeSocket'
 import { switcherAgent } from './agentSwitcher'
 import { promptHistory } from './useComposer'
 import {
+  describeError,
+  detail,
   frames,
   hostApi,
+  intlWrapper,
   machine,
+  openSession,
   openSubagent,
   opened,
   png,
   subagentDetail,
 } from '../test/sessionHost'
+import { usePwCodeSubagent } from './useSubagent'
 
 type Open = ReturnType<typeof openSubagent>
 
@@ -757,5 +762,119 @@ describe('usePwCodeSubagent', () => {
     expect(view(open).activity).toBeNull()
     act(() => lastSocket().open())
     expect(view(open).composer.locked).toBe(false)
+  })
+
+  // Opened by its link, a subagent is read with its session, before its view follows the session's feed.
+  describe('a subagent read ahead', () => {
+    const SUBAGENT_DETAIL =
+      '/api/code/machines/{machine}/sessions/{id}/subagents/{subId}'
+    // Counted as each read is asked for, so a read the view's first one sets off is already counted once it shows.
+    const subagentReads = (host: ReturnType<typeof hostApi>) => {
+      const get = vi.spyOn(host.client, 'GET')
+      return () =>
+        get.mock.calls.filter(
+          call => (call as unknown[])[0] === SUBAGENT_DETAIL
+        ).length
+    }
+
+    it('shows what came before the session was read, when its view followed the feed before the session loaded', async () => {
+      const host = hostApi()
+      const sessionRead = heldAnswers()
+      host.state.detail = detail({ lastSeq: 8 })
+      host.state.routes['GET /api/code/machines/m1/sessions/s1'] =
+        sessionRead.answer
+      let answered = 0
+      host.state.routes[`GET ${sub}`] = () => {
+        answered += 1
+        // Read first at 5; by 8, where the session's feed resumes, it had answered.
+        return answered === 1
+          ? { body: subagentDetail({ lastSeq: 5 }) }
+          : {
+              body: subagentDetail({
+                lastSeq: 8,
+                history: [
+                  { kind: 'user', text: 'Map the routes', fromMain: true },
+                  { kind: 'user', text: 'Skip the vendored code' },
+                ],
+              }),
+            }
+      }
+      host.api.preloadSubagentDetail('m1', 's1', 'task-1')
+      await waitFor(() => expect(answered).toBe(1))
+      const open = openSubagent(host)
+      sessionRead.release({ body: host.state.detail })
+      await opened(open)
+      await waitFor(() =>
+        expect(view(open).messages.map(m => m.content)).toEqual([
+          'Map the routes',
+          'Skip the vendored code',
+        ])
+      )
+      expect(answered).toBe(2)
+    })
+
+    async function followedLate(
+      readAt: number,
+      ...feed: Record<string, unknown>[]
+    ) {
+      const host = hostApi()
+      const reads = subagentReads(host)
+      host.state.detail = detail({ lastSeq: 5 })
+      host.state.subagent = subagentDetail({ lastSeq: readAt })
+      host.api.preloadSubagentDetail('m1', 's1', 'task-1')
+      const main = await opened(openSession(host))
+      frames(...feed)
+      const { conversation } = main.hook.result.current
+      const shownLate = renderHook(
+        () =>
+          usePwCodeSubagent({
+            api: host.api,
+            machine: 'm1',
+            sessionId: 's1',
+            subId: 'task-1',
+            subagent: host.api.useSubagentDetail('m1', 's1', 'task-1'),
+            listed: undefined,
+            usage: undefined,
+            subscribe: conversation.subscribe,
+            subagentCursor: conversation.subagentCursor,
+            loadPalette: async () => null,
+            describeError,
+            sessionLock: null,
+            onSent: () => {},
+          }),
+        { wrapper: intlWrapper() }
+      )
+      await waitFor(() =>
+        expect(shownLate.result.current.transcript).not.toBeNull()
+      )
+      return { conversation, reads }
+    }
+    const action = (seq: number, id: string) => ({
+      seq,
+      type: 'subagent_action',
+      id,
+      content: 'ReadFile',
+    })
+
+    it('reads it again when the feed handed out a frame of its own before its view followed it', async () => {
+      const late = await followedLate(5, action(8, 'task-1'))
+      await waitFor(() => expect(late.reads()).toBe(2))
+    })
+
+    it('reads it once when it covers what the feed handed out', async () => {
+      const late = await followedLate(8, action(8, 'task-1'))
+      expect(late.reads()).toBe(1)
+    })
+
+    it('reads it once when the feed handed out only frames of others since', async () => {
+      const late = await followedLate(
+        5,
+        { seq: 6, type: 'chunk', content: 'Looking', turnId: 't1' },
+        action(7, 'task-2'),
+        { seq: 8, type: 'chunk', content: ' around', turnId: 't1' }
+      )
+      expect(late.conversation.cursor()).toBe(8)
+      expect(late.reads()).toBe(1)
+    })
   })
 })

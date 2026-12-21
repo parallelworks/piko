@@ -4,9 +4,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/tui"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
-	"github.com/parallelworks/piko/tui"
 )
 
 func TestPwUpdateNotice(t *testing.T) {

@@ -7,7 +7,8 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/parallelworks/piko/tui"
+	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/tui"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -35,7 +36,7 @@ func TestLimitToolResultSavesFullOutputAndKeepsHeadAndTail(t *testing.T) {
 	info, err := os.Stat(path)
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
-	assert.True(t, dirSetContains(approved, canonicalizePath(path)))
+	assert.True(t, dirSetContains(approved, fspath.Canonicalize(path)))
 }
 
 func TestLimitToolResultUsesSharedDefaultForOtherTools(t *testing.T) {

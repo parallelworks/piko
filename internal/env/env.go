@@ -1,5 +1,7 @@
 // Package env holds piko's environment-variable lookups, so they live in
-// one place instead of being read wherever they happen to be needed.
+// one place instead of being read wherever they happen to be needed. It also
+// builds the environment the programs piko starts get, from its own and the
+// overrides a command sets, and validates those overrides.
 package env
 
 import "os"

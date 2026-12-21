@@ -25,7 +25,7 @@ import {
 } from './apiClient'
 import { bytesToBase64 } from './base64'
 import { PREVIEWS_BY_REF } from './images'
-import { createQuery } from './query'
+import { createQuery, readRoute } from './query'
 import { labeledPullRequests } from './pullRequestList'
 import type { KeptTranscripts } from './keptTranscripts'
 import { isSession } from './session'
@@ -340,10 +340,69 @@ export type PwCodeUploadFetch = (
   onSent: PwCodeUploadProgress
 ) => (request: Request) => Promise<Response>
 
-interface ReadAhead {
-  read: Promise<SessionDetail>
+interface ReadAhead<T> {
+  read: Promise<T>
   stop: AbortController
   settled: boolean
+}
+
+/** Reads started as the reader opens something, by the name of its key, until
+ *  the hook that shows it takes one over. */
+function readsAhead<T>() {
+  const ahead = new Map<string, ReadAhead<T>>()
+  return {
+    /** The read started for `name`, which `signal` gives up from now on. */
+    take(name: string, signal: AbortSignal | undefined) {
+      const started = ahead.get(name)
+      if (!started) {
+        return undefined
+      }
+      ahead.delete(name)
+      const stop = () => started.stop.abort(signal?.reason)
+      if (signal?.aborted) {
+        stop()
+      } else {
+        signal?.addEventListener('abort', stop, { once: true })
+      }
+      return started.read
+    },
+    /** The read started for `name`, which stays for the hook that shows it. */
+    peek(name: string) {
+      return ahead.get(name)?.read
+    },
+    /** Gives up every read nothing took. */
+    drop() {
+      for (const started of ahead.values()) {
+        started.stop.abort()
+      }
+      ahead.clear()
+    },
+    /** Starts `read` for `name`, unless one is on its way. A read that ended
+     *  untaken, or was started for anything else, belongs to an open that
+     *  never showed it, and is given up. */
+    start(name: string, read: (signal: AbortSignal) => Promise<T>) {
+      for (const [other, started] of ahead) {
+        if (other !== name || started.settled) {
+          ahead.delete(other)
+          started.stop.abort()
+        }
+      }
+      if (ahead.has(name)) {
+        return
+      }
+      const stop = new AbortController()
+      const started: ReadAhead<T> = {
+        read: read(stop.signal),
+        stop,
+        settled: false,
+      }
+      const settle = () => {
+        started.settled = true
+      }
+      started.read.then(settle, settle)
+      ahead.set(name, started)
+    },
+  }
 }
 
 export function sessionsApi(
@@ -444,24 +503,9 @@ export function sessionsApi(
   }
 
   /** By the name of the session's key, until a `useSessionDetail` takes it over. */
-  const ahead = new Map<string, ReadAhead>()
+  const ahead = readsAhead<SessionDetail>()
   /** How many `useSessionDetail`s show each session, by the name of its key. */
   const inView = new Map<string, number>()
-
-  function takeAhead(name: string, signal: AbortSignal | undefined) {
-    const started = ahead.get(name)
-    if (!started) {
-      return undefined
-    }
-    ahead.delete(name)
-    const stop = () => started.stop.abort(signal?.reason)
-    if (signal?.aborted) {
-      stop()
-    } else {
-      signal?.addEventListener('abort', stop, { once: true })
-    }
-    return started.read
-  }
 
   /** Starts reading a session's transcript as the reader opens it, before
    *  anything shows it, for the `useSessionDetail` that shows it next to take
@@ -472,27 +516,55 @@ export function sessionsApi(
     if (inView.has(name)) {
       return
     }
-    // A read that ended untaken belongs to an open that never showed it.
-    for (const [other, started] of ahead) {
-      if (other !== name || started.settled) {
-        ahead.delete(other)
-        started.stop.abort()
-      }
-    }
-    if (ahead.has(name)) {
+    ahead.start(name, signal => readDetail(machine, id, name, signal))
+  }
+
+  const subagentInit = (machine: string, id: string, subId: string) => ({
+    params: { path: { machine, id, subId } },
+  })
+  const subagentName = (init: ReturnType<typeof subagentInit>) =>
+    unstable_serialize([QUERY_KEY_PREFIX, SUBAGENT_DETAIL, init])
+  const readSubagent = (
+    init: ReturnType<typeof subagentInit>,
+    signal?: AbortSignal
+  ) =>
+    readRoute<Schemas['SubagentDetail']>(client, SUBAGENT_DETAIL, init, signal)
+  /** By the name of the subagent's key, until a `useSubagentDetail` takes it over. */
+  const subagentAhead = readsAhead<Schemas['SubagentDetail']>()
+
+  /** Starts reading a subagent's transcript as the reader opens the session
+   *  on it, with the session's own as `preloadSessionDetail` does, for the
+   *  `useSubagentDetail` that shows it next. The read is never older than
+   *  the session's: the session's feed resumes after the session's read, so
+   *  what came before that reaches the subagent's view only in its read. It
+   *  reads nothing in a session shown already, whose view of the subagent
+   *  reads it once it follows the session's feed, and gives up what it read
+   *  for an open that never showed it. */
+  function preloadSubagentDetail(
+    machine: string,
+    id: string,
+    subId: string
+  ): void {
+    const session = detailName(detailInit(machine, id))
+    if (inView.has(session)) {
+      subagentAhead.drop()
       return
     }
-    const stop = new AbortController()
-    const started: ReadAhead = {
-      read: readDetail(machine, id, name, stop.signal),
-      stop,
-      settled: false,
-    }
-    const settle = () => {
-      started.settled = true
-    }
-    started.read.then(settle, settle)
-    ahead.set(name, started)
+    preloadSessionDetail(machine, id)
+    const sessionRead = ahead.peek(session)
+    const init = subagentInit(machine, id, subId)
+    subagentAhead.start(subagentName(init), async signal => {
+      const [read, sessionAt] = await Promise.all([
+        readSubagent(init, signal),
+        sessionRead?.then(
+          detail => detail.lastSeq,
+          () => undefined
+        ),
+      ])
+      return sessionAt !== undefined && read.lastSeq < sessionAt
+        ? readSubagent(init, signal)
+        : read
+    })
   }
 
   /** A session's history before the end its transcript was read with, a page
@@ -524,7 +596,7 @@ export function sessionsApi(
     const init = useMemo(() => detailInit(machine, id), [machine, id])
     const read = useCallback(
       (name: string, signal: AbortSignal | undefined) =>
-        takeAhead(name, signal) ?? readDetail(machine, id, name, signal),
+        ahead.take(name, signal) ?? readDetail(machine, id, name, signal),
       [machine, id]
     )
     const { data, error, isLoading, isValidating, mutate } = useQuery(
@@ -745,28 +817,31 @@ export function sessionsApi(
     refresh: () => void
   } {
     const [readHere, setReadHere] = useState(false)
+    const init = useMemo(
+      () => subagentInit(machine, id, subId),
+      [machine, id, subId]
+    )
+    const read = useCallback(
+      (name: string, signal: AbortSignal | undefined) =>
+        subagentAhead.take(name, signal) ?? readSubagent(init, signal),
+      [init]
+    )
     const { data, error, isValidating, mutate } = useQuery(
       SUBAGENT_DETAIL,
-      { params: { path: { machine, id, subId } } },
+      init,
       {
         revalidateIfStale: false,
         revalidateOnFocus: false,
         revalidateOnReconnect: false,
         shouldRetryOnError: false,
         onSuccess: () => setReadHere(true),
-      }
+      },
+      false,
+      read
     )
     const answered = useReadThisVisit(data, isValidating, mutate)
     const refresh = useThrottled(() => mutate(), SUBAGENTS_REFRESH_MS)
-    const name = useMemo(
-      () =>
-        unstable_serialize([
-          QUERY_KEY_PREFIX,
-          SUBAGENT_DETAIL,
-          { params: { path: { machine, id, subId } } },
-        ]),
-      [machine, id, subId]
-    )
+    const name = useMemo(() => subagentName(init), [init])
     useKept(machine, id, name, false)
     return {
       data: answered && (readHere || !notLoaded(error)) ? data : undefined,
@@ -1446,6 +1521,7 @@ export function sessionsApi(
     readSessionDetail: (machine: string, id: string) =>
       readDetail(machine, id, detailName(detailInit(machine, id)), undefined),
     preloadSessionDetail,
+    preloadSubagentDetail,
     seedSessionDetail,
     holdBranchDraft,
     takeBranchDraft,

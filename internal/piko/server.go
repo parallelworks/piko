@@ -21,8 +21,10 @@ import (
 	"github.com/parallelworks/foundation/problem"
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/internal/agentdef"
 	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/internal/claudeusage"
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/prstatus"
@@ -313,6 +315,14 @@ func newAppServerWithPullRequestLookup(ctx context.Context, client *parallelwork
 // Security.framework call (all TLS dies), and a replaced executable means it
 // runs stale code. Clients read it from /v1/status and replace the daemon.
 func (s *appServer) daemonHealth() string {
+	health := s.executableHealth()
+	if health != serverapi.HealthExecutableDeleted && loginSessionEnded() {
+		return serverapi.HealthLoginSessionEnded
+	}
+	return health
+}
+
+func (s *appServer) executableHealth() string {
 	if s.execPath == "" || s.execInfo == nil {
 		return ""
 	}
@@ -383,6 +393,8 @@ type liveSession struct {
 	// the owner has not trusted, left unloaded under the daemon's non-TTY
 	// stance; clients print the notice from it.
 	untrustedDefs bool
+
+	loginSessionWarned atomic.Bool
 
 	taskControls  sync.RWMutex // Acknowledged stops and direction must precede the handoff snapshot.
 	mu            sync.Mutex
@@ -645,7 +657,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 
 	// The agent definition is resolved per session — the CLI's launch-time
 	// global cannot serve a daemon hosting many sessions at once.
-	var adhoc map[string]AgentDef
+	var adhoc map[string]agentdef.Def
 	if req.AgentsJSON != "" {
 		parsed, err := ParseAgentDefsJSON(req.AgentsJSON)
 		if err != nil {
@@ -655,7 +667,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	}
 	agents := newAgentCatalog(ws, defsWorkspace, adhoc)
 	agentTypes, _ := agents.listed()
-	var mainDef *AgentDef
+	var mainDef *agentdef.Def
 	if req.Agent != "" {
 		def, ok := agentTypes[req.Agent]
 		if !ok {
@@ -2188,7 +2200,7 @@ func (s *appServer) worktreeInUse(root string, skip *liveSession, skipChildren b
 	sessions := slices.Collect(maps.Values(s.sessions))
 	s.mu.Unlock()
 	worksUnder := func(a *Agent) bool {
-		return underRoot(canonicalizeAncestor(a.workspace), root) || underRoot(canonicalizeAncestor(a.cwd()), root)
+		return fspath.UnderRoot(fspath.CanonicalizeAncestor(a.workspace), root) || fspath.UnderRoot(fspath.CanonicalizeAncestor(a.cwd()), root)
 	}
 	for _, other := range sessions {
 		a := other.agent
@@ -2306,6 +2318,7 @@ func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelCauseF
 		ls.armGoalCheck()
 		return
 	}
+	ls.warnLoginSessionEnded()
 	// Emitted before expansion (which can run skill shell) so watchers show the
 	// message as it was typed, at the moment the turn starts. Auto-wake
 	// continuations have no message and echo nothing.
@@ -2564,6 +2577,8 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 		ls.maybeEmitState()
 	case shellsChangedMsg:
 		ls.emitShellsState()
+		// A command starting or leaving moves the row between idle and running.
+		ls.notifyList()
 	case settingsUnsavedMsg:
 		log := zerolog.Ctx(ls.server.ctx)
 		log.Warn().Err(m.err).Msg("Could not save a piko setting")
@@ -3494,8 +3509,10 @@ func (ls *liveSession) status() string {
 	// Sampled before the session lock, matching claimIdle's order (agent locks
 	// are never taken under ls.mu). A detached child still working after its
 	// parent turn ended must read as running: no other wire field surfaces it,
-	// and the idle sweep already refuses to call such a session idle.
-	busy := ls.agent != nil && ls.agent.busy()
+	// and the idle sweep already refuses to call such a session idle. A command
+	// the turn left in the background reads the same way: it is work the session
+	// still holds.
+	busy := ls.agent != nil && (ls.agent.busy() || ls.agent.shellTasks.Running() > 0)
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
 	for _, p := range ls.approvals {
