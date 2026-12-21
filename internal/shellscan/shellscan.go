@@ -54,6 +54,8 @@ const (
 	maxGitPathBytes = 4096
 	// maxWalkedParts caps the parts of the paths git is pointed at that one command's reading follows through links, a lookup each.
 	maxWalkedParts = 1 << 16
+	// maxCommandConfigBytes caps the config files one command's git calls read for their working trees, all together, each counted once.
+	maxCommandConfigBytes = 128 << 20
 )
 
 var (
@@ -419,11 +421,12 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 		unread string
 	}
 	configured := map[[2]string]workTrees{}
+	scans := &gitrepo.ConfigScans{Limit: maxCommandConfigBytes}
 	configuredWorkTrees := func(gitDir, common string) ([]string, string) {
 		key := [2]string{gitDir, common}
 		w, ok := configured[key]
 		if !ok {
-			w.dirs, w.unread = gitrepo.ConfiguredWorkTrees(gitDir, common)
+			w.dirs, w.unread = gitrepo.ConfiguredWorkTrees(gitDir, common, scans)
 			configured[key] = w
 		}
 		return w.dirs, w.unread

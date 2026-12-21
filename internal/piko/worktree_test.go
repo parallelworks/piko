@@ -877,6 +877,23 @@ func TestWorktreeIsolationReadsALongConfig(t *testing.T) {
 	if got := iso.refuseShell("git -C big status", nil, wt); !strings.Contains(got, big+" is longer than piko reads") || strings.Contains(got, "Split") {
 		t.Errorf("git -C big status: refusal %q, want it to name %s alone", got, big)
 	}
+	// Four configs of 40 MiB are more than piko reads for one command; git rejects the zeros they run to, which piko reads past.
+	var calls []string
+	for i := range 4 {
+		name := fmt.Sprintf("r%d", i)
+		runGit(t, wt, "init", "-q", name)
+		if err := os.Truncate(filepath.Join(wt, name, ".git", "config"), 40<<20); err != nil {
+			t.Fatal(err)
+		}
+		calls = append(calls, "git -C "+name+" status")
+	}
+	if got := iso.refuseShell(strings.Join(calls[:3], "; "), nil, wt); got != "" {
+		t.Errorf("git calls on three 40 MiB configs: refusal %q", got)
+	}
+	r3 := filepath.Join(wt, "r3", ".git", "config")
+	if got := iso.refuseShell(strings.Join(calls, "; "), nil, wt); !strings.Contains(got, "reading "+r3+" takes piko past the config it reads for one command") || strings.Contains(got, "Split") {
+		t.Errorf("git calls on four 40 MiB configs: refusal %q, want it to name %s alone", got, r3)
+	}
 }
 
 func TestAgentsWorktreesFolderIsNotProtectedConfig(t *testing.T) {

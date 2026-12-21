@@ -95,13 +95,13 @@ func TestConfiguredWorkTreesReadsLikeGit(t *testing.T) {
 		{at("linked/.git"), "", []string{at("tree"), at("far/tree")}},
 		{at("linkedabs/.git"), "", []string{at("tree"), at("far/tree")}},
 	} {
-		if got, unread := ConfiguredWorkTrees(c.gitDir, c.common); !slices.Equal(got, c.want) || unread != "" {
+		if got, unread := ConfiguredWorkTrees(c.gitDir, c.common, nil); !slices.Equal(got, c.want) || unread != "" {
 			t.Errorf("ConfiguredWorkTrees(%s, %q) = %q, %q; want %q, all read", c.gitDir, c.common, got, unread, c.want)
 		}
 	}
 	// A config longer than ConfigEntries reads, and a comment longer than piko keeps of a value, are read past.
 	write("long/.git/config", "[x]\n"+strings.Repeat("\ty = "+strings.Repeat("z", 60)+"\n", MaxConfigBytes/66+1)+"#"+strings.Repeat(" ", maxConfigLineBytes)+"\\\n"+strings.Repeat("y", 100)+"\n[core]\n\tworktree = "+at("tree")+"\n")
-	if got, unread := ConfiguredWorkTrees(at("long/.git"), ""); !slices.Equal(got, []string{at("tree")}) || unread != "" {
+	if got, unread := ConfiguredWorkTrees(at("long/.git"), "", nil); !slices.Equal(got, []string{at("tree")}) || unread != "" {
 		t.Errorf("ConfiguredWorkTrees with a config longer than MaxConfigBytes = %q, %q; want %q, all read", got, unread, at("tree"))
 	}
 	// Past maxWalkedWorkTrees values with a .., one longer than maxWalkedWorkTreeBytes, a value in [core] longer than piko keeps, or a config longer than MaxWorkTreeConfigBytes, it can't list them all, and says which config holds more.
@@ -117,13 +117,27 @@ func TestConfiguredWorkTreesReadsLikeGit(t *testing.T) {
 	if err := os.Truncate(at("huge/.git/config"), MaxWorkTreeConfigBytes+1); err != nil {
 		t.Fatal(err)
 	}
+	// ConfigScans reads each file once, and no more than its Limit in all: the GIT_COMMON_DIR config two repositories share counts once, and a config past what is left isn't read.
+	common, err := os.Stat(at("common/config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	scans := &ConfigScans{Limit: common.Size() + 1}
+	for _, gitDir := range []string{at("abs/.git"), at("rel/.git")} {
+		if got, unread := ConfiguredWorkTrees(gitDir, at("common"), scans); !slices.Equal(got, []string{at("tree")}) || unread != "" {
+			t.Errorf("ConfiguredWorkTrees(%s, common) with a shared total = %q, %q; want %q, all read", gitDir, got, unread, at("tree"))
+		}
+	}
+	if _, unread := ConfiguredWorkTrees(at("main/.git"), "", scans); unread != "reading "+at("main/.git/config")+" takes piko past the config it reads for one command" {
+		t.Errorf("ConfiguredWorkTrees past the total: unread %q", unread)
+	}
 	for name, want := range map[string]string{
 		"many":      at("many/.git/config") + " sets core.worktree more times than piko reads",
 		"longvalue": at("longvalue/.git/config") + " sets a core.worktree longer than piko reads",
 		"longline":  at("longline/.git/config") + " is longer than piko reads",
 		"huge":      at("huge/.git/config") + " is longer than piko reads",
 	} {
-		if got, unread := ConfiguredWorkTrees(at(name+"/.git"), ""); unread != want {
+		if got, unread := ConfiguredWorkTrees(at(name+"/.git"), "", nil); unread != want {
 			t.Errorf("ConfiguredWorkTrees(%s) = %q, %q; want %q", name, got, unread, want)
 		}
 	}
@@ -256,7 +270,7 @@ func TestConfigReadsLikeGit(t *testing.T) {
 		if pikoReads, bad := pikoConfigCore(string(text)); !ok || bad || !slices.Equal(pikoReads, gitReads) {
 			t.Errorf("%s: piko reads %q, rejecting a line %v; git reads %q, accepting it %v", name, pikoReads, bad, gitReads, ok)
 		}
-		dirs, unread := ConfiguredWorkTrees(filepath.Join(repo, ".git"), "")
+		dirs, unread := ConfiguredWorkTrees(filepath.Join(repo, ".git"), "", nil)
 		if top := fspath.Canonicalize(runGitIn(t, repo, "rev-parse", "--show-toplevel")); top != repo && !slices.Contains(dirs, top) || unread != "" {
 			t.Errorf("%s: git takes %s for the working tree; piko lists %q, unread %q", name, top, dirs, unread)
 		}

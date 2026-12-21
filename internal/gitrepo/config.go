@@ -221,20 +221,68 @@ func configValue(raw string) string {
 	return strings.TrimSpace(b.String())
 }
 
-// ConfiguredWorkTrees are the working trees the repository in gitDir names for git to take in place of the one it finds: core.worktree, read relative to gitDir, from its config, unless gitDir is a linked worktree's, and from its config.worktree. git reads neither from an included file. common, when set, is a GIT_COMMON_DIR, whose config git reads in place of the repository's own. A value that climbs with .. is listed as written and as git reads it: git moves into gitDir and then into a relative value, and takes an absolute one by its real path, so a .. after a link leaves the folder the link leads to. unread says why it can't list them all, naming the config file: one longer than MaxWorkTreeConfigBytes, a line in one longer than piko reads, more values with a .. than maxWalkedWorkTrees, or one longer than maxWalkedWorkTreeBytes; "" when it lists them all.
-func ConfiguredWorkTrees(gitDir, common string) (dirs []string, unread string) {
+// ConfigScans keeps what ConfiguredWorkTrees reads of config files for one command: it reads each file once, and at most Limit bytes of them all.
+type ConfigScans struct {
+	Limit int64
+	read  int64
+	files map[string]configScan
+}
+
+// configScan is the core.worktree values a config file sets, as written, and why piko can't read them all, naming the file; "" when it reads them all.
+type configScan struct {
+	values []string
+	unread string
+}
+
+// scan reads file's core.worktree values, or what scans read of it already; with no scans, it reads the file with no total.
+func (scans *ConfigScans) scan(file string) configScan {
+	if scans != nil {
+		if s, ok := scans.files[file]; ok {
+			return s
+		}
+	}
+	var s configScan
+	info, err := os.Stat(file)
+	switch {
+	case err != nil || !info.Mode().IsRegular():
+	case scans != nil && info.Size() > scans.Limit-scans.read:
+		s.unread = "reading " + file + " takes piko past the config it reads for one command"
+	default:
+		if scans != nil {
+			scans.read += info.Size()
+		}
+		err := scanConfigSection(file, MaxWorkTreeConfigBytes, "core", func(setting ConfigSetting) {
+			if !setting.HasSubsection && setting.Name == "worktree" && setting.Value != "" {
+				s.values = append(s.values, setting.Value)
+			}
+		})
+		switch {
+		case errors.Is(err, errConfigTooLong):
+			s.unread = file + " is longer than piko reads"
+		case err != nil:
+			s.unread = "piko can't read all of " + file
+		}
+	}
+	if scans != nil {
+		if scans.files == nil {
+			scans.files = map[string]configScan{}
+		}
+		scans.files[file] = s
+	}
+	return s
+}
+
+// ConfiguredWorkTrees are the working trees the repository in gitDir names for git to take in place of the one it finds: core.worktree, read relative to gitDir, from its config, unless gitDir is a linked worktree's, and from its config.worktree. git reads neither from an included file. common, when set, is a GIT_COMMON_DIR, whose config git reads in place of the repository's own. A value that climbs with .. is listed as written and as git reads it: git moves into gitDir and then into a relative value, and takes an absolute one by its real path, so a .. after a link leaves the folder the link leads to. unread says why it can't list them all, naming the config file: one longer than MaxWorkTreeConfigBytes, or than scans leaves room for, a value in one longer than piko reads, more values with a .. than maxWalkedWorkTrees, or one longer than maxWalkedWorkTreeBytes; "" when it lists them all.
+func ConfiguredWorkTrees(gitDir, common string, scans *ConfigScans) (dirs []string, unread string) {
 	walked := 0
 	add := func(file string) {
-		err := scanConfigSection(file, MaxWorkTreeConfigBytes, "core", func(s ConfigSetting) {
-			v := s.Value
-			if s.HasSubsection || s.Name != "worktree" || v == "" {
-				return
-			}
+		s := scans.scan(file)
+		for _, v := range s.values {
 			if dir := fspath.Abs(gitDir, v); !slices.Contains(dirs, dir) {
 				dirs = append(dirs, dir)
 			}
 			if !strings.Contains(v, "..") {
-				return
+				continue
 			}
 			switch walked++; {
 			case walked > maxWalkedWorkTrees:
@@ -246,13 +294,8 @@ func ConfiguredWorkTrees(gitDir, common string) (dirs []string, unread string) {
 					dirs = append(dirs, dir)
 				}
 			}
-		})
-		switch {
-		case errors.Is(err, errConfigTooLong):
-			unread = cmp.Or(unread, file+" is longer than piko reads")
-		case err != nil:
-			unread = cmp.Or(unread, "piko can't read all of "+file)
 		}
+		unread = cmp.Or(unread, s.unread)
 	}
 	switch {
 	case common != "":

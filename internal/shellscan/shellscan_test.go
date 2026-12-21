@@ -697,3 +697,34 @@ func TestReadUnreadScriptsThatMayRunGit(t *testing.T) {
 		}
 	}
 }
+
+// The config files one command's git calls read for their working trees count against maxCommandConfigBytes, each once however many calls read it; a git call past it is opaque, naming the file.
+func TestReadCapsConfigBytes(t *testing.T) {
+	isolate(t)
+	wd := fspath.Canonicalize(t.TempDir())
+	// Each config sets core.worktree, then runs to 40 MiB of zeros, which git rejects; piko reads on past them.
+	for i := range 4 {
+		repo := filepath.Join(wd, fmt.Sprintf("r%d", i))
+		gitRepository(t, filepath.Join(repo, ".git"))
+		config := filepath.Join(repo, ".git", "config")
+		if err := os.WriteFile(config, []byte(fmt.Sprintf("[core]\n\tworktree = %s/tree%d\n", wd, i)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Truncate(config, 40<<20); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := time.Now()
+	within := strings.Repeat("git -C r0 status; ", 300) + "git -C r1 status; git -C r2 status"
+	if got := Read(within, wd, nil); got.Opaque != "" || !slices.Contains(got.GitDirs, filepath.Join(wd, "tree2")) {
+		t.Errorf("three configs read by 302 git calls: opaque %q, git dirs %q", got.Opaque, got.GitDirs)
+	}
+	past := within + "; git -C r3 status"
+	want := "reading " + filepath.Join(wd, "r3", ".git", "config") + " takes piko past the config it reads for one command"
+	if got := Read(past, wd, nil); got.Opaque != want || !got.UnreadConfig {
+		t.Errorf("a fourth config: opaque %q, unread config %v; want %q", got.Opaque, got.UnreadConfig, want)
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("took %s", took)
+	}
+}
