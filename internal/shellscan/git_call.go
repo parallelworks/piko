@@ -28,6 +28,12 @@ type GitCall struct {
 	WorkTree string
 	// IndexFile is a GIT_INDEX_FILE the command sets, as given: git reads a relative one from the working tree's root.
 	IndexFile string
+	// MovedBy says, as a clause for a refusal to go on, what sets where it runs, or the options it reads before its subcommand, as the command runs: a wrapper word such as env -C, which moves git or the command git is an argument of, a wrapper option piko can't read, or an xargs that fills them in; "" when nothing does.
+	MovedBy string
+	// ShellAlias is set when its subcommand is, or may be, an alias the command defines with -c, --config-env, GIT_CONFIG_PARAMETERS or GIT_CONFIG_KEY_n, while an alias it defines runs a shell command, from the working tree's root, or has text only known as it runs; an alias can name another, and config only known as the command runs could define any.
+	ShellAlias bool
+	// Settings are the config the command gives it with -c, --config-env, GIT_CONFIG_PARAMETERS and GIT_CONFIG_KEY_n.
+	Settings []Setting
 	// Sub is its subcommand, "" for none, and Args what follows it.
 	Sub  string
 	Args []string
@@ -76,6 +82,9 @@ func gitCallFrom(args []string, pwd string, walk func(dir, p string) string) Git
 			workTree = value
 		case "-c", "--config-env":
 			call.Config = append(call.Config, value)
+			key, text, _ := strings.Cut(value, "=")
+			// --config-env's value is a variable's name.
+			call.Settings = append(call.Settings, Setting{Key: key, Value: text, Unknown: name == "--config-env"})
 		}
 	}
 	call.Cwd, call.realCwd = dir, real
@@ -87,6 +96,50 @@ func gitCallFrom(args []string, pwd string, walk func(dir, p string) string) Git
 		call.WorkTree, call.workTreeValue = fspath.Abs(dir, workTree), workTree
 	}
 	return call
+}
+
+// Setting is config a command gives git: its key as given, or "" for config only known as the command runs, and its value. Unknown says the value is only known as it runs, as one --config-env takes from a variable is.
+type Setting struct {
+	Key, Value string
+	Unknown    bool
+}
+
+// aliasNames are the aliases a config key defines, lowercased: alias.<name>, and alias.<name>.command, which git reads from 2.56 on as <name> and before as <name>.command.
+func aliasNames(key string) []string {
+	name, ok := strings.CutPrefix(strings.ToLower(key), "alias.")
+	if !ok {
+		return nil
+	}
+	if sub, ok := strings.CutSuffix(name, ".command"); ok && sub != "" {
+		return []string{sub, name}
+	}
+	return []string{name}
+}
+
+// shellAlias reports a subcommand that is, or may be, an alias these settings define, while one they define runs a shell command or has text only known as the command runs.
+func shellAlias(sub string, settings []Setting) bool {
+	if sub == "" {
+		return false
+	}
+	sub = strings.ToLower(sub)
+	defined, shell := false, false
+	for _, s := range settings {
+		names := aliasNames(s.Key)
+		if s.Key == "" {
+			// A key only known as the command runs could define sub, to run anything.
+			names, s.Unknown = []string{sub}, true
+		}
+		for _, name := range names {
+			defined = defined || name == sub
+			shell = shell || s.Unknown || strings.HasPrefix(strings.TrimSpace(s.Value), "!")
+		}
+	}
+	return defined && shell
+}
+
+// gitConfigVariable reports a variable git reads config from.
+func gitConfigVariable(name string) bool {
+	return name == "GIT_CONFIG_PARAMETERS" || strings.HasPrefix(name, "GIT_CONFIG_KEY_") || strings.HasPrefix(name, "GIT_CONFIG_VALUE_")
 }
 
 // movesOrFills reports a wrapper word that runs git elsewhere or with arguments only known as it runs: env -C, sudo -D, xargs.

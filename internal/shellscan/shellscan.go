@@ -355,6 +355,10 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 	current, next := 0, 0
 	// scoped is set while a script is read in a context its call gave it. That reading adds to where git is pointed and the directories the command moves to, and leaves the paths the command names, its budgets, and the variables and directory the rest of it is read with as they were.
 	scoped := false
+	// moved says what runs the script being read in a context elsewhere, or fills it in, as it runs.
+	moved := ""
+	// runTimeConfig is set once the command gives a variable git reads config from a value with an expansion, which may only be known as it runs.
+	runTimeConfig := false
 	// moveTo follows a cd or pushd, so $PWD, ~+ and globs read the new directory and relative paths are read under it too.
 	moveTo := func(dir string) {
 		if !filepath.IsAbs(dir) {
@@ -477,6 +481,27 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 			}
 			return v
 		}
+		// git reads config from GIT_CONFIG_PARAMETERS, and from GIT_CONFIG_KEY_n with GIT_CONFIG_VALUE_n, as from -c. Config piko can't read, or only known as the command runs, could set anything, and an empty GIT_CONFIG_VALUE_n may be one only known as it runs.
+		params, readAll := configParameters(set("GIT_CONFIG_PARAMETERS"))
+		for _, p := range params {
+			call.Settings = append(call.Settings, Setting{Key: p[0], Value: p[1]})
+		}
+		if !readAll || runTimeConfig {
+			call.Settings = append(call.Settings, Setting{Unknown: true})
+		}
+		names := slices.Concat(slices.Collect(maps.Keys(overrides)), slices.Collect(maps.Keys(vars.set)))
+		for _, a := range assigned {
+			name, _, _ := strings.Cut(a, "=")
+			names = append(names, name)
+		}
+		slices.Sort(names)
+		for _, name := range slices.Compact(names) {
+			if n, ok := strings.CutPrefix(name, "GIT_CONFIG_KEY_"); ok {
+				value := set("GIT_CONFIG_VALUE_" + n)
+				call.Settings = append(call.Settings, Setting{Key: set(name), Value: value, Unknown: strings.TrimSpace(value) == ""})
+			}
+		}
+		call.ShellAlias = shellAlias(call.Sub, call.Settings)
 		// git reads a relative one where it runs, after any -C. An inherited one is the user's own setup, which only GitDirs reads, below.
 		for _, name := range []string{"GIT_DIR", "GIT_TEMPLATE_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"} {
 			switch v := set(name); {
@@ -635,6 +660,14 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 	readCall := func(args, prefix []string, assigns []*syntax.Assign) {
 		if at := wrappedGit(args); at > 0 {
 			readGit(args[at+1:], append(slices.Clone(prefix), args[1:at]...), slices.ContainsFunc(args[:at], movesOrFills))
+			call := &read.GitCalls[len(read.GitCalls)-1]
+			call.MovedBy = cmp.Or(moved, gitMovedBy(args, at, *call))
+			// Where the wrappers run their command too, past an option's value named git, as in sudo -u git git -C dir status.
+			if next := readWrappers(args).next; next > at && next < len(args) && filepath.Base(args[next]) == "git" {
+				readGit(args[next+1:], append(slices.Clone(prefix), args[1:next]...), slices.ContainsFunc(args[:next], movesOrFills))
+				call := &read.GitCalls[len(read.GitCalls)-1]
+				call.MovedBy = cmp.Or(moved, gitMovedBy(args, next, *call))
+			}
 		}
 		switch name := filepath.Base(args[0]); name {
 		case "cd", "pushd":
@@ -654,6 +687,7 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 			}
 		case "git":
 			readGit(args[1:], prefix, false)
+			read.GitCalls[len(read.GitCalls)-1].MovedBy = moved
 		case "shopt":
 			if slices.Contains(args, "dotglob") {
 				read.DotGlob, cfg.DotGlob = true, true
@@ -666,17 +700,17 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 			cfg.GlobStar = true
 		}
 		if texts := append(permissions.ShellScripts(args), permissions.HeldScripts(args)...); len(texts) > 0 {
-			// A script runs where its call does, with the variables set as it runs and the NAME=value words its prefix and a wrapper such as env give it; only the words before the shell are the wrapper's.
+			// A script runs where its call does, with the variables set as it runs and the NAME=value words its prefix and a wrapper such as env give it. The wrappers' own words end where the command they run starts, which a shell named as an option's value, as in env -u sh, doesn't.
 			set, env := scriptEnv(assigns)
-			ctx := sourceContext{pwd: pwd, vars: set, env: env}
+			ctx := sourceContext{pwd: pwd, vars: set, env: env, moved: moved}
+			var w wrappers
 			if gitWrappers[filepath.Base(args[0])] {
-				own := args
-				if at := slices.IndexFunc(args[1:], permissions.IsShell); at >= 0 {
-					own = args[:at+1]
-				}
-				ctx.env = slices.Concat(env, slices.DeleteFunc(slices.Clone(own[1:]), func(a string) bool { return !assignmentWord.MatchString(a) }))
+				w = readWrappers(args)
+				ctx.env = slices.Concat(env, slices.DeleteFunc(slices.Clone(args[1:w.next]), func(a string) bool { return !assignmentWord.MatchString(a) }))
 			}
 			for _, text := range texts {
+				ctx := ctx
+				ctx.moved = cmp.Or(ctx.moved, w.scriptMovedBy(text, ctx.env))
 				// A line with nothing left to unquote reads back as itself.
 				queue(text, ctx)
 			}
@@ -754,13 +788,23 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 					var prefix []string
 					if name == "git" || wrappedGit(args) > 0 {
 						for _, a := range w.prefix {
-							if a.Name == nil || a.Value == nil || !slices.Contains([]string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_TEMPLATE_DIR", "GIT_INDEX_FILE"}, a.Name.Value) {
+							if a.Name == nil || a.Value == nil || !slices.Contains([]string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_TEMPLATE_DIR", "GIT_INDEX_FILE"}, a.Name.Value) && !gitConfigVariable(a.Name.Value) {
 								continue
 							}
 							if v, ok := value(a.Value); ok && v != "" {
 								prefix = append(prefix, a.Name.Value+"="+v)
 							}
 						}
+					}
+					// The call's prefix, or a word of a wrapper such as env, can give a variable git reads config from a value with an expansion.
+					for _, a := range w.prefix {
+						runTimeConfig = runTimeConfig || a.Name != nil && a.Value != nil && gitConfigVariable(a.Name.Value) && computedWord(a.Value)
+					}
+					for i, word := range w.call[1:] {
+						runTimeConfig = runTimeConfig || computedWord(word) && slices.ContainsFunc(perWord[i+1], func(f string) bool {
+							name, _, ok := strings.Cut(f, "=")
+							return ok && gitConfigVariable(name)
+						})
 					}
 					calls := len(read.GitCalls)
 					readCall(args, prefix, w.prefix)
@@ -829,6 +873,7 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 				}
 			}
 			if a := w.assign; a != nil {
+				runTimeConfig = runTimeConfig || gitConfigVariable(a.Name.Value) && computedWord(w.word)
 				if a.Name.Value == "GLOBIGNORE" {
 					// Bash turns dotglob on with it.
 					read.DotGlob, cfg.DotGlob = true, true
@@ -862,14 +907,14 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 		savedCounts := [5]int{spent, spentLimit, aheadExpansions, expansions, budget}
 		savedExhausted, savedComplete, savedOverflow := exhausted, read.Complete, vars.overflow
 		spent, spentLimit, aheadExpansions, budget, exhausted = contextSpent, maxContextBytes, contextAhead, contextEntries, contextExhausted
-		vars.set, pwd, pushed = maps.Clone(ctx.vars), ctx.pwd, nil
+		vars.set, pwd, pushed, moved = maps.Clone(ctx.vars), ctx.pwd, nil, ctx.moved
 		for _, kv := range ctx.env {
 			name, v, _ := strings.Cut(kv, "=")
 			setString(name, v)
 		}
 		scoped = true
 		readSource(parsed)
-		scoped = false
+		scoped, moved = false, ""
 		contextSpent, contextAhead, contextEntries, contextExhausted = spent, aheadExpansions, budget, exhausted
 		if contextsSpent() {
 			dropped(text, contextBudgetReason)
@@ -1036,15 +1081,16 @@ func (s *shellSource) add(ctx sourceContext) bool {
 	return true
 }
 
-// sourceContext is how a call hands a shell a script: the directory it runs in, the variables set as it runs, and the NAME=value words its prefix or a wrapper such as env adds.
+// sourceContext is how a call hands a shell a script: the directory it runs in, the variables set as it runs, the NAME=value words its prefix or a wrapper such as env adds, and what runs it elsewhere or fills it in as it runs.
 type sourceContext struct {
-	pwd  string
-	vars map[string]expand.Variable
-	env  []string
+	pwd   string
+	vars  map[string]expand.Variable
+	env   []string
+	moved string
 }
 
 func (c sourceContext) same(o sourceContext) bool {
-	return c.pwd == o.pwd && slices.Equal(c.env, o.env) && maps.EqualFunc(c.vars, o.vars, func(a, b expand.Variable) bool {
+	return c.pwd == o.pwd && c.moved == o.moved && slices.Equal(c.env, o.env) && maps.EqualFunc(c.vars, o.vars, func(a, b expand.Variable) bool {
 		return a.Kind == b.Kind && a.Str == b.Str && slices.Equal(a.List, b.List)
 	})
 }
@@ -1056,7 +1102,58 @@ var assignmentWord = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
 var gitWrappers = map[string]bool{
 	"env": true, "command": true, "exec": true, "builtin": true, "nohup": true, "nice": true, "time": true,
 	"timeout": true, "stdbuf": true, "setsid": true, "ionice": true, "sudo": true, "doas": true, "flock": true,
-	"taskset": true, "chrt": true, "noglob": true, "xargs": true,
+	"taskset": true, "chrt": true, "noglob": true, "xargs": true, "watch": true,
+}
+
+// configParameters are the settings GIT_CONFIG_PARAMETERS gives git, read as git reads them: 'key'='value', 'key'= or 'key=value', which git splits at its first =, apart by whitespace, each quoted as git quotes for the shell; false when piko can't read all of it.
+func configParameters(text string) ([][2]string, bool) {
+	quoted := func(i int) (string, int, bool) {
+		if i >= len(text) || text[i] != '\'' {
+			return "", i, false
+		}
+		var b strings.Builder
+		for i++; i < len(text); {
+			switch {
+			case strings.HasPrefix(text[i:], `'\''`), strings.HasPrefix(text[i:], `'\!'`):
+				b.WriteByte(text[i+2])
+				i += 4
+			case text[i] == '\'':
+				return b.String(), i + 1, true
+			default:
+				b.WriteByte(text[i])
+				i++
+			}
+		}
+		return "", i, false
+	}
+	ends := func(i int) bool { return i == len(text) || strings.IndexByte(" \t\n\v\f\r", text[i]) >= 0 }
+	var out [][2]string
+	for i := 0; i < len(text); {
+		if ends(i) {
+			i++
+			continue
+		}
+		key, j, ok := quoted(i)
+		if !ok {
+			return out, false
+		}
+		value := ""
+		switch {
+		case ends(j):
+			key, value, _ = strings.Cut(key, "=")
+		case text[j] != '=':
+			return out, false
+		case ends(j + 1):
+			j++
+		default:
+			if value, j, ok = quoted(j + 1); !ok {
+				return out, false
+			}
+		}
+		out = append(out, [2]string{key, value})
+		i = j
+	}
+	return out, true
 }
 
 // wrappedGit is where git stands in a call a wrapper runs it from, or 0.

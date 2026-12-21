@@ -885,9 +885,12 @@ func checkGitCommands(cmd string) BashValidationResult {
 
 // gitGlobalFlagsWithValue take their value as the next token, which would
 // otherwise read as the subcommand (`git -C ../other log` looked like a write).
+// Bare --exec-path prints git's path and exits, and git before 2.41 took
+// --super-prefix's value as the next token.
 var gitGlobalFlagsWithValue = map[string]bool{
 	"-C": true, "-c": true, "--git-dir": true, "--work-tree": true,
 	"--namespace": true, "--exec-path": true, "--super-prefix": true,
+	"--config-env": true, "--attr-source": true, "--shallow-file": true,
 }
 
 // GitGlobalFlagTakesValue reports a git global option that takes the next argument as its value.

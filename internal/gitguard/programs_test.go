@@ -346,6 +346,25 @@ func TestGitAsksAboutTheRepositoryPastAFolderGitPassesOver(t *testing.T) {
 	}
 }
 
+// git that xargs runs is asked about whatever subcommand it is given, as xargs fills in its arguments as it runs: they can set config that names a program, or a template that brings hooks.
+func TestGitAsksAboutGitThatXargsFillsIn(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil || runtime.GOOS == "windows" {
+		t.Skip("needs git, and reads commands as bash")
+	}
+	ws := fspath.Canonicalize(t.TempDir())
+	gitRepoAt(t, ws)
+	for _, command := range []string{
+		"echo core.fsmonitor ./x | xargs git config",
+		"echo --template=./t r | xargs git init",
+		"echo -c core.fsmonitor=./x URL d | xargs git clone",
+		"find . -name '*.go' | xargs git add",
+	} {
+		if got := UnprotectedRepository(command, nil, ws, ws); !strings.HasPrefix(got, UnprotectedRepositoryReason) {
+			t.Errorf("%s = %q, want it asked about", command, got)
+		}
+	}
+}
+
 // gitRepoAt makes a real repository at dir, with config set from pairs.
 func gitRepoAt(t *testing.T, dir string, pairs ...string) {
 	t.Helper()

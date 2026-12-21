@@ -436,7 +436,7 @@ func readCommand(command string, env map[string]string) commandReading {
 				}
 			case "xargs":
 				var start int
-				fills, start = xargsFills(words[1:])
+				fills, _, start = XargsFills(words[1:])
 				starts = []int{start + 1}
 			}
 			// Options and values can come between a wrapper and what it runs, so any later word may start the command.
@@ -472,22 +472,28 @@ func fillsShell(words, fills []string) bool {
 	return from == fromNothing || from == fromArg && containsAny(script, fills)
 }
 
-// xargsFills are the strings xargs replaces in the command it runs, from -I, -J, -i or --replace, empty but not nil when it only appends its input, and where in args that command starts.
-func xargsFills(args []string) ([]string, int) {
-	fills := []string{}
+// xargsLongOptions are GNU xargs's long options, which it takes abbreviated to any prefix only one of them starts with.
+var xargsLongOptions = []string{"arg-file", "delimiter", "eof", "exit", "help", "interactive", "max-args", "max-chars", "max-lines", "max-procs", "no-run-if-empty", "null", "open-tty", "process-slot-var", "replace", "show-limits", "verbose", "version"}
+
+// XargsFills are the strings xargs replaces in the command it runs, from -I, -J, -i or --replace, empty but not nil when it only appends its input, the option that sets each, and where in args, the words after xargs, that command starts.
+func XargsFills(args []string) (fills, options []string, start int) {
+	fills = []string{}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "--" {
-			return fills, i + 1
+			return fills, options, i + 1
 		}
 		if len(a) < 2 || a[0] != '-' {
-			return fills, i
+			return fills, options, i
 		}
 		if long, ok := strings.CutPrefix(a, "--"); ok {
 			name, value, valued := strings.Cut(long, "=")
+			if matches := slices.DeleteFunc(slices.Clone(xargsLongOptions), func(o string) bool { return !strings.HasPrefix(o, name) }); len(matches) == 1 && name != "" {
+				name = matches[0]
+			}
 			switch {
 			case name == "replace":
-				fills = append(fills, cmp.Or(value, "{}"))
+				fills, options = append(fills, cmp.Or(value, "{}")), append(options, "--replace")
 			case !valued && slices.Contains([]string{"arg-file", "delimiter", "max-args", "max-procs", "max-chars", "process-slot-var"}, name):
 				i++
 			}
@@ -500,7 +506,7 @@ func xargsFills(args []string) ([]string, int) {
 					i++
 					rest = args[i]
 				}
-				fills = append(fills, cmp.Or(rest, "{}"))
+				fills, options = append(fills, cmp.Or(rest, "{}")), append(options, "-"+string(c))
 				break
 			}
 			// These take a value: in the next argument when nothing follows them, except -e and -l, whose value is optional.
@@ -512,7 +518,7 @@ func xargsFills(args []string) ([]string, int) {
 			}
 		}
 	}
-	return fills, len(args)
+	return fills, options, len(args)
 }
 
 // subcommandTools take their own subcommand first: git rm runs git, not rm.
@@ -585,10 +591,8 @@ func wrappedLine(c shellCall) (line string, unknown bool) {
 		if name != "env" {
 			continue
 		}
-		for k, a := range words[i+1:] {
-			if split := envSplitString.FindStringSubmatch(a); split != nil {
-				return strings.Join(append([]string{"env", split[1]}, words[i+k+2:]...), " "), false
-			}
+		if split, after, ok := envSplit(words[i+1:]); ok {
+			return strings.Join(append([]string{"env", split}, words[i+1+after:]...), " "), false
 		}
 	}
 	return "", false
@@ -596,6 +600,35 @@ func wrappedLine(c shellCall) (line string, unknown bool) {
 
 // envSplitString is env's -S or --split-string with its string attached, which env splits into the command it runs.
 var envSplitString = regexp.MustCompile(`^(?:-[0iv]*S|--split-string=)(.+)$`)
+
+// envSplit is the string env's -S or --split-string, abbreviated or not, gives it to split into the command it runs, attached or in the next word, and where in args, the words after env, the words after it start; false when args hold none.
+func envSplit(args []string) (split string, after int, ok bool) {
+	for k, a := range args {
+		if long, isLong := strings.CutPrefix(a, "--"); isLong {
+			name, value, inline := strings.Cut(long, "=")
+			switch {
+			case name == "" || !strings.HasPrefix("split-string", name):
+			case inline:
+				return value, k + 1, true
+			case k+1 < len(args):
+				return args[k+1], k + 2, true
+			}
+			continue
+		}
+		if m := envSplitShort.FindStringSubmatch(a); m != nil {
+			if m[1] != "" {
+				return m[1], k + 1, true
+			}
+			if k+1 < len(args) {
+				return args[k+1], k + 2, true
+			}
+		}
+	}
+	return "", 0, false
+}
+
+// envSplitShort is env's -S, after any flags in its cluster, with what follows it in the word.
+var envSplitShort = regexp.MustCompile(`^-[0iv]*S(.*)$`)
 
 func hasShellSyntax(word string) bool {
 	return strings.ContainsAny(word, " \t\n;&|<>()$`")

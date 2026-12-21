@@ -675,10 +675,14 @@ func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
 	runGit(t, wt, "init", "-q", "n3")
 	runGit(t, filepath.Join(wt, "n3"), "config", "core.worktree", "../../s/../"+otherToMain)
 	// Each refusal says why in these words.
-	const pointed = "points git at"
-	const unread = "longer than piko reads"
-	const places = "it runs one script in more places than piko reads"
-	const moreScripts = "it hands shells more scripts than the 16 piko reads"
+	const (
+		pointed     = "points git at"
+		unread      = "longer than piko reads"
+		places      = "it runs one script in more places than piko reads"
+		moreScripts = "it hands shells more scripts than the 16 piko reads"
+		moved       = "so git could run in the main checkout"
+		aliased     = "is, or may be, an alias the command defines"
+	)
 	// scripts are calls handing a shell maxShellSources scripts, and contexts calls handing one script maxSourceContexts contexts, the most piko reads.
 	var scripts, contexts strings.Builder
 	for i := range 16 {
@@ -724,6 +728,62 @@ func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
 		{command: "GIT_DIR=../" + otherToMain + "/.git git -C s status", refused: pointed},
 		{command: "GIT_DIR=s/../" + otherToMain + "/.git git status", refused: pointed},
 		{command: "git -C s/../" + otherToMain + " status", refused: pointed},
+		// A wrapper word that runs git elsewhere, or an xargs that fills in its subcommand or the options before it, and a wrapper word piko can't read.
+		{command: "env -C a/b/c GIT_DIR=" + up + "/.git git status", refused: moved},
+		{command: "env -Ca/b/c GIT_DIR=" + up + "/.git git status", refused: moved},
+		{command: "env --ch=a/b/c GIT_DIR=" + up + "/.git git status", refused: moved},
+		{command: "env -C a/b/c sh -c 'GIT_DIR=" + up + "/.git git status'", refused: moved},
+		// A shell named as a wrapper option's value, before the wrapper's other words.
+		{command: "env -u sh -C ../../.. sh -c 'git status'", refused: moved},
+		{command: "env -u bash --chdir=../../.. bash -c 'git status'", refused: moved},
+		{command: "env -u sh GIT_DIR=../../../.git sh -c 'git status'", refused: pointed},
+		{command: "echo -C a/b/c status | GIT_DIR=" + up + "/.git xargs git", refused: moved},
+		{command: "find . -name '*.go' | xargs git", refused: moved},
+		{command: "echo ../../.. | xargs -I{} git -C {} status", refused: moved},
+		{command: "echo ../../.. | xargs --rep=% git -C % status", refused: moved},
+		{command: "echo ../../../.git | xargs -I{} env GIT_DIR={} git status", refused: moved},
+		{command: "echo ../../../.git | xargs -I{} env GIT_DIR={} sh -c 'git status'", refused: moved},
+		{command: "sudo --frobnicate git status", refused: "piko doesn't know sudo's option --frobnicate, which may set where its command runs, " + moved},
+		{command: "echo ../../.. | xargs -i% git -C % status", refused: "xargs -i puts what it reads in place of % before git's subcommand, " + moved},
+		{command: "echo ../../.. | xargs -J % git -C % status", refused: "xargs -J puts what it reads in place of %"},
+		{command: "env -C ../../.. git status", refused: "env -C runs git in another directory, " + moved},
+		// A wrapper that moves its command, or has an option piko can't read, with git among that command's arguments: the command may run git, as caffeinate does.
+		{command: "env -C a/b/c grep -rn git .", refused: "env -C runs grep in another directory, with git among its arguments, " + moved},
+		{command: "env -C ../../.. caffeinate git status", refused: "env -C runs caffeinate in another directory, with git among its arguments"},
+		{command: "sudo --frobnicate rg git", refused: "piko doesn't know sudo's option --frobnicate"},
+		{command: "flock FILE -c 'git -C ../../.. status'", refused: pointed},
+		{command: "sudo -c cls git -C ../../.. status", refused: pointed},
+		{command: "doas -a style git -C ../../.. status", refused: pointed},
+		{command: "watch -n 1 git -C ../../.. status", refused: pointed},
+		// git where a wrapper runs its command, past an option's value named git.
+		{command: "sudo -u git git -C ../../.. status", refused: pointed},
+		{command: "sudo -g git git -C ../../.. status", refused: pointed},
+		{command: "doas -u git git -C ../../.. status", refused: pointed},
+		// The string env -S splits into the command it runs, attached or in the next word.
+		{command: "env -S 'git -C ../../.. status'", refused: pointed},
+		{command: "env --split-string 'git -C ../../.. status'", refused: pointed},
+		{command: "env --sp='git -C ../../.. status'", refused: pointed},
+		// git after a wrapper is read as a git call wherever it stands, as before.
+		{command: "nice rg git -C ../../.. status", refused: pointed},
+		// An alias the command defines, while one it defines runs a shell command, which git runs from its working tree's root.
+		{command: "git -c alias.z='!GIT_DIR=../../../.git git rev-parse --absolute-git-dir' -C a/b/c z", refused: aliased},
+		{command: "git -c alias.z=y -c 'alias.y=!git -C ../../.. rev-parse --show-toplevel' z", refused: aliased},
+		{command: "git -c 'alias.y=!git -C ../../.. status' -c alias.st=status st", refused: aliased + ", and an alias the command defines runs a shell command"},
+		{command: "CMD='!git -C ../../.. status' git --config-env=alias.z=CMD z", refused: aliased},
+		{command: "CMD='!git -C ../../.. status' git --config-env alias.z=CMD z", refused: aliased},
+		// Global options that take their value from the next word.
+		{command: "git --attr-source HEAD -C ../../.. status", refused: pointed},
+		{command: "git --shallow-file s -C ../../.. status", refused: pointed},
+		{command: "git z", env: map[string]string{"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "alias.z", "GIT_CONFIG_VALUE_0": "!git -C ../../.. status"}, refused: aliased},
+		{command: "git z", env: map[string]string{"GIT_CONFIG_PARAMETERS": "'alias.z'='!git -C ../../.. status'"}, refused: aliased},
+		{command: "git -c 'alias.z.command=!git -C ../../.. status' z", refused: aliased},
+		{command: "git -c alias.z.command=y -c 'alias.y=!git -C ../../.. status' z", refused: aliased},
+		{command: "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.z.command GIT_CONFIG_VALUE_0='!git -C ../../.. status' git z", refused: aliased},
+		{command: "git z", env: map[string]string{"GIT_CONFIG_PARAMETERS": "'alias.z=!git -C ../../.. status'"}, refused: aliased},
+		{command: "git z", env: map[string]string{"GIT_CONFIG_PARAMETERS": "'core.pager=cat' 'alias.z=!git -C ../../.. status'"}, refused: aliased},
+		{command: "GIT_CONFIG_PARAMETERS=\"'alias.z=!git -C ../../.. status'\" git z", refused: aliased},
+		{command: "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=\"$(printf alias.z)\" GIT_CONFIG_VALUE_0='!git -C ../../.. status' git z", refused: aliased},
+		{command: "GIT_CONFIG_PARAMETERS=\"$(printf \"'alias.z'='!git -C ../../.. status'\")\" git z", refused: aliased},
 		// A repository whose core.worktree is the main checkout.
 		{command: "git -C n2 status", refused: pointed},
 		{command: "git -C n2 checkout -- .", refused: pointed},
@@ -785,6 +845,29 @@ func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
 		{command: "git -C a/b/c log"},
 		{command: "env FOO=1 git -C a/b/c status"},
 		{command: "nice -n 5 git status"},
+		{command: "watch -n 1 git status"},
+		{command: "watch -C git status"},
+		{command: "watch -s x git status"},
+		{command: "chrt -R 10 git status"},
+		{command: "sudo -C 3 git status"},
+		{command: "sudo -u x git status"},
+		{command: "sudo -u git git status"},
+		{command: "timeout 60 git fetch"},
+		{command: "git ls-files | xargs grep -l git"},
+		{command: "find . -name '*.go' | xargs git add"},
+		{command: "git ls-files -z | xargs -0 git update-index --assume-unchanged"},
+		{command: "git ls-files | xargs -I{} git add {}"},
+		{command: "git ls-files | xargs -l1 git log -1 --"},
+		{command: "git ls-files | xargs -i% git add %"},
+		{command: "/usr/bin/time -l git status"},
+		{command: "/usr/bin/time -al git status"},
+		{command: "timeout -f 30 git fetch"},
+		{command: "flock --fcntl /tmp/l git status"},
+		{command: "nice --5 git log"},
+		{command: "time echo git"},
+		{command: "nice rg git src"},
+		{command: "git status", env: map[string]string{"GIT_CONFIG_PARAMETERS": "'alias.statusx'='!true'"}},
+		{command: "git st", env: map[string]string{"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "alias.st", "GIT_CONFIG_VALUE_0": "status"}},
 		{command: "git ls-files | xargs grep -n TODO"},
 		{command: "ls a | xargs -I{} echo {}"},
 		{command: "env -C a/b/c ls"},

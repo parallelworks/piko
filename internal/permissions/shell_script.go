@@ -29,11 +29,6 @@ func shellName(arg string) string {
 	return name
 }
 
-// IsShell reports a word naming one of the shells whose command string ShellScripts reads.
-func IsShell(arg string) bool {
-	return slices.Contains(shellNames, shellName(arg))
-}
-
 // Commands is each simple command a command line runs, as words with their quotes removed, including those in a script it hands a shell; heredoc and quoted text are not commands.
 func Commands(command string) [][]string {
 	var out [][]string
