@@ -712,6 +712,9 @@ func TestReadShellAliases(t *testing.T) {
 		{"GIT_CONFIG_KEY_0=~/x.$X GIT_CONFIG_VALUE_0='!true' git z", nil, true},
 		{"GIT_CONFIG_KEY_0=al; GIT_CONFIG_KEY_0+=ias.$X; GIT_CONFIG_VALUE_0='!true' git z", nil, true},
 		{"env GIT_CONFIG_KEY_0=user.$X GIT_CONFIG_KEY_0=alias.$X git z", nil, true},
+		{"env GIT_CONFIG_KEY_0=user.$X env GIT_CONFIG_KEY_0=alias.z GIT_CONFIG_VALUE_0='!true' git z", nil, true},
+		{"GIT_CONFIG_KEY_0=user.$X env GIT_CONFIG_KEY_0=alias.z GIT_CONFIG_VALUE_0='!true' sh -c 'git z'", nil, true},
+		{"env GIT_CONFIG_KEY_0=alias.$X find . GIT_CONFIG_KEY_0=user.$X -exec git z \\;", nil, true},
 		// An option's value isn't a variable the command sets.
 		{"env -u GIT_CONFIG_KEY_0 git status", nil, false},
 		{"env -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_PARAMETERS sh -c 'git status'", nil, false},

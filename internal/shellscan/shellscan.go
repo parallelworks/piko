@@ -836,22 +836,31 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 						}
 					}
 					callRunTime = map[string]string{}
+					// One given more than once may keep any of its values, as not every command passes them on, so its text says nothing.
+					given := map[string]bool{}
+					give := func(name, start string, computed bool) {
+						if given[name] {
+							start = ""
+						}
+						if _, was := callRunTime[name]; was || computed {
+							callRunTime[name] = start
+						}
+						given[name] = true
+					}
 					for _, a := range w.prefix {
-						if a.Name != nil && a.Value != nil && gitConfigVariable(a.Name.Value) && computedWord(a.Value) {
-							callRunTime[a.Name.Value] = assignedStart(a)
+						if a.Name != nil && a.Value != nil && gitConfigVariable(a.Name.Value) {
+							give(a.Name.Value, assignedStart(a), computedWord(a.Value))
 						}
 					}
 					for i, word := range w.call[1:] {
 						for _, f := range perWord[i+1] {
-							name, _, ok := strings.Cut(f, "=")
-							if !ok || !computedWord(word) || !gitConfigVariable(name) {
-								continue
+							if name, _, ok := strings.Cut(f, "="); ok && gitConfigVariable(name) {
+								start, ok := strings.CutPrefix(literalStart(word), name+"=")
+								if !ok {
+									start = ""
+								}
+								give(name, start, computedWord(word))
 							}
-							start, ok := strings.CutPrefix(literalStart(word), name+"=")
-							if _, again := callRunTime[name]; again || !ok {
-								start = ""
-							}
-							callRunTime[name] = start
 						}
 					}
 					calls := len(read.GitCalls)
