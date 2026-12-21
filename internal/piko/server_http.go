@@ -696,6 +696,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 		if !ls.withdrawQueued(input.TurnId) {
 			return nil, problem.Status(http.StatusConflict, "the message is no longer queued: its turn has started")
 		}
+		ls.usersActed()
 		return &struct{}{}, nil
 	})
 

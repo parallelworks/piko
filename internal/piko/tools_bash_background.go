@@ -74,6 +74,7 @@ func (b *shellBuffer) tail(n int) (content string, written int) {
 
 type shellTask struct {
 	remote      bool
+	scheduled   bool
 	id          string
 	command     string
 	description string
@@ -155,10 +156,11 @@ type shellTaskRegistry struct {
 	// drain runs KillAllAndWait's wait once, so a later call returns with the first one's outcome.
 	drain sync.Once
 
-	epoch    func() int
-	remote   func() bool
-	onExit   func(*shellTask)
-	onEvents func(*shellTask, monitorBatch)
+	epoch     func() int
+	remote    func() bool
+	scheduled func() bool
+	onExit    func(*shellTask)
+	onEvents  func(*shellTask, monitorBatch)
 	// monitorRate is a test's to shorten.
 	monitorRate monitorRate
 	// onChange runs, outside every lock, once a command starts, moves in, ends or is stopped.
@@ -244,6 +246,9 @@ func (r *shellTaskRegistry) newTask(command, description string) *shellTask {
 	}
 	if r.remote != nil {
 		t.remote = r.remote()
+	}
+	if r.scheduled != nil {
+		t.scheduled = r.scheduled()
 	}
 	return t
 }
@@ -569,7 +574,7 @@ func (a *Agent) queueShellExit(t *shellTask) {
 			hint = t.sandboxHint
 		}
 	}
-	a.queueSubagentOutcome(subagentOutcome{id: t.id, description: t.label(), remote: t.remote, shellExit: &exitCode, sandboxHint: hint}, t.epoch)
+	a.queueSubagentOutcome(subagentOutcome{id: t.id, description: t.label(), remote: t.remote, scheduled: t.scheduled, shellExit: &exitCode, sandboxHint: hint}, t.epoch)
 }
 
 type moveSignalKey struct{}
@@ -698,6 +703,9 @@ func (t *BashTool) runMovable(ctx context.Context, args bashArgs, call shellCall
 	shells := t.movableShells()
 	task := shells.newTask(args.Command, description)
 	task.remote = call.remote // A moved child's Bash reports to the root, not the child's next turn.
+	if t.scheduled != nil {
+		task.scheduled = t.scheduled()
+	}
 	task.sandboxHint = call.sandbox.deniedHint()
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()

@@ -281,7 +281,7 @@ func (a *Agent) queueMonitorEvents(t *shellTask, b monitorBatch) {
 		}
 		break
 	}
-	a.pendingResults = append(a.pendingResults, subagentOutcome{id: t.id, description: t.label(), remote: t.remote, monitorBatch: &b})
+	a.pendingResults = append(a.pendingResults, subagentOutcome{id: t.id, description: t.label(), remote: t.remote, scheduled: t.scheduled, monitorBatch: &b})
 	uiSend := a.uiSend
 	a.subagentsMu.Unlock()
 	if uiSend != nil {
@@ -304,7 +304,7 @@ func (a *Agent) queueMonitorEnd(t *shellTask) {
 	case status == shellKilled:
 		return
 	}
-	a.queueSubagentOutcome(subagentOutcome{id: t.id, description: t.label(), remote: t.remote, monitorEnd: end, content: hint}, t.epoch)
+	a.queueSubagentOutcome(subagentOutcome{id: t.id, description: t.label(), remote: t.remote, scheduled: t.scheduled, monitorEnd: end, content: hint}, t.epoch)
 }
 
 func pluralEvents(n int) string {

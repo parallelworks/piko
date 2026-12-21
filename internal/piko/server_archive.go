@@ -105,5 +105,6 @@ func (ls *liveSession) resumeAfterFailedArchive() {
 	ls.lockSettled()
 	defer ls.mu.Unlock()
 	ls.archiving = false
+	ls.mainTurnEndedLocked()
 	ls.nextTurnLocked()
 }

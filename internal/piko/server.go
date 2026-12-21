@@ -147,6 +147,7 @@ type appServer struct {
 	lists listHub
 	// pullRequests looks up the state of the pull requests listed sessions link.
 	pullRequests *prstatus.Watcher
+	attention    *attentionNotifier
 
 	mu       sync.Mutex
 	sessions map[string]*liveSession
@@ -294,6 +295,9 @@ func newAppServerWithPullRequestLookup(ctx context.Context, client *parallelwork
 	s.refreshRemotePolicy()
 	s.pullRequests = prstatus.New(ctx, lookup, s.sharePullRequestStates)
 	s.githubImages = newGitHubImages(ghPullRequestBody, fetchSignedAttachment)
+	s.attention = newAttentionNotifier(s)
+	// Minted now rather than by a push, which no shutdown waits for.
+	s.storeId()
 	s.claudeUsagePolicy = newClaudeUsagePolicy(s.sdkClient)
 	s.claudeUsage = &claudeUsageCache{cache: claudeusage.New(ctx, func(ctx context.Context, name string) claudeusage.Read {
 		return readClaudeAccountUsage(ctx, s.claudeUsagePolicy.allow, name)
@@ -392,7 +396,32 @@ type liveSession struct {
 	turnActive    bool
 	turnStartedAt time.Time
 	// turnEnded is set once the running turn's last event is out, while finishTurn has yet to free the slot.
-	turnEnded            bool
+	turnEnded bool
+	// turnOutcome is the attention kind the running turn's end calls for, empty for a turn someone stopped.
+	turnOutcome string
+	// usersInput counts the input of the user's that turns have read: their prompts, their direction and their own finished work.
+	// answeredInput is how much of it ended turns answered, and reportedInput what a push, a stop or a watcher has covered.
+	usersInput, answeredInput, reportedInput int64
+	// taskInput is the part of usersInput that each turn the user prompted on a task has read and is yet to answer.
+	taskInput map[string]int64
+	// leftDirection names the direction the last main turn ended without reading, which a window takes back on its own.
+	leftDirection []string
+	// taskTurnEnds is what the last turn the user prompted on each task left for the window that prompted it to clear on its own.
+	taskTurnEnds map[string]taskTurnEnd
+	// turnCountedPrompt is set while the running turn's prompt counts as the user's input, and turnFailedBefore is the failure that
+	// count took the place of; a hook that blocks the prompt before the model reads it undoes both.
+	turnCountedPrompt bool
+	turnFailedBefore  bool
+	// pushArmed is set while a push waits for the session to go unwatched, until pushDeadline; pushFailed is a failure it reports.
+	pushArmed    bool
+	pushFailed   bool
+	pushDeadline time.Time
+	// unwatched closes when the last watcher leaves, and rewatched when one joins; each nil until something waits.
+	unwatched chan struct{}
+	rewatched chan struct{}
+	// unwatchedAt is when the watchers last dropped to none; hadWatchers tells such a drop from a call with none to drop.
+	unwatchedAt          time.Time
+	hadWatchers          bool
 	waitingForUsageLimit bool
 	usageLimitResumeAt   *time.Time
 	// heldSince is when the handoff first found the session unable to move, zero while it can.
@@ -491,6 +520,10 @@ type pendingApproval struct {
 	// interrupted turn, and an inline one's is cancelled with it either way.
 	selfCancels bool
 	answered    bool
+	// resolved closes once the request leaves ls.approvals, however it ended.
+	resolved chan struct{}
+	// notified is set once the request's push went out, or gave up on a watcher who stayed.
+	notified bool
 	// stopped is why a stop no person made took the request down.
 	stopped string
 }
@@ -1085,6 +1118,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		}
 	}
 	agent.onDirsChanged = func() { ls.maybeEmitState() }
+	agent.onUsersInput = ls.tookUsersInput
 
 	agent.SetInteractiveCallbacks(
 		func(ctx context.Context, tool, command, reason string) ConfirmResult {
@@ -1638,7 +1672,9 @@ type turnPrompt struct {
 	images     []ImageAttachment
 	pastes     []sessionPaste
 	scheduleID string
-	wake       bool // the daemon started the turn to deliver background results
+	// scheduled carries on a scheduled run's work, as the goal it set or the usage-limit wait it handed over.
+	scheduled bool
+	wake      bool // the daemon started the turn to deliver background results
 	// label names a prompt expanded before its turn, carried with it so no other queued turn takes it.
 	label      turnLabel
 	unattended bool
@@ -1729,6 +1765,11 @@ func (ls *liveSession) withdrawQueued(turnId string) bool {
 		}
 	}
 	return false
+}
+
+// readsUsersInput reports a prompt of the user's: not a scheduled run's or its work's, a wake, or a wait going on.
+func (p turnPrompt) readsUsersInput() bool {
+	return p.scheduleID == "" && !p.scheduled && !p.wake && p.resumeWait.resumeAt.IsZero()
 }
 
 func (p turnPrompt) isUserMessage() bool {
@@ -1979,6 +2020,8 @@ func (ls *liveSession) clear(ctx context.Context, client string, fresh func() er
 	ls.lease = newLease
 	// The failure was the outgoing conversation's; the fresh one has run no turn.
 	ls.lastError = ""
+	ls.taskInput, ls.taskTurnEnds = nil, nil
+	ls.turnStoppedLocked()
 	ls.signedOut = nil
 	ls.timing = turnTiming{}
 	s.sessions[newId] = ls
@@ -2256,7 +2299,13 @@ func (ls *liveSession) startTurnLocked(p turnPrompt) {
 	ls.lastRemote = p.remote
 	turnCtx, cancel := context.WithCancelCause(ls.ctx)
 	ls.turnCancel = cancel
-	ls.turnActive, ls.turnEnded = true, false
+	ls.agent.scheduledWork.Store(p.scheduleID != "" || p.scheduled || p.wake && ls.agent.pendingWorkScheduled())
+	ls.turnCountedPrompt = p.readsUsersInput()
+	if ls.turnCountedPrompt {
+		ls.turnFailedBefore = ls.pushFailed
+		ls.readUsersInputLocked()
+	}
+	ls.turnActive, ls.turnEnded, ls.turnOutcome = true, false, ""
 	ls.turnStartedAt = time.Now()
 	ls.waitingForUsageLimit, ls.usageLimitResumeAt = false, nil
 	ls.timing.begin(ls.turnStartedAt, ls.agent.pendingBackgroundAgents(), p.wake)
@@ -2380,6 +2429,7 @@ func (ls *liveSession) beginTurnStream(ctx context.Context, text string, pastes 
 		}
 		ls.agent.settleAnnouncedPrompt(ls.turnId)
 		ls.turnCancel = nil
+		ls.turnStoppedLocked()
 		// Watchers saw the turn start and must see it end before the next one opens,
 		// as one reading the feed without turn ids ends whichever turn is open.
 		ls.emitEventLocked(serverapi.StreamEvent{Type: "done", TurnId: ls.turnId, Interrupted: ctx.Err() != nil}, true)
@@ -2424,6 +2474,7 @@ func (ls *liveSession) finishTurn() {
 		go ls.archiveAtTurnEnd(ls.id, archive)
 		return
 	}
+	ls.mainTurnEndedLocked()
 	ls.nextTurnLocked()
 }
 
@@ -2531,6 +2582,11 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 		if (m.Type == "done" || m.Type == "error") && m.ID == "" {
 			ls.mu.Lock()
 			ls.turnEnded = true
+			ls.turnOutcome = turnAttention(m)
+			if m.Blocked != "" && ls.turnCountedPrompt {
+				ls.turnCountedPrompt = false
+				ls.promptBlockedLocked("", ls.turnFailedBefore)
+			}
 			ls.mu.Unlock()
 		}
 		switch {
@@ -2795,10 +2851,22 @@ func (ls *liveSession) replyToShell(remote bool, turnId string) string {
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
 	p := turnPrompt{remote: remote, turnId: cmp.Or(turnId, newTurnId())}
-	if ls.closed || !ls.startIfIdleLocked(p) {
+	if ls.closed {
 		return ""
 	}
-	return p.turnId
+	if ls.startIfIdleLocked(p) {
+		return p.turnId
+	}
+	// The turn yet to read it, running or queued, answers the record in its place.
+	if ls.turnRunningLocked() || len(ls.queued) > 0 {
+		ls.readUsersInputLocked()
+	}
+	return ""
+}
+
+// turnRunningLocked reports a main turn whose last event is still to come; the caller holds ls.mu.
+func (ls *liveSession) turnRunningLocked() bool {
+	return ls.turnActive && !ls.turnEnded
 }
 
 // startIfIdleLocked starts a turn unless one runs, waits in the queue, or a fork holds the slot.
@@ -2857,24 +2925,33 @@ func (ls *liveSession) submitChildTurn(subId, text string, refs []serverapi.Past
 	// The archive would stop the subagent this prompts.
 	ls.cancelArchiveLocked(archiveCanceledByMessage)
 	ls.childTurns[subId] = true
+	// What an earlier turn left is the window's to clear before this one, and its stop relayed now would stop this turn.
+	delete(ls.taskTurnEnds, subId)
+	failedBefore := ls.pushFailed
+	ls.readTaskInputLocked(subId)
 	ls.lastActive = time.Now()
 	ls.mu.Unlock()
 	turnId := newTurnId()
 	ctx, cancel := context.WithCancel(ls.ctx)
 	// Before the pump starts, so a stop sent as soon as the caller has its answer reaches the turn.
 	ls.agent.beginPromptedTurn(subId, cancel)
-	go ls.pumpChildTurn(ctx, cancel, child, subId, turnId, text, pastes, images, remote)
+	go ls.pumpChildTurn(ctx, cancel, child, subId, turnId, text, pastes, images, remote, failedBefore)
 	return turnId, nil
 }
 
-func (ls *liveSession) pumpChildTurn(ctx context.Context, cancel context.CancelFunc, child *Agent, subId, turnId, text string, pastes []sessionPaste, images []ImageAttachment, remote bool) {
+// pumpChildTurn runs the turn the user prompted on a task; failedBefore is the failure counting its prompt took the place of.
+func (ls *liveSession) pumpChildTurn(ctx context.Context, cancel context.CancelFunc, child *Agent, subId, turnId, text string, pastes []sessionPaste, images []ImageAttachment, remote, failedBefore bool) {
 	defer ls.guardSession("a subagent turn pump")
 	ended := false
-	// Called before the turn's last event is numbered, so a list read on that event finds the turn over.
+	// outcome is the attention kind the turn's end calls for; a turn with none was stopped.
+	var outcome string
+	// Called before the turn's last event is numbered, so a list read on that event finds the turn over, and before the window
+	// that prompted it hears of the end and clears what it left.
 	end := func(status serverapi.SubagentStatus) {
 		if !ended {
 			ended = true
 			ls.agent.endSubagentRun(subId, status)
+			ls.taskTurnEnding(subId, child, status)
 		}
 	}
 	defer func() {
@@ -2884,6 +2961,7 @@ func (ls *liveSession) pumpChildTurn(ctx context.Context, cancel context.CancelF
 		ls.agent.endPromptedTurn(subId)
 		cancel()
 		ls.mu.Lock()
+		ls.taskTurnEndedLocked(subId, outcome)
 		delete(ls.childTurns, subId)
 		ls.mu.Unlock()
 	}()
@@ -2893,6 +2971,7 @@ func (ls *liveSession) pumpChildTurn(ctx context.Context, cancel context.CancelF
 	resolved, err := child.resolvePastes(pastes)
 	if err != nil {
 		end(serverapi.SubagentFailed)
+		outcome = attentionFailed
 		ls.handleTurnMessage(AgentStreamEvent{Type: "error", Content: err.Error(), ID: subId}, turnId)
 		return
 	}
@@ -2907,6 +2986,12 @@ func (ls *liveSession) pumpChildTurn(ctx context.Context, cancel context.CancelF
 				m.ID = subId
 				if m.Type == "done" || m.Type == "error" {
 					end(endedAs(m.Type == "error", m.Interrupted))
+					outcome = turnAttention(m)
+					if m.Blocked != "" {
+						ls.mu.Lock()
+						ls.promptBlockedLocked(subId, failedBefore)
+						ls.mu.Unlock()
+					}
 				}
 			}
 			ls.handleTurnMessage(m, turnId)
@@ -2987,6 +3072,7 @@ func (ls *liveSession) awaitApproval(ctx context.Context, req serverapi.Approval
 		answer:      make(chan serverapi.ApprovalAnswer, 1),
 		cancelled:   make(chan struct{}),
 		selfCancels: done != nil,
+		resolved:    make(chan struct{}),
 	}
 
 	ls.mu.Lock()
@@ -3004,12 +3090,16 @@ func (ls *liveSession) awaitApproval(ctx context.Context, req serverapi.Approval
 	}
 	// Numbered as it starts pending, so a read of the pending approvals at a cursor never holds one the feed past that cursor announces again.
 	ls.emitEventLocked(serverapi.StreamEvent{Type: serverapi.EventApprovalRequest, Approval: &req, TurnId: turnId, ReplyId: req.ReplyId}, true)
+	if ls.server != nil {
+		ls.server.attention.approvalRequestedLocked(ls, pending)
+	}
 	ls.mu.Unlock()
 
 	viaAnswer := false
 	defer func() {
 		ls.mu.Lock()
 		delete(ls.approvals, req.Id)
+		close(pending.resolved)
 		ls.timing.approvalsWaiting(ls.mainApprovalWaitingLocked(), time.Now())
 		ls.mu.Unlock()
 		resolved := serverapi.StreamEvent{Type: serverapi.EventApprovalResolved, ApprovalId: req.Id}
@@ -3070,6 +3160,7 @@ func (ls *liveSession) answerApproval(id string, answer serverapi.ApprovalAnswer
 		return nil, problems.ApprovalResolved.New(msgApprovalResolved).WithCause(errApprovalResolved)
 	}
 	pending.answered = true
+	ls.reportedLocked()
 	var restart *approvedRestart
 	if pending.req.Kind == serverapi.ApprovalKindPlan && answer.Allowed && answer.Clear {
 		// A client that never edited the plan need not echo it back.
@@ -3261,6 +3352,7 @@ func (ls *liveSession) emitEventLocked(ev serverapi.StreamEvent, touch bool) {
 			close(ch)
 		}
 	}
+	ls.watchersLeftLocked()
 }
 
 // watchSession attaches a watcher to a session whether or not this daemon is
@@ -3307,6 +3399,7 @@ func (s *appServer) watchSession(id string, after int64) (<-chan serverapi.Strea
 		for _, ls := range hosted {
 			ls.mu.Lock()
 			delete(ls.watchers, ch)
+			ls.watchersLeftLocked()
 			ls.mu.Unlock()
 		}
 	}
@@ -3374,7 +3467,7 @@ func (s *appServer) adoptPendingLocked(ls *liveSession) {
 			close(ch)
 			continue
 		}
-		ls.watchers[ch] = struct{}{}
+		ls.addWatcherLocked(ch)
 	}
 	ls.mu.Unlock()
 }
@@ -3462,11 +3555,12 @@ func (ls *liveSession) watch(after int64, followed bool) (<-chan serverapi.Strea
 	if followed {
 		replay = ls.withLastClearedLocked(replay, after)
 	}
-	ls.watchers[ch] = struct{}{}
+	ls.addWatcherLocked(ch)
 	ls.mu.Unlock()
 	return ch, replay, func() {
 		ls.mu.Lock()
 		delete(ls.watchers, ch)
+		ls.watchersLeftLocked()
 		ls.mu.Unlock()
 	}
 }
@@ -3786,8 +3880,10 @@ func (ls *liveSession) unloadRecord() unloadedSession {
 	}
 	if wait := ls.agent.handedOffWait.Load(); wait != nil {
 		ls.mu.Lock()
-		record.limitWait = &handedOffLimitWait{ResumeAt: wait.resumeAt, Outage: wait.outage, Remote: ls.lastRemote, Retry: wait.retry}
+		limitWait := ls.handedOffLimitWaitLocked(wait)
+		limitWait.UsersInput, limitWait.ReportedInput = ls.usersInput, ls.reportedInput
 		ls.mu.Unlock()
+		record.limitWait = &limitWait
 	}
 	record.taskWaits = ls.agent.handedOffTaskWaits()
 	return record
@@ -3801,15 +3897,33 @@ type handedOffLimitWait struct {
 	Outage bool `json:"outage,omitempty"`
 	// Remote is the origin of the turn that waited, whose ceiling the turn resuming it keeps.
 	Remote bool `json:"remote,omitempty"`
+	// Scheduled marks a scheduled run's work, which the background work the resumed turn starts stays.
+	Scheduled bool `json:"scheduled,omitempty"`
+	// UsersInput and ReportedInput are the handing-over session's count of the user's input read and how much of it the user has
+	// heard of, so the turn going on with the wait reports what the one that waited read.
+	UsersInput    int64 `json:"usersInput,omitempty"`
+	ReportedInput int64 `json:"reportedInput,omitempty"`
+}
+
+// handedOffLimitWaitLocked is the main turn's handed-off wait, with the origin of the turn that waited; the caller holds ls.mu.
+func (ls *liveSession) handedOffLimitWaitLocked(wait *waitHandoff) handedOffLimitWait {
+	return handedOffLimitWait{
+		ResumeAt: wait.resumeAt, Outage: wait.outage, Remote: ls.lastRemote, Scheduled: ls.agent.scheduledWork.Load(), Retry: wait.retry,
+	}
 }
 
 // resumeLimitWait starts the turn that waits on until the limit resets, or the outage's next try, and then goes on with the task, unless the session is already busy.
 func (ls *liveSession) resumeLimitWait(wait handedOffLimitWait) {
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
-	if !ls.closed {
-		ls.startIfIdleLocked(turnPrompt{remote: wait.Remote, turnId: newTurnId(), resumeWait: waitHandoff{resumeAt: wait.ResumeAt, outage: wait.Outage, retry: wait.Retry}})
+	if ls.closed {
+		return
 	}
+	// The handing-over session's count comes before whatever this one has counted since adopting it.
+	ls.usersInput += wait.UsersInput
+	ls.answeredInput += wait.ReportedInput
+	ls.reportedInput += wait.ReportedInput
+	ls.startIfIdleLocked(turnPrompt{remote: wait.Remote, scheduled: wait.Scheduled, turnId: newTurnId(), resumeWait: waitHandoff{resumeAt: wait.ResumeAt, outage: wait.Outage, retry: wait.Retry}})
 }
 
 // keepLimitWait resumes here the waits the main turn and background tasks handed over for a handoff that no longer runs.
@@ -3833,9 +3947,9 @@ func (ls *liveSession) keepHandedOffWaits() {
 		return
 	}
 	ls.mu.Lock()
-	remote := ls.lastRemote
+	limitWait := ls.handedOffLimitWaitLocked(wait)
 	ls.mu.Unlock()
-	ls.resumeLimitWait(handedOffLimitWait{ResumeAt: wait.resumeAt, Outage: wait.outage, Remote: remote, Retry: wait.retry})
+	ls.resumeLimitWait(limitWait)
 }
 
 // teardown releases everything the session holds; the caller has already won
@@ -3854,6 +3968,7 @@ func (ls *liveSession) teardown(reason string) {
 		cancel = ls.turnCancel
 		watchers = ls.watchers
 		ls.watchers = map[chan serverapi.StreamEvent]struct{}{}
+		ls.watchersLeftLocked()
 		ls.cancelApprovalsLocked(true, "")
 		ls.stopRecapLocked()
 	}()

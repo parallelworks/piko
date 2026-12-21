@@ -193,6 +193,7 @@ type ToolRegistryConfig struct {
 	Subagent         bool                      // child-only: a declined call doesn't tell it to wait for the user
 	ShellTasks       *shellTaskRegistry
 	MainShellTasks   func() *shellTaskRegistry // child-only: where send now moves a running command
+	ScheduledWork    func() bool               // whether a scheduled run started the agent's work, which a command it moves keeps
 	Detach           detachFunc                // root-only: send now leaves a detachable call running and this delivers its result
 	Checkpoints      *checkpointStore
 	Schedules        *scheduleManager
@@ -250,6 +251,7 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 		shells:           cfg.ShellTasks,
 		writable:         writeDirs,
 		mainShells:       cfg.MainShellTasks,
+		scheduled:        cfg.ScheduledWork,
 	}
 	r.register(bash)
 	if cfg.ShellTasks != nil {
