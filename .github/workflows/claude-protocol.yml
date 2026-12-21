@@ -35,8 +35,8 @@ jobs:
             filter: -skip=^Test(Workflow|NativeClaude)
     timeout-minutes: 20
     env:
-      CLAUDE_CODE_VERSION: 2.1.312
-      CLAUDE_CODE_SHA256: 4f4178ce41d83e23341ebfbaecdbcf8ea6bf7baea0690025abe49eeec3a5d01d
+      CLAUDE_CODE_VERSION: 2.1.353
+      CLAUDE_CODE_SHA256: 6c8bbf41f69362e84ab62bfc261cd6d191de8c8c004fe4c4a93774e4c08df399
       DISABLE_AUTOUPDATER: '1'
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1'
       GOFIPS140: v1.26.0
