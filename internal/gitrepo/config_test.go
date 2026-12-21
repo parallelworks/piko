@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/parallelworks/piko/internal/fspath"
 )
 
 func TestParseConfig(t *testing.T) {
@@ -41,9 +43,9 @@ func TestParseConfig(t *testing.T) {
 	}
 }
 
-// A repository's core.worktree counts, read from its git directory, unless the repository is a linked worktree's, which takes it only from config.worktree; a GIT_COMMON_DIR's config counts in place of the repository's own; and git reads neither from an included file. Checked against git 2.56.
+// A repository's core.worktree counts, read from its git directory, unless the repository is a linked worktree's, which takes it only from config.worktree; a GIT_COMMON_DIR's config counts in place of the repository's own; and git reads neither from an included file. A value that climbs with .. is read through links too, as git moves into the git directory and then into it. Checked against git 2.56.
 func TestConfiguredWorkTreesReadsLikeGit(t *testing.T) {
-	root := t.TempDir()
+	root := fspath.Canonicalize(t.TempDir())
 	at := func(name string) string { return filepath.Join(root, name) }
 	write := func(name, body string) {
 		t.Helper()
@@ -62,6 +64,11 @@ func TestConfiguredWorkTreesReadsLikeGit(t *testing.T) {
 	write("main/.git/worktrees/wt/commondir", "../..\n")
 	write("main/.git/worktrees/wt/config.worktree", "[core]\n\tworktree = "+at("other")+"\n")
 	write("common/config", "[core]\n\tworktree = "+at("tree")+"\n")
+	// s leads to far/deep, so .. after it leaves to far.
+	write("far/deep/f", "")
+	symlink(t, at("far/deep"), at("s"))
+	write("linked/.git/config", "[core]\n\tworktree = ../../s/../tree\n")
+	write("linkedabs/.git/config", "[core]\n\tworktree = "+root+"/s/../tree\n")
 	for _, c := range []struct {
 		gitDir, common string
 		want           []string
@@ -72,6 +79,8 @@ func TestConfiguredWorkTreesReadsLikeGit(t *testing.T) {
 		{at("main/.git"), "", []string{at("tree")}},
 		{at("main/.git/worktrees/wt"), "", []string{at("other")}},
 		{at("inc/.git"), at("common"), []string{at("tree")}},
+		{at("linked/.git"), "", []string{at("tree"), at("far/tree")}},
+		{at("linkedabs/.git"), "", []string{at("tree"), at("far/tree")}},
 	} {
 		if got, complete := ConfiguredWorkTrees(c.gitDir, c.common); !slices.Equal(got, c.want) || !complete {
 			t.Errorf("ConfiguredWorkTrees(%s, %q) = %q, %v; want %q, true", c.gitDir, c.common, got, complete, c.want)
@@ -81,5 +90,18 @@ func TestConfiguredWorkTreesReadsLikeGit(t *testing.T) {
 	write("long/.git/config", "[x]\n"+strings.Repeat("\ty = "+strings.Repeat("z", 60)+"\n", MaxConfigBytes/66+1)+"[core]\n\tworktree = "+at("tree")+"\n")
 	if got, complete := ConfiguredWorkTrees(at("long/.git"), ""); complete {
 		t.Errorf("ConfiguredWorkTrees with a config longer than MaxConfigBytes = %q, complete", got)
+	}
+	// Past maxWalkedWorkTrees values with a .., or one longer than maxWalkedWorkTreeBytes, it doesn't read them all.
+	var many strings.Builder
+	many.WriteString("[core]\n")
+	for i := range maxWalkedWorkTrees + 1 {
+		fmt.Fprintf(&many, "\tworktree = ../../s/../t%d\n", i)
+	}
+	write("many/.git/config", many.String())
+	write("longvalue/.git/config", "[core]\n\tworktree = "+strings.Repeat("a/../", maxWalkedWorkTreeBytes/5)+"tree\n")
+	for _, name := range []string{"many", "longvalue"} {
+		if got, complete := ConfiguredWorkTrees(at(name+"/.git"), ""); complete {
+			t.Errorf("ConfiguredWorkTrees(%s) = %q, complete", name, got)
+		}
 	}
 }

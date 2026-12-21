@@ -650,6 +650,9 @@ func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// n3's core.worktree climbs through s to the main checkout: git moves into n3/.git, then into it.
+	runGit(t, wt, "init", "-q", "n3")
+	runGit(t, filepath.Join(wt, "n3"), "config", "core.worktree", "../../s/../"+otherToMain)
 	// Each refusal says why in these words.
 	const pointed = "points git at"
 	const unread = "longer than piko reads"
@@ -705,6 +708,10 @@ func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
 		{command: "git -C n8 status", refused: unread},
 		{command: "git -C n8 checkout -- .", refused: unread},
 		{command: "cd n8 && git status", refused: unread},
+		{command: "git -C n3 status", refused: pointed},
+		{command: "git -C n3 checkout -- .", refused: pointed},
+		{command: "cd n3 && git status", refused: pointed},
+		{command: "GIT_DIR=n3/.git git status", refused: pointed},
 		// The variables a script a shell runs gets from env, and from the script that starts it, and those set before its call however they change after.
 		{command: "env GIT_DIR=" + up + "/.git sh -c 'git -C a/b/c status'", refused: pointed},
 		{command: "sh -c 'export GIT_DIR=" + main + "/.git; sh -c \"git status\"'", refused: pointed},

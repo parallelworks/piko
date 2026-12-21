@@ -508,9 +508,14 @@ func TestReadGitDirsHoldWhatGitReports(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// n3's core.worktree climbs through s to the main checkout: git moves into n3/.git, then into it.
+	run(wt, "git init -q n3 && git -C n3 config core.worktree ../../s/../"+fromOther)
 	for _, c := range []struct{ command, want string }{
 		{"git -C n2 rev-parse --show-toplevel", checkout},
 		{"GIT_DIR=n2/.git git rev-parse --show-toplevel", checkout},
+		{"git -C n3 rev-parse --show-toplevel", checkout},
+		{"cd n3 && git rev-parse --show-toplevel", checkout},
+		{"GIT_DIR=n3/.git git rev-parse --show-toplevel", checkout},
 		{"GIT_DIR=../" + fromOther + "/.git git -C s rev-parse --absolute-git-dir", filepath.Join(checkout, ".git")},
 		{"GIT_DIR=s/../" + fromOther + "/.git git rev-parse --absolute-git-dir", filepath.Join(checkout, ".git")},
 		{"GIT_INDEX_FILE=../idx git -C n/f rev-parse --path-format=absolute --git-path index", filepath.Join(checkout, ".agents", "worktrees", "idx")},
