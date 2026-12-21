@@ -774,6 +774,12 @@ func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
 		{command: `env -S 'git\_-C\_../../..\_status'`, refused: `env -S's string holds a backslash`},
 		{command: `env '-Sgit\_-C\_../../..\_status'`, refused: `env -S's string holds a backslash`},
 		{command: `env -S 'GIT_DIR=../../../.git\_git status'`, refused: `env -S's string holds a backslash`},
+		{command: `env FOO=1 env -S'git\_-C\_../../..\_status'`, refused: `env -S's string holds a backslash`},
+		{command: `sudo env -S'git\_-C ../../.. status'`, refused: `env -S's string holds a backslash`},
+		{command: `flock f -c "env -S 'git\_-C ../../.. status'"`, refused: `env -S's string holds a backslash`},
+		{command: "env -S 'git\n-C ../../.. status'", refused: "or a line break"},
+		{command: "env -S 'git\f-C ../../.. status'", refused: "or a line break"},
+		{command: "env -S 'git\r-C ../../.. status'", refused: "or a line break"},
 		// git after a wrapper is read as a git call wherever it stands, as before.
 		{command: "nice rg git -C ../../.. status", refused: pointed},
 		// An alias the command defines, while one it defines runs a shell command, which git runs from its working tree's root.

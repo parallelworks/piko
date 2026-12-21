@@ -618,8 +618,8 @@ func TestReadGitWhereAWrapperRunsIt(t *testing.T) {
 	}
 }
 
-// A backslash in env -S's string, which GNU and BSD env read as a sequence of their own, such as \_ between words, leaves the command opaque; a -S after env's command is that command's own, which env doesn't split.
-func TestReadEnvSplitStringWithABackslash(t *testing.T) {
+// A backslash in env -S's string, which GNU and BSD env read as a sequence of their own, such as \_ between words, or a line break, which they read as a space, leaves the command opaque; a -S after env's command is that command's own, which env doesn't split.
+func TestReadEnvSplitStringEnvReadsOtherwise(t *testing.T) {
 	isolate(t)
 	wd := t.TempDir()
 	for command, opaque := range map[string]bool{
@@ -630,6 +630,19 @@ func TestReadEnvSplitStringWithABackslash(t *testing.T) {
 		`env FOO=1 git log -S 'a\_b'`:   false,
 		`env -u X git grep -S 'a\_b'`:   false,
 		`env FOO=1 git log -S'a\_b'`:    false,
+		// An env another wrapper, or a command piko doesn't list, runs.
+		`env FOO=1 env -S'git\_-C\_sub\_status'`:   true,
+		`sudo env -S'git\_-C sub status'`:          true,
+		`flock f env -S 'git\_-C sub status'`:      true,
+		`flock f -c "env -S 'git\_-C sub status'"`: true,
+		`nice arch env -S 'git\_status'`:           true,
+		// env takes each of these between words, where bash ends the command or reads on.
+		"env -S 'git\n-C sub status'": true,
+		"env -S 'git\v-C sub status'": true,
+		"env -S 'git\f-C sub status'": true,
+		"env -S 'git\r-C sub status'": true,
+		"env -S 'git\t-C sub status'": false,
+		"env FOO=1 git log -S'a\nb'":  false,
 	} {
 		if got := Read(command, wd, nil).Opaque != ""; got != opaque {
 			t.Errorf("Read(%q) opaque %v, want %v", command, got, opaque)

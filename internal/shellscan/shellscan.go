@@ -718,7 +718,7 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 		}
 		held, readable := permissions.HeldScripts(args)
 		if !readable {
-			opaque("env -S's string holds a backslash, which env reads as a sequence of its own, such as \\_ between words")
+			opaque("env -S's string holds a backslash or a line break, which env reads otherwise than bash")
 		}
 		if texts := append(permissions.ShellScripts(args), held...); len(texts) > 0 {
 			// A script runs where its call does, with the variables set as it runs and the NAME=value words its prefix and a wrapper such as env give it, up to the shell: a command piko doesn't list as a wrapper, such as arch, can run another env. A shell named among the wrappers' own words, as in env -u sh, isn't the one that runs the script.

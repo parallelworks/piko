@@ -553,10 +553,26 @@ func heldSources(c shellCall, maybe bool) (out []readSource, unknown bool) {
 	if line != "" {
 		out = append(out, readSource{text: line, maybe: maybe})
 	}
-	return out, unknown
+	return out, unknown || splitsUnread(words)
 }
 
-// HeldScripts are the commands a call holds as text, read from its expanded arguments: an alias's value, a mapfile callback, and the line a wrapper hands a shell or env -S splits. readable is false when one is read otherwise than the call reads it: an env -S string holding a backslash, which env reads as a sequence of its own, such as \_ between words.
+// splitsUnread reports a call in which an env's own -S has a string holding a backslash or a line break. GNU and BSD env read a backslash there as a sequence of their own, such as \_ between words or \c ending the string, or refuse it, and take a newline, vertical tab, form feed or carriage return as a space, where bash reads each otherwise.
+func splitsUnread(words []string) bool {
+	for i, w := range words {
+		if i > 0 && !isShellInterpreter(words[0]) {
+			break
+		}
+		if shellName(w) != "env" {
+			continue
+		}
+		if split, _, ok := envSplit(words[i+1:]); ok && strings.ContainsAny(split, "\\\n\v\f\r") {
+			return true
+		}
+	}
+	return false
+}
+
+// HeldScripts are the commands a call holds as text, read from its expanded arguments: an alias's value, a mapfile callback, and the line a wrapper hands a shell or env -S splits. readable is false when one is read otherwise than the call reads it, as splitsUnread says.
 func HeldScripts(args []string) (scripts []string, readable bool) {
 	held, unknown := heldSources(shellCall{words: args, open: make([]bool, len(args))}, false)
 	scripts = make([]string, 0, len(held))
@@ -572,7 +588,7 @@ func RunTimeCode(command string, env map[string]string) (quoted []string, unread
 	return read.quotedCode, !read.complete || slices.Contains(read.unread, "")
 }
 
-// wrappedLine is the command line a wrapper in a call hands a shell, or env -S's string as the command it splits into; unknown is set when that line has a part only known when it runs, or is an env -S string holding a backslash. GNU and BSD env read a backslash there as a sequence of their own, such as \_ between words or \c ending the string, or refuse it, where bash reads it otherwise.
+// wrappedLine is the command line a wrapper in a call hands a shell, or env -S's string as the command it splits into; unknown is set when that line has a part only known when it runs.
 func wrappedLine(c shellCall) (line string, unknown bool) {
 	words := c.words
 	for i, w := range words {
@@ -592,7 +608,7 @@ func wrappedLine(c shellCall) (line string, unknown bool) {
 			continue
 		}
 		if split, after, ok := envSplit(words[i+1:]); ok {
-			return strings.Join(append([]string{"env", split}, words[i+1+after:]...), " "), strings.Contains(split, `\`)
+			return strings.Join(append([]string{"env", split}, words[i+1+after:]...), " "), false
 		}
 		// Past the command env runs, a word with -S's string attached is still read as one, as piko read it before, though env passes it on to that command.
 		for k, a := range words[i+1:] {
