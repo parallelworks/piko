@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/gitrepo"
 )
 
 // Reading a nested repository's config asks only about a setting git runs a program from, not the ordinary ones a write is still asked about.
@@ -84,38 +85,6 @@ func TestNamesGitProgram(t *testing.T) {
 		if got := namesGitProgram(key[0], key[1]); got != want {
 			t.Errorf("namesGitProgram(%q, %q) = %v, want %v", key[0], key[1], got, want)
 		}
-	}
-}
-
-func TestParseGitConfig(t *testing.T) {
-	got := parseGitConfig(`# a comment
-[core]
-	repositoryformatversion = 0
-	bare
-[core] fsmonitor = "touch x; false" ; trailing comment
-[remote "Origin"]
-	url = https://example.com/r.git
-[branch.main]
-	remote = origin
-	; a comment
-[alias]
-	st = !echo \
-	  continued
-`)
-	want := []ConfigEntry{
-		{"core.repositoryformatversion", "0"},
-		{"core.bare", ""},
-		{"core.fsmonitor", "touch x; false"},
-		{"remote.origin.url", "https://example.com/r.git"},
-		{"branch.main.remote", "origin"},
-		{"alias.st", "!echo 	  continued"},
-	}
-	if fmt.Sprint(got) != fmt.Sprint(want) {
-		t.Errorf("parseGitConfig = %v, want %v", got, want)
-	}
-	// git skips a byte order mark ahead of the first section.
-	if got := parseGitConfig("\xef\xbb\xbf[core]\n\tfsmonitor = x\n"); fmt.Sprint(got) != fmt.Sprint([]ConfigEntry{{"core.fsmonitor", "x"}}) {
-		t.Errorf("parseGitConfig after a byte order mark = %v", got)
 	}
 }
 
@@ -250,7 +219,7 @@ func TestGitAsksAboutAProgrammedRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := large.WriteString("#" + strings.Repeat(" ", maxGitConfigBytes) + "\n[core]\n\tfsmonitor = x\n"); err != nil {
+	if _, err := large.WriteString("#" + strings.Repeat(" ", gitrepo.MaxConfigBytes) + "\n[core]\n\tfsmonitor = x\n"); err != nil {
 		t.Fatal(err)
 	}
 	large.Close()

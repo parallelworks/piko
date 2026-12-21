@@ -395,7 +395,7 @@ func submodules(repo Repository, set commandGit) ([]Repository, string) {
 	common := filepath.Join(gitrepo.CommonDir(repo.GitDir), "config")
 	// With extensions.worktreeConfig, git reads core.worktree from config.worktree too.
 	for _, config := range []string{common, filepath.Join(repo.GitDir, "config.worktree")} {
-		entries, complete := ConfigEntries(config)
+		entries, complete := gitrepo.ConfigEntries(config)
 		if !complete {
 			return nil, config + " is larger than piko reads"
 		}
@@ -430,7 +430,7 @@ func submodules(repo Repository, set commandGit) ([]Repository, string) {
 	}
 	for _, root := range roots {
 		modules := filepath.Join(root, ".gitmodules")
-		entries, complete := ConfigEntries(modules)
+		entries, complete := gitrepo.ConfigEntries(modules)
 		if !complete {
 			return nil, modules + " is larger than piko reads"
 		}
@@ -498,7 +498,7 @@ func programmedGitDir(repo Repository, use hookUse) string {
 	common := gitrepo.CommonDir(repo.GitDir)
 	hooks := filepath.Join(common, "hooks")
 	for _, file := range []string{filepath.Join(common, "config"), filepath.Join(repo.GitDir, "config.worktree")} {
-		entries, complete := ConfigEntries(file)
+		entries, complete := gitrepo.ConfigEntries(file)
 		if !complete {
 			return file + " is larger than piko reads"
 		}
@@ -558,140 +558,4 @@ func runnableHook(dir string, use hookUse) string {
 		return path
 	}
 	return ""
-}
-
-// ConfigEntry is a key a git config file sets, lowercased, and its value.
-type ConfigEntry struct {
-	Key, Value string
-}
-
-// maxGitConfigBytes caps what is read of one git config file.
-const maxGitConfigBytes = 1 << 20
-
-// ConfigEntries reads the keys a git config file sets, as git parses it; nothing for a file that doesn't exist or isn't a regular file, and false for one larger than maxGitConfigBytes, whose rest git reads too.
-func ConfigEntries(path string) ([]ConfigEntry, bool) {
-	text, ok := readFileCapped(path, maxGitConfigBytes+1)
-	if !ok {
-		return nil, true
-	}
-	if len(text) > maxGitConfigBytes {
-		return nil, false
-	}
-	return parseGitConfig(text), true
-}
-
-func parseGitConfig(text string) []ConfigEntry {
-	settings := parseGitConfigSettings(text)
-	out := make([]ConfigEntry, 0, len(settings))
-	for _, s := range settings {
-		out = append(out, ConfigEntry{Key: s.key(), Value: s.value})
-	}
-	return out
-}
-
-// gitConfigSetting is a key a config file sets as written there: its section and name lowercased, as git reads them, and its subsection as written, which git compares case-sensitively.
-type gitConfigSetting struct {
-	section, subsection, name, value string
-	hasSubsection                    bool
-}
-
-func (s gitConfigSetting) key() string {
-	if s.hasSubsection {
-		return s.section + "." + strings.ToLower(s.subsection) + "." + s.name
-	}
-	return s.section + "." + s.name
-}
-
-func parseGitConfigSettings(text string) []gitConfigSetting {
-	// git skips a UTF-8 byte order mark at the start.
-	text = strings.TrimPrefix(text, "\xef\xbb\xbf")
-	// A backslash before a newline continues the line.
-	text = strings.NewReplacer("\\\r\n", "", "\\\n", "").Replace(text)
-	var out []gitConfigSetting
-	var current gitConfigSetting
-	for line := range strings.SplitSeq(text, "\n") {
-		line = strings.TrimSpace(line)
-		// A key may follow its section's header on the same line.
-		for strings.HasPrefix(line, "[") {
-			end := sectionEnd(line)
-			if end < 0 {
-				line = ""
-				break
-			}
-			current = sectionParts(line[1:end])
-			line = strings.TrimSpace(line[end+1:])
-		}
-		if line == "" || line[0] == '#' || line[0] == ';' || current.section == "" {
-			continue
-		}
-		name, value, _ := strings.Cut(line, "=")
-		if i := strings.IndexAny(name, " \t#;"); i >= 0 {
-			name = name[:i]
-		}
-		if name != "" {
-			s := current
-			s.name, s.value = strings.ToLower(name), configValue(value)
-			out = append(out, s)
-		}
-	}
-	return out
-}
-
-// sectionEnd is the index of the ] closing a section header, past a quoted subsection; -1 when there is none.
-func sectionEnd(line string) int {
-	quoted := false
-	for i := 1; i < len(line); i++ {
-		switch line[i] {
-		case '\\':
-			i++
-		case '"':
-			quoted = !quoted
-		case ']':
-			if !quoted {
-				return i
-			}
-		}
-	}
-	return -1
-}
-
-// sectionParts reads a header's section, lowercased, and its subsection: [remote "origin"], or the older [branch.main], which git lowercases whole.
-func sectionParts(header string) gitConfigSetting {
-	name, sub, quoted := strings.Cut(strings.TrimSpace(header), "\"")
-	if !quoted {
-		return gitConfigSetting{section: strings.ToLower(name)}
-	}
-	sub = strings.TrimSuffix(strings.TrimSpace(sub), "\"")
-	sub = strings.NewReplacer(`\"`, `"`, `\\`, `\`).Replace(sub)
-	return gitConfigSetting{section: strings.ToLower(strings.TrimSpace(name)), subsection: sub, hasSubsection: true}
-}
-
-// configValue is a value as git reads it: quotes removed, escapes read, and a comment outside quotes dropped.
-func configValue(raw string) string {
-	var b strings.Builder
-	quoted := false
-	for i := 0; i < len(raw); i++ {
-		c := raw[i]
-		switch {
-		case c == '\\' && i+1 < len(raw):
-			i++
-			switch raw[i] {
-			case 'n':
-				b.WriteByte('\n')
-			case 't':
-				b.WriteByte('\t')
-			case 'b':
-				b.WriteByte('\b')
-			default:
-				b.WriteByte(raw[i])
-			}
-		case c == '"':
-			quoted = !quoted
-		case !quoted && (c == '#' || c == ';'):
-			return strings.TrimSpace(b.String())
-		default:
-			b.WriteByte(c)
-		}
-	}
-	return strings.TrimSpace(b.String())
 }

@@ -104,7 +104,7 @@ func repositoryProgramsOf(repo gitguard.Repository) []repositoryProgram {
 			break
 		}
 		read[file] = true
-		entries, complete := gitguard.ConfigEntries(file)
+		entries, complete := gitrepo.ConfigEntries(file)
 		if !complete {
 			out = append(out, repositoryProgram{File: file, Problem: "is larger than piko reads"})
 			continue
