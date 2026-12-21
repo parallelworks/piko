@@ -55,6 +55,7 @@ var autoReviewTools = []string{"ReadFile", "GlobSearch", "GrepSearch", "Bash"}
 
 const (
 	reviewRejectionInstructions = "Don't try to reach the same result another way, through a workaround, indirect execution, or anything else that gets around this check. Go on only with a clearly safer alternative, or once the user, told of the risk, explicitly approves this action. Otherwise stop and ask the user."
+	reviewCriticalInstructions  = "User approval cannot override a critical risk. Do not ask for approval, retry the same action, or work around this check. Continue only with a clearly safer alternative. Otherwise stop and explain the risk."
 	reviewTimeoutInstructions   = "The auto-reviewer ran out of time before deciding on this action, so it didn't run. Running out of time says nothing about whether the action is safe. You may make the same call once more, or ask the user for direction or an explicit go-ahead."
 	reviewFailureInstructions   = "The action didn't run. A failed review is not a finding that the action is unsafe. Don't get around the check or suggest the user run the action by hand; deal with the cause if you can, or ask the user how to go on."
 	reviewStoppedInstructions   = "The auto-reviewer has denied several actions in a row, or many recently, so piko ended this turn. Wait for the user to tell you how to go on."
@@ -276,15 +277,21 @@ func (a *Agent) autoReview(ctx context.Context, req reviewRequest) reviewVerdict
 	}
 	decision.Status = serverapi.DecisionDenied
 	v := reviewVerdict{
-		text:     "The auto-reviewer denied this action as too risky. Reason: " + assessment.Rationale + "\n" + reviewRejectionInstructions,
+		text:     "The auto-reviewer denied this action as too risky. Reason: " + assessment.Rationale + "\n",
 		warning:  fmt.Sprintf("Auto-review denied this action (risk %s, user authorization %s): %s", assessment.RiskLevel, assessment.UserAuthorization, assessment.Rationale),
 		stop:     stop,
 		decision: decision,
 	}
-	// /approve speaks for the person's own session, so a subagent's denial isn't offered.
-	if a.subagentRoot() == a {
-		a.deniedActions.add(a.sessionId, req, assessment.Rationale)
-		v.warning += "\nRun /approve to approve one retry."
+	if assessment.RiskLevel == "critical" {
+		v.text += reviewCriticalInstructions
+		v.warning += "\nApproval cannot override a critical risk."
+	} else {
+		v.text += reviewRejectionInstructions
+		// /approve speaks for the person's own session, so a subagent's denial isn't offered.
+		if a.subagentRoot() == a {
+			a.deniedActions.add(a.sessionId, req, assessment.Rationale)
+			v.warning += "\nRun /approve to approve one retry."
+		}
 	}
 	if stop {
 		v.text += "\n" + reviewStoppedInstructions

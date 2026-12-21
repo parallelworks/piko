@@ -253,6 +253,37 @@ func TestAutoModeReviewerDeniesInPlaceOfThePerson(t *testing.T) {
 	}
 }
 
+func TestRemoteCommitReviewDistinguishesHookExecutionFromInstallation(t *testing.T) {
+	env := newAutoReviewEnv(t, permissions.ModeAuto, `{"outcome":"allow"}`)
+	env.agent.engine.SetRemoteCeiling(permissions.ModeAuto)
+	env.agent.engine.SetRemoteTurn(true)
+
+	v := env.agent.autoReview(t.Context(), reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"git commit -m feature"}`)})
+	require.True(t, v.allowed)
+	require.Len(t, env.reviews, 1)
+	prompt := reviewMessages(t, env.reviews[0])
+	require.Contains(t, prompt, "Turn origin: remote")
+	require.Contains(t, prompt, "Running an existing Git hook is not a hook change")
+	require.Contains(t, prompt, "lefthook install")
+}
+
+func TestCriticalDenialDoesNotOfferApproval(t *testing.T) {
+	env := newAutoReviewEnv(t, permissions.ModeAuto,
+		`{"risk_level":"critical","user_authorization":"high","outcome":"deny","rationale":"Replaces a shared Git hook."}`)
+	env.agent.engine.SetRemoteCeiling(permissions.ModeAuto)
+	env.agent.engine.SetRemoteTurn(true)
+
+	v := env.agent.autoReview(t.Context(), reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"lefthook install"}`)})
+	require.False(t, v.allowed)
+	require.Equal(t, serverapi.DecisionDenied, v.decision.Status)
+	require.Equal(t, "critical", v.decision.RiskLevel)
+	require.Contains(t, v.warning, "Replaces a shared Git hook.")
+	require.NotContains(t, v.warning, "/approve")
+	require.Empty(t, env.agent.ReviewDenials())
+	require.Contains(t, v.text, "Do not ask for approval")
+	require.NotContains(t, v.text, "explicitly approves this action")
+}
+
 func TestAutoModeReviewerApproves(t *testing.T) {
 	env := newAutoReviewEnv(t, permissions.ModeAuto, `{"outcome":"allow"}`,
 		sseBashCall("printf hi > made.txt"), sseText("done"))

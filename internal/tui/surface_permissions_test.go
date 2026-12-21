@@ -53,7 +53,7 @@ func TestPermissionsOpensOnRecentlyDeniedOnlyWithDenials(t *testing.T) {
 		body    string
 	}{
 		"with denials":          {denials: denials, want: permissionsDenied, body: "git push"},
-		"without":               {want: permissionsAllow, body: "No recent denials"},
+		"without":               {want: permissionsAllow, body: "No recently denied actions are available for approval."},
 		"from a child's window": {denials: denials, child: true, want: permissionsAllow, body: "only available from the main session"},
 	} {
 		root := &stubAgent{mode: "auto", reviewDenials: tc.denials}
