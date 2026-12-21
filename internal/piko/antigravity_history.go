@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -88,7 +89,7 @@ func antigravityMissed(messages []parallelworks.ChatMessage) string {
 				if call.ID != nil {
 					id = *call.ID
 				}
-				fmt.Fprintf(&b, "<tool_call id=%q name=%q>%s</tool_call>\n", id, call.Function.Name, capMissed(call.Function.Arguments))
+				fmt.Fprintf(&b, "<tool_call id=%q name=%q>%s</tool_call>\n", escapeMissedTags(id), escapeMissedTags(call.Function.Name), capMissed(call.Function.Arguments))
 			}
 			b.WriteString("</assistant>\n")
 		case "tool":
@@ -96,7 +97,7 @@ func antigravityMissed(messages []parallelworks.ChatMessage) string {
 			if message.ToolCallID != nil {
 				id = *message.ToolCallID
 			}
-			fmt.Fprintf(&b, "<tool_result id=%q>\n%s\n</tool_result>\n", id, capMissed(contentText(message.Content)))
+			fmt.Fprintf(&b, "<tool_result id=%q>\n%s\n</tool_result>\n", escapeMissedTags(id), capMissed(contentText(message.Content)))
 		}
 	}
 	if b.Len() == 0 {
@@ -105,10 +106,17 @@ func antigravityMissed(messages []parallelworks.ChatMessage) string {
 	return systemReminder(antigravityMissedNote) + "\n<conversation>\n" + b.String() + "</conversation>"
 }
 
+// antigravityMissedTag is a tag of the missed conversation's own, which a message inside it could otherwise close and open, as a tool result passing itself off as the user would.
+var antigravityMissedTag = regexp.MustCompile(`(?i)<(\s*/?\s*)(conversation|user|assistant|tool_call|tool_result|system-reminder)\b`)
+
 func capMissed(text string) string {
 	kept := textutil.TruncateBytes(text, antigravityMissedLimit)
-	if len(kept) == len(text) {
-		return text
+	if len(kept) < len(text) {
+		kept += fmt.Sprintf("\n[%d more bytes left out]", len(text)-len(kept))
 	}
-	return kept + fmt.Sprintf("\n[%d more bytes left out]", len(text)-len(kept))
+	return escapeMissedTags(kept)
+}
+
+func escapeMissedTags(text string) string {
+	return antigravityMissedTag.ReplaceAllString(text, `<$1\$2`)
 }

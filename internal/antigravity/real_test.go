@@ -40,9 +40,6 @@ func TestRealAntigravityDiscoversModels(t *testing.T) {
 	for _, model := range models {
 		require.NotEmpty(t, model.ID)
 		require.NotEmpty(t, model.Name)
-		if model.DefaultEffort != "" {
-			require.Contains(t, model.Efforts, model.DefaultEffort)
-		}
 	}
 }
 

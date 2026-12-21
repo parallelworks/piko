@@ -25,6 +25,7 @@ import (
 
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/internal/antigravity"
 	"github.com/parallelworks/piko/internal/backend"
 	"github.com/parallelworks/piko/internal/env"
 	"github.com/parallelworks/piko/internal/fspath"
@@ -5807,7 +5808,7 @@ func (a *Agent) runTurnStreamingForOrigin(ctx context.Context, userPrompt string
 				a.recordTurnError(ctx, userPrompt, invocation, pastes, images, err)
 			}
 			a.releaseNotices(!a.promptDropped)
-			signedOut := !interrupted && a.promptDropped && backend.IsSignInRequired(err)
+			signedOut := !interrupted && a.promptDropped && backend.IsSignInRequired(err) && !errors.Is(err, antigravity.ErrSignInRequired)
 			closing := a.withTurnEnd(AgentStreamEvent{Type: "error", Content: turnErrorText(err), Interrupted: interrupted, SignedOut: signedOut})
 			// A prompt handed back takes its turn's stop with it, which a reader removes along with the prompt.
 			if a.promptDropped {
