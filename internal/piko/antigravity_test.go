@@ -17,6 +17,7 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+	"github.com/parallelworks/foundation/problem"
 
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/antigravity"
@@ -25,6 +26,7 @@ import (
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testwait"
+	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
@@ -1311,65 +1313,60 @@ func TestAntigravitySteerAgyRefusesReachesItInTheSameConversation(t *testing.T) 
 	}
 }
 
-func TestAntigravityDefaultModelIsAgysDefault(t *testing.T) {
-	log := installAgyTestBinary(t, fakeagy.Script{})
-	ls := newAntigravitySession(t, newClientTestRig(t), "accept-edits")
-	setModel := func(model string) {
-		t.Helper()
-		if err := ls.applySettings(t.Context(), serverapi.SessionSettingsPatch{Model: new(model)}, false); err != nil {
-			t.Fatal(err)
-		}
+func resetAntigravityModels(t *testing.T) {
+	t.Helper()
+	reset := func() {
+		antigravityModels.mu.Lock()
+		antigravityModels.models, antigravityModels.defaultModel, antigravityModels.expires = nil, "", time.Time{}
+		antigravityModels.err, antigravityModels.failed = nil, time.Time{}
+		antigravityModels.mu.Unlock()
 	}
-	// switchedToDefault reports the conversation switching to agy's default model, a new conversation's, before the prompt of turn n.
-	switchedToDefault := func(n int) bool {
-		entries := agyLog(t, log)
-		prompts := agyTurnPrompts(entries)
-		before, at := slices.Index(entries, prompts[n-1]), slices.Index(entries, prompts[n])
-		return slices.ContainsFunc(entries[before:at], func(e fakeagy.Entry) bool {
-			return e.Method == "session/set_config_option" && e.Session == prompts[n].Session && e.Option == "model" && e.Value == fakeagy.Models[0]
-		})
+	reset()
+	t.Cleanup(reset)
+}
+
+func TestAntigravitySessionWithoutAModelStartsOnAgysByName(t *testing.T) {
+	installAgyTestBinary(t, fakeagy.Script{})
+	rig := newClientTestRig(t)
+	resetAntigravityModels(t)
+	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Backend: backendACP}, false, false)
+	if err != nil {
+		t.Fatal(err)
 	}
-	runAntigravityTurn(t, ls, "first")
-	setModel(serverapi.AntigravityModelPrefix + "default")
-	runAntigravityTurn(t, ls, "second")
-	if !switchedToDefault(1) {
-		t.Fatalf("the conversation stayed on %s: %+v", antigravityTestModel, agyLog(t, log))
+	if want := serverapi.AntigravityModelPrefix + fakeagy.Models[0]; ls.agent.Model() != want || headerCopy(ls.agent).Model != want {
+		t.Fatalf("model = %q, header = %q, want agy's own %q", ls.agent.Model(), headerCopy(ls.agent).Model, want)
 	}
-	// A daemon that hasn't seen agy start a conversation learns its default from the model list.
-	setModel(antigravityTestModel)
-	runAntigravityTurn(t, ls, "third")
-	antigravityModels.mu.Lock()
-	antigravityModels.defaultModel, antigravityModels.expires = "", time.Time{}
-	antigravityModels.mu.Unlock()
-	setModel(serverapi.AntigravityModelPrefix + "default")
-	runAntigravityTurn(t, ls, "fourth")
-	if !switchedToDefault(3) {
-		t.Fatalf("the conversation stayed on %s once piko had to list the models: %+v", antigravityTestModel, agyLog(t, log))
+	if msg := turnError(runAntigravityTurn(t, ls, "first")); msg != "" {
+		t.Fatalf("turn failed: %s", msg)
 	}
 }
 
-func TestAntigravityDefaultModelAgyCantListKeepsTheConversationsModel(t *testing.T) {
-	log := installAgyTestBinary(t, fakeagy.Script{})
+func TestAntigravitySessionWithoutAModelAsksToSignIn(t *testing.T) {
+	installAgyTestBinary(t, fakeagy.Script{})
+	rig := newClientTestRig(t)
+	resetAntigravityModels(t)
+	t.Setenv(fakeagy.SignedOutEnv, "1")
+	_, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Backend: backendACP}, false, false)
+	if found, ok := errors.AsType[*problem.Problem](err); !ok || found.Code != problems.AntigravitySignInRequired.Code {
+		t.Fatalf("err = %v, want Antigravity's sign-in problem", err)
+	}
+}
+
+func TestAntigravityRefusesAModelItDoesntOffer(t *testing.T) {
+	installAgyTestBinary(t, fakeagy.Script{})
 	ls := newAntigravitySession(t, newClientTestRig(t), "accept-edits")
-	runAntigravityTurn(t, ls, "first")
-	antigravityModels.mu.Lock()
-	antigravityModels.defaultModel, antigravityModels.expires = "", time.Time{}
-	antigravityModels.err, antigravityModels.failed = errors.New("listing failed"), time.Now().Add(time.Hour)
-	antigravityModels.mu.Unlock()
-	t.Cleanup(func() {
-		antigravityModels.mu.Lock()
-		antigravityModels.err, antigravityModels.failed = nil, time.Time{}
-		antigravityModels.mu.Unlock()
-	})
-	if err := ls.applySettings(t.Context(), serverapi.SessionSettingsPatch{Model: new(serverapi.AntigravityModelPrefix + "default")}, false); err != nil {
+	if _, err := antigravityModels.load(t.Context(), true); err != nil {
 		t.Fatal(err)
 	}
-	if msg := turnError(runAntigravityTurn(t, ls, "second")); msg != "" {
-		t.Fatalf("turn failed: %s", msg)
+	err := ls.applySettings(t.Context(), serverapi.SessionSettingsPatch{Model: new(serverapi.AntigravityModelPrefix + "default")}, false)
+	if err == nil || !strings.Contains(err.Error(), "Antigravity doesn't offer the model default") {
+		t.Fatalf("settings err = %v", err)
 	}
-	prompts := agyTurnPrompts(agyLog(t, log))
-	if len(prompts) != 2 || prompts[1].Session != prompts[0].Session || prompts[1].Prompt != "second" {
-		t.Fatalf("prompts = %+v", prompts)
+	if _, err := ls.agent.HandleSlashCommand(t.Context(), "model", "default"); err == nil || !strings.Contains(err.Error(), "Antigravity doesn't offer the model default") {
+		t.Fatalf("/model err = %v", err)
+	}
+	if ls.agent.Model() != antigravityTestModel {
+		t.Fatalf("model = %q", ls.agent.Model())
 	}
 }
 

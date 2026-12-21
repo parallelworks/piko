@@ -3,6 +3,7 @@ package piko
 import (
 	"context"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -139,25 +140,53 @@ func (antigravityBackend) registerRoutes(s *appServer, api huma.API, _ chi.Route
 			return &output{Body: []parallelworks.ModelEntry{}}, nil
 		}
 		models, err := antigravityModels.load(ctx, in.Refresh)
-		if backend.IsSignInRequired(err) {
-			return nil, problems.AntigravitySignInRequired.New(msgAntigravitySignInRequired).WithCause(err)
-		}
 		if err != nil {
-			return nil, err
+			return nil, antigravitySignInErr(err)
 		}
 		return &output{Body: models}, nil
 	})
 }
 
+func antigravitySignInErr(err error) error {
+	if backend.IsSignInRequired(err) {
+		return problems.AntigravitySignInRequired.New(msgAntigravitySignInRequired).WithCause(err)
+	}
+	return err
+}
+
+// antigravityStartModel is the model agy starts a conversation on, by its name, for an Antigravity session started without one.
+func antigravityStartModel(ctx context.Context, client *parallelworks.Client) (string, error) {
+	if err := (antigravityBackend{}).require(ctx, client); err != nil {
+		return "", err
+	}
+	id, err := antigravityModels.defaultModelID(ctx)
+	if err != nil {
+		return "", antigravitySignInErr(err)
+	}
+	if id == "" {
+		return "", invalid(problems.ModelInvalid, "Antigravity didn't name the model it starts on; choose one with -m or /model")
+	}
+	return serverapi.AntigravityModelPrefix + id, nil
+}
+
+// refuseModel turns away a model agy's last list doesn't offer. Without a list it leaves the check to the next turn, so choosing a model never starts agy.
+func (antigravityBackend) refuseModel(model string) error {
+	models, _ := antigravityModels.cached()
+	if len(models) == 0 || slices.ContainsFunc(models, func(m parallelworks.ModelEntry) bool { return m.ID == model }) {
+		return nil
+	}
+	return errAntigravityModelNotOffered(antigravityModelID(model))
+}
+
+func errAntigravityModelNotOffered(id string) error {
+	return invalid(problems.ModelInvalid, "Antigravity doesn't offer the model %s; pick one of its models from /model", id)
+}
+
 func (antigravityBackend) reportStatus(*serverapi.Status) {}
 
-// antigravityModelID is model as agy names it, or "" for agy's own default.
+// antigravityModelID is model as agy names it.
 func antigravityModelID(model string) string {
-	id := strings.TrimPrefix(model, serverapi.AntigravityModelPrefix)
-	if id == "default" {
-		return ""
-	}
-	return id
+	return strings.TrimPrefix(model, serverapi.AntigravityModelPrefix)
 }
 
 var (

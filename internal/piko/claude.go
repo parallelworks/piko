@@ -52,15 +52,13 @@ func backendModel(backend, model string, resume bool) (string, error) {
 		}
 		return model, nil
 	case backendACP:
+		// Without one, the daemon starts the session on the model agy starts on.
 		if model == "" {
-			if resume {
-				return "", nil
-			}
-			return serverapi.AntigravityModelPrefix + "default", nil
+			return "", nil
 		}
 		if serverapi.IsAntigravityModel(model) {
-			if antigravityModelID(model) == "" && model != serverapi.AntigravityModelPrefix+"default" {
-				return "", errors.New("an Antigravity model or 'default' is required")
+			if antigravityModelID(model) == "" {
+				return "", errors.New("an Antigravity model such as gemini-4-neon is required")
 			}
 			return model, nil
 		}

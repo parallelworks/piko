@@ -35,15 +35,27 @@ type availabilityBackend interface {
 	require(ctx context.Context, client *parallelworks.Client) error
 }
 
+// offeringBackend offers only some of the models it owns.
+type offeringBackend interface {
+	refuseModel(model string) error
+}
+
 var (
 	_ availabilityBackend = claudeCodeBackend{}
 	_ availabilityBackend = antigravityBackend{}
+	_ offeringBackend     = antigravityBackend{}
 )
 
-// requireBackend is why model's backend can't run here now, or nil when it can.
+// requireBackend is why model's backend can't run here now, or can't run model, or nil when it can.
 func requireBackend(ctx context.Context, client *parallelworks.Client, model string) error {
-	if b, ok := backends.ForModel(model).(availabilityBackend); ok {
-		return b.require(ctx, client)
+	b := backends.ForModel(model)
+	if available, ok := b.(availabilityBackend); ok {
+		if err := available.require(ctx, client); err != nil {
+			return err
+		}
+	}
+	if offering, ok := b.(offeringBackend); ok {
+		return offering.refuseModel(model)
 	}
 	return nil
 }

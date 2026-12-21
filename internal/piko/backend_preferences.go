@@ -32,7 +32,7 @@ func antigravityModelPreference(c settings.CodeSettings) string {
 	if runsOnAntigravity(c.Model) {
 		return c.Model
 	}
-	return serverapi.AntigravityModelPrefix + "default"
+	return ""
 }
 
 // rememberedBackend falls back to native when the remembered backend can no longer run here.

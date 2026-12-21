@@ -23,7 +23,7 @@ type antigravityModelCache struct {
 	mu     sync.Mutex
 	models []parallelworks.ModelEntry
 	plan   string
-	// defaultModel is the model a new conversation starts on, as agy last showed it, which a session on 'default' runs.
+	// defaultModel is the model a new conversation starts on, as agy last showed it, which a session started without a model starts on.
 	defaultModel string
 	expires      time.Time
 	fetch        chan struct{}

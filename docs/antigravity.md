@@ -21,7 +21,7 @@ piko uses the account `agy` is signed in to. It finds `agy` on the daemon's `PAT
 
 ```sh
 piko --backend acp -m gemini-4-neon
-piko --backend acp                    # Antigravity's default model
+piko --backend acp                    # the model agy starts on, named in /status
 piko -m acp/antigravity/gemini-4-carbon
 ```
 

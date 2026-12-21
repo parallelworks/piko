@@ -252,18 +252,13 @@ func nonSystemMessages(messages []parallelworks.ChatMessage) []parallelworks.Cha
 	return slices.DeleteFunc(messages, func(m parallelworks.ChatMessage) bool { return m.Role == "system" })
 }
 
-// applyAntigravityOptions sets the conversation's model and thinking level to the session's. 'default' is agy's default model, which a conversation that changed models no longer runs.
+// applyAntigravityOptions sets the conversation's model and thinking level to the session's.
 func (a *Agent) applyAntigravityOptions(ctx context.Context, rt *antigravityRuntime, id string) error {
 	options := rt.open[id]
 	var err error
-	model := antigravityModelID(a.Model())
-	if model == "" {
-		// A default agy can't name now leaves the conversation on its model rather than failing the turn.
-		model, _ = antigravityModels.defaultModelID(ctx)
-	}
-	if model != "" && model != options.Model {
+	if model := antigravityModelID(a.Model()); model != options.Model {
 		if !options.Offers(antigravity.OptionModel, model) {
-			return antigravityUnsupported("the model " + model)
+			return errAntigravityModelNotOffered(model)
 		}
 		if options, err = rt.process.Set(ctx, id, antigravity.OptionModel, model); err != nil {
 			return err

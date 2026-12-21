@@ -694,6 +694,11 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	if model == "" {
 		model = modelPreference(req.Backend, cfgSettings)
 	}
+	if req.Backend == backendACP && model == "" {
+		if model, err = antigravityStartModel(s.ctx, s.sdkClient()); err != nil {
+			return nil, err
+		}
+	}
 	if req.Backend == backendNative && runsExternally(model) {
 		return nil, invalid(problems.ModelInvalid, "select a platform model for the native backend")
 	}

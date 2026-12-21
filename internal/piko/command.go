@@ -456,8 +456,9 @@ func run(cmd *cobra.Command, args []string) error {
 		}
 		if effectiveBackend == backendNative {
 			settings.Model = nativeModelPreference(settings)
-		} else if flagModel == "" {
-			flagModel = modelPreference(effectiveBackend, settings)
+		} else {
+			settings.Model = modelPreference(effectiveBackend, settings)
+			flagModel = cmp.Or(flagModel, settings.Model)
 		}
 	}
 	if flagModel, err = backendModel(effectiveBackend, flagModel, flagResume != ""); err != nil {
