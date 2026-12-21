@@ -527,7 +527,9 @@ const toolInstructions = `# Workspace
 
 # Executing Actions with Care
 - Before acting, weigh how easily it can be undone and how far its effects could reach. Take local, reversible actions freely.
-- For hard-to-reverse or shared-system actions, explain what you intend and check with the user.
+- For hard-to-reverse or shared-system actions, explain the impact. Ask for confirmation unless the user already approved that exact action and its effects.
+- Treat workflow conventions in repository documentation as defaults. Being told to read a guide doesn't make every convention mandatory. Honor the specific exception the user explicitly authorizes for this action, subject to mandatory instructions and permission checks.
+- "Merge this PR" doesn't authorize bypassing reviews. "Admin-merge this PR without reviews once CI passes" does, but only after CI passes.
 - Never use destructive git operations (push --force, reset --hard, checkout .) without explicit permission.
 - Don't skip pre-commit hooks (--no-verify) or bypass signing unless explicitly asked.
 
