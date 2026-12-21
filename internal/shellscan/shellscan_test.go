@@ -213,8 +213,8 @@ func TestReadGitPathsAreBounded(t *testing.T) {
 		}
 		fmt.Fprintf(&configured, "git -C r/%d status; ", i)
 	}
-	// Run 40 folders deep, GIT_INDEX_FILE values that climb with .. as long as git takes, a different one for each call.
-	deep := filepath.Join(wd, strings.Repeat("d/", 40))
+	// Run 80 folders deep, so the system's temporary folder adds little to the depth on any system, GIT_INDEX_FILE values that climb with .. as long as git takes, a different one for each call. Reading each part through the whole path again costs more than a gigabyte here.
+	deep := filepath.Join(wd, strings.Repeat("d/", 80))
 	if err := os.MkdirAll(deep, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -228,7 +228,7 @@ func TestReadGitPathsAreBounded(t *testing.T) {
 		{"GIT_INDEX_FILE values climbing with .. 4 KB long", climbing.String(), deep},
 		{"a GIT_INDEX_FILE value climbing with .. 50 KB long", "GIT_INDEX_FILE=" + strings.Repeat("a/../", 10000) + "i git status", deep},
 	} {
-		if alloc := allocated(func() { Read(c.command, c.dir, nil) }); alloc > 512<<20 {
+		if alloc := allocated(func() { Read(c.command, c.dir, nil) }); alloc > 256<<20 {
 			t.Errorf("%s allocated %d MiB", c.name, alloc>>20)
 		}
 	}
