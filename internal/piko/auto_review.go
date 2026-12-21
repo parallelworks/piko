@@ -284,14 +284,14 @@ func (a *Agent) autoReview(ctx context.Context, req reviewRequest) reviewVerdict
 		decision: decision,
 	}
 	if assessment.RiskLevel == "critical" {
-		a.deniedActions.removeAction(a.sessionId, req)
+		a.deniedActions.removeAction(a.sessionId, a.cwd(), req)
 		v.text += reviewCriticalInstructions
 		v.warning += "\nApproval cannot override a critical risk."
 	} else {
 		v.text += reviewRejectionInstructions
 		// /approve speaks for the person's own session, so a subagent's denial isn't offered.
 		if a.subagentRoot() == a {
-			a.deniedActions.add(a.sessionId, req, assessment.Rationale)
+			a.deniedActions.add(a.sessionId, a.cwd(), req, assessment.Rationale)
 			v.warning += "\nRun /approve to approve one retry."
 		}
 	}
@@ -924,6 +924,7 @@ const maxDeniedActions = 10
 type deniedAction struct {
 	id, session string
 	req         reviewRequest
+	actionArgs  any
 	rationale   string
 }
 
@@ -933,15 +934,15 @@ type deniedActions struct {
 	entries []deniedAction
 }
 
-func (d *deniedActions) add(session string, req reviewRequest, rationale string) {
+func (d *deniedActions) add(session, workspace string, req reviewRequest, rationale string) {
+	// A client can still hold a denial from before another agent adopted this session.
+	entry := deniedAction{id: uuid.NewString(), session: session, req: req, actionArgs: req.actionArgs(workspace), rationale: rationale}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	// A client can still hold a denial from before another agent adopted this session.
-	entry := deniedAction{id: uuid.NewString(), session: session, req: req, rationale: rationale}
 	d.entries = append([]deniedAction{entry}, d.entries[:min(len(d.entries), maxDeniedActions-1)]...)
 }
 
-func (req reviewRequest) actionArgs() any {
+func (req reviewRequest) actionArgs(workspace string) any {
 	type shellAction struct {
 		command, workdir           string
 		env                        map[string]string
@@ -951,7 +952,8 @@ func (req reviewRequest) actionArgs() any {
 	switch req.Tool {
 	case "Bash":
 		if args, err := parseArgs[bashArgs](req.Args); err == nil {
-			action := shellAction{command: args.Command, workdir: cmp.Or(args.Workdir, "."), outsideSandbox: leavesSandbox(req)}
+			workdir, _ := fspath.ResolveSandboxed(workspace, args.Workdir)
+			action := shellAction{command: args.Command, workdir: workdir, outsideSandbox: leavesSandbox(req)}
 			if len(args.Env) > 0 {
 				action.env = args.Env
 			}
@@ -963,18 +965,18 @@ func (req reviewRequest) actionArgs() any {
 		}
 	case "Monitor":
 		if args, err := parseArgs[monitorArgs](req.Args); err == nil {
-			return shellAction{command: args.Command, timeout: args.timeout(), outsideSandbox: leavesSandbox(req)}
+			return shellAction{command: args.Command, workdir: fspath.Canonicalize(workspace), timeout: args.timeout(), outsideSandbox: leavesSandbox(req)}
 		}
 	}
 	return req.arguments()
 }
 
-func (d *deniedActions) removeAction(session string, req reviewRequest) {
+func (d *deniedActions) removeAction(session, workspace string, req reviewRequest) {
+	args := req.actionArgs(workspace)
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	args := req.actionArgs()
 	d.entries = slices.DeleteFunc(d.entries, func(e deniedAction) bool {
-		return e.session == session && e.req.Tool == req.Tool && reflect.DeepEqual(e.req.actionArgs(), args)
+		return e.session == session && e.req.Tool == req.Tool && reflect.DeepEqual(e.actionArgs, args)
 	})
 }
 

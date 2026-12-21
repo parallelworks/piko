@@ -328,13 +328,13 @@ func TestCriticalDenialRetiresEarlierApprovalsForTheSameAction(t *testing.T) {
 	env := newAutoReviewEnv(t, permissions.ModeAuto, `{"outcome":"deny","risk_level":"critical"}`)
 	a := env.agent
 	other := reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"git commit","workdir":"other"}`)}
-	a.deniedActions.add(a.sessionId, other, "")
-	a.deniedActions.add(a.sessionId, reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"git commit","workdir":"repo","dangerouslyDisableSandbox":true}`)}, "")
+	a.deniedActions.add(a.sessionId, a.cwd(), other, "")
+	a.deniedActions.add(a.sessionId, a.cwd(), reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"git commit","workdir":"repo","dangerouslyDisableSandbox":true}`)}, "")
 	keep := a.ReviewDenials()
 	prior := reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"git commit","workdir":"repo","description":"Commit changes"}`)}
-	a.deniedActions.add(a.sessionId, prior, "")
+	a.deniedActions.add(a.sessionId, a.cwd(), prior, "")
 	prior.Args = json.RawMessage(`{"command":"git commit","workdir":"repo","dangerouslyDisableSandbox":false,"run_in_background":false,"timeout":120000,"env":{}}`)
-	a.deniedActions.add(a.sessionId, prior, "")
+	a.deniedActions.add(a.sessionId, a.cwd(), prior, "")
 	stale := a.ReviewDenials()[:2]
 
 	v := a.autoReview(t.Context(), reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"workdir":"repo", "command":"git commit"}`)})
@@ -346,13 +346,39 @@ func TestCriticalDenialRetiresEarlierApprovalsForTheSameAction(t *testing.T) {
 	require.NoError(t, a.ApproveReviewDenial(keep[0].Id))
 }
 
+func TestCriticalDenialMatchesBashWorkingDirectory(t *testing.T) {
+	env := newAutoReviewEnv(t, permissions.ModeAuto, "")
+	env.reviewResponse = func(n int) string {
+		if n%2 == 1 {
+			return sseText(`{"outcome":"deny","risk_level":"high"}`)
+		}
+		return sseText(`{"outcome":"deny","risk_level":"critical"}`)
+	}
+	review := func(dir string) {
+		args, err := json.Marshal(bashArgs{Command: "git commit", Workdir: dir})
+		require.NoError(t, err)
+		v := env.agent.autoReview(t.Context(), reviewRequest{Tool: "Bash", Args: args})
+		require.Equal(t, serverapi.DecisionDenied, v.decision.Status)
+	}
+	require.NoError(t, os.Mkdir(filepath.Join(env.ws, "repo"), 0o755))
+	for _, dirs := range [][2]string{{"./repo", "repo"}, {env.ws, ""}} {
+		review(dirs[0])
+		require.Len(t, env.agent.ReviewDenials(), 1)
+		review(dirs[1])
+		require.Empty(t, env.agent.ReviewDenials())
+	}
+}
+
 func TestCriticalDenialMatchesMonitorDefaults(t *testing.T) {
 	var denials deniedActions
 	prior := reviewRequest{Tool: "Monitor", Args: json.RawMessage(`{"command":"watch-build","description":"Build"}`)}
-	denials.add("other", prior, "")
-	denials.add("current", prior, "")
-	denials.removeAction("current", reviewRequest{Tool: "Monitor", Args: json.RawMessage(`{"command":"watch-build","description":"Build events","dangerouslyDisableSandbox":false,"timeout_ms":300000}`)})
-	require.Empty(t, denials.list("current"))
+	workspace := t.TempDir()
+	denials.add("other", workspace, prior, "")
+	denials.add("current", t.TempDir(), prior, "")
+	keep := denials.list("current")
+	denials.add("current", workspace, prior, "")
+	denials.removeAction("current", workspace, reviewRequest{Tool: "Monitor", Args: json.RawMessage(`{"command":"watch-build","description":"Build events","dangerouslyDisableSandbox":false,"timeout_ms":300000}`)})
+	require.Equal(t, keep, denials.list("current"))
 	require.Len(t, denials.list("other"), 1)
 }
 
@@ -989,11 +1015,11 @@ func TestApproveRejectsStaleDenialAfterSessionReadoption(t *testing.T) {
 	setTestHome(t)
 	cfg := AgentConfig{Model: "test-model", Workspace: t.TempDir(), SessionId: NewSessionId()}
 	first := NewAgent(cfg)
-	first.deniedActions.add(cfg.SessionId, reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"make test"}`)}, "")
+	first.deniedActions.add(cfg.SessionId, cfg.Workspace, reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"make test"}`)}, "")
 	staleID := first.ReviewDenials()[0].Id
 
 	resumed := NewAgent(cfg)
-	resumed.deniedActions.add(cfg.SessionId, reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"make publish"}`)}, "")
+	resumed.deniedActions.add(cfg.SessionId, cfg.Workspace, reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"make publish"}`)}, "")
 	pending := resumed.ReviewDenials()
 	before := resumed.MessageCount()
 	require.Error(t, resumed.ApproveReviewDenial(staleID))
