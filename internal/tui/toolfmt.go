@@ -957,6 +957,7 @@ var toolRollupCategories = []rollupCategory{
 	// directory-listing tool to justify a second search-shaped category.
 	{func(n string) bool { return n == "GrepSearch" || n == "GlobSearch" }, "searched for", "searching for", "pattern"},
 	{func(n string) bool { return n == "ReadFile" }, "read", "reading", "file"},
+	{func(n string) bool { return n == "ReadVideo" }, "watched", "watching", "video"},
 	{func(n string) bool { return n == "Bash" }, "ran", "running", "shell command"},
 	{func(n string) bool { return n == "WebFetch" }, "fetched", "fetching", "URL"},
 	{func(n string) bool { return n == "Skill" }, "loaded", "loading", "skill"},

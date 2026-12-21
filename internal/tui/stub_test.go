@@ -73,6 +73,7 @@ var testToolHeaders = map[string]ToolHeader{
 	"EditFile":    {Label: "Update", Arg: "path"},
 	"WriteFile":   {Label: "Write", Arg: "path"},
 	"ReadFile":    {Label: "Read", Arg: "path"},
+	"ReadVideo":   {Label: "Read video", Arg: "path"},
 	"GlobSearch":  {Label: "Glob", Arg: "pattern"},
 	"GrepSearch":  {Label: "Grep", Arg: "pattern"},
 	"Bash":        {Label: "Bash", Arg: "command"},
