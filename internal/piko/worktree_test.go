@@ -631,6 +631,9 @@ func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
 	if err := os.Symlink(filepath.Join(other, "sub"), filepath.Join(wt, "s")); err != nil {
 		t.Skipf("can't make a symbolic link: %v", err)
 	}
+	// n2's core.worktree is the main checkout, which git takes for n2's working tree.
+	runGit(t, wt, "init", "-q", "n2")
+	runGit(t, filepath.Join(wt, "n2"), "config", "core.worktree", main)
 	fromOther, err := filepath.Rel(other, filepath.Join(main, ".git", "index"))
 	if err != nil {
 		t.Fatal(err)
@@ -677,6 +680,10 @@ func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
 		{command: "GIT_DIR=../" + otherToMain + "/.git git -C s status", refused: pointed},
 		{command: "GIT_DIR=s/../" + otherToMain + "/.git git status", refused: pointed},
 		{command: "git -C s/../" + otherToMain + " status", refused: pointed},
+		// A repository whose core.worktree is the main checkout.
+		{command: "git -C n2 status", refused: pointed},
+		{command: "git -C n2 checkout -- .", refused: pointed},
+		{command: "GIT_DIR=n2/.git git status", refused: pointed},
 		// The variables a script a shell runs gets from env, and from the script that starts it, and those set before its call however they change after.
 		{command: "env GIT_DIR=" + up + "/.git sh -c 'git -C a/b/c status'", refused: pointed},
 		{command: "sh -c 'export GIT_DIR=" + main + "/.git; sh -c \"git status\"'", refused: pointed},

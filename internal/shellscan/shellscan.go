@@ -458,23 +458,39 @@ func Read(command, workdir string, overrides map[string]string) Reading {
 		}
 		common := set("GIT_COMMON_DIR")
 		seenCommon, index := cmp.Or(common, inherited("GIT_COMMON_DIR")), cmp.Or(call.IndexFile, inherited("GIT_INDEX_FILE"))
-		if seenCommon != "" || index != "" {
-			// git reads a relative GIT_COMMON_DIR or GIT_INDEX_FILE where it starts, and from its working tree's root, which it may move to first: the working tree it is given, else, unless pointed at a repository, where it finds one, and the root of each .git folder on the way that a command can make it take.
-			roots := slices.Clone(bases)
-			switch {
-			case len(workTrees) > 0:
-				roots = append(roots, workTrees...)
-			case len(gitDirs) == 0:
-				for _, base := range bases {
-					absCommon := ""
-					if seenCommon != "" {
-						absCommon = fspath.Abs(base, seenCommon)
-					}
-					for _, f := range discover(base, absCommon) {
+		// commonFrom is the GIT_COMMON_DIR git sees, read from where it starts.
+		commonFrom := func(base string) string {
+			if seenCommon == "" {
+				return ""
+			}
+			return fspath.Abs(base, seenCommon)
+		}
+		// Unless given a working tree, git takes it from core.worktree in the repository GIT_DIR names or that it finds, and otherwise takes where it finds one, or where it starts when pointed at one. Each .git folder on the way that a command can make git take counts too.
+		roots := slices.Clone(bases)
+		if len(workTrees) > 0 {
+			roots = append(roots, workTrees...)
+		} else {
+			for _, base := range bases {
+				repos := gitDirs
+				if len(gitDirs) == 0 {
+					repos = nil
+					for _, f := range discover(base, commonFrom(base)) {
 						roots = append(roots, f.Root)
+						if f.GitDir != "" {
+							repos = append(repos, f.GitDir)
+						}
+					}
+				}
+				for _, repo := range repos {
+					for _, dir := range gitrepo.ConfiguredWorkTrees(repo, commonFrom(base)) {
+						roots = append(roots, dir)
+						addGitDir(dir)
 					}
 				}
 			}
+		}
+		if seenCommon != "" || index != "" {
+			// git reads a relative GIT_COMMON_DIR or GIT_INDEX_FILE where it starts, and from its working tree's root, which it may move to first.
 			var seen []string
 			for _, root := range roots {
 				if slices.Contains(seen, root) {

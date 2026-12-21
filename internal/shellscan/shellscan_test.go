@@ -272,6 +272,8 @@ func TestReadGitDirsHoldWhatGitReports(t *testing.T) {
 	other := fspath.Canonicalize(t.TempDir())
 	run(other, "git init -q && mkdir sub")
 	symlink(t, filepath.Join(other, "sub"), filepath.Join(wt, "s"))
+	// n2's core.worktree is the main checkout.
+	run(wt, "git init -q n2 && git -C n2 config core.worktree "+checkout)
 	// git passes over n's .git folder too: its objects aren't a folder git can search.
 	run(wt, "mkdir -p n/.git/refs n/f && touch n/.git/objects && printf 'ref: refs/heads/main\\n' > n/.git/HEAD")
 	// From where s leads, and through it, a path that climbs with .. leaves the folder the link leads to.
@@ -280,6 +282,8 @@ func TestReadGitDirsHoldWhatGitReports(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range []struct{ command, want string }{
+		{"git -C n2 rev-parse --show-toplevel", checkout},
+		{"GIT_DIR=n2/.git git rev-parse --show-toplevel", checkout},
 		{"GIT_DIR=../" + fromOther + "/.git git -C s rev-parse --absolute-git-dir", filepath.Join(checkout, ".git")},
 		{"GIT_DIR=s/../" + fromOther + "/.git git rev-parse --absolute-git-dir", filepath.Join(checkout, ".git")},
 		{"GIT_INDEX_FILE=../idx git -C n/f rev-parse --path-format=absolute --git-path index", filepath.Join(checkout, ".agents", "worktrees", "idx")},

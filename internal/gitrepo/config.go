@@ -1,8 +1,10 @@
 package gitrepo
 
 import (
+	"path/filepath"
 	"strings"
 
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/regularfile"
 )
 
@@ -142,4 +144,25 @@ func configValue(raw string) string {
 		}
 	}
 	return strings.TrimSpace(b.String())
+}
+
+// ConfiguredWorkTrees are the working trees the repository in gitDir names for git to take in place of the one it finds: core.worktree, read relative to gitDir, from its config, unless gitDir is a linked worktree's, and from its config.worktree. git reads neither from an included file. common, when set, is a GIT_COMMON_DIR, whose config git reads in place of the repository's own.
+func ConfiguredWorkTrees(gitDir, common string) []string {
+	var out []string
+	add := func(file string) {
+		entries, _ := ConfigEntries(file)
+		for _, e := range entries {
+			if e.Key == "core.worktree" && e.Value != "" {
+				out = append(out, fspath.Abs(gitDir, e.Value))
+			}
+		}
+	}
+	switch {
+	case common != "":
+		add(filepath.Join(common, "config"))
+	case filepath.Clean(CommonDir(gitDir)) == filepath.Clean(gitDir):
+		add(filepath.Join(gitDir, "config"))
+	}
+	add(filepath.Join(gitDir, "config.worktree"))
+	return out
 }
