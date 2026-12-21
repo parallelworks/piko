@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -72,8 +73,13 @@ func TestConfiguredWorkTreesReadsLikeGit(t *testing.T) {
 		{at("main/.git/worktrees/wt"), "", []string{at("other")}},
 		{at("inc/.git"), at("common"), []string{at("tree")}},
 	} {
-		if got := ConfiguredWorkTrees(c.gitDir, c.common); !slices.Equal(got, c.want) {
-			t.Errorf("ConfiguredWorkTrees(%s, %q) = %q, want %q", c.gitDir, c.common, got, c.want)
+		if got, complete := ConfiguredWorkTrees(c.gitDir, c.common); !slices.Equal(got, c.want) || !complete {
+			t.Errorf("ConfiguredWorkTrees(%s, %q) = %q, %v; want %q, true", c.gitDir, c.common, got, complete, c.want)
 		}
+	}
+	// git reads a config longer than ConfigEntries does, so its core.worktree may come after what piko reads.
+	write("long/.git/config", "[x]\n"+strings.Repeat("\ty = "+strings.Repeat("z", 60)+"\n", MaxConfigBytes/66+1)+"[core]\n\tworktree = "+at("tree")+"\n")
+	if got, complete := ConfiguredWorkTrees(at("long/.git"), ""); complete {
+		t.Errorf("ConfiguredWorkTrees with a config longer than MaxConfigBytes = %q, complete", got)
 	}
 }

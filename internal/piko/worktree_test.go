@@ -634,6 +634,13 @@ func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
 	// n2's core.worktree is the main checkout, which git takes for n2's working tree.
 	runGit(t, wt, "init", "-q", "n2")
 	runGit(t, filepath.Join(wt, "n2"), "config", "core.worktree", main)
+	// n8's is too, after more config than piko reads.
+	runGit(t, wt, "init", "-q", "n8")
+	config, err := os.ReadFile(filepath.Join(wt, "n8", ".git", "config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(wt, "n8", ".git", "config"), string(config)+"[x]\n"+strings.Repeat("\ty = "+strings.Repeat("z", 60)+"\n", 20000)+"[core]\n\tworktree = "+main+"\n")
 	fromOther, err := filepath.Rel(other, filepath.Join(main, ".git", "index"))
 	if err != nil {
 		t.Fatal(err)
@@ -695,6 +702,9 @@ func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
 		{command: "git -C n2 status", refused: pointed},
 		{command: "git -C n2 checkout -- .", refused: pointed},
 		{command: "GIT_DIR=n2/.git git status", refused: pointed},
+		{command: "git -C n8 status", refused: unread},
+		{command: "git -C n8 checkout -- .", refused: unread},
+		{command: "cd n8 && git status", refused: unread},
 		// The variables a script a shell runs gets from env, and from the script that starts it, and those set before its call however they change after.
 		{command: "env GIT_DIR=" + up + "/.git sh -c 'git -C a/b/c status'", refused: pointed},
 		{command: "sh -c 'export GIT_DIR=" + main + "/.git; sh -c \"git status\"'", refused: pointed},

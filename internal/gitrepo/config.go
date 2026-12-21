@@ -146,11 +146,13 @@ func configValue(raw string) string {
 	return strings.TrimSpace(b.String())
 }
 
-// ConfiguredWorkTrees are the working trees the repository in gitDir names for git to take in place of the one it finds: core.worktree, read relative to gitDir, from its config, unless gitDir is a linked worktree's, and from its config.worktree. git reads neither from an included file. common, when set, is a GIT_COMMON_DIR, whose config git reads in place of the repository's own.
-func ConfiguredWorkTrees(gitDir, common string) []string {
+// ConfiguredWorkTrees are the working trees the repository in gitDir names for git to take in place of the one it finds: core.worktree, read relative to gitDir, from its config, unless gitDir is a linked worktree's, and from its config.worktree. git reads neither from an included file. common, when set, is a GIT_COMMON_DIR, whose config git reads in place of the repository's own. It is false when it can't read them all: a config file it reads is longer than MaxConfigBytes.
+func ConfiguredWorkTrees(gitDir, common string) ([]string, bool) {
 	var out []string
+	complete := true
 	add := func(file string) {
-		entries, _ := ConfigEntries(file)
+		entries, ok := ConfigEntries(file)
+		complete = complete && ok
 		for _, e := range entries {
 			if e.Key == "core.worktree" && e.Value != "" {
 				out = append(out, fspath.Abs(gitDir, e.Value))
@@ -164,5 +166,5 @@ func ConfiguredWorkTrees(gitDir, common string) []string {
 		add(filepath.Join(gitDir, "config"))
 	}
 	add(filepath.Join(gitDir, "config.worktree"))
-	return out
+	return out, complete
 }

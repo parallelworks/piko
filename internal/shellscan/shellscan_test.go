@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/gitrepo"
 )
 
 // isolate keeps what Read takes from the process environment out of the result: the git variables a call would inherit, CDPATH, OLDPWD and the home a bare cd goes to.
@@ -248,6 +249,25 @@ func TestReadCapsGitPaths(t *testing.T) {
 	t.Setenv("GIT_DIR", long)
 	if got := Read("git status", wd, nil); got.Opaque != "a path it points git at is longer than piko reads" {
 		t.Errorf("an inherited GIT_DIR %d bytes long: opaque %q", len(long), got.Opaque)
+	}
+}
+
+// git reads a config longer than gitrepo.MaxConfigBytes whole, so a core.worktree past what piko reads of it could put git's working tree anywhere: a git call that uses the repository is opaque.
+func TestReadOpaqueWithALongConfig(t *testing.T) {
+	isolate(t)
+	wd := fspath.Canonicalize(t.TempDir())
+	gitRepository(t, filepath.Join(wd, "n", ".git"))
+	config := "[x]\n" + strings.Repeat("\ty = "+strings.Repeat("z", 60)+"\n", gitrepo.MaxConfigBytes/66+1) + "[core]\n\tworktree = " + t.TempDir() + "\n"
+	if err := os.WriteFile(filepath.Join(wd, "n", ".git", "config"), []byte(config), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range []string{"git -C n status", "git -C n checkout -- .", "cd n && git status", "GIT_DIR=n/.git git status"} {
+		if got := Read(command, wd, nil); got.Opaque != "a repository's config is longer than piko reads" {
+			t.Errorf("Read(%q): opaque %q", command, got.Opaque)
+		}
+	}
+	if got := Read("git status", wd, nil); got.Opaque != "" {
+		t.Errorf("a git call that doesn't use the repository: opaque %q", got.Opaque)
 	}
 }
 

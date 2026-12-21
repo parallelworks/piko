@@ -389,15 +389,19 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 		return f
 	}
 	// configured keeps what gitrepo.ConfiguredWorkTrees read for each git and common directory, as found does.
-	configured := map[[2]string][]string{}
-	configuredWorkTrees := func(gitDir, common string) []string {
+	type workTrees struct {
+		dirs     []string
+		complete bool
+	}
+	configured := map[[2]string]workTrees{}
+	configuredWorkTrees := func(gitDir, common string) ([]string, bool) {
 		key := [2]string{gitDir, common}
-		dirs, ok := configured[key]
+		w, ok := configured[key]
 		if !ok {
-			dirs = gitrepo.ConfiguredWorkTrees(gitDir, common)
-			configured[key] = dirs
+			w.dirs, w.complete = gitrepo.ConfiguredWorkTrees(gitDir, common)
+			configured[key] = w
 		}
-		return dirs
+		return w.dirs, w.complete
 	}
 	// walks keeps what fspath.Walk read for each directory and path, and walked counts the parts of those it read, which cost a lookup each.
 	walks := map[[2]string]string{}
@@ -538,7 +542,11 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 					}
 				}
 				for _, repo := range repos {
-					for _, dir := range configuredWorkTrees(repo, commonFrom(base)) {
+					dirs, complete := configuredWorkTrees(repo, commonFrom(base))
+					if !complete {
+						opaque("a repository's config is longer than piko reads")
+					}
+					for _, dir := range dirs {
 						roots = append(roots, dir)
 						addGitDir(dir)
 					}
