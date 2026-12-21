@@ -1007,13 +1007,6 @@ func (a *Agent) resumeSubagentBlocking(ctx context.Context, req SubagentRequest)
 		}
 		return "", fmt.Errorf("no live subagent %q; live ids: %s", req.ID, strings.Join(live, ", "))
 	}
-	// A child on Claude Code asked for Claude Code's default runs on the model it recommends, which a child spawned on the default was already named; when Claude Code can't say, it keeps its model.
-	if req.Model == claudeCodeDefaultModel && runsOnClaudeCode(child.Model()) {
-		req.Model = child.claudeModels.recommendedFor(ctx, child.currentClient(), child.ClaudeAccount())
-	}
-	if err := refuseClaudeCodeDefault(req.Model, child.Model()); err != nil {
-		return "", err
-	}
 
 	// A follow-up to a child that is mid-task is course correction, not a new
 	// turn: it injects at the child's next model-call boundary and this call
@@ -1023,6 +1016,13 @@ func (a *Agent) resumeSubagentBlocking(ctx context.Context, req SubagentRequest)
 		if _, delivered := root.directSubagent(child, req.ID, userNote{text: mainAuthoredPrompt(directionFromMainMarker, req), remote: req.remote}); delivered {
 			return fmt.Sprintf("Subagent %s is mid-task; your message was delivered as course correction at its next step (if its turn finishes first, it leads off the follow-up turn instead). Its result still arrives via the original call (or as a background completion).", req.ID), nil
 		}
+	}
+	// A child on Claude Code asked for Claude Code's default runs on the model it recommends, which a child spawned on the default was already named; when Claude Code can't say, it keeps its model.
+	if req.Model == claudeCodeDefaultModel && runsOnClaudeCode(child.Model()) {
+		req.Model = child.claudeModels.recommendedFor(ctx, child.currentClient(), child.ClaudeAccount())
+	}
+	if err := refuseClaudeCodeDefault(req.Model, child.Model()); err != nil {
+		return "", err
 	}
 
 	// Nested resumers ride the parent's slot for the same reason spawns do

@@ -52,9 +52,11 @@ func (c *claudeModelCache) forAccount(account string) *claudeModelCache {
 	}
 	return c.accounts[account]
 }
+
+// loadConfig lists the models a session can switch to, which leaves out Claude Code's default; the cache keeps it for its effort levels.
 func (c *claudeModelCache) loadConfig(ctx context.Context, refresh bool, cfg claudecode.Config) ([]parallelworks.ModelEntry, error) {
 	models, _, err := c.load(ctx, refresh, cfg)
-	return models, err
+	return slices.DeleteFunc(models, func(model parallelworks.ModelEntry) bool { return model.ID == claudeCodeDefaultModel }), err
 }
 
 func (c *claudeModelCache) load(ctx context.Context, refresh bool, cfg claudecode.Config) ([]parallelworks.ModelEntry, string, error) {
@@ -84,9 +86,6 @@ func (c *claudeModelCache) load(ctx context.Context, refresh bool, cfg claudecod
 	if err == nil {
 		fetch.models = make([]parallelworks.ModelEntry, 0, len(catalog))
 		for _, model := range catalog {
-			if model.Value == "default" {
-				continue
-			}
 			fetch.models = append(fetch.models, parallelworks.ModelEntry{ID: serverapi.ClaudeModelPrefix + model.Value, Name: new(cmp.Or(model.DisplayName, model.Value)), OwnedBy: "Claude subscription", ProviderName: new("Claude subscription"), Object: "model", ToolCallingMode: "native", ReasoningEfforts: model.SupportedEffortLevels})
 		}
 		names, fetch.recommended = claudeModelNames(catalog), claudeRecommendedModel(catalog)

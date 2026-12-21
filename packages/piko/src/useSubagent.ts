@@ -27,7 +27,7 @@ import {
   withdrawalOutcome,
 } from './useConversation'
 import { canTakeBack, usePwCodeTranscript } from './useTranscript'
-import { modelLabel } from './models'
+import { modelLabel, unlistedModelName } from './models'
 import { sessionDraftKey, workingActivity } from './sessionScreen'
 import { pasteRefs } from './sessionsApi'
 import type { PwCodeImageRef, PwCodeSubagentUsage } from './types'
@@ -383,7 +383,10 @@ export function usePwCodeSubagent({
     /** The model it runs on; empty until it is read, or when it names none. */
     model,
     /** That model's name as the session gives it, or its id without the provider. */
-    modelLabel: modelLabel(model, modelNames?.[model]),
+    modelLabel: modelLabel(
+      model,
+      modelNames?.[model] ?? unlistedModelName(model, t)
+    ),
     transcript,
     ...messages,
     /** The reply being written as of the last frame, for `SessionView`'s `streamingStore`. */

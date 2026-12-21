@@ -122,7 +122,7 @@ func TestReviewersAndHookAgentsOnClaudeCodesDefaultLookItUpInTheSessionsCatalog(
 	require.Equal(t, string(before), string(after), "a reviewer or hook agent asked Claude Code for its models again")
 }
 
-func TestResumingASubagentWithClaudeCodesDefaultKeepsTheModelItWasNamed(t *testing.T) {
+func TestResumingASubagentWithClaudeCodesDefaultIsRefusedOnlyOffClaudeCode(t *testing.T) {
 	root := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass})
 	epoch := root.currentSubagentEpoch()
 	claude := root.newChildAgent(root, childSpec{taskId: "task-1", model: "claude-code/opus", workspace: root.workspace, mode: permissions.ModeReadOnly})
@@ -134,12 +134,18 @@ func TestResumingASubagentWithClaudeCodesDefaultKeepsTheModelItWasNamed(t *testi
 	cancel()
 
 	_, err := root.resumeSubagentBlocking(stopped, SubagentRequest{ID: "task-1", Prompt: "go on", Resume: true, Model: claudeCodeDefaultModel})
-	require.ErrorIs(t, err, context.Canceled, "a resume asking for the default a Claude Code child was spawned on was refused")
-	require.Equal(t, "claude-code/opus", claude.Model())
+	require.ErrorIs(t, err, context.Canceled, "a resume asking a Claude Code child for the default was refused")
 
 	_, err = root.resumeSubagentBlocking(stopped, SubagentRequest{ID: "task-2", Prompt: "go on", Resume: true, Model: claudeCodeDefaultModel})
 	require.ErrorContains(t, err, "Claude Code's default")
 	require.Equal(t, "o:p/native", native.Model())
+
+	// Direction to a child mid-task never changes its model, so the model it names isn't checked.
+	_, release := native.beginTurn()
+	defer release()
+	out, err := root.resumeSubagentBlocking(t.Context(), SubagentRequest{ID: "task-2", Prompt: "focus on the api package", Resume: true, Model: claudeCodeDefaultModel})
+	require.NoError(t, err)
+	require.Contains(t, out, "mid-task")
 }
 
 func TestResumingAClaudeSubagentOnAnotherModelWithClaudeCodesDefaultMovesItToTheRecommendedModel(t *testing.T) {
@@ -204,4 +210,20 @@ func TestAClaudeSessionKeepsDefaultWhileClaudeCodeDoesntNameIt(t *testing.T) {
 	_, err = ls.agent.RunTurn(t.Context(), "run on Claude Code's default")
 	require.NoError(t, err)
 	require.Equal(t, "claude-code/default", ls.agent.Model())
+}
+
+func TestAClaudeSessionKeptOnDefaultRunsTheEffortLevelsDefaultSupports(t *testing.T) {
+	rig := newClientTestRig(t)
+	installClaudeTestBinary(t)
+	t.Setenv("PW_CLAUDE_MODELS_JSON", `[{"value":"default","displayName":"Default (recommended)","supportsEffort":true,"supportedEffortLevels":["low","high"]},{"value":"sonnet","displayName":"Sonnet test"}]`)
+
+	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Backend: backendClaudeCode}, false, false)
+	require.NoError(t, err)
+	require.Equal(t, claudeCodeDefaultModel, ls.agent.Model())
+	require.Equal(t, []string{"low", "high"}, ls.agent.SupportedEfforts())
+	listed, err := ls.agent.LocalModels(t.Context(), false)
+	require.NoError(t, err)
+	for _, model := range listed {
+		require.NotEqual(t, claudeCodeDefaultModel, model.ID, "Claude Code's default is listed as a model")
+	}
 }
