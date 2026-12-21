@@ -654,3 +654,46 @@ func sameCall(a, b GitCall) bool {
 	return a.Dir == b.Dir && a.GitDir == b.GitDir && slices.Equal(a.CommonDirs, b.CommonDirs) && a.Unknown == b.Unknown && a.Computed == b.Computed &&
 		a.Cwd == b.Cwd && slices.Equal(a.Config, b.Config) && a.WorkTree == b.WorkTree && a.IndexFile == b.IndexFile && a.Sub == b.Sub && slices.Equal(a.Args, b.Args)
 }
+
+// A script a cap leaves unread makes the command opaque when its text may run git elsewhere, however it spells git or builds what it runs: past maxShellSources, each of these runs git in the parent folder, and is opaque.
+func TestReadUnreadScriptsThatMayRunGit(t *testing.T) {
+	isolate(t)
+	wd := t.TempDir()
+	var scripts strings.Builder
+	for i := range maxShellSources {
+		fmt.Fprintf(&scripts, "sh -c 'true %d'; ", i)
+	}
+	for _, script := range []string{
+		`g""it --git-dir=../.git rev-parse --absolute-git-dir`,
+		`g""it --work-tree=.. rev-parse --show-toplevel`,
+		`env "GIT_DI""R=../.git" g""it rev-parse --absolute-git-dir`,
+		`y=DIR; export "GIT_$y=../.git"; g""it rev-parse --absolute-git-dir`,
+		`eval "$(printf %s g i t) --git-dir=../.git rev-parse --absolute-git-dir"`,
+		`$(echo g""it) --git-dir=../.git rev-parse --absolute-git-dir`,
+		`f() { "$@"; }; f g""it --git-dir=../.git rev-parse --absolute-git-dir`,
+		`printf -v "GIT_""DIR" %s ../.git; export "GIT_""DIR"; g""it rev-parse --absolute-git-dir`,
+		`x=GIT_; export ${x}DIR=../.git; g""it rev-parse --absolute-git-dir`,
+	} {
+		command := scripts.String() + "sh -c '" + strings.ReplaceAll(script, "'", `'\''`) + "'"
+		if got := Read(command, wd, nil); got.Opaque != scriptsReason {
+			t.Errorf("Read(%q past the cap): opaque %q, want %q", script, got.Opaque, scriptsReason)
+		}
+	}
+	var npm strings.Builder
+	npm.WriteString("git status; ")
+	for i := range maxShellSources + 1 {
+		fmt.Fprintf(&npm, "bash -c 'npm test --prefix p%d'; ", i)
+	}
+	if got := Read(npm.String(), wd, nil); got.Opaque != "" {
+		t.Errorf("17 scripts running npm test: opaque %q", got.Opaque)
+	}
+	for text, want := range map[string]bool{
+		`eval "$x"`: true, `source ./env.sh`: true, `. ./env.sh`: true, `command . ./env.sh`: true, `"$@"`: true, `$*`: true, `${@}`: true,
+		`$cmd --x`: true, "`echo ls` -la": true, `$(echo ls)`: true, `"g"it log`: true, `gi\t log`: true, `cd ..`: true, `make --git-dir=x`: true,
+		`npm test --prefix p1`: false, `make`: false, `ls -la`: false, `cp x .`: false, `echo a.b`: false, `npm run eval-tests`: false,
+	} {
+		if got := mayRunGitElsewhere(text); got != want {
+			t.Errorf("mayRunGitElsewhere(%q) = %v, want %v", text, got, want)
+		}
+	}
+}

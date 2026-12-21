@@ -799,6 +799,25 @@ func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
 			t.Errorf("%q with env %v: refusal %q, want %q", tc.command, tc.env, got, tc.refused)
 		}
 	}
+	// Scripts the cap leaves unread that run git in the main checkout, however they spell git or build what they run.
+	for _, script := range []string{
+		`g""it --git-dir=../../../.git rev-parse --absolute-git-dir`,
+		`g""it --work-tree=../../.. rev-parse --show-toplevel`,
+		`env "GIT_DI""R=../../../.git" g""it rev-parse --absolute-git-dir`,
+		`y=DIR; export "GIT_$y=../../../.git"; g""it rev-parse --absolute-git-dir`,
+		`eval "$(printf %s g i t) --git-dir=../../../.git rev-parse --absolute-git-dir"`,
+		`$(echo g""it) --git-dir=../../../.git rev-parse --absolute-git-dir`,
+		`f() { "$@"; }; f g""it --git-dir=../../../.git rev-parse --absolute-git-dir`,
+		`printf -v "GIT_""DIR" %s ../../../.git; export "GIT_""DIR"; g""it rev-parse --absolute-git-dir`,
+		`x=GIT_; export ${x}DIR=../../../.git; g""it rev-parse --absolute-git-dir`,
+	} {
+		if got := iso.refuseShell(scripts.String()+"sh -c '"+strings.ReplaceAll(script, "'", `'\''`)+"'", nil, wt); !strings.Contains(got, moreScripts) {
+			t.Errorf("%q past the cap: refusal %q, want %q", script, got, moreScripts)
+		}
+	}
+	if got := iso.refuseShell("git status; "+strings.ReplaceAll(scripts.String(), "true", "npm test --prefix p")+"bash -c 'npm test --prefix p16'", nil, wt); got != "" {
+		t.Errorf("17 scripts running npm test: refusal %q", got)
+	}
 	// A GIT_DIR the shell inherits is read from where the command runs and from the -C directory. Nothing the command does to clear it counts: an unset can be redefined or fail, and the text can't show which env runs.
 	t.Setenv("GIT_DIR", up+"/.git")
 	for _, command := range []string{

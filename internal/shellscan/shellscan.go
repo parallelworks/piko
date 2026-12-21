@@ -291,9 +291,15 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 			opaque("it is longer than piko reads")
 		}
 	}()
-	// dropped takes a script, or a context to read one in, that a cap leaves unread. Only one whose own text says git or may move what it runs elsewhere makes the command opaque, for why.
+	// dropped takes a script, or a context to read one in, that a cap leaves unread. Only one whose own text may run git elsewhere makes the command opaque, for why.
+	elsewhere := map[string]bool{}
 	dropped := func(text, why string) {
-		if MentionsGit(text) || movesWord.MatchString(text) {
+		may, ok := elsewhere[text]
+		if !ok {
+			may = mayRunGitElsewhere(text)
+			elsewhere[text] = may
+		}
+		if may {
 			opaque(why)
 		}
 	}
@@ -915,8 +921,38 @@ var (
 	contextBudgetReason = "its scripts expand to more than piko reads where they run"
 )
 
-// movesWord matches text that may move what it runs, or where git looks, to another directory: a cd, pushd or popd, a -C or --chdir, or a variable git reads for its repository.
-var movesWord = regexp.MustCompile(`(^|[^A-Za-z0-9_.-])(cd|pushd|popd|-C|--chdir)([^A-Za-z0-9_.-]|$)|GIT_(DIR|WORK_TREE|COMMON_DIR|INDEX_FILE)`)
+// mayRunGitElsewhere reports a script, left unread, whose text may run git, or move what it runs elsewhere, unseen: with its quotes and backslashes dropped, which can spell a word in parts as g""it does, it says git, or a word that moves what runs or where git looks; it runs text it builds as it runs, with eval, source or ., or "$@" or $*; or it doesn't spell out the names of the commands it runs.
+func mayRunGitElsewhere(text string) bool {
+	plain := unquoted.Replace(text)
+	if MentionsGit(plain) || movesWord.MatchString(plain) || runsBuiltWord.MatchString(plain) {
+		return true
+	}
+	parsed := commandWords(text)
+	if parsed.opaque != "" || len(parsed.unparsed) > 0 {
+		return true
+	}
+	// A . sources a file where a command's name stands, or after a wrapper such as command.
+	for _, w := range parsed.words {
+		for _, word := range w.call {
+			name := unquoted.Replace(printWord(word))
+			if name == "." {
+				return true
+			}
+			if !gitWrappers[filepath.Base(name)] {
+				break
+			}
+		}
+	}
+	return false
+}
+
+var unquoted = strings.NewReplacer(`"`, "", "'", "", `\`, "")
+
+// movesWord matches text that may move what it runs, or where git looks, to another directory: a cd, pushd or popd, a -C, --chdir, --git-dir or --work-tree, or a variable git reads for its repository.
+var movesWord = regexp.MustCompile(`(^|[^A-Za-z0-9_.-])(cd|pushd|popd|-C|--chdir|--git-dir|--work-tree)([^A-Za-z0-9_.-]|$)|GIT_(DIR|WORK_TREE|COMMON_DIR|INDEX_FILE)`)
+
+// runsBuiltWord matches text that runs words it builds as it runs: eval or source, or "$@", $* and their ${} forms.
+var runsBuiltWord = regexp.MustCompile(`(^|[^A-Za-z0-9_.-])(eval|source)([^A-Za-z0-9_.-]|$)|\$\{?[@*]`)
 
 var gitWord = regexp.MustCompile(`(^|[^A-Za-z0-9_.-])git([^A-Za-z0-9_.-]|$)`)
 
