@@ -262,7 +262,9 @@ func (req *successorRequest) start(ctx context.Context, ln net.Listener, aliases
 		return nil, fmt.Errorf("the client started pid %q", started)
 	}
 	if _, err := req.readLine(successorReady); err != nil {
-		_ = unix.Kill(pid, unix.SIGKILL)
+		if !errors.Is(err, errClientDaemonFailed) {
+			_ = unix.Kill(pid, unix.SIGKILL)
+		}
 		return nil, err
 	}
 	return watchSuccessor(ctx, pid), nil
@@ -374,6 +376,7 @@ func takeOverDaemonWith(ctx context.Context, spawn successorSpawner) error {
 		return err
 	}
 	if _, err := spawn(ctx, exe, process.DaemonEnv(ctx), resp.Header.Get(hostKeyHeader), sockets, announce); err != nil {
+		_, _ = io.WriteString(conn, successorFailed+"\n")
 		return err
 	}
 	if _, err := io.WriteString(conn, successorReady+"\n"); err != nil {
@@ -454,12 +457,17 @@ func (req *successorRequest) hijack() error {
 	return nil
 }
 
+var errClientDaemonFailed = errors.New("the daemon the client started did not start, and the client stopped it")
+
 func (req *successorRequest) readLine(want string) (string, error) {
 	line, err := req.rw.ReadString('\n')
 	if err != nil {
 		return "", fmt.Errorf("the client went away before it said %q: %w", want, err)
 	}
 	word, rest, _ := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
+	if word == successorFailed {
+		return "", errClientDaemonFailed
+	}
 	if word != want {
 		return "", fmt.Errorf("the client said %q, not %q", word, want)
 	}

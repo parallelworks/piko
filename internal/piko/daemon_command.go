@@ -411,8 +411,7 @@ func ensureDaemon(ctx context.Context) error {
 	status, err := DaemonStatus(ctx)
 	if err == nil {
 		if status.Health == serverapi.HealthLoginSessionEnded {
-			moveOffEndedLoginSession(ctx, status)
-			return nil
+			return moveOffEndedLoginSession(ctx, status)
 		}
 		replace, notice := daemonReplacementNeeded(status)
 		if !replace {
@@ -460,17 +459,31 @@ func daemonReplacementNeeded(status *serverapi.Status) (bool, string) {
 	return false, ""
 }
 
-func moveOffEndedLoginSession(ctx context.Context, status *serverapi.Status) {
+func moveOffEndedLoginSession(ctx context.Context, status *serverapi.Status) error {
 	command := host.Current().PikoCommand()
 	if loginSessionEnded() {
 		fmt.Fprintf(os.Stderr, "The piko daemon (pid %d) and this shell have both lost their macOS login session, so neither can look up users, resolve host names or verify certificates. Run `%s` in a new terminal to move the daemon's sessions to a new daemon.\n", status.Pid, command)
-		return
+		return nil
 	}
-	if err := takeOverDaemon(ctx); err != nil {
-		fmt.Fprintf(os.Stderr, "The piko daemon (pid %d) lost the macOS login session it started in, and its sessions could not move to a new daemon: %v. To replace it now, stopping what it runs, use `%s daemon stop`, then `%s`.\n", status.Pid, err, command, command)
-		return
+	err := takeOverDaemon(ctx)
+	if err == nil {
+		fmt.Fprintf(os.Stderr, "Started a new piko daemon: the one before it (pid %d) lost the macOS login session it started in. Each of its sessions moves over once its turn ends.\n", status.Pid)
+		return nil
 	}
-	fmt.Fprintf(os.Stderr, "Started a new piko daemon: the one before it (pid %d) lost the macOS login session it started in. Each of its sessions moves over once its turn ends.\n", status.Pid)
+	if now, statusErr := DaemonStatus(ctx); statusErr == nil && now.Pid != status.Pid {
+		fmt.Fprintf(os.Stderr, "The piko daemon (pid %d) lost the macOS login session it started in; a new daemon (pid %d) serves this computer now, and each of the old one's sessions moves to it once its turn ends.\n", status.Pid, now.Pid)
+		return nil
+	}
+	if !status.Busy {
+		fmt.Fprintf(os.Stderr, "Restarting the piko daemon (pid %d): the macOS login session it started in ended, so it could no longer look up users, resolve host names or verify certificates.\n", status.Pid)
+		if _, err := shutdownDaemon(ctx); err != nil {
+			return err
+		}
+		_, err := StartDaemon(ctx)
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "The piko daemon (pid %d) lost the macOS login session it started in, and its sessions could not move to a new daemon: %v. To replace it now, stopping what it runs, use `%s daemon stop`, then `%s`.\n", status.Pid, err, command, command)
+	return nil
 }
 
 func newDaemonStatusCmd() *cobra.Command {

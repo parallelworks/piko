@@ -988,6 +988,7 @@ const (
 	successorSend     = "send"
 	successorStarted  = "started"
 	successorReady    = "ready"
+	successorFailed   = "failed"
 	successorTookOver = "ok"
 )
 

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"runtime"
 	"testing"
 	"time"
 
@@ -73,18 +74,23 @@ func TestDaemonStopsTheDaemonAClientStartedWhenTheClientGoesAway(t *testing.T) {
 	s, _, served := serveUpdatableDaemon(t, t.Context())
 
 	var started *exec.Cmd
-	err := takeOverDaemonWith(t.Context(), func(ctx context.Context, _ string, _ []string, _ string, _ []*os.File, announce func(int) error) (<-chan error, error) {
-		started = exec.CommandContext(context.WithoutCancel(ctx), "sleep", "60")
-		if err := started.Start(); err != nil {
-			return nil, err
-		}
-		t.Cleanup(func() { _ = started.Process.Kill() })
-		if err := announce(started.Process.Pid); err != nil {
-			return nil, err
-		}
-		return nil, errors.New("the client went away before its daemon was ready")
-	})
-	require.Error(t, err)
+	clientGone := make(chan struct{})
+	go func() {
+		defer close(clientGone)
+		_ = takeOverDaemonWith(t.Context(), func(ctx context.Context, _ string, _ []string, _ string, _ []*os.File, announce func(int) error) (<-chan error, error) {
+			var err error
+			if started, err = startStandInDaemon(t, ctx); err != nil {
+				return nil, err
+			}
+			if err := announce(started.Process.Pid); err != nil {
+				return nil, err
+			}
+			runtime.Goexit()
+			return nil, nil
+		})
+	}()
+	<-clientGone
+	require.NotNil(t, started)
 
 	exited := make(chan struct{})
 	go func() { _ = started.Wait(); close(exited) }()
@@ -100,6 +106,75 @@ func TestDaemonStopsTheDaemonAClientStartedWhenTheClientGoesAway(t *testing.T) {
 	require.Equal(t, os.Getpid(), status.Pid)
 	require.Equal(t, serverapi.HealthLoginSessionEnded, status.Health)
 	stopServedDaemon(t, served)
+}
+
+func TestDaemonLeavesAPidAloneOnceTheClientStoppedItsDaemon(t *testing.T) {
+	setTestHome(t)
+	setShortStateDir(t)
+	stubLoginSessionEnded(t, true)
+	s, _, served := serveUpdatableDaemon(t, t.Context())
+
+	var started *exec.Cmd
+	err := takeOverDaemonWith(t.Context(), func(ctx context.Context, _ string, _ []string, _ string, _ []*os.File, announce func(int) error) (<-chan error, error) {
+		var err error
+		if started, err = startStandInDaemon(t, ctx); err != nil {
+			return nil, err
+		}
+		if err := announce(started.Process.Pid); err != nil {
+			return nil, err
+		}
+		return nil, errors.New("the daemon did not start")
+	})
+	require.Error(t, err)
+
+	testwait.Within(t, 5*time.Second, "the old daemon to take handoffs again", func() bool { return !s.handingOver.Load() })
+	require.True(t, process.Alive(started.Process.Pid), "the client already stopped and reaped its daemon, so its pid may be another process's by now")
+	stopServedDaemon(t, served)
+}
+
+func startStandInDaemon(t *testing.T, ctx context.Context) (*exec.Cmd, error) {
+	cmd := exec.CommandContext(context.WithoutCancel(ctx), "sleep", "60")
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	return cmd, nil
+}
+
+func TestClientWhoseHandoffFailsReplacesTheDaemonOnlyWhenIdle(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		status   serverapi.Status
+		replaced bool
+	}{
+		{name: "idle", status: serverapi.Status{Pid: os.Getpid()}, replaced: true},
+		{name: "busy", status: serverapi.Status{Pid: os.Getpid(), Busy: true}},
+		{name: "already moved by another client", status: serverapi.Status{Pid: 42}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setTestHome(t)
+			setShortStateDir(t)
+			stubLoginSessionEnded(t, false)
+			_, _, served := serveUpdatableDaemon(t, t.Context())
+			tc.status.Health = serverapi.HealthLoginSessionEnded
+
+			require.NoError(t, moveOffEndedLoginSession(t.Context(), &tc.status))
+			if !tc.replaced {
+				status, err := DaemonStatus(t.Context())
+				require.NoError(t, err)
+				require.Equal(t, os.Getpid(), status.Pid)
+				stopServedDaemon(t, served)
+				return
+			}
+			awaitServed(t, served, "the idle daemon was left running")
+			status, err := DaemonStatus(t.Context())
+			require.NoError(t, err)
+			require.NotEqual(t, os.Getpid(), status.Pid)
+		})
+	}
 }
 
 func TestDaemonRefusesASuccessorLackingABackendItsSessionsUse(t *testing.T) {

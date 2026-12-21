@@ -52,7 +52,7 @@ func TestShellWithoutALoginSessionDoesNotStartTheNewDaemon(t *testing.T) {
 	setShortStateDir(t)
 	stubLoginSessionEnded(t, true)
 	printed := capturePipe(t, &os.Stderr, func() {
-		moveOffEndedLoginSession(t.Context(), &serverapi.Status{Pid: 42, Health: serverapi.HealthLoginSessionEnded})
+		require.NoError(t, moveOffEndedLoginSession(t.Context(), &serverapi.Status{Pid: 42, Health: serverapi.HealthLoginSessionEnded}))
 	})
 	require.Contains(t, printed, "this shell have both lost their macOS login session")
 	require.Contains(t, printed, "in a new terminal")
