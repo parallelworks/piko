@@ -254,7 +254,7 @@ func runsPwSession(words []string) bool {
 		switch {
 		case pwWord(word):
 		// With pw as the program, piko is one of pw's arguments, which pw's case reads (a pw elsewhere, as in env -u pw, may be an option's value).
-		// A folder or package git, make, go or pnpm only reads runs nothing either, when that program comes first by name; any other piko counts.
+		// A folder or package the program only reads runs nothing either; any other piko counts.
 		case namesPiko(word) && !pwWord(words[0]) && !pikoOperand(words, i):
 			// The piko link beside pw runs pw piko, or pw itself when its arguments start with piko or code, which open a session too.
 			args = append([]string{"piko"}, args...)
@@ -296,7 +296,7 @@ func runsShellLine(value string) bool {
 	return ok && opensLocalSession(line) != ""
 }
 
-// pikoOperand reports words[i] as a folder or package its program only reads: git's or make's -C, a package go builds, tests, vets, lists or installs, or the packages pnpm's --filter selects and the folder its --dir names, before its command. The program must be words[0] by bare name, as the read-only check trusts only such a name.
+// pikoOperand reports words[i] as a folder or package its program only reads. The program must be words[0] by bare name, as the read-only check trusts only such a name.
 func pikoOperand(words []string, i int) bool {
 	switch words[0] {
 	case "git":
@@ -309,6 +309,9 @@ func pikoOperand(words []string, i int) bool {
 		return dirOption(words, i, []string{"-C", "--directory"}, []string{"-C", "--directory="}, makeSwitch, true)
 	case "go":
 		return goPackage(words, i)
+	case "npm":
+		return (i == 2 || i == 3 && words[2] == "--json") &&
+			slices.Contains([]string{"view", "info", "show", "v"}, words[1]) && npmPackageName.MatchString(words[i])
 	case "pnpm":
 		// After its command, pnpm runs a word it doesn't know as a program and hands the rest to the script it runs.
 		return dirOption(words, i, []string{"-F", "--filter", "--filter-prod", "-C", "--dir"}, []string{"--filter=", "--filter-prod=", "--dir="}, func(w string) bool { return slices.Contains(pnpmSwitches, w) }, false)
@@ -323,6 +326,8 @@ var (
 	makeSwitches = []string{"-B", "-d", "-e", "-i", "-k", "-n", "-p", "-q", "-r", "-R", "-s", "-S", "-t", "-v", "-w", "-L", "--always-make", "--environment-overrides", "--ignore-errors", "--keep-going", "--just-print", "--dry-run", "--recon", "--print-data-base", "--question", "--no-builtin-rules", "--no-builtin-variables", "--silent", "--quiet", "--no-silent", "--stop", "--no-keep-going", "--touch", "--trace", "--print-directory", "--no-print-directory", "--warn-undefined-variables", "--check-symlink-times"}
 	// goSwitches are the flags of go build, test, vet, list and install that take no value, without their dash.
 	goSwitches = []string{"a", "n", "x", "v", "race", "msan", "asan", "cover", "work", "trimpath", "linkshared", "modcacherw", "json", "c", "failfast", "fullpath", "short", "benchmem", "m", "u", "e", "deps", "test", "find", "export", "compiled", "retracted", "versions"}
+	// Only a registry name, not a path or an option such as --git=piko, is a package operand here.
+	npmPackageName = regexp.MustCompile(`^(?:@[a-zA-Z0-9][a-zA-Z0-9._-]*/)?[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
 	// pnpmSwitches are pnpm's options before its command that take no value; -s stands for --reporter=silent.
 	pnpmSwitches = []string{"-r", "--recursive", "-w", "--workspace-root", "-s", "--silent", "--aggregate-output", "--include-workspace-root"}
 )
