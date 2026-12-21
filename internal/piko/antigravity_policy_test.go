@@ -76,6 +76,22 @@ func TestLocalAntigravityOptOutCannotBeOverriddenByWorkspaceSettings(t *testing.
 	require.False(t, status.AntigravityAllowed)
 }
 
+func TestRememberedAntigravityBackendGivesWayWhileTurnedOff(t *testing.T) {
+	installAgyTestBinary(t, fakeagy.Script{})
+	rig := newClientTestRig(t)
+	require.NoError(t, settings.SaveCodeModel("o:p/m"))
+	require.NoError(t, settings.SaveCodeAntigravityModel(antigravityTestModel))
+
+	session, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws}, false, false)
+	require.NoError(t, err)
+	require.Equal(t, antigravityTestModel, session.agent.Model())
+
+	rig.antigravityDisabled.Store(true)
+	session, err = rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws}, false, false)
+	require.NoError(t, err)
+	require.Equal(t, "o:p/m", session.agent.Model(), "a new session started on Antigravity while the organization turned it off")
+}
+
 func TestAntigravityPolicyLookupFailsClosed(t *testing.T) {
 	setTestHome(t)
 	require.Error(t, requireAntigravityPolicy(t.Context(), nil))
