@@ -222,9 +222,29 @@ func TestReadGitPathsAreBounded(t *testing.T) {
 	for i := range 16 {
 		fmt.Fprintf(&climbing, "GIT_INDEX_FILE=%si%02d git status; ", strings.Repeat("a/../", (maxGitPathBytes-3)/5), i)
 	}
+	// w's config sets core.worktree 16 times, each climbing with .. through a folder that exists, as long as git takes.
+	gitRepository(t, filepath.Join(wd, "w", ".git"))
+	if err := os.MkdirAll(filepath.Join(wd, "w", ".git", "a"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var walked, worktrees strings.Builder
+	walked.WriteString("[core]\n")
+	for i := range 16 {
+		fmt.Fprintf(&walked, "\tworktree = %st%d\n", strings.Repeat("a/../", (maxGitPathBytes-4)/5), i)
+	}
+	if err := os.WriteFile(filepath.Join(wd, "w", ".git", "config"), []byte(walked.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 300 {
+		if err := os.MkdirAll(filepath.Join(wd, "w", strconv.Itoa(i)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(&worktrees, "git -C w/%d status; ", i)
+	}
 	start := time.Now()
 	for _, c := range []struct{ name, command, dir string }{
 		{"300 git calls in a repository with a 1 MB config", configured.String(), wd},
+		{"300 git calls in a repository whose core.worktree values climb with .. 4 KB long", worktrees.String(), wd},
 		{"GIT_INDEX_FILE values climbing with .. 4 KB long", climbing.String(), deep},
 		{"a GIT_INDEX_FILE value climbing with .. 50 KB long", "GIT_INDEX_FILE=" + strings.Repeat("a/../", 10000) + "i git status", deep},
 	} {
