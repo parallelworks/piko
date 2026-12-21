@@ -35,9 +35,12 @@ type GitCall struct {
 	realCwd string
 	// gitDirValue and workTreeValue are what --git-dir, --work-tree, GIT_DIR or GIT_WORK_TREE give, as written.
 	gitDirValue, workTreeValue string
+	// pastPathMax is set when a -C value is longer than maxGitPathBytes, which realCwd then doesn't follow.
+	pastPathMax bool
 }
 
-func gitCallFrom(args []string, pwd string) GitCall {
+// gitCallFrom reads a git call's arguments run from pwd, following each -C through links with walk.
+func gitCallFrom(args []string, pwd string, walk func(dir, p string) string) GitCall {
 	var call GitCall
 	dir, gitDir, workTree := pwd, "", ""
 	real := fspath.CanonicalizeAncestor(pwd)
@@ -62,7 +65,10 @@ func gitCallFrom(args []string, pwd string) GitCall {
 		}
 		switch name {
 		case "-C":
-			dir, real = fspath.Abs(dir, value), fspath.Walk(real, value)
+			call.pastPathMax = call.pastPathMax || len(value) > maxGitPathBytes
+			if dir = fspath.Abs(dir, value); !call.pastPathMax {
+				real = walk(real, value)
+			}
 			call.Dir = dir
 		case "--git-dir":
 			gitDir = value

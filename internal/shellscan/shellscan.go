@@ -49,6 +49,10 @@ const (
 	maxScriptEnvBytes = 1 << 20
 	// maxContextBytes caps what the readings of scripts in their calls' contexts expand to, all together, apart from maxExpandedBytes.
 	maxContextBytes = 4 << 20
+	// maxGitPathBytes caps a path a git call is pointed at: PATH_MAX on Linux, and more than macOS takes, so git can't use a longer one either.
+	maxGitPathBytes = 4096
+	// maxWalkedParts caps the parts of the paths git is pointed at that one command's reading follows through links, a lookup each.
+	maxWalkedParts = 1 << 16
 )
 
 var (
@@ -384,6 +388,33 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 		}
 		return f
 	}
+	// configured keeps what gitrepo.ConfiguredWorkTrees read for each git and common directory, as found does.
+	configured := map[[2]string][]string{}
+	configuredWorkTrees := func(gitDir, common string) []string {
+		key := [2]string{gitDir, common}
+		dirs, ok := configured[key]
+		if !ok {
+			dirs = gitrepo.ConfiguredWorkTrees(gitDir, common)
+			configured[key] = dirs
+		}
+		return dirs
+	}
+	// walks keeps what fspath.Walk read for each directory and path, and walked counts the parts of those it read, which cost a lookup each.
+	walks := map[[2]string]string{}
+	walked := 0
+	walk := func(dir, p string) string {
+		key := [2]string{dir, p}
+		if w, ok := walks[key]; ok {
+			return w
+		}
+		if walked += strings.Count(filepath.ToSlash(p), "/") + 1; walked > maxWalkedParts {
+			opaque("the paths it points git at are longer than piko reads")
+			return fspath.Abs(dir, p)
+		}
+		w := fspath.Walk(dir, p)
+		walks[key] = w
+		return w
+	}
 	// readGit reads where a git call with these arguments points git, with the variables its prefix or a wrapper such as env set for it; unknown is set when the wrapper moves it or fills its arguments in as it runs.
 	readGit := func(args, assigned []string, unknown bool) {
 		first := len(read.GitDirs)
@@ -399,7 +430,7 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 				read.GitDirs = append(read.GitDirs, fspath.Abs(pwd, v))
 			}
 		}
-		call := gitCallFrom(args, pwd)
+		call := gitCallFrom(args, pwd, walk)
 		call.Unknown = unknown
 		// set is what the command gives name for this call: the Bash tool's env, an assignment, its prefix or a wrapper, the last winning.
 		set := func(name string) string {
@@ -437,6 +468,16 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 				read.GitDirs = append(read.GitDirs, dir)
 			}
 		}
+		// GitDirs reads each of these where git does, set by the command or inherited from the shell.
+		inherited := func(name string) string { return vars.Environ.Get(name).String() }
+		gitDirValue, workTreeValue := cmp.Or(call.gitDirValue, inherited("GIT_DIR")), cmp.Or(call.workTreeValue, inherited("GIT_WORK_TREE"))
+		common := set("GIT_COMMON_DIR")
+		seenCommon, index := cmp.Or(common, inherited("GIT_COMMON_DIR")), cmp.Or(call.IndexFile, inherited("GIT_INDEX_FILE"))
+		if call.pastPathMax || slices.ContainsFunc([]string{gitDirValue, workTreeValue, seenCommon, index}, func(v string) bool { return len(v) > maxGitPathBytes }) {
+			opaque("a path it points git at is longer than piko reads")
+			read.GitCalls = append(read.GitCalls, call)
+			return
+		}
 		// bases are where git starts, as written and as the filesystem reads it through links.
 		bases := []string{call.Cwd}
 		if call.realCwd != call.Cwd {
@@ -454,26 +495,25 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 						out = append(out, p)
 					}
 				}
-				if p := fspath.Walk(base, v); strings.Contains(v, "..") && !slices.Contains(out, p) {
+				if !strings.Contains(v, "..") {
+					continue
+				}
+				if p := walk(base, v); !slices.Contains(out, p) {
 					out = append(out, p)
 				}
 			}
 			return out
 		}
-		// GitDirs reads each of these where git does, set by the command or inherited from the shell.
-		inherited := func(name string) string { return vars.Environ.Get(name).String() }
 		var gitDirs, workTrees []string
-		if v := cmp.Or(call.gitDirValue, inherited("GIT_DIR")); v != "" {
-			gitDirs = resolved(v)
+		if gitDirValue != "" {
+			gitDirs = resolved(gitDirValue)
 		}
-		if v := cmp.Or(call.workTreeValue, inherited("GIT_WORK_TREE")); v != "" {
-			workTrees = resolved(v)
+		if workTreeValue != "" {
+			workTrees = resolved(workTreeValue)
 		}
 		for _, dir := range slices.Concat(gitDirs, workTrees) {
 			addGitDir(dir)
 		}
-		common := set("GIT_COMMON_DIR")
-		seenCommon, index := cmp.Or(common, inherited("GIT_COMMON_DIR")), cmp.Or(call.IndexFile, inherited("GIT_INDEX_FILE"))
 		// commonFrom is the GIT_COMMON_DIR git sees, read from where it starts.
 		commonFrom := func(base string) string {
 			if seenCommon == "" {
@@ -498,7 +538,7 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 					}
 				}
 				for _, repo := range repos {
-					for _, dir := range gitrepo.ConfiguredWorkTrees(repo, commonFrom(base)) {
+					for _, dir := range configuredWorkTrees(repo, commonFrom(base)) {
 						roots = append(roots, dir)
 						addGitDir(dir)
 					}
@@ -523,7 +563,7 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 					}
 					addGitDir(dir)
 					if strings.Contains(v, "..") {
-						addGitDir(fspath.Walk(root, v))
+						addGitDir(walk(root, v))
 					}
 				}
 			}

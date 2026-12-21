@@ -171,6 +171,86 @@ func TestReadContextsAreBounded(t *testing.T) {
 	}
 }
 
+// A repository's config is read once for all the git calls that find it, and a path git is pointed at is followed through links one part at a time, from the real path the parts before it led to.
+func TestReadGitPathsAreBounded(t *testing.T) {
+	isolate(t)
+	wd := fspath.Canonicalize(t.TempDir())
+	// r's config and config.worktree are just under gitrepo.MaxConfigBytes.
+	gitRepository(t, filepath.Join(wd, "r", ".git"))
+	config := "[core]\n" + strings.Repeat("\tx = "+strings.Repeat("y", 60)+"\n", (1<<20-100)/66)
+	for _, name := range []string{"config", "config.worktree"} {
+		if err := os.WriteFile(filepath.Join(wd, "r", ".git", name), []byte(config), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var configured strings.Builder
+	for i := range 300 {
+		if err := os.MkdirAll(filepath.Join(wd, "r", fmt.Sprint(i)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(&configured, "git -C r/%d status; ", i)
+	}
+	// Run 40 folders deep, GIT_INDEX_FILE values that climb with .. as long as git takes, a different one for each call.
+	deep := filepath.Join(wd, strings.Repeat("d/", 40))
+	if err := os.MkdirAll(deep, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var climbing strings.Builder
+	for i := range 16 {
+		fmt.Fprintf(&climbing, "GIT_INDEX_FILE=%si%02d git status; ", strings.Repeat("a/../", (maxGitPathBytes-3)/5), i)
+	}
+	start := time.Now()
+	for _, c := range []struct{ name, command, dir string }{
+		{"300 git calls in a repository with a 1 MB config", configured.String(), wd},
+		{"GIT_INDEX_FILE values climbing with .. 4 KB long", climbing.String(), deep},
+		{"a GIT_INDEX_FILE value climbing with .. 50 KB long", "GIT_INDEX_FILE=" + strings.Repeat("a/../", 10000) + "i git status", deep},
+	} {
+		if alloc := allocated(func() { Read(c.command, c.dir, nil) }); alloc > 512<<20 {
+			t.Errorf("%s allocated %d MiB", c.name, alloc>>20)
+		}
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("took %s", took)
+	}
+}
+
+// git can't use a path longer than maxGitPathBytes, and the reading follows at most maxWalkedParts parts of the paths one command points git at, so a git call given more is opaque.
+func TestReadCapsGitPaths(t *testing.T) {
+	isolate(t)
+	wd := fspath.Canonicalize(t.TempDir())
+	gitRepository(t, filepath.Join(wd, ".git"))
+	long := strings.Repeat("a/../", maxGitPathBytes/5) + "ii"
+	// Each call's GIT_INDEX_FILE is followed from wd, the working tree's root, alone.
+	climb := strings.Repeat("a/../", maxGitPathBytes/5-2)
+	calls := func(from, to int) string {
+		var b strings.Builder
+		for i := from; i < to; i++ {
+			fmt.Fprintf(&b, "GIT_INDEX_FILE=%s%d git status; ", climb, i)
+		}
+		return b.String()
+	}
+	within := maxWalkedParts / (strings.Count(climb, "/") + 1)
+	for _, c := range []struct{ command, opaque string }{
+		{"GIT_INDEX_FILE=" + long + " git status", "a path it points git at is longer than piko reads"},
+		{"git -C " + long + " status", "a path it points git at is longer than piko reads"},
+		{"git --git-dir=" + long + " status", "a path it points git at is longer than piko reads"},
+		{"GIT_COMMON_DIR=" + long + " git status", "a path it points git at is longer than piko reads"},
+		{"GIT_INDEX_FILE=" + long[:maxGitPathBytes] + " git status", ""},
+		{calls(0, within), ""},
+		{calls(0, within+1), "the paths it points git at are longer than piko reads"},
+		// A path followed once is read again for free.
+		{calls(0, within) + calls(0, within), ""},
+	} {
+		if got := Read(c.command, wd, nil); got.Opaque != c.opaque {
+			t.Errorf("Read(%.60q): opaque %q, want %q", c.command, got.Opaque, c.opaque)
+		}
+	}
+	t.Setenv("GIT_DIR", long)
+	if got := Read("git status", wd, nil); got.Opaque != "a path it points git at is longer than piko reads" {
+		t.Errorf("an inherited GIT_DIR %d bytes long: opaque %q", len(long), got.Opaque)
+	}
+}
+
 func TestReadGitCalls(t *testing.T) {
 	isolate(t)
 	// git reads the real path, so wd is spelled as it resolves.

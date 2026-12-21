@@ -714,6 +714,8 @@ func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
 		{command: "sh -c 'git status'; " + scripts.String() + "export GIT_DIR=" + main + "/.git; sh -c 'git status'; GIT_DIR=/tmp/x", refused: unread},
 		{command: strings.Repeat("A=1 sh -c 'git status'; ", 3)},
 		{command: scripts.String() + "ls"},
+		// A path longer than git can use.
+		{command: "GIT_INDEX_FILE=" + strings.Repeat("a/../", 10000) + "i git status", refused: unread},
 		// Read from where the command runs as well as from the -C directory, where git reads them, these are refused though git stays in the worktree.
 		{command: "GIT_WORK_TREE=../.. git -C a/b status", refused: pointed},
 		{command: "GIT_DIR=../../.git git -C a/b log", refused: pointed},
