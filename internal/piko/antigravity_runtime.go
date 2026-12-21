@@ -122,6 +122,19 @@ func (a *Agent) closeAntigravity() {
 	}
 }
 
+// stopAntigravity stops the session's agy, keeping its conversations for the next turn to resume.
+func (a *Agent) stopAntigravity() {
+	a.antigravityMu.Lock()
+	rt := a.antigravity
+	a.antigravityMu.Unlock()
+	if rt == nil {
+		return
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	rt.stop()
+}
+
 // antigravityPlan is the Google AI plan agy last reported for this session's account.
 func (a *Agent) antigravityPlan() string {
 	a.antigravityMu.Lock()

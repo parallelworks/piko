@@ -43,6 +43,10 @@ const antigravitySettleTimeout = 30 * time.Second
 func (a *Agent) runAntigravityTurn(ctx context.Context, prompt string, pastes []pasteRecord, emit turnEmitter, images []ImageAttachment) (string, error) {
 	a.promptDropped = prompt != "" || len(images) > 0
 	defer a.engine.ResetSkillAllowedTools()
+	// A subagent stays registered for follow-ups, so its agy stops between turns rather than idling with the session; its next turn resumes the conversation.
+	if a.parentRoot != nil {
+		defer a.stopAntigravity()
+	}
 	if err := antigravity.Installed(""); err != nil {
 		a.discardUnpreparedPrompt(prompt)
 		return "", err
@@ -134,10 +138,6 @@ func (a *Agent) runAntigravityExchange(ctx context.Context, work *turnWork, user
 	}
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	// A subagent stays registered for follow-ups, so its agy stops between turns rather than idling with the session; its next turn resumes the conversation.
-	if a.parentRoot != nil {
-		defer rt.stop()
-	}
 	tools := a.antigravityTools(rt)
 	systemPrompt := a.externalSystemPrompt(ctx)
 	if len(tools) > 0 {
@@ -208,8 +208,7 @@ func (a *Agent) runAntigravityExchange(ctx context.Context, work *turnWork, user
 	if !turn.reportedContext() {
 		a.usage.SetLiveContextEstimate(a.liveContextEstimate(systemPrompt))
 	}
-	missed := turn.missedSteer()
-	clean := err == nil && !cut && resp.StopReason == acp.StopReasonEndTurn && !missed
+	clean := err == nil && !cut && resp.StopReason == acp.StopReasonEndTurn
 	history := nonSystemMessages(a.snapshotMessages())
 	digests := antigravityDigests(history)
 	settleCtx, cancelSettle := context.WithTimeout(context.WithoutCancel(ctx), antigravitySettleTimeout)
@@ -223,8 +222,13 @@ func (a *Agent) runAntigravityExchange(ctx context.Context, work *turnWork, user
 	case acp.StopReasonMaxTurnRequests:
 		emit.notice("\n*Antigravity stopped the turn at its request limit.*\n")
 	}
-	// Past the step limit, the next exchange is the one that reports it. Messages a steer didn't reach agy with are in the conversation, which the next exchange passes on in full, as the turn didn't settle clean.
-	again := stepLimit || missed && !toolEnded
+	// Past the step limit, the next exchange is the one that reports it.
+	again := stepLimit
+	// After settling, as the reminders below, so agy reads what a steer didn't reach it with in its next prompt.
+	if unsteered := turn.takeUnsteered(); len(unsteered) > 0 {
+		a.handOver(unsteered)
+		again = again || !toolEnded
+	}
 	if sentNow {
 		if notes := a.takePendingNotes(); len(notes) > 0 {
 			a.deliverBetweenRequests(notes, emit)
@@ -376,14 +380,16 @@ type antigravityTurn struct {
 	unseen []string
 	// over marks a turn whose prompt returned. An agy that exited can leave updates the connection still hands over, which no longer count.
 	over bool
-	// missed marks a steer that didn't reach agy, whose messages the conversation holds all the same.
-	missed bool
+	// unsteered is what a steer that didn't reach agy took, which the conversation records once the turn settles.
+	unsteered []handover
 }
 
-func (t *antigravityTurn) missedSteer() bool {
+func (t *antigravityTurn) takeUnsteered() []handover {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.missed
+	unsteered := t.unsteered
+	t.unsteered = nil
+	return unsteered
 }
 
 // closeUpdates ends what agy's updates can change, before the turn records what they left.
@@ -806,19 +812,14 @@ func (t *antigravityTurn) finishBatch(reply *antigravityReply, batch []antigravi
 		t.mu.Unlock()
 		todo = t.a.todoReminder(pending...)
 	}
-	handovers := t.steer()
-	t.mu.Lock()
-	reply.reminders = append(reply.reminders, reminders...)
-	reply.todo = todo
-	t.mu.Unlock()
-	t.handOverAfter(reply, handovers)
+	t.afterResults(reply, reminders, todo, t.steer())
 	if todo != "" {
 		reminders = append(slices.Clip(reminders), todo)
 	}
 	return reminders
 }
 
-// steer hands agy what arrived while the reply's calls ran, as the native loop hands it over after a batch, before agy has their last result: agy reads it as the user's message before its next step. Nothing is handed over in a turn that ended or that send now cuts, which hands it over with the next prompt. It returns what it handed over, which the conversation records after the reply's results; a steer that didn't reach agy marks the turn, so the next exchange passes them on.
+// steer hands agy what arrived while the reply's calls ran, as the native loop hands it over after a batch, before agy has their last result: agy reads it as the user's message before its next step. Nothing is handed over in a turn that ended or that send now cuts, which hands it over with the next prompt. It returns what it handed over, which the conversation records after the reply's results; what a steer didn't reach agy with waits for the turn to settle.
 func (t *antigravityTurn) steer() []handover {
 	if t.ctx.Err() != nil || t.toolCtx.Err() != nil || t.a.sendingNow() {
 		return nil
@@ -837,19 +838,24 @@ func (t *antigravityTurn) steer() []handover {
 	}
 	if err != nil {
 		t.mu.Lock()
-		t.missed = true
+		t.unsteered = append(t.unsteered, handovers...)
 		t.mu.Unlock()
+		return nil
 	}
 	return handovers
 }
 
-// handOverAfter records what a steer handed over after the reply's results: once agy reports the last of them, or at once when it already has, as when the turn was stopped while the steer ran.
-func (t *antigravityTurn) handOverAfter(reply *antigravityReply, handovers []handover) {
+// afterResults keeps what the conversation records after the reply's results until agy reports the last of them: the context PostToolBatch hooks added and the TodoWrite nudge, which agy reads with that result, then what a steer handed it. When agy already reported it, as when the turn was stopped meanwhile, agy had the steer's handovers, which join the conversation at once, but never read the result the rest went with: the hooks' context waits for its next prompt, and the nudge, which the conversation then doesn't hold, is due again at the next batch.
+func (t *antigravityTurn) afterResults(reply *antigravityReply, reminders []string, todo string, handovers []handover) {
 	t.mu.Lock()
 	if reply.results < len(reply.calls) {
+		reply.reminders = append(reply.reminders, reminders...)
+		reply.todo = todo
 		reply.handovers = append(reply.handovers, handovers...)
-		handovers = nil
+		t.mu.Unlock()
+		return
 	}
+	t.unseen = append(t.unseen, reminders...)
 	t.mu.Unlock()
 	t.a.handOver(handovers)
 }

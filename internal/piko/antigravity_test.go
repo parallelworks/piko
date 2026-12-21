@@ -993,6 +993,38 @@ func TestAntigravitySubagentRunsInItsOwnFolderUnderTheSession(t *testing.T) {
 	}
 }
 
+func TestAntigravitySubagentKeepsItsAgyThroughItsTurn(t *testing.T) {
+	log := installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{
+		{When: "delegate it", Steps: []fakeagy.Step{
+			{Call: "Task", Args: json.RawMessage(`{"description":"sub","prompt":"the subtask","background":false}`)},
+			{Say: "delegated"},
+		}},
+		{When: "the subtask", Steps: []fakeagy.Step{{Say: "subtask finished"}}},
+	}})
+	rig := newClientTestRig(t)
+	ls := newAntigravitySession(t, rig, "accept-edits")
+	attachTestHooks(t, ls, rig.ws, map[string][]json.RawMessage{"SubagentStop": {printingHook(t, "", `{"decision":"block","reason":"keep going"}`)}})
+	if msg := turnError(runAntigravityTurn(t, ls, "delegate it")); msg != "" {
+		t.Fatalf("turn failed: %s", msg)
+	}
+	entries := agyLog(t, log)
+	prompts := agyTurnPrompts(entries)
+	if len(prompts) < 3 {
+		t.Fatalf("the SubagentStop hook didn't take the subagent's turn up again: %+v", prompts)
+	}
+	if resumed := agyEntries(entries, "session/resume"); len(resumed) != 0 {
+		t.Fatalf("the subagent's agy restarted within its turn: %+v", resumed)
+	}
+	for _, child := range ls.agent.liveSubagents() {
+		child.antigravityMu.Lock()
+		rt := child.antigravity
+		child.antigravityMu.Unlock()
+		if rt != nil && rt.running() {
+			t.Fatal("the subagent's agy kept running after its turn")
+		}
+	}
+}
+
 func TestAntigravityModelsRouteRefusesARemoteCallerWithRemoteStartOff(t *testing.T) {
 	_, srv := newTestServer(t)
 	installAgyTestBinary(t, fakeagy.Script{})
@@ -1256,6 +1288,29 @@ func TestAntigravityTurnAHookEndedDoesntSteer(t *testing.T) {
 	}
 }
 
+func TestAntigravitySteerAgyRefusesReachesItInTheSameConversation(t *testing.T) {
+	script := steeringScript()
+	script.RefuseSteers = true
+	log := installAgyTestBinary(t, script)
+	rig := newClientTestRig(t)
+	ls := newAntigravitySession(t, rig, "bypass-permissions")
+	if msg := turnError(steerDuringTheCall(t, ls, rig.ws, "run it", "also this")); msg != "" {
+		t.Fatalf("turn failed: %s", msg)
+	}
+	prompts := agyTurnPrompts(agyLog(t, log))
+	if len(prompts) != 3 || !prompts[1].Steer || prompts[2].Steer || prompts[2].Session != prompts[0].Session || prompts[2].Prompt != "also this" {
+		t.Fatalf("the refused message didn't follow in the same conversation: %+v", prompts)
+	}
+	messages := nonSystemMessages(ls.agent.snapshotMessages())
+	if roles := messageRoles(messages); !slices.Equal(roles, []string{"user", "assistant", "tool", "assistant", "user", "assistant"}) ||
+		contentText(messages[3].Content) != "unsteered-marker" || contentText(messages[4].Content) != "also this" || contentText(messages[5].Content) != "steered reply" {
+		t.Fatalf("messages = %+v", messages)
+	}
+	if ls.agent.hasPendingNotes() {
+		t.Fatal("the refused message stayed queued")
+	}
+}
+
 func TestAntigravityDefaultModelIsAgysDefault(t *testing.T) {
 	log := installAgyTestBinary(t, fakeagy.Script{})
 	ls := newAntigravitySession(t, newClientTestRig(t), "accept-edits")
@@ -1382,9 +1437,9 @@ func TestAntigravityHandsOverAfterTheResultsAgyReported(t *testing.T) {
 	}
 	answered := ranCall("c1")
 	turn.result("c1", true, "cancelled")
-	turn.handOverAfter(answered, note("after the stop"))
+	turn.afterResults(answered, nil, "", note("after the stop"))
 	waiting := ranCall("c2")
-	turn.handOverAfter(waiting, note("before the result"))
+	turn.afterResults(waiting, nil, "", note("before the result"))
 	turn.result("c2", false, "ran")
 	messages := a.snapshotMessages()
 	if roles := messageRoles(messages); !slices.Equal(roles, []string{"assistant", "tool", "user", "assistant", "tool", "user"}) ||
@@ -1393,6 +1448,41 @@ func TestAntigravityHandsOverAfterTheResultsAgyReported(t *testing.T) {
 	}
 	if !slices.Equal(joined, []string{"after the stop", "before the result"}) {
 		t.Fatalf("joined = %v", joined)
+	}
+}
+
+// agy can report a reply's last result while piko still ends the reply's calls, as when the user stops the turn while a PostToolBatch hook runs; agy never reads what went with that result.
+func TestAntigravityBatchContextAgyNeverReadWaitsForItsNextPrompt(t *testing.T) {
+	rig := newClientTestRig(t)
+	ls := newAntigravitySession(t, rig, "accept-edits")
+	attachTestHooks(t, ls, rig.ws, map[string][]json.RawMessage{"PostToolBatch": {printingHook(t, "", `{"hookSpecificOutput":{"hookEventName":"PostToolBatch","additionalContext":"batch-feedback-marker"}}`)}})
+	a := ls.agent
+	for range todoReminderInterval {
+		a.appendMessage(parallelworks.ChatMessage{Role: "assistant", Content: "working"})
+	}
+	if a.todoReminder() == "" {
+		t.Fatal("no TodoWrite nudge is due")
+	}
+	turn := &antigravityTurn{a: a, rt: &antigravityRuntime{}, ctx: t.Context(), toolCtx: t.Context(), work: &turnWork{}, changed: make(chan struct{}), calls: map[string]*antigravityCall{}}
+	reply := &antigravityReply{}
+	call := &antigravityCall{id: "c1", name: "Bash", args: "{}", claimed: true, batched: true, outcome: &toolCallOutcome{text: "ran"}, reply: reply}
+	reply.calls = []*antigravityCall{call}
+	turn.replies = []*antigravityReply{reply}
+	turn.calls["c1"] = call
+	turn.order = []*antigravityCall{call}
+	turn.result("c1", true, "cancelled")
+	turn.finishBatch(reply, []antigravityFinished{{id: "c1", name: "Bash", outcome: *call.outcome}})
+	if unseen := turn.takeUnseen(); !slices.Equal(unseen, []string{"batch-feedback-marker"}) {
+		t.Fatalf("the hook's context isn't kept for agy's next prompt: %q", unseen)
+	}
+	messages := nonSystemMessages(a.snapshotMessages())
+	if slices.ContainsFunc(messages, func(m parallelworks.ChatMessage) bool {
+		return strings.Contains(contentText(m.Content), "batch-feedback-marker") || m.AdditionalProperties[todoReminderProperty] == true
+	}) {
+		t.Fatalf("the conversation records what agy never read with the result: %+v", messages)
+	}
+	if a.todoReminder() == "" {
+		t.Fatal("the TodoWrite nudge agy never read is no longer due")
 	}
 }
 

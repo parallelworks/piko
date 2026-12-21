@@ -37,6 +37,8 @@ type Script struct {
 	Default []Step `json:"default,omitempty"`
 	// QueueSteers makes a prompt sent during a turn wait for the turn to end and run as a turn of its own, as an agy that doesn't steer would.
 	QueueSteers bool `json:"queueSteers,omitempty"`
+	// RefuseSteers fails a prompt sent during a turn, as an agy that runs one prompt at a time would.
+	RefuseSteers bool `json:"refuseSteers,omitempty"`
 }
 
 type Rule struct {
@@ -344,6 +346,10 @@ func (f *fake) Prompt(ctx context.Context, req acp.PromptRequest) (acp.PromptRes
 	if s == nil {
 		f.mu.Unlock()
 		return acp.PromptResponse{}, acp.NewRequestError(-32002, "Resource not found", nil)
+	}
+	if s.turn != nil && script.RefuseSteers {
+		f.mu.Unlock()
+		return acp.PromptResponse{}, acp.NewInternalError(map[string]string{"error": "a prompt is already running"})
 	}
 	if t := s.turn; t != nil && script.QueueSteers {
 		t.queued = append(t.queued, queuedPrompt{answer: answer, message: last})
