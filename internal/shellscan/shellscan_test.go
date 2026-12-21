@@ -618,6 +618,25 @@ func TestReadGitWhereAWrapperRunsIt(t *testing.T) {
 	}
 }
 
+// A backslash in env -S's string, which GNU and BSD env read as a sequence of their own, such as \_ between words, leaves the command opaque; a -S after env's command is that command's own, which env doesn't split.
+func TestReadEnvSplitStringWithABackslash(t *testing.T) {
+	isolate(t)
+	wd := t.TempDir()
+	for command, opaque := range map[string]bool{
+		`env -S 'git\_-C\_sub\_status'`: true,
+		`env -iS'git\_status'`:          true,
+		`env --split-string 'a\tb'`:     true,
+		"env -S 'git -C sub status'":    false,
+		`env FOO=1 git log -S 'a\_b'`:   false,
+		`env -u X git grep -S 'a\_b'`:   false,
+		`env FOO=1 git log -S'a\_b'`:    false,
+	} {
+		if got := Read(command, wd, nil).Opaque != ""; got != opaque {
+			t.Errorf("Read(%q) opaque %v, want %v", command, got, opaque)
+		}
+	}
+}
+
 // ShellAlias is set when the subcommand is, or may be, an alias the command defines, while one it defines runs a shell command or has its text in a variable: -c, --config-env, GIT_CONFIG_PARAMETERS matched by key, and GIT_CONFIG_KEY_n with a VALUE_n that starts with ! or is only known as the command runs.
 func TestReadShellAliases(t *testing.T) {
 	isolate(t)
@@ -733,6 +752,8 @@ func TestReadScriptsTakeTheirCallsVariables(t *testing.T) {
 		{"env -iS 'git -C sub status'", []string{at("sub")}},
 		{"env --split-string 'git -C sub status'", []string{at("sub")}},
 		{"env --sp='git -C sub status'", []string{at("sub")}},
+		{"env -u X -S 'git -C sub status'", []string{at("sub")}},
+		{"env --un X --split-string 'git -C sub status'", []string{at("sub")}},
 	} {
 		read := Read(c.command, wd, nil)
 		if dirs := slices.Compact(slices.Sorted(slices.Values(read.GitDirs))); len(read.GitCalls) == 0 || !slices.Equal(dirs, slices.Sorted(slices.Values(c.dirs))) {

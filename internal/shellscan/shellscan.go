@@ -717,7 +717,11 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 		if slices.ContainsFunc(args, func(a string) bool { return strings.EqualFold(filepath.Base(a), "zsh") }) {
 			cfg.GlobStar = true
 		}
-		if texts := append(permissions.ShellScripts(args), permissions.HeldScripts(args)...); len(texts) > 0 {
+		held, readable := permissions.HeldScripts(args)
+		if !readable {
+			opaque("env -S's string holds a backslash, which env reads as a sequence of its own, such as \\_ between words")
+		}
+		if texts := append(permissions.ShellScripts(args), held...); len(texts) > 0 {
 			// A script runs where its call does, with the variables set as it runs and the NAME=value words its prefix and a wrapper such as env give it. The wrappers' own words end where the command they run starts, which a shell named as an option's value, as in env -u sh, doesn't.
 			set, env := scriptEnv(assigns)
 			ctx := sourceContext{pwd: pwd, vars: set, env: env, moved: moved, runTime: slices.Clone(callRunTime)}

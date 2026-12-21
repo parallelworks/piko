@@ -763,6 +763,10 @@ func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
 		{command: "env -S 'git -C ../../.. status'", refused: pointed},
 		{command: "env --split-string 'git -C ../../.. status'", refused: pointed},
 		{command: "env --sp='git -C ../../.. status'", refused: pointed},
+		// GNU and BSD env read a backslash in -S's string as a sequence of their own, such as \_ between words.
+		{command: `env -S 'git\_-C\_../../..\_status'`, refused: `env -S's string holds a backslash`},
+		{command: `env '-Sgit\_-C\_../../..\_status'`, refused: `env -S's string holds a backslash`},
+		{command: `env -S 'GIT_DIR=../../../.git\_git status'`, refused: `env -S's string holds a backslash`},
 		// git after a wrapper is read as a git call wherever it stands, as before.
 		{command: "nice rg git -C ../../.. status", refused: pointed},
 		// An alias the command defines, while one it defines runs a shell command, which git runs from its working tree's root.
@@ -873,6 +877,9 @@ func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
 		{command: "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraheader GIT_CONFIG_VALUE_0=\"AUTHORIZATION: bearer $TOKEN\" git fetch"},
 		{command: "GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=\"$(whoami)\" git commit -m x"},
 		{command: "V=1; GIT_CONFIG_VALUE_0=$V; git status"},
+		// -S after env's command is that command's own, here git log's.
+		{command: "env FOO=1 git log -S 'git -C ../../.. status'"},
+		{command: "env -u X git log -S 'git -C ../../.. status'"},
 		{command: "git ls-files | xargs grep -n TODO"},
 		{command: "ls a | xargs -I{} echo {}"},
 		{command: "env -C a/b/c ls"},

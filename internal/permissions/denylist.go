@@ -556,14 +556,14 @@ func heldSources(c shellCall, maybe bool) (out []readSource, unknown bool) {
 	return out, unknown
 }
 
-// HeldScripts are the commands a call holds as text, read from its expanded arguments: an alias's value, a mapfile callback, and the line a wrapper hands a shell or env -S splits.
-func HeldScripts(args []string) []string {
-	held, _ := heldSources(shellCall{words: args, open: make([]bool, len(args))}, false)
-	out := make([]string, 0, len(held))
+// HeldScripts are the commands a call holds as text, read from its expanded arguments: an alias's value, a mapfile callback, and the line a wrapper hands a shell or env -S splits. readable is false when one is read otherwise than the call reads it: an env -S string holding a backslash, which env reads as a sequence of its own, such as \_ between words.
+func HeldScripts(args []string) (scripts []string, readable bool) {
+	held, unknown := heldSources(shellCall{words: args, open: make([]bool, len(args))}, false)
+	scripts = make([]string, 0, len(held))
 	for _, h := range held {
-		out = append(out, h.text)
+		scripts = append(scripts, h.text)
 	}
-	return out
+	return scripts, !unknown
 }
 
 // RunTimeCode is what a command run with env holds that only settles as it runs: quoted code that runs if something evaluates it, such as a '$(…)' set as PS4, and whether it runs code whose text piko can't know first, such as a script it reads from its input or a command it names with an expansion.
@@ -572,7 +572,7 @@ func RunTimeCode(command string, env map[string]string) (quoted []string, unread
 	return read.quotedCode, !read.complete || slices.Contains(read.unread, "")
 }
 
-// wrappedLine is the command line a wrapper in a call hands a shell, or env -S's string as the command it splits into; unknown is set when that line has a part only known when it runs.
+// wrappedLine is the command line a wrapper in a call hands a shell, or env -S's string as the command it splits into; unknown is set when that line has a part only known when it runs, or is an env -S string holding a backslash. GNU and BSD env read a backslash there as a sequence of their own, such as \_ between words or \c ending the string, or refuse it, where bash reads it otherwise.
 func wrappedLine(c shellCall) (line string, unknown bool) {
 	words := c.words
 	for i, w := range words {
@@ -592,7 +592,13 @@ func wrappedLine(c shellCall) (line string, unknown bool) {
 			continue
 		}
 		if split, after, ok := envSplit(words[i+1:]); ok {
-			return strings.Join(append([]string{"env", split}, words[i+1+after:]...), " "), false
+			return strings.Join(append([]string{"env", split}, words[i+1+after:]...), " "), strings.Contains(split, `\`)
+		}
+		// Past the command env runs, a word with -S's string attached is still read as one, as piko read it before, though env passes it on to that command.
+		for k, a := range words[i+1:] {
+			if split := envSplitString.FindStringSubmatch(a); split != nil {
+				return strings.Join(append([]string{"env", split[1]}, words[i+k+2:]...), " "), false
+			}
 		}
 	}
 	return "", false
@@ -601,34 +607,64 @@ func wrappedLine(c shellCall) (line string, unknown bool) {
 // envSplitString is env's -S or --split-string with its string attached, which env splits into the command it runs.
 var envSplitString = regexp.MustCompile(`^(?:-[0iv]*S|--split-string=)(.+)$`)
 
-// envSplit is the string env's -S or --split-string, abbreviated or not, gives it to split into the command it runs, attached or in the next word, and where in args, the words after env, the words after it start; false when args hold none.
+var (
+	// envLongOptions are GNU env's long options, which it takes abbreviated to any prefix only one of them starts with, and envLongValues those that take a value, after = or in the next word.
+	envLongOptions = []string{"argv0", "block-signal", "chdir", "debug", "default-signal", "help", "ignore-environment", "ignore-signal", "list-signal-handling", "null", "split-string", "unset", "version"}
+	envLongValues  = []string{"argv0", "chdir", "split-string", "unset"}
+)
+
+// envShortValues are the short options GNU and BSD env take a value with, the rest of the word or the next one.
+const envShortValues = "CLPSUau"
+
+// envSplit is the string env's -S or --split-string, abbreviated or not, gives it to split into the command it runs, attached or in the next word, and where in args, the words after env, the words after it start; false when env's own words, before the command it runs, hold none.
 func envSplit(args []string) (split string, after int, ok bool) {
-	for k, a := range args {
-		if long, isLong := strings.CutPrefix(a, "--"); isLong {
-			name, value, inline := strings.Cut(long, "=")
-			switch {
-			case name == "" || !strings.HasPrefix("split-string", name):
-			case inline:
+	for k := 0; k < len(args); k++ {
+		a := args[k]
+		switch {
+		case a == "--":
+			return "", 0, false
+		case a == "-" || assignmentWord.MatchString(a):
+		case strings.HasPrefix(a, "--"):
+			name, value, inline := strings.Cut(a[2:], "=")
+			full := name
+			if matches := slices.DeleteFunc(slices.Clone(envLongOptions), func(o string) bool { return !strings.HasPrefix(o, name) }); len(matches) == 1 && name != "" {
+				full = matches[0]
+			}
+			if !slices.Contains(envLongValues, full) {
+				continue
+			}
+			if !inline {
+				if k++; k == len(args) {
+					return "", 0, false
+				}
+				value = args[k]
+			}
+			if full == "split-string" {
 				return value, k + 1, true
-			case k+1 < len(args):
-				return args[k+1], k + 2, true
 			}
-			continue
-		}
-		if m := envSplitShort.FindStringSubmatch(a); m != nil {
-			if m[1] != "" {
-				return m[1], k + 1, true
+		case len(a) > 1 && a[0] == '-':
+			for j := 1; j < len(a); j++ {
+				if strings.IndexByte(envShortValues, a[j]) < 0 {
+					continue
+				}
+				value := a[j+1:]
+				if value == "" {
+					if k++; k == len(args) {
+						return "", 0, false
+					}
+					value = args[k]
+				}
+				if a[j] == 'S' {
+					return value, k + 1, true
+				}
+				break
 			}
-			if k+1 < len(args) {
-				return args[k+1], k + 2, true
-			}
+		default:
+			return "", 0, false
 		}
 	}
 	return "", 0, false
 }
-
-// envSplitShort is env's -S, after any flags in its cluster, with what follows it in the word.
-var envSplitShort = regexp.MustCompile(`^-[0iv]*S(.*)$`)
 
 func hasShellSyntax(word string) bool {
 	return strings.ContainsAny(word, " \t\n;&|<>()$`")
