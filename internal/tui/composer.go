@@ -598,10 +598,10 @@ func (c *composer) insertEmojiSelection() {
 
 func (c *composer) pressSelection(at cell) {
 	c.textarea.ClearSelection()
-	c.sel.press(at)
+	c.sel.press(at, c.contentLines())
 }
 
-func (c *composer) dragSelection(at cell) { c.sel.drag(at) }
+func (c *composer) dragSelection(at cell) { c.sel.drag(at, c.contentLines()) }
 
 func (c *composer) clearSelection() {
 	c.sel.clear()

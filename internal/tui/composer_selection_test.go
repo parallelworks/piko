@@ -3,7 +3,6 @@ package tui
 import (
 	"strings"
 	"testing"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 )
@@ -224,13 +223,13 @@ func TestComposerSelectionTrailingWrapCollapse(t *testing.T) {
 }
 
 func TestComposerSelectionMultiClick(t *testing.T) {
-	clickClock = func() time.Time { return time.Unix(0, 0) }
-	t.Cleanup(func() { clickClock = time.Now })
+	fakeClickClock(t)
 	for _, tc := range []struct {
 		value, word string
 		col         int
 	}{
 		{"hello world", "world", 7},
+		{"see login-01.cluster-a.hpc.example.com", "login-01.cluster-a.hpc.example.com", 10},
 		{"👩‍💻abc", "abc", 2},
 		{"🇺🇸abc", "abc", 2},
 		{"👍🏽abc", "abc", 2},
@@ -238,11 +237,15 @@ func TestComposerSelectionMultiClick(t *testing.T) {
 		{"éclair", "éclair", 1},
 	} {
 		t.Run(tc.value+tc.word, func(t *testing.T) {
-			m := selectionFS(t, tc.value, 40)
-			for range 2 {
-				m.composer.pressSelection(cell{0, tc.col})
-				m.composer.releaseSelection()
+			m := selectionFS(t, tc.value, 60)
+			m.composer.pressSelection(cell{0, tc.col})
+			m.composer.releaseSelection()
+			m.composer.pressSelection(cell{0, tc.col})
+			// The word highlights at the second press, before the release.
+			if !m.composer.sel.shown || !strings.Contains(m.inputView(), selectionOn) {
+				t.Fatalf("double click painted nothing at the press: shown=%v", m.composer.sel.shown)
 			}
+			m.composer.releaseSelection()
 			if got := m.composer.textarea.SelectedText(); got != tc.word {
 				t.Fatalf("double-click selected %q, want %q", got, tc.word)
 			}
@@ -250,13 +253,41 @@ func TestComposerSelectionMultiClick(t *testing.T) {
 			if got, want := m.composer.value(), strings.Replace(tc.value, tc.word, "X", 1); got != want {
 				t.Errorf("double-click replacement %q, want %q", got, want)
 			}
-			m = selectionFS(t, tc.value, 40)
+			m = selectionFS(t, tc.value, 60)
 			for range 3 {
 				m.composer.pressSelection(cell{0, tc.col})
 				m.composer.releaseSelection()
 			}
 			if got := m.composer.textarea.SelectedText(); got != tc.value {
 				t.Errorf("triple-click selected %q, want %q", got, tc.value)
+			}
+		})
+	}
+}
+
+func TestComposerSelectionDoubleClickDragsByWord(t *testing.T) {
+	fakeClickClock(t)
+	for _, tc := range []struct {
+		name  string
+		drag  cell
+		want  string
+		typed string
+	}{
+		{name: "right", drag: cell{0, 40}, want: "login-01.cluster-a.hpc.example.com now", typed: "see X"},
+		{name: "left", drag: cell{0, 1}, want: "see login-01.cluster-a.hpc.example.com", typed: "X now"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := selectionFS(t, "see login-01.cluster-a.hpc.example.com now", 60)
+			m.composer.pressSelection(cell{0, 8})
+			m.composer.releaseSelection()
+			m.composer.pressSelection(cell{0, 8})
+			m.composer.dragSelection(tc.drag)
+			if got := m.composer.releaseSelection(); got != tc.want {
+				t.Fatalf("drag by words copied %q, want %q", got, tc.want)
+			}
+			m = fsKey(t, m, tea.KeyPressMsg{Code: 'X', Text: "X"})
+			if got := m.composer.value(); got != tc.typed {
+				t.Errorf("typing replaced the selection with %q, want %q", got, tc.typed)
 			}
 		})
 	}

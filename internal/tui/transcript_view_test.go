@@ -311,6 +311,27 @@ func TestTranscriptMultiClickSelectsWordThenLine(t *testing.T) {
 	}
 }
 
+func TestTranscriptDoubleClickSelectsAtPressAndDragsByWords(t *testing.T) {
+	fakeClickClock(t)
+	v := shownTranscript(3, "ssh user@login-01.cluster-a.hpc.example.com now")
+	v.press(10, 0)
+	v.release()
+	v.press(12, 0) // a neighboring cell of the same word still completes the double click
+	if !v.sel.shown || !strings.Contains(v.vp.GetContent(), reverseOn) {
+		t.Fatal("the double click painted nothing before the release")
+	}
+	if got := v.selectionText(v.sel.anchor, v.sel.cursor); got != "user@login-01.cluster-a.hpc.example.com" {
+		t.Fatalf("double click at press selected %q", got)
+	}
+	v.drag(45, 0) // over "now": whole words up to its end
+	if _, clicked, text := v.release(); clicked || text != "user@login-01.cluster-a.hpc.example.com now" {
+		t.Fatalf("drag by words = (%v, %q)", clicked, text)
+	}
+	if v.sel.clicks != 0 {
+		t.Fatalf("the drag left the click run going: clicks=%d", v.sel.clicks)
+	}
+}
+
 func TestClickWordSpan(t *testing.T) {
 	for _, tc := range []struct {
 		line       string
@@ -319,8 +340,19 @@ func TestClickWordSpan(t *testing.T) {
 	}{
 		{"go build ./...", 4, 3, 8},
 		{"go build ./...", 2, 0, 0},
-		{"a.b", 1, 1, 2},
+		{"go build ./...", 10, 9, 14},
+		{"a.b", 1, 0, 3},
+		{"login-01.cluster-a.hpc.example.com", 0, 0, 34},
+		{"login-01.cluster-a.hpc.example.com", 33, 0, 34},
+		{"ssh user@login-01.cluster-a.hpc.example.com:/data/set_1.nc", 38, 4, 58},
+		{"see (https://example.com/a?b=c#d).", 6, 5, 32},
+		{"<foo@bar.com>", 5, 1, 12},
+		{"`code`, \"quoted\"", 3, 1, 5},
+		{"Done.", 2, 0, 5},
+		{"Note: /Users/x/y.md:12:", 16, 6, 23},
+		{"...", 1, 0, 3},
 		{"日本語 x", 2, 0, 6},
+		{"a(b", 1, 1, 2},
 		{"short", 9, 0, 0},
 	} {
 		if start, end := clickWordSpan(tc.line, tc.col); start != tc.start || end != tc.end {
