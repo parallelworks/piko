@@ -186,7 +186,8 @@ func TestScanConfigSectionReadsLikeConfigSettings(t *testing.T) {
 func gitConfigCore(t *testing.T, file string) ([]string, bool) {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), "git", "config", "-z", "--file", file, "--get-regexp", `^core\.(worktree|fsmonitor)$`)
-	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull)
+	// The C locale keeps git's messages in English, which the "bad config" match below reads.
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "LC_ALL=C")
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
