@@ -45,6 +45,8 @@ const (
 	maxShellDirs = 8
 	// maxSourceContexts caps the contexts one script is read in, beyond the reading every script gets.
 	maxSourceContexts = 4
+	// maxScriptEnvBytes caps what the NAME=value words a command's calls hand their scripts expand to, apart from maxExpandedBytes.
+	maxScriptEnvBytes = 1 << 20
 )
 
 var (
@@ -514,7 +516,33 @@ func Read(command, workdir string, overrides map[string]string) Reading {
 		}
 		read.GitCalls = append(read.GitCalls, call)
 	}
-	readCall := func(args, prefix []string) {
+	// envSpent is what the NAME=value words calls hand their scripts expanded to, counted apart from spent.
+	envSpent := 0
+	// scriptEnv is what a call's prefix assignments hand the scripts it gives a shell: the variables as they stand once bash expands the assignments, and the NAME=value words. They are expanded on a copy of the variables, so an expansion that assigns, as $((n+=1)) or ${x:=v} does, leaves the rest of the command read as it was.
+	scriptEnv := func(assigns []*syntax.Assign) (map[string]expand.Variable, []string) {
+		scratch := &shellEnv{Environ: vars.Environ, set: maps.Clone(vars.set)}
+		onScratch := whole
+		onScratch.Env = scratch
+		var env []string
+		for _, a := range assigns {
+			if a.Name == nil || a.Value == nil || unboundedWord(a.Value) {
+				continue
+			}
+			if envSpent > maxScriptEnvBytes {
+				break
+			}
+			out, err := expand.Fields(&onScratch, a.Value)
+			v := strings.Join(out, " ")
+			if envSpent += len(v); err == nil && v != "" {
+				env = append(env, a.Name.Value+"="+v)
+			}
+		}
+		if envSpent > maxScriptEnvBytes {
+			opaque("the variables it hands its scripts are longer than piko reads")
+		}
+		return scratch.set, env
+	}
+	readCall := func(args, prefix []string, assigns []*syntax.Assign) {
 		if at := wrappedGit(args); at > 0 {
 			readGit(args[at+1:], append(slices.Clone(prefix), args[1:at]...), slices.ContainsFunc(args[:at], movesOrFills))
 		}
@@ -549,13 +577,14 @@ func Read(command, workdir string, overrides map[string]string) Reading {
 		}
 		if texts := append(permissions.ShellScripts(args), permissions.HeldScripts(args)...); len(texts) > 0 {
 			// A script runs where its call does, with the variables set as it runs and the NAME=value words its prefix and a wrapper such as env give it; only the words before the shell are the wrapper's.
-			ctx := sourceContext{pwd: pwd, vars: maps.Clone(vars.set), env: prefix}
+			set, env := scriptEnv(assigns)
+			ctx := sourceContext{pwd: pwd, vars: set, env: env}
 			if gitWrappers[filepath.Base(args[0])] {
 				own := args
 				if at := slices.IndexFunc(args[1:], permissions.IsShell); at >= 0 {
 					own = args[:at+1]
 				}
-				ctx.env = slices.Concat(prefix, slices.DeleteFunc(slices.Clone(own[1:]), func(a string) bool { return !assignmentWord.MatchString(a) }))
+				ctx.env = slices.Concat(env, slices.DeleteFunc(slices.Clone(own[1:]), func(a string) bool { return !assignmentWord.MatchString(a) }))
 			}
 			for _, text := range texts {
 				// A line with nothing left to unquote reads back as itself.
@@ -632,16 +661,18 @@ func Read(command, workdir string, overrides map[string]string) Reading {
 						opaque("the script it hands a shell holds a substitution's output")
 					}
 					var prefix []string
-					for _, a := range w.prefix {
-						if a.Name == nil || a.Value == nil {
-							continue
-						}
-						if v, ok := value(a.Value); ok && v != "" {
-							prefix = append(prefix, a.Name.Value+"="+v)
+					if name == "git" || wrappedGit(args) > 0 {
+						for _, a := range w.prefix {
+							if a.Name == nil || a.Value == nil || !slices.Contains([]string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_TEMPLATE_DIR", "GIT_INDEX_FILE"}, a.Name.Value) {
+								continue
+							}
+							if v, ok := value(a.Value); ok && v != "" {
+								prefix = append(prefix, a.Name.Value+"="+v)
+							}
 						}
 					}
 					calls := len(read.GitCalls)
-					readCall(args, prefix)
+					readCall(args, prefix, w.prefix)
 					if slices.ContainsFunc(w.call[1:], computedWord) {
 						for i := calls; i < len(read.GitCalls); i++ {
 							read.GitCalls[i].Computed = true

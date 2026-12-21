@@ -195,6 +195,39 @@ func TestReadScriptsTakeTheirCallsVariables(t *testing.T) {
 	}
 }
 
+// The prefix assignments a call hands its scripts are expanded for them on a copy of the variables: one that assigns, as $((n+=1)) does, changes nothing the rest of the command is read with, and a prefix assignment is expanded for a call only where its git calls read it.
+func TestReadScriptVariablesLeaveTheCommandAsItWas(t *testing.T) {
+	isolate(t)
+	wd := fspath.Canonicalize(t.TempDir())
+	up := fspath.Abs(wd, "../../..")
+	for _, command := range []string{
+		`n=0; A=$((n+=1)) true; d=(a ../../.. a ../../.. a); git -C "${d[$n]}" status`,
+		`n=0; A=$((n+=1)) sh -c true; d=(a ../../.. a ../../.. a); git -C "${d[$n]}" status`,
+		`n=0; A=$((n+=1)) sh -c 'git status'; d=(a ../../.. a ../../.. a); git -C "${d[$n]}" status`,
+		`n=0; GIT_PAGER=$((n+=1)) git log -1; d=(a ../../.. a ../../.. a); git -C "${d[$n]}" status`,
+	} {
+		read := Read(command, wd, nil)
+		if !slices.ContainsFunc(read.GitCalls, func(c GitCall) bool { return c.Dir == up }) {
+			t.Errorf("Read(%q) git calls %+v, want one in %s", command, read.GitCalls, up)
+		}
+	}
+	// The script still sees what its call's prefix gives it.
+	if read := Read("n=0; GIT_DIR=g$((n+=1)) sh -c 'git status'", wd, nil); !slices.Contains(read.GitDirs, filepath.Join(wd, "g1")) {
+		t.Errorf("a script's GIT_DIR from its call's prefix: git dirs %q, want %s", read.GitDirs, filepath.Join(wd, "g1"))
+	}
+	// Past maxScriptEnvBytes, what the scripts get is unread, so the command is opaque.
+	padded := func(calls int) string {
+		return "x=" + strings.Repeat("a", maxVarBytes) + "; " + strings.Repeat("A="+strings.Repeat("$x", MaxWordParams)+" sh -c true; ", calls)
+	}
+	within := maxScriptEnvBytes / (maxVarBytes * MaxWordParams)
+	if read := Read(padded(within), wd, nil); read.Opaque != "" {
+		t.Errorf("%d calls handing their scripts %d bytes each: opaque %q", within, maxVarBytes*MaxWordParams, read.Opaque)
+	}
+	if read := Read(padded(within+1), wd, nil); read.Opaque != "the variables it hands its scripts are longer than piko reads" {
+		t.Errorf("%d calls handing their scripts %d bytes each: opaque %q", within+1, maxVarBytes*MaxWordParams, read.Opaque)
+	}
+}
+
 // GitDirs reads a GIT_DIR, GIT_WORK_TREE, GIT_COMMON_DIR or GIT_INDEX_FILE the shell inherits where git reads it, as it reads one the command sets, which wins, and GIT_DIR and GIT_WORK_TREE from where the command runs too. Nothing the command does to clear one counts: an unset can be redefined or fail, and the text can't show which env runs. The git call itself holds only what the command sets.
 func TestReadGitDirsReadInheritedVariablesWhereGitDoes(t *testing.T) {
 	isolate(t)

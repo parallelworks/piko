@@ -689,6 +689,12 @@ func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
 		{command: "sh -c 'export GIT_DIR=" + main + "/.git; sh -c \"git status\"'", refused: pointed},
 		{command: "env GIT_DIR=" + main + "/.git sh -c \"sh -c 'git status'\"", refused: pointed},
 		{command: "export GIT_DIR=" + main + "/.git; sh -c 'git status'; GIT_DIR=/tmp/x", refused: pointed},
+		// A prefix assignment that assigns as it expands counts as often as without scripts, whatever call it's on.
+		{command: `n=0; A=$((n+=1)) true; d=(a ../../.. a ../../.. a); git -C "${d[$n]}" status`, refused: pointed},
+		{command: `n=0; A=$((n+=1)) sh -c true; d=(a ../../.. a ../../.. a); git -C "${d[$n]}" status`, refused: pointed},
+		{command: `n=0; GIT_PAGER=$((n+=1)) git log -1; d=(a ../../.. a ../../.. a); git -C "${d[$n]}" status`, refused: pointed},
+		// Long prefix assignments on calls that aren't git leave room to read the git call after them.
+		{command: "x=" + strings.Repeat("a", 4096) + "; " + strings.Repeat("A="+strings.Repeat("$x", 64)+" true; ", 25) + "git -C ../../.. status", refused: pointed},
 		// Read from where the command runs as well as from the -C directory, where git reads them, these are refused though git stays in the worktree.
 		{command: "GIT_WORK_TREE=../.. git -C a/b status", refused: pointed},
 		{command: "GIT_DIR=../../.git git -C a/b log", refused: pointed},
