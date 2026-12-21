@@ -118,8 +118,8 @@ func (a *Agent) runAntigravityTurn(ctx context.Context, prompt string, pastes []
 			return output.String(), err
 		}
 		userMessage = nil
-		// A turn a call or hook ended ends there, as the native loop's does, without a Stop hook taking it up again.
-		if again || !ended && a.continueAfterStopHook(ctx, emit, text) {
+		// A turn a call or hook ended ends there, as the native loop's does, without a Stop hook taking it up again; one at the step limit ends without the todo nudge.
+		if again || !ended && (a.continueAfterStopHook(ctx, emit, text) || !work.finalizing() && a.nudgeOpenTodos()) {
 			continue
 		}
 		return output.String(), nil
@@ -167,7 +167,7 @@ func (a *Agent) runAntigravityExchange(ctx context.Context, work *turnWork, user
 	// piko's tool calls run apart from the reply, so send now cutting the reply leaves a running call to its own send now handling.
 	toolCtx, withdrawTools := context.WithCancelCause(ctx)
 	defer withdrawTools(nil)
-	turn := &antigravityTurn{a: a, rt: rt, ctx: runCtx, toolCtx: toolCtx, cut: cutRun, withdraw: withdrawTools, work: work, emit: emit, model: a.Model(),
+	turn := &antigravityTurn{a: a, rt: rt, process: rt.process, conversation: id, ctx: runCtx, toolCtx: toolCtx, cut: cutRun, withdraw: withdrawTools, work: work, emit: emit, model: a.Model(),
 		showTask: a.parentRoot != nil || !a.hasSubagentEventSurface(), sequence: newClaudeCallOrder(), changed: make(chan struct{}), calls: map[string]*antigravityCall{}}
 	if userMessage != nil {
 		a.keepPrompt(*userMessage, emit)
@@ -183,6 +183,7 @@ func (a *Agent) runAntigravityExchange(ctx context.Context, work *turnWork, user
 	rt.state.Live.Mode = mode
 
 	resp, err := rt.process.Prompt(runCtx, id, blocks, turn.update)
+	turn.closeUpdates()
 	// A PostToolBatch hook agy didn't wait for can still end the turn.
 	turn.late.Wait()
 	cause := context.Cause(runCtx)
@@ -207,7 +208,8 @@ func (a *Agent) runAntigravityExchange(ctx context.Context, work *turnWork, user
 	if !turn.reportedContext() {
 		a.usage.SetLiveContextEstimate(a.liveContextEstimate(systemPrompt))
 	}
-	clean := err == nil && !cut && resp.StopReason == acp.StopReasonEndTurn
+	missed := turn.missedSteer()
+	clean := err == nil && !cut && resp.StopReason == acp.StopReasonEndTurn && !missed
 	history := nonSystemMessages(a.snapshotMessages())
 	digests := antigravityDigests(history)
 	settleCtx, cancelSettle := context.WithTimeout(context.WithoutCancel(ctx), antigravitySettleTimeout)
@@ -221,8 +223,8 @@ func (a *Agent) runAntigravityExchange(ctx context.Context, work *turnWork, user
 	case acp.StopReasonMaxTurnRequests:
 		emit.notice("\n*Antigravity stopped the turn at its request limit.*\n")
 	}
-	// Past the step limit, the next exchange is the one that reports it.
-	again := stepLimit
+	// Past the step limit, the next exchange is the one that reports it. Messages a steer didn't reach agy with are in the conversation, which the next exchange passes on in full, as the turn didn't settle clean.
+	again := stepLimit || missed && !toolEnded
 	if sentNow {
 		if notes := a.takePendingNotes(); len(notes) > 0 {
 			a.deliverBetweenRequests(notes, emit)
@@ -246,11 +248,17 @@ func nonSystemMessages(messages []parallelworks.ChatMessage) []parallelworks.Cha
 	return slices.DeleteFunc(messages, func(m parallelworks.ChatMessage) bool { return m.Role == "system" })
 }
 
-// applyAntigravityOptions sets the conversation's model and thinking level to the session's.
+// applyAntigravityOptions sets the conversation's model and thinking level to the session's. 'default' is agy's default model, which a conversation that changed models no longer runs.
 func (a *Agent) applyAntigravityOptions(ctx context.Context, rt *antigravityRuntime, id string) error {
 	options := rt.open[id]
 	var err error
-	if model := antigravityModelID(a.Model()); model != "" && model != options.Model {
+	model := antigravityModelID(a.Model())
+	if model == "" {
+		if model, err = antigravityModels.defaultModelID(ctx); err != nil {
+			return err
+		}
+	}
+	if model != "" && model != options.Model {
 		if !options.Offers(antigravity.OptionModel, model) {
 			return antigravityUnsupported("the model " + model)
 		}
@@ -329,9 +337,12 @@ func (a *Agent) antigravityTools(rt *antigravityRuntime) []bridgetool.Tool {
 
 // antigravityTurn is one prompt agy runs: what it says and calls, which pw records as it goes.
 type antigravityTurn struct {
-	a   *Agent
-	rt  *antigravityRuntime
-	ctx context.Context
+	a  *Agent
+	rt *antigravityRuntime
+	// process and conversation are the agy and session the turn runs in, which a steer joins.
+	process      *antigravity.Process
+	conversation string
+	ctx          context.Context
 	// toolCtx is the context piko's tool calls run on, which outlasts a cut reply.
 	toolCtx  context.Context
 	cut      context.CancelCauseFunc
@@ -364,6 +375,29 @@ type antigravityTurn struct {
 	live bool
 	// unseen is what PostToolBatch hooks added once agy already had every result of their reply, which it reads with its next prompt.
 	unseen []string
+	// over marks a turn whose prompt returned. An agy that exited can leave updates the connection still hands over, which no longer count.
+	over bool
+	// missed marks a steer that didn't reach agy, whose messages the conversation holds all the same.
+	missed bool
+}
+
+func (t *antigravityTurn) missedSteer() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.missed
+}
+
+// closeUpdates ends what agy's updates can change, before the turn records what they left.
+func (t *antigravityTurn) closeUpdates() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.over = true
+}
+
+func (t *antigravityTurn) updatesClosed() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.over
 }
 
 func (t *antigravityTurn) reportedContext() bool {
@@ -392,6 +426,10 @@ type antigravityReply struct {
 	results  int
 	// reminders are what PostToolBatch hooks added, which the conversation records after the reply's results.
 	reminders []string
+	// todo is the TodoWrite nudge sent with the reply's last result, which the conversation records after its reminders.
+	todo string
+	// handovers are what a steer handed agy after the reply's calls, which the conversation records last, as agy read them.
+	handovers []handover
 }
 
 // antigravityFinished is a call of a finished batch, with its outcome.
@@ -495,6 +533,9 @@ func (t *antigravityTurn) openReplyLocked() *antigravityReply {
 }
 
 func (t *antigravityTurn) update(u acp.SessionUpdate) {
+	if t.updatesClosed() {
+		return
+	}
 	// Once a call or hook ended the turn, or it went past the step limit, nothing agy says or calls before it takes the cancel in counts.
 	if t.refuses() && (u.AgentMessageChunk != nil || u.AgentThoughtChunk != nil || u.ToolCall != nil) {
 		return
@@ -584,6 +625,12 @@ func (t *antigravityTurn) declare(id, function string, raw json.RawMessage) {
 		t.mu.Unlock()
 		return
 	}
+	reply := t.openReplyLocked()
+	// A call that opens the reply past the step limit is cut with it, as its text is.
+	if t.refuses() {
+		t.mu.Unlock()
+		return
+	}
 	warn := !ok && !antigravityPlumbing[name] && !t.warned[name]
 	if warn {
 		if t.warned == nil {
@@ -591,7 +638,6 @@ func (t *antigravityTurn) declare(id, function string, raw json.RawMessage) {
 		}
 		t.warned[name] = true
 	}
-	reply := t.openReplyLocked()
 	call := &antigravityCall{id: id, name: name, args: args, foreign: !ok, reply: reply}
 	reply.calls = append(reply.calls, call)
 	t.calls[id] = call
@@ -651,12 +697,14 @@ func (t *antigravityTurn) claim(name string, input json.RawMessage) *antigravity
 			// The turn ended before agy announced the call, which then never runs.
 			return nil
 		}
-		// agy never announced it: the conversation still records the call it ran.
+		// agy never announced it: the conversation still records the call it ran, unless it opened the reply past the step limit.
 		id := "call_" + uuid.NewString()
 		t.declare(id, antigravity.FunctionName(name), input)
 		t.mu.Lock()
 		call := t.calls[id]
-		call.claimed = true
+		if call != nil {
+			call.claimed = true
+		}
 		t.mu.Unlock()
 		return call
 	}
@@ -675,7 +723,12 @@ func (t *antigravityTurn) execute(name string, input json.RawMessage) bridgetool
 	}
 	call := t.claim(name, input)
 	if call == nil {
-		return bridgetool.Result{Text: toolErrorText(t.toolCtx, name, context.Cause(t.toolCtx)), IsError: true}
+		// Withdrawn before agy announced it, or past the step limit, which cuts the reply without withdrawing its calls yet.
+		cause := context.Cause(t.toolCtx)
+		if cause == nil {
+			cause = context.Cause(t.ctx)
+		}
+		return bridgetool.Result{Text: toolErrorText(t.toolCtx, name, cause), IsError: true}
 	}
 	tc := parallelworks.ToolCall{ID: new(call.id), Type: new("function"), Function: parallelworks.FunctionCall{Name: name, Arguments: string(input)}}
 	var outcome toolCallOutcome
@@ -734,7 +787,7 @@ func (t *antigravityTurn) finishedBatchLocked(reply *antigravityReply) []antigra
 	return batch
 }
 
-// finishBatch ends a reply's calls as finishToolBatch ends a batch, while agy still waits for the last result: a hook that ended the turn ends it, else PostToolBatch hooks run. It returns the context they added.
+// finishBatch ends a reply's calls as finishToolBatch ends a batch, while agy still waits for the last result: a hook that ended the turn ends it, else PostToolBatch hooks run, the TodoWrite nudge follows when one is due, and what arrived meanwhile steers agy. It returns the context they added.
 func (t *antigravityTurn) finishBatch(reply *antigravityReply, batch []antigravityFinished) []string {
 	for _, notice := range t.a.drainHookNotices() {
 		t.emit.notice("\n*" + notice + "*\n")
@@ -743,10 +796,52 @@ func (t *antigravityTurn) finishBatch(reply *antigravityReply, batch []antigravi
 		return nil
 	}
 	reminders := t.postToolBatch(batch)
+	todo := ""
+	if !t.refuses() {
+		// Counting the reply, which agy hasn't reported a result of yet, as the native loop counts the reply it just recorded.
+		var pending []parallelworks.ChatMessage
+		t.mu.Lock()
+		if !reply.appended {
+			pending = append(pending, t.replyMessageLocked(reply))
+		}
+		t.mu.Unlock()
+		todo = t.a.todoReminder(pending...)
+	}
+	handovers := t.steer()
 	t.mu.Lock()
 	reply.reminders = append(reply.reminders, reminders...)
+	reply.todo = todo
+	reply.handovers = append(reply.handovers, handovers...)
 	t.mu.Unlock()
+	if todo != "" {
+		reminders = append(slices.Clip(reminders), todo)
+	}
 	return reminders
+}
+
+// steer hands agy what arrived while the reply's calls ran, as the native loop hands it over after a batch, before agy has their last result: agy reads it as the user's message before its next step. Nothing is handed over in a turn that ended or that send now cuts, which hands it over with the next prompt. It returns what it handed over, which the conversation records after the reply's results; a steer that didn't reach agy marks the turn, so the next exchange passes them on.
+func (t *antigravityTurn) steer() []handover {
+	if t.ctx.Err() != nil || t.toolCtx.Err() != nil || t.a.sendingNow() {
+		return nil
+	}
+	handovers := t.a.betweenRequests(t.a.takePendingNotes(), t.emit)
+	if len(handovers) == 0 {
+		return nil
+	}
+	messages := make([]parallelworks.ChatMessage, 0, len(handovers))
+	for _, h := range handovers {
+		messages = append(messages, h.message)
+	}
+	blocks, err := antigravityPrompt(messages, nil, "", "", t.process.Images)
+	if err == nil {
+		err = t.process.Steer(t.ctx, t.conversation, blocks)
+	}
+	if err != nil {
+		t.mu.Lock()
+		t.missed = true
+		t.mu.Unlock()
+	}
+	return handovers
 }
 
 // postToolBatch runs PostToolBatch hooks on a finished batch, ending the turn when one ends it, and returns the context they added.
@@ -839,6 +934,12 @@ func (t *antigravityTurn) result(id string, failed bool, reported string) {
 	}
 	// agy answered a piko call itself, finishing its reply's calls: a hook that ended the turn at one of them ends it, and PostToolBatch runs apart from agy's updates, which holding up would stall the connection.
 	if len(batch) > 0 && !t.endsAtBatch(batch) && t.a.hooks.HasHooks(hooks.PostToolBatch) {
+		// Started under mu, so none starts once the turn waits for them.
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		if t.over {
+			return
+		}
 		t.late.Go(func() {
 			if reminders := t.postToolBatch(batch); len(reminders) > 0 {
 				t.mu.Lock()
@@ -864,13 +965,19 @@ func (t *antigravityTurn) appendReply(reply *antigravityReply) {
 	}
 	reply.appended = true
 	text := reply.text.String()
-	message := parallelworks.ChatMessage{Role: "assistant", Content: text}
-	for _, call := range reply.calls {
-		message.ToolCalls = append(message.ToolCalls, parallelworks.ToolCall{ID: new(call.id), Type: new("function"), Function: parallelworks.FunctionCall{Name: call.name, Arguments: call.args}})
-	}
+	message := t.replyMessageLocked(reply)
 	t.mu.Unlock()
 	t.a.appendMessage(message)
 	t.a.messageDisplayed(text)
+}
+
+// replyMessageLocked is reply as the conversation records it.
+func (t *antigravityTurn) replyMessageLocked(reply *antigravityReply) parallelworks.ChatMessage {
+	message := parallelworks.ChatMessage{Role: "assistant", Content: reply.text.String()}
+	for _, call := range reply.calls {
+		message.ToolCalls = append(message.ToolCalls, parallelworks.ToolCall{ID: new(call.id), Type: new("function"), Function: parallelworks.FunctionCall{Name: call.name, Arguments: call.args}})
+	}
+	return message
 }
 
 // recordEarlierResults records the result of each call an earlier reply made that piko ran but agy hasn't reported yet.
@@ -912,13 +1019,21 @@ func (t *antigravityTurn) recordResult(call *antigravityCall, outcome toolCallOu
 	reply := call.reply
 	reply.results++
 	var reminders []string
+	var todo string
+	var handovers []handover
 	if reply.results == len(reply.calls) {
 		reminders, reply.reminders = reply.reminders, nil
+		todo, reply.todo = reply.todo, ""
+		handovers, reply.handovers = reply.handovers, nil
 	}
 	t.mu.Unlock()
 	for _, reminder := range reminders {
 		t.a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: systemReminder(reminder)})
 	}
+	if todo != "" {
+		t.a.appendMessage(todoReminderMessage(todo))
+	}
+	t.a.handOver(handovers)
 }
 
 // finish records what the turn left unrecorded: a reply not yet in the conversation, and a result for each call agy never finished. broken marks a turn agy failed, not one the user stopped.

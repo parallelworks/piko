@@ -42,6 +42,10 @@ piko runs on loopback for the session.
 Each call goes through piko's permission mode, rules, auto review and hooks, and commands run under
 piko's sandbox, as they do on any other backend.
 
+A message you send while Antigravity works reaches it after its current tool calls, as on other
+backends, and Antigravity reads it before its next step in the same turn. A message sent while it
+only writes a reply reaches it when the reply ends, and Send now cuts the reply to deliver it at once.
+
 Antigravity reads only what piko gives it. It starts in an empty folder with piko's system prompt
 as its whole system prompt, so your own `~/.gemini` settings, hooks and MCP servers don't apply to
 the session, and neither do a repository's `.agents` hooks, agents or MCP servers. Antigravity's own
@@ -52,9 +56,11 @@ connection to Google runs outside piko's sandbox, as Claude Code's connection to
 piko's history is the session's record; Antigravity holds a copy of it.
 
 - Each turn continues the same Antigravity conversation.
-- After each turn, piko asks Antigravity to save a copy of the conversation. Rewinding or branching
-  to a turn continues from the copy saved at that turn, so Antigravity keeps its own record of
-  everything before it.
+- After each turn, piko asks Antigravity to save a copy of the conversation. Rewinding to a turn
+  continues from the copy saved at that turn, so Antigravity keeps its own record of everything
+  before it.
+- A branch or fork is a session of its own, without the copies. Its first Antigravity turn starts a
+  new conversation, which reads the history before it written out in full.
 - Turns another model took, such as after switching away and back, reach Antigravity in its next
   prompt, written out in full with each tool call's arguments and result. Very long results are cut
   short with a note.

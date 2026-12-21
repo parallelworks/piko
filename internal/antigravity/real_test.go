@@ -46,6 +46,71 @@ func TestRealAntigravityDiscoversModels(t *testing.T) {
 	}
 }
 
+func TestRealAntigravityTakesASteerAfterItsRunningCall(t *testing.T) {
+	cfg := realAntigravity(t)
+	started, release := make(chan struct{}), make(chan struct{})
+	var mu sync.Mutex
+	var calls int
+	host, err := ServeTools(t.Context(), []bridgetool.Tool{{
+		Name: "Echo", Description: "Return the text you pass it, unchanged.",
+		Parameters: map[string]any{"properties": map[string]any{"text": map[string]any{"type": "string"}}, "required": []string{"text"}},
+		Execute: func(ctx context.Context, _ bridgetool.Request) (bridgetool.Result, error) {
+			mu.Lock()
+			calls++
+			first := calls == 1
+			mu.Unlock()
+			if first {
+				close(started)
+				select {
+				case <-release:
+				case <-ctx.Done():
+				}
+			}
+			return bridgetool.Result{Text: "echoed"}, nil
+		},
+	}})
+	require.NoError(t, err)
+	t.Cleanup(host.Close)
+	cfg.Home = Home(t.TempDir())
+	require.NoError(t, cfg.Home.Prepare("You are a test agent. Use the tools you are given when asked to.", host.Server()))
+	p, err := Start(t.Context(), cfg)
+	require.NoError(t, err)
+	t.Cleanup(p.Shutdown)
+	session, err := p.New(t.Context())
+	require.NoError(t, err)
+	if model := cheapestModel(session.Options.Models); model != "" {
+		_, err = p.Set(t.Context(), session.ID, OptionModel, model)
+		require.NoError(t, err)
+	}
+	var reply strings.Builder
+	type result struct {
+		resp acp.PromptResponse
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		resp, err := p.Prompt(t.Context(), session.ID, []acp.ContentBlock{acp.TextBlock("Call the Echo tool three times, one call at a time, with the texts one, two and three. Then reply with DONE.")}, func(u acp.SessionUpdate) {
+			if u.AgentMessageChunk != nil && u.AgentMessageChunk.Content.Text != nil {
+				mu.Lock()
+				reply.WriteString(u.AgentMessageChunk.Content.Text.Text)
+				mu.Unlock()
+			}
+		})
+		done <- result{resp, err}
+	}()
+	<-started
+	require.NoError(t, p.Steer(t.Context(), session.ID, []acp.ContentBlock{acp.TextBlock("Stop calling tools now. Reply with exactly STEERED and nothing else.")}))
+	close(release)
+	r := <-done
+	require.NoError(t, r.err)
+	require.Equal(t, acp.StopReasonEndTurn, r.resp.StopReason)
+	require.NotNil(t, r.resp.Usage)
+	mu.Lock()
+	defer mu.Unlock()
+	require.Contains(t, reply.String(), "STEERED")
+	require.Less(t, calls, 3, "agy made every call it planned before the steer")
+}
+
 func TestRealAntigravityRunsPikoTools(t *testing.T) {
 	cfg := realAntigravity(t)
 	var mu sync.Mutex

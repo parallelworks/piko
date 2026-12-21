@@ -18,6 +18,8 @@ type Model struct {
 type Account struct {
 	Plan    string
 	Version string
+	// Model is the model a new conversation starts on, agy's default.
+	Model string
 }
 
 // Discover asks agy, in a folder of its own under dir, which models the signed-in account has and each one's thinking levels. Choosing a model runs nothing, so it costs no quota.
@@ -40,7 +42,7 @@ func Discover(ctx context.Context, dir string, cfg Config) ([]Model, Account, er
 	if err != nil {
 		return nil, Account{}, err
 	}
-	account := Account{Plan: session.Plan, Version: p.Agent}
+	account := Account{Plan: session.Plan, Version: p.Agent, Model: session.Options.Model}
 	models := make([]Model, 0, len(session.Options.Models))
 	for _, choice := range session.Options.Models {
 		options := session.Options

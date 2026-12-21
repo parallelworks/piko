@@ -5474,9 +5474,27 @@ func (a *Agent) skipCall(stop *toolCallOutcome) (toolCallOutcome, bool) {
 
 // deliverBetweenRequests hands over what arrived during a request or batch, after its tool results so their pairing holds.
 func (a *Agent) deliverBetweenRequests(notes []userNote, emit turnEmitter) {
-	a.deliverPendingSubagentResults()
-	a.deliverUserNotes(notes, emit)
-	a.deliverPendingCommandRecords()
+	a.handOver(a.betweenRequests(notes, emit))
+}
+
+// betweenRequests takes what arrived during a request or batch, in the order the model reads it, for handOver to record.
+func (a *Agent) betweenRequests(notes []userNote, emit turnEmitter) []handover {
+	return slices.Concat(a.subagentHandovers(a.takePendingSubagentResults()), a.noteHandovers(notes, emit), a.takeCommandRecords())
+}
+
+// handover is a message the model reads between requests, and what shows it once it joins the conversation.
+type handover struct {
+	message parallelworks.ChatMessage
+	joined  func()
+}
+
+func (a *Agent) handOver(handovers []handover) {
+	for _, h := range handovers {
+		a.appendMessage(h.message)
+		if h.joined != nil {
+			h.joined()
+		}
+	}
 }
 
 // takePendingNotes claims the notes waiting for the model, so none can be taken back while they're handed over.
@@ -5500,18 +5518,26 @@ func (a *Agent) deliverPendingUserNotes(emit turnEmitter) int {
 }
 
 func (a *Agent) deliverUserNotes(notes []userNote, emit turnEmitter) {
+	a.handOver(a.noteHandovers(notes, emit))
+}
+
+// noteHandovers are the user's notes, each reported as it joins the conversation, which takes it off the queue a window shows.
+func (a *Agent) noteHandovers(notes []userNote, emit turnEmitter) []handover {
+	handovers := make([]handover, 0, len(notes))
 	for _, n := range notes {
+		h := handover{message: n.message()}
+		switch {
 		// The main session's model marks its own direction to a child; a person's reads (and replays) as their message.
-		if a.parentRoot != nil {
-			a.appendMessage(n.message())
-			a.parentRoot.emitSubagent(AgentStreamEvent{Type: "subagent_user_note", ID: a.taskId, Content: n.text, NoteID: n.id})
-			continue
+		case a.parentRoot != nil:
+			h.joined = func() {
+				a.parentRoot.emitSubagent(AgentStreamEvent{Type: "subagent_user_note", ID: a.taskId, Content: n.text, NoteID: n.id})
+			}
+		case emit.onUserNote != nil:
+			h.joined = func() { emit.onUserNote(n) }
 		}
-		a.appendMessage(n.message())
-		if emit.onUserNote != nil {
-			emit.onUserNote(n)
-		}
+		handovers = append(handovers, h)
 	}
+	return handovers
 }
 
 // queueCommandRecord holds a slash-command record until the turn's next clean
@@ -5527,16 +5553,27 @@ func (a *Agent) queueCommandRecord(msg parallelworks.ChatMessage) {
 type commandRecordsDeliveredMsg struct{}
 
 func (a *Agent) deliverPendingCommandRecords() {
+	a.handOver(a.takeCommandRecords())
+}
+
+// takeCommandRecords takes the slash-command records taken mid-turn; windows reseed once the last joins the conversation.
+func (a *Agent) takeCommandRecords() []handover {
 	a.notesMu.Lock()
 	records := a.pendingCommandRecords
 	a.pendingCommandRecords = nil
 	a.notesMu.Unlock()
+	handovers := make([]handover, 0, len(records))
 	for _, msg := range records {
-		a.appendMessage(msg)
+		handovers = append(handovers, handover{message: msg})
 	}
-	if len(records) > 0 && a.uiSend != nil {
-		a.uiSend(commandRecordsDeliveredMsg{})
+	if n := len(handovers); n > 0 {
+		handovers[n-1].joined = func() {
+			if a.uiSend != nil {
+				a.uiSend(commandRecordsDeliveredMsg{})
+			}
+		}
 	}
+	return handovers
 }
 
 func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images ...ImageAttachment) <-chan any {
