@@ -164,7 +164,7 @@ func TestDelegatedClaudeUsageLimitUsesTheRootsQueuedAccount(t *testing.T) {
 				installClaudeTestBinary(t)
 				t.Setenv("PW_DELEGATED_USAGE_HELPER", "1")
 				for _, account := range []string{"work", "personal"} {
-					_, err := claudecode.AccountConfig(account, true)
+					_, err := claudecode.CreateAccountConfig(t.Context(), account)
 					require.NoError(t, err)
 				}
 				ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/sonnet", ClaudeAccount: "work", PermissionMode: "bypass-permissions"}, false, false)

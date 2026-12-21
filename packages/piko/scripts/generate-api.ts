@@ -38,6 +38,7 @@ export const ROUTES = [
   '/api/code/machines/{machine}/claude-code/accounts',
   '/api/code/machines/{machine}/claude-code/accounts/{name}',
   '/api/code/machines/{machine}/claude-code/accounts/{name}/move',
+  '/api/code/machines/{machine}/claude-code/accounts/{name}/rename',
   '/api/code/machines/{machine}/claude-code/logins',
   '/api/code/machines/{machine}/claude-code/logins/{loginId}',
   '/api/code/machines/{machine}/claude-code/logins/{loginId}/input',

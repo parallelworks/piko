@@ -745,7 +745,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 			}
 		}
 		if resumeSession == nil {
-			if _, err := claudecode.AccountConfig(req.ClaudeAccount, false); err != nil {
+			if _, err := claudecode.AccountConfig(req.ClaudeAccount); err != nil {
 				return nil, err
 			}
 		}

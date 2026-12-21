@@ -330,6 +330,7 @@ describe('claudeOnMachine', () => {
       allowed: false,
       login: false,
       accountRemove: false,
+      accountRename: false,
     })
   })
 
@@ -340,6 +341,19 @@ describe('claudeOnMachine', () => {
     expect(
       claudeOnMachine(machine({ claudeAccountRemove: true, remoteStart: true }))
         .accountRemove
+    ).toBe(true)
+  })
+
+  it('renames accounts only when advertised by a remote-start machine', () => {
+    expect(claudeOnMachine(machine({ remoteStart: true })).accountRename).toBe(
+      false
+    )
+    expect(
+      claudeOnMachine(machine({ claudeAccountRename: true })).accountRename
+    ).toBe(false)
+    expect(
+      claudeOnMachine(machine({ claudeAccountRename: true, remoteStart: true }))
+        .accountRename
     ).toBe(true)
   })
 })

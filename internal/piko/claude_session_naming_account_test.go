@@ -46,7 +46,7 @@ func TestWorkflowAutomaticNamingCapturesSelectedClaudeAccount(t *testing.T) {
 		return workflowReply{Text: "retained-account-report"}
 	}, func(_ *clientTestRig, request *serverapi.CreateSessionRequest) {
 		for _, account := range []string{"first", "second"} {
-			_, err := claudecode.AccountConfig(account, true)
+			_, err := claudecode.CreateAccountConfig(t.Context(), account)
 			require.NoError(t, err)
 		}
 		request.ClaudeAccount = "first"

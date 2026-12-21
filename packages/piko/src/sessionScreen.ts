@@ -341,6 +341,7 @@ export function claudeOnMachine(machine: Machine | undefined): {
   allowed: boolean
   login: boolean
   accountRemove: boolean
+  accountRename: boolean
 } {
   return {
     available: runsClaude(machine),
@@ -349,6 +350,8 @@ export function claudeOnMachine(machine: Machine | undefined): {
     login: machine?.claudeLogin === true,
     accountRemove:
       machine?.claudeAccountRemove === true && machine.remoteStart === true,
+    accountRename:
+      machine?.claudeAccountRename === true && machine.remoteStart === true,
   }
 }
 

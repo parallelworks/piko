@@ -93,8 +93,12 @@ function withNamedSessions(
   if (!usage) {
     return named
   }
-  const { sessions: _stale, ...rest } = usage
-  return named.sessions ? { ...rest, sessions: named.sessions } : rest
+  const { sessions: _sessions, displayName: _displayName, ...rest } = usage
+  return {
+    ...rest,
+    ...(named.sessions && { sessions: named.sessions }),
+    ...(named.displayName !== undefined && { displayName: named.displayName }),
+  }
 }
 
 export function claudeLoginFinished(status: ClaudeLogin['status']): boolean {
@@ -212,6 +216,35 @@ export function claudeApi(client: PwCodeClient) {
     )
   }
 
+  function useClaudeAccountNamesFor(
+    machine: string,
+    sessionId: string | undefined,
+    enabled: boolean
+  ): PwCodeQuery<ClaudeAccounts> {
+    const host = useClaudeAccountNames(machine, enabled && !sessionId)
+    const session = useQuery(
+      sessionAccountsPath,
+      enabled && machine && sessionId
+        ? sessionAccountOptions(machine, sessionId, true)
+        : null,
+      cache
+    )
+    return sessionId ? session : host
+  }
+
+  function useClaudeAccountLabel(
+    machine: string,
+    sessionId: string | undefined,
+    account: string | null | undefined,
+    enabled: boolean
+  ): string | null | undefined {
+    const lookup = enabled && !!machine && !!account && account !== 'default'
+    const names = useClaudeAccountNamesFor(machine, sessionId, lookup)
+    return lookup
+      ? (names.data?.find(a => a.name === account)?.displayName ?? account)
+      : account
+  }
+
   /** With `fresh`, the names, which say what sessions each account runs, are read again on mount. */
   function useClaudeAccounts(
     machine: string,
@@ -228,15 +261,7 @@ export function claudeApi(client: PwCodeClient) {
   } {
     const { mutate } = useSWRConfig()
     const [refreshing, setRefreshing] = useState(false)
-    const hostNames = useClaudeAccountNames(machine, enabled && !sessionId)
-    const sessionNames = useQuery(
-      sessionAccountsPath,
-      enabled && machine && sessionId
-        ? sessionAccountOptions(machine, sessionId, true)
-        : null,
-      cache
-    )
-    const names = sessionId ? sessionNames : hostNames
+    const names = useClaudeAccountNamesFor(machine, sessionId, enabled)
     const reloadNames = names.mutate
     const cachedNames = useRef(false)
     cachedNames.current = names.data !== undefined
@@ -319,6 +344,53 @@ export function claudeApi(client: PwCodeClient) {
       refreshing:
         refreshing || names.isValidating || usage.isValidating || pending,
       refresh,
+    }
+  }
+
+  function useRenameClaudeAccount(
+    machine: string,
+    _sessionId: string | undefined
+  ): (name: string, displayName: string) => Promise<void> {
+    const { mutate } = useSWRConfig()
+    return async (name, displayName) => {
+      const { error, response } = await client.POST(
+        '/api/code/machines/{machine}/claude-code/accounts/{name}/rename',
+        {
+          params: { path: { machine, name } },
+          body: { displayName },
+          signal: deadline(60_000),
+        }
+      )
+      if (error || !response.ok) {
+        throw error || new Error(`HTTP ${response.status}`)
+      }
+      const matches = (key: unknown) => {
+        if (!Array.isArray(key)) {
+          return false
+        }
+        const [prefix, route, options] = key
+        return (
+          prefix === QUERY_KEY_PREFIX &&
+          (route === hostAccountsPath || route === sessionAccountsPath) &&
+          options?.params?.path?.machine === machine
+        )
+      }
+      await mutate<ClaudeAccounts>(
+        matches,
+        accounts =>
+          accounts?.map(account => {
+            if (account.name !== name) {
+              return account
+            }
+            if (displayName !== name) {
+              return { ...account, displayName }
+            }
+            const { displayName: _label, ...rest } = account
+            return rest
+          }) ?? accounts,
+        { revalidate: false }
+      )
+      void mutate(matches)
     }
   }
 
@@ -513,7 +585,9 @@ export function claudeApi(client: PwCodeClient) {
     useClaudeModels,
     useRefreshClaudeModels,
     useClaudeAccountNames,
+    useClaudeAccountLabel,
     useClaudeAccounts,
+    useRenameClaudeAccount,
     useRemoveClaudeAccount,
     useMoveClaudeAccountSessions,
     startClaudeLogin,

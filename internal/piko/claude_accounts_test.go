@@ -32,7 +32,7 @@ func TestClaudeAccountSwitchWaitsForTurnAndSurvivesResume(t *testing.T) {
 	rig := newClientTestRig(t)
 	installClaudeTestBinary(t)
 	for _, name := range []string{"first", "second"} {
-		if _, err := claudecode.AccountConfig(name, true); err != nil {
+		if _, err := claudecode.CreateAccountConfig(t.Context(), name); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -151,7 +151,7 @@ func TestClaudeAccountSwitchedFromASubagentIsTheSessions(t *testing.T) {
 	rig := newClientTestRig(t)
 	installClaudeTestBinary(t)
 	for _, name := range []string{"first", "second"} {
-		_, err := claudecode.AccountConfig(name, true)
+		_, err := claudecode.CreateAccountConfig(t.Context(), name)
 		require.NoError(t, err)
 	}
 	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/default", ClaudeAccount: "first"}, false, false)
@@ -345,7 +345,7 @@ func TestClaudeCatalogWorksBeforeTheFirstSessionAndUsesProfileCaches(t *testing.
 	if models, err := deferred.LocalModels(t.Context(), false); err != nil || len(models) == 0 {
 		t.Fatalf("initial discovery=%v %v", models, err)
 	}
-	if _, err := claudecode.AccountConfig(account, true); err != nil {
+	if _, err := claudecode.CreateAccountConfig(t.Context(), account); err != nil {
 		t.Fatal(err)
 	}
 	if err := deferred.SelectClaudeAccount(t.Context(), account); err != nil {
@@ -486,7 +486,7 @@ func TestClaudeAccountNamesOnlyReadSavedProfiles(t *testing.T) {
 	installClaudeTestBinary(t)
 	logPath := filepath.Join(t.TempDir(), "claude-calls.jsonl")
 	t.Setenv("PW_CLAUDE_PROFILE_LOG", logPath)
-	if _, err := claudecode.AccountConfig("giraffesyo@pw", true); err != nil {
+	if _, err := claudecode.CreateAccountConfig(t.Context(), "giraffesyo@pw"); err != nil {
 		t.Fatal(err)
 	}
 	runner := NewDeferredClientRunner(t.Context(), rig.dial, rig.sdk, serverapi.CreateSessionRequest{Workspace: rig.ws, Backend: "native"}, rig.ws, false)
@@ -523,7 +523,7 @@ func TestRemovingAClaudeAccountRefusesWhileASessionUsesIt(t *testing.T) {
 	rig := newClientTestRig(t)
 	installClaudeTestBinary(t)
 	for _, name := range []string{"work@pw", "spare"} {
-		_, err := claudecode.AccountConfig(name, true)
+		_, err := claudecode.CreateAccountConfig(t.Context(), name)
 		require.NoError(t, err)
 	}
 	noSaveErr(t, settings.SaveCodeClaudeAccount("spare"))
@@ -551,7 +551,7 @@ func TestRemovingAClaudeAccountRefusesWhileASessionUsesIt(t *testing.T) {
 	require.Equal(t, "work@pw", ls.agent.ClaudeAccount())
 
 	// A conversation whose profile is gone, its transcript with it, can still move to another account.
-	work, err := claudecode.AccountConfig("work@pw", false)
+	work, err := claudecode.AccountConfig("work@pw")
 	require.NoError(t, err)
 	require.NoError(t, os.RemoveAll(strings.TrimPrefix(work.Env[len(work.Env)-1], "CLAUDE_CONFIG_DIR=")))
 	ls.agent.headerMu.Lock()
@@ -566,7 +566,7 @@ func TestRemovingAClaudeAccountRefusesWhileASessionUsesIt(t *testing.T) {
 func TestRemovingTheAccountHoldingAConversationsTranscriptRebuildsItFromHistory(t *testing.T) {
 	rig := newClientTestRig(t)
 	installClaudeTestBinary(t)
-	_, err := claudecode.AccountConfig("work", true)
+	_, err := claudecode.CreateAccountConfig(t.Context(), "work")
 	require.NoError(t, err)
 	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/default", ClaudeAccount: "work"}, false, false)
 	require.NoError(t, err)
@@ -589,7 +589,7 @@ func TestRemovingTheAccountHoldingAConversationsTranscriptRebuildsItFromHistory(
 func TestRemovingTheAccountANewSessionWouldUseFallsBackToDefault(t *testing.T) {
 	rig := newClientTestRig(t)
 	installClaudeTestBinary(t)
-	_, err := claudecode.AccountConfig("spare", true)
+	_, err := claudecode.CreateAccountConfig(t.Context(), "spare")
 	require.NoError(t, err)
 	runner := NewDeferredClientRunner(t.Context(), rig.dial, rig.sdk, serverapi.CreateSessionRequest{Workspace: rig.ws, Backend: "claude-code", ClaudeAccount: "spare"}, rig.ws, false)
 	defer runner.Close()
@@ -602,7 +602,7 @@ func TestRemoteCallerRemovesAClaudeAccountUnderRemoteStartPolicy(t *testing.T) {
 	rig := newClientTestRig(t)
 	installClaudeTestBinary(t)
 	for _, name := range []string{"work", "spare"} {
-		_, err := claudecode.AccountConfig(name, true)
+		_, err := claudecode.CreateAccountConfig(t.Context(), name)
 		require.NoError(t, err)
 	}
 	subject := "user:owner@platform.test"
@@ -653,7 +653,7 @@ func TestRemovingAClaudeAccountIsAtomicWithStartingToUseIt(t *testing.T) {
 	installClaudeTestBinary(t)
 	gate := t.TempDir()
 	t.Setenv("PW_CLAUDE_TEST_LOGOUT_GATE", gate)
-	_, err := claudecode.AccountConfig("spare", true)
+	_, err := claudecode.CreateAccountConfig(t.Context(), "spare")
 	require.NoError(t, err)
 	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/sonnet"}, false, false)
 	require.NoError(t, err)
@@ -722,7 +722,7 @@ func TestClaudeAccountsSendOnlyAFixedMessageOffTheComputer(t *testing.T) {
 		}
 		return claudeusage.Read{Account: serverapi.ClaudeAccount{Name: name}, Err: fmt.Errorf("%s: %w", leak, claudecode.ErrTimedOut)}
 	}, formatClaudeAccountUsage, time.Now)
-	_, err := claudecode.AccountConfig("slow", true)
+	_, err := claudecode.CreateAccountConfig(t.Context(), "slow")
 	require.NoError(t, err)
 	accounts := func(user string) (string, []serverapi.ClaudeAccount) {
 		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/claude-code/accounts", nil)
@@ -753,7 +753,7 @@ func TestClaudeAccountsSendOnlyAFixedMessageOffTheComputer(t *testing.T) {
 func TestATerminalSignInHoldsItsAccountAgainstRemoval(t *testing.T) {
 	rig := newClientTestRig(t)
 	installClaudeTestBinary(t)
-	_, err := claudecode.AccountConfig("spare", true)
+	_, err := claudecode.CreateAccountConfig(t.Context(), "spare")
 	require.NoError(t, err)
 	remove := func() *httptest.ResponseRecorder {
 		request := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/v1/claude-code/accounts/spare", nil)
@@ -810,7 +810,7 @@ func TestATerminalSignInHoldsItsAccountAgainstRemoval(t *testing.T) {
 func TestRemovalSeesAHeldSwitchUntilItLands(t *testing.T) {
 	rig := newClientTestRig(t)
 	installClaudeTestBinary(t)
-	_, err := claudecode.AccountConfig("spare", true)
+	_, err := claudecode.CreateAccountConfig(t.Context(), "spare")
 	require.NoError(t, err)
 	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/sonnet"}, false, false)
 	require.NoError(t, err)
