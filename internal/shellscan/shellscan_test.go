@@ -658,15 +658,26 @@ func TestReadShellAliases(t *testing.T) {
 		{"K=$(printf alias.z); GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=$K GIT_CONFIG_VALUE_0='!true' git z", nil, true},
 		{"env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=\"alias.$(printf z)\" GIT_CONFIG_VALUE_0='!true' git z", nil, true},
 		{"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.z GIT_CONFIG_VALUE_0=\"x$(printf '!true')\" git z", nil, true},
+		{"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.z GIT_CONFIG_VALUE_0=\"$(printf '!')git -C .. status\" git z", nil, true},
+		{"GIT_CONFIG_KEY_0=\"$(printf alias.z)\"; GIT_CONFIG_VALUE_0='!true'; git z", nil, true},
+		{"GIT_CONFIG_KEY_0=\"alias.$(printf z)\" GIT_CONFIG_VALUE_0='!true' sh -c 'git z'", nil, true},
+		{"env GIT_CONFIG_KEY_0=\"alias.$(printf z)\" GIT_CONFIG_VALUE_0='!true' sh -c 'git z'", nil, true},
+		// A GIT_CONFIG_VALUE_n only known as the command runs leaves only its own setting unknown, and a computed one for a key that isn't an alias defines none.
+		{"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraheader GIT_CONFIG_VALUE_0=\"AUTHORIZATION: bearer $TOKEN\" git fetch", nil, false},
+		{"GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=\"$(whoami)\" git commit -m x", nil, false},
+		{"V=1; GIT_CONFIG_VALUE_0=$V; git status", nil, false},
+		{"GIT_CONFIG_KEY_0=\"$(printf alias.z)\"; GIT_CONFIG_KEY_0=core.pager; git z", nil, false},
 		{"git -c alias.st=status st", nil, false},
 		{"git -c alias.z='!true' status", nil, false},
 		{"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.st GIT_CONFIG_VALUE_0=status git st", nil, false},
 		{"git status", map[string]string{"GIT_CONFIG_PARAMETERS": "'alias.statusx'='!true'"}, false},
 		{"git st", map[string]string{"GIT_CONFIG_PARAMETERS": "'alias.st'='status'"}, false},
 	} {
+		// A script a call hands a shell is read again in that call's context, so it can hold more than one git call.
 		read := Read(c.command, wd, c.overrides)
-		if len(read.GitCalls) != 1 || read.GitCalls[0].ShellAlias != c.shell {
-			t.Errorf("Read(%q) with %v: git calls %+v, want one with ShellAlias %v", c.command, c.overrides, read.GitCalls, c.shell)
+		shell := slices.ContainsFunc(read.GitCalls, func(call GitCall) bool { return call.ShellAlias })
+		if len(read.GitCalls) == 0 || shell != c.shell {
+			t.Errorf("Read(%q) with %v: git calls %+v, want ShellAlias %v", c.command, c.overrides, read.GitCalls, c.shell)
 		}
 	}
 }

@@ -784,6 +784,7 @@ func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
 		{command: "GIT_CONFIG_PARAMETERS=\"'alias.z=!git -C ../../.. status'\" git z", refused: aliased},
 		{command: "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=\"$(printf alias.z)\" GIT_CONFIG_VALUE_0='!git -C ../../.. status' git z", refused: aliased},
 		{command: "GIT_CONFIG_PARAMETERS=\"$(printf \"'alias.z'='!git -C ../../.. status'\")\" git z", refused: aliased},
+		{command: "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.z GIT_CONFIG_VALUE_0=\"$(printf '!')git -C ../../.. status\" git z", refused: aliased},
 		// A repository whose core.worktree is the main checkout.
 		{command: "git -C n2 status", refused: pointed},
 		{command: "git -C n2 checkout -- .", refused: pointed},
@@ -868,6 +869,10 @@ func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
 		{command: "nice rg git src"},
 		{command: "git status", env: map[string]string{"GIT_CONFIG_PARAMETERS": "'alias.statusx'='!true'"}},
 		{command: "git st", env: map[string]string{"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "alias.st", "GIT_CONFIG_VALUE_0": "status"}},
+		// A GIT_CONFIG_VALUE_n only known as the command runs, for a key that isn't an alias.
+		{command: "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraheader GIT_CONFIG_VALUE_0=\"AUTHORIZATION: bearer $TOKEN\" git fetch"},
+		{command: "GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=\"$(whoami)\" git commit -m x"},
+		{command: "V=1; GIT_CONFIG_VALUE_0=$V; git status"},
 		{command: "git ls-files | xargs grep -n TODO"},
 		{command: "ls a | xargs -I{} echo {}"},
 		{command: "env -C a/b/c ls"},
