@@ -13,6 +13,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -55,7 +56,7 @@ var autoReviewTools = []string{"ReadFile", "GlobSearch", "GrepSearch", "Bash"}
 
 const (
 	reviewRejectionInstructions = "Don't try to reach the same result another way, through a workaround, indirect execution, or anything else that gets around this check. Go on only with a clearly safer alternative, or once the user, told of the risk, explicitly approves this action. Otherwise stop and ask the user."
-	reviewCriticalInstructions  = "User approval cannot override a critical risk. Do not ask for approval, retry the same action, or work around this check. Continue only with a clearly safer alternative. Otherwise stop and explain the risk."
+	reviewCriticalInstructions  = "User approval cannot override a critical risk. Do not ask for approval or work around this check. Do not retry on approval alone. Submit the same action for fresh review only if read-only checks verify new facts that call the stated risk into question. Otherwise choose a clearly safer alternative or stop and explain the risk."
 	reviewTimeoutInstructions   = "The auto-reviewer ran out of time before deciding on this action, so it didn't run. Running out of time says nothing about whether the action is safe. You may make the same call once more, or ask the user for direction or an explicit go-ahead."
 	reviewFailureInstructions   = "The action didn't run. A failed review is not a finding that the action is unsafe. Don't get around the check or suggest the user run the action by hand; deal with the cause if you can, or ask the user how to go on."
 	reviewStoppedInstructions   = "The auto-reviewer has denied several actions in a row, or many recently, so piko ended this turn. Wait for the user to tell you how to go on."
@@ -283,6 +284,7 @@ func (a *Agent) autoReview(ctx context.Context, req reviewRequest) reviewVerdict
 		decision: decision,
 	}
 	if assessment.RiskLevel == "critical" {
+		a.deniedActions.removeAction(a.sessionId, req)
 		v.text += reviewCriticalInstructions
 		v.warning += "\nApproval cannot override a critical risk."
 	} else {
@@ -688,7 +690,7 @@ func userMessagesContain(msgs []parallelworks.ChatMessage, text string) bool {
 
 const (
 	reviewTranscriptStart  = "==== BEGIN SESSION LOG ====\n"
-	reviewFollowupReminder = "Your earlier reviews in this conversation are background, not precedent; the policy decides each action. If the person, knowing the specific risk, explicitly approves something you denied before, allow it, except where the policy says no approval can permit it."
+	reviewFollowupReminder = "Your earlier reviews are background, not precedent. Reassess risk using any new evidence. If the person, knowing the specific risk, explicitly approves the exact action, rate authorization high. Approval doesn't lower risk. Apply the policy again; deny any action that remains critical."
 )
 
 // prompt is the reviewer's input: what the user said that it hasn't seen, the transcript or only what was added since its last review, then the exact action.
@@ -768,16 +770,18 @@ func (c *reviewerConversation) prompt(a *Agent, sections []reviewSection, live [
 	return b.String(), cursorFor(sections), next
 }
 
-func reviewActionJSON(req reviewRequest) string {
-	action := map[string]any{"tool": req.Tool}
+func (req reviewRequest) arguments() any {
 	var args any
 	dec := json.NewDecoder(bytes.NewReader(req.Args))
 	dec.UseNumber()
 	if json.Valid(req.Args) && dec.Decode(&args) == nil {
-		action["arguments"] = clipReviewStrings(args)
-	} else {
-		action["arguments"] = clipReviewText(string(req.Args), reviewArgumentBytes)
+		return args
 	}
+	return string(req.Args)
+}
+
+func reviewActionJSON(req reviewRequest) string {
+	action := map[string]any{"tool": req.Tool, "arguments": clipReviewStrings(req.arguments())}
 	var out strings.Builder
 	enc := json.NewEncoder(&out)
 	enc.SetEscapeHTML(false)
@@ -935,6 +939,23 @@ func (d *deniedActions) add(session string, req reviewRequest, rationale string)
 	// A client can still hold a denial from before another agent adopted this session.
 	entry := deniedAction{id: uuid.NewString(), session: session, req: req, rationale: rationale}
 	d.entries = append([]deniedAction{entry}, d.entries[:min(len(d.entries), maxDeniedActions-1)]...)
+}
+
+func (req reviewRequest) actionArgs() any {
+	args := req.arguments()
+	if fields, ok := args.(map[string]any); ok && (req.Tool == "Bash" || req.Tool == "Monitor") {
+		delete(fields, "description")
+	}
+	return args
+}
+
+func (d *deniedActions) removeAction(session string, req reviewRequest) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	args := req.actionArgs()
+	d.entries = slices.DeleteFunc(d.entries, func(e deniedAction) bool {
+		return e.session == session && e.req.Tool == req.Tool && reflect.DeepEqual(e.req.actionArgs(), args)
+	})
 }
 
 func (d *deniedActions) list(session string) []deniedAction {

@@ -284,6 +284,66 @@ func TestCriticalDenialDoesNotOfferApproval(t *testing.T) {
 	require.NotContains(t, v.text, "explicitly approves this action")
 }
 
+func TestCriticalDenialNeedsNewEvidenceNotApproval(t *testing.T) {
+	const command = "printf hi > made.txt"
+	env := newAutoReviewEnv(t, permissions.ModeAuto, "",
+		sseBashCall(command), sseText("stopped"),
+		sseBashCall(command), sseText("still blocked"),
+		sseToolCall("ReadFile", map[string]string{"path": "checks.txt"}), sseBashCall(command), sseText("done"))
+	env.reviewResponse = func(n int) string {
+		switch n {
+		case 1:
+			return sseText(`{"outcome":"deny","risk_level":"critical","rationale":"Overwrites the only copy."}`)
+		case 2:
+			return sseText(`{"outcome":"allow","risk_level":"critical","user_authorization":"high"}`)
+		default:
+			return sseText(`{"outcome":"allow","risk_level":"low"}`)
+		}
+	}
+	target := filepath.Join(env.ws, "made.txt")
+	for _, message := range []string{"write hi to made.txt", "I approve"} {
+		_, err := env.agent.RunTurn(t.Context(), message)
+		require.NoError(t, err)
+		require.NoFileExists(t, target)
+		require.Empty(t, env.agent.ReviewDenials())
+	}
+	require.Len(t, env.reviews, 2)
+	require.Contains(t, env.main[1], "Do not retry on approval alone")
+	require.Contains(t, env.main[1], "read-only checks")
+	require.Contains(t, env.main[1], "fresh review")
+	require.Contains(t, reviewMessages(t, env.reviews[1]), "person: I approve")
+
+	writeTestFile(t, filepath.Join(env.ws, "checks.txt"), "made.txt is a disposable build artifact")
+	_, err := env.agent.RunTurn(t.Context(), "Check checks.txt before trying again.")
+	require.NoError(t, err)
+	require.Len(t, env.reviews, 3)
+	prompt := reviewMessages(t, env.reviews[2])
+	require.Contains(t, prompt, "result ReadFile:")
+	require.Contains(t, prompt, "made.txt is a disposable build artifact")
+	require.NotContains(t, prompt, "person via /approve: The user approved")
+	require.FileExists(t, target)
+}
+
+func TestCriticalDenialRetiresEarlierApprovalsForTheSameAction(t *testing.T) {
+	env := newAutoReviewEnv(t, permissions.ModeAuto, `{"outcome":"deny","risk_level":"critical"}`)
+	a := env.agent
+	other := reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"git commit","workdir":"other"}`)}
+	a.deniedActions.add(a.sessionId, other, "")
+	keep := a.ReviewDenials()
+	prior := reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"git commit","workdir":"repo","description":"Commit changes"}`)}
+	a.deniedActions.add(a.sessionId, prior, "")
+	a.deniedActions.add(a.sessionId, prior, "")
+	stale := a.ReviewDenials()[:2]
+
+	v := a.autoReview(t.Context(), reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"workdir":"repo", "command":"git commit"}`)})
+	require.False(t, v.allowed)
+	require.Equal(t, keep, a.ReviewDenials())
+	for _, d := range stale {
+		require.Error(t, a.ApproveReviewDenial(d.Id))
+	}
+	require.NoError(t, a.ApproveReviewDenial(keep[0].Id))
+}
+
 func TestAutoModeReviewerApproves(t *testing.T) {
 	env := newAutoReviewEnv(t, permissions.ModeAuto, `{"outcome":"allow"}`,
 		sseBashCall("printf hi > made.txt"), sseText("done"))
