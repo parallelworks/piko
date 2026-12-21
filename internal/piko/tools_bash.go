@@ -321,7 +321,7 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 		repositoryReason := ""
 		// Skip these guards only when the chosen sandbox enforces them for new paths too.
 		if !destructive && !autoContained {
-			configReason = protectedConfigWrite(t.engine, validation, args.Command, t.workspace, workdir)
+			configReason = protectedConfigWrite(t.engine, validation, args.Command, t.workspace, workdir, args.Env)
 		}
 		if !destructive && configReason == "" && !autoContained {
 			// Inspections included: git log runs what its repository's config names.

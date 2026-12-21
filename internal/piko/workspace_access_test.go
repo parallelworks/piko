@@ -566,10 +566,10 @@ func TestRepositoryMetadataIsProtected(t *testing.T) {
 			t.Errorf("protectedPathReason(%s) = %q, want %q", path, got, want)
 		}
 	}
-	if got := namesProtectedConfig("printf x > ../.git/hooks/pre-commit", ws, ws); got != protectedMetadataReason {
+	if got := namesProtectedConfig("printf x > ../.git/hooks/pre-commit", ws, ws, nil); got != protectedMetadataReason {
 		t.Errorf("a shell write into .git = %q, want %q", got, protectedMetadataReason)
 	}
-	if got := namesProtectedConfig("git commit -m wip", ws, ws); got != "" {
+	if got := namesProtectedConfig("git commit -m wip", ws, ws, nil); got != "" {
 		t.Errorf("git itself writing .git = %q, want nothing to confirm", got)
 	}
 }
@@ -604,12 +604,47 @@ func TestEveryGitDirIsProtected(t *testing.T) {
 		"printf x > .github/workflows/ci.yml":                 "",
 		"git commit -m wip":                                   "",
 	} {
-		if got := namesProtectedConfig(command, ws, ws); got != want {
+		if got := namesProtectedConfig(command, ws, ws, nil); got != want {
 			t.Errorf("namesProtectedConfig(%q) = %q, want %q", command, got, want)
 		}
 	}
-	if got := changesProtectedConfig(permissions.ValidateBashCommand("cat sub/.git/config", permissions.ModeAcceptEdits, ws), "cat sub/.git/config", ws, ws); got != "" {
+	if got := changesProtectedConfig(permissions.ValidateBashCommand("cat sub/.git/config", permissions.ModeAcceptEdits, ws), "cat sub/.git/config", ws, ws, nil); got != "" {
 		t.Errorf("reading a nested .git = %q, want nothing to confirm", got)
+	}
+}
+
+// A variable given in the Bash tool's env asks the question the same assignment written in the command asks, and only that: its value is named as the assignment's is, and it expands in the command's words.
+func TestProtectedConfigReadsTheBashToolsEnv(t *testing.T) {
+	setTestHome(t)
+	ws := fspath.Canonicalize(t.TempDir())
+	for _, c := range []struct {
+		text, command string
+		env           map[string]string
+		// want is what the written form asks.
+		want string
+	}{
+		{"GIT_DIR=sub/.git git commit -m wip", "git commit -m wip", map[string]string{"GIT_DIR": "sub/.git"}, protectedMetadataReason},
+		{"GIT_WORK_TREE=sub/.git git checkout -- .", "git checkout -- .", map[string]string{"GIT_WORK_TREE": "sub/.git"}, protectedMetadataReason},
+		{"GIT_COMMON_DIR=sub/.git git commit -m wip", "git commit -m wip", map[string]string{"GIT_COMMON_DIR": "sub/.git"}, protectedMetadataReason},
+		{"GIT_INDEX_FILE=.git/index.alt git add .", "git add .", map[string]string{"GIT_INDEX_FILE": ".git/index.alt"}, protectedMetadataReason},
+		{"GIT_OBJECT_DIRECTORY=sub/.git/objects git add .", "git add .", map[string]string{"GIT_OBJECT_DIRECTORY": "sub/.git/objects"}, protectedMetadataReason},
+		{"OUT=.git/hooks/pre-commit make", "make", map[string]string{"OUT": ".git/hooks/pre-commit"}, protectedMetadataReason},
+		{"CFG=.agents/settings.json make", "make", map[string]string{"CFG": ".agents/settings.json"}, protectedConfigReason},
+		{"D=sub/.git/hooks; printf x > $D/pre-commit", "printf x > $D/pre-commit", map[string]string{"D": "sub/.git/hooks"}, protectedMetadataReason},
+		{"LANG=C make", "make", map[string]string{"LANG": "C"}, ""},
+		{"FLAGS=--fast make", "make", map[string]string{"FLAGS": "--fast"}, ""},
+		{"PATH=/usr/local/bin:/usr/bin make", "make", map[string]string{"PATH": "/usr/local/bin:/usr/bin"}, ""},
+	} {
+		if got := namesProtectedConfig(c.text, ws, ws, nil); got != c.want {
+			t.Fatalf("namesProtectedConfig(%q) = %q, want %q", c.text, got, c.want)
+		}
+		v := permissions.ValidateBashCommand(c.command, permissions.ModeAcceptEdits, ws)
+		if got := changesProtectedConfig(v, c.command, ws, ws, c.env); got != c.want {
+			t.Errorf("changesProtectedConfig(%q) with env %v = %q, want %q as %q gets", c.command, c.env, got, c.want, c.text)
+		}
+		if got := changesProtectedConfig(v, c.command, ws, ws, nil); got != "" {
+			t.Errorf("changesProtectedConfig(%q) with no env = %q, want nothing to confirm", c.command, got)
+		}
 	}
 }
 

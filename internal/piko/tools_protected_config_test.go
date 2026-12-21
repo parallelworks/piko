@@ -214,7 +214,7 @@ func TestRunningAProgramIsNotAConfigEdit(t *testing.T) {
 		"env " + script:                     true,
 		"cd ~/.agents && ls":                true,
 	} {
-		if got := namesProtectedConfig(command, ws, ws) != ""; got != want {
+		if got := namesProtectedConfig(command, ws, ws, nil) != ""; got != want {
 			t.Errorf("namesProtectedConfig(%q) names config = %v, want %v", command, got, want)
 		}
 	}
@@ -222,10 +222,10 @@ func TestRunningAProgramIsNotAConfigEdit(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(ws, ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if got := namesProtectedConfig(".git/hooks/pre-commit", ws, ws); got != "" {
+	if got := namesProtectedConfig(".git/hooks/pre-commit", ws, ws, nil); got != "" {
 		t.Errorf("running a hook: %q", got)
 	}
-	if got := namesProtectedConfig("echo x > .git/hooks/pre-commit", ws, ws); got != protectedMetadataReason {
+	if got := namesProtectedConfig("echo x > .git/hooks/pre-commit", ws, ws, nil); got != protectedMetadataReason {
 		t.Errorf("writing a hook: %q", got)
 	}
 }
@@ -348,7 +348,7 @@ func TestScriptAnInterpreterRunsSaysSo(t *testing.T) {
 		// A word the guard can't read could name anything, so the script can't answer for it.
 		"node " + script + "; echo x > notes${x@Q}.txt": uncheckedPathsReason,
 	} {
-		if got := namesProtectedConfig(command, ws, ws); got != want {
+		if got := namesProtectedConfig(command, ws, ws, nil); got != want {
 			t.Errorf("namesProtectedConfig(%q) = %q, want %q", command, got, want)
 		}
 	}
@@ -410,7 +410,7 @@ func TestInlineCodeOnlyNamesConfig(t *testing.T) {
 		// A word the guard can't read could name anything, so the code can't answer for it.
 		`python3 -c 'print(".git")'; echo x > notes${x@Q}.txt`: uncheckedPathsReason,
 	} {
-		if got := namesProtectedConfig(command, ws, ws); got != want {
+		if got := namesProtectedConfig(command, ws, ws, nil); got != want {
 			t.Errorf("namesProtectedConfig(%q) = %q, want %q", command, got, want)
 		}
 	}
@@ -704,7 +704,7 @@ func TestRemoteTurnCantChangeUserSettings(t *testing.T) {
 		}
 	})
 	t.Run("a local turn's install prefix", func(t *testing.T) {
-		if got := namesProtectedConfig("./configure --prefix="+filepath.Join(home, ".local"), ws, ws); got != "" {
+		if got := namesProtectedConfig("./configure --prefix="+filepath.Join(home, ".local"), ws, ws, nil); got != "" {
 			t.Fatalf("namesProtectedConfig = %q, want none", got)
 		}
 	})
@@ -1022,7 +1022,7 @@ func TestGlobsNameConfigAsBashExpandsThem(t *testing.T) {
 		"shopt -s dotglob; echo x | tee *.json": true,
 		"GLOBIGNORE=x; echo x | tee *.json":     true,
 	} {
-		if got := namesProtectedConfig(command, ws, ws) != ""; got != want {
+		if got := namesProtectedConfig(command, ws, ws, nil) != ""; got != want {
 			t.Errorf("namesProtectedConfig(%q) names config = %v, want %v", command, got, want)
 		}
 	}
@@ -1034,10 +1034,10 @@ func TestBraceExpansionIsBounded(t *testing.T) {
 	setTestHome(t)
 	ws := t.TempDir()
 	start := time.Now()
-	if got := namesProtectedConfig("echo "+strings.Repeat("{a,b}", 40), ws, ws); got != uncheckedPathsReason {
+	if got := namesProtectedConfig("echo "+strings.Repeat("{a,b}", 40), ws, ws, nil); got != uncheckedPathsReason {
 		t.Fatalf("an expansion past the cap: %q, want %q", got, uncheckedPathsReason)
 	}
-	if got := namesProtectedConfig("echo "+strings.Repeat("{", 200000), ws, ws); got != uncheckedPathsReason {
+	if got := namesProtectedConfig("echo "+strings.Repeat("{", 200000), ws, ws, nil); got != uncheckedPathsReason {
 		t.Fatalf("a word with too many braces to split: %q, want %q", got, uncheckedPathsReason)
 	}
 	if took := time.Since(start); took > 5*time.Second {
@@ -1046,7 +1046,7 @@ func TestBraceExpansionIsBounded(t *testing.T) {
 	// Copying the word once per group for each expansion would allocate gigabytes at the most groups a word may hold.
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	got := namesProtectedConfig("echo "+strings.Repeat("{a,b}", shellscan.MaxWordBraces), ws, ws)
+	got := namesProtectedConfig("echo "+strings.Repeat("{a,b}", shellscan.MaxWordBraces), ws, ws, nil)
 	runtime.ReadMemStats(&after)
 	if got != uncheckedPathsReason {
 		t.Fatalf("the most groups a word may hold: %q, want %q", got, uncheckedPathsReason)
@@ -1054,7 +1054,7 @@ func TestBraceExpansionIsBounded(t *testing.T) {
 	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > 512<<20 {
 		t.Fatalf("the most groups a word may hold allocated %d MiB", alloc>>20)
 	}
-	if got := namesProtectedConfig("for i in {1..100}; do echo $i; done", ws, ws); got != "" {
+	if got := namesProtectedConfig("for i in {1..100}; do echo $i; done", ws, ws, nil); got != "" {
 		t.Fatalf("a sequence within the cap: %q", got)
 	}
 }
@@ -1105,7 +1105,7 @@ func TestConfigGuardReadsCommandStructure(t *testing.T) {
 		`files=(a.go b.go); gofmt -l "${files[@]}"`: false,
 		"a[1]=x": true,
 	} {
-		if got := namesProtectedConfig(command, ws, ws) != ""; got != want {
+		if got := namesProtectedConfig(command, ws, ws, nil) != ""; got != want {
 			t.Errorf("namesProtectedConfig(%q) names config = %v, want %v", command, got, want)
 		}
 	}
@@ -1145,7 +1145,7 @@ func TestConfigGuardStaysSmall(t *testing.T) {
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
 		start := time.Now()
-		got := namesProtectedConfig(command, ws, ws)
+		got := namesProtectedConfig(command, ws, ws, nil)
 		runtime.ReadMemStats(&after)
 		if got != uncheckedPathsReason {
 			t.Errorf("namesProtectedConfig(%.60q) = %q, want %q", command, got, uncheckedPathsReason)
@@ -1167,7 +1167,7 @@ func TestConfigGuardSkipsFIFOs(t *testing.T) {
 		t.Skipf("mkfifo: %v", err)
 	}
 	done := make(chan string, 1)
-	go func() { done <- namesProtectedConfig("cat s?b/pipe", ws, ws) }()
+	go func() { done <- namesProtectedConfig("cat s?b/pipe", ws, ws, nil) }()
 	select {
 	case got := <-done:
 		if got != "" {

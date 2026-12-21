@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"iter"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -609,18 +610,18 @@ func rootsAroundWorkspace(workspace string, user []string) []string {
 }
 
 // Inspections keep the ordinary shell confirm; other commands naming piko's config confirm ahead of any rule, except in bypass, which a remote turn has only under a bypass ceiling.
-func protectedConfigWrite(engine *permissions.Engine, v permissions.BashValidationResult, command, workspace, workdir string) string {
+func protectedConfigWrite(engine *permissions.Engine, v permissions.BashValidationResult, command, workspace, workdir string, overrides map[string]string) string {
 	if engine.TurnMode() == permissions.ModeBypass {
 		return ""
 	}
-	return changesProtectedConfig(v, command, workspace, workdir)
+	return changesProtectedConfig(v, command, workspace, workdir, overrides)
 }
 
-func changesProtectedConfig(v permissions.BashValidationResult, command, workspace, workdir string) string {
+func changesProtectedConfig(v permissions.BashValidationResult, command, workspace, workdir string, overrides map[string]string) string {
 	if onlyInspects(v, command) {
 		return ""
 	}
-	if reason := namesProtectedConfig(command, workspace, workdir); reason != "" {
+	if reason := namesProtectedConfig(command, workspace, workdir, overrides); reason != "" {
 		return reason
 	}
 	// git writes a repository's config or hooks without naming a .git path.
@@ -650,9 +651,15 @@ const (
 	maxOptionCluster = 8
 )
 
-// namesProtectedConfig reads command as bash does and answers why it may touch piko's configuration; "" when it doesn't.
-func namesProtectedConfig(command, workspace, workdir string) string {
-	read := shellscan.Read(command, workdir, nil)
+// namesProtectedConfig reads command as bash does, run with these environment overrides, and answers why it may touch piko's configuration; "" when it doesn't.
+func namesProtectedConfig(command, workspace, workdir string, overrides map[string]string) string {
+	read := shellscan.Read(command, workdir, overrides)
+	// An override names its value as the same assignment written in the command does.
+	for _, name := range slices.Sorted(maps.Keys(overrides)) {
+		if v := overrides[name]; v != "" {
+			read.Named = append(read.Named, v)
+		}
+	}
 	protections := []struct {
 		roots, exempt []string
 		// anyGitDir counts a path in any repository's .git too, not only the workspace's.
