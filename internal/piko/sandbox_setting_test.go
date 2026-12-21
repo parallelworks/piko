@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/ossandbox"
@@ -78,12 +80,12 @@ func TestSandboxSettingIsOneWay(t *testing.T) {
 // sandboxedAgent allows confirmations so tests can observe the sandbox's own decisions.
 func sandboxedAgent(t *testing.T) (a *Agent, ws, home string) {
 	t.Helper()
-	home = canonicalizePath(setTestHome(t))
+	home = fspath.Canonicalize(setTestHome(t))
 	if _, err := ossandbox.Available(t.Context()); err != nil {
 		t.Skipf("no OS sandbox here: %v", err)
 	}
 	writeUserCode(t, `{"sandbox":{"enabled":true}}`)
-	ws = canonicalizePath(t.TempDir())
+	ws = fspath.Canonicalize(t.TempDir())
 	gitInit(t, ws)
 	a = NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAcceptEdits, ConfirmDangerous: func(context.Context, string, string, string) ConfirmResult {
 		return ConfirmResult{Allowed: true}
@@ -152,7 +154,7 @@ func TestBashOutsideAnUnavailableSandbox(t *testing.T) {
 		return "", fmt.Errorf("no sandbox on this test machine: %w", ossandbox.ErrUnavailable)
 	}
 	t.Cleanup(func() { shellSandboxAvailable = available })
-	ws := canonicalizePath(t.TempDir())
+	ws := fspath.Canonicalize(t.TempDir())
 	a := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAcceptEdits, ConfirmDangerous: func(context.Context, string, string, string) ConfirmResult {
 		return ConfirmResult{Allowed: true}
 	}})
@@ -179,7 +181,7 @@ func TestBashRefusedWhenTheSandboxCantBeBuilt(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeTestFile(t, cache, "")
-	ws := canonicalizePath(t.TempDir())
+	ws := fspath.Canonicalize(t.TempDir())
 	a := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAuto})
 	t.Cleanup(func() { a.Close(t.Context()) })
 	got := callTool(t, a, "Bash", map[string]any{"command": "touch made"})
@@ -206,7 +208,7 @@ func TestRemoteShellRunsSandboxed(t *testing.T) {
 		t.Skipf("no OS sandbox here: %v", err)
 	}
 	writeUserCode(t, `{"sandbox":{"enabled":true}}`)
-	ws := canonicalizePath(t.TempDir())
+	ws := fspath.Canonicalize(t.TempDir())
 	ls := newRemoteShellSession(t, s, ws)
 	body, _ := json.Marshal(serverapi.ShellRequest{Command: `echo "[$PW_SANDBOX]"`})
 	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/v1/sessions/"+ls.agent.sessionId+"/shell", bytes.NewReader(body))
@@ -234,7 +236,7 @@ func sandboxedRegistry(t *testing.T, mode permissions.Mode, method ossandbox.Met
 	setTestHome(t)
 	stubSandboxProbe(t, method, nil)
 	writeUserCode(t, fmt.Sprintf(`{"sandbox":{"enabled":%t}}`, method != ""))
-	ws = canonicalizePath(t.TempDir())
+	ws = fspath.Canonicalize(t.TempDir())
 	gitInit(t, ws)
 	reasons = new([]string)
 	baseline := &repositoryBaseline{}
@@ -289,7 +291,7 @@ func TestSandboxReviewUsesEnforcedPolicy(t *testing.T) {
 	for _, method := range []ossandbox.Method{ossandbox.MethodSeatbelt, ossandbox.MethodBwrap} {
 		t.Run(string(method), func(t *testing.T) {
 			r, ws, reasons := sandboxedRegistry(t, permissions.ModeAuto, method)
-			elsewhere := canonicalizePath(t.TempDir())
+			elsewhere := fspath.Canonicalize(t.TempDir())
 			runGit(t, ws, "init", "-q", "sub")
 			runGit(t, filepath.Join(ws, "sub"), "config", "include.path", "empty.conf")
 			for _, c := range []struct {
@@ -304,8 +306,8 @@ func TestSandboxReviewUsesEnforcedPolicy(t *testing.T) {
 				{"new git directory", bashArgs{Command: "mkdir -p new/.git"}, "", protectedMetadataReason},
 				{"outside write", bashArgs{Command: "touch " + filepath.Join(elsewhere, "notes")}, "", serverapi.OutsideWriteConfirmReason},
 				{"outside workdir", bashArgs{Command: "pwd", Workdir: elsewhere}, "", "outside the workspace"},
-				{"nested repository", bashArgs{Command: "git -C sub status"}, "", programmedRepositoryReason},
-				{"git environment", bashArgs{Command: "echo $GIT_CONFIG_COUNT"}, "", gitSwitchOffDroppedReason},
+				{"nested repository", bashArgs{Command: "git -C sub status"}, "", gitguard.ProgrammedRepositoryReason},
+				{"git environment", bashArgs{Command: "echo $GIT_CONFIG_COUNT"}, "", gitguard.SwitchOffDroppedReason},
 				{"destructive command", bashArgs{Command: "rm -rf build"}, "recursive or forced deletion with rm", "recursive or forced deletion with rm"},
 			} {
 				t.Run(c.name, func(t *testing.T) {
@@ -347,7 +349,7 @@ func TestSandboxBuiltAgainOnceAnswered(t *testing.T) {
 		t.Skipf("no OS sandbox here: %v", err)
 	}
 	writeUserCode(t, `{"sandbox":{"enabled":true}}`)
-	ws := canonicalizePath(t.TempDir())
+	ws := fspath.Canonicalize(t.TempDir())
 	cache, err := appdirs.CachePath(sandboxCacheDir, "go-build")
 	if err != nil {
 		t.Fatal(err)

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 )
 
@@ -167,7 +168,7 @@ func assertViewsShowNotes(t *testing.T, a *Agent, repo string) {
 
 func TestOwnGitViewsDoNotAuthorizeWorktreeOperations(t *testing.T) {
 	setTestHome(t)
-	repo := canonicalizePath(t.TempDir())
+	repo := fspath.Canonicalize(t.TempDir())
 	initGitViewRepo(t, repo)
 	a := NewAgent(AgentConfig{Workspace: repo, Mode: permissions.ModeAuto})
 	t.Cleanup(func() { a.Close(t.Context()) })
@@ -199,7 +200,7 @@ func TestOwnGitViewsDoNotAuthorizeWorktreeOperations(t *testing.T) {
 
 func TestOwnGitViewsInARepositoryMadeAfterTheBaseline(t *testing.T) {
 	setTestHome(t)
-	repo := canonicalizePath(t.TempDir())
+	repo := fspath.Canonicalize(t.TempDir())
 	a := NewAgent(AgentConfig{Workspace: repo, Mode: permissions.ModeAuto})
 	t.Cleanup(func() { a.Close(t.Context()) })
 	a.repositoryBaseline().check(repo)

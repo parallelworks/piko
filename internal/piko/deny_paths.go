@@ -8,9 +8,11 @@ import (
 	"strings"
 
 	"github.com/bmatcuk/doublestar/v4"
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/grep"
 	"github.com/parallelworks/piko/internal/pathfold"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/shellscan"
 	"github.com/parallelworks/piko/settings"
 )
 
@@ -70,7 +72,7 @@ func anchorPathPattern(pattern, workspace, home string) string {
 // canonicalPattern resolves the symlinks in a pattern's literal leading directories, so /tmp/x also covers /private/tmp/x.
 func canonicalPattern(pattern string) string {
 	dir, rest := literalDir(pattern)
-	prefix := escapeGlob(filepath.ToSlash(canonicalizeAncestor(filepath.FromSlash(dir))))
+	prefix := escapeGlob(filepath.ToSlash(fspath.CanonicalizeAncestor(filepath.FromSlash(dir))))
 	return path.Join(append([]string{prefix}, rest...)...)
 }
 
@@ -188,18 +190,11 @@ func (w *workspaceAccess) denyPath(workspace string, kind accessKind, requested,
 }
 
 func (ds pathRules) refuse(workspace string, kind accessKind, requested, resolved string) string {
-	requested = absPath(workspace, requested)
+	requested = fspath.Abs(workspace, requested)
 	if _, linked, ok := ds.match(kind, requested, resolved); ok {
 		return "Error: " + deniedPathText(kind, requested, linked)
 	}
 	return ""
-}
-
-func absPath(dir, p string) string {
-	if !filepath.IsAbs(p) {
-		p = filepath.Join(dir, p)
-	}
-	return filepath.Clean(p)
 }
 
 // walkDenied reports whether a search leaves out a walked entry: a symlink is judged by its target too.
@@ -209,7 +204,7 @@ func (ds pathRules) walkDenied(p string, info os.FileInfo) bool {
 	}
 	resolved := p
 	if info != nil && info.Mode()&os.ModeSymlink != 0 {
-		resolved = canonicalizePath(p)
+		resolved = fspath.Canonicalize(p)
 	}
 	_, _, ok := ds.match(accessRead, p, resolved)
 	return ok
@@ -288,20 +283,20 @@ func (ds pathRules) searchDenied(p string) bool {
 const uncheckedDenyPathsReason = "names paths piko can't check against the deny rules"
 
 // shellDenials applies the deny rules to a command as bash would run it: refusal when it names a path a rule covers, and otherwise unchecked, the reason to ask first when a part only known as it runs could match a rule or, in bypass mode, when it writes a file ask and deny rules load from. A rule on a writing tool spares a command that only inspects.
-func shellDenials(engine *permissions.Engine, command string, env map[string]string, workspace, workdir string, mode permissions.Mode) (refusal, unchecked string) {
+func shellDenials(engine *permissions.Engine, command string, overrides map[string]string, workspace, workdir string, mode permissions.Mode) (refusal, unchecked string) {
 	if engine == nil {
 		return "", ""
 	}
 	kind := shellAccess(command)
-	var read *shellReading
-	reading := func() shellReading {
+	var read *shellscan.Reading
+	reading := func() shellscan.Reading {
 		if read == nil {
-			r := shellPaths(command, workdir, env)
+			r := shellscan.Read(command, workdir, overrides)
 			read = &r
 		}
 		return *read
 	}
-	reasons := []string{engine.Denylist().Unchecked(command, env)}
+	reasons := []string{engine.Denylist().Unchecked(command, overrides)}
 	// Bypass lifts the configuration guard, but not from the files ask and deny rules load from while one is set, since a write there could drop it.
 	if mode == permissions.ModeBypass && kind == accessWrite && hasAskOrDenyRules(engine) && namesRuleFile(reading(), workdir, workspace) {
 		reasons = append(reasons, ruleFileReason)
@@ -310,7 +305,7 @@ func shellDenials(engine *permissions.Engine, command string, env map[string]str
 	if len(ds) == 0 {
 		return "", joinReasons(reasons)
 	}
-	hit, open := ds.shellMatch(command, env, reading(), workdir, kind)
+	hit, open := ds.shellMatch(command, overrides, reading(), workdir, kind)
 	if hit.ok {
 		return deniedPathText(hit.access(), hit.path, hit.linked), ""
 	}
@@ -345,31 +340,31 @@ func (h pathHit) access() accessKind {
 }
 
 // shellMatch finds the rule covering a path a command names, else reports open when a path only known as it runs could be covered by one.
-func (ds pathRules) shellMatch(command string, env map[string]string, paths shellReading, workdir string, kind accessKind) (hit pathHit, open bool) {
+func (ds pathRules) shellMatch(command string, overrides map[string]string, paths shellscan.Reading, workdir string, kind accessKind) (hit pathHit, open bool) {
 	if hit := ds.shellCovered(paths, workdir, kind); hit.ok {
 		return hit, false
 	}
-	quoted, unread := permissions.RunTimeCode(command, env)
+	quoted, unread := permissions.RunTimeCode(command, overrides)
 	// Quoted code runs only if something evaluates it, so a path it names asks first, as a Bash rule matching it does.
-	open = unread || !paths.complete || paths.unboundVars || slices.ContainsFunc(quoted, func(code string) bool {
-		held := shellPaths(code, workdir, env)
-		return !held.complete || held.unboundVars || ds.shellCovered(held, workdir, kind).ok
+	open = unread || !paths.Complete || paths.UnboundVars || slices.ContainsFunc(quoted, func(code string) bool {
+		held := shellscan.Read(code, workdir, overrides)
+		return !held.Complete || held.UnboundVars || ds.shellCovered(held, workdir, kind).ok
 	})
 	return pathHit{}, open && slices.ContainsFunc(ds, func(d pathRule) bool { return kind == accessWrite || !d.writes })
 }
 
 // shellCovered is the first path a command's reading names that a rule covers.
-func (ds pathRules) shellCovered(paths shellReading, workdir string, kind accessKind) pathHit {
+func (ds pathRules) shellCovered(paths shellscan.Reading, workdir string, kind accessKind) pathHit {
 	seen := map[string]bool{}
-	for _, named := range paths.named {
+	for _, named := range paths.Named {
 		for _, value := range optionValues(named) {
-			for _, candidate := range paths.under(value) {
-				requested := absPath(workdir, candidate)
+			for _, candidate := range paths.Under(value) {
+				requested := fspath.Abs(workdir, candidate)
 				if seen[requested] {
 					continue
 				}
 				seen[requested] = true
-				if d, linked, ok := ds.match(kind, requested, canonicalizeAncestor(requested)); ok {
+				if d, linked, ok := ds.match(kind, requested, fspath.CanonicalizeAncestor(requested)); ok {
 					return pathHit{ok: true, rule: d, path: requested, linked: linked}
 				}
 			}
@@ -394,14 +389,14 @@ func hasAskOrDenyRules(engine *permissions.Engine) bool {
 }
 
 // namesRuleFile reports a command naming a file ask and deny rules load from, or a folder holding one, which a move or delete takes with it; the workspace itself is left out, since commands name it all the time.
-func namesRuleFile(read shellReading, workdir, workspace string) bool {
+func namesRuleFile(read shellscan.Reading, workdir, workspace string) bool {
 	files := ruleFiles(workspace)
 	if namesRoot(read, workdir, files) {
 		return true
 	}
-	root := canonicalizeAncestor(workspace)
+	root := fspath.CanonicalizeAncestor(workspace)
 	for resolved := range namedPaths(read, workdir) {
-		if !strings.EqualFold(resolved, root) && slices.ContainsFunc(files, func(f string) bool { return underRoot(f, resolved) }) {
+		if !strings.EqualFold(resolved, root) && slices.ContainsFunc(files, func(f string) bool { return fspath.UnderRoot(f, resolved) }) {
 			return true
 		}
 	}
@@ -412,11 +407,11 @@ func namesRuleFile(read shellReading, workdir, workspace string) bool {
 func ruleFiles(workspace string) []string {
 	var files []string
 	if p, err := settings.ReadPath(); err == nil {
-		files = append(files, canonicalizeAncestor(p))
+		files = append(files, fspath.CanonicalizeAncestor(p))
 	}
 	for _, layer := range settingsLayers(workspace) {
 		if layer.rules != "" && filepath.IsAbs(layer.source) {
-			files = append(files, canonicalizeAncestor(layer.source))
+			files = append(files, fspath.CanonicalizeAncestor(layer.source))
 		}
 	}
 	return files

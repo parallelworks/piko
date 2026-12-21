@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/parallelworks/piko/internal/fspath"
 )
 
 func globOutput(t *testing.T, ws string, args globArgs) string {
@@ -156,7 +158,7 @@ func TestGlobToolStopsOnCanceledContext(t *testing.T) {
 
 func TestGlobOutsideWorkspaceUsesWorkspaceAccess(t *testing.T) {
 	ws := t.TempDir()
-	outside := canonicalizePath(t.TempDir())
+	outside := fspath.Canonicalize(t.TempDir())
 	if err := os.WriteFile(filepath.Join(outside, "found.go"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}

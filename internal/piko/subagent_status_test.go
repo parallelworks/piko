@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/agentdef"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -61,7 +62,7 @@ func promptedChildRig(t *testing.T, respond http.HandlerFunc) (*clientTestRig, *
 	require.NoError(t, err)
 	suppressAutoName(ls.agent)
 	skipModelMetadata(ls.agent)
-	child := ls.agent.newChildAgent(ls.agent, childSpec{taskId: "task-1", description: "Check the build", model: "me:test/model", workspace: rig.ws, mode: ls.agent.engine.Mode(), ceiling: childModeCeiling(AgentDef{})})
+	child := ls.agent.newChildAgent(ls.agent, childSpec{taskId: "task-1", description: "Check the build", model: "me:test/model", workspace: rig.ws, mode: ls.agent.engine.Mode(), ceiling: childModeCeiling(agentdef.Def{})})
 	child.SetInteractiveCallbacks(ls.agent.subagentConfirmFunc(t.Context(), SubagentRequest{ID: "task-1", Description: "Check the build"}, child), nil, nil)
 	require.True(t, ls.agent.registerSubagent(t.Context(), "task-1", child, func() {}, ls.agent.currentSubagentEpoch()))
 	return rig, ls

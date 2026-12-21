@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -16,7 +17,7 @@ import (
 func rewindSession(t *testing.T, rig *clientTestRig) *liveSession {
 	t.Helper()
 	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{
-		Workspace: canonicalizePath(t.TempDir()), Model: "o:p/m", PermissionMode: "accept-edits", RemoteControl: new(true),
+		Workspace: fspath.Canonicalize(t.TempDir()), Model: "o:p/m", PermissionMode: "accept-edits", RemoteControl: new(true),
 	}, false, false)
 	if err != nil {
 		t.Fatal(err)

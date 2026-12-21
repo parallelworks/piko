@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
@@ -50,8 +51,8 @@ func (a *Agent) CheckDirectory(input string) (dir, problem string) {
 	case !info.IsDir():
 		return abs, fmt.Sprintf("%s is not a directory. Did you want its parent, %s, instead?", input, filepath.Dir(abs))
 	}
-	dir = canonicalizePath(abs)
-	cwd := canonicalizePath(root.cwd())
+	dir = fspath.Canonicalize(abs)
+	cwd := fspath.Canonicalize(root.cwd())
 	switch {
 	case dir == cwd:
 		return dir, fmt.Sprintf("%s is already the current working directory.", input)
@@ -59,7 +60,7 @@ func (a *Agent) CheckDirectory(input string) (dir, problem string) {
 		return dir, fmt.Sprintf("%s is already accessible within the working directory %s.", input, root.cwd())
 	}
 	for _, added := range root.AddedDirs() {
-		canon := canonicalizePath(added)
+		canon := fspath.Canonicalize(added)
 		if canon == dir {
 			return dir, fmt.Sprintf("%s is already added as a working directory.", input)
 		}
@@ -129,16 +130,16 @@ func (a *Agent) openDirectory(dir string) {
 // refuses the write keeps the directory open.
 func (a *Agent) RemoveDirectory(ctx context.Context, input string) (files []string, found bool, err error) {
 	root := a.subagentRoot()
-	dir := canonicalizePath(resolveWorkspacePath(root.cwd(), unquotePath(input)))
+	dir := fspath.Canonicalize(resolveWorkspacePath(root.cwd(), unquotePath(input)))
 	added := root.AddedDirs()
-	i := slices.IndexFunc(added, func(d string) bool { return canonicalizePath(d) == dir })
+	i := slices.IndexFunc(added, func(d string) bool { return fspath.Canonicalize(d) == dir })
 	if i < 0 {
 		return nil, false, nil
 	}
 	for _, source := range directorySources(root.cwd(), dir) {
 		if err := updateSavedRules(ctx, root.cwd(), source, settings.AdditionalDirectoriesKey, func(saved []string) []string {
 			return slices.DeleteFunc(saved, func(entry string) bool {
-				return canonicalizePath(resolveWorkspacePath(root.cwd(), entry)) == dir
+				return fspath.Canonicalize(resolveWorkspacePath(root.cwd(), entry)) == dir
 			})
 		}); err != nil {
 			return files, true, err
@@ -147,7 +148,7 @@ func (a *Agent) RemoveDirectory(ctx context.Context, input string) (files []stri
 	}
 	for _, agent := range append([]*Agent{root}, root.liveSubagents()...) {
 		agent.addDirsMu.Lock()
-		agent.addDirs = slices.DeleteFunc(agent.addDirs, func(d string) bool { return canonicalizePath(d) == dir })
+		agent.addDirs = slices.DeleteFunc(agent.addDirs, func(d string) bool { return fspath.Canonicalize(d) == dir })
 		agent.addDirsMu.Unlock()
 		agent.approvedReadDirs.remove(dir)
 		agent.approvedWriteDirs.remove(dir)
@@ -248,7 +249,7 @@ func (a *Agent) addedDirectories() []serverapi.AddedDirectory {
 	out := make([]serverapi.AddedDirectory, len(dirs))
 	for i, dir := range dirs {
 		out[i].Path = dir
-		canon := canonicalizePath(dir)
+		canon := fspath.Canonicalize(dir)
 		for _, s := range saved {
 			if s.dir == canon && !slices.Contains(out[i].Scopes, string(s.source)) {
 				out[i].Scopes = append(out[i].Scopes, string(s.source))
@@ -263,10 +264,10 @@ func (a *Agent) allowedDirectories() []serverapi.AllowedDirectory {
 	read, write := a.approvedReadDirs.snapshot(), a.approvedWriteDirs.snapshot()
 	skip := map[string]bool{}
 	for _, dir := range a.AddedDirs() {
-		skip[canonicalizePath(dir)] = true
+		skip[fspath.Canonicalize(dir)] = true
 	}
 	if dir, err := PlanDir(); err == nil {
-		skip[canonicalizeAncestor(dir)] = true
+		skip[fspath.CanonicalizeAncestor(dir)] = true
 	}
 	paths := map[string]bool{}
 	for _, set := range []map[string]bool{read, write} {
@@ -315,8 +316,8 @@ func handleRemoveDir(ctx context.Context, agent *Agent, arg string) (string, err
 	dir := unquotePath(arg)
 	dirs := agent.AddedDirs()
 	// A directory may itself be named by a number, so an added one wins over a list number.
-	named := canonicalizePath(resolveWorkspacePath(agent.subagentRoot().cwd(), dir))
-	if n, err := strconv.Atoi(arg); err == nil && !slices.ContainsFunc(dirs, func(d string) bool { return canonicalizePath(d) == named }) {
+	named := fspath.Canonicalize(resolveWorkspacePath(agent.subagentRoot().cwd(), dir))
+	if n, err := strconv.Atoi(arg); err == nil && !slices.ContainsFunc(dirs, func(d string) bool { return fspath.Canonicalize(d) == named }) {
 		if n < 1 || n > len(dirs) {
 			return fmt.Sprintf("No directory number %d; run /add-dir to list them.", n), nil
 		}

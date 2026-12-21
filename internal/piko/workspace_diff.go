@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/filediff"
+	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/serverapi"
 )
 
@@ -181,7 +183,7 @@ func uncommittedDiff(ctx context.Context, workspace string) *serverapi.DiffSourc
 	ctx, cancel := context.WithTimeout(ctx, gitDiffTimeout)
 	defer cancel()
 	files, err := gitChangedFiles(ctx, workspace)
-	if errors.Is(err, errNotGitWorktree) {
+	if errors.Is(err, gitguard.ErrNotWorktree) {
 		return nil
 	}
 	if err != nil {
@@ -191,7 +193,7 @@ func uncommittedDiff(ctx context.Context, workspace string) *serverapi.DiffSourc
 }
 
 func gitChangedFiles(ctx context.Context, workspace string) (serverapi.DiffSource, error) {
-	view, err := newGitView(ctx, workspace)
+	view, err := gitguard.NewView(ctx, workspace)
 	if err != nil {
 		return serverapi.DiffSource{}, err
 	}
@@ -201,11 +203,11 @@ func gitChangedFiles(ctx context.Context, workspace string) (serverapi.DiffSourc
 	if err != nil {
 		return serverapi.DiffSource{}, err
 	}
-	tracked, err := view.run(ctx, "diff", "--raw", "--no-abbrev", "--no-renames", "-z", base, "--")
+	tracked, err := view.Run(ctx, "diff", "--raw", "--no-abbrev", "--no-renames", "-z", base, "--")
 	if err != nil {
 		return serverapi.DiffSource{}, err
 	}
-	untracked, err := view.run(ctx, "ls-files", "--others", "--exclude-standard", "-z")
+	untracked, err := view.Run(ctx, "ls-files", "--others", "--exclude-standard", "-z")
 	if err != nil {
 		return serverapi.DiffSource{}, err
 	}
@@ -223,7 +225,7 @@ func gitChangedFiles(ctx context.Context, workspace string) (serverapi.DiffSourc
 	if err != nil {
 		return serverapi.DiffSource{}, err
 	}
-	root, err := os.OpenRoot(view.root)
+	root, err := os.OpenRoot(view.Root())
 	if err != nil {
 		return serverapi.DiffSource{}, err
 	}
@@ -248,13 +250,18 @@ func gitChangedFiles(ctx context.Context, workspace string) (serverapi.DiffSourc
 	return serverapi.DiffSource{Files: files, More: more}, nil
 }
 
-func gitDiffBase(ctx context.Context, view *gitView) (string, error) {
-	base, err := view.run(ctx, "rev-parse", "--verify", "--quiet", "HEAD")
+func gitDiffBase(ctx context.Context, view *gitguard.View) (string, error) {
+	base, err := view.Run(ctx, "rev-parse", "--verify", "--quiet", "HEAD")
 	if gitViewExit(err, 1) {
 		// An unborn HEAD has no object. Hash the empty tree without writing it, in the repository's object format.
-		base, err = view.run(ctx, "hash-object", "-t", "tree", "--stdin")
+		base, err = view.Run(ctx, "hash-object", "-t", "tree", "--stdin")
 	}
 	return strings.TrimSpace(base), err
+}
+
+func gitViewExit(err error, n int) bool {
+	var exit *exec.ExitError
+	return errors.As(err, &exit) && exit.ExitCode() == n
 }
 
 type rawDiffEntry struct{ oldMode, newMode, oldOID, newOID string }
@@ -303,7 +310,7 @@ func (e rawDiffEntry) gitlinkDiff(path string) (serverapi.DiffFile, bool) {
 	return f, true
 }
 
-func gitBlobs(ctx context.Context, view *gitView, changes map[string]rawDiffEntry, paths []string) (map[string]filediff.Version, error) {
+func gitBlobs(ctx context.Context, view *gitguard.View, changes map[string]rawDiffEntry, paths []string) (map[string]filediff.Version, error) {
 	var in strings.Builder
 	var blobs []string
 	for _, path := range paths {
@@ -317,7 +324,7 @@ func gitBlobs(ctx context.Context, view *gitView, changes map[string]rawDiffEntr
 	if len(blobs) == 0 {
 		return nil, nil
 	}
-	cmd := view.command(ctx, "cat-file", "--batch")
+	cmd := view.Command(ctx, "cat-file", "--batch")
 	cmd.Stdin = strings.NewReader(in.String())
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

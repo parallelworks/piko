@@ -14,6 +14,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/agentdef"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -62,14 +63,14 @@ func TestParseSkillExecutionFrontmatter(t *testing.T) {
 }
 
 func TestForkSkillAgentType(t *testing.T) {
-	defs := slices.Sorted(maps.Keys(withBuiltInAgentDefs(map[string]AgentDef{"reviewer": {Name: "reviewer"}})))
+	defs := slices.Sorted(maps.Keys(agentdef.WithBuiltIn(map[string]agentdef.Def{"reviewer": {Name: "reviewer"}})))
 	for agent, want := range map[string]string{"": "", "general-purpose": "", "Explore": "explore", "explore": "explore", "reviewer": "reviewer"} {
 		got, err := forkSkillAgentType(agent, defs)
 		if err != nil || got != want {
 			t.Errorf("forkSkillAgentType(%q) = %q, %v; want %q", agent, got, err, want)
 		}
 	}
-	custom := slices.Sorted(maps.Keys(withBuiltInAgentDefs(map[string]AgentDef{"general-purpose": {Name: "general-purpose"}})))
+	custom := slices.Sorted(maps.Keys(agentdef.WithBuiltIn(map[string]agentdef.Def{"general-purpose": {Name: "general-purpose"}})))
 	if got, err := forkSkillAgentType("general-purpose", custom); err != nil || got != "general-purpose" {
 		t.Errorf("forkSkillAgentType(general-purpose) with a custom definition = %q, %v; want the custom type", got, err)
 	}

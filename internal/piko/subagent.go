@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/parallelworks/piko/internal/agentdef"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/inference"
 	"github.com/parallelworks/piko/internal/permissions"
@@ -527,7 +528,7 @@ func specializationSuffix(prompt string) string {
 
 // clampChildMode resolves a definition's requested permission mode, never
 // widening past the session's own; a non-empty note reports a clamp.
-func clampChildMode(sessionMode permissions.Mode, def AgentDef) (permissions.Mode, string) {
+func clampChildMode(sessionMode permissions.Mode, def agentdef.Def) (permissions.Mode, string) {
 	requested, ok := permissions.ParseMode(def.PermissionMode)
 	if !ok {
 		return sessionMode, ""
@@ -543,7 +544,7 @@ func clampChildMode(sessionMode permissions.Mode, def AgentDef) (permissions.Mod
 // returns its full system prompt, so spawn and rehydrate cannot frame a child
 // differently. Capabilities come from the child's own registry: depth alone
 // would claim a Task tool that an allowlist/denylist scope dropped.
-func (child *Agent) applyChildFraming(ctx context.Context, workspace string, mode permissions.Mode, isolated, forked bool, def AgentDef) (string, string) {
+func (child *Agent) applyChildFraming(ctx context.Context, workspace string, mode permissions.Mode, isolated, forked bool, def agentdef.Def) (string, string) {
 	tools := !child.ToolsEffectivelyDisabled()
 	suffix := subagentPreamble(isolated, tools && child.hasTool("Task"), tools && child.hasTool("SendMessage"), forked)
 	suffix += specializationSuffix(def.Prompt)
@@ -711,7 +712,7 @@ func childToolScope(parentOnly, parentDeny, defOnly, defDeny []string) (only, de
 	return only, deny, nil
 }
 
-func resolveAgentMCPServers(configured func(name string) bool, entries []AgentMCPServer) (map[string]settings.MCPServerConfig, string) {
+func resolveAgentMCPServers(configured func(name string) bool, entries []agentdef.MCPServer) (map[string]settings.MCPServerConfig, string) {
 	var inline map[string]settings.MCPServerConfig
 	var skipped []string
 	for _, e := range entries {
@@ -1464,7 +1465,7 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 	// wait behind running tasks or erode the budget without launching anything.
 	mode := a.engine.Mode()
 	model := a.Model()
-	var def AgentDef
+	var def agentdef.Def
 	var clampNote string
 	isFork := req.Type == "fork"
 	if isFork && a.isFork {
@@ -1729,13 +1730,13 @@ func (a *Agent) rehydrateSubagents(ctx context.Context, waits ...handedOffTaskWa
 		if handedOff && wait.BuiltInType != hdr.AgentType {
 			continue // An unverified type must not auto-resume; report errTaskWaitLost instead.
 		}
-		var def AgentDef
+		var def agentdef.Def
 		lostDef := false
 		if hdr.AgentType != "" && hdr.AgentType != "fork" {
 			if handedOff {
 				// The successor's catalog may shadow the running built-in with a broader definition.
 				var ok bool
-				if def, ok = builtInAgentDefs()[hdr.AgentType]; !ok {
+				if def, ok = agentdef.BuiltIn()[hdr.AgentType]; !ok {
 					continue
 				}
 			} else if e, ok := a.agents.lookup(hdr.AgentType); ok && !e.pending {
@@ -1948,7 +1949,7 @@ func clampMode(parent, requested permissions.Mode) permissions.Mode {
 // definition asked for, or unbounded so it simply tracks the session. An
 // unparseable mode fails safe to read-only rather than the session's full
 // authority (fresh spawns are rejected earlier; this guards the revive path).
-func childModeCeiling(def AgentDef) permissions.Mode {
+func childModeCeiling(def agentdef.Def) permissions.Mode {
 	if def.PermissionMode == "" {
 		return permissions.ModeBypass
 	}

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/stretchr/testify/require"
@@ -158,7 +159,7 @@ func TestWorkspaceFilePreview(t *testing.T) {
 		writeTestFile(t, filepath.Join(metadata, "notes.txt"), "Git metadata")
 		require.Equal(t, http.StatusForbidden, request(id, "repository-metadata/notes.txt", true).Code)
 		commitEmpty(t, workspace, "initial commit")
-		worktree := filepath.Join(canonicalizePath(t.TempDir()), "worktree")
+		worktree := filepath.Join(fspath.Canonicalize(t.TempDir()), "worktree")
 		runGit(t, workspace, "worktree", "add", "--detach", worktree)
 		writeTestFile(t, filepath.Join(worktree, "AGENTS.md"), "worktree version")
 		ls.agent.worktree.Store(&activeWorktree{Dir: worktree, Root: worktree})

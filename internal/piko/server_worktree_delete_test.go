@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
 )
@@ -18,7 +19,7 @@ import (
 // file in it that removing the worktree would delete.
 func worktreeSession(t *testing.T, s *appServer, mode string) (*liveSession, string, string) {
 	t.Helper()
-	repo := canonicalizePath(t.TempDir())
+	repo := fspath.Canonicalize(t.TempDir())
 	gitInit(t, repo)
 	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: repo, Model: "o:p/m", PermissionMode: mode, RemoteControl: new(true)}, false, false)
 	if err != nil {

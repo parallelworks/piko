@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 
+	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/permissions"
 )
 
@@ -55,7 +56,7 @@ func checkShellCommand(engine *permissions.Engine, command, workspace string, re
 		if reason := changesProtectedConfig(validation, command, workspace, workspace); reason != "" {
 			return shellConfig, reason
 		}
-		if reason := unprotectedRepository(command, nil, workspace, workspace); reason != "" {
+		if reason := gitguard.UnprotectedRepository(command, nil, workspace, workspace); reason != "" {
 			return shellConfig, reason
 		}
 		if reason, _ := baseline.check(workspace); reason != "" {

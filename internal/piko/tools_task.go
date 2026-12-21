@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/parallelworks/piko/internal/agentdef"
 	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/serverapi"
 )
@@ -22,7 +23,7 @@ type TaskTool struct {
 	spawn  SpawnSubagentFunc
 	agents *agentCatalog
 	// types and pending are the list when the registry was built, so the description holds for the turn.
-	types   map[string]AgentDef
+	types   map[string]agentdef.Def
 	pending []string
 	// nestable reports whether children spawned by this agent receive the Task
 	// tool themselves (subagentDepth allows another level below them).
@@ -133,7 +134,7 @@ func (t *TaskTool) Description() string {
 		if len(d.Skills) > 0 {
 			line += " (preloaded skills: " + strings.Join(d.Skills, ", ") + ")"
 		}
-		if names := agentMCPServerNames(d); len(names) > 0 {
+		if names := agentdef.MCPServerNames(d); len(names) > 0 {
 			line += " (mcp servers: " + strings.Join(names, ", ") + ")"
 		}
 		line += " (" + agentScopeSummary(d) + ")"
@@ -148,7 +149,7 @@ func (t *TaskTool) Description() string {
 
 // agentScopeSummary renders a type's tool and permission scope, so a caller
 // can rule out types that cannot answer the question before delegating to one.
-func agentScopeSummary(d AgentDef) string {
+func agentScopeSummary(d agentdef.Def) string {
 	scope := "Tools: *"
 	switch {
 	case len(d.Tools) > 0 && len(d.Disallowed) > 0:

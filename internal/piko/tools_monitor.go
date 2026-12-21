@@ -217,7 +217,7 @@ func (m *monitorEvents) close() {
 	m.drain(true, true)
 }
 
-func (r *shellTaskRegistry) StartMonitor(ctx context.Context, workspace, command, description string, timeout time.Duration, env map[string]string, sb *shellSandbox) (*shellTask, error) {
+func (r *shellTaskRegistry) StartMonitor(ctx context.Context, workspace, command, description string, timeout time.Duration, overrides map[string]string, sb *shellSandbox) (*shellTask, error) {
 	if r.isClosed() {
 		return nil, errShellsClosed
 	}
@@ -247,7 +247,7 @@ func (r *shellTaskRegistry) StartMonitor(ctx context.Context, workspace, command
 			r.onEvents(t, b)
 		}
 	}}
-	if err := t.launch(ctx, workspace, "bash", env, sb, io.MultiWriter(&t.out, t.monitor), &t.out); err != nil {
+	if err := t.launch(ctx, workspace, "bash", overrides, sb, io.MultiWriter(&t.out, t.monitor), &t.out); err != nil {
 		return nil, err
 	}
 	if !r.add(t) {
@@ -455,7 +455,7 @@ func (t *MonitorTool) Execute(ctx context.Context, rawArgs json.RawMessage) (str
 	if args.TimeoutMs != nil {
 		timeout = time.Duration(min(max(int64(*args.TimeoutMs), minMonitorTimeout.Milliseconds()), maxMonitorTimeout.Milliseconds())) * time.Millisecond
 	}
-	task, err := t.shells.StartMonitor(ctx, call.workdir, args.Command, args.Description, timeout, call.env, call.sandbox)
+	task, err := t.shells.StartMonitor(ctx, call.workdir, args.Command, args.Description, timeout, call.overrides, call.sandbox)
 	if err != nil {
 		//nolint:nilerr
 		return "Error: failed to start monitor: " + err.Error(), nil

@@ -13,6 +13,7 @@ import (
 
 	"github.com/charmbracelet/x/exp/golden"
 	"github.com/parallelworks/piko/internal/builtinskills"
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -391,7 +392,7 @@ func TestStatusAndCostAnswerWithWhatTheyPrintAsData(t *testing.T) {
 	status, err := conn.command(t.Context(), ls.id, "status", "")
 	require.NoError(t, err)
 	require.NotNil(t, status.Status)
-	assert.Equal(t, canonicalizePath(rig.ws), status.Status.Workspace)
+	assert.Equal(t, fspath.Canonicalize(rig.ws), status.Status.Workspace)
 	assert.Equal(t, ls.id, status.Status.Session)
 	assert.Equal(t, "o:p/model", status.Status.Model)
 	assert.Equal(t, "accept-edits", status.Status.PermissionMode)
