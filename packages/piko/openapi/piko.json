@@ -1547,6 +1547,61 @@
         "x-internal": true
       }
     },
+    "/api/code/machines/{machine}/claude-code/accounts/{name}/rename": {
+      "post": {
+        "description": "> This is a user-centric route, so the response will always be in the context of the currently authenticated user.\n\nRename a Claude Code account on a machine. Changes the account's display name without changing its login or the sessions that use it. The daemon enforces its remote start policy.",
+        "operationId": "rename-agent-machine-claude-account",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "machine",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_.@-]{1,64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClaudeAccountRenameRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Rename a Claude Code account on a machine",
+        "tags": [
+          "Agents"
+        ],
+        "x-internal": true
+      }
+    },
     "/api/code/machines/{machine}/claude-code/logins": {
       "post": {
         "description": "> This is a user-centric route, so the response will always be in the context of the currently authenticated user.\n\nStart Claude Code sign-in. Runs the official Claude Code sign-in on the chosen host. Authentication stays with Claude Code and does not change the conversation or selected model.",
@@ -5878,6 +5933,10 @@
       "AgentClaudeAccount": {
         "additionalProperties": false,
         "properties": {
+          "displayName": {
+            "description": "Local account label when it differs from the stable name used for requests.",
+            "type": "string"
+          },
           "email": {
             "type": "string"
           },
@@ -6855,6 +6914,10 @@
           },
           "claudeAccountRemove": {
             "description": "The daemon supports removing Claude Code accounts from the web.",
+            "type": "boolean"
+          },
+          "claudeAccountRename": {
+            "description": "The daemon supports changing Claude Code account display names from the web.",
             "type": "boolean"
           },
           "claudeCodeAllowed": {
@@ -9333,6 +9396,19 @@
           "status",
           "by",
           "at"
+        ],
+        "type": "object"
+      },
+      "ClaudeAccountRenameRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "displayName": {
+            "pattern": "^[A-Za-z0-9_.@-]{1,64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "displayName"
         ],
         "type": "object"
       },
