@@ -3,6 +3,7 @@ package antigravity
 import (
 	"cmp"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -347,7 +348,7 @@ type answer struct {
 func (p *Process) send(id string, t *turn, prompt []acp.ContentBlock) *sentPrompt {
 	sent := &sentPrompt{done: make(chan struct{})}
 	t.prompts = append(t.prompts, sent)
-	prompt = literal(prompt)
+	prompt = literal(withinMediaLimit(prompt))
 	go func() {
 		resp, err := p.conn.Prompt(t.callCtx, acp.PromptRequest{SessionId: acp.SessionId(id), Prompt: prompt})
 		sent.err = err
@@ -358,6 +359,33 @@ func (p *Process) send(id string, t *turn, prompt []acp.ContentBlock) *sentPromp
 		}
 	}()
 	return sent
+}
+
+// promptMediaLimit is how many bytes of images agy takes in one prompt, past which it refuses the whole prompt.
+const promptMediaLimit = 30 << 20
+
+const imageLeftOut = "[An image was left out here: Antigravity takes 30 MB of images at most in one message.]"
+
+// withinMediaLimit is prompt with a note in place of each image that doesn't fit promptMediaLimit beside those after it.
+func withinMediaLimit(prompt []acp.ContentBlock) []acp.ContentBlock {
+	total := 0
+	var fit []acp.ContentBlock
+	for i, block := range slices.Backward(prompt) {
+		if block.Image == nil {
+			continue
+		}
+		if total += base64.StdEncoding.DecodedLen(len(block.Image.Data)); total <= promptMediaLimit {
+			continue
+		}
+		if fit == nil {
+			fit = slices.Clone(prompt)
+		}
+		fit[i] = acp.TextBlock(imageLeftOut)
+	}
+	if fit == nil {
+		return prompt
+	}
+	return fit
 }
 
 // opensWithCommand reports text opening with a word as agy's slash commands and skills do, such as /compact or /learn, which agy runs itself in place of passing the prompt to the model; blank is text with no word. agy takes any Unicode space, such as a non-breaking one, as a space, as strings.Fields does.

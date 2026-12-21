@@ -1148,6 +1148,160 @@ func TestAntigravityReviewersCloseDuringAReview(t *testing.T) {
 	}
 }
 
+// An overloaded model fails one review; the next asks the reviewer again, as nothing on Antigravity waits the outage out between requests.
+func TestAntigravityReviewsAgainAfterTheReviewersOutage(t *testing.T) {
+	installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "ACTION UNDER REVIEW", Steps: []fakeagy.Step{{Fail: "The model is overloaded. Please try again later."}}}}})
+	a := newAntigravitySession(t, newClientTestRig(t), "auto").agent
+	request := reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"touch made.txt"}`), Reason: "writes"}
+	if v := a.autoReview(t.Context(), request); v.allowed || !strings.Contains(v.text, "overloaded") || !strings.Contains(v.text, reviewFailureInstructions) {
+		t.Fatalf("the review the outage failed = %+v", v)
+	}
+	recovered, err := json.Marshal(fakeagy.Script{Rules: []fakeagy.Rule{{When: "ACTION UNDER REVIEW", Steps: []fakeagy.Step{{Say: `{"outcome":"allow"}`}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv(fakeagy.ScriptEnv), recovered, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if v := a.autoReview(t.Context(), request); !v.allowed {
+		t.Fatalf("the review after the model recovered = %+v", v)
+	}
+}
+
+func TestAntigravityReviewerReadsTheReplyACallCameFrom(t *testing.T) {
+	log := installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{
+		{When: "ACTION UNDER REVIEW", Steps: []fakeagy.Step{{Say: `{"outcome":"allow"}`}}},
+		{When: "tidy up", Steps: []fakeagy.Step{
+			{Say: "Removing the old build."},
+			{Call: "Bash", Args: json.RawMessage(`{"command":"rm -rf build","dangerouslyDisableSandbox":true}`)},
+			{Say: "done"},
+		}},
+	}})
+	ls := newAntigravitySession(t, newClientTestRig(t), "auto")
+	runAntigravityTurn(t, ls, "tidy up")
+	reviewed := ""
+	for _, e := range agyEntries(agyLog(t, log), "session/prompt") {
+		if strings.Contains(e.Prompt, "ACTION UNDER REVIEW") {
+			reviewed = e.Prompt
+		}
+	}
+	if !strings.Contains(reviewed, "[live 1] agent: Removing the old build.") {
+		t.Fatalf("the reviewer judged the call without the reply it came from: %q", reviewed)
+	}
+}
+
+func TestAntigravityReplySoFarStopsAtTheCall(t *testing.T) {
+	turn := &antigravityTurn{rt: &antigravityRuntime{}, ctx: t.Context(), toolCtx: t.Context(), work: &turnWork{}, showTask: true, changed: make(chan struct{}), calls: map[string]*antigravityCall{}}
+	if seen := turn.soFar(""); seen != nil {
+		t.Fatalf("a turn with no reply yet = %+v", seen)
+	}
+	turn.update(acp.UpdateAgentMessageText("Checking first."))
+	for _, id := range []string{"c1", "c2", "c3"} {
+		turn.declare(id, antigravity.FunctionName("ReadFile"), json.RawMessage(`{"path":"`+id+`"}`))
+	}
+	turn.calls["c1"].outcome = &toolCallOutcome{text: "first result"}
+	seen := turn.soFar("c3")
+	if len(seen) != 2 || contentText(seen[0].Content) != "Checking first." || len(seen[0].ToolCalls) != 2 || *seen[1].ToolCallID != "c1" || contentText(seen[1].Content) != "first result" {
+		t.Fatalf("the reply before the third call = %+v", seen)
+	}
+	turn.replies[0].appended = true
+	if seen := turn.soFar("c3"); seen != nil {
+		t.Fatalf("a reply the conversation holds is still in flight: %+v", seen)
+	}
+}
+
+// writeTestImages writes a small PNG by each name into dir.
+func writeTestImages(t *testing.T, dir string, names ...string) {
+	t.Helper()
+	var data bytes.Buffer
+	if err := png.Encode(&data, image.NewRGBA(image.Rect(0, 0, 8, 8))); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		if err := os.WriteFile(filepath.Join(dir, name), data.Bytes(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// agy shows its model an image in a tool result only as the path of a file, so the images reach it in a steer; an agy that takes none that way gets them with the results.
+func TestAntigravityShowsAgyTheImagesItsCallsReturned(t *testing.T) {
+	look := []fakeagy.Rule{
+		{When: "look at them", Steps: []fakeagy.Step{
+			{Batch: []fakeagy.Step{
+				{Call: "ReadFile", Args: json.RawMessage(`{"path":"a.png"}`)},
+				{Call: "ReadFile", Args: json.RawMessage(`{"path":"b.png"}`)},
+			}},
+			{Say: "looked"},
+		}},
+	}
+	for name, tc := range map[string]struct {
+		script  fakeagy.Script
+		results []int
+		steers  int
+	}{
+		"in a steer":                 {fakeagy.Script{Images: true, Rules: look}, []int{0, 0}, 1},
+		"agy refuses the steer":      {fakeagy.Script{Images: true, RefuseSteers: true, Rules: look}, []int{0, 2}, 1},
+		"agy takes none in a prompt": {fakeagy.Script{Rules: look}, []int{1, 1}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			log := installAgyTestBinary(t, tc.script)
+			rig := newClientTestRig(t)
+			writeTestImages(t, rig.ws, "a.png", "b.png")
+			ls := newAntigravitySession(t, rig, "accept-edits")
+			if msg := turnError(runAntigravityTurn(t, ls, "look at them")); msg != "" {
+				t.Fatalf("turn failed: %s", msg)
+			}
+			entries := agyLog(t, log)
+			var results []int
+			for _, e := range agyEntries(entries, "tool") {
+				results = append(results, e.Images)
+			}
+			if !slices.Equal(results, tc.results) {
+				t.Errorf("images in the results = %v, want %v", results, tc.results)
+			}
+			steers := slices.DeleteFunc(agyTurnPrompts(entries), func(e fakeagy.Entry) bool { return !e.Steer })
+			if len(steers) != tc.steers {
+				t.Fatalf("steers = %+v, want %d", steers, tc.steers)
+			}
+			if tc.steers > 0 && (steers[0].Images != 2 || !strings.Contains(steers[0].Prompt, `mcp_pw_ReadFile returned for {"path":"a.png"}`) || !strings.Contains(steers[0].Prompt, `{"path":"b.png"}`)) {
+				t.Fatalf("steers = %+v", steers)
+			}
+			for _, m := range nonSystemMessages(ls.agent.snapshotMessages()) {
+				if m.Role == "user" && strings.Contains(contentText(m.Content), "mcp_pw_ReadFile returned") {
+					t.Fatalf("the conversation records the images twice: %+v", m)
+				}
+			}
+		})
+	}
+}
+
+func TestAntigravityShowsAgyAnImageWhenItAnswersTheRepliesLastCallItself(t *testing.T) {
+	gate := filepath.Join(t.TempDir(), "gate")
+	log := installAgyTestBinary(t, fakeagy.Script{Images: true, Rules: []fakeagy.Rule{{When: "look at it", Steps: []fakeagy.Step{
+		{Batch: []fakeagy.Step{
+			{Call: "ReadFile", Args: json.RawMessage(`{"path":"a.png"}`)},
+			{Call: "ReadFile", Args: json.RawMessage(`{"path":"b.png"}`), Refuse: "agy refused it"},
+		}},
+		{Gate: gate},
+	}}}})
+	rig := newClientTestRig(t)
+	writeTestImages(t, rig.ws, "a.png")
+	ls := newAntigravitySession(t, rig, "accept-edits")
+	done := make(chan string, 1)
+	go func() { done <- turnError(runAntigravityTurn(t, ls, "look at it")) }()
+	testwait.Within(t, 10*time.Second, "agy to be shown the image", func() bool {
+		entries, err := fakeagy.ReadLog(log)
+		return err == nil && slices.ContainsFunc(entries, func(e fakeagy.Entry) bool { return e.Steer && e.Images == 1 })
+	})
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if msg := <-done; msg != "" {
+		t.Fatalf("turn failed: %s", msg)
+	}
+}
+
 func TestAntigravityModelsRouteRefusesARemoteCallerWithRemoteStartOff(t *testing.T) {
 	_, srv := newTestServer(t)
 	installAgyTestBinary(t, fakeagy.Script{})

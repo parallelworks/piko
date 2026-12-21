@@ -280,7 +280,7 @@ type Agent struct {
 	// settledCalls holds the running batch's finished results by call id, which history reads show before the batch appends them.
 	settledCalls map[string]parallelworks.ChatMessage
 	// inFlight is the reply streaming now whose calls may already run, until the reply joins the conversation.
-	inFlight  *replyCalls
+	inFlight  streamingReply
 	announced *announcedPrompt
 	// replies counts the assistant messages appended to the conversation, raised under messagesMu, so a read of the
 	// history can tell whether the reply a chunk streamed is in it yet.
@@ -1252,17 +1252,29 @@ func (a *Agent) snapshotThrough(callID string) []parallelworks.ChatMessage {
 	a.messagesMu.Lock()
 	defer a.messagesMu.Unlock()
 	a.wakeLocked()
-	return append(slices.Clone(a.messages), a.inFlight.soFar(callID)...)
+	return append(slices.Clone(a.messages), a.inFlightLocked(callID)...)
 }
 
 // replySoFar is the reply still streaming as far as it reached before callID, or nothing once it joined the conversation.
 func (a *Agent) replySoFar(callID string) []parallelworks.ChatMessage {
 	a.messagesMu.Lock()
 	defer a.messagesMu.Unlock()
+	return a.inFlightLocked(callID)
+}
+
+// streamingReply is a reply whose calls may run before the conversation holds it.
+type streamingReply interface {
+	soFar(before string) []parallelworks.ChatMessage
+}
+
+func (a *Agent) inFlightLocked(callID string) []parallelworks.ChatMessage {
+	if a.inFlight == nil {
+		return nil
+	}
 	return a.inFlight.soFar(callID)
 }
 
-func (a *Agent) setInFlight(r *replyCalls) {
+func (a *Agent) setInFlight(r streamingReply) {
 	a.messagesMu.Lock()
 	a.inFlight = r
 	a.messagesMu.Unlock()

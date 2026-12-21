@@ -39,6 +39,8 @@ type Script struct {
 	QueueSteers bool `json:"queueSteers,omitempty"`
 	// RefuseSteers fails a prompt sent during a turn, as an agy that runs one prompt at a time would.
 	RefuseSteers bool `json:"refuseSteers,omitempty"`
+	// Images reports taking images in a prompt, as agy does.
+	Images bool `json:"images,omitempty"`
 }
 
 type Rule struct {
@@ -82,6 +84,8 @@ type Entry struct {
 	System string `json:"system,omitempty"`
 	// Result is a tool's result text, for a call the fake made.
 	Result string `json:"result,omitempty"`
+	// Images counts the images a prompt or a tool's result held.
+	Images int `json:"images,omitempty"`
 	// Steer marks a prompt that arrived while its conversation's turn ran, which steers that turn.
 	Steer bool `json:"steer,omitempty"`
 }
@@ -232,11 +236,12 @@ func (f *fake) options(id string) []acp.SessionConfigOption {
 var meta = acp.Meta{"antigravity": json.RawMessage(`{"tier":{"name":"Fake AI Ultra"}}`)}
 
 func (f *fake) Initialize(context.Context, acp.InitializeRequest) (acp.InitializeResponse, error) {
+	script, _ := f.script()
 	return acp.InitializeResponse{
 		ProtocolVersion: acp.ProtocolVersionNumber,
 		AgentInfo:       &acp.Implementation{Name: "Fake Antigravity", Version: "0.0.1"},
 		AuthMethods:     []acp.AuthMethod{},
-		AgentCapabilities: acp.AgentCapabilities{LoadSession: true, SessionCapabilities: acp.SessionCapabilities{
+		AgentCapabilities: acp.AgentCapabilities{LoadSession: true, PromptCapabilities: acp.PromptCapabilities{Image: script.Images}, SessionCapabilities: acp.SessionCapabilities{
 			Fork: &acp.SessionForkCapabilities{}, Resume: &acp.SessionResumeCapabilities{}, Close: &acp.SessionCloseCapabilities{},
 		}},
 	}, nil
@@ -329,9 +334,13 @@ func (f *fake) Cancel(_ context.Context, req acp.CancelNotification) error {
 func (f *fake) Prompt(ctx context.Context, req acp.PromptRequest) (acp.PromptResponse, error) {
 	id := string(req.SessionId)
 	var text []string
+	images := 0
 	for _, block := range req.Prompt {
 		if block.Text != nil {
 			text = append(text, block.Text.Text)
+		}
+		if block.Image != nil {
+			images++
 		}
 	}
 	last := ""
@@ -342,7 +351,7 @@ func (f *fake) Prompt(ctx context.Context, req acp.PromptRequest) (acp.PromptRes
 	script, _ := f.script()
 	f.mu.Lock()
 	s := f.sessions[id]
-	f.log(Entry{Method: "session/prompt", Session: id, Prompt: strings.Join(text, "\n"), Steer: s != nil && s.turn != nil && !script.QueueSteers})
+	f.log(Entry{Method: "session/prompt", Session: id, Prompt: strings.Join(text, "\n"), Images: images, Steer: s != nil && s.turn != nil && !script.QueueSteers})
 	if s == nil {
 		f.mu.Unlock()
 		return acp.PromptResponse{}, acp.NewRequestError(-32002, "Resource not found", nil)
@@ -565,15 +574,15 @@ func announce(callID acp.ToolCallId, step Step, update func(acp.SessionUpdate)) 
 
 // call runs one of piko's tools over the MCP server piko configured, reporting its result as agy does, and logs it.
 func (f *fake) call(ctx context.Context, sessionID string, callID acp.ToolCallId, step Step, update func(acp.SessionUpdate)) error {
-	result, err := f.run(ctx, callID, step, update)
+	result, images, err := f.run(ctx, callID, step, update)
 	if err != nil {
 		return err
 	}
-	f.log(Entry{Method: "tool", Session: sessionID, Value: step.Call, Result: result})
+	f.log(Entry{Method: "tool", Session: sessionID, Value: step.Call, Result: result, Images: images})
 	return nil
 }
 
-func (f *fake) run(ctx context.Context, callID acp.ToolCallId, step Step, update func(acp.SessionUpdate)) (string, error) {
+func (f *fake) run(ctx context.Context, callID acp.ToolCallId, step Step, update func(acp.SessionUpdate)) (string, int, error) {
 	var config struct {
 		MCPServers map[string]struct {
 			ServerURL string            `json:"serverUrl"`
@@ -582,14 +591,14 @@ func (f *fake) run(ctx context.Context, callID acp.ToolCallId, step Step, update
 	}
 	data, err := os.ReadFile(filepath.Join(f.dir, "config", "mcp_config.json"))
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	if err := json.Unmarshal(data, &config); err != nil {
-		return "", err
+		return "", 0, err
 	}
 	server, ok := config.MCPServers["pw"]
 	if !ok {
-		return "", errors.New("piko configured no tool server")
+		return "", 0, errors.New("piko configured no tool server")
 	}
 	function := antigravity.FunctionName(step.Call)
 	args := step.Args
@@ -600,7 +609,7 @@ func (f *fake) run(ctx context.Context, callID acp.ToolCallId, step Step, update
 	transport := &mcp.StreamableClientTransport{Endpoint: server.ServerURL, HTTPClient: &http.Client{Transport: headerTransport(server.Headers)}, MaxRetries: -1}
 	cs, err := client.Connect(ctx, transport, nil)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	defer cs.Close()
 	var arguments map[string]any
@@ -608,14 +617,18 @@ func (f *fake) run(ctx context.Context, callID acp.ToolCallId, step Step, update
 	result, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: strings.TrimPrefix(function, antigravity.ToolPrefix), Arguments: arguments})
 	if err != nil {
 		if ctx.Err() != nil {
-			return "", nil
+			return "", 0, nil
 		}
-		return "", err
+		return "", 0, err
 	}
 	var text []string
+	images := 0
 	for _, content := range result.Content {
-		if t, ok := content.(*mcp.TextContent); ok {
-			text = append(text, t.Text)
+		switch c := content.(type) {
+		case *mcp.TextContent:
+			text = append(text, c.Text)
+		case *mcp.ImageContent:
+			images++
 		}
 	}
 	joined := strings.Join(text, "\n")
@@ -627,7 +640,7 @@ func (f *fake) run(ctx context.Context, callID acp.ToolCallId, step Step, update
 		update(acp.SessionUpdate{ToolCallUpdate: &acp.SessionToolCallUpdate{SessionUpdate: "tool_call_update", ToolCallId: callID,
 			Status: acp.PatchSet(status), Content: acp.PatchSet([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock(joined))})}})
 	}
-	return joined, nil
+	return joined, images, nil
 }
 
 func environ() map[string]string {

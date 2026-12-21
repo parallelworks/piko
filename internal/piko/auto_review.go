@@ -255,8 +255,9 @@ func (a *Agent) autoReview(ctx context.Context, req reviewRequest) reviewVerdict
 		}
 	case err != nil:
 		// The model's outage passes, so an attended turn waits it out before its next request, where the model asks for
-		// the call again. A caller that caps its retries, and an unattended turn, refuse it outright.
-		if outageFailure(err) && a.maxRetries == 0 && !unattendedTurn(ctx) && a.noteReviewOutage(err) {
+		// the call again. A caller that caps its retries, an unattended turn, and one on Antigravity, whose requests piko
+		// can't hold back, refuse it outright.
+		if outageFailure(err) && a.maxRetries == 0 && !unattendedTurn(ctx) && !runsOnAntigravity(a.Model()) && a.noteReviewOutage(err) {
 			return reviewOutageVerdict(err)
 		}
 		message := reviewFailurePrefix + err.Error()

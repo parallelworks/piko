@@ -40,7 +40,9 @@ Antigravity runs without its own file, terminal and web tools, and its rules den
 read, edit, search and command is one of piko's tools, which Antigravity calls through an MCP server
 piko runs on loopback for the session.
 Each call goes through piko's permission mode, rules, auto review and hooks, and commands run under
-piko's sandbox, as they do on any other backend.
+piko's sandbox, as they do on any other backend. Antigravity shows its model only the smallest images
+in a tool's result, so piko sends the images its tools return, such as a picture ReadFile opens or the
+frames ReadVideo takes, in a message to the running turn instead.
 
 A message you send while Antigravity works reaches it after its current tool calls, as on other
 backends, and Antigravity reads it before its next step in the same turn. A message sent while it

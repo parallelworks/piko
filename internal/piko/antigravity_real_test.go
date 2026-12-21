@@ -1,6 +1,11 @@
 package piko
 
 import (
+	"bytes"
+	"image"
+	"image/color"
+	"image/png"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -48,6 +53,34 @@ func calledTool(ls *liveSession, name string) bool {
 	return slices.ContainsFunc(ls.agent.snapshotMessages(), func(m parallelworks.ChatMessage) bool {
 		return slices.ContainsFunc(m.ToolCalls, func(c parallelworks.ToolCall) bool { return c.Function.Name == name })
 	})
+}
+
+func TestRealAntigravitySeesAnImageAToolReturned(t *testing.T) {
+	rig, ls := realAntigravitySession(t)
+	// Noise keeps the file past the few KB up to which agy shows an image in a tool result.
+	picture := image.NewRGBA(image.Rect(0, 0, 400, 400))
+	for y := range 400 {
+		for x := range 400 {
+			c := color.RGBA{230, 20, 200, 255}
+			if y < 100 {
+				c = color.RGBA{uint8(rand.IntN(256)), uint8(rand.IntN(256)), uint8(rand.IntN(256)), 255}
+			}
+			picture.SetRGBA(x, y, c)
+		}
+	}
+	var data bytes.Buffer
+	if err := png.Encode(&data, picture); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rig.ws, "picture.png"), data.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if msg := turnError(runAntigravityTurn(t, ls, "Read picture.png once with ReadFile. Which colour fills its lower part: green, magenta, blue or orange? Reply with only that word, or with unseen if you can't see the picture.")); msg != "" {
+		t.Fatalf("turn failed: %s", msg)
+	}
+	if reply := lastReply(t, ls); !strings.Contains(strings.ToLower(reply), "magenta") {
+		t.Fatalf("reply = %q", reply)
+	}
 }
 
 func TestRealAntigravityPikoSession(t *testing.T) {

@@ -3,8 +3,10 @@ package piko
 import (
 	"cmp"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +18,7 @@ import (
 	"github.com/parallelworks/piko/internal/antigravity"
 	"github.com/parallelworks/piko/internal/bridgetool"
 	"github.com/parallelworks/piko/internal/hooks"
+	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
@@ -180,6 +183,8 @@ func (a *Agent) runAntigravityExchange(ctx context.Context, work *turnWork, user
 	}
 	rt.turn.Store(turn)
 	defer rt.turn.Store(nil)
+	a.setInFlight(turn)
+	defer a.setInFlight(nil)
 	rt.state.Live.Mode = mode
 
 	resp, err := rt.process.Prompt(runCtx, id, blocks, turn.update)
@@ -434,8 +439,8 @@ type antigravityReply struct {
 
 // antigravityFinished is a call of a finished batch, with its outcome.
 type antigravityFinished struct {
-	id, name string
-	outcome  toolCallOutcome
+	id, name, args string
+	outcome        toolCallOutcome
 }
 
 func (t *antigravityTurn) shows(name string) bool { return t.showTask || name != "Task" }
@@ -752,22 +757,37 @@ func (t *antigravityTurn) execute(name string, input json.RawMessage) bridgetool
 	call.outcome = &outcome
 	batch := t.finishedBatchLocked(call.reply)
 	t.mu.Unlock()
+	// agy reads the images its reply's calls returned from the steer that ends the batch.
+	images := outcome.images
+	if len(images) > 0 && t.process.Images {
+		images = nil
+	}
 	// Before agy has the result, so the calls alongside are withdrawn and later ones refused.
 	var reminders []string
 	if stopsAntigravityTurn(name, outcome) {
 		t.stop()
 	} else if len(batch) > 0 {
-		reminders = t.finishBatch(call.reply, batch)
+		var unshown []ImageAttachment
+		reminders, unshown = t.finishBatch(call.reply, batch)
+		images = append(images, unshown...)
 	}
 	result := bridgetool.Result{Text: outcome.text, IsError: outcome.isError}
 	for _, reminder := range reminders {
 		result.Text += "\n\n" + systemReminder(reminder)
 	}
-	for _, image := range outcome.images {
+	room := antigravityResultImageBytes
+	for i, image := range images {
+		if room -= len(image.Data); room < 0 {
+			result.Text += fmt.Sprintf("\n\n[Images left out, as Antigravity takes no more in one result: %d]", len(images)-i)
+			break
+		}
 		result.Images = append(result.Images, bridgetool.Image{Data: image.Data, MIME: image.Mime})
 	}
 	return result
 }
+
+// antigravityResultImageBytes keeps a tool result, whose images MCP carries as base64, under the 16 MiB past which agy fails the whole call.
+const antigravityResultImageBytes = 11 << 20
 
 // finishedBatchLocked is the reply's piko calls PostToolBatch hasn't had, once none of its calls still runs; nil before then.
 func (t *antigravityTurn) finishedBatchLocked(reply *antigravityReply) []antigravityFinished {
@@ -782,18 +802,18 @@ func (t *antigravityTurn) finishedBatchLocked(reply *antigravityReply) []antigra
 			continue
 		}
 		call.batched = true
-		batch = append(batch, antigravityFinished{id: call.id, name: call.name, outcome: *call.outcome})
+		batch = append(batch, antigravityFinished{id: call.id, name: call.name, args: call.args, outcome: *call.outcome})
 	}
 	return batch
 }
 
-// finishBatch ends a reply's calls as finishToolBatch ends a batch, while agy still waits for the last result: a hook that ended the turn ends it, else PostToolBatch hooks run, the TodoWrite nudge follows when one is due, and what arrived meanwhile steers agy. It returns the context they added.
-func (t *antigravityTurn) finishBatch(reply *antigravityReply, batch []antigravityFinished) []string {
+// finishBatch ends a reply's calls as finishToolBatch ends a batch, while agy still waits for the last result: a hook that ended the turn ends it, else PostToolBatch hooks run, the TodoWrite nudge follows when one is due, and the images the calls returned and what arrived meanwhile steer agy. It returns the context they added and the images the steer didn't reach agy with, which the last result carries.
+func (t *antigravityTurn) finishBatch(reply *antigravityReply, batch []antigravityFinished) ([]string, []ImageAttachment) {
 	for _, notice := range t.a.drainHookNotices() {
 		t.emit.notice("\n*" + notice + "*\n")
 	}
 	if t.endsAtBatch(batch) {
-		return nil
+		return nil, nil
 	}
 	reminders := t.postToolBatch(batch)
 	todo := ""
@@ -807,27 +827,52 @@ func (t *antigravityTurn) finishBatch(reply *antigravityReply, batch []antigravi
 		t.mu.Unlock()
 		todo = t.a.todoReminder(pending...)
 	}
-	t.afterResults(reply, reminders, todo, t.steer())
+	handovers, unshown := t.steer(batch)
+	t.afterResults(reply, reminders, todo, handovers)
 	if todo != "" {
 		reminders = append(slices.Clip(reminders), todo)
 	}
-	return reminders
+	return reminders, unshown
 }
 
-// steer hands agy what arrived while the reply's calls ran, as the native loop hands it over after a batch, before agy has their last result: agy reads it as the user's message before its next step. Nothing is handed over in a turn that ended or that send now cuts, which hands it over with the next prompt. It returns what it handed over, which the conversation records after the reply's results; what a steer didn't reach agy with waits for the turn to settle.
-func (t *antigravityTurn) steer() []handover {
+// batchImages are the images of a batch's results as agy reads them in a prompt, each call's after a note naming it, and the images alone. In a tool result agy shows the model only images of a few KB and turns a larger one into the path of a file.
+func (t *antigravityTurn) batchImages(batch []antigravityFinished) ([]acp.ContentBlock, []ImageAttachment) {
+	var blocks []acp.ContentBlock
+	var images []ImageAttachment
+	for _, call := range batch {
+		if len(call.outcome.images) == 0 || !t.process.Images {
+			continue
+		}
+		args := escapeMissedTags(textutil.TruncateBytes(call.args, 1<<10))
+		blocks = append(blocks, acp.TextBlock(systemReminder("The images "+antigravity.FunctionName(call.name)+" returned for "+args+", in order:")))
+		for _, image := range call.outcome.images {
+			blocks = append(blocks, acp.ImageBlock(base64.StdEncoding.EncodeToString(image.Data), image.Mime))
+		}
+		images = append(images, call.outcome.images...)
+	}
+	return blocks, images
+}
+
+// steer hands agy the images the batch's calls returned and what arrived while the reply's calls ran, as the native loop hands it over after a batch, before agy has their last result: agy reads it as the user's message before its next step. Nothing is handed over in a turn that ended or that send now cuts, which hands it over with the next prompt. It returns what it handed over, which the conversation records after the reply's results, and the images it couldn't show; what a steer didn't reach agy with waits for the turn to settle.
+func (t *antigravityTurn) steer(batch []antigravityFinished) ([]handover, []ImageAttachment) {
 	if t.ctx.Err() != nil || t.toolCtx.Err() != nil || t.a.sendingNow() {
-		return nil
+		return nil, nil
 	}
+	blocks, images := t.batchImages(batch)
 	handovers := t.a.betweenRequests(t.a.takePendingNotes(), t.emit)
-	if len(handovers) == 0 {
-		return nil
+	if len(blocks) == 0 && len(handovers) == 0 {
+		return nil, nil
 	}
-	messages := make([]parallelworks.ChatMessage, 0, len(handovers))
-	for _, h := range handovers {
-		messages = append(messages, h.message)
+	var err error
+	if len(handovers) > 0 {
+		messages := make([]parallelworks.ChatMessage, 0, len(handovers))
+		for _, h := range handovers {
+			messages = append(messages, h.message)
+		}
+		var direction []acp.ContentBlock
+		direction, err = antigravityPrompt(messages, nil, "", "", t.process.Images)
+		blocks = append(blocks, direction...)
 	}
-	blocks, err := antigravityPrompt(messages, nil, "", "", t.process.Images)
 	if err == nil {
 		err = t.process.Steer(t.ctx, t.conversation, blocks)
 	}
@@ -835,9 +880,9 @@ func (t *antigravityTurn) steer() []handover {
 		t.mu.Lock()
 		t.unsteered = append(t.unsteered, handovers...)
 		t.mu.Unlock()
-		return nil
+		return nil, images
 	}
-	return handovers
+	return handovers, nil
 }
 
 // afterResults keeps what the conversation records after the reply's results until agy reports the last of them: the context PostToolBatch hooks added and the TodoWrite nudge, which agy reads with that result, then what a steer handed it. When agy already reported it, as when the turn was stopped meanwhile, agy had the steer's handovers, which join the conversation at once, but never read the result the rest went with: the hooks' context waits for its next prompt, and the nudge, which the conversation then doesn't hold, is due again at the next batch.
@@ -943,8 +988,8 @@ func (t *antigravityTurn) result(id string, failed bool, reported string) {
 	if stopsAntigravityTurn(call.name, outcome) {
 		t.stop()
 	}
-	// agy answered a piko call itself, finishing its reply's calls: a hook that ended the turn at one of them ends it, and PostToolBatch runs apart from agy's updates, which holding up would stall the connection.
-	if len(batch) > 0 && !t.endsAtBatch(batch) && t.a.hooks.HasHooks(hooks.PostToolBatch) {
+	// agy answered a piko call itself, finishing its reply's calls: a hook that ended the turn at one of them ends it, and the steer with the others' images and PostToolBatch run apart from agy's updates, which holding up would stall the connection.
+	if len(batch) > 0 && !t.endsAtBatch(batch) && (t.a.hooks.HasHooks(hooks.PostToolBatch) || slices.ContainsFunc(batch, func(c antigravityFinished) bool { return len(c.outcome.images) > 0 })) {
 		// Started under mu, so none starts once the turn waits for them.
 		t.mu.Lock()
 		defer t.mu.Unlock()
@@ -952,6 +997,9 @@ func (t *antigravityTurn) result(id string, failed bool, reported string) {
 			return
 		}
 		t.late.Go(func() {
+			if blocks, _ := t.batchImages(batch); len(blocks) > 0 {
+				_ = t.process.Steer(t.ctx, t.conversation, blocks)
+			}
 			if reminders := t.postToolBatch(batch); len(reminders) > 0 {
 				t.mu.Lock()
 				t.unseen = append(t.unseen, reminders...)
@@ -989,6 +1037,30 @@ func (t *antigravityTurn) replyMessageLocked(reply *antigravityReply) parallelwo
 		message.ToolCalls = append(message.ToolCalls, parallelworks.ToolCall{ID: new(call.id), Type: new("function"), Function: parallelworks.FunctionCall{Name: call.name, Arguments: call.args}})
 	}
 	return message
+}
+
+// soFar is the reply agy is making, up to the call before, with the results of its finished calls; nil once the conversation holds it.
+func (t *antigravityTurn) soFar(before string) []parallelworks.ChatMessage {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if len(t.replies) == 0 || t.replies[len(t.replies)-1].appended {
+		return nil
+	}
+	reply := t.replies[len(t.replies)-1]
+	message := t.replyMessageLocked(reply)
+	if i := slices.IndexFunc(reply.calls, func(c *antigravityCall) bool { return c.id == before }); i >= 0 {
+		message.ToolCalls = message.ToolCalls[:i]
+	}
+	if contentText(message.Content) == "" && len(message.ToolCalls) == 0 {
+		return nil
+	}
+	messages := []parallelworks.ChatMessage{message}
+	for i, call := range message.ToolCalls {
+		if outcome := reply.calls[i].outcome; outcome != nil {
+			messages = append(messages, toolResultMessage(call, *outcome))
+		}
+	}
+	return messages
 }
 
 // recordEarlierResults records the result of each call an earlier reply made that piko ran but agy hasn't reported yet.
