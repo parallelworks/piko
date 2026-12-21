@@ -77,10 +77,12 @@ func UnprotectedRepository(command string, overrides map[string]string, workspac
 		}
 	}
 	for _, start := range starts {
-		found, problem := DiscoveredRepository(start, trusted)
+		// The config of a .git folder git passes over is read too: the command can make git take it.
+		passed, found, problem := DiscoveredRepositories(start, trusted)
 		if problem != "" {
 			return UnprotectedRepositoryReason + ": " + problem
 		}
+		repos = append(repos, passed...)
 		if found.GitDir != "" {
 			repos = append(repos, found)
 		}
@@ -131,6 +133,12 @@ type Repository struct {
 
 // DiscoveredRepository looks up from start as git does for its repository, and returns the one it finds or says what makes it unprotected: a .git file or link that leads outside any .git directory, or a folder shaped like a bare repository. The zero repository when there is none.
 func DiscoveredRepository(start string, trusted []string) (found Repository, problem string) {
+	_, found, problem = DiscoveredRepositories(start, trusted)
+	return found, problem
+}
+
+// DiscoveredRepositories is DiscoveredRepository with, nearest first, each .git folder on the way that is shaped like a repository but that git passes over: a command that makes its objects or refs searchable makes git take it.
+func DiscoveredRepositories(start string, trusted []string) (passed []Repository, found Repository, problem string) {
 	for dir := fspath.CanonicalizeAncestor(start); ; dir = filepath.Dir(dir) {
 		dotGit := filepath.Join(dir, ".git")
 		if info, err := os.Lstat(dotGit); err == nil {
@@ -138,24 +146,27 @@ func DiscoveredRepository(start string, trusted []string) (found Repository, pro
 			case info.IsDir():
 				// git passes over a .git folder it doesn't take for a repository, so the one it finds may lie further up.
 				if gitrepo.IsGitDir(dotGit) {
-					return Repository{GitDir: dotGit, WorkTree: dir}, ""
+					return passed, Repository{GitDir: dotGit, WorkTree: dir}, ""
+				}
+				if gitrepo.ShapedLikeGitDir(dotGit) {
+					passed = append(passed, Repository{GitDir: dotGit, WorkTree: dir})
 				}
 			case info.Mode()&os.ModeSymlink != 0 || info.Mode().IsRegular():
 				target, ok := gitrepo.LinkTarget(dotGit)
 				if !ok {
-					return Repository{}, ""
+					return passed, Repository{}, ""
 				}
 				if InGitDir(target) || fspath.UnderAnyRoot(target, trusted) {
-					return Repository{GitDir: target, WorkTree: dir}, ""
+					return passed, Repository{GitDir: target, WorkTree: dir}, ""
 				}
-				return Repository{}, fmt.Sprintf("%s leads to %s, outside any .git directory", dotGit, target)
+				return passed, Repository{}, fmt.Sprintf("%s leads to %s, outside any .git directory", dotGit, target)
 			}
 		}
 		if gitrepo.ShapedLikeGitDir(dir) && !InGitDir(dir) && !fspath.UnderAnyRoot(dir, trusted) {
-			return Repository{}, dir + " is shaped like a bare repository"
+			return passed, Repository{}, dir + " is shaped like a bare repository"
 		}
 		if filepath.Dir(dir) == dir {
-			return Repository{}, ""
+			return passed, Repository{}, ""
 		}
 	}
 }

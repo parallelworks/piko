@@ -31,11 +31,16 @@ type GitCall struct {
 	// Sub is its subcommand, "" for none, and Args what follows it.
 	Sub  string
 	Args []string
+	// realCwd is Cwd as the filesystem reads it, each -C followed through links in turn.
+	realCwd string
+	// gitDirValue and workTreeValue are what --git-dir, --work-tree, GIT_DIR or GIT_WORK_TREE give, as written.
+	gitDirValue, workTreeValue string
 }
 
 func gitCallFrom(args []string, pwd string) GitCall {
 	var call GitCall
 	dir, gitDir, workTree := pwd, "", ""
+	real := fspath.CanonicalizeAncestor(pwd)
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
@@ -57,7 +62,7 @@ func gitCallFrom(args []string, pwd string) GitCall {
 		}
 		switch name {
 		case "-C":
-			dir = fspath.Abs(dir, value)
+			dir, real = fspath.Abs(dir, value), fspath.Walk(real, value)
 			call.Dir = dir
 		case "--git-dir":
 			gitDir = value
@@ -67,30 +72,15 @@ func gitCallFrom(args []string, pwd string) GitCall {
 			call.Config = append(call.Config, value)
 		}
 	}
-	call.Cwd = dir
+	call.Cwd, call.realCwd = dir, real
 	// git moves for every -C before it reads --git-dir or --work-tree, so a relative one is read from the last.
 	if gitDir != "" {
-		call.GitDir = fspath.Abs(dir, gitDir)
+		call.GitDir, call.gitDirValue = fspath.Abs(dir, gitDir), gitDir
 	}
 	if workTree != "" {
-		call.WorkTree = fspath.Abs(dir, workTree)
+		call.WorkTree, call.workTreeValue = fspath.Abs(dir, workTree), workTree
 	}
 	return call
-}
-
-// workTreeRoots are where git, starting in start, may read a relative GIT_COMMON_DIR or GIT_INDEX_FILE from: there, and the root of its working tree, which it may move to first. That root is workTree, the one git is given, else, unless gitDir points it at a repository, the one root finds looking up from start, with common, the GIT_COMMON_DIR git sees, read from there.
-func workTreeRoots(start, gitDir, workTree, common string, root func(start, common string) string) []string {
-	top := workTree
-	if top == "" && gitDir == "" {
-		if common != "" {
-			common = fspath.Abs(start, common)
-		}
-		top = root(start, common)
-	}
-	if top == "" || top == start {
-		return []string{start}
-	}
-	return []string{start, top}
 }
 
 // movesOrFills reports a wrapper word that runs git elsewhere or with arguments only known as it runs: env -C, sudo -D, xargs.

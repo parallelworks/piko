@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -69,6 +70,20 @@ func TestRootLooksUpAsGitDoes(t *testing.T) {
 		if got := Root(c.start, c.common); got != c.want {
 			t.Errorf("Root(%s, %q) = %s, want %s", c.start, c.common, got, c.want)
 		}
+	}
+	// Discover lists a .git folder git passes over, nearest first, before the repository git takes.
+	want := []Found{{Root: at("repo"), GitDir: at("repo/.git")}}
+	if runtime.GOOS != "windows" {
+		want = append([]Found{{Root: at("repo/unsearched"), GitDir: at("repo/unsearched/.git")}}, want...)
+	}
+	if got := Discover(at("repo/unsearched/in"), ""); !slices.Equal(got, want) {
+		t.Errorf("Discover(repo/unsearched/in) = %v, want %v", got, want)
+	}
+	if got := Discover(at("repo/linked/in"), ""); !slices.Equal(got, []Found{{Root: at("repo/linked"), GitDir: at("repo/.git")}}) {
+		t.Errorf("Discover(repo/linked/in) = %v, want the .git file's root and the folder it names", got)
+	}
+	if got := Discover(at("elsewhere"), ""); !slices.Equal(got, []Found{{Root: at("elsewhere")}}) {
+		t.Errorf("Discover(elsewhere) = %v, want no repository", got)
 	}
 }
 

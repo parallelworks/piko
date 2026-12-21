@@ -350,6 +350,17 @@ func TestGitAsksAboutTheRepositoryPastAFolderGitPassesOver(t *testing.T) {
 	if got := UnprotectedRepository("git -C x/e status", nil, ws, ws); got != want {
 		t.Errorf("git -C x/e status = %q, want %q", got, want)
 	}
+	// One git passes over is read too: chmod +x on its objects makes git take it.
+	writeTestFile(t, at("y/.git/HEAD"), "ref: refs/heads/main\n")
+	writeTestFile(t, at("y/.git/objects"), "")
+	writeTestFile(t, at("y/.git/config"), "[core]\n\tfsmonitor = ./monitor\n")
+	if err := os.MkdirAll(at("y/.git/refs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	want = ProgrammedRepositoryReason + ": " + at("y/.git/config") + " sets core.fsmonitor"
+	if got := UnprotectedRepository("chmod +x y/.git/objects && git -C y status", nil, ws, ws); got != want {
+		t.Errorf("chmod +x y/.git/objects && git -C y status = %q, want %q", got, want)
+	}
 }
 
 // gitRepoAt makes a real repository at dir, with config set from pairs.

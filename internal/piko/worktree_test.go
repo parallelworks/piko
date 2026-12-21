@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -634,11 +635,21 @@ func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// otherToMain leads from where s leads, past its .., to the main checkout.
+	otherToMain, err := filepath.Rel(other, main)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Each refusal says why in these words.
+	const pointed = "points git at"
+	// Git for Windows takes n's .git, whose objects it searches without the executable bit, so git stays in the worktree.
+	passedOver := pointed
+	if runtime.GOOS == "windows" {
+		passedOver = ""
+	}
 	iso := &worktreeIsolation{root: wt, mains: []string{main}}
 	// up leads from a/b/c in the worktree to the main checkout.
 	const up = "../../../../../.."
-	// Each refusal says why in these words.
-	const pointed = "points git at"
 	for _, tc := range []struct {
 		command string
 		env     map[string]string
@@ -660,15 +671,22 @@ func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
 		{command: "git -C a/b/c add f", env: map[string]string{"GIT_INDEX_FILE": "../../../.git/index"}, refused: pointed},
 		// The working tree's root as git finds it, past a .git folder it doesn't take for a repository, and from where a link leads.
 		{command: "GIT_INDEX_FILE=../idx git -C p/q add f", refused: pointed},
-		{command: "GIT_INDEX_FILE=../idx git -C n/q add f", refused: pointed},
+		{command: "GIT_INDEX_FILE=../idx git -C n/q add f", refused: passedOver},
 		{command: "GIT_INDEX_FILE=" + fromOther + " git -C s add f", refused: pointed},
-		// The variables a script a shell runs gets from env.
+		// A value that climbs with .. from where a link leads, read as the filesystem reads it.
+		{command: "GIT_DIR=../" + otherToMain + "/.git git -C s status", refused: pointed},
+		{command: "GIT_DIR=s/../" + otherToMain + "/.git git status", refused: pointed},
+		{command: "git -C s/../" + otherToMain + " status", refused: pointed},
+		// The variables a script a shell runs gets from env, and from the script that starts it, and those set before its call however they change after.
 		{command: "env GIT_DIR=" + up + "/.git sh -c 'git -C a/b/c status'", refused: pointed},
+		{command: "sh -c 'export GIT_DIR=" + main + "/.git; sh -c \"git status\"'", refused: pointed},
+		{command: "env GIT_DIR=" + main + "/.git sh -c \"sh -c 'git status'\"", refused: pointed},
+		{command: "export GIT_DIR=" + main + "/.git; sh -c 'git status'; GIT_DIR=/tmp/x", refused: pointed},
+		// Read from where the command runs as well as from the -C directory, where git reads them, these are refused though git stays in the worktree.
+		{command: "GIT_WORK_TREE=../.. git -C a/b status", refused: pointed},
+		{command: "GIT_DIR=../../.git git -C a/b log", refused: pointed},
 		{command: "git -C a/b/c status"},
 		{command: "GIT_DIR=" + wt + "/.git git -C a/b/c status"},
-		// Read from the -C directory, as git reads them, these stay in the worktree.
-		{command: "GIT_WORK_TREE=../.. git -C a/b status"},
-		{command: "GIT_DIR=../../.git git -C a/b log"},
 		{command: "GIT_WORK_TREE=. git -C a/b/c status"},
 		{command: "GIT_COMMON_DIR=" + wt + "/x/.g git -C a/b/c status"},
 		{command: "GIT_INDEX_FILE=idx git -C a/b/c add f"},
@@ -691,19 +709,20 @@ func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
 			t.Errorf("%q with env %v: refusal %q, want %q", tc.command, tc.env, got, tc.refused)
 		}
 	}
-	// A GIT_DIR the shell inherits is read from the -C directory too, unless the command clears it first.
+	// A GIT_DIR the shell inherits is read from where the command runs and from the -C directory. Nothing the command does to clear it counts: an unset can be redefined or fail, and the text can't show which env runs.
 	t.Setenv("GIT_DIR", up+"/.git")
-	for command, refused := range map[string]bool{
-		"git -C a/b/c status":                      true,
-		"env -u GIT_DIR git -C a/b/c status":       false,
-		"unset GIT_DIR; git -C a/b/c status":       false,
-		"(unset GIT_DIR); git -C a/b/c status":     true,
-		"git -C a/b/c status && unset GIT_DIR":     true,
-		"env -i PATH=/bin git -C a/b/c status":     false,
-		"env -u GIT_DIR true; git -C a/b/c status": true,
+	for _, command := range []string{
+		"git -C a/b/c status",
+		"env -u GIT_DIR git -C a/b/c status",
+		"./fakeenv/env -u GIT_DIR git -C a/b/c status",
+		"env -i PATH=/bin git -C a/b/c status",
+		"unset GIT_DIR; git -C a/b/c status",
+		"unset() { :; }; unset GIT_DIR; git -C a/b/c status",
+		"readonly GIT_DIR; unset GIT_DIR; git -C a/b/c status",
+		"unset GIT_DIR >/nonexistent/x; git -C a/b/c status",
 	} {
-		if got := iso.refuseShell(command, nil, wt); strings.Contains(got, pointed) != refused || !refused && got != "" {
-			t.Errorf("%q inheriting GIT_DIR=%s/.git: refusal %q, want refused=%v", command, up, got, refused)
+		if got := iso.refuseShell(command, nil, wt); !strings.Contains(got, pointed) {
+			t.Errorf("%q inheriting GIT_DIR=%s/.git: refusal %q, want %q", command, up, got, pointed)
 		}
 	}
 }

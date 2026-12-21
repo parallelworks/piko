@@ -12,27 +12,51 @@ import (
 	"github.com/parallelworks/piko/internal/regularfile"
 )
 
-// Root is the folder git takes for its working tree's root, and moves to, when it looks for its repository from start: the nearest folder at or above start's real path holding a .git file, or a .git folder git takes for a repository, or that is itself one; start's real path when none is. git walks the real path, after links, and passes over a .git folder it doesn't take for a repository, as IsGitDir reads it. common, when set, is an absolute GIT_COMMON_DIR, where git looks for a candidate's objects and refs in place of its own.
-func Root(start, common string) string {
+// Found is a repository git may use when it looks for one: the folder it takes for its working tree's root, and its git directory, "" when the folder holds none.
+type Found struct {
+	Root, GitDir string
+}
+
+// Discover is where git may look for its repository from start, nearest first: each .git folder on the way that is shaped like a repository but that git passes over, since a command that makes its objects or refs searchable makes git take it, and then the repository git takes, whose root Root returns. common, when set, is an absolute GIT_COMMON_DIR, where git looks for a candidate's objects and refs in place of its own.
+func Discover(start, common string) []Found {
 	real := fspath.CanonicalizeAncestor(start)
-	repository := func(dir string) bool {
+	repository := func(dir string, ok func(string) bool) bool {
 		if common == "" {
-			return IsGitDir(dir)
+			return validHead(filepath.Join(dir, "HEAD")) && holdsObjects(CommonDir(dir), ok)
 		}
-		return validHead(filepath.Join(dir, "HEAD")) && holdsObjects(common, searchable)
+		return validHead(filepath.Join(dir, "HEAD")) && holdsObjects(common, ok)
 	}
+	var out []Found
 	for dir := real; ; dir = filepath.Dir(dir) {
-		// git uses a .git file, or stops when it names no repository.
-		if info, err := os.Stat(filepath.Join(dir, ".git")); err == nil && (info.Mode().IsRegular() || info.IsDir() && repository(filepath.Join(dir, ".git"))) {
-			return dir
+		dotGit := filepath.Join(dir, ".git")
+		if info, err := os.Stat(dotGit); err == nil {
+			switch {
+			case info.Mode().IsRegular():
+				// git uses a .git file, or stops when it names no repository.
+				target, _ := LinkTarget(dotGit)
+				return append(out, Found{Root: dir, GitDir: target})
+			case info.IsDir() && repository(dotGit, searchable):
+				return append(out, Found{Root: dir, GitDir: dotGit})
+			case info.IsDir() && repository(dotGit, exists):
+				out = append(out, Found{Root: dir, GitDir: dotGit})
+			}
 		}
-		if repository(dir) {
-			return dir
+		if repository(dir, searchable) {
+			return append(out, Found{Root: dir, GitDir: dir})
+		}
+		if repository(dir, exists) {
+			out = append(out, Found{Root: dir, GitDir: dir})
 		}
 		if filepath.Dir(dir) == dir {
-			return real
+			return append(out, Found{Root: real})
 		}
 	}
+}
+
+// Root is the folder git takes for its working tree's root, and moves to, when it looks for its repository from start: the nearest folder at or above start's real path holding a .git file, or a .git folder git takes for a repository, or that is itself one; start's real path when none is. git walks the real path, after links, and passes over a .git folder it doesn't take for a repository, as IsGitDir reads it. common is as Discover reads it.
+func Root(start, common string) string {
+	found := Discover(start, common)
+	return found[len(found)-1].Root
 }
 
 // IsGitDir reports a folder git takes for a repository, as its is_git_directory does: a HEAD naming a branch or a commit, and objects and refs it can search, in the folder or in the common directory its commondir file names.

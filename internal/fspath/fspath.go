@@ -45,6 +45,25 @@ func Canonicalize(p string) string {
 	return p
 }
 
+// Walk is p read from dir as the filesystem reads it: from dir's real path, one part at a time, following a link before the next part, so a .. after a link leaves the folder the link leads to, where Abs would drop the link. A part that doesn't exist is kept by name.
+func Walk(dir, p string) string {
+	cur := CanonicalizeAncestor(dir)
+	if filepath.IsAbs(p) {
+		vol := filepath.VolumeName(p)
+		cur, p = vol+string(filepath.Separator), p[len(vol):]
+	}
+	for part := range strings.SplitSeq(filepath.ToSlash(p), "/") {
+		switch part {
+		case "", ".":
+		case "..":
+			cur = filepath.Dir(cur)
+		default:
+			cur = CanonicalizeAncestor(filepath.Join(cur, part))
+		}
+	}
+	return cur
+}
+
 // Abs is p, read from dir when relative, cleaned; it doesn't look at the filesystem.
 func Abs(dir, p string) string {
 	if !filepath.IsAbs(p) {
