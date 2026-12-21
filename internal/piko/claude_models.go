@@ -63,6 +63,12 @@ func (c *claudeModelCache) loadConfig(ctx context.Context, refresh bool, cfg cla
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-fetch.done:
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if errors.Is(fetch.err, context.Canceled) || errors.Is(fetch.err, context.DeadlineExceeded) {
+				return c.loadConfig(ctx, refresh, cfg)
+			}
 			return slices.Clone(fetch.models), fetch.err
 		}
 	}
@@ -70,6 +76,9 @@ func (c *claudeModelCache) loadConfig(ctx context.Context, refresh bool, cfg cla
 	c.fetch = fetch
 	c.mu.Unlock()
 	catalog, err := claudecode.DiscoverModels(ctx, cfg)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		err = ctxErr
+	}
 	var names map[string]string
 	if err == nil {
 		fetch.models = make([]parallelworks.ModelEntry, 0, len(catalog))

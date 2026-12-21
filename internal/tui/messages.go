@@ -156,6 +156,7 @@ type modelsLoadedMsg struct {
 }
 
 type modelMetadataLoadedMsg struct {
+	client *parallelworks.Client
 	Models []parallelworks.ModelEntry
 	Issues []parallelworks.ProviderIssue
 }

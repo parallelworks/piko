@@ -730,7 +730,7 @@ func fetchModelMetadataCmd(ctx context.Context, client *parallelworks.Client) te
 		if err != nil {
 			return nil
 		}
-		return modelMetadataLoadedMsg{Models: resp.Data, Issues: resp.ProviderIssues}
+		return modelMetadataLoadedMsg{client: client, Models: resp.Data, Issues: resp.ProviderIssues}
 	}
 }
 

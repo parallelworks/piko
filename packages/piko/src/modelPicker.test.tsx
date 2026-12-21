@@ -7,6 +7,7 @@ import { createTranslator, IntlProvider } from 'use-intl'
 import agentTranscript from '../locales/en/agentTranscript.json'
 import agents from '../locales/en/agents.json'
 import { type Call, fakeApi } from '../test/fakeApi'
+import { slashAction } from './command'
 import { createPwCodeApi } from './createPwCodeApi'
 import type { PwCodeTranslator } from './messages'
 import {
@@ -249,6 +250,115 @@ function renderPicker(over: Partial<PickerOptions> = {}) {
     refreshPlatform,
   }
 }
+
+describe('useModelPicker inline /model choices', () => {
+  it('offers the platform immediately and adds Claude models on request, without picking one', async () => {
+    const { result, calls, pickModel } = renderPicker()
+    const complete = (input: string) => result.current.completeCommand(input)
+    expect(complete('/model ')?.submitTyped).toBe(true)
+    expect(calls).toHaveLength(0)
+    act(() => result.current.opened())
+    expect(complete('/model ')).toMatchObject({
+      loading: true,
+      matches: [{ name: `model ${gpt.id}` }, { name: `model ${shared.id}` }],
+    })
+    await waitFor(() => expect(complete('/model ')?.loading).toBe(false))
+    const sonnet = { name: 'model claude-code/sonnet', description: 'Sonnet' }
+    expect(complete('/model ')?.matches).toHaveLength(3)
+    expect(complete('/model SoN')).toEqual({
+      matches: [sonnet],
+      loading: false,
+      submitTyped: false,
+    })
+    expect(complete('/model CODE/s')?.matches).toEqual([sonnet])
+    expect(calls).toHaveLength(1)
+    expect(pickModel).not.toHaveBeenCalled()
+  })
+
+  it('filters by friendly name, prioritizes the typed ID and leaves the completed draft to Enter', () => {
+    const mini = { ...gpt, id: `${gpt.id}-mini`, name: 'GPT-5 Mini' }
+    const { result } = renderPicker({
+      platform: {
+        models: [mini, shared, gpt],
+        providerIssues: [
+          {
+            provider_name: 'lab',
+            provider_owner: 'ana',
+            status: 'unreachable',
+          },
+        ],
+        isLoading: false,
+        error: undefined,
+        refresh: vi.fn(),
+      },
+    })
+    const complete = result.current.completeCommand
+    expect(complete('/model ')?.matches).toHaveLength(2)
+    const [match] = complete('/model  5 Mi')?.matches ?? []
+    expect(match).toEqual({ name: `model ${mini.id}`, description: mini.name })
+    const draft = `/${match?.name} `
+    expect(complete(draft)).toBeUndefined()
+    expect(slashAction(draft, { commands: [{ name: 'model' }] })).toEqual({
+      kind: 'command',
+      name: 'model',
+      args: mini.id,
+    })
+    expect(complete(`/model ${gpt.id}`)).toMatchObject({
+      matches: [{ name: `model ${gpt.id}` }, { name: `model ${mini.id}` }],
+      submitTyped: true,
+    })
+    expect(complete('/model org:openai/gpt')?.submitTyped).toBe(true)
+    expect(complete('/model not-in-the-list')).toMatchObject({
+      matches: [],
+      submitTyped: true,
+    })
+  })
+
+  it('keeps Claude shorthand on Enter even before subscription models load', async () => {
+    const { result } = renderPicker({
+      model: { value: 'claude-code/opus', onChange: vi.fn() },
+      platform: {
+        models: [{ ...gpt, id: 'org:lab/sonnet-5', name: 'Sonnet 5' }],
+        providerIssues: [],
+        isLoading: false,
+        error: undefined,
+        refresh: vi.fn(),
+      },
+    })
+    const complete = () => result.current.completeCommand('/model sonnet')
+    expect(complete()?.submitTyped).toBe(true)
+    act(() => result.current.opened())
+    await waitFor(() => expect(complete()?.matches).toHaveLength(2))
+    expect(complete()?.matches[0]?.name).toBe('model claude-code/sonnet')
+    expect(complete()?.submitTyped).toBe(true)
+  })
+
+  it('only suggests models without tool support in chat-only sessions', () => {
+    const { result, rerender } = renderPicker({
+      platform: {
+        models: [{ ...gpt, tool_calling_mode: 'none' }],
+        providerIssues: [],
+        isLoading: false,
+        error: undefined,
+        refresh: vi.fn(),
+      },
+    })
+    expect(result.current.completeCommand('/model gpt')?.matches).toEqual([])
+    rerender({ toolsDisabled: true })
+    expect(result.current.completeCommand('/model gpt')?.matches).toHaveLength(
+      1
+    )
+  })
+
+  it('leaves bare commands, prose, multiline input and disabled settings alone', () => {
+    const { result, rerender } = renderPicker()
+    for (const input of ['/model', '/models ', 'try /model a', '/model a\nb']) {
+      expect(result.current.completeCommand(input)).toBeUndefined()
+    }
+    rerender({ model: { value: gpt.id, onChange: vi.fn(), disabled: true } })
+    expect(result.current.completeCommand('/model ')).toBeUndefined()
+  })
+})
 
 describe('useModelPicker', () => {
   it("offers the platform's models, the machine's Claude ones with its accounts, then a refresh", async () => {
