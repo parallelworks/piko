@@ -2,6 +2,7 @@ package shellscan
 
 import (
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/parallelworks/piko/internal/fspath"
@@ -98,7 +99,7 @@ func gitCallFrom(args []string, pwd string, walk func(dir, p string) string) Git
 	return call
 }
 
-// Setting is config a command gives git: its key as given, or "" for config only known as the command runs, and its value. Unknown says the value is only known as it runs, as one --config-env takes from a variable is.
+// Setting is config a command gives git: its key as given, or for one only known as the command runs the text it starts with when that names its section, and otherwise ""; and its value. Unknown says the value is only known as it runs, as one --config-env takes from a variable is.
 type Setting struct {
 	Key, Value string
 	Unknown    bool
@@ -135,6 +136,17 @@ func shellAlias(sub string, settings []Setting) bool {
 		}
 	}
 	return defined && shell
+}
+
+// configSection matches the section a config key starts with and the . that ends it. Text bash reads further, such as a ~, a brace or a backslash, doesn't match.
+var configSection = regexp.MustCompile(`^[A-Za-z0-9-]+\.`)
+
+// sectionStart is start, the text a key begins with before its first expansion, when it names a section other than alias, so the key can't define one; "" otherwise.
+func sectionStart(start string) string {
+	if section := configSection.FindString(start); section == "" || strings.EqualFold(section, "alias.") {
+		return ""
+	}
+	return start
 }
 
 // gitConfigVariable reports a variable git reads config from.

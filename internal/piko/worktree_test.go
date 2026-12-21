@@ -796,6 +796,8 @@ func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
 		{command: "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=\"$(printf alias.z)\" GIT_CONFIG_VALUE_0='!git -C ../../.. status' git z", refused: aliased},
 		{command: "GIT_CONFIG_PARAMETERS=\"$(printf \"'alias.z'='!git -C ../../.. status'\")\" git z", refused: aliased},
 		{command: "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.z GIT_CONFIG_VALUE_0=\"$(printf '!')git -C ../../.. status\" git z", refused: aliased},
+		{command: "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=\"alias.${X}\" GIT_CONFIG_VALUE_0='!git -C ../../.. status' git z", refused: aliased},
+		{command: "export GIT_CONFIG_COUNT=1 GIT_CONFIG_VALUE_0='!git -C ../../.. status' GIT_CONFIG_KEY_0=alias.$(printf z); sh -c 'git z'; GIT_CONFIG_KEY_0=$(printf x); GIT_CONFIG_KEY_0=user.name", refused: aliased},
 		// A repository whose core.worktree is the main checkout.
 		{command: "git -C n2 status", refused: pointed},
 		{command: "git -C n2 checkout -- .", refused: pointed},
@@ -884,6 +886,11 @@ func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
 		{command: "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraheader GIT_CONFIG_VALUE_0=\"AUTHORIZATION: bearer $TOKEN\" git fetch"},
 		{command: "GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=\"$(whoami)\" git commit -m x"},
 		{command: "V=1; GIT_CONFIG_VALUE_0=$V; git status"},
+		{command: "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=\"url.https://x:${TOKEN}@github.com/.insteadOf\" GIT_CONFIG_VALUE_0=https://github.com/ git fetch"},
+		{command: "env -u GIT_CONFIG_KEY_0 git status"},
+		{command: "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=me; GIT_CONFIG_KEY_0=user.name$X sh -c true; sh -c 'git status'"},
+		{command: "git -c core.sshCommand='ssh -i key' push"},
+		{command: "git -c core.pager='less -R' log"},
 		// -S after env's command is that command's own, here git log's.
 		{command: "env FOO=1 git log -S 'git -C ../../.. status'"},
 		{command: "env -u X git log -S 'git -C ../../.. status'"},
