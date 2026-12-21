@@ -114,6 +114,7 @@ func (a *Agent) antigravityRuntime(ctx context.Context) (*antigravityRuntime, er
 	return rt, nil
 }
 
+// closeAntigravity stops the agent's agy and its reviewers', removing the folders of those with no session to find them again.
 func (a *Agent) closeAntigravity() {
 	a.antigravityMu.Lock()
 	rt := a.antigravity
@@ -122,6 +123,7 @@ func (a *Agent) closeAntigravity() {
 	if rt != nil {
 		rt.close()
 	}
+	a.reviewers.close()
 }
 
 // stopAntigravity stops the session's agy, keeping its conversations for the next turn to resume.

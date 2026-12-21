@@ -615,6 +615,17 @@ func fromCheckpoint(key reviewerKey, cp *reviewerCheckpoint, sections []reviewSe
 	return conv
 }
 
+// close lets go of the shared conversation, stopping its reviewer's agy and removing the folder that holds its copy of the session.
+func (p *reviewerPool) close() {
+	p.mu.Lock()
+	trunk := p.trunk
+	p.trunk, p.committed, p.rollback = nil, nil, false
+	p.mu.Unlock()
+	if trunk != nil {
+		trunk.agent.closeAntigravity()
+	}
+}
+
 func (p *reviewerPool) warm() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -632,20 +643,30 @@ func (p *reviewerPool) prewarm(key reviewerKey, build func() *Agent) {
 
 // acquire hands out the shared conversation, or, while another review holds it, a throwaway fork of its last completed review.
 func (p *reviewerPool) acquire(key reviewerKey, sections []reviewSection, build func() *Agent) (*reviewerConversation, func(reviewDisposition)) {
+	var retired *Agent
+	// After unlocking, as closing waits for the reviewer's agy to stop.
+	defer func() {
+		if retired != nil {
+			retired.closeAntigravity()
+		}
+	}()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	// The holder of a busy trunk writes its cursor unlocked, so a fork reads only the committed review.
 	if p.busy {
 		var cp *reviewerCheckpoint
-		if p.trunk.key == key {
+		if p.trunk != nil && p.trunk.key == key {
 			cp = p.committed
 		}
-		return fromCheckpoint(key, cp, sections, build), func(reviewDisposition) {}
+		fork := fromCheckpoint(key, cp, sections, build)
+		return fork, func(reviewDisposition) { fork.agent.closeAntigravity() }
 	}
 	if p.trunk != nil && (p.trunk.key != key || !p.trunk.cursor.continues(sections)) {
+		retired = p.trunk.agent
 		p.trunk, p.committed, p.rollback = nil, nil, false
 	}
 	if p.rollback {
+		retired = p.trunk.agent
 		p.trunk, p.rollback = fromCheckpoint(key, p.committed, sections, build), false
 	}
 	if p.trunk == nil {
@@ -659,11 +680,14 @@ func (p *reviewerPool) acquire(key reviewerKey, sections []reviewSection, build 
 			cp = &reviewerCheckpoint{messages: conv.agent.snapshotMessages(), cursor: conv.cursor, reviews: conv.reviews, retained: conv.retained.clone()}
 		}
 		p.mu.Lock()
-		defer p.mu.Unlock()
 		p.busy = false
 		if p.trunk != conv {
+			p.mu.Unlock()
+			// The pool closed during the review, which may have started agy again since.
+			conv.agent.closeAntigravity()
 			return
 		}
+		defer p.mu.Unlock()
 		switch d {
 		case reviewCommitted:
 			p.committed = cp

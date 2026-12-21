@@ -43,8 +43,8 @@ const antigravitySettleTimeout = 30 * time.Second
 func (a *Agent) runAntigravityTurn(ctx context.Context, prompt string, pastes []pasteRecord, emit turnEmitter, images []ImageAttachment) (string, error) {
 	a.promptDropped = prompt != "" || len(images) > 0
 	defer a.engine.ResetSkillAllowedTools()
-	// A subagent stays registered for follow-ups, so its agy stops between turns rather than idling with the session; its next turn resumes the conversation.
-	if a.parentRoot != nil {
+	// An agent below the session, a subagent kept for follow-ups or a permission reviewer, stops its agy between turns rather than idling with the session; its next turn resumes the conversation.
+	if a.depth > 0 {
 		defer a.stopAntigravity()
 	}
 	if err := antigravity.Installed(""); err != nil {

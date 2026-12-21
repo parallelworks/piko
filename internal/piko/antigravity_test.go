@@ -1062,6 +1062,92 @@ func TestAntigravitySubagentKeepsItsAgyThroughItsTurn(t *testing.T) {
 	}
 }
 
+func TestAntigravityReviewerStopsItsAgyAfterEachReview(t *testing.T) {
+	log := installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "review this", Steps: []fakeagy.Step{{Say: `{"outcome":"allow"}`}}}}})
+	ls := newAntigravitySession(t, newClientTestRig(t), "auto")
+	reviewer := ls.agent.newReviewer("")
+	t.Cleanup(reviewer.closeAntigravity)
+	for range 2 {
+		if _, err := reviewer.RunTurn(t.Context(), "review this"); err != nil {
+			t.Fatal(err)
+		}
+		reviewer.antigravityMu.Lock()
+		rt := reviewer.antigravity
+		reviewer.antigravityMu.Unlock()
+		if rt == nil {
+			t.Fatal("the review didn't run on agy")
+		}
+		if rt.running() {
+			t.Fatal("the reviewer's agy kept running after its review, which nothing ever stops")
+		}
+	}
+	if prompts := agyEntries(agyLog(t, log), "session/prompt"); len(prompts) != 2 || prompts[0].Session != prompts[1].Session {
+		t.Fatalf("the second review didn't continue the reviewer's conversation: %+v", prompts)
+	}
+}
+
+func TestAntigravityReviewersLeaveNoFolderBehind(t *testing.T) {
+	installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "review this", Steps: []fakeagy.Step{{Say: `{"outcome":"allow"}`}}}}})
+	a := newAntigravitySession(t, newClientTestRig(t), "auto").agent
+	build := func() *Agent { return a.newReviewer("") }
+	review := func(conv *reviewerConversation) string {
+		t.Helper()
+		if _, err := conv.agent.RunTurn(t.Context(), "review this"); err != nil {
+			t.Fatal(err)
+		}
+		conv.agent.antigravityMu.Lock()
+		defer conv.agent.antigravityMu.Unlock()
+		return string(conv.agent.antigravity.home)
+	}
+	exists := func(dir string) bool {
+		_, err := os.Stat(dir)
+		return err == nil
+	}
+	trunk, release := a.reviewers.acquire(reviewerKey{model: "first"}, nil, build)
+	trunkHome := review(trunk)
+	fork, releaseFork := a.reviewers.acquire(reviewerKey{model: "first"}, nil, build)
+	forkHome := review(fork)
+	releaseFork(reviewCommitted)
+	if exists(forkHome) {
+		t.Error("the folder of a reviewer forked for one review outlived it")
+	}
+	release(reviewCommitted)
+	if !exists(trunkHome) {
+		t.Fatal("the shared reviewer's folder went with its review")
+	}
+	next, releaseNext := a.reviewers.acquire(reviewerKey{model: "second"}, nil, build)
+	if exists(trunkHome) {
+		t.Error("the folder of a reviewer the pool replaced outlived it")
+	}
+	nextHome := review(next)
+	releaseNext(reviewCommitted)
+	a.closeAntigravity()
+	if exists(nextHome) {
+		t.Error("the shared reviewer's folder outlived the session's agy")
+	}
+}
+
+func TestAntigravityReviewersCloseDuringAReview(t *testing.T) {
+	installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "review this", Steps: []fakeagy.Step{{Say: `{"outcome":"allow"}`}}}}})
+	a := newAntigravitySession(t, newClientTestRig(t), "auto").agent
+	build := func() *Agent { return a.newReviewer("") }
+	key := reviewerKey{model: "first"}
+	held, release := a.reviewers.acquire(key, nil, build)
+	a.closeAntigravity()
+	_, releaseFork := a.reviewers.acquire(key, nil, build)
+	releaseFork(reviewCommitted)
+	if _, err := held.agent.RunTurn(t.Context(), "review this"); err != nil {
+		t.Fatal(err)
+	}
+	held.agent.antigravityMu.Lock()
+	home := string(held.agent.antigravity.home)
+	held.agent.antigravityMu.Unlock()
+	release(reviewCommitted)
+	if _, err := os.Stat(home); err == nil {
+		t.Error("the folder of a review the pool closed under outlived it")
+	}
+}
+
 func TestAntigravityModelsRouteRefusesARemoteCallerWithRemoteStartOff(t *testing.T) {
 	_, srv := newTestServer(t)
 	installAgyTestBinary(t, fakeagy.Script{})
@@ -1157,8 +1243,9 @@ func TestAntigravitySendNowLeavesARunningToolCallToItsOwnHandling(t *testing.T) 
 	if strings.Contains(result, "canceled") || !strings.Contains(result, "finished") && !strings.Contains(result, "Still running") {
 		t.Fatalf("the running call was cut: %q", result)
 	}
+	// The backgrounded command's exit notice can reach agy after the message, as a steer of its own.
 	prompts := agyTurnPrompts(agyLog(t, log))
-	if len(prompts) < 2 || !strings.Contains(prompts[len(prompts)-1].Prompt, "also this") {
+	if len(prompts) < 2 || strings.Contains(prompts[0].Prompt, "also this") || !slices.ContainsFunc(prompts[1:], func(e fakeagy.Entry) bool { return strings.Contains(e.Prompt, "also this") }) {
 		t.Fatalf("the message didn't follow the call: %+v", prompts)
 	}
 }
@@ -1504,7 +1591,7 @@ func TestPickingAClaudeAccountDoesntResendAMessageAntigravityFailedSignedOut(t *
 	installClaudeTestBinary(t)
 	t.Setenv(fakeagy.SignedOutEnv, "1")
 	ls := newAntigravitySession(t, newClientTestRig(t), "accept-edits")
-	if _, err := claudecode.AccountConfig("work", true); err != nil {
+	if _, err := claudecode.CreateAccountConfig(t.Context(), "work"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ls.submit(turnPrompt{text: "hello", turnId: newTurnId()}); err != nil {
