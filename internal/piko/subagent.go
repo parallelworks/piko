@@ -1007,6 +1007,10 @@ func (a *Agent) resumeSubagentBlocking(ctx context.Context, req SubagentRequest)
 		}
 		return "", fmt.Errorf("no live subagent %q; live ids: %s", req.ID, strings.Join(live, ", "))
 	}
+	// Claude Code's default names the model a child on Claude Code was spawned on, which its first turn named, so a resume asking for it keeps that model.
+	if req.Model == claudeCodeDefaultModel && runsOnClaudeCode(child.Model()) {
+		req.Model = ""
+	}
 	if err := refuseClaudeCodeDefault(req.Model, child.Model()); err != nil {
 		return "", err
 	}
@@ -1138,6 +1142,7 @@ func (a *Agent) newChildAgent(root *Agent, spec childSpec) *Agent {
 		Client:                 a.currentClient(),
 		Model:                  spec.model,
 		ClaudeAccount:          a.ClaudeAccount(),
+		ClaudeModels:           a.claudeModels,
 		ClaudeUsage:            a.claudeUsage,
 		Effort:                 cmp.Or(spec.effort, a.Effort()),
 		Allocation:             allocation,

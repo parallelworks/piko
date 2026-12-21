@@ -17,12 +17,14 @@ func nativeModelPreference(c settings.CodeSettings) string {
 
 // claudeModelPreference is the Claude model the user last chose, or empty for the one Claude Code recommends.
 func claudeModelPreference(c settings.CodeSettings) string {
-	for _, model := range []string{c.ClaudeModel, c.Model} {
-		if runsOnClaudeCode(model) && model != claudeCodeDefaultModel {
-			return model
-		}
+	model := c.ClaudeModel
+	if !runsOnClaudeCode(model) {
+		model = c.Model
 	}
-	return ""
+	if !runsOnClaudeCode(model) || model == claudeCodeDefaultModel {
+		return ""
+	}
+	return model
 }
 
 // rememberedBackend falls back to native when Claude Code can no longer run here.

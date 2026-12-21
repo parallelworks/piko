@@ -1,6 +1,7 @@
 package piko
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/claudecode"
+	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -37,6 +39,22 @@ func TestClaudeRecommendedModelIsTheListedModelDefaultResolvesTo(t *testing.T) {
 	}
 }
 
+func TestClaudeCodesDefaultChosenLastOutranksAnOlderClaudeModel(t *testing.T) {
+	for name, tt := range map[string]struct {
+		prefs settings.CodeSettings
+		want  string
+	}{
+		"default chosen after a model saved before Claude models had their own key": {prefs: settings.CodeSettings{ClaudeModel: "claude-code/default", Model: "claude-code/sonnet"}},
+		"a model saved before Claude models had their own key":                      {prefs: settings.CodeSettings{Model: "claude-code/sonnet"}, want: "claude-code/sonnet"},
+		"a Claude model with a native one":                                          {prefs: settings.CodeSettings{ClaudeModel: "claude-code/haiku", Model: "o:p/native"}, want: "claude-code/haiku"},
+		"default with a native one":                                                 {prefs: settings.CodeSettings{ClaudeModel: "claude-code/default", Model: "o:p/native"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.Equal(t, tt.want, claudeModelPreference(tt.prefs))
+		})
+	}
+}
+
 func TestNewClaudeSessionsStartOnTheRecommendedModel(t *testing.T) {
 	rig := newClientTestRig(t)
 	installClaudeTestBinary(t)
@@ -60,6 +78,45 @@ func TestNewClaudeSessionsStartOnTheRecommendedModel(t *testing.T) {
 			require.Equal(t, "claude-code/opus", headerCopy(ls.agent).Model)
 		})
 	}
+}
+
+func TestASubagentOnClaudeCodesDefaultNamesItsModelFromTheSessionsCatalog(t *testing.T) {
+	rig := newClientTestRig(t)
+	installClaudeTestBinary(t)
+	discoveries := filepath.Join(t.TempDir(), "discoveries")
+	t.Setenv("PW_CLAUDE_MODELS_COUNT", discoveries)
+	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Backend: backendClaudeCode}, false, false)
+	require.NoError(t, err)
+	before, err := os.ReadFile(discoveries)
+	require.NoError(t, err)
+
+	child := ls.agent.newChildAgent(ls.agent, childSpec{taskId: "task-1", model: claudeCodeDefaultModel, workspace: rig.ws, mode: permissions.ModeReadOnly})
+	t.Cleanup(func() { require.NoError(t, child.Close(t.Context())) })
+	child.nameClaudeCodeDefault(t.Context())
+	require.Equal(t, "claude-code/opus", child.Model())
+	after, err := os.ReadFile(discoveries)
+	require.NoError(t, err)
+	require.Equal(t, string(before), string(after), "the subagent asked Claude Code for its models again")
+}
+
+func TestResumingASubagentWithClaudeCodesDefaultKeepsTheModelItWasNamed(t *testing.T) {
+	root := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass})
+	epoch := root.currentSubagentEpoch()
+	claude := root.newChildAgent(root, childSpec{taskId: "task-1", model: "claude-code/opus", workspace: root.workspace, mode: permissions.ModeReadOnly})
+	root.registerSubagent(t.Context(), "task-1", claude, func() {}, epoch)
+	native := root.newChildAgent(root, childSpec{taskId: "task-2", model: "o:p/native", workspace: root.workspace, mode: permissions.ModeReadOnly})
+	root.registerSubagent(t.Context(), "task-2", native, func() {}, epoch)
+	// Stopped before it runs a turn, so a resume that gets past its model check ends as cancelled.
+	stopped, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err := root.resumeSubagentBlocking(stopped, SubagentRequest{ID: "task-1", Prompt: "go on", Resume: true, Model: claudeCodeDefaultModel})
+	require.ErrorIs(t, err, context.Canceled, "a resume asking for the default a Claude Code child was spawned on was refused")
+	require.Equal(t, "claude-code/opus", claude.Model())
+
+	_, err = root.resumeSubagentBlocking(stopped, SubagentRequest{ID: "task-2", Prompt: "go on", Resume: true, Model: claudeCodeDefaultModel})
+	require.ErrorContains(t, err, "Claude Code's default")
+	require.Equal(t, "o:p/native", native.Model())
 }
 
 func TestASessionCantSwitchToClaudeCodesDefault(t *testing.T) {

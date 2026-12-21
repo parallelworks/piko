@@ -6,6 +6,10 @@ import type { PwCodeApi } from './createPwCodeApi'
 export const isClaudeModel = (model: string | null | undefined): boolean =>
   !!model?.startsWith('claude-code/')
 
+/** Claude Code's own default. The Claude list leaves it out, but a session
+ *  can still start on it, and runs on the model Claude Code recommends. */
+const claudeCodeDefault = 'claude-code/default'
+
 /** Claude Code runs only where it is installed and its owner allows it. */
 export function runsClaude(
   machine:
@@ -30,7 +34,9 @@ export function canRunModel(
     return false
   }
   const offered = isClaudeModel(model) ? claudeModels : platformModels
-  return !offered || offered.some(m => m.id === model)
+  return (
+    !offered || model === claudeCodeDefault || offered.some(m => m.id === model)
+  )
 }
 
 /** A model's name, or its id without the provider when it has none. */
