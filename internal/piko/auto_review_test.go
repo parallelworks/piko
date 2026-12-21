@@ -329,9 +329,11 @@ func TestCriticalDenialRetiresEarlierApprovalsForTheSameAction(t *testing.T) {
 	a := env.agent
 	other := reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"git commit","workdir":"other"}`)}
 	a.deniedActions.add(a.sessionId, other, "")
+	a.deniedActions.add(a.sessionId, reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"git commit","workdir":"repo","dangerouslyDisableSandbox":true}`)}, "")
 	keep := a.ReviewDenials()
 	prior := reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"git commit","workdir":"repo","description":"Commit changes"}`)}
 	a.deniedActions.add(a.sessionId, prior, "")
+	prior.Args = json.RawMessage(`{"command":"git commit","workdir":"repo","dangerouslyDisableSandbox":false,"run_in_background":false,"timeout":120000,"env":{}}`)
 	a.deniedActions.add(a.sessionId, prior, "")
 	stale := a.ReviewDenials()[:2]
 
@@ -342,6 +344,16 @@ func TestCriticalDenialRetiresEarlierApprovalsForTheSameAction(t *testing.T) {
 		require.Error(t, a.ApproveReviewDenial(d.Id))
 	}
 	require.NoError(t, a.ApproveReviewDenial(keep[0].Id))
+}
+
+func TestCriticalDenialMatchesMonitorDefaults(t *testing.T) {
+	var denials deniedActions
+	prior := reviewRequest{Tool: "Monitor", Args: json.RawMessage(`{"command":"watch-build","description":"Build"}`)}
+	denials.add("other", prior, "")
+	denials.add("current", prior, "")
+	denials.removeAction("current", reviewRequest{Tool: "Monitor", Args: json.RawMessage(`{"command":"watch-build","description":"Build events","dangerouslyDisableSandbox":false,"timeout_ms":300000}`)})
+	require.Empty(t, denials.list("current"))
+	require.Len(t, denials.list("other"), 1)
 }
 
 func TestAutoModeReviewerApproves(t *testing.T) {

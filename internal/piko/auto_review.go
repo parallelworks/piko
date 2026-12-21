@@ -942,11 +942,31 @@ func (d *deniedActions) add(session string, req reviewRequest, rationale string)
 }
 
 func (req reviewRequest) actionArgs() any {
-	args := req.arguments()
-	if fields, ok := args.(map[string]any); ok && (req.Tool == "Bash" || req.Tool == "Monitor") {
-		delete(fields, "description")
+	type shellAction struct {
+		command, workdir           string
+		env                        map[string]string
+		timeout                    time.Duration
+		background, outsideSandbox bool
 	}
-	return args
+	switch req.Tool {
+	case "Bash":
+		if args, err := parseArgs[bashArgs](req.Args); err == nil {
+			action := shellAction{command: args.Command, workdir: cmp.Or(args.Workdir, "."), outsideSandbox: leavesSandbox(req)}
+			if len(args.Env) > 0 {
+				action.env = args.Env
+			}
+			action.background = args.RunInBackground != nil && *args.RunInBackground
+			if !action.background {
+				action.timeout = args.timeout()
+			}
+			return action
+		}
+	case "Monitor":
+		if args, err := parseArgs[monitorArgs](req.Args); err == nil {
+			return shellAction{command: args.Command, timeout: args.timeout(), outsideSandbox: leavesSandbox(req)}
+		}
+	}
+	return req.arguments()
 }
 
 func (d *deniedActions) removeAction(session string, req reviewRequest) {
