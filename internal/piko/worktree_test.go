@@ -604,6 +604,110 @@ func TestWorktreeIsolationRefusesShellAimedAtTheMainCheckout(t *testing.T) {
 	}
 }
 
+// git reads a relative GIT_DIR or GIT_WORK_TREE after any -C, and a relative GIT_COMMON_DIR or GIT_INDEX_FILE from there or from its working tree's root, so a command whose variables lead there into the main checkout is refused.
+func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
+	main := fspath.Canonicalize(t.TempDir())
+	gitInit(t, main)
+	wt := filepath.Join(main, ".agents", "worktrees", "foo")
+	runGit(t, main, "worktree", "add", "-q", "-b", "foo", wt)
+	// git passes over the .git folders in p, which holds no repository, and in n, whose objects it can't search, and takes the worktree's root for its working tree's.
+	for _, dir := range []string{filepath.Join(wt, "a", "b", "c"), filepath.Join(wt, "p", ".git"), filepath.Join(wt, "p", "q"), filepath.Join(wt, "n", ".git", "refs"), filepath.Join(wt, "n", "q")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeTestFile(t, filepath.Join(wt, "n", ".git", "HEAD"), "ref: refs/heads/main\n")
+	writeTestFile(t, filepath.Join(wt, "n", ".git", "objects"), "")
+	// s leads into another repository, whose root git finds from where the link leads. It lies deep enough that the path from it to the main checkout, read from the worktree instead, leads out of the main checkout.
+	other := filepath.Join(fspath.Canonicalize(t.TempDir()), "d1", "d2", "d3", "d4", "d5", "d6", "d7")
+	if err := os.MkdirAll(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitInit(t, other)
+	if err := os.MkdirAll(filepath.Join(other, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(other, "sub"), filepath.Join(wt, "s")); err != nil {
+		t.Skipf("can't make a symbolic link: %v", err)
+	}
+	fromOther, err := filepath.Rel(other, filepath.Join(main, ".git", "index"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	iso := &worktreeIsolation{root: wt, mains: []string{main}}
+	// up leads from a/b/c in the worktree to the main checkout.
+	const up = "../../../../../.."
+	// Each refusal says why in these words.
+	const pointed = "points git at"
+	for _, tc := range []struct {
+		command string
+		env     map[string]string
+		// refused is what the refusal says, "" when the command runs.
+		refused string
+	}{
+		{command: "GIT_DIR=../../../.git git status", refused: pointed},
+		{command: "git -C a/b/c --git-dir=" + up + "/.git status", refused: pointed},
+		{command: "GIT_DIR=" + up + "/.git git -C a/b/c status", refused: pointed},
+		{command: "GIT_DIR=" + up + "/.git GIT_WORK_TREE=" + up + " git -C a/b/c status", refused: pointed},
+		{command: "env GIT_DIR=" + up + "/.git git -C a/b/c status", refused: pointed},
+		{command: "git -C a/b/c reset --soft HEAD~1", env: map[string]string{"GIT_DIR": up + "/.git"}, refused: pointed},
+		{command: "git -C a/b/c status", env: map[string]string{"GIT_WORK_TREE": up}, refused: pointed},
+		{command: "GIT_COMMON_DIR=" + main + "/.git git status", refused: pointed},
+		{command: "GIT_COMMON_DIR=" + up + "/.git git -C a/b/c status", refused: pointed},
+		{command: "GIT_COMMON_DIR=../../../.git git -C a/b/c status", refused: pointed},
+		{command: "git -C a/b/c status", env: map[string]string{"GIT_COMMON_DIR": "../../../.git"}, refused: pointed},
+		{command: "GIT_INDEX_FILE=../../../.git/index git -C a/b/c add f", refused: pointed},
+		{command: "git -C a/b/c add f", env: map[string]string{"GIT_INDEX_FILE": "../../../.git/index"}, refused: pointed},
+		// The working tree's root as git finds it, past a .git folder it doesn't take for a repository, and from where a link leads.
+		{command: "GIT_INDEX_FILE=../idx git -C p/q add f", refused: pointed},
+		{command: "GIT_INDEX_FILE=../idx git -C n/q add f", refused: pointed},
+		{command: "GIT_INDEX_FILE=" + fromOther + " git -C s add f", refused: pointed},
+		// The variables a script a shell runs gets from env.
+		{command: "env GIT_DIR=" + up + "/.git sh -c 'git -C a/b/c status'", refused: pointed},
+		{command: "git -C a/b/c status"},
+		{command: "GIT_DIR=" + wt + "/.git git -C a/b/c status"},
+		// Read from the -C directory, as git reads them, these stay in the worktree.
+		{command: "GIT_WORK_TREE=../.. git -C a/b status"},
+		{command: "GIT_DIR=../../.git git -C a/b log"},
+		{command: "GIT_WORK_TREE=. git -C a/b/c status"},
+		{command: "GIT_COMMON_DIR=" + wt + "/x/.g git -C a/b/c status"},
+		{command: "GIT_INDEX_FILE=idx git -C a/b/c add f"},
+		{command: "git -C a/b/c add f", env: map[string]string{"GIT_INDEX_FILE": "idx"}},
+		{command: "git status"},
+		{command: "git -C a/b/c log"},
+		{command: "env FOO=1 git -C a/b/c status"},
+		{command: "nice -n 5 git status"},
+		{command: "git ls-files | xargs grep -n TODO"},
+		{command: "ls a | xargs -I{} echo {}"},
+		{command: "env -C a/b/c ls"},
+		{command: "env FOO=1 sh -c 'git status'"},
+		{command: "read -r line < f; git status"},
+		{command: "source .venv/bin/activate && make test"},
+		{command: "git -c alias.st=status st"},
+		{command: "git -c alias.z='!echo hi' -C a/b/c status"},
+	} {
+		got := iso.refuseShell(tc.command, tc.env, wt)
+		if tc.refused == "" && got != "" || !strings.Contains(got, tc.refused) {
+			t.Errorf("%q with env %v: refusal %q, want %q", tc.command, tc.env, got, tc.refused)
+		}
+	}
+	// A GIT_DIR the shell inherits is read from the -C directory too, unless the command clears it first.
+	t.Setenv("GIT_DIR", up+"/.git")
+	for command, refused := range map[string]bool{
+		"git -C a/b/c status":                      true,
+		"env -u GIT_DIR git -C a/b/c status":       false,
+		"unset GIT_DIR; git -C a/b/c status":       false,
+		"(unset GIT_DIR); git -C a/b/c status":     true,
+		"git -C a/b/c status && unset GIT_DIR":     true,
+		"env -i PATH=/bin git -C a/b/c status":     false,
+		"env -u GIT_DIR true; git -C a/b/c status": true,
+	} {
+		if got := iso.refuseShell(command, nil, wt); strings.Contains(got, pointed) != refused || !refused && got != "" {
+			t.Errorf("%q inheriting GIT_DIR=%s/.git: refusal %q, want refused=%v", command, up, got, refused)
+		}
+	}
+}
+
 func TestAgentsWorktreesFolderIsNotProtectedConfig(t *testing.T) {
 	setTestHome(t)
 	repo := fspath.Canonicalize(t.TempDir())

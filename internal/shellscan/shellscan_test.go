@@ -3,11 +3,14 @@ package shellscan
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/parallelworks/piko/internal/fspath"
 )
 
 // isolate keeps what Read takes from the process environment out of the result: the git variables a call would inherit, CDPATH, OLDPWD and the home a bare cd goes to.
@@ -76,10 +79,45 @@ func TestReadCapsWords(t *testing.T) {
 
 func TestReadGitCalls(t *testing.T) {
 	isolate(t)
-	wd := t.TempDir()
+	// git reads the real path, so wd is spelled as it resolves.
+	wd := fspath.Canonicalize(t.TempDir())
 	t.Setenv("V", "x")
 	at := func(p ...string) string { return filepath.Join(append([]string{wd}, p...)...) }
+	// git finds its repository, and its working tree's root, at the nearest .git it takes for one: here wd, whatever lies above the temporary folder.
+	gitRepository(t, at(".git"))
+	// wt is a linked worktree's checkout, whose .git is a file.
+	if err := os.MkdirAll(at("wt", "a"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(at("wt", ".git"), []byte("gitdir: "+at(".git", "worktrees", "wt")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// git passes over a .git folder it doesn't take for a repository: an empty one, and one whose objects it can't search.
+	for _, dir := range []string{at("e", ".git"), at("e", "f"), at("n", ".git", "refs"), at("n", "f")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(at("n", ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(at("n", ".git", "objects"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// link leads into another repository, whose root git finds from where the link leads.
+	other := fspath.Canonicalize(t.TempDir())
+	gitRepository(t, filepath.Join(other, ".git"))
+	if err := os.MkdirAll(filepath.Join(other, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	symlink(t, filepath.Join(other, "sub"), at("link"))
+	// While it looks for its repository, git finds objects and refs in the GIT_COMMON_DIR c, read from where it starts.
+	gitRepository(t, at("sub", "c"))
+	gitRepository(t, filepath.Join(other, "sub", "c"))
 	common, template := at("common"), at("template")
+	pointed := GitCall{Dir: at("sub"), GitDir: at("sub", ".g"), WorkTree: at("sub", "tree"), Cwd: at("sub"), Sub: "status"}
+	pointedDirs := []string{at("sub"), at("sub", ".g"), at("sub", "tree")}
+	commonCall := GitCall{Dir: at("sub"), CommonDirs: []string{at("sub", "c"), at("c")}, Cwd: at("sub"), Sub: "status"}
 	for _, c := range []struct {
 		command   string
 		overrides map[string]string
@@ -88,10 +126,26 @@ func TestReadGitCalls(t *testing.T) {
 		dirs []string
 	}{
 		{"git -C sub --git-dir=.g log -1", nil, GitCall{Dir: at("sub"), GitDir: at("sub", ".g"), Cwd: at("sub"), Sub: "log", Args: []string{"-1"}}, []string{at("sub"), at("sub", ".g")}},
-		{"GIT_DIR=.g GIT_WORK_TREE=tree git -C sub status", nil, GitCall{Dir: at("sub"), GitDir: at("sub", ".g"), WorkTree: at("sub", "tree"), Cwd: at("sub"), Sub: "status"}, nil},
+		// git reads GIT_DIR and GIT_WORK_TREE from the -C directory.
+		{"GIT_DIR=.g GIT_WORK_TREE=tree git -C sub status", nil, pointed, pointedDirs},
+		{"env GIT_DIR=.g GIT_WORK_TREE=tree git -C sub status", nil, pointed, pointedDirs},
+		{"git -C sub status", map[string]string{"GIT_DIR": ".g", "GIT_WORK_TREE": "tree"}, pointed, pointedDirs},
+		// git reads GIT_COMMON_DIR from the -C directory, and from its working tree's root once it moves there.
+		{"GIT_COMMON_DIR=c git -C sub status", nil, commonCall, []string{at("sub"), at("sub", "c"), at("c")}},
+		{"git -C sub status", map[string]string{"GIT_COMMON_DIR": "c"}, commonCall, []string{at("sub"), at("sub", "c"), at("c")}},
+		// Pointed at a repository with no working tree, git takes the -C directory for its working tree's root.
+		{"GIT_DIR=.g GIT_COMMON_DIR=c git -C sub status", nil, GitCall{Dir: at("sub"), GitDir: at("sub", ".g"), CommonDirs: []string{at("sub", "c")}, Cwd: at("sub"), Sub: "status"}, []string{at("sub"), at("sub", ".g"), at("sub", "c")}},
+		{"GIT_WORK_TREE=tree GIT_COMMON_DIR=c git -C sub status", nil, GitCall{Dir: at("sub"), WorkTree: at("sub", "tree"), CommonDirs: []string{at("sub", "c"), at("sub", "tree", "c")}, Cwd: at("sub"), Sub: "status"}, []string{at("sub"), at("sub", "tree"), at("sub", "c"), at("sub", "tree", "c")}},
+		{"GIT_WORK_TREE=tree GIT_INDEX_FILE=idx git -C sub status", nil, GitCall{Dir: at("sub"), WorkTree: at("sub", "tree"), IndexFile: "idx", Cwd: at("sub"), Sub: "status"}, []string{at("sub"), at("sub", "tree"), at("sub", "idx"), at("sub", "tree", "idx")}},
+		// A linked worktree's .git file marks its working tree's root.
+		{"GIT_INDEX_FILE=idx git -C wt/a status", nil, GitCall{Dir: at("wt", "a"), IndexFile: "idx", Cwd: at("wt", "a"), Sub: "status"}, []string{at("wt", "a"), at("wt", "a", "idx"), at("wt", "idx")}},
+		{"GIT_INDEX_FILE=idx git -C e/f status", nil, GitCall{Dir: at("e", "f"), IndexFile: "idx", Cwd: at("e", "f"), Sub: "status"}, []string{at("e", "f"), at("e", "f", "idx"), at("idx")}},
+		{"GIT_INDEX_FILE=idx git -C n/f status", nil, GitCall{Dir: at("n", "f"), IndexFile: "idx", Cwd: at("n", "f"), Sub: "status"}, []string{at("n", "f"), at("n", "f", "idx"), at("idx")}},
+		{"GIT_COMMON_DIR=c git -C link status", nil, GitCall{Dir: at("link"), CommonDirs: []string{at("link", "c"), filepath.Join(other, "c")}, Cwd: at("link"), Sub: "status"}, []string{at("link"), at("link", "c"), filepath.Join(other, "c")}},
 		{"GIT_DIR=.g git log", nil, GitCall{GitDir: at(".g"), Cwd: wd, Sub: "log"}, []string{at(".g")}},
-		{"GIT_WORK_TREE=other git --work-tree=w status", nil, GitCall{WorkTree: at("w"), Cwd: wd, Sub: "status"}, []string{at("w"), at("other")}},
-		{"git init repo", map[string]string{"GIT_COMMON_DIR": common, "GIT_INDEX_FILE": "idx", "GIT_TEMPLATE_DIR": template}, GitCall{CommonDir: common, IndexFile: "idx", Config: []string{"init.templatedir=" + template}, Cwd: wd, Sub: "init", Args: []string{"repo"}}, []string{}},
+		// --work-tree overrides GIT_WORK_TREE.
+		{"GIT_WORK_TREE=other git --work-tree=w status", nil, GitCall{WorkTree: at("w"), Cwd: wd, Sub: "status"}, []string{at("w")}},
+		{"git init repo", map[string]string{"GIT_COMMON_DIR": common, "GIT_INDEX_FILE": "idx", "GIT_TEMPLATE_DIR": template}, GitCall{CommonDirs: []string{common}, IndexFile: "idx", Config: []string{"init.templatedir=" + template}, Cwd: wd, Sub: "init", Args: []string{"repo"}}, []string{common, at("idx")}},
 		{"git status", map[string]string{"GIT_DIR": ".g", "GIT_WORK_TREE": "tree"}, GitCall{GitDir: at(".g"), WorkTree: at("tree"), Cwd: wd, Sub: "status"}, []string{at(".g"), at("tree")}},
 		{"git -c core.pager=cat log", nil, GitCall{Config: []string{"core.pager=cat"}, Cwd: wd, Sub: "log"}, []string{}},
 		{"cd sub && git status", nil, GitCall{Cwd: at("sub"), Sub: "status"}, nil},
@@ -107,6 +161,136 @@ func TestReadGitCalls(t *testing.T) {
 		}
 		if c.dirs != nil && !slices.Equal(read.GitDirs, c.dirs) {
 			t.Errorf("Read(%q) git dirs %q, want %q", c.command, read.GitDirs, c.dirs)
+		}
+	}
+}
+
+// A script a call hands a shell runs with the variables the call's prefix or a wrapper such as env gives it, at the values they have there, and only while it runs.
+func TestReadScriptsTakeTheirCallsVariables(t *testing.T) {
+	isolate(t)
+	wd := fspath.Canonicalize(t.TempDir())
+	at := func(p ...string) string { return filepath.Join(append([]string{wd}, p...)...) }
+	for _, c := range []struct {
+		command string
+		dirs    []string
+	}{
+		{"env GIT_DIR=../.g sh -c 'git -C sub status'", []string{at(".g"), at("sub")}},
+		{"nice env GIT_WORK_TREE=../t bash -c 'git -C sub status'", []string{at("sub"), at("t")}},
+		{"GIT_DIR=a sh -c 'git status'; GIT_DIR=b true", []string{at("a")}},
+		{"env GIT_DIR=a sh -c 'true'; sh -c 'git -C sub status'", []string{at("sub")}},
+	} {
+		read := Read(c.command, wd, nil)
+		if dirs := slices.Sorted(slices.Values(read.GitDirs)); len(read.GitCalls) != 1 || !slices.Equal(dirs, c.dirs) {
+			t.Errorf("Read(%q) git dirs %q, calls %+v; want %q", c.command, read.GitDirs, read.GitCalls, c.dirs)
+		}
+	}
+}
+
+// GitDirs reads a GIT_DIR, GIT_WORK_TREE, GIT_COMMON_DIR or GIT_INDEX_FILE the shell inherits where git reads it, as it reads one the command sets, which wins, unless env clears it for the call or an unset that runs before it does; the git call itself holds only what the command sets.
+func TestReadGitDirsReadInheritedVariablesWhereGitDoes(t *testing.T) {
+	isolate(t)
+	wd := fspath.Canonicalize(t.TempDir())
+	at := func(p ...string) string { return filepath.Join(append([]string{wd}, p...)...) }
+	gitRepository(t, at(".git"))
+	dir := map[string]string{"GIT_DIR": "../.g"}
+	for _, c := range []struct {
+		inherited map[string]string
+		command   string
+		dirs      []string
+	}{
+		{map[string]string{"GIT_DIR": "../.g", "GIT_WORK_TREE": "../tree"}, "git -C sub status", []string{at("sub"), at(".g"), at("tree")}},
+		{dir, "GIT_DIR=.h git -C sub status", []string{at("sub"), at("sub", ".h")}},
+		{map[string]string{"GIT_INDEX_FILE": "idx"}, "git -C sub status", []string{at("sub"), at("sub", "idx"), at("idx")}},
+		{map[string]string{"GIT_COMMON_DIR": "../c", "GIT_DIR": at(".git")}, "git -C sub status", []string{at("sub"), at(".git"), at("c")}},
+		// Cleared before the call.
+		{dir, "env -u GIT_DIR git -C sub status", []string{at("sub")}},
+		{dir, "env --unset=GIT_DIR git -C sub status", []string{at("sub")}},
+		{dir, "env -i PATH=/bin git -C sub status", []string{at("sub")}},
+		{dir, "unset GIT_DIR; git -C sub status", []string{at("sub")}},
+		{dir, "unset -v GIT_DIR && git -C sub status", []string{at("sub")}},
+		{dir, "env -u GIT_DIR sh -c 'git -C sub status'", []string{at("sub")}},
+		{dir, "unset GIT_DIR; sh -c 'git -C sub status'", []string{at("sub")}},
+		// Not cleared for the call: the unset may not run, runs in a subshell or comes after it, or env clears it for another call.
+		{dir, "false && unset GIT_DIR; git -C sub status", []string{at("sub"), at(".g")}},
+		{dir, "(unset GIT_DIR); git -C sub status", []string{at("sub"), at(".g")}},
+		{dir, "unset GIT_DIR & git -C sub status", []string{at("sub"), at(".g")}},
+		{dir, "git -C sub status; unset GIT_DIR", []string{at("sub"), at(".g")}},
+		{dir, "sh -c 'git -C sub status'; unset GIT_DIR", []string{at("sub"), at(".g")}},
+		{dir, "env -u GIT_DIR true; git -C sub status", []string{at("sub"), at(".g")}},
+		{dir, "unset -f GIT_DIR; git -C sub status", []string{at("sub"), at(".g")}},
+	} {
+		for _, name := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"} {
+			t.Setenv(name, c.inherited[name])
+		}
+		read := Read(c.command, wd, nil)
+		if !slices.Equal(read.GitDirs, c.dirs) || len(read.GitCalls) != 1 {
+			t.Errorf("Read(%q) inheriting %v: git dirs %q from %d git calls, want %q from one", c.command, c.inherited, read.GitDirs, len(read.GitCalls), c.dirs)
+			continue
+		}
+		if call := read.GitCalls[0]; c.command == "git -C sub status" && (call.GitDir != "" || call.WorkTree != "" || call.CommonDirs != nil || call.IndexFile != "") {
+			t.Errorf("Read(%q) inheriting %v: git call %+v holds what the shell inherits", c.command, c.inherited, call)
+		}
+	}
+}
+
+// GitDirs holds the repository, working tree, common directory and index git itself reports for a command run in a linked worktree under the main checkout, from a subdirectory of it.
+func TestReadGitDirsHoldWhatGitReports(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil || runtime.GOOS == "windows" {
+		t.Skip("needs git, and reads commands as bash")
+	}
+	isolate(t)
+	var environ []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "GIT_") {
+			environ = append(environ, kv)
+		}
+	}
+	environ = append(environ, "GIT_CONFIG_NOSYSTEM=1")
+	run := func(dir, script string) string {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "sh", "-c", script)
+		cmd.Dir, cmd.Env = dir, environ
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s: %v %s", script, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	checkout := fspath.Canonicalize(t.TempDir())
+	wt := filepath.Join(checkout, ".agents", "worktrees", "foo")
+	run(checkout, "git init -q && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m init && git worktree add -q -b foo .agents/worktrees/foo")
+	if err := os.MkdirAll(filepath.Join(wt, "a", "b", "c"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// git checks a relative GIT_COMMON_DIR from where it starts while it looks for its repository, then reads it from its working tree's root.
+	run(wt, "git init -q --bare a/b/c/x/.g && git init -q --bare x/.g")
+	// git passes over p's .git folder, which holds no repository; s leads into another repository, whose root git finds from where the link leads.
+	if err := os.MkdirAll(filepath.Join(wt, "p", ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(wt, "p", "q"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	other := fspath.Canonicalize(t.TempDir())
+	run(other, "git init -q && mkdir sub")
+	symlink(t, filepath.Join(other, "sub"), filepath.Join(wt, "s"))
+	// git passes over n's .git folder too: its objects aren't a folder git can search.
+	run(wt, "mkdir -p n/.git/refs n/f && touch n/.git/objects && printf 'ref: refs/heads/main\\n' > n/.git/HEAD")
+	for _, c := range []struct{ command, want string }{
+		{"GIT_INDEX_FILE=../idx git -C n/f rev-parse --path-format=absolute --git-path index", filepath.Join(checkout, ".agents", "worktrees", "idx")},
+		{"GIT_INDEX_FILE=../idx git -C p/q rev-parse --path-format=absolute --git-path index", filepath.Join(checkout, ".agents", "worktrees", "idx")},
+		{"GIT_INDEX_FILE=idx git -C s rev-parse --path-format=absolute --git-path index", filepath.Join(other, "idx")},
+		{"GIT_DIR=../../../../../../.git git -C a/b/c rev-parse --absolute-git-dir", filepath.Join(checkout, ".git")},
+		{"GIT_DIR=../../../../../../.git GIT_WORK_TREE=../../../../../.. git -C a/b/c rev-parse --show-toplevel", checkout},
+		{"GIT_COMMON_DIR=x/.g git -C a/b/c rev-parse --path-format=absolute --git-common-dir", filepath.Join(wt, "x", ".g")},
+		{"GIT_INDEX_FILE=../../../idx git -C a/b/c rev-parse --path-format=absolute --git-path index", filepath.Join(checkout, "idx")},
+	} {
+		if got := fspath.CanonicalizeAncestor(run(wt, c.command)); got != c.want {
+			t.Fatalf("%s: git reports %s, want %s", c.command, got, c.want)
+		}
+		read := Read(c.command, wt, nil)
+		if !slices.ContainsFunc(read.GitDirs, func(dir string) bool { return fspath.CanonicalizeAncestor(dir) == c.want }) {
+			t.Errorf("Read(%q) git dirs %q, want them to hold %s", c.command, read.GitDirs, c.want)
 		}
 	}
 }
@@ -137,7 +321,28 @@ func TestReadNamesPaths(t *testing.T) {
 	}
 }
 
+// gitRepository makes dir the smallest folder git takes for a repository: a HEAD naming a branch, and objects and refs.
+func gitRepository(t *testing.T, dir string) {
+	t.Helper()
+	for _, sub := range []string{"objects", "refs"} {
+		if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// symlink links newname to oldname, or skips the test where the runner can't make links, as on Windows without the privilege.
+func symlink(t *testing.T, oldname, newname string) {
+	t.Helper()
+	if err := os.Symlink(oldname, newname); err != nil {
+		t.Skipf("can't make a symbolic link: %v", err)
+	}
+}
+
 func sameCall(a, b GitCall) bool {
-	return a.Dir == b.Dir && a.GitDir == b.GitDir && a.CommonDir == b.CommonDir && a.Unknown == b.Unknown && a.Computed == b.Computed &&
+	return a.Dir == b.Dir && a.GitDir == b.GitDir && slices.Equal(a.CommonDirs, b.CommonDirs) && a.Unknown == b.Unknown && a.Computed == b.Computed &&
 		a.Cwd == b.Cwd && slices.Equal(a.Config, b.Config) && a.WorkTree == b.WorkTree && a.IndexFile == b.IndexFile && a.Sub == b.Sub && slices.Equal(a.Args, b.Args)
 }

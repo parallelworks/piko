@@ -56,8 +56,8 @@ func UnprotectedRepository(command string, overrides map[string]string, workspac
 		if dir := notYetMade(call); dir != "" {
 			return fmt.Sprintf("%s: it runs git in %s, which doesn't exist until the command runs", UnprotectedRepositoryReason, dir)
 		}
-		if call.CommonDir != "" {
-			dir, bad := unprotected(call.CommonDir)
+		for _, common := range call.CommonDirs {
+			dir, bad := unprotected(common)
 			if bad {
 				return fmt.Sprintf("%s: it points git's common directory, which holds its config, at %s, outside any .git directory", UnprotectedRepositoryReason, dir)
 			}
@@ -112,7 +112,7 @@ func notYetMade(call shellscan.GitCall) string {
 	if call.Sub == "" || call.Sub == "init" || call.Sub == "clone" {
 		return ""
 	}
-	dirs := []string{call.CommonDir, call.GitDir}
+	dirs := append(slices.Clone(call.CommonDirs), call.GitDir)
 	if call.GitDir == "" {
 		dirs = append(dirs, call.Cwd)
 	}
@@ -136,7 +136,7 @@ func DiscoveredRepository(start string, trusted []string) (found Repository, pro
 		if info, err := os.Lstat(dotGit); err == nil {
 			switch {
 			case info.IsDir():
-				// git passes over a .git folder that holds no repository.
+				// git passes over a .git folder it doesn't take for a repository, so the one it finds may lie further up.
 				if gitrepo.IsGitDir(dotGit) {
 					return Repository{GitDir: dotGit, WorkTree: dir}, ""
 				}
@@ -151,7 +151,7 @@ func DiscoveredRepository(start string, trusted []string) (found Repository, pro
 				return Repository{}, fmt.Sprintf("%s leads to %s, outside any .git directory", dotGit, target)
 			}
 		}
-		if gitrepo.IsGitDir(dir) && !InGitDir(dir) && !fspath.UnderAnyRoot(dir, trusted) {
+		if gitrepo.ShapedLikeGitDir(dir) && !InGitDir(dir) && !fspath.UnderAnyRoot(dir, trusted) {
 			return Repository{}, dir + " is shaped like a bare repository"
 		}
 		if filepath.Dir(dir) == dir {

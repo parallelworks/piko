@@ -3,11 +3,76 @@ package gitrepo
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
 
-// IsGitDir takes a folder for a repository wherever git does, as in shapes a plain clone can deliver; checked against git 2.55.
+// Root looks up from the real path as git does: it passes over a .git folder git doesn't take for a repository, empty or with objects it can't search, stops at a .git file or a folder that is a repository itself, and, given a common directory, takes a .git folder with a HEAD for a repository when that directory holds objects and refs.
+func TestRootLooksUpAsGitDoes(t *testing.T) {
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	at := func(name string) string { return filepath.Join(root, name) }
+	repository := func(dir string) {
+		t.Helper()
+		for _, sub := range []string{"objects", "refs"} {
+			if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(dir, "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mkdirs := func(paths ...string) {
+		t.Helper()
+		for _, p := range paths {
+			if err := os.MkdirAll(p, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	repository(at("repo/.git"))
+	mkdirs(at("repo/empty/.git"), at("repo/empty/in"), at("repo/linked/in"), at("repo/headonly/.git"), at("elsewhere"))
+	if err := os.WriteFile(at("repo/linked/.git"), []byte("gitdir: ../.git\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(at("repo/headonly/.git/HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	repository(at("repo/bare.git"))
+	mkdirs(at("repo/bare.git/objects/pack"))
+	repository(at("common"))
+	// unsearched's objects are a file that isn't executable, which git can't search.
+	mkdirs(at("repo/unsearched/.git/refs"), at("repo/unsearched/in"))
+	if err := os.WriteFile(at("repo/unsearched/.git/HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(at("repo/unsearched/.git/objects"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	symlink(t, at("repo/empty/in"), at("elsewhere/link"))
+	// Git for Windows searches any entry, so it stops at unsearched.
+	unsearchedRoot := at("repo")
+	if runtime.GOOS == "windows" {
+		unsearchedRoot = at("repo/unsearched")
+	}
+	for _, c := range []struct{ start, common, want string }{
+		{at("repo/empty/in"), "", at("repo")},
+		{at("repo/unsearched/in"), "", unsearchedRoot},
+		{at("repo/linked/in"), "", at("repo/linked")},
+		{at("repo/bare.git/objects/pack"), "", at("repo/bare.git")},
+		{at("elsewhere/link"), "", at("repo")},
+		{at("repo/headonly"), "", at("repo")},
+		{at("repo/headonly"), at("common"), at("repo/headonly")},
+		{at("repo/empty/in"), at("missing"), at("repo/empty/in")},
+	} {
+		if got := Root(c.start, c.common); got != c.want {
+			t.Errorf("Root(%s, %q) = %s, want %s", c.start, c.common, got, c.want)
+		}
+	}
+}
+
+// IsGitDir takes a folder for a repository wherever git does, as in shapes a plain clone can deliver, and ShapedLikeGitDir takes one whose objects or refs git can't search too; checked against git 2.55 and 2.56.
 func TestIsGitDirReadsLikeGit(t *testing.T) {
 	root := t.TempDir()
 	write := func(path, body string, mode os.FileMode) {
@@ -42,17 +107,32 @@ func TestIsGitDirReadsLikeGit(t *testing.T) {
 
 	write(at("refhead"), "ref: refs/heads/main\n", 0o644)
 	mkdirs(at("linked/objects"), at("linked/refs"))
-	if err := os.Symlink("../refhead", at("linked/HEAD")); err != nil {
-		t.Fatal(err)
-	}
+	symlink(t, "../refhead", at("linked/HEAD"))
 
 	// .git/logs has a HEAD starting with an object name and a refs folder, but no objects.
 	write(at("logs/HEAD"), strings.Repeat("0", 40)+" "+strings.Repeat("a", 40)+" me 0 +0000\tclone\n", 0o644)
 	mkdirs(at("logs/refs"))
 
-	for dir, want := range map[string]bool{"files": true, "commondir": true, "detached": true, "linked": false, "logs": false, "common": false} {
-		if got := IsGitDir(at(dir)); got != want {
-			t.Errorf("IsGitDir(%s) = %v, want %v", dir, got, want)
+	// git searches objects and refs with access(X_OK), which Git for Windows leaves out.
+	write(at("unsearched/HEAD"), "ref: refs/heads/main\n", 0o644)
+	write(at("unsearched/objects"), "", 0o644)
+	mkdirs(at("unsearched/refs"))
+	windows := runtime.GOOS == "windows"
+
+	for dir, want := range map[string][2]bool{
+		"files": {true, true}, "commondir": {true, true}, "detached": {true, true}, "linked": {false, false}, "logs": {false, false}, "common": {false, false},
+		"unsearched": {windows, true},
+	} {
+		if got := [2]bool{IsGitDir(at(dir)), ShapedLikeGitDir(at(dir))}; got != want {
+			t.Errorf("IsGitDir and ShapedLikeGitDir(%s) = %v, want %v", dir, got, want)
 		}
+	}
+}
+
+// symlink links newname to oldname, or skips the test where the runner can't make links, as on Windows without the privilege.
+func symlink(t *testing.T, oldname, newname string) {
+	t.Helper()
+	if err := os.Symlink(oldname, newname); err != nil {
+		t.Skipf("can't make a symbolic link: %v", err)
 	}
 }

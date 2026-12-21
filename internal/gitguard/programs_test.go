@@ -299,6 +299,59 @@ func TestGitAsksAboutAProgrammedRepository(t *testing.T) {
 	}
 }
 
+// git checks a relative GIT_COMMON_DIR from where it starts and reads its config from there or, once it moves there, from its working tree's root, so the guard reads the config at each.
+func TestGitAsksAboutTheCommonDirectoryAtTheWorkingTreesRoot(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil || runtime.GOOS == "windows" {
+		t.Skip("needs git, and reads commands as bash")
+	}
+	ws := fspath.Canonicalize(t.TempDir())
+	gitRepoAt(t, ws)
+	at := func(name string) string { return filepath.Join(ws, name) }
+	// From a/b/c/d, where git starts, x and y lead to ordinary repositories; from the working tree's root, x leads to one whose config runs a program.
+	gitRepoAt(t, at("a/b/c/d/x"))
+	gitRepoAt(t, at("a/b/c/d/y"))
+	gitRepoAt(t, at("x"), "core.fsmonitor", "touch x; false")
+	gitRepoAt(t, at("a/b/c/x"), "core.fsmonitor", "touch x; false")
+	gitRepoAt(t, at("y"))
+	sets := func(repo string) string {
+		return ProgrammedRepositoryReason + ": " + filepath.Join(at(repo), ".git", "config") + " sets core.fsmonitor"
+	}
+	for _, c := range []struct {
+		command string
+		env     map[string]string
+		want    string
+	}{
+		{"GIT_COMMON_DIR=x/.git git -C a/b/c/d status", nil, sets("x")},
+		{"git -C a/b/c/d status", map[string]string{"GIT_COMMON_DIR": "x/.git"}, sets("x")},
+		{"GIT_DIR=" + at(".git") + " GIT_WORK_TREE=.. GIT_COMMON_DIR=x/.git git -C a/b/c/d status", nil, sets("a/b/c/x")},
+		{"GIT_COMMON_DIR=y/.git git -C a/b/c/d status", nil, ""},
+	} {
+		if got := UnprotectedRepository(c.command, c.env, ws, ws); got != c.want {
+			t.Errorf("%s (env %v) = %q, want %q", c.command, c.env, got, c.want)
+		}
+	}
+}
+
+// git passes over a .git folder whose objects it can't search and uses the repository above it, so the guard reads that one's config.
+func TestGitAsksAboutTheRepositoryPastAFolderGitPassesOver(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil || runtime.GOOS == "windows" {
+		t.Skip("needs git, and access(X_OK) as git reads it")
+	}
+	ws := fspath.Canonicalize(t.TempDir())
+	gitRepoAt(t, ws)
+	at := func(name string) string { return filepath.Join(ws, name) }
+	gitRepoAt(t, at("x"), "core.fsmonitor", "touch x; false")
+	writeTestFile(t, at("x/e/.git/HEAD"), "ref: refs/heads/main\n")
+	writeTestFile(t, at("x/e/.git/objects"), "")
+	if err := os.MkdirAll(at("x/e/.git/refs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	want := ProgrammedRepositoryReason + ": " + at("x/.git/config") + " sets core.fsmonitor"
+	if got := UnprotectedRepository("git -C x/e status", nil, ws, ws); got != want {
+		t.Errorf("git -C x/e status = %q, want %q", got, want)
+	}
+}
+
 // gitRepoAt makes a real repository at dir, with config set from pairs.
 func gitRepoAt(t *testing.T, dir string, pairs ...string) {
 	t.Helper()

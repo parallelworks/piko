@@ -452,7 +452,7 @@ func submodules(repo Repository, set commandGit) ([]Repository, string) {
 			switch {
 			case err != nil:
 			case info.IsDir():
-				if gitrepo.IsGitDir(dotGit) {
+				if gitrepo.ShapedLikeGitDir(dotGit) {
 					out = append(out, Repository{GitDir: dotGit, WorkTree: dir})
 				}
 			default:
@@ -481,10 +481,11 @@ func ModuleRepositories(common string) ([]Repository, bool) {
 			if visited++; visited > maxModuleDirs {
 				return nil, false
 			}
-			if gitrepo.IsGitDir(dir) {
+			if gitrepo.ShapedLikeGitDir(dir) {
 				out = append(out, Repository{GitDir: dir})
-			} else {
-				// A submodule named a/b is kept in modules/a/b.
+			}
+			// A submodule named a/b is kept in modules/a/b, below a folder git doesn't take for a repository.
+			if !gitrepo.IsGitDir(dir) {
 				dirs = append(dirs, dir)
 			}
 		}

@@ -1,4 +1,4 @@
-// Package gitrepo reads folders as git does when it looks for a repository: which it takes for a git directory, where a .git file or link leads, and where a git directory keeps its objects and config.
+// Package gitrepo reads folders as git does when it looks for a repository: which it takes for a git directory, where a .git file or link leads, where a git directory keeps its objects and config, and which folder git takes for its working tree's root.
 package gitrepo
 
 import (
@@ -12,18 +12,46 @@ import (
 	"github.com/parallelworks/piko/internal/regularfile"
 )
 
-// IsGitDir reports a folder git would take for a repository, as its is_git_directory does: a HEAD naming a branch or a commit, and objects and refs in the folder or in the common directory its commondir file names. git only needs objects and refs to be reachable, so any entry by those names counts, wider than git when one isn't executable.
-func IsGitDir(dir string) bool {
-	return validHead(filepath.Join(dir, "HEAD")) && holdsObjects(CommonDir(dir))
-}
-
-func holdsObjects(common string) bool {
-	for _, sub := range []string{"objects", "refs"} {
-		if _, err := os.Stat(filepath.Join(common, sub)); err != nil {
-			return false
+// Root is the folder git takes for its working tree's root, and moves to, when it looks for its repository from start: the nearest folder at or above start's real path holding a .git file, or a .git folder git takes for a repository, or that is itself one; start's real path when none is. git walks the real path, after links, and passes over a .git folder it doesn't take for a repository, as IsGitDir reads it. common, when set, is an absolute GIT_COMMON_DIR, where git looks for a candidate's objects and refs in place of its own.
+func Root(start, common string) string {
+	real := fspath.CanonicalizeAncestor(start)
+	repository := func(dir string) bool {
+		if common == "" {
+			return IsGitDir(dir)
+		}
+		return validHead(filepath.Join(dir, "HEAD")) && holdsObjects(common, searchable)
+	}
+	for dir := real; ; dir = filepath.Dir(dir) {
+		// git uses a .git file, or stops when it names no repository.
+		if info, err := os.Stat(filepath.Join(dir, ".git")); err == nil && (info.Mode().IsRegular() || info.IsDir() && repository(filepath.Join(dir, ".git"))) {
+			return dir
+		}
+		if repository(dir) {
+			return dir
+		}
+		if filepath.Dir(dir) == dir {
+			return real
 		}
 	}
-	return true
+}
+
+// IsGitDir reports a folder git takes for a repository, as its is_git_directory does: a HEAD naming a branch or a commit, and objects and refs it can search, in the folder or in the common directory its commondir file names.
+func IsGitDir(dir string) bool {
+	return validHead(filepath.Join(dir, "HEAD")) && holdsObjects(CommonDir(dir), searchable)
+}
+
+// ShapedLikeGitDir reports a folder that IsGitDir takes, or would once its objects or refs could be searched: any entry by those names counts.
+func ShapedLikeGitDir(dir string) bool {
+	return validHead(filepath.Join(dir, "HEAD")) && holdsObjects(CommonDir(dir), exists)
+}
+
+func holdsObjects(common string, ok func(path string) bool) bool {
+	return ok(filepath.Join(common, "objects")) && ok(filepath.Join(common, "refs"))
+}
+
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }
 
 // CommonDir is the folder holding a git directory's objects, refs, config and hooks: the one its commondir file names, or itself.

@@ -14,8 +14,8 @@ type GitCall struct {
 	Dir string
 	// GitDir is the repository --git-dir or a GIT_DIR the command sets points it at, "" when git looks for one.
 	GitDir string
-	// CommonDir is where a GIT_COMMON_DIR the command sets points git for its config, "" when it doesn't.
-	CommonDir string
+	// CommonDirs are where a GIT_COMMON_DIR the command sets may point git for its config, nil when it sets none. git reads a relative one from where it starts and, once it moves there, from its working tree's root, so each is listed.
+	CommonDirs []string
 	// Unknown is set when a wrapper moves it or fills in its arguments as it runs.
 	Unknown bool
 	// Computed is set when a word after git is only known as it runs.
@@ -76,6 +76,21 @@ func gitCallFrom(args []string, pwd string) GitCall {
 		call.WorkTree = fspath.Abs(dir, workTree)
 	}
 	return call
+}
+
+// workTreeRoots are where git, starting in start, may read a relative GIT_COMMON_DIR or GIT_INDEX_FILE from: there, and the root of its working tree, which it may move to first. That root is workTree, the one git is given, else, unless gitDir points it at a repository, the one root finds looking up from start, with common, the GIT_COMMON_DIR git sees, read from there.
+func workTreeRoots(start, gitDir, workTree, common string, root func(start, common string) string) []string {
+	top := workTree
+	if top == "" && gitDir == "" {
+		if common != "" {
+			common = fspath.Abs(start, common)
+		}
+		top = root(start, common)
+	}
+	if top == "" || top == start {
+		return []string{start}
+	}
+	return []string{start, top}
 }
 
 // movesOrFills reports a wrapper word that runs git elsewhere or with arguments only known as it runs: env -C, sudo -D, xargs.
