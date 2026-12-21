@@ -1,6 +1,7 @@
 package piko
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 	"slices"
@@ -19,12 +20,14 @@ const antigravityProvider = "Antigravity"
 
 // antigravityModelCache is the models agy offers the signed-in account, which every session on this computer shares.
 type antigravityModelCache struct {
-	mu      sync.Mutex
-	models  []parallelworks.ModelEntry
-	plan    string
-	expires time.Time
-	fetch   chan struct{}
-	err     error
+	mu     sync.Mutex
+	models []parallelworks.ModelEntry
+	plan   string
+	// defaultModel is the model a new conversation starts on, as agy last showed it, which a session on 'default' runs.
+	defaultModel string
+	expires      time.Time
+	fetch        chan struct{}
+	err          error
 	// failed is when the last failure stops being the answer, so a picker reopened meanwhile doesn't start agy again.
 	failed time.Time
 }
@@ -66,11 +69,12 @@ func (c *antigravityModelCache) load(ctx context.Context, refresh bool) ([]paral
 	fetch := make(chan struct{})
 	c.fetch = fetch
 	c.mu.Unlock()
-	models, plan, err := discoverAntigravityModels(context.WithoutCancel(ctx))
+	models, account, err := discoverAntigravityModels(context.WithoutCancel(ctx))
 	c.mu.Lock()
 	c.fetch, c.err = nil, err
 	if err == nil {
-		c.models, c.plan, c.expires = models, plan, time.Now().Add(antigravityModelTTL)
+		c.models, c.plan, c.expires = models, account.Plan, time.Now().Add(antigravityModelTTL)
+		c.defaultModel = cmp.Or(account.Model, c.defaultModel)
 	} else {
 		c.failed = time.Now().Add(antigravityFailureTTL)
 	}
@@ -107,16 +111,42 @@ func (c *antigravityModelCache) cached() ([]parallelworks.ModelEntry, string) {
 	return c.models, c.plan
 }
 
-func discoverAntigravityModels(ctx context.Context) ([]parallelworks.ModelEntry, string, error) {
+// learnDefault keeps model as agy's default, which a conversation it just started shows.
+func (c *antigravityModelCache) learnDefault(model string) {
+	if model == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.defaultModel = model
+}
+
+// defaultModelID is agy's default model, listing the models to learn it when no new conversation showed it yet; "" when agy shows none.
+func (c *antigravityModelCache) defaultModelID(ctx context.Context) (string, error) {
+	c.mu.Lock()
+	model := c.defaultModel
+	c.mu.Unlock()
+	if model != "" {
+		return model, nil
+	}
+	if _, err := c.load(ctx, false); err != nil {
+		return "", err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.defaultModel, nil
+}
+
+func discoverAntigravityModels(ctx context.Context) ([]parallelworks.ModelEntry, antigravity.Account, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	dir, err := antigravityScratch()
 	if err != nil {
-		return nil, "", err
+		return nil, antigravity.Account{}, err
 	}
 	models, account, err := antigravity.Discover(ctx, dir, antigravityConfig())
 	if err != nil {
-		return nil, "", err
+		return nil, antigravity.Account{}, err
 	}
 	entries := make([]parallelworks.ModelEntry, 0, len(models))
 	for _, model := range models {
@@ -125,7 +155,7 @@ func discoverAntigravityModels(ctx context.Context) ([]parallelworks.ModelEntry,
 			ProviderName: new(antigravityProvider), ToolCallingMode: "native", ReasoningEfforts: model.Efforts,
 		})
 	}
-	return entries, account.Plan, nil
+	return entries, account, nil
 }
 
 // antigravityUsage is agy's report of a turn's tokens, whose input leaves out the cached tokens piko counts in it.

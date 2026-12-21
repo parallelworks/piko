@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -59,6 +60,8 @@ type Step struct {
 	OwnResult string `json:"ownResult,omitempty"`
 	// Wait holds the turn until piko cancels it.
 	Wait bool `json:"wait,omitempty"`
+	// Gate holds the turn until a file exists at this path, or piko cancels it.
+	Gate string `json:"gate,omitempty"`
 	// Fail fails the prompt with this message.
 	Fail string `json:"fail,omitempty"`
 }
@@ -75,6 +78,8 @@ type Entry struct {
 	System string `json:"system,omitempty"`
 	// Result is a tool's result text, for a call the fake made.
 	Result string `json:"result,omitempty"`
+	// Steer marks a prompt that arrived while its conversation's turn ran, which steers that turn.
+	Steer bool `json:"steer,omitempty"`
 }
 
 // ReadLog returns the entries the fake wrote to path.
@@ -138,6 +143,20 @@ type fake struct {
 type session struct {
 	model, effort string
 	cancel        context.CancelFunc
+	// turn is the turn the conversation runs, which a prompt arriving meanwhile steers.
+	turn *turn
+}
+
+// turn is a turn the fake runs: the request it answers when it ends, the steer it hasn't taken up yet, and how many of its prompts it answered.
+type turn struct {
+	answer   chan outcome
+	steer    *string
+	answered int
+}
+
+type outcome struct {
+	resp acp.PromptResponse
+	err  error
 }
 
 func (f *fake) log(entry Entry) {
@@ -283,11 +302,14 @@ func (f *fake) SetSessionConfigOption(_ context.Context, req acp.SetSessionConfi
 }
 
 func (f *fake) Cancel(_ context.Context, req acp.CancelNotification) error {
+	var cancel context.CancelFunc
 	f.mu.Lock()
-	s := f.sessions[string(req.SessionId)]
+	if s := f.sessions[string(req.SessionId)]; s != nil {
+		cancel = s.cancel
+	}
 	f.mu.Unlock()
-	if s != nil && s.cancel != nil {
-		s.cancel()
+	if cancel != nil {
+		cancel()
 	}
 	f.log(Entry{Method: "session/cancel", Session: string(req.SessionId)})
 	return nil
@@ -301,80 +323,169 @@ func (f *fake) Prompt(ctx context.Context, req acp.PromptRequest) (acp.PromptRes
 			text = append(text, block.Text.Text)
 		}
 	}
-	prompt := strings.Join(text, "\n")
-	f.log(Entry{Method: "session/prompt", Session: id, Prompt: prompt})
-	turnCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	f.mu.Lock()
-	s := f.sessions[id]
-	if s != nil {
-		s.cancel = cancel
-	}
-	f.mu.Unlock()
-	if s == nil {
-		return acp.PromptResponse{}, acp.NewRequestError(-32002, "Resource not found", nil)
-	}
 	last := ""
 	if len(text) > 0 {
 		last = text[len(text)-1]
 	}
-	steps, err := f.steps(last)
-	if err != nil {
-		return acp.PromptResponse{}, err
+	answer := make(chan outcome, 1)
+	f.mu.Lock()
+	s := f.sessions[id]
+	f.log(Entry{Method: "session/prompt", Session: id, Prompt: strings.Join(text, "\n"), Steer: s != nil && s.turn != nil})
+	if s == nil {
+		f.mu.Unlock()
+		return acp.PromptResponse{}, acp.NewRequestError(-32002, "Resource not found", nil)
 	}
+	// A prompt while the conversation's turn runs steers it, as agy's does: the prompt the turn ran until then ends at once, and the turn goes on with this prompt's steps once its current step ends.
+	if t := s.turn; t != nil {
+		previous := t.answer
+		t.answer, t.steer = answer, &last
+		t.answered++
+		previous <- outcome{resp: acp.PromptResponse{StopReason: acp.StopReasonEndTurn, Usage: promptUsage(t.answered)}}
+		f.mu.Unlock()
+		o := <-answer
+		return o.resp, o.err
+	}
+	// Only session/cancel stops the turn: the connection cancels a prompt's request when a steer replaces it, which leaves agy's turn running.
+	turnCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	t := &turn{answer: answer}
+	s.cancel, s.turn = cancel, t
+	f.mu.Unlock()
+	go f.runTurn(turnCtx, cancel, req.SessionId, s, t, last)
+	o := <-answer
+	return o.resp, o.err
+}
+
+// promptUsage is the usage the fake reports for its turn's nth answer, which differs from one answer to the next.
+func promptUsage(n int) *acp.Usage {
+	input, output := int64(100*n), int64(10*n)
+	return &acp.Usage{InputTokens: input, OutputTokens: output, TotalTokens: input + output}
+}
+
+// runTurn plays a turn and answers the request the turn ends with.
+func (f *fake) runTurn(ctx context.Context, cancel context.CancelFunc, sessionID acp.SessionId, s *session, t *turn, message string) {
+	defer cancel()
+	o := f.play(ctx, sessionID, s, t, message)
+	f.mu.Lock()
+	if s.turn == t {
+		s.turn = nil
+	}
+	if o.err == nil && o.resp.StopReason == acp.StopReasonEndTurn {
+		t.answered++
+		o.resp.Usage = promptUsage(t.answered)
+	}
+	answer := t.answer
+	f.mu.Unlock()
+	answer <- o
+}
+
+func (f *fake) play(ctx context.Context, sessionID acp.SessionId, s *session, t *turn, message string) outcome {
+	id := string(sessionID)
+	steps, err := f.steps(message)
+	if err != nil {
+		return outcome{err: err}
+	}
+	sendCtx := context.WithoutCancel(ctx)
 	update := func(u acp.SessionUpdate) {
-		_ = f.conn.SessionUpdate(ctx, acp.SessionNotification{SessionId: req.SessionId, Update: u})
+		_ = f.conn.SessionUpdate(sendCtx, acp.SessionNotification{SessionId: sessionID, Update: u})
 	}
 	update(acp.SessionUpdate{UsageUpdate: &acp.SessionUsageUpdate{SessionUpdate: "usage_update", Size: 500000, Used: ContextUsed}})
-	for n, step := range steps {
-		switch {
-		case step.Say != "":
-			update(acp.UpdateAgentMessageText(step.Say))
-		case step.Think != "":
-			update(acp.UpdateAgentThoughtText(step.Think))
-		case step.Own != "":
-			update(acp.SessionUpdate{ToolCall: &acp.SessionUpdateToolCall{SessionUpdate: "tool_call", ToolCallId: acp.ToolCallId(fmt.Sprintf("own_%s_%d", id, n)), Name: &step.Own, Title: step.Own,
-				Kind: acp.ToolKindOther, Status: acp.ToolCallStatusCompleted, RawInput: json.RawMessage(`{}`), Content: []acp.ToolCallContent{acp.ToolContent(acp.TextBlock(step.OwnResult))}}})
-		case step.Call != "":
-			callID := acp.ToolCallId(fmt.Sprintf("call_%s_%d", id, n))
-			if !step.Unannounced {
-				announce(callID, step, update)
+	n := 0
+	for {
+		steered := false
+		for _, step := range steps {
+			if err := f.step(ctx, id, n, step, update); err != nil {
+				return outcome{err: err}
 			}
-			if err := f.call(turnCtx, id, callID, step, update); err != nil {
-				return acp.PromptResponse{}, err
+			n++
+			if ctx.Err() != nil {
+				return outcome{resp: acp.PromptResponse{StopReason: acp.StopReasonCancelled}}
 			}
-		case len(step.Batch) > 0:
-			ids := make([]acp.ToolCallId, len(step.Batch))
-			for i, call := range step.Batch {
-				ids[i] = acp.ToolCallId(fmt.Sprintf("call_%s_%d_%d", id, n, i))
-				if !call.Unannounced {
-					announce(ids[i], call, update)
-				}
+			if message, steered = f.steered(s, t, false); steered {
+				break
 			}
-			for i, call := range step.Batch {
-				if call.Refuse != "" {
-					update(acp.SessionUpdate{ToolCallUpdate: &acp.SessionToolCallUpdate{SessionUpdate: "tool_call_update", ToolCallId: ids[i],
-						Status: acp.PatchSet(acp.ToolCallStatusFailed), Content: acp.PatchSet([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock(call.Refuse))})}})
-					continue
-				}
-				if err := f.call(turnCtx, id, ids[i], call, update); err != nil {
-					return acp.PromptResponse{}, err
-				}
-				if turnCtx.Err() != nil {
-					break
-				}
-			}
-		case step.Wait:
-			<-turnCtx.Done()
-		case step.Fail != "":
-			return acp.PromptResponse{}, acp.NewInternalError(map[string]string{"error": step.Fail})
 		}
-		if turnCtx.Err() != nil {
-			return acp.PromptResponse{StopReason: acp.StopReasonCancelled}, nil
+		if !steered {
+			if message, steered = f.steered(s, t, true); !steered {
+				return outcome{resp: acp.PromptResponse{StopReason: acp.StopReasonEndTurn}}
+			}
+		}
+		if steps, err = f.steps(message); err != nil {
+			return outcome{err: err}
 		}
 	}
-	input, output := int64(100), int64(10)
-	return acp.PromptResponse{StopReason: acp.StopReasonEndTurn, Usage: &acp.Usage{InputTokens: input, OutputTokens: output, TotalTokens: input + output}}, nil
+}
+
+// steered takes up the turn's latest steer, whose steps replace those left. With none, a turn ending takes no more.
+func (f *fake) steered(s *session, t *turn, ending bool) (string, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if t.steer != nil {
+		message := *t.steer
+		t.steer = nil
+		return message, true
+	}
+	if ending && s.turn == t {
+		s.turn = nil
+	}
+	return "", false
+}
+
+// step does one step of a turn, naming its calls after n, the turn's count of steps before it.
+func (f *fake) step(ctx context.Context, id string, n int, step Step, update func(acp.SessionUpdate)) error {
+	switch {
+	case step.Say != "":
+		update(acp.UpdateAgentMessageText(step.Say))
+	case step.Think != "":
+		update(acp.UpdateAgentThoughtText(step.Think))
+	case step.Own != "":
+		update(acp.SessionUpdate{ToolCall: &acp.SessionUpdateToolCall{SessionUpdate: "tool_call", ToolCallId: acp.ToolCallId(fmt.Sprintf("own_%s_%d", id, n)), Name: &step.Own, Title: step.Own,
+			Kind: acp.ToolKindOther, Status: acp.ToolCallStatusCompleted, RawInput: json.RawMessage(`{}`), Content: []acp.ToolCallContent{acp.ToolContent(acp.TextBlock(step.OwnResult))}}})
+	case step.Call != "":
+		callID := acp.ToolCallId(fmt.Sprintf("call_%s_%d", id, n))
+		if !step.Unannounced {
+			announce(callID, step, update)
+		}
+		return f.call(ctx, id, callID, step, update)
+	case len(step.Batch) > 0:
+		ids := make([]acp.ToolCallId, len(step.Batch))
+		for i, call := range step.Batch {
+			ids[i] = acp.ToolCallId(fmt.Sprintf("call_%s_%d_%d", id, n, i))
+			if !call.Unannounced {
+				announce(ids[i], call, update)
+			}
+		}
+		for i, call := range step.Batch {
+			if call.Refuse != "" {
+				update(acp.SessionUpdate{ToolCallUpdate: &acp.SessionToolCallUpdate{SessionUpdate: "tool_call_update", ToolCallId: ids[i],
+					Status: acp.PatchSet(acp.ToolCallStatusFailed), Content: acp.PatchSet([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock(call.Refuse))})}})
+				continue
+			}
+			if err := f.call(ctx, id, ids[i], call, update); err != nil {
+				return err
+			}
+			if ctx.Err() != nil {
+				break
+			}
+		}
+	case step.Wait:
+		<-ctx.Done()
+	case step.Gate != "":
+		ticker := time.NewTicker(10 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			if _, err := os.Stat(step.Gate); err == nil {
+				return nil
+			}
+			select {
+			case <-ticker.C:
+			case <-ctx.Done():
+				return nil
+			}
+		}
+	case step.Fail != "":
+		return acp.NewInternalError(map[string]string{"error": step.Fail})
+	}
+	return nil
 }
 
 func (f *fake) steps(message string) ([]Step, error) {

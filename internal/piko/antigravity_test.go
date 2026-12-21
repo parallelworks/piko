@@ -1055,9 +1055,12 @@ func TestAntigravitySendNowBeforeAgyStartsCarriesTheMessages(t *testing.T) {
 	}
 }
 
+// gatedBash is a Bash call that touches started, then runs until a file named gate exists.
+const gatedBash = `{"command":"touch started && while [ ! -f gate ]; do sleep 0.05; done && echo finished","description":"wait for the gate"}`
+
 func TestAntigravitySendNowLeavesARunningToolCallToItsOwnHandling(t *testing.T) {
 	log := installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "run it", Steps: []fakeagy.Step{
-		{Call: "Bash", Args: json.RawMessage(`{"command":"touch started && while [ ! -f gate ]; do sleep 0.05; done && echo finished","description":"wait for the gate"}`)},
+		{Call: "Bash", Args: json.RawMessage(gatedBash)},
 		{Say: "ran"},
 	}}}})
 	rig := newClientTestRig(t)
@@ -1088,6 +1091,205 @@ func TestAntigravitySendNowLeavesARunningToolCallToItsOwnHandling(t *testing.T) 
 	prompts := agyTurnPrompts(agyLog(t, log))
 	if len(prompts) < 2 || !strings.Contains(prompts[len(prompts)-1].Prompt, "also this") {
 		t.Fatalf("the message didn't follow the call: %+v", prompts)
+	}
+}
+
+// steeringScript runs a gated Bash call for "run it", and answers "also this" with a reply of its own.
+func steeringScript() fakeagy.Script {
+	return fakeagy.Script{Rules: []fakeagy.Rule{
+		{When: "run it", Steps: []fakeagy.Step{{Call: "Bash", Args: json.RawMessage(gatedBash)}, {Say: "unsteered-marker"}}},
+		{When: "also this", Steps: []fakeagy.Step{{Say: "steered reply"}}},
+	}}
+}
+
+// steerDuringTheCall runs prompt in ls, sending note while agy's gated Bash call runs in workspace, and returns the turn's events.
+func steerDuringTheCall(t *testing.T, ls *liveSession, workspace, prompt, note string) []AgentStreamEvent {
+	t.Helper()
+	stream := ls.agent.RunTurnStreaming(t.Context(), prompt)
+	testwait.Within(t, 10*time.Second, "the call to start", func() bool {
+		_, err := os.Stat(filepath.Join(workspace, "started"))
+		return err == nil
+	})
+	if _, delivered := ls.agent.Steer(note); !delivered {
+		t.Fatal("the running turn didn't take the message")
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "gate"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var events []AgentStreamEvent
+	for event := range stream {
+		if e, ok := event.(AgentStreamEvent); ok {
+			events = append(events, e)
+		}
+	}
+	return events
+}
+
+func messageRoles(messages []parallelworks.ChatMessage) []string {
+	roles := make([]string, 0, len(messages))
+	for _, m := range messages {
+		roles = append(roles, m.Role)
+	}
+	return roles
+}
+
+func TestAntigravityHandsAMessageSentDuringACallToAgyInTheSameTurn(t *testing.T) {
+	log := installAgyTestBinary(t, steeringScript())
+	rig := newClientTestRig(t)
+	ls := newAntigravitySession(t, rig, "bypass-permissions")
+	events := steerDuringTheCall(t, ls, rig.ws, "run it", "also this")
+	if msg := turnError(events); msg != "" {
+		t.Fatalf("turn failed: %s", msg)
+	}
+	entries := agyLog(t, log)
+	prompts := agyTurnPrompts(entries)
+	if len(prompts) != 2 || prompts[0].Steer || !prompts[1].Steer || prompts[1].Session != prompts[0].Session || prompts[1].Prompt != "also this" {
+		t.Fatalf("the message didn't steer agy's turn: %+v", prompts)
+	}
+	// agy had the message before the call's result, and followed it in the same turn.
+	steered := slices.IndexFunc(entries, func(e fakeagy.Entry) bool { return e.Steer })
+	result := slices.IndexFunc(entries, func(e fakeagy.Entry) bool { return e.Method == "tool" })
+	if result < 0 || steered > result || len(agyEntries(entries, "session/cancel")) != 0 {
+		t.Fatalf("entries = %+v", entries)
+	}
+	messages := nonSystemMessages(ls.agent.snapshotMessages())
+	if roles := messageRoles(messages); !slices.Equal(roles, []string{"user", "assistant", "tool", "user", "assistant"}) ||
+		contentText(messages[3].Content) != "also this" || contentText(messages[4].Content) != "steered reply" {
+		t.Fatalf("messages = %+v", messages)
+	}
+	// The message leaves the queue a window shows as the conversation records it, after the call's result.
+	toolEnd := slices.IndexFunc(events, func(e AgentStreamEvent) bool { return e.Type == "tool_end" })
+	note := slices.IndexFunc(events, func(e AgentStreamEvent) bool { return e.Type == "user_note" && e.Content == "also this" })
+	if toolEnd < 0 || note < toolEnd || ls.agent.hasPendingNotes() {
+		t.Fatalf("tool_end at %d, user_note at %d, pending %t: %+v", toolEnd, note, ls.agent.hasPendingNotes(), events)
+	}
+	// What agy holds is the conversation piko recorded, so the next turn sends only its prompt.
+	runAntigravityTurn(t, ls, "next")
+	if prompts := agyTurnPrompts(agyLog(t, log)); len(prompts) != 3 || prompts[2].Session != prompts[0].Session || prompts[2].Prompt != "next" {
+		t.Fatalf("the turn after the steered one: %+v", prompts)
+	}
+}
+
+func TestAntigravitySteeredTurnCountsTheUsageOfEachPrompt(t *testing.T) {
+	installAgyTestBinary(t, steeringScript())
+	rig := newClientTestRig(t)
+	ls := newAntigravitySession(t, rig, "bypass-permissions")
+	if msg := turnError(steerDuringTheCall(t, ls, rig.ws, "run it", "also this")); msg != "" {
+		t.Fatalf("turn failed: %s", msg)
+	}
+	session, _, _, err := LoadSession(ls.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var conversation []SessionUsage
+	for _, record := range session.usageRecords {
+		if record.Purpose == "conversation" {
+			conversation = append(conversation, record)
+		}
+	}
+	// The fake reports 100 input and 10 output tokens for the prompt the steer ended, then 200 and 20 for the steer's.
+	if len(conversation) != 1 || conversation[0].Usage.PromptTokens != 300 || conversation[0].Usage.CompletionTokens != 30 {
+		t.Fatalf("conversation usage = %+v", conversation)
+	}
+}
+
+func TestAntigravityMessageSentWhileAgyOnlyWritesWaitsForTheTurnsEnd(t *testing.T) {
+	gate := filepath.Join(t.TempDir(), "gate")
+	log := installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{
+		{When: "write it", Steps: []fakeagy.Step{{Say: "writing"}, {Gate: gate}, {Say: " done"}}},
+		{When: "also this", Steps: []fakeagy.Step{{Say: "answered after"}}},
+	}})
+	ls := newAntigravitySession(t, newClientTestRig(t), "accept-edits")
+	var events []AgentStreamEvent
+	for event := range ls.agent.RunTurnStreaming(t.Context(), "write it") {
+		e, ok := event.(AgentStreamEvent)
+		if !ok {
+			continue
+		}
+		events = append(events, e)
+		if e.Type == "chunk" && e.Content == "writing" {
+			if _, delivered := ls.agent.Steer("also this"); !delivered {
+				t.Fatal("the running turn didn't take the message")
+			}
+			if err := os.WriteFile(gate, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if msg := turnError(events); msg != "" {
+		t.Fatalf("turn failed: %s", msg)
+	}
+	prompts := agyTurnPrompts(agyLog(t, log))
+	if len(prompts) != 2 || slices.ContainsFunc(prompts, func(e fakeagy.Entry) bool { return e.Steer }) || prompts[1].Prompt != "also this" {
+		t.Fatalf("the message didn't wait for the turn's end: %+v", prompts)
+	}
+	messages := nonSystemMessages(ls.agent.snapshotMessages())
+	if roles := messageRoles(messages); !slices.Equal(roles, []string{"user", "assistant", "user", "assistant"}) ||
+		contentText(messages[1].Content) != "writing done" || contentText(messages[2].Content) != "also this" || contentText(messages[3].Content) != "answered after" {
+		t.Fatalf("messages = %+v", messages)
+	}
+}
+
+func TestAntigravityTurnAHookEndedDoesntSteer(t *testing.T) {
+	for _, scenario := range []string{"batch stop", "post-tool stop"} {
+		t.Run(scenario, func(t *testing.T) {
+			log := installAgyTestBinary(t, steeringScript())
+			rig := newClientTestRig(t)
+			ls := newAntigravitySession(t, rig, "bypass-permissions")
+			if scenario == "batch stop" {
+				attachTestHooks(t, ls, rig.ws, map[string][]json.RawMessage{"PostToolBatch": {printingHook(t, "", `{"continue":false,"stopReason":"PW batch stopped"}`)}})
+			} else {
+				attachTestHooks(t, ls, rig.ws, map[string][]json.RawMessage{"PostToolUse": {printingHook(t, "", `{"continue":false,"stopReason":"PW post-tool stopped"}`)}})
+			}
+			if msg := turnError(steerDuringTheCall(t, ls, rig.ws, "run it", "also this")); msg != "" {
+				t.Fatalf("turn failed: %s", msg)
+			}
+			entries := agyLog(t, log)
+			if slices.ContainsFunc(entries, func(e fakeagy.Entry) bool { return e.Steer }) {
+				t.Fatalf("a turn a hook ended steered agy: %+v", entries)
+			}
+			// The message waits for the turn's end, as after any turn a hook ended.
+			if prompts := agyTurnPrompts(entries); len(prompts) != 2 || !strings.Contains(prompts[1].Prompt, "also this") {
+				t.Fatalf("prompts = %+v", prompts)
+			}
+		})
+	}
+}
+
+func TestAntigravityDefaultModelIsAgysDefault(t *testing.T) {
+	log := installAgyTestBinary(t, fakeagy.Script{})
+	ls := newAntigravitySession(t, newClientTestRig(t), "accept-edits")
+	setModel := func(model string) {
+		t.Helper()
+		if err := ls.applySettings(t.Context(), serverapi.SessionSettingsPatch{Model: new(model)}, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// switchedToDefault reports the conversation switching to agy's default model, a new conversation's, before the prompt of turn n.
+	switchedToDefault := func(n int) bool {
+		entries := agyLog(t, log)
+		prompts := agyTurnPrompts(entries)
+		before, at := slices.Index(entries, prompts[n-1]), slices.Index(entries, prompts[n])
+		return slices.ContainsFunc(entries[before:at], func(e fakeagy.Entry) bool {
+			return e.Method == "session/set_config_option" && e.Session == prompts[n].Session && e.Option == "model" && e.Value == fakeagy.Models[0]
+		})
+	}
+	runAntigravityTurn(t, ls, "first")
+	setModel(serverapi.AntigravityModelPrefix + "default")
+	runAntigravityTurn(t, ls, "second")
+	if !switchedToDefault(1) {
+		t.Fatalf("the conversation stayed on %s: %+v", antigravityTestModel, agyLog(t, log))
+	}
+	// A daemon that hasn't seen agy start a conversation learns its default from the model list.
+	setModel(antigravityTestModel)
+	runAntigravityTurn(t, ls, "third")
+	antigravityModels.mu.Lock()
+	antigravityModels.defaultModel, antigravityModels.expires = "", time.Time{}
+	antigravityModels.mu.Unlock()
+	setModel(serverapi.AntigravityModelPrefix + "default")
+	runAntigravityTurn(t, ls, "fourth")
+	if !switchedToDefault(3) {
+		t.Fatalf("the conversation stayed on %s once piko had to list the models: %+v", antigravityTestModel, agyLog(t, log))
 	}
 }
 

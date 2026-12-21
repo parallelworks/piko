@@ -300,6 +300,8 @@ func (rt *antigravityRuntime) sync(ctx context.Context, history []parallelworks.
 		return "", nil, err
 	}
 	rt.opened(session)
+	// A new conversation starts on agy's default model.
+	antigravityModels.learnDefault(session.Options.Model)
 	rt.replaceLive(ctx, antigravityConversation{ID: session.ID, Digest: digests[0], Prompt: wanted})
 	return session.ID, history, nil
 }

@@ -1,0 +1,144 @@
+package antigravity_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	acp "github.com/coder/acp-go-sdk"
+	"github.com/stretchr/testify/require"
+
+	"github.com/parallelworks/piko/internal/antigravity"
+	"github.com/parallelworks/piko/internal/bridgetool"
+	"github.com/parallelworks/piko/internal/fakeagy"
+)
+
+const fakeAgyEnv = "PW_ANTIGRAVITY_TEST_FAKE_AGY"
+
+// TestMain runs the test binary as the fake agy when a test starts it as agy.
+func TestMain(m *testing.M) {
+	if os.Getenv(fakeAgyEnv) == "1" {
+		fakeagy.Main(context.Background())
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+// fakeAgy starts the fake agy on script with tools, and returns it with the log it writes.
+func fakeAgy(t *testing.T, script fakeagy.Script, tools []bridgetool.Tool) (*antigravity.Process, string) {
+	t.Helper()
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	dir := t.TempDir()
+	data, err := json.Marshal(script)
+	require.NoError(t, err)
+	scriptPath, logPath := filepath.Join(dir, "script.json"), filepath.Join(dir, "log.jsonl")
+	require.NoError(t, os.WriteFile(scriptPath, data, 0o600))
+	host, err := antigravity.ServeTools(t.Context(), tools)
+	require.NoError(t, err)
+	t.Cleanup(host.Close)
+	home := antigravity.Home(filepath.Join(dir, "home"))
+	require.NoError(t, home.Prepare("You are a test agent.", host.Server()))
+	p, err := antigravity.Start(t.Context(), antigravity.Config{Binary: executable, Home: home, Version: "test",
+		Env: append(os.Environ(), fakeAgyEnv+"=1", fakeagy.ScriptEnv+"="+scriptPath, fakeagy.LogEnv+"="+logPath)})
+	require.NoError(t, err)
+	t.Cleanup(p.Shutdown)
+	return p, logPath
+}
+
+// heldTool is a tool whose call holds until release, once it has signalled started.
+func heldTool(started, release chan struct{}) bridgetool.Tool {
+	return bridgetool.Tool{Name: "Hold", Description: "Hold until released.", Parameters: map[string]any{"properties": map[string]any{}},
+		Execute: func(ctx context.Context, _ bridgetool.Request) (bridgetool.Result, error) {
+			close(started)
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+			return bridgetool.Result{Text: "held"}, nil
+		}}
+}
+
+func TestProcessSteersARunningTurn(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	p, log := fakeAgy(t, fakeagy.Script{Rules: []fakeagy.Rule{
+		{When: "go", Steps: []fakeagy.Step{{Call: "Hold"}, {Say: "unsteered"}}},
+		{When: "steer", Steps: []fakeagy.Step{{Say: "steered"}}},
+	}}, []bridgetool.Tool{heldTool(started, release)})
+	session, err := p.New(t.Context())
+	require.NoError(t, err)
+	require.ErrorIs(t, p.Steer(t.Context(), session.ID, []acp.ContentBlock{acp.TextBlock("steer")}), antigravity.ErrNoTurn, "a conversation with no turn running took a steer")
+
+	var mu sync.Mutex
+	var reply strings.Builder
+	type result struct {
+		resp acp.PromptResponse
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		resp, err := p.Prompt(t.Context(), session.ID, []acp.ContentBlock{acp.TextBlock("go")}, func(u acp.SessionUpdate) {
+			if chunk := u.AgentMessageChunk; chunk != nil && chunk.Content.Text != nil {
+				mu.Lock()
+				reply.WriteString(chunk.Content.Text.Text)
+				mu.Unlock()
+			}
+		})
+		done <- result{resp, err}
+	}()
+	<-started
+	require.NoError(t, p.Steer(t.Context(), session.ID, []acp.ContentBlock{acp.TextBlock("steer")}))
+	entries, err := fakeagy.ReadLog(log)
+	require.NoError(t, err)
+	// agy took the steer before the call's result reached it.
+	require.True(t, slices.ContainsFunc(entries, func(e fakeagy.Entry) bool { return e.Method == "session/prompt" && e.Steer && e.Prompt == "steer" }), "entries = %+v", entries)
+	require.False(t, slices.ContainsFunc(entries, func(e fakeagy.Entry) bool { return e.Method == "tool" }), "the call's result reached agy before the steer: %+v", entries)
+	close(release)
+	r := <-done
+	require.NoError(t, r.err)
+	require.Equal(t, acp.StopReasonEndTurn, r.resp.StopReason)
+	// The fake reports 100 input and 10 output tokens for the prompt the steer ended, and 200 and 20 for the steer's.
+	require.Equal(t, &acp.Usage{InputTokens: 300, OutputTokens: 30, TotalTokens: 330}, r.resp.Usage)
+	mu.Lock()
+	require.Equal(t, "steered", reply.String())
+	mu.Unlock()
+	require.ErrorIs(t, p.Steer(t.Context(), session.ID, []acp.ContentBlock{acp.TextBlock("steer")}), antigravity.ErrNoTurn, "a turn that ended took a steer")
+}
+
+func TestProcessCancelsASteeredTurn(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	p, log := fakeAgy(t, fakeagy.Script{Rules: []fakeagy.Rule{
+		{When: "go", Steps: []fakeagy.Step{{Call: "Hold"}, {Say: "unsteered"}}},
+		{When: "steer", Steps: []fakeagy.Step{{Wait: true}}},
+	}}, []bridgetool.Tool{heldTool(started, release)})
+	session, err := p.New(t.Context())
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		resp, err := p.Prompt(ctx, session.ID, []acp.ContentBlock{acp.TextBlock("go")}, func(acp.SessionUpdate) {})
+		if err == nil || resp.StopReason != acp.StopReasonCancelled {
+			err = errors.Join(err, errors.New("the cancelled turn didn't stop as cancelled: "+string(resp.StopReason)))
+		}
+		done <- err
+	}()
+	<-started
+	require.NoError(t, p.Steer(ctx, session.ID, []acp.ContentBlock{acp.TextBlock("steer")}))
+	close(release)
+	cancel()
+	require.ErrorIs(t, <-done, context.Canceled)
+	entries, err := fakeagy.ReadLog(log)
+	require.NoError(t, err)
+	require.True(t, slices.ContainsFunc(entries, func(e fakeagy.Entry) bool { return e.Method == "session/cancel" }), "entries = %+v", entries)
+	select {
+	case <-p.Exited():
+		t.Fatal("agy was shut down rather than stopping the steered turn itself")
+	default:
+	}
+}

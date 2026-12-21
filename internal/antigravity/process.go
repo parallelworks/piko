@@ -42,6 +42,9 @@ type Process struct {
 	exited chan struct{}
 	stderr *tail
 	err    error
+	mu     sync.Mutex
+	// turns are the turns Prompt runs, by session, which Steer adds prompts to.
+	turns map[string]*turn
 	// Agent is the version agy reported.
 	Agent string
 	// Images reports agy taking images in a prompt.
@@ -70,7 +73,7 @@ func Start(ctx context.Context, cfg Config) (*Process, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &Process{cmd: cmd, stdin: stdin, client: newClient(), home: cfg.Home, exited: make(chan struct{}), stderr: &tail{limit: 8 << 10}}
+	p := &Process{cmd: cmd, stdin: stdin, client: newClient(), home: cfg.Home, exited: make(chan struct{}), stderr: &tail{limit: 8 << 10}, turns: map[string]*turn{}}
 	cmd.Stderr = p.stderr
 	if err := cmd.Start(); err != nil {
 		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
@@ -228,7 +231,7 @@ func (p *Process) Set(ctx context.Context, id string, option Option, value strin
 // cancelGrace is how long a cancelled turn has to stop on its own before piko stops waiting for it.
 const cancelGrace = 5 * time.Second
 
-// Prompt runs one turn, handing each of the session's updates to update until it ends. When ctx ends, it asks agy to stop the turn and returns ctx's cause; an agy that hasn't stopped after cancelGrace is shut down, so the turn's tool calls can't reach a later one.
+// Prompt runs one turn, handing each of the session's updates to update until it ends. When ctx ends, it asks agy to stop the turn and returns ctx's cause; an agy that hasn't stopped after cancelGrace is shut down, so the turn's tool calls can't reach a later one. A turn Steer added prompts to ends when agy answers the last of them, and its usage is that of every prompt.
 func (p *Process) Prompt(ctx context.Context, id string, prompt []acp.ContentBlock, update func(acp.SessionUpdate)) (acp.PromptResponse, error) {
 	// A cancel sent before the prompt reaches no turn, so agy would run it to the end.
 	if ctx.Err() != nil {
@@ -250,31 +253,165 @@ func (p *Process) Prompt(ctx context.Context, id string, prompt []acp.ContentBlo
 		}
 	})
 	defer stopping()
-	type result struct {
-		resp acp.PromptResponse
-		err  error
-	}
-	done := make(chan result, 1)
-	go func() {
-		resp, err := p.conn.Prompt(callCtx, acp.PromptRequest{SessionId: acp.SessionId(id), Prompt: prompt})
-		done <- result{resp, err}
-	}()
-	var r result
-	select {
-	case r = <-done:
-	case <-p.exited:
-	}
+	t := &turn{ctx: ctx, callCtx: callCtx, answers: make(chan answer), over: make(chan struct{})}
+	defer close(t.over)
+	p.mu.Lock()
+	p.turns[id] = t
+	p.send(id, t, prompt)
+	p.mu.Unlock()
+	defer p.endTurn(id, t)
+	resp, err := p.await(id, t)
 	// agy answers a cancelled turn with a cancelled stop and no error, which is still the turn ctx ended.
 	if ctx.Err() != nil {
-		return acp.PromptResponse{StopReason: acp.StopReasonCancelled, Usage: r.resp.Usage}, context.Cause(ctx)
+		return acp.PromptResponse{StopReason: acp.StopReasonCancelled, Usage: resp.Usage}, context.Cause(ctx)
 	}
-	if r.err == nil && r.resp.StopReason == "" {
+	if err == nil && resp.StopReason == "" {
 		return acp.PromptResponse{}, p.failure("run the Antigravity turn", ErrExited)
 	}
-	if r.err != nil {
-		return acp.PromptResponse{}, p.failure("run the Antigravity turn", r.err)
+	if err != nil {
+		return acp.PromptResponse{}, p.failure("run the Antigravity turn", err)
 	}
-	return r.resp, nil
+	return resp, nil
+}
+
+// steerAckWait bounds how long Steer waits for agy to take a steer. An agy that only queues the prompt still runs it, as a turn of its own once this one ends.
+const steerAckWait = 2 * time.Second
+
+// Steer sends prompt to the turn Prompt runs in session id, which agy reads before its next step as the user's message in the same turn. agy takes it by answering the prompt it ran until then, which Steer waits for, so a tool result sent after Steer returns reaches agy after the steer.
+func (p *Process) Steer(ctx context.Context, id string, prompt []acp.ContentBlock) error {
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
+	p.mu.Lock()
+	t := p.turns[id]
+	// A turn being cancelled has nothing to take the prompt, which agy would run as a turn of its own.
+	if t == nil || t.ctx.Err() != nil {
+		p.mu.Unlock()
+		return ErrNoTurn
+	}
+	previous := t.prompts[len(t.prompts)-1]
+	select {
+	case <-previous.done:
+		p.mu.Unlock()
+		return ErrNoTurn
+	default:
+	}
+	next := p.send(id, t, prompt)
+	p.mu.Unlock()
+	timer := time.NewTimer(steerAckWait)
+	defer timer.Stop()
+	select {
+	case <-previous.done:
+		return nil
+	case <-next.done:
+		// agy answered the steer while the prompt before it still ran, so it refused it.
+		return p.failure("steer the Antigravity turn", cmp.Or(next.err, errSteerRefused))
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	case <-p.exited:
+		return p.failure("steer the Antigravity turn", ErrExited)
+	}
+}
+
+// turn is a turn Prompt runs on ctx, and the prompts sent to it.
+type turn struct {
+	ctx context.Context
+	// callCtx is what each prompt's request runs on, which outlasts ctx by cancelGrace.
+	callCtx context.Context
+	prompts []*sentPrompt
+	answers chan answer
+	// over closes when Prompt returns, so an answer it no longer waits for is let go.
+	over chan struct{}
+}
+
+// sentPrompt is a prompt sent to a turn; done closes once agy answers it, after err is set.
+type sentPrompt struct {
+	done chan struct{}
+	err  error
+}
+
+type answer struct {
+	resp acp.PromptResponse
+	err  error
+}
+
+// send sends the turn its next prompt; p.mu is held.
+func (p *Process) send(id string, t *turn, prompt []acp.ContentBlock) *sentPrompt {
+	sent := &sentPrompt{done: make(chan struct{})}
+	t.prompts = append(t.prompts, sent)
+	go func() {
+		resp, err := p.conn.Prompt(t.callCtx, acp.PromptRequest{SessionId: acp.SessionId(id), Prompt: prompt})
+		sent.err = err
+		close(sent.done)
+		select {
+		case t.answers <- answer{resp: resp, err: err}:
+		case <-t.over:
+		}
+	}()
+	return sent
+}
+
+// await is the answer agy gave last, once it answered every prompt of the turn, with the usage of them all; or what the turn had once agy exited. agy answers the prompt before a steer it takes at once, so the last answer is the last prompt's, or that of the prompt before a steer it refused.
+func (p *Process) await(id string, t *turn) (acp.PromptResponse, error) {
+	var usage *acp.Usage
+	answered := 0
+	for {
+		select {
+		case a := <-t.answers:
+			answered++
+			usage = addUsage(usage, a.resp.Usage)
+			if p.answeredAll(id, t, answered) {
+				a.resp.Usage = usage
+				return a.resp, a.err
+			}
+		case <-p.exited:
+			return acp.PromptResponse{Usage: usage}, nil
+		}
+	}
+}
+
+// answeredAll reports whether agy answered every prompt sent to the turn, which ends it, so no later steer joins it.
+func (p *Process) answeredAll(id string, t *turn, answered int) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if answered < len(t.prompts) {
+		return false
+	}
+	p.endTurnLocked(id, t)
+	return true
+}
+
+func (p *Process) endTurn(id string, t *turn) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.endTurnLocked(id, t)
+}
+
+func (p *Process) endTurnLocked(id string, t *turn) {
+	if p.turns[id] == t {
+		delete(p.turns, id)
+	}
+}
+
+// addUsage sums two answers' usage, keeping a count neither reports unreported.
+func addUsage(a, b *acp.Usage) *acp.Usage {
+	if a == nil || b == nil {
+		return cmp.Or(a, b)
+	}
+	return &acp.Usage{
+		InputTokens: a.InputTokens + b.InputTokens, OutputTokens: a.OutputTokens + b.OutputTokens, TotalTokens: a.TotalTokens + b.TotalTokens,
+		CachedReadTokens: addCount(a.CachedReadTokens, b.CachedReadTokens), CachedWriteTokens: addCount(a.CachedWriteTokens, b.CachedWriteTokens),
+		ThoughtTokens: addCount(a.ThoughtTokens, b.ThoughtTokens),
+	}
+}
+
+func addCount(a, b *int64) *int64 {
+	if a == nil || b == nil {
+		return cmp.Or(a, b)
+	}
+	return new(*a + *b)
 }
 
 // tail keeps the end of what a process wrote.

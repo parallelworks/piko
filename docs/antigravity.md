@@ -42,6 +42,10 @@ piko runs on loopback for the session.
 Each call goes through piko's permission mode, rules, auto review and hooks, and commands run under
 piko's sandbox, as they do on any other backend.
 
+A message you send while Antigravity works reaches it after its current tool calls, as on other
+backends, and Antigravity reads it before its next step in the same turn. A message sent while it
+only writes a reply reaches it when the reply ends, and Send now cuts the reply to deliver it at once.
+
 Antigravity reads only what piko gives it. It starts in an empty folder with piko's system prompt
 as its whole system prompt, so your own `~/.gemini` settings, hooks and MCP servers don't apply to
 the session, and neither do a repository's `.agents` hooks, agents or MCP servers. Antigravity's own
