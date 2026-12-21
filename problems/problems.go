@@ -29,6 +29,8 @@ var (
 	ClaudeNotInstalled     = define("claude_not_installed", http.StatusConflict, "Claude Code not installed", "Claude Code is not installed on this computer. Install it with the official installer, or add claude to the PATH piko runs with.")
 	ClaudeTimedOut         = define("claude_timed_out", http.StatusGatewayTimeout, "Claude Code did not answer", "Claude Code did not answer in time on this computer. Try again.")
 	ClaudeUpdateRequired   = define("claude_update_required", http.StatusConflict, "Claude Code update required", "This Claude Code version cannot report subscription usage. Update Claude Code on this computer.")
+	// AntigravityNotInstalled is a session asking for an Antigravity model where its CLI can't be found.
+	AntigravityNotInstalled = define("antigravity_not_installed", http.StatusConflict, "Antigravity not installed", "The Antigravity CLI (agy) is not installed on this computer. Install it from https://antigravity.google/download, or add agy to the PATH piko runs with.")
 	// AntigravitySignInRequired is the Antigravity CLI refusing to list or run models until its user signs in.
 	AntigravitySignInRequired = define("antigravity_sign_in_required", http.StatusConflict, "Antigravity not signed in", "The Antigravity CLI is not signed in on this computer. Run agy login in a terminal there, then try again.")
 	ClaudeUsageUnavailable    = define("claude_usage_unavailable", http.StatusBadGateway, "Claude Code usage unavailable", "Claude Code could not report this account's usage. Try again later, or run claude auth status on this computer.")

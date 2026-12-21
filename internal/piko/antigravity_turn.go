@@ -186,6 +186,9 @@ func (a *Agent) runAntigravityExchange(ctx context.Context, work *turnWork, user
 	a.setInFlight(turn)
 	defer a.setInFlight(nil)
 	rt.state.Live.Mode = mode
+	// On disk before agy reads the prompt, so after a daemon that died during the turn the next one doesn't take the conversation for one holding only the history before it.
+	rt.state.Live.Digest = ""
+	_ = rt.save()
 
 	resp, err := rt.process.Prompt(runCtx, id, blocks, turn.update)
 	turn.closeUpdates()
@@ -299,8 +302,8 @@ func antigravityPrompt(missing []parallelworks.ChatMessage, userMessage *paralle
 			}
 			blocks = append(blocks, content...)
 		}
-	} else if text := antigravityMissed(missing); text != "" {
-		blocks = append(blocks, acp.TextBlock(text))
+	} else {
+		blocks = append(blocks, antigravityMissed(missing, images)...)
 	}
 	if userMessage != nil {
 		content, err := antigravityContent(userMessage.Content, images)
@@ -376,7 +379,7 @@ type antigravityTurn struct {
 	warned  map[string]bool
 	// live reports agy telling how much of the context the conversation takes.
 	live bool
-	// unseen is what PostToolBatch hooks added once agy already had every result of their reply, which it reads with its next prompt.
+	// unseen is what PostToolBatch hooks added once agy already had every result of their reply, and a note of images it refused by then, which it reads with its next prompt.
 	unseen []string
 	// over marks a turn whose prompt returned. An agy that exited can leave updates the connection still hands over, which no longer count.
 	over bool
@@ -853,6 +856,9 @@ func (t *antigravityTurn) batchImages(batch []antigravityFinished) ([]acp.Conten
 	return blocks, images
 }
 
+// antigravityImagesUnseen tells agy that images its calls returned never reached it.
+const antigravityImagesUnseen = "The images your last tool calls returned couldn't be shown to you. Make the calls again if you still need to see them."
+
 // steer hands agy the images the batch's calls returned and what arrived while the reply's calls ran, as the native loop hands it over after a batch, before agy has their last result: agy reads it as the user's message before its next step. Nothing is handed over in a turn that ended or that send now cuts, which hands it over with the next prompt. It returns what it handed over, which the conversation records after the reply's results, and the images it couldn't show; what a steer didn't reach agy with waits for the turn to settle.
 func (t *antigravityTurn) steer(batch []antigravityFinished) ([]handover, []ImageAttachment) {
 	if t.ctx.Err() != nil || t.toolCtx.Err() != nil || t.a.sendingNow() {
@@ -997,12 +1003,14 @@ func (t *antigravityTurn) result(id string, failed bool, reported string) {
 			return
 		}
 		t.late.Go(func() {
-			if blocks, _ := t.batchImages(batch); len(blocks) > 0 {
-				_ = t.process.Steer(t.ctx, t.conversation, blocks)
+			var unseen []string
+			// A cut turn's images reach agy with its next prompt, which passes on the messages of the turn.
+			if blocks, _ := t.batchImages(batch); len(blocks) > 0 && t.process.Steer(t.ctx, t.conversation, blocks) != nil && t.ctx.Err() == nil {
+				unseen = append(unseen, antigravityImagesUnseen)
 			}
-			if reminders := t.postToolBatch(batch); len(reminders) > 0 {
+			if unseen = append(unseen, t.postToolBatch(batch)...); len(unseen) > 0 {
 				t.mu.Lock()
-				t.unseen = append(t.unseen, reminders...)
+				t.unseen = append(t.unseen, unseen...)
 				t.mu.Unlock()
 			}
 		})

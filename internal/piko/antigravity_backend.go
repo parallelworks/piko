@@ -28,7 +28,10 @@ func (antigravityBackend) Name() string { return backendACP }
 func (antigravityBackend) OwnsModel(model string) bool { return serverapi.IsAntigravityModel(model) }
 
 func (antigravityBackend) require(context.Context, *parallelworks.Client) error {
-	return antigravity.Installed("")
+	if err := antigravity.Installed(""); err != nil {
+		return problems.AntigravityNotInstalled.New("The Antigravity CLI (agy) isn't installed on this computer. Install it from https://antigravity.google/download, or add agy to the PATH piko runs with.").WithCause(err)
+	}
+	return nil
 }
 
 // antigravityInstalled reports whether this computer has agy, without which it offers no Antigravity models.

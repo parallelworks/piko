@@ -2,6 +2,7 @@ package piko
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -72,8 +73,30 @@ const antigravityMissedLimit = 16 << 10
 
 const antigravityMissedNote = "The conversation went on without you, with other models or after it was rewound or compacted. These are the messages you haven't seen, oldest first; tool calls show their arguments and results. Continue from them."
 
-// antigravityMissed is the messages agy hasn't seen, written out in full for the prompt it reads next.
-func antigravityMissed(messages []parallelworks.ChatMessage) string {
+// antigravityMissedImages is how many images of the messages agy missed go with them, the newest, so a long history's old screenshots don't fill its context.
+const antigravityMissedImages = 20
+
+// antigravityMissed is the messages agy hasn't seen, written out in full for the prompt it reads next, with their newest images after them when agy takes images.
+func antigravityMissed(messages []parallelworks.ChatMessage, images bool) []acp.ContentBlock {
+	older := -antigravityMissedImages
+	for _, message := range messages {
+		forEachChatContentPart(message.Content, func(string) {}, func(string) { older++ })
+	}
+	var attached []acp.ContentBlock
+	seen := 0
+	// missedText is content's text, with a note where each image was.
+	missedText := func(content any) string {
+		return contentText(withImageNotes(content, func(url string) string {
+			seen++
+			if images && seen > older {
+				if image, ok := imageFromURL(url); ok {
+					attached = append(attached, acp.TextBlock(systemReminder(fmt.Sprintf("Image %d of the conversation above:", seen))), acp.ImageBlock(base64.StdEncoding.EncodeToString(image.Data), image.Mime))
+					return fmt.Sprintf("\n[Image %d, shown after this conversation.]\n", seen)
+				}
+			}
+			return "\n" + antigravityMissedImage + "\n"
+		}))
+	}
 	var b strings.Builder
 	for _, message := range messages {
 		switch message.Role {
@@ -101,17 +124,12 @@ func antigravityMissed(messages []parallelworks.ChatMessage) string {
 		}
 	}
 	if b.Len() == 0 {
-		return ""
+		return nil
 	}
-	return systemReminder(antigravityMissedNote) + "\n<conversation>\n" + b.String() + "</conversation>"
+	return append([]acp.ContentBlock{acp.TextBlock(systemReminder(antigravityMissedNote) + "\n<conversation>\n" + b.String() + "</conversation>")}, attached...)
 }
 
-const antigravityMissedImage = "[An image was attached here, which messages you missed don't pass on.]"
-
-// missedText is content's text, with a note where each image was.
-func missedText(content any) string {
-	return contentText(withImageNotes(content, func(string) string { return "\n" + antigravityMissedImage + "\n" }))
-}
+const antigravityMissedImage = "[An image was attached here, which isn't passed on to you.]"
 
 // antigravityMissedTag is a tag of the missed conversation's own, which a message inside it could otherwise close and open, as a tool result passing itself off as the user would.
 var antigravityMissedTag = regexp.MustCompile(`(?i)<(\s*/?\s*)(conversation|user|assistant|tool_call|tool_result|system-reminder)\b`)
