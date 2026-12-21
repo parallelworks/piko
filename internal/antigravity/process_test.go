@@ -113,6 +113,35 @@ func TestProcessSteersARunningTurn(t *testing.T) {
 	require.ErrorIs(t, p.Steer(t.Context(), session.ID, []acp.ContentBlock{acp.TextBlock("steer")}), antigravity.ErrNoTurn, "a turn that ended took a steer")
 }
 
+func TestProcessSendsGIFsAsPNGs(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	p, log := fakeAgy(t, fakeagy.Script{Images: true, Rules: []fakeagy.Rule{
+		{When: "go", Steps: []fakeagy.Step{{Call: "Hold"}}},
+		{When: "steer", Steps: []fakeagy.Step{{Say: "steered"}}},
+	}}, []bridgetool.Tool{heldTool(started, release)})
+	session, err := p.New(t.Context())
+	require.NoError(t, err)
+	gif := acp.ImageBlock("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "image/gif")
+	done := make(chan error, 1)
+	go func() {
+		_, err := p.Prompt(t.Context(), session.ID, []acp.ContentBlock{gif, acp.TextBlock("go")}, func(acp.SessionUpdate) {})
+		done <- err
+	}()
+	<-started
+	require.NoError(t, p.Steer(t.Context(), session.ID, []acp.ContentBlock{gif, acp.TextBlock("steer")}))
+	close(release)
+	require.NoError(t, <-done)
+	entries, err := fakeagy.ReadLog(log)
+	require.NoError(t, err)
+	var types [][]string
+	for _, entry := range entries {
+		if entry.Method == "session/prompt" {
+			types = append(types, entry.ImageTypes)
+		}
+	}
+	require.Equal(t, [][]string{{"image/png"}, {"image/png"}}, types)
+}
+
 func TestProcessCancelsASteeredTurn(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	p, log := fakeAgy(t, fakeagy.Script{Rules: []fakeagy.Rule{

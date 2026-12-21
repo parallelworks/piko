@@ -84,6 +84,7 @@ func (a *Agent) runAntigravityTurn(ctx context.Context, prompt string, pastes []
 	if prepared.continuation && delivered == 0 && !resumedTurn(ctx) {
 		return "", nil
 	}
+	a.seedAntigravityContextWindow()
 	// A compacted history no longer starts with what agy holds, so the next exchange starts agy over from the summary.
 	compaction := new(claudeCompaction)
 	pendingTokens := int64(0)
@@ -213,9 +214,11 @@ func (a *Agent) runAntigravityExchange(ctx context.Context, work *turnWork, user
 	recorder := a.usageRecorder(ctx, "conversation")
 	recorder.preserveLive = true
 	recorder.record(turn.model, StreamResult{Content: turn.output.String(), Usage: antigravityUsage(resp.Usage), Err: err}, nil, nil)
-	if !turn.reportedContext() {
+	window, live := turn.reportedContext()
+	if !live {
 		a.usage.SetLiveContextEstimate(a.liveContextEstimate(systemPrompt))
 	}
+	_ = antigravity.RecordContextWindow(antigravityModelID(turn.model), window)
 	clean := err == nil && !cut && resp.StopReason == acp.StopReasonEndTurn
 	history := nonSystemMessages(a.snapshotMessages())
 	digests := antigravityDigests(history)
@@ -377,6 +380,8 @@ type antigravityTurn struct {
 	replies []*antigravityReply
 	output  strings.Builder
 	warned  map[string]bool
+	// window is the model's context window, 0 until agy names it.
+	window int64
 	// live reports agy telling how much of the context the conversation takes.
 	live bool
 	// unseen is what PostToolBatch hooks added once agy already had every result of their reply, and a note of images it refused by then, which it reads with its next prompt.
@@ -408,10 +413,10 @@ func (t *antigravityTurn) updatesClosed() bool {
 	return t.over
 }
 
-func (t *antigravityTurn) reportedContext() bool {
+func (t *antigravityTurn) reportedContext() (window int64, live bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.live
+	return t.window, t.live
 }
 
 type antigravityCall struct {
@@ -584,13 +589,14 @@ func (t *antigravityTurn) update(u acp.SessionUpdate) {
 			t.result(string(u.ToolCallUpdate.ToolCallId), status == acp.ToolCallStatusFailed, antigravityToolText(content))
 		}
 	case u.UsageUpdate != nil:
-		t.a.setAntigravityContextWindow(t.model, u.UsageUpdate.Size)
-		if used := u.UsageUpdate.Used; used > 0 {
+		window, used := u.UsageUpdate.Size, u.UsageUpdate.Used
+		t.a.setAntigravityContextWindow(t.model, window)
+		if used > 0 {
 			t.a.usage.SetLiveContext(used, false)
-			t.mu.Lock()
-			t.live = true
-			t.mu.Unlock()
 		}
+		t.mu.Lock()
+		t.window, t.live = cmp.Or(window, t.window), t.live || used > 0
+		t.mu.Unlock()
 	}
 }
 

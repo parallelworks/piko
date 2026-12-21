@@ -1,11 +1,14 @@
 package antigravity
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"image/gif"
+	"image/png"
 	"io"
 	"log/slog"
 	"os"
@@ -235,6 +238,8 @@ const cancelGrace = 5 * time.Second
 
 // Prompt runs one turn, handing each of the session's updates to update until it ends. When ctx ends, it asks agy to stop the turn and returns ctx's cause; an agy that hasn't stopped after cancelGrace is shut down, so the turn's tool calls can't reach a later one. A turn Steer added prompts to ends when agy answers the last of them, and its usage is that of every prompt.
 func (p *Process) Prompt(ctx context.Context, id string, prompt []acp.ContentBlock, update func(acp.SessionUpdate)) (acp.PromptResponse, error) {
+	// Before the check below, since a replay's GIFs take long enough to convert for the turn to be stopped meanwhile.
+	prompt = withoutGIFs(prompt)
 	// A cancel sent before the prompt reaches no turn, so agy would run it to the end.
 	if ctx.Err() != nil {
 		return acp.PromptResponse{StopReason: acp.StopReasonCancelled}, context.Cause(ctx)
@@ -286,6 +291,7 @@ const steerAckWait = 2 * time.Second
 
 // Steer sends prompt to the turn Prompt runs in session id, which agy reads before its next step as the user's message in the same turn. agy takes it by answering the prompt it ran until then, which Steer waits for, so a tool result sent after Steer returns reaches agy after the steer.
 func (p *Process) Steer(ctx context.Context, id string, prompt []acp.ContentBlock) error {
+	prompt = withoutGIFs(prompt)
 	if ctx.Err() != nil {
 		return context.Cause(ctx)
 	}
@@ -359,6 +365,32 @@ func (p *Process) send(id string, t *turn, prompt []acp.ContentBlock) *sentPromp
 		}
 	}()
 	return sent
+}
+
+// withoutGIFs is prompt with the first frame of each GIF as a PNG: Gemini models take no GIF, and one in the history piko replays would fail every later turn too.
+func withoutGIFs(prompt []acp.ContentBlock) []acp.ContentBlock {
+	var converted []acp.ContentBlock
+	for i, block := range prompt {
+		if block.Image == nil || block.Image.MimeType != "image/gif" {
+			continue
+		}
+		frame, err := gif.Decode(base64.NewDecoder(base64.StdEncoding, strings.NewReader(block.Image.Data)))
+		if err != nil {
+			continue
+		}
+		var data bytes.Buffer
+		if png.Encode(&data, frame) != nil {
+			continue
+		}
+		if converted == nil {
+			converted = slices.Clone(prompt)
+		}
+		converted[i] = acp.ImageBlock(base64.StdEncoding.EncodeToString(data.Bytes()), "image/png")
+	}
+	if converted == nil {
+		return prompt
+	}
+	return converted
 }
 
 // promptMediaLimit is how many bytes of images agy takes in one prompt, past which it refuses the whole prompt.

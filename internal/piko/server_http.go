@@ -1329,6 +1329,8 @@ func mapSessionErr(err error) error {
 		return problems.LiveElsewhere.New(msgLeaseHeld).WithCause(err)
 	case errors.Is(err, errSessionClosed):
 		return problem.Status(http.StatusConflict, msgSessionClosed).WithCause(err)
+	case errors.Is(err, antigravity.ErrNotInstalled):
+		return errAntigravityNotInstalled(err)
 	case errors.Is(err, antigravity.ErrSignInRequired):
 		return antigravitySignInErr(err)
 	case backend.IsSignInRequired(err):

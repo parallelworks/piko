@@ -86,6 +86,8 @@ type Entry struct {
 	Result string `json:"result,omitempty"`
 	// Images counts the images a prompt or a tool's result held.
 	Images int `json:"images,omitempty"`
+	// ImageTypes is the MIME type of each image a prompt held.
+	ImageTypes []string `json:"imageTypes,omitempty"`
 	// Steer marks a prompt that arrived while its conversation's turn ran, which steers that turn.
 	Steer bool `json:"steer,omitempty"`
 }
@@ -333,14 +335,13 @@ func (f *fake) Cancel(_ context.Context, req acp.CancelNotification) error {
 
 func (f *fake) Prompt(ctx context.Context, req acp.PromptRequest) (acp.PromptResponse, error) {
 	id := string(req.SessionId)
-	var text []string
-	images := 0
+	var text, images []string
 	for _, block := range req.Prompt {
 		if block.Text != nil {
 			text = append(text, block.Text.Text)
 		}
 		if block.Image != nil {
-			images++
+			images = append(images, block.Image.MimeType)
 		}
 	}
 	last := ""
@@ -351,7 +352,7 @@ func (f *fake) Prompt(ctx context.Context, req acp.PromptRequest) (acp.PromptRes
 	script, _ := f.script()
 	f.mu.Lock()
 	s := f.sessions[id]
-	f.log(Entry{Method: "session/prompt", Session: id, Prompt: strings.Join(text, "\n"), Images: images, Steer: s != nil && s.turn != nil && !script.QueueSteers})
+	f.log(Entry{Method: "session/prompt", Session: id, Prompt: strings.Join(text, "\n"), Images: len(images), ImageTypes: images, Steer: s != nil && s.turn != nil && !script.QueueSteers})
 	if s == nil {
 		f.mu.Unlock()
 		return acp.PromptResponse{}, acp.NewRequestError(-32002, "Resource not found", nil)

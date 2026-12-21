@@ -571,6 +571,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 	a.usage.SetContextLimit(defaultContextWindow, true)
 	a.usage.SetContextCap(a.autoCompactWindow)
 	a.seedClaudeContextWindow()
+	a.seedAntigravityContextWindow()
 	if cfg.SubagentDepth == 0 {
 		a.shellTasks = newShellTaskRegistry(a.currentSubagentEpoch, a.queueShellExit, a.shellsChanged)
 		a.shellTasks.remote = a.engine.RemoteTurn
@@ -3744,6 +3745,7 @@ func (a *Agent) SetModel(model string) {
 		a.usage.SetContextLimit(ContextWindowFor(seeded), seeded == 0)
 		a.modelMetadataMu.Unlock()
 		a.seedClaudeContextWindow()
+		a.seedAntigravityContextWindow()
 		a.refreshLiveContextEstimate()
 	}
 	a.notifyConfigChange("model", "model", old, model)

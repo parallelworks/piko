@@ -84,28 +84,40 @@ func antigravityMissed(messages []parallelworks.ChatMessage, images bool) []acp.
 	}
 	var attached []acp.ContentBlock
 	seen := 0
-	// missedText is content's text, with a note where each image was.
-	missedText := func(content any) string {
-		return contentText(withImageNotes(content, func(url string) string {
-			seen++
-			if images && seen > older {
-				if image, ok := imageFromURL(url); ok {
-					attached = append(attached, acp.TextBlock(systemReminder(fmt.Sprintf("Image %d of the conversation above:", seen))), acp.ImageBlock(base64.StdEncoding.EncodeToString(image.Data), image.Mime))
-					return fmt.Sprintf("\n[Image %d, shown after this conversation.]\n", seen)
-				}
+	imageNote := func(url string) string {
+		seen++
+		if images && seen > older {
+			if image, ok := imageFromURL(url); ok {
+				attached = append(attached, acp.TextBlock(systemReminder(fmt.Sprintf("Image %d of the conversation above:", seen))), acp.ImageBlock(base64.StdEncoding.EncodeToString(image.Data), image.Mime))
+				return fmt.Sprintf("\n[Image %d, shown after this conversation.]\n", seen)
 			}
-			return "\n" + antigravityMissedImage + "\n"
-		}))
+		}
+		return "\n" + antigravityMissedImage + "\n"
+	}
+	// missedText is content's text, capped, with a note where each image was, which the cap leaves in: without it an image shown after the conversation would belong to no message.
+	missedText := func(content any) string {
+		if !hasImagePart(content) {
+			return capMissed(contentText(content))
+		}
+		var text strings.Builder
+		room, left := antigravityMissedLimit, 0
+		forEachChatContentPart(content, func(part string) {
+			kept := textutil.TruncateBytes(part, room)
+			room -= len(kept)
+			left += len(part) - len(kept)
+			text.WriteString(kept)
+		}, func(url string) { text.WriteString(imageNote(url)) })
+		return escapeMissedTags(text.String() + missedLeftOut(left))
 	}
 	var b strings.Builder
 	for _, message := range messages {
 		switch message.Role {
 		case "user":
-			fmt.Fprintf(&b, "<user>\n%s\n</user>\n", capMissed(missedText(message.Content)))
+			fmt.Fprintf(&b, "<user>\n%s\n</user>\n", missedText(message.Content))
 		case "assistant":
 			b.WriteString("<assistant>\n")
 			if text := strings.TrimSpace(missedText(message.Content)); text != "" {
-				b.WriteString(capMissed(text) + "\n")
+				b.WriteString(text + "\n")
 			}
 			for _, call := range message.ToolCalls {
 				id := ""
@@ -120,7 +132,7 @@ func antigravityMissed(messages []parallelworks.ChatMessage, images bool) []acp.
 			if message.ToolCallID != nil {
 				id = *message.ToolCallID
 			}
-			fmt.Fprintf(&b, "<tool_result id=%q>\n%s\n</tool_result>\n", escapeMissedTags(id), capMissed(missedText(message.Content)))
+			fmt.Fprintf(&b, "<tool_result id=%q>\n%s\n</tool_result>\n", escapeMissedTags(id), missedText(message.Content))
 		}
 	}
 	if b.Len() == 0 {
@@ -136,10 +148,14 @@ var antigravityMissedTag = regexp.MustCompile(`(?i)<(\s*/?\s*)(conversation|user
 
 func capMissed(text string) string {
 	kept := textutil.TruncateBytes(text, antigravityMissedLimit)
-	if len(kept) < len(text) {
-		kept += fmt.Sprintf("\n[%d more bytes left out]", len(text)-len(kept))
+	return escapeMissedTags(kept + missedLeftOut(len(text)-len(kept)))
+}
+
+func missedLeftOut(bytes int) string {
+	if bytes == 0 {
+		return ""
 	}
-	return escapeMissedTags(kept)
+	return fmt.Sprintf("\n[%d more bytes left out]", bytes)
 }
 
 func escapeMissedTags(text string) string {

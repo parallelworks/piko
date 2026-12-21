@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/parallelworks/piko/internal/antigravity"
 	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/serverapi"
 )
@@ -30,6 +31,15 @@ func (a *Agent) setAntigravityContextWindow(model string, window int64) {
 	a.modelMetadataMu.Lock()
 	defer a.modelMetadataMu.Unlock()
 	a.recordContextWindowLocked(model, window)
+}
+
+// seedAntigravityContextWindow fills an unknown Antigravity model's window from what agy reported before, so a long conversation isn't compacted to fit the default one.
+func (a *Agent) seedAntigravityContextWindow() {
+	model := a.Model()
+	if !runsOnAntigravity(model) || a.platformContextWindow() > 0 {
+		return
+	}
+	a.setAntigravityContextWindow(model, antigravity.CachedContextWindow(antigravityModelID(model)))
 }
 
 // recordContextWindowLocked records the window an external agent reports for model.

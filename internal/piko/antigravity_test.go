@@ -326,6 +326,44 @@ func TestAntigravityDaemonRestartResumesTheConversation(t *testing.T) {
 	}
 }
 
+func TestAntigravityLongConversationIsntCompactedAfterADaemonRestart(t *testing.T) {
+	log := installAgyTestBinary(t, fakeagy.Script{})
+	rig := newClientTestRig(t)
+	ls := newAntigravitySession(t, rig, "accept-edits")
+	id := ls.id
+	runAntigravityTurn(t, ls, "first")
+	// More than an unknown window's threshold, within the 500,000 tokens the fake reports.
+	for _, message := range dropLeadingSystem(compactTestMessages(strings.Repeat("accepted-history-marker ", 1_500), 14)) {
+		ls.agent.appendMessage(message)
+	}
+	runAntigravityTurn(t, ls, "second")
+	want := ls.agent.compactThreshold()
+	rig.server.shutdownAll("other")
+	s := newAppServer(t.Context(), rig.sdk, "test")
+	defer s.shutdownAll("other")
+	resumed, err := s.createSession(id, serverapi.CreateSessionRequest{Workspace: rig.ws}, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if live := resumed.agent.usage.LiveContextTokens(); live <= DefaultCompactThreshold {
+		t.Fatalf("the conversation takes %d tokens, too few to compact in an unknown window", live)
+	}
+	if got := resumed.agent.compactThreshold(); got != want {
+		t.Errorf("the resumed session compacts at %d tokens, want %d", got, want)
+	}
+	runAntigravityTurn(t, resumed, "third")
+	prompts := agyTurnPrompts(agyLog(t, log))
+	if last := prompts[len(prompts)-1]; resumed.agent.Compacted() || last.Prompt != "third" || last.Session != prompts[len(prompts)-2].Session {
+		t.Fatalf("compacted = %v, the last prompt is %d bytes in %s", resumed.agent.Compacted(), len(last.Prompt), last.Session)
+	}
+	// A session that comes to the model from another one knows its window too.
+	other := NewAgent(AgentConfig{Model: "o:p/m"})
+	other.SetModel(antigravityTestModel)
+	if got := other.compactThreshold(); got != want {
+		t.Errorf("a session switched to the model compacts at %d tokens, want %d", got, want)
+	}
+}
+
 func TestAntigravitySignedOutAsksToSignIn(t *testing.T) {
 	installAgyTestBinary(t, fakeagy.Script{})
 	t.Setenv(fakeagy.SignedOutEnv, "1")
@@ -918,6 +956,16 @@ func TestAntigravityMissedCapsLongParts(t *testing.T) {
 	text := antigravityMissed([]parallelworks.ChatMessage{{Role: "tool", Content: strings.Repeat("x", antigravityMissedLimit+10), ToolCallID: new("c1")}}, true)[0].Text.Text
 	if !strings.Contains(text, "[10 more bytes left out]") || !strings.Contains(text, `<tool_result id="c1">`) {
 		t.Fatalf("missed text is %d bytes", len(text))
+	}
+}
+
+func TestAntigravityMissedKeepsTheNotesOfALongPartsImages(t *testing.T) {
+	image := imagePart("image/png", []byte("png"))
+	text := antigravityMissed([]parallelworks.ChatMessage{{Role: "tool", ToolCallID: new("c1"), Content: []contentPart{
+		{Type: "text", Text: strings.Repeat("x", antigravityMissedLimit+10)}, image, {Type: "text", Text: "caption"}, image,
+	}}}, true)[0].Text.Text
+	if want := "x\n[Image 1, shown after this conversation.]\n\n[Image 2, shown after this conversation.]\n\n[17 more bytes left out]\n</tool_result>"; !strings.Contains(text, want) {
+		t.Fatalf("the long result ends %q", text[antigravityMissedLimit:])
 	}
 }
 
@@ -1927,6 +1975,20 @@ func TestAntigravityCommandSignedOutAsksToSignInToAntigravity(t *testing.T) {
 	_, err := ls.agent.HandleSlashCommand(t.Context(), "recap", "")
 	if found, ok := errors.AsType[*problem.Problem](mapSessionErr(err)); !ok || found.Code != problems.AntigravitySignInRequired.Code {
 		t.Fatalf("err = %v, want Antigravity's sign-in problem", err)
+	}
+}
+
+func TestAntigravityCommandWithoutAgyAsksToInstallIt(t *testing.T) {
+	installAgyTestBinary(t, fakeagy.Script{})
+	ls := newAntigravitySession(t, newClientTestRig(t), "accept-edits")
+	runAntigravityTurn(t, ls, "first")
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	for _, command := range []string{"recap", "usage"} {
+		_, err := ls.agent.HandleSlashCommand(t.Context(), command, "")
+		if found, ok := errors.AsType[*problem.Problem](mapSessionErr(err)); !ok || found.Code != problems.AntigravityNotInstalled.Code {
+			t.Errorf("/%s: err = %v, want the not-installed problem", command, err)
+		}
 	}
 }
 
