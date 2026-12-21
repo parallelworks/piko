@@ -88,6 +88,9 @@ func (iso *worktreeIsolation) refuseShell(command string, overrides map[string]s
 		return fmt.Sprintf("the command would run in the main checkout %s, and this session works in the worktree at %s. Run it in the worktree, or leave the worktree with ExitWorktree first.", workdir, iso.root)
 	}
 	read := shellscan.Read(command, workdir, overrides)
+	if read.UnreadConfig {
+		return fmt.Sprintf("piko can't verify that this command keeps git inside the worktree at %s, as git may take its working tree from a repository's config: %s.", iso.root, read.Opaque)
+	}
 	if read.Opaque != "" {
 		return fmt.Sprintf("piko can't verify that this command keeps git inside the worktree at %s: %s. Split it into plain, separate commands whose names and git options are spelled out, run from the worktree.", iso.root, read.Opaque)
 	}

@@ -14,6 +14,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitguard"
+	"github.com/parallelworks/piko/internal/gitrepo"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/regularfile"
 	"github.com/parallelworks/piko/internal/textutil"
@@ -75,7 +76,7 @@ func workspaceRepositoryPrograms(workspace string) []repositoryProgram {
 		}
 		seen[next.GitDir] = true
 		out = append(out, repositoryProgramsOf(next)...)
-		subs, ok := gitguard.ModuleRepositories(gitguard.CommonDir(next.GitDir))
+		subs, ok := gitguard.ModuleRepositories(gitrepo.CommonDir(next.GitDir))
 		if !ok {
 			out = append(out, repositoryProgram{File: next.GitDir, Problem: "has more submodules than piko reads"})
 			continue
@@ -88,7 +89,7 @@ func workspaceRepositoryPrograms(workspace string) []repositoryProgram {
 
 // repositoryProgramsOf are what one repository's config files and hooks name.
 func repositoryProgramsOf(repo gitguard.Repository) []repositoryProgram {
-	common := gitguard.CommonDir(repo.GitDir)
+	common := gitrepo.CommonDir(repo.GitDir)
 	hookDirs := []string(nil)
 	files := []string{filepath.Join(common, "config"), filepath.Join(repo.GitDir, "config.worktree")}
 	var out []repositoryProgram
@@ -103,7 +104,7 @@ func repositoryProgramsOf(repo gitguard.Repository) []repositoryProgram {
 			break
 		}
 		read[file] = true
-		entries, complete := gitguard.ConfigEntries(file)
+		entries, complete := gitrepo.ConfigEntries(file)
 		if !complete {
 			out = append(out, repositoryProgram{File: file, Problem: "is larger than piko reads"})
 			continue

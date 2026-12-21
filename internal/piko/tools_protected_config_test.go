@@ -1187,6 +1187,9 @@ func TestConfigGuardReadsCommandStructure(t *testing.T) {
 		"a=(.mcp .json); echo x > ${a[0]}${a[1]}":   true,
 		`files=(a.go b.go); gofmt -l "${files[@]}"`: false,
 		"a[1]=x": true,
+		// A script read in more places than piko reads names no paths its first reading misses.
+		"A0=1 sh -c 'ls'; A1=1 sh -c 'ls'; A2=1 sh -c 'ls'; A3=1 sh -c 'ls'; B=1 sh -c 'ls'":                                       false,
+		"cd a && sh -c 'make'; cd ../b && sh -c 'make'; cd ../c && sh -c 'make'; cd ../d && sh -c 'make'; cd ../e && sh -c 'make'": false,
 	} {
 		if got := namesProtectedConfig(command, ws, ws, nil) != ""; got != want {
 			t.Errorf("namesProtectedConfig(%q) names config = %v, want %v", command, got, want)

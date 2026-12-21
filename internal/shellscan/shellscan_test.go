@@ -2,12 +2,19 @@ package shellscan
 
 import (
 	"fmt"
+	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/gitrepo"
 )
 
 // isolate keeps what Read takes from the process environment out of the result: the git variables a call would inherit, CDPATH, OLDPWD and the home a bare cd goes to.
@@ -52,10 +59,42 @@ func TestReadFollowsDirectories(t *testing.T) {
 	}
 }
 
-// Past a word's brace or parameter cap, Read leaves the command unchecked rather than expanding it.
+// Past a word's brace or parameter cap, Read leaves the command unchecked rather than expanding it. One whose own reading a cap stops partway, which could leave a git call unread, reads as opaque when its text says git. A script, or a context to read one in, that a cap leaves unread names no paths the command's own reading misses; it makes the command opaque, for a reason of its own, only when its own text says git or may move what it runs elsewhere.
 func TestReadCapsWords(t *testing.T) {
 	isolate(t)
 	wd := t.TempDir()
+	var scripts strings.Builder
+	for i := range maxShellSources {
+		fmt.Fprintf(&scripts, "sh -c 'true %d'; ", i)
+	}
+	var contexts strings.Builder
+	for i := range maxSourceContexts {
+		fmt.Fprintf(&contexts, "A%d=1 sh -c 'git status'; ", i)
+	}
+	x := "x=" + strings.Repeat("a", maxVarBytes) + "; "
+	word := strings.Repeat("$x", MaxWordParams)
+	// padded spends the command's own budget on prefix assignments of calls that aren't git.
+	padded := func(tail string) string {
+		return x + strings.Repeat("A="+word+" true; ", maxExpandedBytes/(len(word)/2*maxVarBytes)) + tail
+	}
+	// spending holds a script that spends more than a quarter of maxContextBytes, so four contexts run past it.
+	spending := func(tail string) string {
+		var s strings.Builder
+		s.WriteString(x + "s='" + strings.Repeat("y="+word+"; ", maxContextBytes/4/(MaxWordParams*maxVarBytes)+1) + tail + "'; ")
+		for i := range maxSourceContexts {
+			fmt.Fprintf(&s, `A%d=1 sh -c "$s"; `, i)
+		}
+		return s.String()
+	}
+	// spendingCalls is spending with the words in a call, whose first reading, with x as the command leaves it, is complete.
+	spendingCalls := func(tail string) string {
+		var s strings.Builder
+		s.WriteString(x + "s=': " + strings.Repeat(word+" ", maxContextBytes/4/(MaxWordParams*maxVarBytes)+1) + "; " + tail + "'; ")
+		for i := range maxSourceContexts {
+			fmt.Fprintf(&s, `A%d=1 sh -c "$s"; `, i)
+		}
+		return s.String()
+	}
 	for _, c := range []struct {
 		command  string
 		complete bool
@@ -66,20 +105,344 @@ func TestReadCapsWords(t *testing.T) {
 		{"echo " + strings.Repeat("$HOME", MaxWordParams), true, ""},
 		{"echo " + strings.Repeat("$HOME", MaxWordParams+1), false, ""},
 		{`git -C "$(pwd)" log`, true, "an option git reads before its subcommand is only known when the command runs"},
+		// Words past maxPathFields, or past maxExpandedBytes, stop the reading.
+		{"a={1..5000}; git -C .. status", false, "it is longer than piko reads"},
+		{"a={1..5000}; ls ..", false, ""},
+		{padded("git -C .. status"), false, "it is longer than piko reads"},
+		{padded("ls .."), false, ""},
+		// Scripts past maxShellSources, which the reading every script gets leaves out too.
+		{scripts.String() + "sh -c 'git -C .. status'", false, "it hands shells more scripts than the 16 piko reads"},
+		{scripts.String() + "env GIT_DIR=../.git sh -c \"sh -c 'git status'\"", false, "it hands shells more scripts than the 16 piko reads"},
+		{scripts.String() + "sh -c 'cd .. && make'", false, "it hands shells more scripts than the 16 piko reads"},
+		{scripts.String() + "s=gi; sh -c \"${s}t -C .. status\"", false, "it hands shells more scripts than the 16 piko reads"},
+		{scripts.String() + "sh -c 'ls ..'", false, ""},
+		{"git status; " + strings.ReplaceAll(scripts.String(), "true", "npm test --prefix p"), false, ""},
+		// A script's contexts past maxSourceContexts.
+		{contexts.String() + "export GIT_DIR=../.git; sh -c 'git status'; GIT_DIR=/tmp/x", true, "it runs one script in more places than piko reads"},
+		{contexts.String() + "env GIT_DIR=../.git sh -c 'git status'", true, "it runs one script in more places than piko reads"},
+		{strings.ReplaceAll(contexts.String(), "git status", "cd ../.. && make") + "B=1 sh -c 'cd ../.. && make'", true, "it runs one script in more places than piko reads"},
+		{strings.ReplaceAll(contexts.String(), "git status", "ls") + "B=1 sh -c 'ls'", true, ""},
+		{"mkdir -p a b c d e && cd a && sh -c 'make'; cd ../b && sh -c 'make'; cd ../c && sh -c 'make'; cd ../d && sh -c 'make'; cd ../e && sh -c 'make'; cd .. && git status", true, ""},
+		// Contexts past what their readings may expand to, all together.
+		{spending("git status"), false, "its scripts expand to more than piko reads where they run"},
+		{spending("true"), false, ""},
+		{spendingCalls("git status"), true, "its scripts expand to more than piko reads where they run"},
+		{spendingCalls("true"), true, ""},
 	} {
 		got := Read(c.command, wd, nil)
 		if got.Complete != c.complete || got.Opaque != c.opaque {
 			t.Errorf("Read(%.40q): complete %v, opaque %q; want %v, %q", c.command, got.Complete, got.Opaque, c.complete, c.opaque)
 		}
 	}
+	// A directory a script moves to in a context counts however the reading ends.
+	if got := Read(`D=.. sh -c 'cd "$D" && ls'; D=.; `+scripts.String(), wd, nil); !slices.Contains(got.Dirs, filepath.Dir(wd)) {
+		t.Errorf("a context's cd before the reading stops at maxShellSources: dirs %q, want %s among them", got.Dirs, filepath.Dir(wd))
+	}
+}
+
+func TestMentionsGit(t *testing.T) {
+	for text, want := range map[string]bool{
+		"git status": true, "cd a && git log": true, "/usr/bin/git -C a status": true, "sh -c 'git status'": true,
+		"gitk": false, "legit": false, "git-lfs pull": false, "ls .git": false, "GIT_DIR=x make": false, "": false,
+	} {
+		if got := MentionsGit(text); got != want {
+			t.Errorf("MentionsGit(%q) = %v, want %v", text, got, want)
+		}
+	}
+}
+
+// allocated is what f allocates.
+func allocated(f func()) uint64 {
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	f()
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc
+}
+
+// cost runs f runs times, and returns the shortest time a run took and what the first allocated. Taken in the same test as the cost it is compared with, the shortest of a few runs measures the work more than how busy the machine is.
+func cost(runs int, f func()) (time.Duration, uint64) {
+	best, first := time.Duration(math.MaxInt64), uint64(0)
+	for i := range runs {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		start := time.Now()
+		f()
+		took := time.Since(start)
+		runtime.ReadMemStats(&after)
+		if i == 0 {
+			first = after.TotalAlloc - before.TotalAlloc
+		}
+		best = min(best, took)
+	}
+	return best, first
+}
+
+// costSlack is what a reading takes that doesn't grow with its work, which a cost bound allows on top of its multiple.
+const costSlack = 20 * time.Millisecond
+
+// boundCost fails t when all, the shortest of two runs, takes more than times what one, the shortest of three, does, plus costSlack, and returns what all's first run allocated.
+func boundCost(t *testing.T, name string, times int, one, all func()) uint64 {
+	t.Helper()
+	base, _ := cost(3, one)
+	took, alloc := cost(2, all)
+	t.Logf("%s: %s, %.1f times the %s one call takes, allocating %d KiB", name, took, float64(took)/float64(base), base, alloc>>10)
+	if took > time.Duration(times)*base+costSlack {
+		t.Errorf("%s took %s, more than %d times the %s one call takes", name, took, times, base)
+	}
+	return alloc
+}
+
+// The readings of scripts in their calls' contexts share one budget, so a command handing many scripts several contexts each costs about what handing one script one context does.
+func TestReadContextsAreBounded(t *testing.T) {
+	isolate(t)
+	wd := t.TempDir()
+	x := "x=" + strings.Repeat("a", maxVarBytes) + "; "
+	word := strings.Repeat("$x", MaxWordParams)
+	// short(n, m) hands n scripts m contexts each, their text in a variable, 9 KB for 15 and 4; long(n, m) writes the scripts' text out, 470 KB for 15 and 4.
+	short := func(scripts, contexts int) string {
+		var b strings.Builder
+		b.WriteString(x + "s=': " + strings.Repeat(word+" ", 30) + "'; ")
+		for i := range scripts {
+			for j := range contexts {
+				fmt.Fprintf(&b, `A%d=1 sh -c "$s #%d"; `, j, i)
+			}
+		}
+		b.WriteString(`x=""`)
+		return b.String()
+	}
+	long := func(scripts, contexts int) string {
+		var b strings.Builder
+		b.WriteString(x)
+		for i := range scripts {
+			for j := range contexts {
+				fmt.Fprintf(&b, "A%d=1 sh -c ': %s#%d'; ", j, strings.Repeat(word+" ", 60), i)
+			}
+		}
+		b.WriteString(`x=""`)
+		return b.String()
+	}
+	for _, c := range []struct{ name, one, all string }{
+		{"a 9 KB command handing 15 scripts 4 contexts each", short(1, 1), short(15, maxSourceContexts)},
+		{"a 470 KB command handing 15 scripts 4 contexts each", long(1, 1), long(15, maxSourceContexts)},
+	} {
+		// One context runs past the budget all of them share, so the rest add little: reading them all costs 2 to 7 times what one does, against about 60 times when each is read against a budget of its own.
+		alloc := boundCost(t, c.name, 15, func() { Read(c.one, wd, nil) }, func() { Read(c.all, wd, nil) })
+		if alloc > 512<<20 {
+			t.Errorf("%s allocated %d MiB", c.name, alloc>>20)
+		}
+	}
+}
+
+// A repository's config is read once for all the git calls that find it, and a path git is pointed at is followed through links one part at a time, from the real path the parts before it led to.
+func TestReadGitPathsAreBounded(t *testing.T) {
+	isolate(t)
+	wd := fspath.Canonicalize(t.TempDir())
+	// r's config and config.worktree are just under gitrepo.MaxConfigBytes.
+	gitRepository(t, filepath.Join(wd, "r", ".git"))
+	config := "[core]\n" + strings.Repeat("\tx = "+strings.Repeat("y", 60)+"\n", (1<<20-100)/66)
+	for _, name := range []string{"config", "config.worktree"} {
+		if err := os.WriteFile(filepath.Join(wd, "r", ".git", name), []byte(config), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var configured strings.Builder
+	for i := range 300 {
+		if err := os.MkdirAll(filepath.Join(wd, "r", strconv.Itoa(i)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(&configured, "git -C r/%d status; ", i)
+	}
+	// Run 80 folders deep, so the system's temporary folder adds little to the depth on any system, GIT_INDEX_FILE values that climb with .. as long as git takes, a different one for each call. Reading each part through the whole path again costs more than a gigabyte here.
+	deep := filepath.Join(wd, strings.Repeat("d/", 80))
+	if err := os.MkdirAll(deep, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var climbing strings.Builder
+	for i := range 16 {
+		fmt.Fprintf(&climbing, "GIT_INDEX_FILE=%si%02d git status; ", strings.Repeat("a/../", (maxGitPathBytes-3)/5), i)
+	}
+	// w's config sets core.worktree 16 times, each climbing with .. through a folder that exists, as long as git takes.
+	gitRepository(t, filepath.Join(wd, "w", ".git"))
+	if err := os.MkdirAll(filepath.Join(wd, "w", ".git", "a"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var walked, worktrees strings.Builder
+	walked.WriteString("[core]\n")
+	for i := range 16 {
+		fmt.Fprintf(&walked, "\tworktree = %st%d\n", strings.Repeat("a/../", (maxGitPathBytes-4)/5), i)
+	}
+	if err := os.WriteFile(filepath.Join(wd, "w", ".git", "config"), []byte(walked.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 300 {
+		if err := os.MkdirAll(filepath.Join(wd, "w", strconv.Itoa(i)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(&worktrees, "git -C w/%d status; ", i)
+	}
+	// A repository's configs, and its core.worktree values, are read once for 300 git calls, which cost 1 to 5 times what one call does; read for each call, they cost 60 to 300 times as much.
+	for _, c := range []struct{ name, one, all string }{
+		{"300 git calls in a repository with a 1 MB config", "git -C r/0 status", configured.String()},
+		{"300 git calls in a repository whose core.worktree values climb with .. 4 KB long", "git -C w/0 status", worktrees.String()},
+	} {
+		alloc := boundCost(t, c.name, 15, func() { Read(c.one, wd, nil) }, func() { Read(c.all, wd, nil) })
+		if alloc > 256<<20 {
+			t.Errorf("%s allocated %d MiB", c.name, alloc>>20)
+		}
+	}
+	// Each of these values is read on its own, so what bounds them is what following each part costs, which reading each part through the whole path again would take past this allocation.
+	for _, c := range []struct{ name, command string }{
+		{"GIT_INDEX_FILE values climbing with .. 4 KB long", climbing.String()},
+		{"a GIT_INDEX_FILE value climbing with .. 50 KB long", "GIT_INDEX_FILE=" + strings.Repeat("a/../", 10000) + "i git status"},
+	} {
+		if alloc := allocated(func() { Read(c.command, deep, nil) }); alloc > 256<<20 {
+			t.Errorf("%s allocated %d MiB", c.name, alloc>>20)
+		}
+	}
+}
+
+// git can't use a path longer than maxGitPathBytes, and the reading follows at most maxWalkedParts parts of the paths one command points git at, so a git call given more is opaque.
+func TestReadCapsGitPaths(t *testing.T) {
+	isolate(t)
+	wd := fspath.Canonicalize(t.TempDir())
+	gitRepository(t, filepath.Join(wd, ".git"))
+	long := strings.Repeat("a/../", maxGitPathBytes/5) + "ii"
+	// Each call's GIT_INDEX_FILE is followed from wd, the working tree's root, alone.
+	climb := strings.Repeat("a/../", maxGitPathBytes/5-2)
+	calls := func(from, to int) string {
+		var b strings.Builder
+		for i := from; i < to; i++ {
+			fmt.Fprintf(&b, "GIT_INDEX_FILE=%s%d git status; ", climb, i)
+		}
+		return b.String()
+	}
+	within := maxWalkedParts / (strings.Count(climb, "/") + 1)
+	for _, c := range []struct{ command, opaque string }{
+		{"GIT_INDEX_FILE=" + long + " git status", "a path it points git at is longer than piko reads"},
+		{"git -C " + long + " status", "a path it points git at is longer than piko reads"},
+		{"git --git-dir=" + long + " status", "a path it points git at is longer than piko reads"},
+		{"GIT_COMMON_DIR=" + long + " git status", "a path it points git at is longer than piko reads"},
+		{"GIT_INDEX_FILE=" + long[:maxGitPathBytes] + " git status", ""},
+		{calls(0, within), ""},
+		{calls(0, within+1), "the paths it points git at are longer than piko reads"},
+		// A path followed once is read again for free.
+		{calls(0, within) + calls(0, within), ""},
+	} {
+		if got := Read(c.command, wd, nil); got.Opaque != c.opaque {
+			t.Errorf("Read(%.60q): opaque %q, want %q", c.command, got.Opaque, c.opaque)
+		}
+	}
+	t.Setenv("GIT_DIR", long)
+	if got := Read("git status", wd, nil); got.Opaque != "a path it points git at is longer than piko reads" {
+		t.Errorf("an inherited GIT_DIR %d bytes long: opaque %q", len(long), got.Opaque)
+	}
+}
+
+// A repository's config is read once for all the git calls that find it, and streamed, so 200 git calls in a repository with a 4 MiB config cost a few times what one does, and none of the config stays in memory.
+func TestReadLongConfigIsBounded(t *testing.T) {
+	isolate(t)
+	wd := fspath.Canonicalize(t.TempDir())
+	gitRepository(t, filepath.Join(wd, "r", ".git"))
+	var config strings.Builder
+	for i := 0; config.Len() < 4<<20; i++ {
+		fmt.Fprintf(&config, "[branch \"feature/%08d-xxxxxxxxxx\"]\n\tremote = origin\n\tmerge = refs/heads/feature/%08d\n", i, i)
+	}
+	config.WriteString("[core]\n\tworktree = " + wd + "/tree\n")
+	if err := os.WriteFile(filepath.Join(wd, "r", ".git", "config"), []byte(config.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var calls strings.Builder
+	for i := range 200 {
+		if err := os.MkdirAll(filepath.Join(wd, "r", strconv.Itoa(i)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(&calls, "git -C r/%d status; ", i)
+	}
+	// Reading the config for each call would read it 32 times before maxCommandConfigBytes stops it, at about 30 times what one call costs.
+	var read Reading
+	alloc := boundCost(t, "200 git calls in a repository with a 4 MiB config", 10, func() { Read("git -C r/0 status", wd, nil) }, func() { read = Read(calls.String(), wd, nil) })
+	// The calls take about 5 MiB, to which holding the config would add another 4.
+	if alloc > 8<<20 {
+		t.Errorf("200 git calls in a repository with a 4 MiB config allocated %d MiB", alloc>>20)
+	}
+	if read.Opaque != "" || !slices.Contains(read.GitDirs, filepath.Join(wd, "tree")) {
+		t.Errorf("opaque %q, git dirs %q; want %s among them", read.Opaque, read.GitDirs, filepath.Join(wd, "tree"))
+	}
+}
+
+// git reads a repository's whole config for its core.worktree, so piko reads one longer than gitrepo.MaxConfigBytes for it too, a line at a time, and a git call that uses a repository whose config is longer than gitrepo.MaxWorkTreeConfigBytes is opaque, naming the config.
+func TestReadLongConfigs(t *testing.T) {
+	isolate(t)
+	wd := fspath.Canonicalize(t.TempDir())
+	tree := fspath.Canonicalize(t.TempDir())
+	gitRepository(t, filepath.Join(wd, "n", ".git"))
+	config := "[x]\n" + strings.Repeat("\ty = "+strings.Repeat("z", 60)+"\n", gitrepo.MaxConfigBytes/66+1) + "[core]\n\tworktree = " + tree + "\n"
+	if err := os.WriteFile(filepath.Join(wd, "n", ".git", "config"), []byte(config), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitRepository(t, filepath.Join(wd, "h", ".git"))
+	huge := filepath.Join(wd, "h", ".git", "config")
+	if err := os.WriteFile(huge, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(huge, gitrepo.MaxWorkTreeConfigBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range []string{"git -C %s status", "git -C %s checkout -- .", "cd %s && git status", "GIT_DIR=%s/.git git status"} {
+		if got := Read(fmt.Sprintf(command, "n"), wd, nil); got.Opaque != "" || !slices.Contains(got.GitDirs, tree) {
+			t.Errorf("Read(%q): opaque %q, git dirs %q; want %s among them", fmt.Sprintf(command, "n"), got.Opaque, got.GitDirs, tree)
+		}
+		if got := Read(fmt.Sprintf(command, "h"), wd, nil); got.Opaque != huge+" is longer than piko reads" || !got.UnreadConfig {
+			t.Errorf("Read(%q): opaque %q, unread config %v", fmt.Sprintf(command, "h"), got.Opaque, got.UnreadConfig)
+		}
+	}
+	if got := Read("git status", wd, nil); got.Opaque != "" {
+		t.Errorf("a git call that doesn't use either repository: opaque %q", got.Opaque)
+	}
 }
 
 func TestReadGitCalls(t *testing.T) {
 	isolate(t)
-	wd := t.TempDir()
+	// git reads the real path, so wd is spelled as it resolves.
+	wd := fspath.Canonicalize(t.TempDir())
 	t.Setenv("V", "x")
 	at := func(p ...string) string { return filepath.Join(append([]string{wd}, p...)...) }
+	// git finds its repository, and its working tree's root, at the nearest .git it takes for one: here wd, whatever lies above the temporary folder.
+	gitRepository(t, at(".git"))
+	// wt is a linked worktree's checkout, whose .git is a file.
+	if err := os.MkdirAll(at("wt", "a"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(at("wt", ".git"), []byte("gitdir: "+at(".git", "worktrees", "wt")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// git passes over a .git folder it doesn't take for a repository: an empty one, and one whose objects it can't search.
+	for _, dir := range []string{at("e", ".git"), at("e", "f"), at("n", ".git", "refs"), at("n", "f")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(at("n", ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(at("n", ".git", "objects"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// link leads into another repository, whose root git finds from where the link leads.
+	other := fspath.Canonicalize(t.TempDir())
+	gitRepository(t, filepath.Join(other, ".git"))
+	if err := os.MkdirAll(filepath.Join(other, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	symlink(t, filepath.Join(other, "sub"), at("link"))
+	// While it looks for its repository, git finds objects and refs in the GIT_COMMON_DIR c, read from where it starts.
+	gitRepository(t, at("sub", "c"))
+	gitRepository(t, filepath.Join(other, "sub", "c"))
 	common, template := at("common"), at("template")
+	pointed := GitCall{Dir: at("sub"), GitDir: at("sub", ".g"), WorkTree: at("sub", "tree"), Cwd: at("sub"), Sub: "status"}
+	pointedDirs := []string{at("sub"), at(".g"), at("tree"), at("sub", ".g"), at("sub", "tree")}
+	commonCall := GitCall{Dir: at("sub"), CommonDirs: []string{at("sub", "c"), at("c")}, Cwd: at("sub"), Sub: "status"}
 	for _, c := range []struct {
 		command   string
 		overrides map[string]string
@@ -88,10 +451,30 @@ func TestReadGitCalls(t *testing.T) {
 		dirs []string
 	}{
 		{"git -C sub --git-dir=.g log -1", nil, GitCall{Dir: at("sub"), GitDir: at("sub", ".g"), Cwd: at("sub"), Sub: "log", Args: []string{"-1"}}, []string{at("sub"), at("sub", ".g")}},
-		{"GIT_DIR=.g GIT_WORK_TREE=tree git -C sub status", nil, GitCall{Dir: at("sub"), GitDir: at("sub", ".g"), WorkTree: at("sub", "tree"), Cwd: at("sub"), Sub: "status"}, nil},
+		// git reads GIT_DIR and GIT_WORK_TREE from the -C directory; they are read from where the command runs too.
+		{"GIT_DIR=.g GIT_WORK_TREE=tree git -C sub status", nil, pointed, pointedDirs},
+		{"env GIT_DIR=.g GIT_WORK_TREE=tree git -C sub status", nil, pointed, pointedDirs},
+		{"git -C sub status", map[string]string{"GIT_DIR": ".g", "GIT_WORK_TREE": "tree"}, pointed, pointedDirs},
+		// git reads GIT_COMMON_DIR from the -C directory, and from its working tree's root once it moves there.
+		{"GIT_COMMON_DIR=c git -C sub status", nil, commonCall, []string{at("sub"), at("sub", "c"), at("c")}},
+		{"git -C sub status", map[string]string{"GIT_COMMON_DIR": "c"}, commonCall, []string{at("sub"), at("sub", "c"), at("c")}},
+		// Pointed at a repository with no working tree, git takes the -C directory for its working tree's root.
+		{"GIT_DIR=.g GIT_COMMON_DIR=c git -C sub status", nil, GitCall{Dir: at("sub"), GitDir: at("sub", ".g"), CommonDirs: []string{at("sub", "c")}, Cwd: at("sub"), Sub: "status"}, []string{at("sub"), at(".g"), at("sub", ".g"), at("sub", "c")}},
+		{"GIT_WORK_TREE=tree GIT_COMMON_DIR=c git -C sub status", nil, GitCall{Dir: at("sub"), WorkTree: at("sub", "tree"), CommonDirs: []string{at("sub", "c"), at("sub", "tree", "c")}, Cwd: at("sub"), Sub: "status"}, []string{at("sub"), at("tree"), at("sub", "tree"), at("sub", "c"), at("sub", "tree", "c")}},
+		{"GIT_WORK_TREE=tree GIT_INDEX_FILE=idx git -C sub status", nil, GitCall{Dir: at("sub"), WorkTree: at("sub", "tree"), IndexFile: "idx", Cwd: at("sub"), Sub: "status"}, []string{at("sub"), at("tree"), at("sub", "tree"), at("sub", "idx"), at("sub", "tree", "idx")}},
+		// A linked worktree's .git file marks its working tree's root.
+		{"GIT_INDEX_FILE=idx git -C wt/a status", nil, GitCall{Dir: at("wt", "a"), IndexFile: "idx", Cwd: at("wt", "a"), Sub: "status"}, []string{at("wt", "a"), at("wt", "a", "idx"), at("wt", "idx")}},
+		{"GIT_INDEX_FILE=idx git -C e/f status", nil, GitCall{Dir: at("e", "f"), IndexFile: "idx", Cwd: at("e", "f"), Sub: "status"}, []string{at("e", "f"), at("e", "f", "idx"), at("idx")}},
+		// git passes over n's .git, but a command that makes its objects searchable makes git take it, so its root counts too.
+		{"GIT_INDEX_FILE=idx git -C n/f status", nil, GitCall{Dir: at("n", "f"), IndexFile: "idx", Cwd: at("n", "f"), Sub: "status"}, []string{at("n", "f"), at("n", "f", "idx"), at("n", "idx"), at("idx")}},
+		// git starts where the link leads.
+		{"GIT_COMMON_DIR=c git -C link status", nil, GitCall{Dir: at("link"), CommonDirs: []string{at("link", "c"), filepath.Join(other, "sub", "c"), filepath.Join(other, "c")}, Cwd: at("link"), Sub: "status"}, []string{at("link"), filepath.Join(other, "sub"), at("link", "c"), filepath.Join(other, "sub", "c"), filepath.Join(other, "c")}},
+		{"GIT_DIR=../.g git -C link status", nil, GitCall{Dir: at("link"), GitDir: at(".g"), Cwd: at("link"), Sub: "status"}, []string{at("link"), filepath.Join(filepath.Dir(wd), ".g"), filepath.Join(other, "sub"), at(".g"), filepath.Join(other, ".g")}},
+		{"GIT_DIR=link/../.g git status", nil, GitCall{GitDir: at(".g"), Cwd: wd, Sub: "status"}, []string{at(".g"), filepath.Join(other, ".g")}},
 		{"GIT_DIR=.g git log", nil, GitCall{GitDir: at(".g"), Cwd: wd, Sub: "log"}, []string{at(".g")}},
+		// --work-tree overrides GIT_WORK_TREE, which is read from where the command runs all the same.
 		{"GIT_WORK_TREE=other git --work-tree=w status", nil, GitCall{WorkTree: at("w"), Cwd: wd, Sub: "status"}, []string{at("w"), at("other")}},
-		{"git init repo", map[string]string{"GIT_COMMON_DIR": common, "GIT_INDEX_FILE": "idx", "GIT_TEMPLATE_DIR": template}, GitCall{CommonDir: common, IndexFile: "idx", Config: []string{"init.templatedir=" + template}, Cwd: wd, Sub: "init", Args: []string{"repo"}}, []string{}},
+		{"git init repo", map[string]string{"GIT_COMMON_DIR": common, "GIT_INDEX_FILE": "idx", "GIT_TEMPLATE_DIR": template}, GitCall{CommonDirs: []string{common}, IndexFile: "idx", Config: []string{"init.templatedir=" + template}, Cwd: wd, Sub: "init", Args: []string{"repo"}}, []string{common, at("idx")}},
 		{"git status", map[string]string{"GIT_DIR": ".g", "GIT_WORK_TREE": "tree"}, GitCall{GitDir: at(".g"), WorkTree: at("tree"), Cwd: wd, Sub: "status"}, []string{at(".g"), at("tree")}},
 		{"git -c core.pager=cat log", nil, GitCall{Config: []string{"core.pager=cat"}, Cwd: wd, Sub: "log"}, []string{}},
 		{"cd sub && git status", nil, GitCall{Cwd: at("sub"), Sub: "status"}, nil},
@@ -107,6 +490,179 @@ func TestReadGitCalls(t *testing.T) {
 		}
 		if c.dirs != nil && !slices.Equal(read.GitDirs, c.dirs) {
 			t.Errorf("Read(%q) git dirs %q, want %q", c.command, read.GitDirs, c.dirs)
+		}
+	}
+}
+
+// A script a call hands a shell is read as the command's variables stand once what comes before it is read, and again where its call runs, with the variables set there and the NAME=value words the call's prefix or a wrapper such as env gives it; a script it starts in turn takes that context on.
+func TestReadScriptsTakeTheirCallsVariables(t *testing.T) {
+	isolate(t)
+	wd := fspath.Canonicalize(t.TempDir())
+	at := func(p ...string) string { return filepath.Join(append([]string{wd}, p...)...) }
+	up := func(p string) string { return filepath.Join(filepath.Dir(wd), p) }
+	for _, c := range []struct {
+		command string
+		dirs    []string
+	}{
+		{"env GIT_DIR=../.g sh -c 'git -C sub status'", []string{up(".g"), at(".g"), at("sub")}},
+		{"nice env GIT_WORK_TREE=../t bash -c 'git -C sub status'", []string{up("t"), at("sub"), at("t")}},
+		{"GIT_DIR=a sh -c 'git status'; GIT_DIR=b true", []string{at("a"), at("b")}},
+		{"env GIT_DIR=a sh -c 'true'; sh -c 'git -C sub status'", []string{at("sub")}},
+		{"sh -c 'export GIT_DIR=x; sh -c \"git status\"'", []string{at("x")}},
+		{"env GIT_DIR=x sh -c \"sh -c 'git status'\"", []string{at("x")}},
+		{"export GIT_DIR=x; sh -c 'git status'; GIT_DIR=y", []string{at("x"), at("y")}},
+		{"cd sub && GIT_DIR=../x sh -c 'git status' && cd ..", []string{up("x"), at("x")}},
+	} {
+		read := Read(c.command, wd, nil)
+		if dirs := slices.Compact(slices.Sorted(slices.Values(read.GitDirs))); len(read.GitCalls) == 0 || !slices.Equal(dirs, slices.Sorted(slices.Values(c.dirs))) {
+			t.Errorf("Read(%q) git dirs %q, calls %+v; want %q", c.command, read.GitDirs, read.GitCalls, c.dirs)
+		}
+	}
+}
+
+// The prefix assignments a call hands its scripts are expanded for them on a copy of the variables: one that assigns, as $((n+=1)) does, changes nothing the rest of the command is read with, and a prefix assignment is expanded for a call only where its git calls read it.
+func TestReadScriptVariablesLeaveTheCommandAsItWas(t *testing.T) {
+	isolate(t)
+	wd := fspath.Canonicalize(t.TempDir())
+	up := fspath.Abs(wd, "../../..")
+	for _, command := range []string{
+		`n=0; A=$((n+=1)) true; d=(a ../../.. a ../../.. a); git -C "${d[$n]}" status`,
+		`n=0; A=$((n+=1)) sh -c true; d=(a ../../.. a ../../.. a); git -C "${d[$n]}" status`,
+		`n=0; A=$((n+=1)) sh -c 'git status'; d=(a ../../.. a ../../.. a); git -C "${d[$n]}" status`,
+		`n=0; GIT_PAGER=$((n+=1)) git log -1; d=(a ../../.. a ../../.. a); git -C "${d[$n]}" status`,
+	} {
+		read := Read(command, wd, nil)
+		if !slices.ContainsFunc(read.GitCalls, func(c GitCall) bool { return c.Dir == up }) {
+			t.Errorf("Read(%q) git calls %+v, want one in %s", command, read.GitCalls, up)
+		}
+	}
+	// The script still sees what its call's prefix gives it.
+	if read := Read("n=0; GIT_DIR=g$((n+=1)) sh -c 'git status'", wd, nil); !slices.Contains(read.GitDirs, filepath.Join(wd, "g1")) {
+		t.Errorf("a script's GIT_DIR from its call's prefix: git dirs %q, want %s", read.GitDirs, filepath.Join(wd, "g1"))
+	}
+	// Past maxScriptEnvBytes, what the scripts get is unread, so the command is opaque.
+	padded := func(calls int) string {
+		return "x=" + strings.Repeat("a", maxVarBytes) + "; " + strings.Repeat("A="+strings.Repeat("$x", MaxWordParams)+" sh -c true; ", calls)
+	}
+	within := maxScriptEnvBytes / (maxVarBytes * MaxWordParams)
+	if read := Read(padded(within), wd, nil); read.Opaque != "" {
+		t.Errorf("%d calls handing their scripts %d bytes each: opaque %q", within, maxVarBytes*MaxWordParams, read.Opaque)
+	}
+	if read := Read(padded(within+1), wd, nil); read.Opaque != "the variables it hands its scripts are longer than piko reads" {
+		t.Errorf("%d calls handing their scripts %d bytes each: opaque %q", within+1, maxVarBytes*MaxWordParams, read.Opaque)
+	}
+}
+
+// GitDirs reads a GIT_DIR, GIT_WORK_TREE, GIT_COMMON_DIR or GIT_INDEX_FILE the shell inherits where git reads it, as it reads one the command sets, which wins, and GIT_DIR and GIT_WORK_TREE from where the command runs too. Nothing the command does to clear one counts: an unset can be redefined or fail, and the text can't show which env runs. The git call itself holds only what the command sets.
+func TestReadGitDirsReadInheritedVariablesWhereGitDoes(t *testing.T) {
+	isolate(t)
+	wd := fspath.Canonicalize(t.TempDir())
+	at := func(p ...string) string { return filepath.Join(append([]string{wd}, p...)...) }
+	up := func(p string) string { return filepath.Join(filepath.Dir(wd), p) }
+	gitRepository(t, at(".git"))
+	dir := map[string]string{"GIT_DIR": "../.g"}
+	for _, c := range []struct {
+		inherited map[string]string
+		command   string
+		dirs      []string
+	}{
+		{map[string]string{"GIT_DIR": "../.g", "GIT_WORK_TREE": "../tree"}, "git -C sub status", []string{at("sub"), up(".g"), up("tree"), at(".g"), at("tree")}},
+		{dir, "GIT_DIR=.h git -C sub status", []string{at("sub"), up(".g"), at(".h"), at("sub", ".h")}},
+		{map[string]string{"GIT_INDEX_FILE": "idx"}, "git -C sub status", []string{at("sub"), at("sub", "idx"), at("idx")}},
+		{map[string]string{"GIT_COMMON_DIR": "../c", "GIT_DIR": at(".git")}, "git -C sub status", []string{at("sub"), at(".git"), at("c")}},
+		{dir, "env -u GIT_DIR git -C sub status", []string{at("sub"), up(".g"), at(".g")}},
+		{dir, "env -i PATH=/bin git -C sub status", []string{at("sub"), up(".g"), at(".g")}},
+		{dir, "unset GIT_DIR; git -C sub status", []string{at("sub"), up(".g"), at(".g")}},
+		{dir, "unset() { :; }; unset GIT_DIR; git -C sub status", []string{at("sub"), up(".g"), at(".g")}},
+	} {
+		for _, name := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"} {
+			t.Setenv(name, c.inherited[name])
+		}
+		read := Read(c.command, wd, nil)
+		if !slices.Equal(read.GitDirs, c.dirs) || len(read.GitCalls) != 1 {
+			t.Errorf("Read(%q) inheriting %v: git dirs %q from %d git calls, want %q from one", c.command, c.inherited, read.GitDirs, len(read.GitCalls), c.dirs)
+			continue
+		}
+		if call := read.GitCalls[0]; c.command == "git -C sub status" && (call.GitDir != "" || call.WorkTree != "" || call.CommonDirs != nil || call.IndexFile != "") {
+			t.Errorf("Read(%q) inheriting %v: git call %+v holds what the shell inherits", c.command, c.inherited, call)
+		}
+	}
+}
+
+// GitDirs holds the repository, working tree, common directory and index git itself reports for a command run in a linked worktree under the main checkout, from a subdirectory of it.
+func TestReadGitDirsHoldWhatGitReports(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil || runtime.GOOS == "windows" {
+		t.Skip("needs git, and reads commands as bash")
+	}
+	isolate(t)
+	var environ []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "GIT_") {
+			environ = append(environ, kv)
+		}
+	}
+	environ = append(environ, "GIT_CONFIG_NOSYSTEM=1")
+	run := func(dir, script string) string {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "sh", "-c", script)
+		cmd.Dir, cmd.Env = dir, environ
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s: %v %s", script, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	checkout := fspath.Canonicalize(t.TempDir())
+	wt := filepath.Join(checkout, ".agents", "worktrees", "foo")
+	run(checkout, "git init -q && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m init && git worktree add -q -b foo .agents/worktrees/foo")
+	if err := os.MkdirAll(filepath.Join(wt, "a", "b", "c"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// git checks a relative GIT_COMMON_DIR from where it starts while it looks for its repository, then reads it from its working tree's root.
+	run(wt, "git init -q --bare a/b/c/x/.g && git init -q --bare x/.g")
+	// git passes over p's .git folder, which holds no repository; s leads into another repository, whose root git finds from where the link leads.
+	if err := os.MkdirAll(filepath.Join(wt, "p", ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(wt, "p", "q"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	other := fspath.Canonicalize(t.TempDir())
+	run(other, "git init -q && mkdir sub")
+	symlink(t, filepath.Join(other, "sub"), filepath.Join(wt, "s"))
+	// n2's core.worktree is the main checkout.
+	run(wt, "git init -q n2 && git -C n2 config core.worktree "+checkout)
+	// git passes over n's .git folder too: its objects aren't a folder git can search.
+	run(wt, "mkdir -p n/.git/refs n/f && touch n/.git/objects && printf 'ref: refs/heads/main\\n' > n/.git/HEAD")
+	// From where s leads, and through it, a path that climbs with .. leaves the folder the link leads to.
+	fromOther, err := filepath.Rel(other, checkout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// n3's core.worktree climbs through s to the main checkout: git moves into n3/.git, then into it.
+	run(wt, "git init -q n3 && git -C n3 config core.worktree ../../s/../"+fromOther)
+	for _, c := range []struct{ command, want string }{
+		{"git -C n2 rev-parse --show-toplevel", checkout},
+		{"GIT_DIR=n2/.git git rev-parse --show-toplevel", checkout},
+		{"git -C n3 rev-parse --show-toplevel", checkout},
+		{"cd n3 && git rev-parse --show-toplevel", checkout},
+		{"GIT_DIR=n3/.git git rev-parse --show-toplevel", checkout},
+		{"GIT_DIR=../" + fromOther + "/.git git -C s rev-parse --absolute-git-dir", filepath.Join(checkout, ".git")},
+		{"GIT_DIR=s/../" + fromOther + "/.git git rev-parse --absolute-git-dir", filepath.Join(checkout, ".git")},
+		{"GIT_INDEX_FILE=../idx git -C n/f rev-parse --path-format=absolute --git-path index", filepath.Join(checkout, ".agents", "worktrees", "idx")},
+		{"GIT_INDEX_FILE=../idx git -C p/q rev-parse --path-format=absolute --git-path index", filepath.Join(checkout, ".agents", "worktrees", "idx")},
+		{"GIT_INDEX_FILE=idx git -C s rev-parse --path-format=absolute --git-path index", filepath.Join(other, "idx")},
+		{"GIT_DIR=../../../../../../.git git -C a/b/c rev-parse --absolute-git-dir", filepath.Join(checkout, ".git")},
+		{"GIT_DIR=../../../../../../.git GIT_WORK_TREE=../../../../../.. git -C a/b/c rev-parse --show-toplevel", checkout},
+		{"GIT_COMMON_DIR=x/.g git -C a/b/c rev-parse --path-format=absolute --git-common-dir", filepath.Join(wt, "x", ".g")},
+		{"GIT_INDEX_FILE=../../../idx git -C a/b/c rev-parse --path-format=absolute --git-path index", filepath.Join(checkout, "idx")},
+	} {
+		if got := fspath.CanonicalizeAncestor(run(wt, c.command)); got != c.want {
+			t.Fatalf("%s: git reports %s, want %s", c.command, got, c.want)
+		}
+		read := Read(c.command, wt, nil)
+		if !slices.ContainsFunc(read.GitDirs, func(dir string) bool { return fspath.CanonicalizeAncestor(dir) == c.want }) {
+			t.Errorf("Read(%q) git dirs %q, want them to hold %s", c.command, read.GitDirs, c.want)
 		}
 	}
 }
@@ -137,7 +693,99 @@ func TestReadNamesPaths(t *testing.T) {
 	}
 }
 
+// gitRepository makes dir the smallest folder git takes for a repository: a HEAD naming a branch, and objects and refs.
+func gitRepository(t *testing.T, dir string) {
+	t.Helper()
+	for _, sub := range []string{"objects", "refs"} {
+		if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// symlink links newname to oldname, or skips the test where the runner can't make links, as on Windows without the privilege.
+func symlink(t *testing.T, oldname, newname string) {
+	t.Helper()
+	if err := os.Symlink(oldname, newname); err != nil {
+		t.Skipf("can't make a symbolic link: %v", err)
+	}
+}
+
 func sameCall(a, b GitCall) bool {
-	return a.Dir == b.Dir && a.GitDir == b.GitDir && a.CommonDir == b.CommonDir && a.Unknown == b.Unknown && a.Computed == b.Computed &&
+	return a.Dir == b.Dir && a.GitDir == b.GitDir && slices.Equal(a.CommonDirs, b.CommonDirs) && a.Unknown == b.Unknown && a.Computed == b.Computed &&
 		a.Cwd == b.Cwd && slices.Equal(a.Config, b.Config) && a.WorkTree == b.WorkTree && a.IndexFile == b.IndexFile && a.Sub == b.Sub && slices.Equal(a.Args, b.Args)
+}
+
+// A script a cap leaves unread makes the command opaque when its text may run git elsewhere, however it spells git or builds what it runs: past maxShellSources, each of these runs git in the parent folder, and is opaque.
+func TestReadUnreadScriptsThatMayRunGit(t *testing.T) {
+	isolate(t)
+	wd := t.TempDir()
+	var scripts strings.Builder
+	for i := range maxShellSources {
+		fmt.Fprintf(&scripts, "sh -c 'true %d'; ", i)
+	}
+	for _, script := range []string{
+		`g""it --git-dir=../.git rev-parse --absolute-git-dir`,
+		`g""it --work-tree=.. rev-parse --show-toplevel`,
+		`env "GIT_DI""R=../.git" g""it rev-parse --absolute-git-dir`,
+		`y=DIR; export "GIT_$y=../.git"; g""it rev-parse --absolute-git-dir`,
+		`eval "$(printf %s g i t) --git-dir=../.git rev-parse --absolute-git-dir"`,
+		`$(echo g""it) --git-dir=../.git rev-parse --absolute-git-dir`,
+		`f() { "$@"; }; f g""it --git-dir=../.git rev-parse --absolute-git-dir`,
+		`printf -v "GIT_""DIR" %s ../.git; export "GIT_""DIR"; g""it rev-parse --absolute-git-dir`,
+		`x=GIT_; export ${x}DIR=../.git; g""it rev-parse --absolute-git-dir`,
+	} {
+		command := scripts.String() + "sh -c '" + strings.ReplaceAll(script, "'", `'\''`) + "'"
+		if got := Read(command, wd, nil); got.Opaque != scriptsReason {
+			t.Errorf("Read(%q past the cap): opaque %q, want %q", script, got.Opaque, scriptsReason)
+		}
+	}
+	var npm strings.Builder
+	npm.WriteString("git status; ")
+	for i := range maxShellSources + 1 {
+		fmt.Fprintf(&npm, "bash -c 'npm test --prefix p%d'; ", i)
+	}
+	if got := Read(npm.String(), wd, nil); got.Opaque != "" {
+		t.Errorf("17 scripts running npm test: opaque %q", got.Opaque)
+	}
+	for text, want := range map[string]bool{
+		`eval "$x"`: true, `source ./env.sh`: true, `. ./env.sh`: true, `command . ./env.sh`: true, `"$@"`: true, `$*`: true, `${@}`: true,
+		`$cmd --x`: true, "`echo ls` -la": true, `$(echo ls)`: true, `"g"it log`: true, `gi\t log`: true, `cd ..`: true, `make --git-dir=x`: true,
+		`npm test --prefix p1`: false, `make`: false, `ls -la`: false, `cp x .`: false, `echo a.b`: false, `npm run eval-tests`: false,
+	} {
+		if got := mayRunGitElsewhere(text); got != want {
+			t.Errorf("mayRunGitElsewhere(%q) = %v, want %v", text, got, want)
+		}
+	}
+}
+
+// The config files one command's git calls read for their working trees count against maxCommandConfigBytes, each once however many calls read it; a git call past it is opaque, naming the file.
+func TestReadCapsConfigBytes(t *testing.T) {
+	isolate(t)
+	wd := fspath.Canonicalize(t.TempDir())
+	// Each config sets core.worktree, then runs to 40 MiB of zeros, which git rejects; piko reads on past them.
+	for i := range 4 {
+		repo := filepath.Join(wd, fmt.Sprintf("r%d", i))
+		gitRepository(t, filepath.Join(repo, ".git"))
+		config := filepath.Join(repo, ".git", "config")
+		if err := os.WriteFile(config, []byte(fmt.Sprintf("[core]\n\tworktree = %s/tree%d\n", wd, i)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Truncate(config, 40<<20); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 302 git calls on three 40 MiB configs stay within the total only when each config counts once, which bounds what the command reads at 120 MiB.
+	within := strings.Repeat("git -C r0 status; ", 300) + "git -C r1 status; git -C r2 status"
+	if got := Read(within, wd, nil); got.Opaque != "" || !slices.Contains(got.GitDirs, filepath.Join(wd, "tree2")) {
+		t.Errorf("three configs read by 302 git calls: opaque %q, git dirs %q", got.Opaque, got.GitDirs)
+	}
+	past := within + "; git -C r3 status"
+	want := "reading " + filepath.Join(wd, "r3", ".git", "config") + " takes piko past the config it reads for one command"
+	if got := Read(past, wd, nil); got.Opaque != want || !got.UnreadConfig {
+		t.Errorf("a fourth config: opaque %q, unread config %v; want %q", got.Opaque, got.UnreadConfig, want)
+	}
 }

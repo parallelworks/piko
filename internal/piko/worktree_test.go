@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -17,6 +18,8 @@ import (
 
 	"github.com/parallelworks/piko/internal/configdirs"
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/gitguard"
+	"github.com/parallelworks/piko/internal/gitrepo"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
@@ -601,6 +604,295 @@ func TestWorktreeIsolationRefusesShellAimedAtTheMainCheckout(t *testing.T) {
 	}
 	if (*worktreeIsolation)(nil).refuseShell("cd / && ls", nil, main) != "" {
 		t.Error("a session outside a worktree was refused")
+	}
+}
+
+// git reads a relative GIT_DIR or GIT_WORK_TREE after any -C, and a relative GIT_COMMON_DIR or GIT_INDEX_FILE from there or from its working tree's root, so a command whose variables lead there into the main checkout is refused.
+func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
+	main := fspath.Canonicalize(t.TempDir())
+	gitInit(t, main)
+	wt := filepath.Join(main, ".agents", "worktrees", "foo")
+	runGit(t, main, "worktree", "add", "-q", "-b", "foo", wt)
+	// git passes over the .git folders in p, which holds no repository, and in n, whose objects it can't search, and takes the worktree's root for its working tree's.
+	for _, dir := range []string{filepath.Join(wt, "a", "b", "c"), filepath.Join(wt, "p", ".git"), filepath.Join(wt, "p", "q"), filepath.Join(wt, "n", ".git", "refs"), filepath.Join(wt, "n", "q")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeTestFile(t, filepath.Join(wt, "n", ".git", "HEAD"), "ref: refs/heads/main\n")
+	writeTestFile(t, filepath.Join(wt, "n", ".git", "objects"), "")
+	// s leads into another repository, whose root git finds from where the link leads. It lies deep enough that the path from it to the main checkout, read from the worktree instead, leads out of the main checkout.
+	other := filepath.Join(fspath.Canonicalize(t.TempDir()), "d1", "d2", "d3", "d4", "d5", "d6", "d7")
+	if err := os.MkdirAll(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitInit(t, other)
+	if err := os.MkdirAll(filepath.Join(other, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(other, "sub"), filepath.Join(wt, "s")); err != nil {
+		t.Skipf("can't make a symbolic link: %v", err)
+	}
+	// n2's core.worktree is the main checkout, which git takes for n2's working tree.
+	runGit(t, wt, "init", "-q", "n2")
+	runGit(t, filepath.Join(wt, "n2"), "config", "core.worktree", main)
+	// n8's is too, after more config than ConfigEntries reads.
+	runGit(t, wt, "init", "-q", "n8")
+	config, err := os.ReadFile(filepath.Join(wt, "n8", ".git", "config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(wt, "n8", ".git", "config"), string(config)+"[x]\n"+strings.Repeat("\ty = "+strings.Repeat("z", 60)+"\n", 20000)+"[core]\n\tworktree = "+main+"\n")
+	// c1, c2, c5 and c7 name the main checkout as git reads their config: after a comment ended by a backslash, or before a NUL.
+	for name, after := range map[string]string{
+		"c1": "[core]\n# note \\\n[core]\n\tworktree = " + main + "\n",
+		"c2": "[core]\n\tworktree = " + main + "\x00/nowhere\n",
+		"c5": "[x]\n# note \\\n[core]\n\tworktree = " + main + "\n",
+		"c7": "[core]\n\tbare = false ; note \\\n\tworktree = " + main + "\n",
+	} {
+		runGit(t, wt, "init", "-q", name)
+		config, err := os.ReadFile(filepath.Join(wt, name, ".git", "config"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeTestFile(t, filepath.Join(wt, name, ".git", "config"), string(config)+after)
+	}
+	// big's config is longer than piko reads for its core.worktree.
+	runGit(t, wt, "init", "-q", "big")
+	if err := os.Truncate(filepath.Join(wt, "big", ".git", "config"), gitrepo.MaxWorkTreeConfigBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	fromOther, err := filepath.Rel(other, filepath.Join(main, ".git", "index"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// otherToMain leads from where s leads, past its .., to the main checkout.
+	otherToMain, err := filepath.Rel(other, main)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// n3's core.worktree climbs through s to the main checkout: git moves into n3/.git, then into it.
+	runGit(t, wt, "init", "-q", "n3")
+	runGit(t, filepath.Join(wt, "n3"), "config", "core.worktree", "../../s/../"+otherToMain)
+	// Each refusal says why in these words.
+	const pointed = "points git at"
+	const unread = "longer than piko reads"
+	const places = "it runs one script in more places than piko reads"
+	const moreScripts = "it hands shells more scripts than the 16 piko reads"
+	// scripts are calls handing a shell maxShellSources scripts, and contexts calls handing one script maxSourceContexts contexts, the most piko reads.
+	var scripts, contexts strings.Builder
+	for i := range 16 {
+		fmt.Fprintf(&scripts, "sh -c 'true %d'; ", i)
+	}
+	for i := range 4 {
+		fmt.Fprintf(&contexts, "A%d=1 sh -c 'git status'; ", i)
+	}
+	// padded spends what the command's words may expand to on prefix assignments of calls that aren't git.
+	padded := "x=" + strings.Repeat("a", 4096) + "; " + strings.Repeat("A="+strings.Repeat("$x", 64)+" true; ", 40)
+	// Git for Windows takes n's .git, whose objects it searches without the executable bit, so git stays in the worktree.
+	passedOver := pointed
+	if runtime.GOOS == "windows" {
+		passedOver = ""
+	}
+	iso := &worktreeIsolation{root: wt, mains: []string{main}}
+	// up leads from a/b/c in the worktree to the main checkout.
+	const up = "../../../../../.."
+	for _, tc := range []struct {
+		command string
+		env     map[string]string
+		// refused is what the refusal says, "" when the command runs.
+		refused string
+	}{
+		{command: "GIT_DIR=../../../.git git status", refused: pointed},
+		{command: "git -C a/b/c --git-dir=" + up + "/.git status", refused: pointed},
+		{command: "GIT_DIR=" + up + "/.git git -C a/b/c status", refused: pointed},
+		{command: "GIT_DIR=" + up + "/.git GIT_WORK_TREE=" + up + " git -C a/b/c status", refused: pointed},
+		{command: "env GIT_DIR=" + up + "/.git git -C a/b/c status", refused: pointed},
+		{command: "git -C a/b/c reset --soft HEAD~1", env: map[string]string{"GIT_DIR": up + "/.git"}, refused: pointed},
+		{command: "git -C a/b/c status", env: map[string]string{"GIT_WORK_TREE": up}, refused: pointed},
+		{command: "GIT_COMMON_DIR=" + main + "/.git git status", refused: pointed},
+		{command: "GIT_COMMON_DIR=" + up + "/.git git -C a/b/c status", refused: pointed},
+		{command: "GIT_COMMON_DIR=../../../.git git -C a/b/c status", refused: pointed},
+		{command: "git -C a/b/c status", env: map[string]string{"GIT_COMMON_DIR": "../../../.git"}, refused: pointed},
+		{command: "GIT_INDEX_FILE=../../../.git/index git -C a/b/c add f", refused: pointed},
+		{command: "git -C a/b/c add f", env: map[string]string{"GIT_INDEX_FILE": "../../../.git/index"}, refused: pointed},
+		// The working tree's root as git finds it, past a .git folder it doesn't take for a repository, and from where a link leads.
+		{command: "GIT_INDEX_FILE=../idx git -C p/q add f", refused: pointed},
+		{command: "GIT_INDEX_FILE=../idx git -C n/q add f", refused: passedOver},
+		{command: "GIT_INDEX_FILE=" + fromOther + " git -C s add f", refused: pointed},
+		// A value that climbs with .. from where a link leads, read as the filesystem reads it.
+		{command: "GIT_DIR=../" + otherToMain + "/.git git -C s status", refused: pointed},
+		{command: "GIT_DIR=s/../" + otherToMain + "/.git git status", refused: pointed},
+		{command: "git -C s/../" + otherToMain + " status", refused: pointed},
+		// A repository whose core.worktree is the main checkout.
+		{command: "git -C n2 status", refused: pointed},
+		{command: "git -C n2 checkout -- .", refused: pointed},
+		{command: "GIT_DIR=n2/.git git status", refused: pointed},
+		{command: "git -C n8 status", refused: pointed},
+		{command: "git -C n8 checkout -- .", refused: pointed},
+		{command: "cd n8 && git status", refused: pointed},
+		{command: "git -C c1 status", refused: pointed},
+		{command: "git -C c2 status", refused: pointed},
+		{command: "git -C c5 status", refused: pointed},
+		{command: "git -C c5 checkout -- .", refused: pointed},
+		{command: "cd c5 && git status", refused: pointed},
+		{command: "git -C c7 status", refused: pointed},
+		{command: "git -C big status", refused: filepath.Join(wt, "big", ".git", "config") + " is longer than piko reads."},
+		{command: "cd big && git status", refused: filepath.Join(wt, "big", ".git", "config") + " is longer than piko reads."},
+		{command: "git -C n3 status", refused: pointed},
+		{command: "git -C n3 checkout -- .", refused: pointed},
+		{command: "cd n3 && git status", refused: pointed},
+		{command: "GIT_DIR=n3/.git git status", refused: pointed},
+		// The variables a script a shell runs gets from env, and from the script that starts it, and those set before its call however they change after.
+		{command: "env GIT_DIR=" + up + "/.git sh -c 'git -C a/b/c status'", refused: pointed},
+		{command: "sh -c 'export GIT_DIR=" + main + "/.git; sh -c \"git status\"'", refused: pointed},
+		{command: "env GIT_DIR=" + main + "/.git sh -c \"sh -c 'git status'\"", refused: pointed},
+		{command: "export GIT_DIR=" + main + "/.git; sh -c 'git status'; GIT_DIR=/tmp/x", refused: pointed},
+		// A prefix assignment that assigns as it expands counts as often as without scripts, whatever call it's on.
+		{command: `n=0; A=$((n+=1)) true; d=(a ../../.. a ../../.. a); git -C "${d[$n]}" status`, refused: pointed},
+		{command: `n=0; A=$((n+=1)) sh -c true; d=(a ../../.. a ../../.. a); git -C "${d[$n]}" status`, refused: pointed},
+		{command: `n=0; GIT_PAGER=$((n+=1)) git log -1; d=(a ../../.. a ../../.. a); git -C "${d[$n]}" status`, refused: pointed},
+		// Long prefix assignments on calls that aren't git leave room to read the git call after them.
+		{command: "x=" + strings.Repeat("a", 4096) + "; " + strings.Repeat("A="+strings.Repeat("$x", 64)+" true; ", 25) + "git -C ../../.. status", refused: pointed},
+		// A command piko stops reading partway, or whose scripts or their contexts it leaves unread, past a cap.
+		{command: padded + "git -C ../../.. status", refused: unread},
+		{command: contexts.String() + "export GIT_DIR=" + main + "/.git; sh -c 'git status'; GIT_DIR=/tmp/x", refused: places},
+		{command: contexts.String() + "env GIT_DIR=" + main + "/.git sh -c 'git status'", refused: places},
+		{command: strings.ReplaceAll(contexts.String(), "git status", "cd ../../.. && git status") + "B=1 sh -c 'cd ../../.. && git status'", refused: places},
+		{command: strings.ReplaceAll(contexts.String(), "git status", "cd \"$D\" && git status") + "D=../../.. sh -c 'cd \"$D\" && git status'", refused: places},
+		{command: strings.ReplaceAll(contexts.String(), "git status", "cd \"$D\" && make") + "D=../../.. sh -c 'cd \"$D\" && make'", refused: places},
+		{command: scripts.String() + "env GIT_DIR=" + main + "/.git sh -c \"sh -c 'git status'\"", refused: moreScripts},
+		{command: "sh -c 'git status'; " + scripts.String() + "export GIT_DIR=" + main + "/.git; sh -c 'git status'; GIT_DIR=/tmp/x", refused: pointed},
+		{command: "D=../../.. sh -c 'cd \"$D\" && ls'; D=.; " + scripts.String() + "ls", refused: "changes to"},
+		{command: strings.Repeat("A=1 sh -c 'git status'; ", 3)},
+		{command: scripts.String() + "ls"},
+		// Scripts or contexts a cap leaves unread whose text neither says git nor moves elsewhere.
+		{command: strings.ReplaceAll(contexts.String(), "git status", "ls") + "B=1 sh -c 'ls'"},
+		{command: "cd a && sh -c 'make'; cd b && sh -c 'make'; cd c && sh -c 'make'; cd ../../../p && sh -c 'make'; cd ../n && sh -c 'make'; cd .. && git status"},
+		{command: "git status; " + strings.ReplaceAll(scripts.String(), "true", "npm test --prefix p")},
+		// A path longer than git can use.
+		{command: "GIT_INDEX_FILE=" + strings.Repeat("a/../", 10000) + "i git status", refused: unread},
+		// Read from where the command runs as well as from the -C directory, where git reads them, these are refused though git stays in the worktree.
+		{command: "GIT_WORK_TREE=../.. git -C a/b status", refused: pointed},
+		{command: "GIT_DIR=../../.git git -C a/b log", refused: pointed},
+		{command: "git -C a/b/c status"},
+		{command: "GIT_DIR=" + wt + "/.git git -C a/b/c status"},
+		{command: "GIT_WORK_TREE=. git -C a/b/c status"},
+		{command: "GIT_COMMON_DIR=" + wt + "/x/.g git -C a/b/c status"},
+		{command: "GIT_INDEX_FILE=idx git -C a/b/c add f"},
+		{command: "git -C a/b/c add f", env: map[string]string{"GIT_INDEX_FILE": "idx"}},
+		{command: "git status"},
+		{command: "git -C a/b/c log"},
+		{command: "env FOO=1 git -C a/b/c status"},
+		{command: "nice -n 5 git status"},
+		{command: "git ls-files | xargs grep -n TODO"},
+		{command: "ls a | xargs -I{} echo {}"},
+		{command: "env -C a/b/c ls"},
+		{command: "env FOO=1 sh -c 'git status'"},
+		{command: "read -r line < f; git status"},
+		{command: "source .venv/bin/activate && make test"},
+		{command: "git -c alias.st=status st"},
+		{command: "git -c alias.z='!echo hi' -C a/b/c status"},
+	} {
+		got := iso.refuseShell(tc.command, tc.env, wt)
+		if tc.refused == "" && got != "" || !strings.Contains(got, tc.refused) {
+			t.Errorf("%q with env %v: refusal %q, want %q", tc.command, tc.env, got, tc.refused)
+		}
+	}
+	// Scripts the cap leaves unread that run git in the main checkout, however they spell git or build what they run.
+	for _, script := range []string{
+		`g""it --git-dir=../../../.git rev-parse --absolute-git-dir`,
+		`g""it --work-tree=../../.. rev-parse --show-toplevel`,
+		`env "GIT_DI""R=../../../.git" g""it rev-parse --absolute-git-dir`,
+		`y=DIR; export "GIT_$y=../../../.git"; g""it rev-parse --absolute-git-dir`,
+		`eval "$(printf %s g i t) --git-dir=../../../.git rev-parse --absolute-git-dir"`,
+		`$(echo g""it) --git-dir=../../../.git rev-parse --absolute-git-dir`,
+		`f() { "$@"; }; f g""it --git-dir=../../../.git rev-parse --absolute-git-dir`,
+		`printf -v "GIT_""DIR" %s ../../../.git; export "GIT_""DIR"; g""it rev-parse --absolute-git-dir`,
+		`x=GIT_; export ${x}DIR=../../../.git; g""it rev-parse --absolute-git-dir`,
+	} {
+		if got := iso.refuseShell(scripts.String()+"sh -c '"+strings.ReplaceAll(script, "'", `'\''`)+"'", nil, wt); !strings.Contains(got, moreScripts) {
+			t.Errorf("%q past the cap: refusal %q, want %q", script, got, moreScripts)
+		}
+	}
+	if got := iso.refuseShell("git status; "+strings.ReplaceAll(scripts.String(), "true", "npm test --prefix p")+"bash -c 'npm test --prefix p16'", nil, wt); got != "" {
+		t.Errorf("17 scripts running npm test: refusal %q", got)
+	}
+	// A GIT_DIR the shell inherits is read from where the command runs and from the -C directory. Nothing the command does to clear it counts: an unset can be redefined or fail, and the text can't show which env runs.
+	t.Setenv("GIT_DIR", up+"/.git")
+	for _, command := range []string{
+		"git -C a/b/c status",
+		"env -u GIT_DIR git -C a/b/c status",
+		"./fakeenv/env -u GIT_DIR git -C a/b/c status",
+		"env -i PATH=/bin git -C a/b/c status",
+		"unset GIT_DIR; git -C a/b/c status",
+		"unset() { :; }; unset GIT_DIR; git -C a/b/c status",
+		"readonly GIT_DIR; unset GIT_DIR; git -C a/b/c status",
+		"unset GIT_DIR >/nonexistent/x; git -C a/b/c status",
+	} {
+		if got := iso.refuseShell(command, nil, wt); !strings.Contains(got, pointed) {
+			t.Errorf("%q inheriting GIT_DIR=%s/.git: refusal %q, want %q", command, up, got, pointed)
+		}
+	}
+}
+
+// A main checkout whose config is longer than gitrepo.MaxConfigBytes, which piko reads whole for its core.worktree, leaves ordinary git commands to run unasked, in the worktree and in the main checkout; a repository whose config is longer than gitrepo.MaxWorkTreeConfigBytes is named in the refusal, which doesn't suggest splitting the command.
+func TestWorktreeIsolationReadsALongConfig(t *testing.T) {
+	setTestHome(t)
+	main := fspath.Canonicalize(t.TempDir())
+	gitInit(t, main)
+	wt := filepath.Join(main, ".agents", "worktrees", "foo")
+	runGit(t, main, "worktree", "add", "-q", "-b", "foo", wt)
+	config, err := os.OpenFile(filepath.Join(main, ".git", "config"), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 14000 {
+		fmt.Fprintf(config, "[branch \"feature/%05d-xxxxxxxxxx\"]\n\tremote = origin\n\tmerge = refs/heads/feature/%05d\n", i, i)
+	}
+	if err := config.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{filepath.Join(main, "src"), filepath.Join(wt, "src")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	iso := &worktreeIsolation{root: wt, mains: []string{main}}
+	for _, command := range []string{"git status", "git -C src log -1", "make && git diff"} {
+		if got := iso.refuseShell(command, nil, wt); got != "" {
+			t.Errorf("%q in the worktree: refusal %q", command, got)
+		}
+		for _, ws := range []string{wt, main} {
+			if got := gitguard.UnprotectedRepository(command, nil, ws, ws); got != "" {
+				t.Errorf("%q in %s: asks %q", command, ws, got)
+			}
+		}
+	}
+	runGit(t, wt, "init", "-q", "big")
+	big := filepath.Join(wt, "big", ".git", "config")
+	if err := os.Truncate(big, gitrepo.MaxWorkTreeConfigBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	if got := iso.refuseShell("git -C big status", nil, wt); !strings.Contains(got, big+" is longer than piko reads") || strings.Contains(got, "Split") {
+		t.Errorf("git -C big status: refusal %q, want it to name %s alone", got, big)
+	}
+	// Four configs of 40 MiB are more than piko reads for one command; git rejects the zeros they run to, which piko reads past.
+	var calls []string
+	for i := range 4 {
+		name := fmt.Sprintf("r%d", i)
+		runGit(t, wt, "init", "-q", name)
+		if err := os.Truncate(filepath.Join(wt, name, ".git", "config"), 40<<20); err != nil {
+			t.Fatal(err)
+		}
+		calls = append(calls, "git -C "+name+" status")
+	}
+	if got := iso.refuseShell(strings.Join(calls[:3], "; "), nil, wt); got != "" {
+		t.Errorf("git calls on three 40 MiB configs: refusal %q", got)
+	}
+	r3 := filepath.Join(wt, "r3", ".git", "config")
+	if got := iso.refuseShell(strings.Join(calls, "; "), nil, wt); !strings.Contains(got, "reading "+r3+" takes piko past the config it reads for one command") || strings.Contains(got, "Split") {
+		t.Errorf("git calls on four 40 MiB configs: refusal %q, want it to name %s alone", got, r3)
 	}
 }
 
