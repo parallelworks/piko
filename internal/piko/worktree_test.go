@@ -645,6 +645,17 @@ func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
 	}
 	// Each refusal says why in these words.
 	const pointed = "points git at"
+	const unread = "longer than piko reads"
+	// scripts are calls handing a shell maxShellSources scripts, and contexts calls handing one script maxSourceContexts contexts, the most piko reads.
+	var scripts, contexts strings.Builder
+	for i := range 16 {
+		fmt.Fprintf(&scripts, "sh -c 'true %d'; ", i)
+	}
+	for i := range 4 {
+		fmt.Fprintf(&contexts, "A%d=1 sh -c 'git status'; ", i)
+	}
+	// padded spends what the command's words may expand to on prefix assignments of calls that aren't git.
+	padded := "x=" + strings.Repeat("a", 4096) + "; " + strings.Repeat("A="+strings.Repeat("$x", 64)+" true; ", 40)
 	// Git for Windows takes n's .git, whose objects it searches without the executable bit, so git stays in the worktree.
 	passedOver := pointed
 	if runtime.GOOS == "windows" {
@@ -695,6 +706,14 @@ func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
 		{command: `n=0; GIT_PAGER=$((n+=1)) git log -1; d=(a ../../.. a ../../.. a); git -C "${d[$n]}" status`, refused: pointed},
 		// Long prefix assignments on calls that aren't git leave room to read the git call after them.
 		{command: "x=" + strings.Repeat("a", 4096) + "; " + strings.Repeat("A="+strings.Repeat("$x", 64)+" true; ", 25) + "git -C ../../.. status", refused: pointed},
+		// A command piko stops reading partway, or whose scripts or their contexts it leaves unread, past a cap.
+		{command: padded + "git -C ../../.. status", refused: unread},
+		{command: contexts.String() + "export GIT_DIR=" + main + "/.git; sh -c 'git status'; GIT_DIR=/tmp/x", refused: unread},
+		{command: contexts.String() + "env GIT_DIR=" + main + "/.git sh -c 'git status'", refused: unread},
+		{command: scripts.String() + "env GIT_DIR=" + main + "/.git sh -c \"sh -c 'git status'\"", refused: unread},
+		{command: "sh -c 'git status'; " + scripts.String() + "export GIT_DIR=" + main + "/.git; sh -c 'git status'; GIT_DIR=/tmp/x", refused: unread},
+		{command: strings.Repeat("A=1 sh -c 'git status'; ", 3)},
+		{command: scripts.String() + "ls"},
 		// Read from where the command runs as well as from the -C directory, where git reads them, these are refused though git stays in the worktree.
 		{command: "GIT_WORK_TREE=../.. git -C a/b status", refused: pointed},
 		{command: "GIT_DIR=../../.git git -C a/b log", refused: pointed},

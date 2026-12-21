@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 
 	"github.com/parallelworks/piko/internal/fspath"
@@ -18,8 +17,6 @@ import (
 
 // UnprotectedRepositoryReason confirms a git call that would use a repository outside any .git directory, whose config could name a program to run that no review saw written.
 const UnprotectedRepositoryReason = "runs git on a repository whose config piko doesn't protect"
-
-var gitWord = regexp.MustCompile(`(^|[^A-Za-z0-9_.-])git([^A-Za-z0-9_.-]|$)`)
 
 // UnprotectedRepositoryUse is UnprotectedRepository except in bypass, which a remote turn has only under a bypass ceiling, as the configuration guard is.
 func UnprotectedRepositoryUse(engine *permissions.Engine, command string, overrides map[string]string, workspace, workdir string) string {
@@ -33,7 +30,7 @@ func UnprotectedRepositoryUse(engine *permissions.Engine, command string, overri
 func UnprotectedRepository(command string, overrides map[string]string, workspace, workdir string) string {
 	read := shellscan.Read(command, workdir, overrides)
 	// A command name only known as it runs could be git too; only a command whose text says git is asked about.
-	if read.Opaque != "" && (len(read.GitCalls) > 0 || gitWord.MatchString(command)) {
+	if read.Opaque != "" && (len(read.GitCalls) > 0 || shellscan.MentionsGit(command)) {
 		return fmt.Sprintf("%s: piko can't tell which repository it uses, as %s", UnprotectedRepositoryReason, read.Opaque)
 	}
 	if len(read.GitCalls) == 0 {

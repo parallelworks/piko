@@ -47,6 +47,8 @@ const (
 	maxSourceContexts = 4
 	// maxScriptEnvBytes caps what the NAME=value words a command's calls hand their scripts expand to, apart from maxExpandedBytes.
 	maxScriptEnvBytes = 1 << 20
+	// maxContextBytes caps what the readings of scripts in their calls' contexts expand to, all together, apart from maxExpandedBytes.
+	maxContextBytes = 4 << 20
 )
 
 var (
@@ -167,7 +169,7 @@ func (r Reading) Under(path string) []string {
 }
 
 // Read expands command's words as bash would, run with these environment overrides: the paths they name, the globs among them, where the command moves, and whether every word was read.
-func Read(command, workdir string, overrides map[string]string) Reading {
+func Read(command, workdir string, overrides map[string]string) (read Reading) {
 	home, _ := os.UserHomeDir()
 	pairs := os.Environ()
 	for _, name := range slices.Sorted(maps.Keys(overrides)) {
@@ -211,18 +213,19 @@ func Read(command, workdir string, overrides map[string]string) Reading {
 	// What names a call, an assignment's value and a -c argument are read unglobbed; Literal would keep unquoted backslashes.
 	whole := *cfg
 	whole.ReadDir2 = nil
-	read := Reading{Dirs: []string{workdir}, Complete: true, resolved: map[[2]string]string{}}
-	spent := 0
-	// fields expands words, counting what they expand to against maxExpandedBytes.
+	read = Reading{Dirs: []string{workdir}, Complete: true, resolved: map[[2]string]string{}}
+	// spent counts what words expand to against spentLimit: maxExpandedBytes for the command's own reading, maxContextBytes while a script is read in a context.
+	spent, spentLimit := 0, maxExpandedBytes
+	// fields expands words, counting what they expand to against spentLimit.
 	fields := func(cfg *expand.Config, words ...*syntax.Word) ([]string, error) {
-		if spent > maxExpandedBytes || slices.ContainsFunc(words, unboundedWord) {
+		if spent > spentLimit || slices.ContainsFunc(words, unboundedWord) {
 			return nil, errValueTooLong
 		}
 		out, err := expand.Fields(cfg, words...)
 		for _, f := range out {
 			spent += len(f)
 		}
-		if spent > maxExpandedBytes {
+		if spent > spentLimit {
 			return nil, errValueTooLong
 		}
 		return out, err
@@ -242,7 +245,7 @@ func Read(command, workdir string, overrides map[string]string) Reading {
 				return nil, false
 			}
 			f, err := fields(cfg, alt)
-			if spent > maxExpandedBytes {
+			if spent > spentLimit {
 				read.Complete = false
 				return nil, false
 			}
@@ -262,6 +265,13 @@ func Read(command, workdir string, overrides map[string]string) Reading {
 			read.Opaque = why
 		}
 	}
+	// cut is set once a cap stops the reading short or leaves a script, or a context of one, unread, any of which could hold a git call.
+	cut := false
+	defer func() {
+		if cut && (MentionsGit(command) || len(read.GitCalls) > 0) {
+			opaque("it is longer than piko reads")
+		}
+	}()
 	// unknown reports a word whose value is only known when the command runs: a substitution, or a variable nothing sets.
 	unknown := func(word *syntax.Word) bool {
 		found := false
@@ -345,19 +355,23 @@ func Read(command, workdir string, overrides map[string]string) Reading {
 		}
 		// A context goes with a source still to be read; one for a script read already, or found only in a context, gets a reading of its own.
 		if at := slices.IndexFunc(sources, func(s shellSource) bool { return s.text == text }); at > current {
-			read.Complete = sources[at].add(ctx) && read.Complete
+			if !sources[at].add(ctx) {
+				read.Complete, cut = false, true
+			}
 			return
 		}
 		at := slices.IndexFunc(extra[next:], func(s shellSource) bool { return s.text == text })
 		if at < 0 {
 			if len(extra) == maxShellSources {
-				read.Complete = false
+				read.Complete, cut = false, true
 				return
 			}
 			extra = append(extra, shellSource{text: text})
 			at = len(extra) - 1 - next
 		}
-		read.Complete = extra[next+at].add(ctx) && read.Complete
+		if !extra[next+at].add(ctx) {
+			read.Complete, cut = false, true
+		}
 	}
 	// found keeps what gitrepo.Discover found for each start and common directory, since one command can hold many git calls.
 	found := map[[2]string][]gitrepo.Found{}
@@ -637,7 +651,12 @@ func Read(command, workdir string, overrides map[string]string) Reading {
 					perWord = append(perWord, out)
 				}
 				if !readAll {
-					opaque("piko can't expand all of its words")
+					if scoped {
+						// The words a context's reading can't expand are past the budget those readings share, or failed the reading every script gets too.
+						read.Complete, cut = false, true
+					} else {
+						opaque("piko can't expand all of its words")
+					}
 				}
 				if readAll && len(args) > 0 {
 					if !scoped {
@@ -757,12 +776,19 @@ func Read(command, workdir string, overrides map[string]string) Reading {
 		}
 		return true
 	}
-	// readScoped reads a script in a context its call gave it, then puts back the variables, directory, glob settings and budgets the rest of the command is read with.
+	// contextSpent, contextAhead and contextEntries are what the readings in contexts have spent, all together, of maxContextBytes, maxPathFields and MaxGlobEntries; contextExhausted is set once a glob in one may have matched less than bash would.
+	contextSpent, contextAhead, contextEntries, contextExhausted := 0, 0, MaxGlobEntries, false
+	contextsSpent := func() bool { return contextSpent > maxContextBytes || contextAhead > maxPathFields }
+	// readScoped reads a script in a context its call gave it, against the budget those readings share, then puts back the variables, directory, glob settings and budgets the rest of the command is read with. Once that budget runs out, no more contexts are read.
 	readScoped := func(parsed parsedCommand, ctx sourceContext) {
+		if contextsSpent() {
+			return
+		}
 		savedVars, savedPwd, savedPushed := vars.set, pwd, pushed
 		savedGlobs := [3]bool{cfg.DotGlob, cfg.GlobStar, cfg.NoCaseGlob}
-		savedCounts := [4]int{spent, aheadExpansions, expansions, budget}
+		savedCounts := [5]int{spent, spentLimit, aheadExpansions, expansions, budget}
 		savedExhausted := exhausted
+		spent, spentLimit, aheadExpansions, budget, exhausted = contextSpent, maxContextBytes, contextAhead, contextEntries, contextExhausted
 		vars.set, pwd, pushed = maps.Clone(ctx.vars), ctx.pwd, nil
 		for _, kv := range ctx.env {
 			name, v, _ := strings.Cut(kv, "=")
@@ -773,14 +799,18 @@ func Read(command, workdir string, overrides map[string]string) Reading {
 			read.Complete = false
 		}
 		scoped = false
+		contextSpent, contextAhead, contextEntries, contextExhausted = spent, aheadExpansions, budget, exhausted
+		if contextsSpent() {
+			read.Complete, cut = false, true
+		}
 		vars.set, pwd, pushed = savedVars, savedPwd, savedPushed
 		cfg.DotGlob, cfg.GlobStar, cfg.NoCaseGlob = savedGlobs[0], savedGlobs[1], savedGlobs[2]
-		spent, aheadExpansions, expansions, budget = savedCounts[0], savedCounts[1], savedCounts[2], savedCounts[3]
+		spent, spentLimit, aheadExpansions, expansions, budget = savedCounts[0], savedCounts[1], savedCounts[2], savedCounts[3], savedCounts[4]
 		exhausted = savedExhausted
 	}
 	for i := 0; i < len(sources); i++ {
 		if i == maxShellSources {
-			read.Complete = false
+			read.Complete, cut = false, true
 			return read
 		}
 		current = i
@@ -791,6 +821,7 @@ func Read(command, workdir string, overrides map[string]string) Reading {
 			before = sourceContext{pwd: pwd, vars: maps.Clone(vars.set)}
 		}
 		if !readSource(parsed) {
+			cut = true
 			return read
 		}
 		for _, ctx := range sources[i].contexts {
@@ -814,8 +845,15 @@ func Read(command, workdir string, overrides map[string]string) Reading {
 		}
 		read.Dirs = append(read.Dirs, dir)
 	}
-	read.Complete = read.Complete && !vars.overflow && !exhausted
+	read.Complete = read.Complete && !vars.overflow && !exhausted && !contextExhausted
 	return read
+}
+
+var gitWord = regexp.MustCompile(`(^|[^A-Za-z0-9_.-])git([^A-Za-z0-9_.-]|$)`)
+
+// MentionsGit reports text that says git as a word of its own, as a command running it would.
+func MentionsGit(text string) bool {
+	return gitWord.MatchString(text)
 }
 
 // substitutes reports a word holding a command or process substitution, whose output is only known when it runs.

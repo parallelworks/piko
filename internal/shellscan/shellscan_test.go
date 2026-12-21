@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/parallelworks/piko/internal/fspath"
 )
@@ -55,10 +56,32 @@ func TestReadFollowsDirectories(t *testing.T) {
 	}
 }
 
-// Past a word's brace or parameter cap, Read leaves the command unchecked rather than expanding it.
+// Past a word's brace or parameter cap, Read leaves the command unchecked rather than expanding it. One it stops reading partway, or whose scripts, or contexts of them, it leaves unread past a cap, any of which could hold a git call, reads as opaque when its text says git.
 func TestReadCapsWords(t *testing.T) {
 	isolate(t)
 	wd := t.TempDir()
+	var scripts strings.Builder
+	for i := range maxShellSources {
+		fmt.Fprintf(&scripts, "sh -c 'true %d'; ", i)
+	}
+	var contexts strings.Builder
+	for i := range maxSourceContexts {
+		fmt.Fprintf(&contexts, "A%d=1 sh -c 'git status'; ", i)
+	}
+	x := "x=" + strings.Repeat("a", maxVarBytes) + "; "
+	word := strings.Repeat("$x", MaxWordParams)
+	// padded spends the command's own budget on prefix assignments of calls that aren't git.
+	padded := func(tail string) string {
+		return x + strings.Repeat("A="+word+" true; ", maxExpandedBytes/(len(word)/2*maxVarBytes)) + tail
+	}
+	// spending holds a script that spends more than a quarter of maxContextBytes, so four contexts run past it.
+	spending := func(tail string) string {
+		s := "s='" + strings.Repeat("y="+word+"; ", maxContextBytes/4/(MaxWordParams*maxVarBytes)+1) + tail + "'; "
+		for i := range maxSourceContexts {
+			s += fmt.Sprintf(`A%d=1 sh -c "$s"; `, i)
+		}
+		return x + s
+	}
 	for _, c := range []struct {
 		command  string
 		complete bool
@@ -69,11 +92,82 @@ func TestReadCapsWords(t *testing.T) {
 		{"echo " + strings.Repeat("$HOME", MaxWordParams), true, ""},
 		{"echo " + strings.Repeat("$HOME", MaxWordParams+1), false, ""},
 		{`git -C "$(pwd)" log`, true, "an option git reads before its subcommand is only known when the command runs"},
+		// Words past maxPathFields, or past maxExpandedBytes, stop the reading.
+		{"a={1..5000}; git -C .. status", false, "it is longer than piko reads"},
+		{"a={1..5000}; ls ..", false, ""},
+		{padded("git -C .. status"), false, "it is longer than piko reads"},
+		{padded("ls .."), false, ""},
+		// Scripts past maxShellSources.
+		{scripts.String() + "sh -c 'git -C .. status'", false, "it is longer than piko reads"},
+		{scripts.String() + "sh -c 'ls ..'", false, ""},
+		{scripts.String() + "env GIT_DIR=../.git sh -c \"sh -c 'git status'\"", false, "it is longer than piko reads"},
+		// A script's contexts past maxSourceContexts.
+		{contexts.String() + "export GIT_DIR=../.git; sh -c 'git status'; GIT_DIR=/tmp/x", false, "it is longer than piko reads"},
+		{contexts.String() + "env GIT_DIR=../.git sh -c 'git status'", false, "it is longer than piko reads"},
+		{strings.ReplaceAll(contexts.String(), "git status", "ls") + "B=1 sh -c 'ls'", false, ""},
+		// Contexts past what their readings may expand to, all together.
+		{spending("git status"), false, "it is longer than piko reads"},
+		{spending("true"), false, ""},
 	} {
 		got := Read(c.command, wd, nil)
 		if got.Complete != c.complete || got.Opaque != c.opaque {
 			t.Errorf("Read(%.40q): complete %v, opaque %q; want %v, %q", c.command, got.Complete, got.Opaque, c.complete, c.opaque)
 		}
+	}
+}
+
+func TestMentionsGit(t *testing.T) {
+	for text, want := range map[string]bool{
+		"git status": true, "cd a && git log": true, "/usr/bin/git -C a status": true, "sh -c 'git status'": true,
+		"gitk": false, "legit": false, "git-lfs pull": false, "ls .git": false, "GIT_DIR=x make": false, "": false,
+	} {
+		if got := MentionsGit(text); got != want {
+			t.Errorf("MentionsGit(%q) = %v, want %v", text, got, want)
+		}
+	}
+}
+
+// allocated is what f allocates.
+func allocated(f func()) uint64 {
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	f()
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc
+}
+
+// The readings of scripts in their calls' contexts share one budget, so a command handing many scripts several contexts each costs about what reading each script once does.
+func TestReadContextsAreBounded(t *testing.T) {
+	isolate(t)
+	wd := t.TempDir()
+	x := "x=" + strings.Repeat("a", maxVarBytes) + "; "
+	word := strings.Repeat("$x", MaxWordParams)
+	// A 9 KB command, its script's text in a variable: 15 scripts, each handed 4 contexts.
+	var short strings.Builder
+	short.WriteString(x + "s=': " + strings.Repeat(word+" ", 30) + "'; ")
+	for i := range 15 {
+		for j := range maxSourceContexts {
+			fmt.Fprintf(&short, `A%d=1 sh -c "$s #%d"; `, j, i)
+		}
+	}
+	short.WriteString(`x=""`)
+	// A 470 KB one, the scripts' text written out.
+	var long strings.Builder
+	long.WriteString(x)
+	for i := range 15 {
+		for j := range maxSourceContexts {
+			fmt.Fprintf(&long, "A%d=1 sh -c ': %s#%d'; ", j, strings.Repeat(word+" ", 60), i)
+		}
+	}
+	long.WriteString(`x=""`)
+	start := time.Now()
+	for _, command := range []string{short.String(), long.String()} {
+		if alloc := allocated(func() { Read(command, wd, nil) }); alloc > 512<<20 {
+			t.Errorf("a %d KB command handing scripts contexts allocated %d MiB", len(command)>>10, alloc>>20)
+		}
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("took %s", took)
 	}
 }
 
