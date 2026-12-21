@@ -43,7 +43,7 @@ func checkSessionBackend(requested, model string) error {
 	return nil
 }
 
-func backendModel(backend, model string, resume bool) (string, error) {
+func backendModel(backend, model string) (string, error) {
 	switch backend {
 	case "", "native":
 		if backend == "native" && serverapi.IsClaudeModel(model) {
@@ -55,14 +55,11 @@ func backendModel(backend, model string, resume bool) (string, error) {
 			return "", claudeUnsupported("Windows")
 		}
 		if model == "" {
-			if resume {
-				return "", nil
-			}
-			return serverapi.ClaudeModelPrefix + "default", nil
+			return "", nil
 		}
 		if serverapi.IsClaudeModel(model) {
 			if strings.TrimPrefix(model, serverapi.ClaudeModelPrefix) == "" {
-				return "", errors.New("a Claude model or 'default' is required")
+				return "", errors.New("a Claude model such as sonnet is required")
 			}
 			return model, nil
 		}
@@ -491,6 +488,7 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 		return "", err
 	}
 	a.syncClaudeAccount()
+	a.nameClaudeCodeDefault(ctx)
 	ctx, work := a.withTurnWork(ctx)
 	a.iterations = work.stepCount()
 	a.stopHookActive = false

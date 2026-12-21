@@ -177,7 +177,7 @@ func Main(ctx context.Context) {
 		}
 		models := env["PW_CLAUDE_MODELS_JSON"]
 		if models == "" {
-			models = `[{"value":"default","displayName":"Default (recommended)","resolvedModel":"claude-opus-test"},{"value":"claude-sonnet-test","displayName":"Sonnet test","supportsEffort":true,"supportedEffortLevels":["low","high"]}]`
+			models = `[{"value":"default","displayName":"Default (recommended)","resolvedModel":"claude-opus-test"},{"value":"opus","displayName":"Opus test","resolvedModel":"claude-opus-test"},{"value":"claude-sonnet-test","displayName":"Sonnet test","supportsEffort":true,"supportedEffortLevels":["low","high"]}]`
 		}
 		fmt.Printf("{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":%q,\"response\":{\"models\":%s}}}\n", request.RequestID, models)
 		if usage := env["PW_CLAUDE_USAGE_JSON"]; usage != "" {

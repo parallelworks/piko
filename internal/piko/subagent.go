@@ -1007,6 +1007,9 @@ func (a *Agent) resumeSubagentBlocking(ctx context.Context, req SubagentRequest)
 		}
 		return "", fmt.Errorf("no live subagent %q; live ids: %s", req.ID, strings.Join(live, ", "))
 	}
+	if err := refuseClaudeCodeDefault(req.Model, child.Model()); err != nil {
+		return "", err
+	}
 
 	// A follow-up to a child that is mid-task is course correction, not a new
 	// turn: it injects at the child's next model-call boundary and this call

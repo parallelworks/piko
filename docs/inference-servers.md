@@ -45,8 +45,11 @@ requires. Model IDs are passed to the server unchanged, including slashes;
 `inference-server/lab/` is only the local selection prefix.
 
 `native` is the default session backend and runs both ACTIVATE and inference server
-models through the PW agent harness. `--backend claude-code` continues to select
-the Claude subscription backend. `/model` switches among all three sources in an
+models through the PW agent harness. `--backend claude-code` selects the Claude
+subscription backend. Without `-m`, a Claude Code session starts on the last
+Claude model chosen, or else on the model Claude Code recommends for the
+account, named in `/status` and `/model`. `/model` switches among all three
+sources in an
 existing session. `--resume` keeps the session's recorded inference server model.
 ACTIVATE-specific features, including platform notebooks and remote control
 through an ACTIVATE platform, still need an ACTIVATE connection.

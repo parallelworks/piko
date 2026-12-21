@@ -698,6 +698,11 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 			model = nativeModelPreference(cfgSettings)
 		}
 	}
+	// A session saved on Claude Code's default keeps it until its next turn names the model; anything else starting on it starts on the model it recommends.
+	recommend := model == claudeCodeDefaultModel && (resumeSession == nil || resumeSession.Model != claudeCodeDefaultModel)
+	if model == "" && req.Backend == backendClaudeCode {
+		model, recommend = claudeCodeDefaultModel, true
+	}
 	if req.Backend == backendNative && runsOnClaudeCode(model) {
 		return nil, invalid(problems.ModelInvalid, "select a platform model for the native backend")
 	}
@@ -737,7 +742,13 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 			}
 		}
 		if strings.TrimPrefix(model, serverapi.ClaudeModelPrefix) == "" {
-			return nil, invalid(problems.ModelInvalid, "a Claude model or 'default' is required")
+			return nil, invalid(problems.ModelInvalid, "a Claude model such as sonnet is required")
+		}
+		if recommend {
+			// Until Claude Code can say, as while the account is signed out, the session holds its default, which the first turn names.
+			if recommended := s.claudeModels.recommendedFor(s.ctx, s.sdkClient(), account); recommended != "" {
+				model = recommended
+			}
 		}
 	}
 

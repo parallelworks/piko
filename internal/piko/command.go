@@ -451,13 +451,15 @@ func run(cmd *cobra.Command, args []string) error {
 				effectiveBackend = rememberedBackend(cmd.Context(), sdkClient, settings)
 			}
 		}
-		if effectiveBackend == backendNative {
+		switch effectiveBackend {
+		case backendNative:
 			settings.Model = nativeModelPreference(settings)
-		} else if effectiveBackend == backendClaudeCode && flagModel == "" {
-			flagModel = claudeModelPreference(settings)
+		case backendClaudeCode:
+			settings.Model = claudeModelPreference(settings)
+			flagModel = cmp.Or(flagModel, settings.Model)
 		}
 	}
-	if flagModel, err = backendModel(effectiveBackend, flagModel, flagResume != ""); err != nil {
+	if flagModel, err = backendModel(effectiveBackend, flagModel); err != nil {
 		return err
 	}
 

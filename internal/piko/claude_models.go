@@ -18,19 +18,24 @@ import (
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
+// claudeCodeDefaultModel is Claude Code's own default. A session holds it only until a turn learns the model it resolves to: one started while Claude Code couldn't say, or one saved before piko named its model.
+const claudeCodeDefaultModel = serverapi.ClaudeModelPrefix + "default"
+
 type claudeModelCache struct {
-	mu       sync.Mutex
-	models   []parallelworks.ModelEntry
-	names    map[string]string // replaced whole and never written, so readers share it
-	expires  time.Time
-	fetch    *claudeModelFetch
-	accounts map[string]*claudeModelCache
+	mu          sync.Mutex
+	models      []parallelworks.ModelEntry
+	names       map[string]string // replaced whole and never written, so readers share it
+	recommended string
+	expires     time.Time
+	fetch       *claudeModelFetch
+	accounts    map[string]*claudeModelCache
 }
 
 type claudeModelFetch struct {
-	done   chan struct{}
-	models []parallelworks.ModelEntry
-	err    error
+	done        chan struct{}
+	models      []parallelworks.ModelEntry
+	recommended string
+	err         error
 }
 
 func (c *claudeModelCache) forAccount(account string) *claudeModelCache {
@@ -48,22 +53,27 @@ func (c *claudeModelCache) forAccount(account string) *claudeModelCache {
 	return c.accounts[account]
 }
 func (c *claudeModelCache) loadConfig(ctx context.Context, refresh bool, cfg claudecode.Config) ([]parallelworks.ModelEntry, error) {
+	models, _, err := c.load(ctx, refresh, cfg)
+	return models, err
+}
+
+func (c *claudeModelCache) load(ctx context.Context, refresh bool, cfg claudecode.Config) ([]parallelworks.ModelEntry, string, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	c.mu.Lock()
 	if !refresh && time.Now().Before(c.expires) {
-		models := slices.Clone(c.models)
+		models, recommended := slices.Clone(c.models), c.recommended
 		c.mu.Unlock()
-		return models, nil
+		return models, recommended, nil
 	}
 	if fetch := c.fetch; fetch != nil {
 		c.mu.Unlock()
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, "", ctx.Err()
 		case <-fetch.done:
-			return slices.Clone(fetch.models), fetch.err
+			return slices.Clone(fetch.models), fetch.recommended, fetch.err
 		}
 	}
 	fetch := &claudeModelFetch{done: make(chan struct{})}
@@ -74,19 +84,69 @@ func (c *claudeModelCache) loadConfig(ctx context.Context, refresh bool, cfg cla
 	if err == nil {
 		fetch.models = make([]parallelworks.ModelEntry, 0, len(catalog))
 		for _, model := range catalog {
+			if model.Value == "default" {
+				continue
+			}
 			fetch.models = append(fetch.models, parallelworks.ModelEntry{ID: serverapi.ClaudeModelPrefix + model.Value, Name: new(cmp.Or(model.DisplayName, model.Value)), OwnedBy: "Claude subscription", ProviderName: new("Claude subscription"), Object: "model", ToolCallingMode: "native", ReasoningEfforts: model.SupportedEffortLevels})
 		}
-		names = claudeModelNames(catalog)
+		names, fetch.recommended = claudeModelNames(catalog), claudeRecommendedModel(catalog)
 	}
 	fetch.err = err
 	c.mu.Lock()
 	if err == nil {
-		c.models, c.names, c.expires = fetch.models, names, time.Now().Add(5*time.Minute)
+		c.models, c.names, c.recommended, c.expires = fetch.models, names, fetch.recommended, time.Now().Add(5*time.Minute)
 	}
 	c.fetch = nil
 	close(fetch.done)
 	c.mu.Unlock()
-	return slices.Clone(fetch.models), err
+	return slices.Clone(fetch.models), fetch.recommended, err
+}
+
+// recommendedFor is the model Claude Code recommends for account, from the catalog kept for it; empty when Claude Code can't say, as while the account is signed out.
+func (c *claudeModelCache) recommendedFor(ctx context.Context, client *parallelworks.Client, account string) string {
+	cfg, err := claudeAccountConfig(client, account)
+	if err != nil {
+		return ""
+	}
+	_, recommended, err := c.forAccount(account).load(ctx, false, cfg)
+	if err != nil {
+		return ""
+	}
+	return recommended
+}
+
+// claudeRecommendedModel is the listed choice Claude Code's default resolves to, or else the resolved model's own ID,
+// which `claude --model` also takes; empty when the catalog doesn't say.
+func claudeRecommendedModel(catalog []claudecode.ModelInfo) string {
+	i := slices.IndexFunc(catalog, func(model claudecode.ModelInfo) bool { return model.Value == "default" })
+	if i < 0 || catalog[i].ResolvedModel == "" {
+		return ""
+	}
+	resolved := catalog[i].ResolvedModel
+	for _, model := range catalog {
+		if model.Value != "default" && model.ResolvedModel == resolved {
+			return serverapi.ClaudeModelPrefix + model.Value
+		}
+	}
+	return serverapi.ClaudeModelPrefix + resolved
+}
+
+// refuseClaudeCodeDefault turns away a change to Claude Code's default from any other model.
+func refuseClaudeCodeDefault(requested, current string) error {
+	if requested == claudeCodeDefaultModel && current != claudeCodeDefaultModel {
+		return invalid(problems.ModelInvalid, "%s is Claude Code's default rather than a model, so a session can't switch to it; pick a model from /model", requested)
+	}
+	return nil
+}
+
+// nameClaudeCodeDefault moves a session on Claude Code's default to the model it resolves to, the same model by its name. When Claude Code can't say, as while the account is signed out, the turn runs on its default and the next tries again.
+func (a *Agent) nameClaudeCodeDefault(ctx context.Context) {
+	if a.Model() != claudeCodeDefaultModel {
+		return
+	}
+	if model := a.claudeModels.recommendedFor(ctx, a.currentClient(), a.ClaudeAccount()); model != "" {
+		a.SetModel(model)
+	}
 }
 
 func (c *claudeModelCache) modelNames() map[string]string {

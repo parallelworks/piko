@@ -397,6 +397,9 @@ func (ls *liveSession) applySettings(ctx context.Context, p serverapi.SessionSet
 		if err := validateEndpointModel(*p.SubagentModel); err != nil {
 			return err
 		}
+		if err := refuseClaudeCodeDefault(*p.SubagentModel, agent.SubagentModel()); err != nil {
+			return err
+		}
 	}
 	if p.ClaudeAccount != nil {
 		p.PersistClaudeAccount = !remote
@@ -445,6 +448,9 @@ func (ls *liveSession) applySettings(ctx context.Context, p serverapi.SessionSet
 	}
 	if p.Model != nil {
 		if err := validateEndpointModel(*p.Model); err != nil {
+			return err
+		}
+		if err := refuseClaudeCodeDefault(*p.Model, agent.Model()); err != nil {
 			return err
 		}
 		if !strings.Contains(*p.Model, "/") {

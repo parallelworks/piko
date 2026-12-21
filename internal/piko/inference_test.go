@@ -173,7 +173,7 @@ func TestEndpointCatalogAndRemoteSelectionStayHostControlled(t *testing.T) {
 	configured, err := inference.Load()
 	require.NoError(t, err)
 	require.Equal(t, endpoint, configured["lab"])
-	call(http.MethodPatch, path+"/settings", `{"model":"claude-code/default"}`, http.StatusOK)
+	call(http.MethodPatch, path+"/settings", `{"model":"claude-code/claude-sonnet-test"}`, http.StatusOK)
 	call(http.MethodPatch, path+"/settings", `{"model":"inference-server/lab/org/coder"}`, http.StatusOK)
 	call(http.MethodPatch, path+"/settings", `{"model":"o:p/m"}`, http.StatusOK)
 	require.NoError(t, settings.SaveCodeRemoteStart(true))
