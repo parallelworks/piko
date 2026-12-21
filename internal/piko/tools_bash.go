@@ -441,6 +441,7 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 		baseline.adopt(baselineCurrent)
 	}
 	if strings.HasPrefix(configReason, gitguard.ProgramConfigReason) {
+		// Read without the Bash tool's env: the prompt shows env names, never values, so a value from env wasn't seen by whoever answered, and the next command's repository check asks about it.
 		baseline.expect(gitguard.ConfigPrograms(args.Command, workdir))
 	}
 
