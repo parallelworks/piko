@@ -224,11 +224,25 @@ func TestGitAsksAboutAProgrammedRepository(t *testing.T) {
 	}
 	large.Close()
 
+	// git reads a comment to the end of its line, a backslash before the newline included, so the key on the next line counts.
+	for name, after := range map[string]string{
+		"aftercomment":      "[x]\n# note \\\n[core]\n\tfsmonitor = touch x; false\n",
+		"aftervaluecomment": "[core]\n\tbare = false ; note \\\n\tfsmonitor = touch x; false\n",
+	} {
+		gitRepoAt(t, at(name))
+		config, err := os.ReadFile(at(name + "/.git/config"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeTestFile(t, at(name+"/.git/config"), string(config)+after)
+	}
 	monitored := ProgrammedRepositoryReason + ": " + at("monitored/.git/config") + " sets core.fsmonitor"
 	for _, c := range []struct{ command, want string }{
 		{"git log", ""},
 		{"git status", ""},
 		{"git -C monitored log", monitored},
+		{"git -C aftercomment status", ProgrammedRepositoryReason + ": " + at("aftercomment/.git/config") + " sets core.fsmonitor"},
+		{"git -C aftervaluecomment status", ProgrammedRepositoryReason + ": " + at("aftervaluecomment/.git/config") + " sets core.fsmonitor"},
 		{"cd monitored && git status", monitored},
 		{"git --git-dir=monitored/.git log", monitored},
 		{"git -C daemon status", ""},

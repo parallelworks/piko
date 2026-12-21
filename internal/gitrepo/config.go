@@ -2,7 +2,6 @@ package gitrepo
 
 import (
 	"bufio"
-	"bytes"
 	"cmp"
 	"errors"
 	"io"
@@ -10,7 +9,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/regularfile"
@@ -34,7 +32,7 @@ const (
 	maxWalkedWorkTreeBytes = 4096
 )
 
-// ConfigEntries reads the keys a git config file sets, as git parses it; nothing for a file that doesn't exist or isn't a regular file, and false for one larger than MaxConfigBytes, whose rest git reads too.
+// ConfigEntries reads the keys a git config file sets, as git parses it; nothing for a file that doesn't exist or isn't a regular file, and false for one larger than MaxConfigBytes, whose rest git reads too. In a file git rejects partway, and stops reading, the keys lenientSettings reads are listed too.
 func ConfigEntries(path string) ([]ConfigEntry, bool) {
 	text, ok := regularfile.ReadCapped(path, MaxConfigBytes+1)
 	if !ok {
@@ -47,7 +45,10 @@ func ConfigEntries(path string) ([]ConfigEntry, bool) {
 }
 
 func parseConfig(text string) []ConfigEntry {
-	settings := ConfigSettings(text)
+	settings, bad := configSettings(text)
+	if bad {
+		settings = append(settings, lenientSettings(text)...)
+	}
 	out := make([]ConfigEntry, 0, len(settings))
 	for _, s := range settings {
 		out = append(out, ConfigEntry{Key: s.Key(), Value: s.Value})
@@ -69,11 +70,23 @@ func (s ConfigSetting) Key() string {
 	return s.Section + "." + s.Name
 }
 
-// ConfigSettings reads the settings a git config file's text sets, as git parses it.
+// ConfigSettings reads the settings a git config file's text sets, as git parses it; past a line git rejects, where git stops, it reads on from the next line.
 func ConfigSettings(text string) []ConfigSetting {
-	// git skips a UTF-8 byte order mark at the start.
+	settings, _ := configSettings(text)
+	return settings
+}
+
+// configSettings is ConfigSettings, and whether git rejects a line of the text.
+func configSettings(text string) ([]ConfigSetting, bool) {
+	var out []ConfigSetting
+	p := configParser{r: bufio.NewReader(strings.NewReader(text))}
+	p.read("", func(s ConfigSetting) { out = append(out, s) })
+	return out, p.bad
+}
+
+// lenientSettings reads each line of a config file's text on its own, every backslash before a newline joining the next line to it, which finds keys on lines git rejects: a config git can't parse is read both ways.
+func lenientSettings(text string) []ConfigSetting {
 	text = strings.TrimPrefix(text, "\xef\xbb\xbf")
-	// A backslash before a newline continues the line.
 	text = strings.NewReplacer("\\\r\n", "", "\\\n", "").Replace(text)
 	var out []ConfigSetting
 	var lines configLines
@@ -118,14 +131,8 @@ func (c *configLines) read(line string) (s ConfigSetting, raw string, ok bool) {
 	return s, raw, true
 }
 
-// errConfigTooLong is a config file, or a line in one, longer than a scan reads.
-var errConfigTooLong = errors.New("longer than piko reads")
-
-// maxConfigLineBytes caps a line scanConfigSection keeps to read, its continuations joined; a longer one is passed over when its start shows it sets nothing in the section.
-const maxConfigLineBytes = 1 << 20
-
-// scanConfigSection reads the config file at path a line at a time, as ConfigSettings reads its text, and calls found with each setting in section, its value as written; a line in another section that opens no new one is passed over unparsed. It reads nothing of a file that doesn't exist or isn't a regular file, and fails for one longer than limit, a line longer than maxConfigLineBytes that may set something in section, or a read that fails partway.
-func scanConfigSection(path string, limit int64, section string, found func(s ConfigSetting, raw string)) error {
+// scanConfigSection reads the config file at path as ConfigSettings reads its text, streaming it, and calls found with each setting in section. It reads nothing of a file that doesn't exist or isn't a regular file, and fails for one longer than limit, a name or value in section longer than maxConfigLineBytes, or a read that fails partway.
+func scanConfigSection(path string, limit int64, section string, found func(ConfigSetting)) error {
 	info, err := os.Stat(path)
 	if err != nil || !info.Mode().IsRegular() {
 		return nil
@@ -139,71 +146,16 @@ func scanConfigSection(path string, limit int64, section string, found func(s Co
 		return nil
 	}
 	defer f.Close()
-	r := bufio.NewReaderSize(io.LimitReader(f, limit+1), 64<<10)
-	read := int64(0)
-	// git skips a UTF-8 byte order mark at the start.
-	if bom, _ := r.Peek(3); string(bom) == "\xef\xbb\xbf" {
-		n, _ := r.Discard(3)
-		read += int64(n)
+	r := &io.LimitedReader{R: f, N: limit + 1}
+	p := configParser{r: bufio.NewReaderSize(r, 64<<10)}
+	p.read(section, found)
+	switch {
+	case p.tooLong || r.N == 0:
+		return errConfigTooLong
+	case p.err != nil:
+		return p.err
 	}
-	var lines configLines
-	// mayMatter reports a line, its start trimmed, that may open a section or set a key in section; a Unicode space may come before a [.
-	mayMatter := func(text []byte) bool {
-		return len(text) == 0 || text[0] == '[' || text[0] >= utf8.RuneSelf || (text[0] != '#' && text[0] != ';' && lines.current.Section == section)
-	}
-	// line is the line read so far, its continuations joined, and physical where the last line of the file in it starts. A line past maxConfigLineBytes that can't matter is passed over: skipping is set, and end keeps the last bytes of the file's line, which say whether the next continues it.
-	var line, end []byte
-	physical, skipping := 0, false
-	for {
-		chunk, err := r.ReadSlice('\n')
-		if read += int64(len(chunk)); read > limit {
-			return errConfigTooLong
-		}
-		if skipping {
-			end = append(end, chunk[max(len(chunk)-3, 0):]...)
-			end = end[max(len(end)-3, 0):]
-		} else if line = append(line, chunk...); len(line) > maxConfigLineBytes {
-			if mayMatter(bytes.TrimLeft(line[:len(line)-3], " \t\n\v\f\r")) {
-				return errConfigTooLong
-			}
-			end = append(end[:0], line[max(physical, len(line)-3):]...)
-			line, physical, skipping = line[:0], 0, true
-		}
-		switch {
-		case errors.Is(err, bufio.ErrBufferFull):
-			continue
-		case err == nil:
-			// A backslash before the newline continues the line on the next.
-			if skipping {
-				content := end[:len(end)-1]
-				end = end[:0]
-				if skipping = bytes.HasSuffix(content, []byte("\\\r")) || bytes.HasSuffix(content, []byte("\\")); !skipping {
-					line, physical = line[:0], 0
-				}
-				continue
-			}
-			body := line[:len(line)-1]
-			if content := body[physical:]; bytes.HasSuffix(content, []byte("\\\r")) {
-				line, physical = body[:len(body)-2], len(body)-2
-				continue
-			} else if bytes.HasSuffix(content, []byte("\\")) {
-				line, physical = body[:len(body)-1], len(body)-1
-				continue
-			}
-			line = body
-		case !errors.Is(err, io.EOF):
-			return err
-		}
-		if text := bytes.TrimSpace(line); !skipping && len(text) > 0 && (text[0] == '[' || lines.current.Section == section) {
-			if s, raw, ok := lines.read(string(text)); ok && s.Section == section {
-				found(s, raw)
-			}
-		}
-		if err != nil {
-			return nil
-		}
-		line, physical = line[:0], 0
-	}
+	return nil
 }
 
 // sectionEnd is the index of the ] closing a section header, past a quoted subsection; -1 when there is none.
@@ -273,12 +225,9 @@ func configValue(raw string) string {
 func ConfiguredWorkTrees(gitDir, common string) (dirs []string, unread string) {
 	walked := 0
 	add := func(file string) {
-		err := scanConfigSection(file, MaxWorkTreeConfigBytes, "core", func(s ConfigSetting, raw string) {
-			if s.HasSubsection || s.Name != "worktree" {
-				return
-			}
-			v := configValue(raw)
-			if v == "" {
+		err := scanConfigSection(file, MaxWorkTreeConfigBytes, "core", func(s ConfigSetting) {
+			v := s.Value
+			if s.HasSubsection || s.Name != "worktree" || v == "" {
 				return
 			}
 			if dir := fspath.Abs(gitDir, v); !slices.Contains(dirs, dir) {

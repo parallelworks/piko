@@ -274,13 +274,13 @@ func TestReadCapsGitPaths(t *testing.T) {
 	}
 }
 
-// A repository's config is read once for all the git calls that find it, a line at a time, so one 48 MiB long costs about what reading it does, and less memory than it holds.
+// A repository's config is read once for all the git calls that find it, streamed, so one 16 MiB long costs about what reading it once does, and far less memory than it holds.
 func TestReadLongConfigIsBounded(t *testing.T) {
 	isolate(t)
 	wd := fspath.Canonicalize(t.TempDir())
 	gitRepository(t, filepath.Join(wd, "r", ".git"))
 	var config strings.Builder
-	for i := 0; config.Len() < 48<<20; i++ {
+	for i := 0; config.Len() < 16<<20; i++ {
 		fmt.Fprintf(&config, "[branch \"feature/%08d-xxxxxxxxxx\"]\n\tremote = origin\n\tmerge = refs/heads/feature/%08d\n", i, i)
 	}
 	config.WriteString("[core]\n\tworktree = " + wd + "/tree\n")
@@ -296,8 +296,8 @@ func TestReadLongConfigIsBounded(t *testing.T) {
 	}
 	start := time.Now()
 	var read Reading
-	if alloc := allocated(func() { read = Read(calls.String(), wd, nil) }); alloc > 48<<20 {
-		t.Errorf("300 git calls in a repository with a 48 MiB config allocated %d MiB", alloc>>20)
+	if alloc := allocated(func() { read = Read(calls.String(), wd, nil) }); alloc > 8<<20 {
+		t.Errorf("300 git calls in a repository with a 16 MiB config allocated %d MiB", alloc>>20)
 	}
 	if took := time.Since(start); took > 5*time.Second {
 		t.Errorf("took %s", took)

@@ -643,6 +643,20 @@ func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeTestFile(t, filepath.Join(wt, "n8", ".git", "config"), string(config)+"[x]\n"+strings.Repeat("\ty = "+strings.Repeat("z", 60)+"\n", 20000)+"[core]\n\tworktree = "+main+"\n")
+	// c1, c2, c5 and c7 name the main checkout as git reads their config: after a comment ended by a backslash, or before a NUL.
+	for name, after := range map[string]string{
+		"c1": "[core]\n# note \\\n[core]\n\tworktree = " + main + "\n",
+		"c2": "[core]\n\tworktree = " + main + "\x00/nowhere\n",
+		"c5": "[x]\n# note \\\n[core]\n\tworktree = " + main + "\n",
+		"c7": "[core]\n\tbare = false ; note \\\n\tworktree = " + main + "\n",
+	} {
+		runGit(t, wt, "init", "-q", name)
+		config, err := os.ReadFile(filepath.Join(wt, name, ".git", "config"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeTestFile(t, filepath.Join(wt, name, ".git", "config"), string(config)+after)
+	}
 	// big's config is longer than piko reads for its core.worktree.
 	runGit(t, wt, "init", "-q", "big")
 	if err := os.Truncate(filepath.Join(wt, "big", ".git", "config"), gitrepo.MaxWorkTreeConfigBytes+1); err != nil {
@@ -717,6 +731,12 @@ func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
 		{command: "git -C n8 status", refused: pointed},
 		{command: "git -C n8 checkout -- .", refused: pointed},
 		{command: "cd n8 && git status", refused: pointed},
+		{command: "git -C c1 status", refused: pointed},
+		{command: "git -C c2 status", refused: pointed},
+		{command: "git -C c5 status", refused: pointed},
+		{command: "git -C c5 checkout -- .", refused: pointed},
+		{command: "cd c5 && git status", refused: pointed},
+		{command: "git -C c7 status", refused: pointed},
 		{command: "git -C big status", refused: filepath.Join(wt, "big", ".git", "config") + " is longer than piko reads."},
 		{command: "cd big && git status", refused: filepath.Join(wt, "big", ".git", "config") + " is longer than piko reads."},
 		{command: "git -C n3 status", refused: pointed},
