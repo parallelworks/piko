@@ -17,7 +17,7 @@ func TestMovingAClaudeAccountsSessionsSwitchesEveryOtherOne(t *testing.T) {
 	rig := newClientTestRig(t)
 	installClaudeTestBinary(t)
 	for _, name := range []string{"work", "spare"} {
-		_, err := claudecode.AccountConfig(name, true)
+		_, err := claudecode.CreateAccountConfig(t.Context(), name)
 		require.NoError(t, err)
 	}
 	start := func(account string) *liveSession {

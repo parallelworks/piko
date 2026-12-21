@@ -297,6 +297,7 @@ func (s *appServer) handler() http.Handler {
 	router.Get("/v1/events", s.handleListEventsWS)
 	router.Post("/v1/sessions/{id}/handoff", s.handleHandoffRecord)
 	router.Post("/v1/sessions/{id}/adopt", s.handleHandoffAdopt)
+	router.Post("/v1/daemon/successor", s.handleSuccessor)
 	return router
 }
 

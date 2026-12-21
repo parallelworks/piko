@@ -34,17 +34,34 @@ func AccountName(name string) string {
 	return name
 }
 
+func validAccountName(name string) bool {
+	return name != "" && len(name) <= 64 && name != "." && name != ".." && !strings.HasSuffix(name, ".lock") && strings.Trim(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.@") == ""
+}
+
 func accountDirectory(name string) (string, error) {
 	if name == "" || name == "default" {
-		return "", errors.New("default uses your existing Claude login")
+		return "", ErrDefaultAccount
 	}
-	if len(name) > 64 || name == "." || name == ".." || strings.HasSuffix(name, ".lock") || strings.Trim(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.@") != "" {
+	if !validAccountName(name) {
 		return "", ErrInvalidAccountName
 	}
 	return appdirs.ConfigPath("claude-code", "accounts", name)
 }
 
-func AccountConfig(name string, create bool) (Config, error) {
+func CreateAccountConfig(ctx context.Context, name string) (Config, error) {
+	if AccountName(name) != "default" {
+		dir, err := accountDirectory(name)
+		if err != nil {
+			return Config{}, err
+		}
+		if err := createAccountDirectory(ctx, name, dir); err != nil {
+			return Config{}, err
+		}
+	}
+	return AccountConfig(name)
+}
+
+func AccountConfig(name string) (Config, error) {
 	cfg := Config{Binary: "claude"}
 	if AccountName(name) == "default" {
 		return cfg, nil
@@ -52,11 +69,6 @@ func AccountConfig(name string, create bool) (Config, error) {
 	dir, err := accountDirectory(name)
 	if err != nil {
 		return cfg, err
-	}
-	if create {
-		if err := os.MkdirAll(dir, 0700); err != nil {
-			return cfg, err
-		}
 	}
 	info, err := os.Lstat(dir)
 	if err != nil {
@@ -107,7 +119,16 @@ func RemoveAccount(ctx context.Context, name string, policy Policy, free func() 
 	if AccountName(name) == "default" {
 		return ErrDefaultAccount
 	}
-	cfg, err := AccountConfig(name, false)
+	dir, err := accountDirectory(name)
+	if err != nil {
+		return err
+	}
+	release, err := lockAccountProfile(ctx, name)
+	if err != nil {
+		return err
+	}
+	defer release()
+	cfg, err := AccountConfig(name)
 	if err != nil {
 		return err
 	}
@@ -131,10 +152,6 @@ func RemoveAccount(ctx context.Context, name string, policy Policy, free func() 
 	if err := free(); err != nil {
 		return err
 	}
-	dir, err := accountDirectory(name)
-	if err != nil {
-		return err
-	}
 	return os.RemoveAll(dir)
 }
 
@@ -143,7 +160,7 @@ func LoginCommand(ctx context.Context, name string, policy Policy) (*exec.Cmd, e
 	if err := (Config{Policy: policy}).allowed(ctx); err != nil {
 		return nil, err
 	}
-	cfg, err := AccountConfig(name, true)
+	cfg, err := CreateAccountConfig(ctx, name)
 	if err != nil {
 		return nil, err
 	}

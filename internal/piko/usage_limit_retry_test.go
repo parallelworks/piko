@@ -35,7 +35,7 @@ func TestUsageLimitRetryPlatform(t *testing.T) {
 func TestUsageLimitRetryClaude(t *testing.T) {
 	rig := newClientTestRig(t)
 	installClaudeTestBinary(t)
-	_, err := claudecode.AccountConfig("work", true)
+	_, err := claudecode.CreateAccountConfig(t.Context(), "work")
 	require.NoError(t, err)
 	exchanges := filepath.Join(t.TempDir(), "exchanges.jsonl")
 	t.Setenv("PW_CLAUDE_EXCHANGE_LOG", exchanges)

@@ -540,6 +540,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/code/machines/{machine}/claude-code/accounts/{name}/rename": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rename a Claude Code account on a machine
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Rename a Claude Code account on a machine. Changes the account's display name without changing its login or the sessions that use it. The daemon enforces its remote start policy.
+         */
+        post: operations["rename-agent-machine-claude-account"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/code/machines/{machine}/claude-code/logins": {
         parameters: {
             query?: never;
@@ -1984,6 +2006,8 @@ export interface components {
             kind: "user" | "assistant";
         };
         AgentClaudeAccount: {
+            /** @description Local account label when it differs from the stable name used for requests. */
+            displayName?: string;
             email?: string;
             error?: string;
             errorCode?: string;
@@ -2304,6 +2328,8 @@ export interface components {
             branchMessages?: boolean;
             /** @description The daemon supports removing Claude Code accounts from the web. */
             claudeAccountRemove?: boolean;
+            /** @description The daemon supports changing Claude Code account display names from the web. */
+            claudeAccountRename?: boolean;
             /** @description Organization and host policy allow the Claude Code integration. */
             claudeCodeAllowed: boolean;
             /** @description Claude Code is installed on the daemon host and available on its PATH. */
@@ -3137,6 +3163,9 @@ export interface components {
             status: "approved" | "denied" | "expired";
             /** @description The user who answered */
             username?: string;
+        };
+        ClaudeAccountRenameRequest: {
+            displayName: string;
         };
         ClaudeLogin: {
             account: string;
@@ -4954,6 +4983,40 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["AgentClaudeAccountMoved"];
                 };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "rename-agent-machine-claude-account": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                machine: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClaudeAccountRenameRequest"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             default: {

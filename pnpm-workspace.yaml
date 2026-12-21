@@ -21,4 +21,3 @@ allowBuilds:
 packages:
   - packages/chrome-extension
   - packages/piko
-  - packages/piko/openapi

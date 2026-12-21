@@ -206,7 +206,7 @@ func TestWorkflowToolImagesSurviveAccountAndBackendHandoff(t *testing.T) {
 				if backend == "native" {
 					installNativeClaudeProtocol(t, rig.modelURL)
 				}
-				_, err := claudecode.AccountConfig("work", true)
+				_, err := claudecode.CreateAccountConfig(t.Context(), "work")
 				require.NoError(t, err)
 				writeJSON(t, filepath.Join(rig.home, ".config", "pw", "code.json"), map[string]any{"mcpServers": map[string]any{
 					"pictures": map[string]any{"type": "http", "url": external.url, "headers": map[string]string{"X-Preview-Auth": "fixture-auth"}},
