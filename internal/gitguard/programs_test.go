@@ -258,7 +258,7 @@ func TestGitAsksAboutAProgrammedRepository(t *testing.T) {
 		{"git --git-dir=gd/.git --work-tree=top status", ProgrammedRepositoryReason + ": " + at("top/s2/.git/config") + " sets core.fsmonitor"},
 		{"GIT_WORK_TREE=top git --git-dir=gd/.git status", ProgrammedRepositoryReason + ": " + at("top/s2/.git/config") + " sets core.fsmonitor"},
 		{"git --git-dir=gd/.git status", ""},
-		{"git -C large log", UnprotectedRepositoryReason + ": piko can't tell which repository it uses, as a repository's config is longer than piko reads"},
+		{"git -C large log", ProgrammedRepositoryReason + ": " + at("large/.git/config") + " is larger than piko reads"},
 		{"tar xf x.tar && git -C fresh status", UnprotectedRepositoryReason + ": it runs git in " + at("fresh") + ", which doesn't exist until the command runs"},
 		{"mkdir fresh && git -C fresh init", ""},
 	} {

@@ -254,22 +254,67 @@ func TestReadCapsGitPaths(t *testing.T) {
 	}
 }
 
-// git reads a config longer than gitrepo.MaxConfigBytes whole, so a core.worktree past what piko reads of it could put git's working tree anywhere: a git call that uses the repository is opaque.
-func TestReadOpaqueWithALongConfig(t *testing.T) {
+// A repository's config is read once for all the git calls that find it, a line at a time, so one 48 MiB long costs about what reading it does, and less memory than it holds.
+func TestReadLongConfigIsBounded(t *testing.T) {
 	isolate(t)
 	wd := fspath.Canonicalize(t.TempDir())
+	gitRepository(t, filepath.Join(wd, "r", ".git"))
+	var config strings.Builder
+	for i := 0; config.Len() < 48<<20; i++ {
+		fmt.Fprintf(&config, "[branch \"feature/%08d-xxxxxxxxxx\"]\n\tremote = origin\n\tmerge = refs/heads/feature/%08d\n", i, i)
+	}
+	config.WriteString("[core]\n\tworktree = " + wd + "/tree\n")
+	if err := os.WriteFile(filepath.Join(wd, "r", ".git", "config"), []byte(config.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var calls strings.Builder
+	for i := range 300 {
+		if err := os.MkdirAll(filepath.Join(wd, "r", strconv.Itoa(i)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(&calls, "git -C r/%d status; ", i)
+	}
+	start := time.Now()
+	var read Reading
+	if alloc := allocated(func() { read = Read(calls.String(), wd, nil) }); alloc > 48<<20 {
+		t.Errorf("300 git calls in a repository with a 48 MiB config allocated %d MiB", alloc>>20)
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("took %s", took)
+	}
+	if read.Opaque != "" || !slices.Contains(read.GitDirs, filepath.Join(wd, "tree")) {
+		t.Errorf("opaque %q, git dirs %q; want %s among them", read.Opaque, read.GitDirs, filepath.Join(wd, "tree"))
+	}
+}
+
+// git reads a repository's whole config for its core.worktree, so piko reads one longer than gitrepo.MaxConfigBytes for it too, a line at a time, and a git call that uses a repository whose config is longer than gitrepo.MaxWorkTreeConfigBytes is opaque, naming the config.
+func TestReadLongConfigs(t *testing.T) {
+	isolate(t)
+	wd := fspath.Canonicalize(t.TempDir())
+	tree := fspath.Canonicalize(t.TempDir())
 	gitRepository(t, filepath.Join(wd, "n", ".git"))
-	config := "[x]\n" + strings.Repeat("\ty = "+strings.Repeat("z", 60)+"\n", gitrepo.MaxConfigBytes/66+1) + "[core]\n\tworktree = " + t.TempDir() + "\n"
+	config := "[x]\n" + strings.Repeat("\ty = "+strings.Repeat("z", 60)+"\n", gitrepo.MaxConfigBytes/66+1) + "[core]\n\tworktree = " + tree + "\n"
 	if err := os.WriteFile(filepath.Join(wd, "n", ".git", "config"), []byte(config), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, command := range []string{"git -C n status", "git -C n checkout -- .", "cd n && git status", "GIT_DIR=n/.git git status"} {
-		if got := Read(command, wd, nil); got.Opaque != "a repository's config is longer than piko reads" {
-			t.Errorf("Read(%q): opaque %q", command, got.Opaque)
+	gitRepository(t, filepath.Join(wd, "h", ".git"))
+	huge := filepath.Join(wd, "h", ".git", "config")
+	if err := os.WriteFile(huge, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(huge, gitrepo.MaxWorkTreeConfigBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range []string{"git -C %s status", "git -C %s checkout -- .", "cd %s && git status", "GIT_DIR=%s/.git git status"} {
+		if got := Read(fmt.Sprintf(command, "n"), wd, nil); got.Opaque != "" || !slices.Contains(got.GitDirs, tree) {
+			t.Errorf("Read(%q): opaque %q, git dirs %q; want %s among them", fmt.Sprintf(command, "n"), got.Opaque, got.GitDirs, tree)
+		}
+		if got := Read(fmt.Sprintf(command, "h"), wd, nil); got.Opaque != huge+" is longer than piko reads" || !got.UnreadConfig {
+			t.Errorf("Read(%q): opaque %q, unread config %v", fmt.Sprintf(command, "h"), got.Opaque, got.UnreadConfig)
 		}
 	}
 	if got := Read("git status", wd, nil); got.Opaque != "" {
-		t.Errorf("a git call that doesn't use the repository: opaque %q", got.Opaque)
+		t.Errorf("a git call that doesn't use either repository: opaque %q", got.Opaque)
 	}
 }
 

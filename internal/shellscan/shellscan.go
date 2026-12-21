@@ -135,6 +135,8 @@ type Reading struct {
 	UnknownDir bool
 	// Opaque says why the guard can't tell from the text what the command runs, or where it points git.
 	Opaque string
+	// UnreadConfig is set when Opaque says a repository's config holds more than piko reads, which the command's text can't change.
+	UnreadConfig bool
 	// DotGlob is set once the command lets a wildcard match a leading dot.
 	DotGlob bool
 	// UnboundVars is set when the command reads a variable neither it nor its environment sets, as a for loop's, read's or printf -v's, which holds a value only known when it runs.
@@ -390,18 +392,18 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 	}
 	// configured keeps what gitrepo.ConfiguredWorkTrees read for each git and common directory, as found does.
 	type workTrees struct {
-		dirs     []string
-		complete bool
+		dirs   []string
+		unread string
 	}
 	configured := map[[2]string]workTrees{}
-	configuredWorkTrees := func(gitDir, common string) ([]string, bool) {
+	configuredWorkTrees := func(gitDir, common string) ([]string, string) {
 		key := [2]string{gitDir, common}
 		w, ok := configured[key]
 		if !ok {
-			w.dirs, w.complete = gitrepo.ConfiguredWorkTrees(gitDir, common)
+			w.dirs, w.unread = gitrepo.ConfiguredWorkTrees(gitDir, common)
 			configured[key] = w
 		}
-		return w.dirs, w.complete
+		return w.dirs, w.unread
 	}
 	// walks keeps what fspath.Walk read for each directory and path, and walked counts the parts of those it read, which cost a lookup each.
 	walks := map[[2]string]string{}
@@ -542,9 +544,9 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 					}
 				}
 				for _, repo := range repos {
-					dirs, complete := configuredWorkTrees(repo, commonFrom(base))
-					if !complete {
-						opaque("a repository's config is longer than piko reads")
+					dirs, unread := configuredWorkTrees(repo, commonFrom(base))
+					if unread != "" && read.Opaque == "" {
+						read.Opaque, read.UnreadConfig = unread, true
 					}
 					for _, dir := range dirs {
 						roots = append(roots, dir)

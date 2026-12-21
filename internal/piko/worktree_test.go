@@ -18,6 +18,8 @@ import (
 
 	"github.com/parallelworks/piko/internal/configdirs"
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/gitguard"
+	"github.com/parallelworks/piko/internal/gitrepo"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
@@ -634,13 +636,18 @@ func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
 	// n2's core.worktree is the main checkout, which git takes for n2's working tree.
 	runGit(t, wt, "init", "-q", "n2")
 	runGit(t, filepath.Join(wt, "n2"), "config", "core.worktree", main)
-	// n8's is too, after more config than piko reads.
+	// n8's is too, after more config than ConfigEntries reads.
 	runGit(t, wt, "init", "-q", "n8")
 	config, err := os.ReadFile(filepath.Join(wt, "n8", ".git", "config"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	writeTestFile(t, filepath.Join(wt, "n8", ".git", "config"), string(config)+"[x]\n"+strings.Repeat("\ty = "+strings.Repeat("z", 60)+"\n", 20000)+"[core]\n\tworktree = "+main+"\n")
+	// big's config is longer than piko reads for its core.worktree.
+	runGit(t, wt, "init", "-q", "big")
+	if err := os.Truncate(filepath.Join(wt, "big", ".git", "config"), gitrepo.MaxWorkTreeConfigBytes+1); err != nil {
+		t.Fatal(err)
+	}
 	fromOther, err := filepath.Rel(other, filepath.Join(main, ".git", "index"))
 	if err != nil {
 		t.Fatal(err)
@@ -705,9 +712,11 @@ func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
 		{command: "git -C n2 status", refused: pointed},
 		{command: "git -C n2 checkout -- .", refused: pointed},
 		{command: "GIT_DIR=n2/.git git status", refused: pointed},
-		{command: "git -C n8 status", refused: unread},
-		{command: "git -C n8 checkout -- .", refused: unread},
-		{command: "cd n8 && git status", refused: unread},
+		{command: "git -C n8 status", refused: pointed},
+		{command: "git -C n8 checkout -- .", refused: pointed},
+		{command: "cd n8 && git status", refused: pointed},
+		{command: "git -C big status", refused: filepath.Join(wt, "big", ".git", "config") + " is longer than piko reads."},
+		{command: "cd big && git status", refused: filepath.Join(wt, "big", ".git", "config") + " is longer than piko reads."},
 		{command: "git -C n3 status", refused: pointed},
 		{command: "git -C n3 checkout -- .", refused: pointed},
 		{command: "cd n3 && git status", refused: pointed},
@@ -775,6 +784,49 @@ func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
 		if got := iso.refuseShell(command, nil, wt); !strings.Contains(got, pointed) {
 			t.Errorf("%q inheriting GIT_DIR=%s/.git: refusal %q, want %q", command, up, got, pointed)
 		}
+	}
+}
+
+// A main checkout whose config is longer than gitrepo.MaxConfigBytes, which piko reads whole for its core.worktree, leaves ordinary git commands to run unasked, in the worktree and in the main checkout; a repository whose config is longer than gitrepo.MaxWorkTreeConfigBytes is named in the refusal, which doesn't suggest splitting the command.
+func TestWorktreeIsolationReadsALongConfig(t *testing.T) {
+	setTestHome(t)
+	main := fspath.Canonicalize(t.TempDir())
+	gitInit(t, main)
+	wt := filepath.Join(main, ".agents", "worktrees", "foo")
+	runGit(t, main, "worktree", "add", "-q", "-b", "foo", wt)
+	config, err := os.OpenFile(filepath.Join(main, ".git", "config"), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 14000 {
+		fmt.Fprintf(config, "[branch \"feature/%05d-xxxxxxxxxx\"]\n\tremote = origin\n\tmerge = refs/heads/feature/%05d\n", i, i)
+	}
+	if err := config.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{filepath.Join(main, "src"), filepath.Join(wt, "src")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	iso := &worktreeIsolation{root: wt, mains: []string{main}}
+	for _, command := range []string{"git status", "git -C src log -1", "make && git diff"} {
+		if got := iso.refuseShell(command, nil, wt); got != "" {
+			t.Errorf("%q in the worktree: refusal %q", command, got)
+		}
+		for _, ws := range []string{wt, main} {
+			if got := gitguard.UnprotectedRepository(command, nil, ws, ws); got != "" {
+				t.Errorf("%q in %s: asks %q", command, ws, got)
+			}
+		}
+	}
+	runGit(t, wt, "init", "-q", "big")
+	big := filepath.Join(wt, "big", ".git", "config")
+	if err := os.Truncate(big, gitrepo.MaxWorkTreeConfigBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	if got := iso.refuseShell("git -C big status", nil, wt); !strings.Contains(got, big+" is longer than piko reads") || strings.Contains(got, "Split") {
+		t.Errorf("git -C big status: refusal %q, want it to name %s alone", got, big)
 	}
 }
 

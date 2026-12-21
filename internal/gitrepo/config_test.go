@@ -2,6 +2,7 @@ package gitrepo
 
 import (
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -82,16 +83,16 @@ func TestConfiguredWorkTreesReadsLikeGit(t *testing.T) {
 		{at("linked/.git"), "", []string{at("tree"), at("far/tree")}},
 		{at("linkedabs/.git"), "", []string{at("tree"), at("far/tree")}},
 	} {
-		if got, complete := ConfiguredWorkTrees(c.gitDir, c.common); !slices.Equal(got, c.want) || !complete {
-			t.Errorf("ConfiguredWorkTrees(%s, %q) = %q, %v; want %q, true", c.gitDir, c.common, got, complete, c.want)
+		if got, unread := ConfiguredWorkTrees(c.gitDir, c.common); !slices.Equal(got, c.want) || unread != "" {
+			t.Errorf("ConfiguredWorkTrees(%s, %q) = %q, %q; want %q, all read", c.gitDir, c.common, got, unread, c.want)
 		}
 	}
-	// git reads a config longer than ConfigEntries does, so its core.worktree may come after what piko reads.
-	write("long/.git/config", "[x]\n"+strings.Repeat("\ty = "+strings.Repeat("z", 60)+"\n", MaxConfigBytes/66+1)+"[core]\n\tworktree = "+at("tree")+"\n")
-	if got, complete := ConfiguredWorkTrees(at("long/.git"), ""); complete {
-		t.Errorf("ConfiguredWorkTrees with a config longer than MaxConfigBytes = %q, complete", got)
+	// A config longer than ConfigEntries reads, and a line longer than piko keeps that sets nothing in [core], are read past.
+	write("long/.git/config", "[x]\n"+strings.Repeat("\ty = "+strings.Repeat("z", 60)+"\n", MaxConfigBytes/66+1)+"#"+strings.Repeat(" ", maxConfigLineBytes)+"\\\n"+strings.Repeat("y", 100)+"\n[core]\n\tworktree = "+at("tree")+"\n")
+	if got, unread := ConfiguredWorkTrees(at("long/.git"), ""); !slices.Equal(got, []string{at("tree")}) || unread != "" {
+		t.Errorf("ConfiguredWorkTrees with a config longer than MaxConfigBytes = %q, %q; want %q, all read", got, unread, at("tree"))
 	}
-	// Past maxWalkedWorkTrees values with a .., or one longer than maxWalkedWorkTreeBytes, it doesn't read them all.
+	// Past maxWalkedWorkTrees values with a .., one longer than maxWalkedWorkTreeBytes, a line in [core] longer than piko keeps, or a config longer than MaxWorkTreeConfigBytes, it can't list them all, and says which config holds more.
 	var many strings.Builder
 	many.WriteString("[core]\n")
 	for i := range maxWalkedWorkTrees + 1 {
@@ -99,9 +100,59 @@ func TestConfiguredWorkTreesReadsLikeGit(t *testing.T) {
 	}
 	write("many/.git/config", many.String())
 	write("longvalue/.git/config", "[core]\n\tworktree = "+strings.Repeat("a/../", maxWalkedWorkTreeBytes/5)+"tree\n")
-	for _, name := range []string{"many", "longvalue"} {
-		if got, complete := ConfiguredWorkTrees(at(name+"/.git"), ""); complete {
-			t.Errorf("ConfiguredWorkTrees(%s) = %q, complete", name, got)
+	write("longline/.git/config", "[core]\n\tworktree = "+at("tree")+" ;"+strings.Repeat(" ", maxConfigLineBytes)+"\n")
+	write("huge/.git/config", "")
+	if err := os.Truncate(at("huge/.git/config"), MaxWorkTreeConfigBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{
+		"many":      at("many/.git/config") + " sets core.worktree more times than piko reads",
+		"longvalue": at("longvalue/.git/config") + " sets a core.worktree longer than piko reads",
+		"longline":  at("longline/.git/config") + " is longer than piko reads",
+		"huge":      at("huge/.git/config") + " is longer than piko reads",
+	} {
+		if got, unread := ConfiguredWorkTrees(at(name+"/.git"), ""); unread != want {
+			t.Errorf("ConfiguredWorkTrees(%s) = %q, %q; want %q", name, got, unread, want)
+		}
+	}
+}
+
+// scanConfigSection reads a config file's lines as ConfigSettings reads its text: continuations, a byte order mark, line endings, comments, quoting and headers with keys after them.
+func TestScanConfigSectionReadsLikeConfigSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config")
+	bom, nbsp := string([]byte{0xef, 0xbb, 0xbf}), string(rune(0xa0))
+	pieces := []string{
+		"[core]", "[Core]", `[core "x"]`, "[core.x]", "[other]", "[core] worktree = a", "[core", "\tworktree = b", `worktree="c d" ; e`, "WorkTree = f # g",
+		`worktree = h\`, `worktree = "i\"j"`, `\`, "\\\r", "\r", "#", ";", " ", "", "\t[core]\tworktree = k", "x = y", "worktree", "worktree =", bom,
+		`[core]worktree=l\`, `worktree = m \n n`, nbsp + "[core]", "worktree = " + nbsp + "o",
+	}
+	endings := []string{"\n", "\r\n", "\\\n", "\\\r\n", ""}
+	rng := rand.New(rand.NewPCG(1, 2))
+	for range 5000 {
+		var b strings.Builder
+		for range 1 + rng.IntN(8) {
+			b.WriteString(pieces[rng.IntN(len(pieces))])
+			b.WriteString(endings[rng.IntN(len(endings))])
+		}
+		text := b.String()
+		var want []ConfigSetting
+		for _, s := range ConfigSettings(text) {
+			if s.Section == "core" {
+				want = append(want, s)
+			}
+		}
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var got []ConfigSetting
+		if err := scanConfigSection(path, MaxWorkTreeConfigBytes, "core", func(s ConfigSetting, raw string) {
+			s.Value = configValue(raw)
+			got = append(got, s)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("scanConfigSection(%q) = %+v, ConfigSettings reads %+v", text, got, want)
 		}
 	}
 }

@@ -1,9 +1,16 @@
 package gitrepo
 
 import (
+	"bufio"
+	"bytes"
+	"cmp"
+	"errors"
+	"io"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/regularfile"
@@ -16,6 +23,9 @@ type ConfigEntry struct {
 
 // MaxConfigBytes caps what is read of one git config file.
 const MaxConfigBytes = 1 << 20
+
+// MaxWorkTreeConfigBytes caps what ConfiguredWorkTrees reads of one config file, a line at a time, for its core.worktree.
+const MaxWorkTreeConfigBytes = 64 << 20
 
 const (
 	// maxWalkedWorkTrees caps the core.worktree values with a .. that ConfiguredWorkTrees follows through links, a lookup a part, for one repository.
@@ -66,33 +76,134 @@ func ConfigSettings(text string) []ConfigSetting {
 	// A backslash before a newline continues the line.
 	text = strings.NewReplacer("\\\r\n", "", "\\\n", "").Replace(text)
 	var out []ConfigSetting
-	var current ConfigSetting
+	var lines configLines
 	for line := range strings.SplitSeq(text, "\n") {
-		line = strings.TrimSpace(line)
-		// A key may follow its section's header on the same line.
-		for strings.HasPrefix(line, "[") {
-			end := sectionEnd(line)
-			if end < 0 {
-				line = ""
-				break
-			}
-			current = sectionParts(line[1:end])
-			line = strings.TrimSpace(line[end+1:])
-		}
-		if line == "" || line[0] == '#' || line[0] == ';' || current.Section == "" {
-			continue
-		}
-		name, value, _ := strings.Cut(line, "=")
-		if i := strings.IndexAny(name, " \t#;"); i >= 0 {
-			name = name[:i]
-		}
-		if name != "" {
-			s := current
-			s.Name, s.Value = strings.ToLower(name), configValue(value)
+		if s, raw, ok := lines.read(line); ok {
+			s.Value = configValue(raw)
 			out = append(out, s)
 		}
 	}
 	return out
+}
+
+// configLines reads a config file's lines in order, each with its continuations joined, keeping the section the last header opened.
+type configLines struct {
+	current ConfigSetting
+}
+
+// read takes the next line and returns the setting it sets, with its value as written.
+func (c *configLines) read(line string) (s ConfigSetting, raw string, ok bool) {
+	line = strings.TrimSpace(line)
+	// A key may follow its section's header on the same line.
+	for strings.HasPrefix(line, "[") {
+		end := sectionEnd(line)
+		if end < 0 {
+			return ConfigSetting{}, "", false
+		}
+		c.current = sectionParts(line[1:end])
+		line = strings.TrimSpace(line[end+1:])
+	}
+	if line == "" || line[0] == '#' || line[0] == ';' || c.current.Section == "" {
+		return ConfigSetting{}, "", false
+	}
+	name, raw, _ := strings.Cut(line, "=")
+	if i := strings.IndexAny(name, " \t#;"); i >= 0 {
+		name = name[:i]
+	}
+	if name == "" {
+		return ConfigSetting{}, "", false
+	}
+	s = c.current
+	s.Name = strings.ToLower(name)
+	return s, raw, true
+}
+
+// errConfigTooLong is a config file, or a line in one, longer than a scan reads.
+var errConfigTooLong = errors.New("longer than piko reads")
+
+// maxConfigLineBytes caps a line scanConfigSection keeps to read, its continuations joined; a longer one is passed over when its start shows it sets nothing in the section.
+const maxConfigLineBytes = 1 << 20
+
+// scanConfigSection reads the config file at path a line at a time, as ConfigSettings reads its text, and calls found with each setting in section, its value as written; a line in another section that opens no new one is passed over unparsed. It reads nothing of a file that doesn't exist or isn't a regular file, and fails for one longer than limit, a line longer than maxConfigLineBytes that may set something in section, or a read that fails partway.
+func scanConfigSection(path string, limit int64, section string, found func(s ConfigSetting, raw string)) error {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil
+	}
+	if info.Size() > limit {
+		return errConfigTooLong
+	}
+	// Opening a FIFO would block until a writer comes, so only a regular file is opened.
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	r := bufio.NewReaderSize(io.LimitReader(f, limit+1), 64<<10)
+	read := int64(0)
+	// git skips a UTF-8 byte order mark at the start.
+	if bom, _ := r.Peek(3); string(bom) == "\xef\xbb\xbf" {
+		n, _ := r.Discard(3)
+		read += int64(n)
+	}
+	var lines configLines
+	// mayMatter reports a line, its start trimmed, that may open a section or set a key in section; a Unicode space may come before a [.
+	mayMatter := func(text []byte) bool {
+		return len(text) == 0 || text[0] == '[' || text[0] >= utf8.RuneSelf || (text[0] != '#' && text[0] != ';' && lines.current.Section == section)
+	}
+	// line is the line read so far, its continuations joined, and physical where the last line of the file in it starts. A line past maxConfigLineBytes that can't matter is passed over: skipping is set, and end keeps the last bytes of the file's line, which say whether the next continues it.
+	var line, end []byte
+	physical, skipping := 0, false
+	for {
+		chunk, err := r.ReadSlice('\n')
+		if read += int64(len(chunk)); read > limit {
+			return errConfigTooLong
+		}
+		if skipping {
+			end = append(end, chunk[max(len(chunk)-3, 0):]...)
+			end = end[max(len(end)-3, 0):]
+		} else if line = append(line, chunk...); len(line) > maxConfigLineBytes {
+			if mayMatter(bytes.TrimLeft(line[:len(line)-3], " \t\n\v\f\r")) {
+				return errConfigTooLong
+			}
+			end = append(end[:0], line[max(physical, len(line)-3):]...)
+			line, physical, skipping = line[:0], 0, true
+		}
+		switch {
+		case errors.Is(err, bufio.ErrBufferFull):
+			continue
+		case err == nil:
+			// A backslash before the newline continues the line on the next.
+			if skipping {
+				content := end[:len(end)-1]
+				end = end[:0]
+				if skipping = bytes.HasSuffix(content, []byte("\\\r")) || bytes.HasSuffix(content, []byte("\\")); !skipping {
+					line, physical = line[:0], 0
+				}
+				continue
+			}
+			body := line[:len(line)-1]
+			if content := body[physical:]; bytes.HasSuffix(content, []byte("\\\r")) {
+				line, physical = body[:len(body)-2], len(body)-2
+				continue
+			} else if bytes.HasSuffix(content, []byte("\\")) {
+				line, physical = body[:len(body)-1], len(body)-1
+				continue
+			}
+			line = body
+		case !errors.Is(err, io.EOF):
+			return err
+		}
+		if text := bytes.TrimSpace(line); !skipping && len(text) > 0 && (text[0] == '[' || lines.current.Section == section) {
+			if s, raw, ok := lines.read(string(text)); ok && s.Section == section {
+				found(s, raw)
+			}
+		}
+		if err != nil {
+			return nil
+		}
+		line, physical = line[:0], 0
+	}
 }
 
 // sectionEnd is the index of the ] closing a section header, past a quoted subsection; -1 when there is none.
@@ -120,9 +231,13 @@ func sectionParts(header string) ConfigSetting {
 		return ConfigSetting{Section: strings.ToLower(name)}
 	}
 	sub = strings.TrimSuffix(strings.TrimSpace(sub), "\"")
-	sub = strings.NewReplacer(`\"`, `"`, `\\`, `\`).Replace(sub)
+	if strings.Contains(sub, `\`) {
+		sub = subsectionEscapes.Replace(sub)
+	}
 	return ConfigSetting{Section: strings.ToLower(strings.TrimSpace(name)), Subsection: sub, HasSubsection: true}
 }
+
+var subsectionEscapes = strings.NewReplacer(`\"`, `"`, `\\`, `\`)
 
 // configValue is a value as git reads it: quotes removed, escapes read, and a comment outside quotes dropped.
 func configValue(raw string) string {
@@ -154,31 +269,40 @@ func configValue(raw string) string {
 	return strings.TrimSpace(b.String())
 }
 
-// ConfiguredWorkTrees are the working trees the repository in gitDir names for git to take in place of the one it finds: core.worktree, read relative to gitDir, from its config, unless gitDir is a linked worktree's, and from its config.worktree. git reads neither from an included file. common, when set, is a GIT_COMMON_DIR, whose config git reads in place of the repository's own. A value that climbs with .. is listed as written and as git reads it: git moves into gitDir and then into a relative value, and takes an absolute one by its real path, so a .. after a link leaves the folder the link leads to. It is false when it can't read them all: a config file it reads is longer than MaxConfigBytes, or it holds more values with a .. than maxWalkedWorkTrees, or one longer than maxWalkedWorkTreeBytes.
-func ConfiguredWorkTrees(gitDir, common string) ([]string, bool) {
-	var out []string
-	complete := true
+// ConfiguredWorkTrees are the working trees the repository in gitDir names for git to take in place of the one it finds: core.worktree, read relative to gitDir, from its config, unless gitDir is a linked worktree's, and from its config.worktree. git reads neither from an included file. common, when set, is a GIT_COMMON_DIR, whose config git reads in place of the repository's own. A value that climbs with .. is listed as written and as git reads it: git moves into gitDir and then into a relative value, and takes an absolute one by its real path, so a .. after a link leaves the folder the link leads to. unread says why it can't list them all, naming the config file: one longer than MaxWorkTreeConfigBytes, a line in one longer than piko reads, more values with a .. than maxWalkedWorkTrees, or one longer than maxWalkedWorkTreeBytes; "" when it lists them all.
+func ConfiguredWorkTrees(gitDir, common string) (dirs []string, unread string) {
 	walked := 0
 	add := func(file string) {
-		entries, ok := ConfigEntries(file)
-		complete = complete && ok
-		for _, e := range entries {
-			if e.Key != "core.worktree" || e.Value == "" {
-				continue
+		err := scanConfigSection(file, MaxWorkTreeConfigBytes, "core", func(s ConfigSetting, raw string) {
+			if s.HasSubsection || s.Name != "worktree" {
+				return
 			}
-			if dir := fspath.Abs(gitDir, e.Value); !slices.Contains(out, dir) {
-				out = append(out, dir)
+			v := configValue(raw)
+			if v == "" {
+				return
 			}
-			if !strings.Contains(e.Value, "..") {
-				continue
+			if dir := fspath.Abs(gitDir, v); !slices.Contains(dirs, dir) {
+				dirs = append(dirs, dir)
 			}
-			if walked++; walked > maxWalkedWorkTrees || len(e.Value) > maxWalkedWorkTreeBytes {
-				complete = false
-				continue
+			if !strings.Contains(v, "..") {
+				return
 			}
-			if dir := fspath.Walk(gitDir, e.Value); !slices.Contains(out, dir) {
-				out = append(out, dir)
+			switch walked++; {
+			case walked > maxWalkedWorkTrees:
+				unread = cmp.Or(unread, file+" sets core.worktree more times than piko reads")
+			case len(v) > maxWalkedWorkTreeBytes:
+				unread = cmp.Or(unread, file+" sets a core.worktree longer than piko reads")
+			default:
+				if dir := fspath.Walk(gitDir, v); !slices.Contains(dirs, dir) {
+					dirs = append(dirs, dir)
+				}
 			}
+		})
+		switch {
+		case errors.Is(err, errConfigTooLong):
+			unread = cmp.Or(unread, file+" is longer than piko reads")
+		case err != nil:
+			unread = cmp.Or(unread, "piko can't read all of "+file)
 		}
 	}
 	switch {
@@ -188,5 +312,5 @@ func ConfiguredWorkTrees(gitDir, common string) ([]string, bool) {
 		add(filepath.Join(gitDir, "config"))
 	}
 	add(filepath.Join(gitDir, "config.worktree"))
-	return out, complete
+	return dirs, unread
 }
