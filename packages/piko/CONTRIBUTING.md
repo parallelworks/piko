@@ -114,9 +114,9 @@ routes. The sync lists missing routes and stops if any are absent.
 CI checks the committed spec, not the upstream version. `src/api.test.ts`
 fails until `src/api.d.ts` and `openapi/piko.json` agree and hold just the listed routes;
 `pnpm -F @parallelworks/piko generate-api` rewrites `src/api.d.ts` alone.
-`openapi/` is a private workspace package too: it installs `openapi-typescript`
-on the TypeScript 6 API it needs, apart from the TypeScript 7 this package
-builds with.
+Generation uses `openapi-typesafe` directly from this package without a
+separate TypeScript compiler. The generated declarations keep the same shape
+as the platform SDK's types.
 
 ```bash
 pnpm -F @parallelworks/piko test
