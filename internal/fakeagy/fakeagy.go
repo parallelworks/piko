@@ -35,6 +35,8 @@ const (
 type Script struct {
 	Rules   []Rule `json:"rules,omitempty"`
 	Default []Step `json:"default,omitempty"`
+	// QueueSteers makes a prompt sent during a turn wait for the turn to end and run as a turn of its own, as an agy that doesn't steer would.
+	QueueSteers bool `json:"queueSteers,omitempty"`
 }
 
 type Rule struct {
@@ -152,6 +154,13 @@ type turn struct {
 	answer   chan outcome
 	steer    *string
 	answered int
+	// queued are the prompts QueueSteers held while the turn ran, which run one after another once it ends.
+	queued []queuedPrompt
+}
+
+type queuedPrompt struct {
+	answer  chan outcome
+	message string
 }
 
 type outcome struct {
@@ -328,12 +337,19 @@ func (f *fake) Prompt(ctx context.Context, req acp.PromptRequest) (acp.PromptRes
 		last = text[len(text)-1]
 	}
 	answer := make(chan outcome, 1)
+	script, _ := f.script()
 	f.mu.Lock()
 	s := f.sessions[id]
-	f.log(Entry{Method: "session/prompt", Session: id, Prompt: strings.Join(text, "\n"), Steer: s != nil && s.turn != nil})
+	f.log(Entry{Method: "session/prompt", Session: id, Prompt: strings.Join(text, "\n"), Steer: s != nil && s.turn != nil && !script.QueueSteers})
 	if s == nil {
 		f.mu.Unlock()
 		return acp.PromptResponse{}, acp.NewRequestError(-32002, "Resource not found", nil)
+	}
+	if t := s.turn; t != nil && script.QueueSteers {
+		t.queued = append(t.queued, queuedPrompt{answer: answer, message: last})
+		f.mu.Unlock()
+		o := <-answer
+		return o.resp, o.err
 	}
 	// A prompt while the conversation's turn runs steers it, as agy's does: the prompt the turn ran until then ends at once, and the turn goes on with this prompt's steps once its current step ends.
 	if t := s.turn; t != nil {
@@ -346,13 +362,17 @@ func (f *fake) Prompt(ctx context.Context, req acp.PromptRequest) (acp.PromptRes
 		return o.resp, o.err
 	}
 	// Only session/cancel stops the turn: the connection cancels a prompt's request when a steer replaces it, which leaves agy's turn running.
-	turnCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	t := &turn{answer: answer}
-	s.cancel, s.turn = cancel, t
+	f.startTurnLocked(context.WithoutCancel(ctx), req.SessionId, s, &turn{answer: answer}, last)
 	f.mu.Unlock()
-	go f.runTurn(turnCtx, cancel, req.SessionId, s, t, last)
 	o := <-answer
 	return o.resp, o.err
+}
+
+// startTurnLocked runs t as the conversation's turn, which session/cancel stops; f.mu is held.
+func (f *fake) startTurnLocked(ctx context.Context, sessionID acp.SessionId, s *session, t *turn, message string) {
+	turnCtx, cancel := context.WithCancel(ctx)
+	s.cancel, s.turn = cancel, t
+	go f.runTurn(turnCtx, cancel, sessionID, s, t, message)
 }
 
 // promptUsage is the usage the fake reports for its turn's nth answer, which differs from one answer to the next.
@@ -374,6 +394,11 @@ func (f *fake) runTurn(ctx context.Context, cancel context.CancelFunc, sessionID
 		o.resp.Usage = promptUsage(t.answered)
 	}
 	answer := t.answer
+	// Before the answer, so a cancel sent once it arrives reaches the queued prompt's turn.
+	if len(t.queued) > 0 {
+		next := t.queued[0]
+		f.startTurnLocked(context.WithoutCancel(ctx), sessionID, s, &turn{answer: next.answer, queued: t.queued[1:]}, next.message)
+	}
 	f.mu.Unlock()
 	answer <- o
 }
@@ -488,17 +513,23 @@ func (f *fake) step(ctx context.Context, id string, n int, step Step, update fun
 	return nil
 }
 
-func (f *fake) steps(message string) ([]Step, error) {
+func (f *fake) script() (Script, error) {
+	var script Script
 	path := f.env[ScriptEnv]
 	if path == "" {
-		return []Step{{Say: "ok"}}, nil
+		return script, nil
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return script, err
 	}
-	var script Script
-	if err := json.Unmarshal(data, &script); err != nil {
+	err = json.Unmarshal(data, &script)
+	return script, err
+}
+
+func (f *fake) steps(message string) ([]Step, error) {
+	script, err := f.script()
+	if err != nil {
 		return nil, err
 	}
 	for _, rule := range script.Rules {

@@ -242,7 +242,7 @@ func (p *Process) Prompt(ctx context.Context, id string, prompt []acp.ContentBlo
 	callCtx, cancelCall := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancelCall()
 	stopping := context.AfterFunc(ctx, func() {
-		_ = p.conn.Cancel(context.WithoutCancel(ctx), acp.CancelNotification{SessionId: acp.SessionId(id)})
+		p.cancel(ctx, id)
 		timer := time.NewTimer(cancelGrace)
 		defer timer.Stop()
 		select {
@@ -265,13 +265,18 @@ func (p *Process) Prompt(ctx context.Context, id string, prompt []acp.ContentBlo
 	if ctx.Err() != nil {
 		return acp.PromptResponse{StopReason: acp.StopReasonCancelled, Usage: resp.Usage}, context.Cause(ctx)
 	}
+	// The prompts agy answered before the turn failed still cost their usage.
 	if err == nil && resp.StopReason == "" {
-		return acp.PromptResponse{}, p.failure("run the Antigravity turn", ErrExited)
+		return acp.PromptResponse{Usage: resp.Usage}, p.failure("run the Antigravity turn", ErrExited)
 	}
 	if err != nil {
-		return acp.PromptResponse{}, p.failure("run the Antigravity turn", err)
+		return acp.PromptResponse{Usage: resp.Usage}, p.failure("run the Antigravity turn", err)
 	}
 	return resp, nil
+}
+
+func (p *Process) cancel(ctx context.Context, id string) {
+	_ = p.conn.Cancel(context.WithoutCancel(ctx), acp.CancelNotification{SessionId: acp.SessionId(id)})
 }
 
 // steerAckWait bounds how long Steer waits for agy to take a steer. An agy that only queues the prompt still runs it, as a turn of its own once this one ends.
@@ -365,6 +370,10 @@ func (p *Process) await(id string, t *turn) (acp.PromptResponse, error) {
 			if p.answeredAll(id, t, answered) {
 				a.resp.Usage = usage
 				return a.resp, a.err
+			}
+			// A steer agy only queued, or read after the cancel, runs as a turn of its own once the cancelled prompt ends, which that cancel didn't reach.
+			if t.ctx.Err() != nil {
+				p.cancel(t.ctx, id)
 			}
 		case <-p.exited:
 			return acp.PromptResponse{Usage: usage}, nil

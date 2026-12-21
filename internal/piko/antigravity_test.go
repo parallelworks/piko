@@ -1293,6 +1293,109 @@ func TestAntigravityDefaultModelIsAgysDefault(t *testing.T) {
 	}
 }
 
+func TestAntigravityDefaultModelAgyCantListKeepsTheConversationsModel(t *testing.T) {
+	log := installAgyTestBinary(t, fakeagy.Script{})
+	ls := newAntigravitySession(t, newClientTestRig(t), "accept-edits")
+	runAntigravityTurn(t, ls, "first")
+	antigravityModels.mu.Lock()
+	antigravityModels.defaultModel, antigravityModels.expires = "", time.Time{}
+	antigravityModels.err, antigravityModels.failed = errors.New("listing failed"), time.Now().Add(time.Hour)
+	antigravityModels.mu.Unlock()
+	t.Cleanup(func() {
+		antigravityModels.mu.Lock()
+		antigravityModels.err, antigravityModels.failed = nil, time.Time{}
+		antigravityModels.mu.Unlock()
+	})
+	if err := ls.applySettings(t.Context(), serverapi.SessionSettingsPatch{Model: new(serverapi.AntigravityModelPrefix + "default")}, false); err != nil {
+		t.Fatal(err)
+	}
+	if msg := turnError(runAntigravityTurn(t, ls, "second")); msg != "" {
+		t.Fatalf("turn failed: %s", msg)
+	}
+	prompts := agyTurnPrompts(agyLog(t, log))
+	if len(prompts) != 2 || prompts[1].Session != prompts[0].Session || prompts[1].Prompt != "second" {
+		t.Fatalf("prompts = %+v", prompts)
+	}
+}
+
+func TestAntigravityModelListingLetsItsCallerStop(t *testing.T) {
+	dir := t.TempDir()
+	gate := filepath.Join(dir, "gate")
+	if err := os.WriteFile(filepath.Join(dir, "agy"), []byte("#!/bin/sh\nwhile [ ! -f '"+gate+"' ]; do sleep 0.05; done\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	reset := func() {
+		antigravityModels.mu.Lock()
+		antigravityModels.models, antigravityModels.defaultModel, antigravityModels.expires = nil, "", time.Time{}
+		antigravityModels.err, antigravityModels.failed = nil, time.Time{}
+		antigravityModels.mu.Unlock()
+	}
+	reset()
+	t.Cleanup(func() {
+		_ = os.WriteFile(gate, nil, 0o600)
+		testwait.Within(t, 40*time.Second, "the listing to end", func() bool {
+			antigravityModels.mu.Lock()
+			defer antigravityModels.mu.Unlock()
+			return antigravityModels.fetch == nil
+		})
+		reset()
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	stopped := make(chan error, 1)
+	go func() {
+		_, err := antigravityModels.defaultModelID(ctx)
+		stopped <- err
+	}()
+	testwait.For(t, "the listing to start", func() bool {
+		antigravityModels.mu.Lock()
+		defer antigravityModels.mu.Unlock()
+		return antigravityModels.fetch != nil
+	})
+	cancel()
+	select {
+	case err := <-stopped:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("a turn stopped while it learned agy's default model waited for agy to list the models")
+	}
+}
+
+// agy can report a reply's last result before piko gives it, as when the user stops the turn while a steer runs; what the steer took off the queue still joins the conversation.
+func TestAntigravityHandsOverAfterTheResultsAgyReported(t *testing.T) {
+	a := &Agent{}
+	turn := &antigravityTurn{a: a, rt: &antigravityRuntime{}, ctx: t.Context(), toolCtx: t.Context(), work: &turnWork{}, changed: make(chan struct{}), calls: map[string]*antigravityCall{}}
+	ranCall := func(id string) *antigravityReply {
+		reply := &antigravityReply{}
+		call := &antigravityCall{id: id, name: "Bash", args: "{}", claimed: true, outcome: &toolCallOutcome{text: "ran"}, reply: reply}
+		reply.calls = []*antigravityCall{call}
+		turn.replies = append(turn.replies, reply)
+		turn.calls[id] = call
+		turn.order = append(turn.order, call)
+		return reply
+	}
+	var joined []string
+	note := func(text string) []handover {
+		return []handover{{message: parallelworks.ChatMessage{Role: "user", Content: text}, joined: func() { joined = append(joined, text) }}}
+	}
+	answered := ranCall("c1")
+	turn.result("c1", true, "cancelled")
+	turn.handOverAfter(answered, note("after the stop"))
+	waiting := ranCall("c2")
+	turn.handOverAfter(waiting, note("before the result"))
+	turn.result("c2", false, "ran")
+	messages := a.snapshotMessages()
+	if roles := messageRoles(messages); !slices.Equal(roles, []string{"assistant", "tool", "user", "assistant", "tool", "user"}) ||
+		contentText(messages[2].Content) != "after the stop" || contentText(messages[5].Content) != "before the result" {
+		t.Fatalf("messages = %+v", messages)
+	}
+	if !slices.Equal(joined, []string{"after the stop", "before the result"}) {
+		t.Fatalf("joined = %v", joined)
+	}
+}
+
 func TestAntigravityRecordsACallAgyNeverAnnounced(t *testing.T) {
 	installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "read quietly", Steps: []fakeagy.Step{
 		{Call: "ReadFile", Args: json.RawMessage(`{"path":"notes.txt"}`), Unannounced: true},

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/stretchr/testify/require"
@@ -17,6 +18,7 @@ import (
 	"github.com/parallelworks/piko/internal/antigravity"
 	"github.com/parallelworks/piko/internal/bridgetool"
 	"github.com/parallelworks/piko/internal/fakeagy"
+	"github.com/parallelworks/piko/internal/testwait"
 )
 
 const fakeAgyEnv = "PW_ANTIGRAVITY_TEST_FAKE_AGY"
@@ -141,4 +143,65 @@ func TestProcessCancelsASteeredTurn(t *testing.T) {
 		t.Fatal("agy was shut down rather than stopping the steered turn itself")
 	default:
 	}
+}
+
+func TestProcessCancelReachesASteerAgyOnlyQueued(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	p, log := fakeAgy(t, fakeagy.Script{QueueSteers: true, Rules: []fakeagy.Rule{
+		{When: "go", Steps: []fakeagy.Step{{Call: "Hold"}, {Wait: true}}},
+		{When: "steer", Steps: []fakeagy.Step{{Wait: true}}},
+	}}, []bridgetool.Tool{heldTool(started, release)})
+	session, err := p.New(t.Context())
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		resp, err := p.Prompt(ctx, session.ID, []acp.ContentBlock{acp.TextBlock("go")}, func(acp.SessionUpdate) {})
+		if err == nil || resp.StopReason != acp.StopReasonCancelled {
+			err = errors.Join(err, errors.New("the cancelled turn didn't stop as cancelled: "+string(resp.StopReason)))
+		}
+		done <- err
+	}()
+	<-started
+	require.NoError(t, p.Steer(ctx, session.ID, []acp.ContentBlock{acp.TextBlock("steer")}))
+	close(release)
+	cancel()
+	require.ErrorIs(t, <-done, context.Canceled)
+	// The turn agy started on the queued steer once the cancelled prompt ended took a cancel of its own, rather than running until piko shut agy down.
+	testwait.Within(t, 10*time.Second, "the queued steer's turn to be cancelled", func() bool {
+		entries, err := fakeagy.ReadLog(log)
+		require.NoError(t, err)
+		return len(slices.DeleteFunc(entries, func(e fakeagy.Entry) bool { return e.Method != "session/cancel" })) >= 2
+	})
+	select {
+	case <-p.Exited():
+		t.Fatal("agy was shut down rather than stopping the steer it queued")
+	default:
+	}
+}
+
+func TestProcessKeepsTheUsageOfPromptsAnsweredBeforeTheTurnFailed(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	p, _ := fakeAgy(t, fakeagy.Script{Rules: []fakeagy.Rule{
+		{When: "go", Steps: []fakeagy.Step{{Call: "Hold"}, {Say: "unsteered"}}},
+		{When: "steer", Steps: []fakeagy.Step{{Fail: "model unavailable"}}},
+	}}, []bridgetool.Tool{heldTool(started, release)})
+	session, err := p.New(t.Context())
+	require.NoError(t, err)
+	type result struct {
+		resp acp.PromptResponse
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		resp, err := p.Prompt(t.Context(), session.ID, []acp.ContentBlock{acp.TextBlock("go")}, func(acp.SessionUpdate) {})
+		done <- result{resp, err}
+	}()
+	<-started
+	require.NoError(t, p.Steer(t.Context(), session.ID, []acp.ContentBlock{acp.TextBlock("steer")}))
+	close(release)
+	r := <-done
+	require.ErrorContains(t, r.err, "model unavailable")
+	// The fake reports 100 input and 10 output tokens for the prompt the steer ended.
+	require.Equal(t, &acp.Usage{InputTokens: 100, OutputTokens: 10, TotalTokens: 110}, r.resp.Usage)
 }

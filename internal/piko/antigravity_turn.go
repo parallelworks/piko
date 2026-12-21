@@ -254,9 +254,8 @@ func (a *Agent) applyAntigravityOptions(ctx context.Context, rt *antigravityRunt
 	var err error
 	model := antigravityModelID(a.Model())
 	if model == "" {
-		if model, err = antigravityModels.defaultModelID(ctx); err != nil {
-			return err
-		}
+		// A default agy can't name now leaves the conversation on its model rather than failing the turn.
+		model, _ = antigravityModels.defaultModelID(ctx)
 	}
 	if model != "" && model != options.Model {
 		if !options.Offers(antigravity.OptionModel, model) {
@@ -811,8 +810,8 @@ func (t *antigravityTurn) finishBatch(reply *antigravityReply, batch []antigravi
 	t.mu.Lock()
 	reply.reminders = append(reply.reminders, reminders...)
 	reply.todo = todo
-	reply.handovers = append(reply.handovers, handovers...)
 	t.mu.Unlock()
+	t.handOverAfter(reply, handovers)
 	if todo != "" {
 		reminders = append(slices.Clip(reminders), todo)
 	}
@@ -842,6 +841,17 @@ func (t *antigravityTurn) steer() []handover {
 		t.mu.Unlock()
 	}
 	return handovers
+}
+
+// handOverAfter records what a steer handed over after the reply's results: once agy reports the last of them, or at once when it already has, as when the turn was stopped while the steer ran.
+func (t *antigravityTurn) handOverAfter(reply *antigravityReply, handovers []handover) {
+	t.mu.Lock()
+	if reply.results < len(reply.calls) {
+		reply.handovers = append(reply.handovers, handovers...)
+		handovers = nil
+	}
+	t.mu.Unlock()
+	t.a.handOver(handovers)
 }
 
 // postToolBatch runs PostToolBatch hooks on a finished batch, ending the turn when one ends it, and returns the context they added.

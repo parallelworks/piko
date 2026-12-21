@@ -50,27 +50,33 @@ func (c *antigravityModelCache) load(ctx context.Context, refresh bool) ([]paral
 		c.mu.Unlock()
 		return nil, err
 	}
-	if fetch := c.fetch; fetch != nil {
-		c.mu.Unlock()
-		select {
-		case <-fetch:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-		c.mu.Lock()
-		err := c.err
-		models := slices.Clone(c.models)
-		c.mu.Unlock()
-		if err != nil {
-			return nil, err
-		}
-		return models, nil
+	fetch := c.fetch
+	if fetch == nil {
+		fetch = make(chan struct{})
+		c.fetch = fetch
+		// The listing outlives a caller that stops waiting, so the next finds it done.
+		go c.fetchModels(context.WithoutCancel(ctx), fetch)
 	}
-	fetch := make(chan struct{})
-	c.fetch = fetch
 	c.mu.Unlock()
-	models, account, err := discoverAntigravityModels(context.WithoutCancel(ctx))
+	select {
+	case <-fetch:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 	c.mu.Lock()
+	err := c.err
+	models := slices.Clone(c.models)
+	c.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return models, nil
+}
+
+func (c *antigravityModelCache) fetchModels(ctx context.Context, fetch chan struct{}) {
+	models, account, err := discoverAntigravityModels(ctx)
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.fetch, c.err = nil, err
 	if err == nil {
 		c.models, c.plan, c.expires = models, account.Plan, time.Now().Add(antigravityModelTTL)
@@ -79,11 +85,6 @@ func (c *antigravityModelCache) load(ctx context.Context, refresh bool) ([]paral
 		c.failed = time.Now().Add(antigravityFailureTTL)
 	}
 	close(fetch)
-	c.mu.Unlock()
-	if err != nil {
-		return nil, err
-	}
-	return slices.Clone(models), nil
 }
 
 // AntigravityModels lists the models agy offers the signed-in account, none where agy isn't installed.
