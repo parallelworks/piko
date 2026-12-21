@@ -1505,13 +1505,17 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 	if req.Model != "" {
 		model = req.Model
 	}
+	model, err := replaceAntigravityOldDefault(ctx, a.currentClient(), model)
+	if err != nil {
+		return "", err
+	}
 	effort := serverapi.ModelEffort(req.Effort, a.effortsFor(model))
 	childOnly, childDeny, err := childToolScope(a.onlyTools, a.denyTools, def.Tools, def.Disallowed)
 	if err != nil {
 		return "", fmt.Errorf("subagent_type %q is unusable from this agent: %w", req.Type, err)
 	}
 	inlineMCP, mcpSkipNote := resolveAgentMCPServers(root.hasMCPServer, def.MCPServers)
-	if err := requireBackend(ctx, a.currentClient(), model); err != nil {
+	if err := requireOfferedModel(ctx, a.currentClient(), model); err != nil {
 		return "", err
 	}
 
@@ -1793,6 +1797,9 @@ func (a *Agent) rehydrateSubagents(ctx context.Context, waits ...handedOffTaskWa
 			if m := a.SubagentModel(); m != "" && hdr.AgentType != "fork" {
 				model = m
 			}
+		}
+		if started, err := replaceAntigravityOldDefault(ctx, a.currentClient(), model); err == nil {
+			model = started
 		}
 		revivedOnly, revivedDeny, scopeErr := childToolScope(a.onlyTools, a.denyTools, def.Tools, def.Disallowed)
 		if scopeErr != nil {

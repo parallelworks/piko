@@ -28,6 +28,7 @@ import (
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
+	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
@@ -1367,6 +1368,111 @@ func TestAntigravityRefusesAModelItDoesntOffer(t *testing.T) {
 	}
 	if ls.agent.Model() != antigravityTestModel {
 		t.Fatalf("model = %q", ls.agent.Model())
+	}
+	err = ls.applySettings(t.Context(), serverapi.SessionSettingsPatch{SubagentModel: new(serverapi.AntigravityModelPrefix + "fake-ultra")}, false)
+	if err == nil || !strings.Contains(err.Error(), "Antigravity doesn't offer the model fake-ultra") {
+		t.Fatalf("subagent model err = %v", err)
+	}
+}
+
+func TestAntigravityExpiredModelListRefusesNoModel(t *testing.T) {
+	installAgyTestBinary(t, fakeagy.Script{})
+	ls := newAntigravitySession(t, newClientTestRig(t), "accept-edits")
+	resetAntigravityModels(t)
+	antigravityModels.mu.Lock()
+	antigravityModels.models = []parallelworks.ModelEntry{{ID: antigravityTestModel}}
+	antigravityModels.expires = time.Now().Add(-time.Minute)
+	antigravityModels.mu.Unlock()
+	if _, err := ls.agent.HandleSlashCommand(t.Context(), "model", fakeagy.Models[0]); err != nil {
+		t.Fatalf("/model on a model a plan changed since may offer: %v", err)
+	}
+}
+
+func TestAntigravitySessionOnAModelAgyStoppedOfferingStillOpens(t *testing.T) {
+	installAgyTestBinary(t, fakeagy.Script{})
+	rig := newClientTestRig(t)
+	resetAntigravityModels(t)
+	ls := newAntigravitySession(t, rig, "accept-edits")
+	id := ls.id
+	runAntigravityTurn(t, ls, "first")
+	antigravityModels.mu.Lock()
+	antigravityModels.models = []parallelworks.ModelEntry{{ID: serverapi.AntigravityModelPrefix + fakeagy.Models[0]}}
+	antigravityModels.expires = time.Now().Add(time.Hour)
+	antigravityModels.mu.Unlock()
+	if err := ls.applySettings(t.Context(), serverapi.SessionSettingsPatch{PermissionMode: new("read-only")}, false); err != nil {
+		t.Fatalf("changing the permission mode: %v", err)
+	}
+	rig.server.shutdownAll("other")
+	s := newAppServer(t.Context(), rig.sdk, "test")
+	defer s.shutdownAll("other")
+	resumed, err := s.createSession(id, serverapi.CreateSessionRequest{Workspace: rig.ws}, true, false)
+	if err != nil {
+		t.Fatalf("resuming: %v", err)
+	}
+	if _, err := resumed.agent.HandleSlashCommand(t.Context(), "model", fakeagy.Models[0]); err != nil {
+		t.Fatalf("/model: %v", err)
+	}
+}
+
+func TestAntigravitySessionSavedOnTheOldDefaultResumesOnAgysModel(t *testing.T) {
+	installAgyTestBinary(t, fakeagy.Script{})
+	rig := newClientTestRig(t)
+	resetAntigravityModels(t)
+	ls := newAntigravitySession(t, rig, "accept-edits")
+	id := ls.id
+	runAntigravityTurn(t, ls, "first")
+	ls.agent.SetModel(serverapi.AntigravityModelPrefix + "default")
+	if err := ls.agent.saveHeader(); err != nil {
+		t.Fatal(err)
+	}
+	rig.server.shutdownAll("other")
+	if saved, _, _, err := LoadSession(id); err != nil || saved.Model != serverapi.AntigravityModelPrefix+"default" {
+		t.Fatalf("saved model = %v, %v", saved, err)
+	}
+	if _, err := antigravityModels.load(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+	s := newAppServer(t.Context(), rig.sdk, "test")
+	defer s.shutdownAll("other")
+	resumed, err := s.createSession(id, serverapi.CreateSessionRequest{Workspace: rig.ws}, true, false)
+	if err != nil {
+		t.Fatalf("resuming: %v", err)
+	}
+	if want := serverapi.AntigravityModelPrefix + fakeagy.Models[0]; resumed.agent.Model() != want {
+		t.Fatalf("model = %q, want agy's own %q", resumed.agent.Model(), want)
+	}
+	if msg := turnError(runAntigravityTurn(t, resumed, "second")); msg != "" {
+		t.Fatalf("turn failed: %s", msg)
+	}
+}
+
+func TestAntigravityRememberedOldDefaultStartsOnAgysModel(t *testing.T) {
+	installAgyTestBinary(t, fakeagy.Script{})
+	rig := newClientTestRig(t)
+	resetAntigravityModels(t)
+	if err := settings.SaveCodeAntigravityModel(serverapi.AntigravityModelPrefix + "default"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := antigravityModels.load(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Backend: backendACP}, false, false)
+	if err != nil {
+		t.Fatalf("starting: %v", err)
+	}
+	if want := serverapi.AntigravityModelPrefix + fakeagy.Models[0]; ls.agent.Model() != want {
+		t.Fatalf("model = %q, want agy's own %q", ls.agent.Model(), want)
+	}
+}
+
+func TestAntigravityCommandSignedOutAsksToSignInToAntigravity(t *testing.T) {
+	installAgyTestBinary(t, fakeagy.Script{})
+	ls := newAntigravitySession(t, newClientTestRig(t), "accept-edits")
+	runAntigravityTurn(t, ls, "first")
+	t.Setenv(fakeagy.SignedOutEnv, "1")
+	_, err := ls.agent.HandleSlashCommand(t.Context(), "recap", "")
+	if found, ok := errors.AsType[*problem.Problem](mapSessionErr(err)); !ok || found.Code != problems.AntigravitySignInRequired.Code {
+		t.Fatalf("err = %v, want Antigravity's sign-in problem", err)
 	}
 }
 

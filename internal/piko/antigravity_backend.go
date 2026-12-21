@@ -169,9 +169,17 @@ func antigravityStartModel(ctx context.Context, client *parallelworks.Client) (s
 	return serverapi.AntigravityModelPrefix + id, nil
 }
 
-// refuseModel turns away a model agy's last list doesn't offer. Without a list it leaves the check to the next turn, so choosing a model never starts agy.
+// replaceAntigravityOldDefault is model, or the model agy starts on for one recorded on the 'default' Antigravity model piko once had, which agy doesn't offer.
+func replaceAntigravityOldDefault(ctx context.Context, client *parallelworks.Client, model string) (string, error) {
+	if model != serverapi.AntigravityModelPrefix+"default" {
+		return model, nil
+	}
+	return antigravityStartModel(ctx, client)
+}
+
+// refuseModel turns away a model agy's current list doesn't offer. Without one it leaves the check to the next turn, so choosing a model never starts agy.
 func (antigravityBackend) refuseModel(model string) error {
-	models, _ := antigravityModels.cached()
+	models := antigravityModels.current()
 	if len(models) == 0 || slices.ContainsFunc(models, func(m parallelworks.ModelEntry) bool { return m.ID == model }) {
 		return nil
 	}

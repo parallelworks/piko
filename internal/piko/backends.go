@@ -46,18 +46,31 @@ var (
 	_ offeringBackend     = antigravityBackend{}
 )
 
-// requireBackend is why model's backend can't run here now, or can't run model, or nil when it can.
+// requireBackend is why model's backend can't run here now, or nil when it can.
 func requireBackend(ctx context.Context, client *parallelworks.Client, model string) error {
-	b := backends.ForModel(model)
-	if available, ok := b.(availabilityBackend); ok {
-		if err := available.require(ctx, client); err != nil {
-			return err
-		}
+	if available, ok := backends.ForModel(model).(availabilityBackend); ok {
+		return available.require(ctx, client)
 	}
-	if offering, ok := b.(offeringBackend); ok {
+	return nil
+}
+
+// requireOfferedModel is why model can't be chosen here now: its backend can't run, or doesn't offer it. A session already on a model its backend stopped offering still opens, so the user can choose another.
+func requireOfferedModel(ctx context.Context, client *parallelworks.Client, model string) error {
+	if err := requireBackend(ctx, client, model); err != nil {
+		return err
+	}
+	if offering, ok := backends.ForModel(model).(offeringBackend); ok {
 		return offering.refuseModel(model)
 	}
 	return nil
+}
+
+// requireModelChange is why a setting on current can't move to model: requireOfferedModel when it changes, requireBackend when it stays.
+func requireModelChange(ctx context.Context, client *parallelworks.Client, current, model string) error {
+	if model == current {
+		return requireBackend(ctx, client, model)
+	}
+	return requireOfferedModel(ctx, client, model)
 }
 
 func registeredBackends[T any]() []T {

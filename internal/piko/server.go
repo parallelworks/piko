@@ -695,9 +695,12 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		model = modelPreference(req.Backend, cfgSettings)
 	}
 	if req.Backend == backendACP && model == "" {
-		if model, err = antigravityStartModel(s.ctx, s.sdkClient()); err != nil {
-			return nil, err
-		}
+		model, err = antigravityStartModel(s.ctx, s.sdkClient())
+	} else {
+		model, err = replaceAntigravityOldDefault(s.ctx, s.sdkClient(), model)
+	}
+	if err != nil {
+		return nil, err
 	}
 	if req.Backend == backendNative && runsExternally(model) {
 		return nil, invalid(problems.ModelInvalid, "select a platform model for the native backend")
@@ -743,8 +746,14 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		if strings.TrimPrefix(model, serverapi.ClaudeModelPrefix) == "" {
 			return nil, invalid(problems.ModelInvalid, "a Claude model or 'default' is required")
 		}
-	} else if err := requireBackend(s.ctx, s.sdkClient(), model); err != nil {
-		return nil, err
+	} else {
+		recordedModel := ""
+		if resumeSession != nil {
+			recordedModel = resumeSession.Model
+		}
+		if err := requireModelChange(s.ctx, s.sdkClient(), recordedModel, model); err != nil {
+			return nil, err
+		}
 	}
 
 	// A session this daemon unloaded for its own reasons comes back on what it

@@ -29,6 +29,7 @@ import (
 	"github.com/parallelworks/foundation/problem"
 	"github.com/parallelworks/foundation/problem/humaproblem"
 	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/antigravity"
 	"github.com/parallelworks/piko/internal/backend"
 	"github.com/parallelworks/piko/internal/env"
 	"github.com/parallelworks/piko/internal/hostkey"
@@ -1327,6 +1328,8 @@ func mapSessionErr(err error) error {
 		return problems.LiveElsewhere.New(msgLeaseHeld).WithCause(err)
 	case errors.Is(err, errSessionClosed):
 		return problem.Status(http.StatusConflict, msgSessionClosed).WithCause(err)
+	case errors.Is(err, antigravity.ErrSignInRequired):
+		return antigravitySignInErr(err)
 	case backend.IsSignInRequired(err):
 		return claudeSignInErr(err)
 	case errors.Is(err, errSessionArchived):

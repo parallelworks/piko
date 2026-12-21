@@ -1001,7 +1001,7 @@ func handleModel(ctx context.Context, agent *Agent, args string) (string, error)
 			args = serverapi.AntigravityModelPrefix + args
 		}
 	}
-	if err := requireBackend(ctx, agent.currentClient(), args); err != nil {
+	if err := requireOfferedModel(ctx, agent.currentClient(), args); err != nil {
 		return "", err
 	}
 	if args == "" {

@@ -414,15 +414,16 @@ func (ls *liveSession) applySettings(ctx context.Context, p serverapi.SessionSet
 			return err
 		}
 	}
-	model := agent.nextModel()
+	current := agent.nextModel()
+	model := current
 	if p.Model != nil {
 		model = *p.Model
 	}
-	if err := requireBackend(ctx, agent.currentClient(), model); err != nil {
+	if err := requireModelChange(ctx, agent.currentClient(), current, model); err != nil {
 		return err
 	}
 	if p.SubagentModel != nil {
-		if err := requireBackend(ctx, agent.currentClient(), *p.SubagentModel); err != nil {
+		if err := requireModelChange(ctx, agent.currentClient(), agent.SubagentModel(), *p.SubagentModel); err != nil {
 			return err
 		}
 	}

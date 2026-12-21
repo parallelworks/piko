@@ -112,6 +112,16 @@ func (c *antigravityModelCache) cached() ([]parallelworks.ModelEntry, string) {
 	return c.models, c.plan
 }
 
+// current is the catalog as last listed until it expires, when a plan changed since may offer other models; nil after.
+func (c *antigravityModelCache) current() []parallelworks.ModelEntry {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !time.Now().Before(c.expires) {
+		return nil
+	}
+	return c.models
+}
+
 // learnDefault keeps model as agy's default, which a conversation it just started shows.
 func (c *antigravityModelCache) learnDefault(model string) {
 	if model == "" {
