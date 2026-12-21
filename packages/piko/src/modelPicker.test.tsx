@@ -407,4 +407,12 @@ describe('useModelPicker', () => {
         .current.label
     ).toBe('Select a model')
   })
+
+  it('names Claude Code’s default, which the Claude list leaves out', () => {
+    expect(
+      renderPicker({
+        model: { value: 'claude-code/default', onChange: () => {} },
+      }).result.current.label
+    ).toBe('Default (recommended)')
+  })
 })

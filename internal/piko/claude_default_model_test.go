@@ -99,6 +99,29 @@ func TestASubagentOnClaudeCodesDefaultNamesItsModelFromTheSessionsCatalog(t *tes
 	require.Equal(t, string(before), string(after), "the subagent asked Claude Code for its models again")
 }
 
+func TestReviewersAndHookAgentsOnClaudeCodesDefaultLookItUpInTheSessionsCatalog(t *testing.T) {
+	rig := newClientTestRig(t)
+	installClaudeTestBinary(t)
+	t.Setenv("PW_CLAUDE_MODELS_JSON", `[{"value":"default","displayName":"Default (recommended)"},{"value":"sonnet","displayName":"Sonnet test"}]`)
+	discoveries := filepath.Join(t.TempDir(), "discoveries")
+	t.Setenv("PW_CLAUDE_MODELS_COUNT", discoveries)
+	// A known window keeps the helpers' window lookups out of the discovery count.
+	require.NoError(t, claudecode.RecordContextWindow("", "default", 200_000))
+	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Backend: backendClaudeCode}, false, false)
+	require.NoError(t, err)
+	require.Equal(t, claudeCodeDefaultModel, ls.agent.Model())
+	before, err := os.ReadFile(discoveries)
+	require.NoError(t, err)
+
+	reviewer := ls.agent.newReviewer("")
+	t.Cleanup(func() { require.NoError(t, reviewer.Close(t.Context())) })
+	reviewer.nameClaudeCodeDefault(t.Context())
+	_, _, _ = (agentHookRunner{agent: ls.agent}).RunHookAgent(t.Context(), "verify")
+	after, err := os.ReadFile(discoveries)
+	require.NoError(t, err)
+	require.Equal(t, string(before), string(after), "a reviewer or hook agent asked Claude Code for its models again")
+}
+
 func TestResumingASubagentWithClaudeCodesDefaultKeepsTheModelItWasNamed(t *testing.T) {
 	root := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass})
 	epoch := root.currentSubagentEpoch()
@@ -117,6 +140,21 @@ func TestResumingASubagentWithClaudeCodesDefaultKeepsTheModelItWasNamed(t *testi
 	_, err = root.resumeSubagentBlocking(stopped, SubagentRequest{ID: "task-2", Prompt: "go on", Resume: true, Model: claudeCodeDefaultModel})
 	require.ErrorContains(t, err, "Claude Code's default")
 	require.Equal(t, "o:p/native", native.Model())
+}
+
+func TestResumingAClaudeSubagentOnAnotherModelWithClaudeCodesDefaultMovesItToTheRecommendedModel(t *testing.T) {
+	rig := newClientTestRig(t)
+	installClaudeTestBinary(t)
+	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Backend: backendClaudeCode}, false, false)
+	require.NoError(t, err)
+	root := ls.agent
+	epoch := root.currentSubagentEpoch()
+	child := root.newChildAgent(root, childSpec{taskId: "task-1", model: "claude-code/claude-sonnet-test", workspace: rig.ws, mode: permissions.ModeReadOnly})
+	root.registerSubagent(t.Context(), "task-1", child, func() {}, epoch)
+
+	_, err = root.resumeSubagentBlocking(t.Context(), SubagentRequest{ID: "task-1", Prompt: "go on", Resume: true, Model: claudeCodeDefaultModel})
+	require.NoError(t, err)
+	require.Equal(t, "claude-code/opus", child.Model())
 }
 
 func TestASessionCantSwitchToClaudeCodesDefault(t *testing.T) {

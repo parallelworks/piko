@@ -3,7 +3,7 @@ import type { Schemas } from './apiClient'
 import { billsAllocation } from './allocations'
 import type { PwCodeApi } from './createPwCodeApi'
 import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
-import { modelLabel, useModelCatalog } from './models'
+import { claudeCodeDefault, modelLabel, useModelCatalog } from './models'
 
 type PlatformModel = Pick<
   Schemas['ModelEntry'],
@@ -234,13 +234,14 @@ export function useModelPicker(
   const listed =
     platform.models.find(m => m.id === model.value) ??
     claudeModels.find(m => m.id === model.value)
+  const unlisted = id === claudeCodeDefault ? t('claude.defaultModel') : ''
   return {
     entries: [
       ...groups,
       { value: REFRESH_CHOICE, label: t('claude.refreshModels') },
     ],
     label:
-      modelLabel(id, names?.[id] ?? listed?.name) ||
+      modelLabel(id, names?.[id] ?? listed?.name ?? unlisted) ||
       words('modelPicker.select'),
     opened: catalog.request,
     pick: value => {

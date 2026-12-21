@@ -1007,9 +1007,9 @@ func (a *Agent) resumeSubagentBlocking(ctx context.Context, req SubagentRequest)
 		}
 		return "", fmt.Errorf("no live subagent %q; live ids: %s", req.ID, strings.Join(live, ", "))
 	}
-	// Claude Code's default names the model a child on Claude Code was spawned on, which its first turn named, so a resume asking for it keeps that model.
+	// A child on Claude Code asked for Claude Code's default runs on the model it recommends, which a child spawned on the default was already named; when Claude Code can't say, it keeps its model.
 	if req.Model == claudeCodeDefaultModel && runsOnClaudeCode(child.Model()) {
-		req.Model = ""
+		req.Model = child.claudeModels.recommendedFor(ctx, child.currentClient(), child.ClaudeAccount())
 	}
 	if err := refuseClaudeCodeDefault(req.Model, child.Model()); err != nil {
 		return "", err

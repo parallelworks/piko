@@ -8,7 +8,7 @@ export const isClaudeModel = (model: string | null | undefined): boolean =>
 
 /** Claude Code's own default. The Claude list leaves it out, but a session
  *  can still start on it, and runs on the model Claude Code recommends. */
-const claudeCodeDefault = 'claude-code/default'
+export const claudeCodeDefault = 'claude-code/default'
 
 /** Claude Code runs only where it is installed and its owner allows it. */
 export function runsClaude(

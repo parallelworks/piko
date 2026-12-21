@@ -435,6 +435,7 @@ func (a *Agent) checkerRules() []permissions.Rule {
 func (a *Agent) newReviewer(instructions string) *Agent {
 	rev := NewAgent(AgentConfig{
 		ClaudeAccount:    a.ClaudeAccount(),
+		ClaudeModels:     a.claudeModels,
 		Client:           a.currentClient(),
 		LogCtx:           a.logCtx,
 		Model:            a.Model(),

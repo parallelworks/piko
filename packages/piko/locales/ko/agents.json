@@ -601,6 +601,7 @@
     "notInstalled": "이 에이전트 호스트에 Claude Code가 설치되어 있지 않습니다. /claude-code를 사용하려면 공식 설치 프로그램으로 Claude Code를 설치하거나, piko가 실행될 때 사용하는 PATH에 claude를 추가하세요.",
     "models": "Claude 구독",
     "loadingModels": "Claude 모델을 불러오는 중…",
+    "defaultModel": "기본값(권장)",
     "refreshModels": "모델 새로 고침",
     "accounts": "Claude Code 계정",
     "close": "Claude Code 계정 닫기",

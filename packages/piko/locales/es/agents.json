@@ -601,6 +601,7 @@
     "notInstalled": "Claude Code no está instalado en este host de agente. Para usar /claude-code, instálalo con el instalador oficial o añade claude al PATH con el que se ejecuta piko.",
     "models": "Suscripción a Claude",
     "loadingModels": "Cargando modelos de Claude…",
+    "defaultModel": "Predeterminado (recomendado)",
     "refreshModels": "Actualizar modelos",
     "accounts": "Cuentas de Claude Code",
     "close": "Cerrar cuentas de Claude Code",
