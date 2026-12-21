@@ -663,6 +663,8 @@ func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
 	// Each refusal says why in these words.
 	const pointed = "points git at"
 	const unread = "longer than piko reads"
+	const places = "it runs one script in more places than piko reads"
+	const moreScripts = "it hands shells more scripts than the 16 piko reads"
 	// scripts are calls handing a shell maxShellSources scripts, and contexts calls handing one script maxSourceContexts contexts, the most piko reads.
 	var scripts, contexts strings.Builder
 	for i := range 16 {
@@ -734,12 +736,20 @@ func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
 		{command: "x=" + strings.Repeat("a", 4096) + "; " + strings.Repeat("A="+strings.Repeat("$x", 64)+" true; ", 25) + "git -C ../../.. status", refused: pointed},
 		// A command piko stops reading partway, or whose scripts or their contexts it leaves unread, past a cap.
 		{command: padded + "git -C ../../.. status", refused: unread},
-		{command: contexts.String() + "export GIT_DIR=" + main + "/.git; sh -c 'git status'; GIT_DIR=/tmp/x", refused: unread},
-		{command: contexts.String() + "env GIT_DIR=" + main + "/.git sh -c 'git status'", refused: unread},
-		{command: scripts.String() + "env GIT_DIR=" + main + "/.git sh -c \"sh -c 'git status'\"", refused: unread},
-		{command: "sh -c 'git status'; " + scripts.String() + "export GIT_DIR=" + main + "/.git; sh -c 'git status'; GIT_DIR=/tmp/x", refused: unread},
+		{command: contexts.String() + "export GIT_DIR=" + main + "/.git; sh -c 'git status'; GIT_DIR=/tmp/x", refused: places},
+		{command: contexts.String() + "env GIT_DIR=" + main + "/.git sh -c 'git status'", refused: places},
+		{command: strings.ReplaceAll(contexts.String(), "git status", "cd ../../.. && git status") + "B=1 sh -c 'cd ../../.. && git status'", refused: places},
+		{command: strings.ReplaceAll(contexts.String(), "git status", "cd \"$D\" && git status") + "D=../../.. sh -c 'cd \"$D\" && git status'", refused: places},
+		{command: strings.ReplaceAll(contexts.String(), "git status", "cd \"$D\" && make") + "D=../../.. sh -c 'cd \"$D\" && make'", refused: places},
+		{command: scripts.String() + "env GIT_DIR=" + main + "/.git sh -c \"sh -c 'git status'\"", refused: moreScripts},
+		{command: "sh -c 'git status'; " + scripts.String() + "export GIT_DIR=" + main + "/.git; sh -c 'git status'; GIT_DIR=/tmp/x", refused: pointed},
+		{command: "D=../../.. sh -c 'cd \"$D\" && ls'; D=.; " + scripts.String() + "ls", refused: "changes to"},
 		{command: strings.Repeat("A=1 sh -c 'git status'; ", 3)},
 		{command: scripts.String() + "ls"},
+		// Scripts or contexts a cap leaves unread whose text neither says git nor moves elsewhere.
+		{command: strings.ReplaceAll(contexts.String(), "git status", "ls") + "B=1 sh -c 'ls'"},
+		{command: "cd a && sh -c 'make'; cd b && sh -c 'make'; cd c && sh -c 'make'; cd ../../../p && sh -c 'make'; cd ../n && sh -c 'make'; cd .. && git status"},
+		{command: "git status; " + strings.ReplaceAll(scripts.String(), "true", "npm test --prefix p")},
 		// A path longer than git can use.
 		{command: "GIT_INDEX_FILE=" + strings.Repeat("a/../", 10000) + "i git status", refused: unread},
 		// Read from where the command runs as well as from the -C directory, where git reads them, these are refused though git stays in the worktree.

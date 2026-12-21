@@ -58,7 +58,7 @@ func TestReadFollowsDirectories(t *testing.T) {
 	}
 }
 
-// Past a word's brace or parameter cap, Read leaves the command unchecked rather than expanding it. One it stops reading partway, or whose scripts, or contexts of them, it leaves unread past a cap, any of which could hold a git call, reads as opaque when its text says git.
+// Past a word's brace or parameter cap, Read leaves the command unchecked rather than expanding it. One whose own reading a cap stops partway, which could leave a git call unread, reads as opaque when its text says git. A script, or a context to read one in, that a cap leaves unread names no paths the command's own reading misses; it makes the command opaque, for a reason of its own, only when its own text says git or may move what it runs elsewhere.
 func TestReadCapsWords(t *testing.T) {
 	isolate(t)
 	wd := t.TempDir()
@@ -85,6 +85,15 @@ func TestReadCapsWords(t *testing.T) {
 		}
 		return s.String()
 	}
+	// spendingCalls is spending with the words in a call, whose first reading, with x as the command leaves it, is complete.
+	spendingCalls := func(tail string) string {
+		var s strings.Builder
+		s.WriteString(x + "s=': " + strings.Repeat(word+" ", maxContextBytes/4/(MaxWordParams*maxVarBytes)+1) + "; " + tail + "'; ")
+		for i := range maxSourceContexts {
+			fmt.Fprintf(&s, `A%d=1 sh -c "$s"; `, i)
+		}
+		return s.String()
+	}
 	for _, c := range []struct {
 		command  string
 		complete bool
@@ -100,22 +109,33 @@ func TestReadCapsWords(t *testing.T) {
 		{"a={1..5000}; ls ..", false, ""},
 		{padded("git -C .. status"), false, "it is longer than piko reads"},
 		{padded("ls .."), false, ""},
-		// Scripts past maxShellSources.
-		{scripts.String() + "sh -c 'git -C .. status'", false, "it is longer than piko reads"},
+		// Scripts past maxShellSources, which the reading every script gets leaves out too.
+		{scripts.String() + "sh -c 'git -C .. status'", false, "it hands shells more scripts than the 16 piko reads"},
+		{scripts.String() + "env GIT_DIR=../.git sh -c \"sh -c 'git status'\"", false, "it hands shells more scripts than the 16 piko reads"},
+		{scripts.String() + "sh -c 'cd .. && make'", false, "it hands shells more scripts than the 16 piko reads"},
+		{scripts.String() + "s=gi; sh -c \"${s}t -C .. status\"", false, "it hands shells more scripts than the 16 piko reads"},
 		{scripts.String() + "sh -c 'ls ..'", false, ""},
-		{scripts.String() + "env GIT_DIR=../.git sh -c \"sh -c 'git status'\"", false, "it is longer than piko reads"},
+		{"git status; " + strings.ReplaceAll(scripts.String(), "true", "npm test --prefix p"), false, ""},
 		// A script's contexts past maxSourceContexts.
-		{contexts.String() + "export GIT_DIR=../.git; sh -c 'git status'; GIT_DIR=/tmp/x", false, "it is longer than piko reads"},
-		{contexts.String() + "env GIT_DIR=../.git sh -c 'git status'", false, "it is longer than piko reads"},
-		{strings.ReplaceAll(contexts.String(), "git status", "ls") + "B=1 sh -c 'ls'", false, ""},
+		{contexts.String() + "export GIT_DIR=../.git; sh -c 'git status'; GIT_DIR=/tmp/x", true, "it runs one script in more places than piko reads"},
+		{contexts.String() + "env GIT_DIR=../.git sh -c 'git status'", true, "it runs one script in more places than piko reads"},
+		{strings.ReplaceAll(contexts.String(), "git status", "cd ../.. && make") + "B=1 sh -c 'cd ../.. && make'", true, "it runs one script in more places than piko reads"},
+		{strings.ReplaceAll(contexts.String(), "git status", "ls") + "B=1 sh -c 'ls'", true, ""},
+		{"mkdir -p a b c d e && cd a && sh -c 'make'; cd ../b && sh -c 'make'; cd ../c && sh -c 'make'; cd ../d && sh -c 'make'; cd ../e && sh -c 'make'; cd .. && git status", true, ""},
 		// Contexts past what their readings may expand to, all together.
-		{spending("git status"), false, "it is longer than piko reads"},
+		{spending("git status"), false, "its scripts expand to more than piko reads where they run"},
 		{spending("true"), false, ""},
+		{spendingCalls("git status"), true, "its scripts expand to more than piko reads where they run"},
+		{spendingCalls("true"), true, ""},
 	} {
 		got := Read(c.command, wd, nil)
 		if got.Complete != c.complete || got.Opaque != c.opaque {
 			t.Errorf("Read(%.40q): complete %v, opaque %q; want %v, %q", c.command, got.Complete, got.Opaque, c.complete, c.opaque)
 		}
+	}
+	// A directory a script moves to in a context counts however the reading ends.
+	if got := Read(`D=.. sh -c 'cd "$D" && ls'; D=.; `+scripts.String(), wd, nil); !slices.Contains(got.Dirs, filepath.Dir(wd)) {
+		t.Errorf("a context's cd before the reading stops at maxShellSources: dirs %q, want %s among them", got.Dirs, filepath.Dir(wd))
 	}
 }
 

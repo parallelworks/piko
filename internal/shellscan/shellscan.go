@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -271,13 +272,31 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 			read.Opaque = why
 		}
 	}
-	// cut is set once a cap stops the reading short or leaves a script, or a context of one, unread, any of which could hold a git call.
+	// cut is set once one of the command's own caps stops its reading short, which could leave a git call in its words unread.
 	cut := false
+	// scopedDirs are the directories a scoped reading moves to, added to Dirs once the reading ends, however it ends.
+	var scopedDirs []string
 	defer func() {
+		for _, dir := range scopedDirs {
+			if slices.Contains(read.Dirs, dir) {
+				continue
+			}
+			if len(read.Dirs) == maxShellDirs {
+				read.Complete, read.UnknownDir = false, true
+				break
+			}
+			read.Dirs = append(read.Dirs, dir)
+		}
 		if cut && (MentionsGit(command) || len(read.GitCalls) > 0) {
 			opaque("it is longer than piko reads")
 		}
 	}()
+	// dropped takes a script, or a context to read one in, that a cap leaves unread. Only one whose own text says git or may move what it runs elsewhere makes the command opaque, for why.
+	dropped := func(text, why string) {
+		if MentionsGit(text) || movesWord.MatchString(text) {
+			opaque(why)
+		}
+	}
 	// unknown reports a word whose value is only known when the command runs: a substitution, or a variable nothing sets.
 	unknown := func(word *syntax.Word) bool {
 		found := false
@@ -328,8 +347,6 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 	current, next := 0, 0
 	// scoped is set while a script is read in a context its call gave it. That reading adds to where git is pointed and the directories the command moves to, and leaves the paths the command names, its budgets, and the variables and directory the rest of it is read with as they were.
 	scoped := false
-	// scopedDirs are the directories a scoped reading moves to, added to Dirs once every reading is done.
-	var scopedDirs []string
 	// moveTo follows a cd or pushd, so $PWD, ~+ and globs read the new directory and relative paths are read under it too.
 	moveTo := func(dir string) {
 		if !filepath.IsAbs(dir) {
@@ -362,21 +379,21 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 		// A context goes with a source still to be read; one for a script read already, or found only in a context, gets a reading of its own.
 		if at := slices.IndexFunc(sources, func(s shellSource) bool { return s.text == text }); at > current {
 			if !sources[at].add(ctx) {
-				read.Complete, cut = false, true
+				dropped(text, contextsReason)
 			}
 			return
 		}
 		at := slices.IndexFunc(extra[next:], func(s shellSource) bool { return s.text == text })
 		if at < 0 {
 			if len(extra) == maxShellSources {
-				read.Complete, cut = false, true
+				dropped(text, scriptsReason)
 				return
 			}
 			extra = append(extra, shellSource{text: text})
 			at = len(extra) - 1 - next
 		}
 		if !extra[next+at].add(ctx) {
-			read.Complete, cut = false, true
+			dropped(text, contextsReason)
 		}
 	}
 	// found keeps what gitrepo.Discover found for each start and common directory, since one command can hold many git calls.
@@ -700,13 +717,9 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 					args = append(args, out...)
 					perWord = append(perWord, out)
 				}
-				if !readAll {
-					if scoped {
-						// The words a context's reading can't expand are past the budget those readings share, or failed the reading every script gets too.
-						read.Complete, cut = false, true
-					} else {
-						opaque("piko can't expand all of its words")
-					}
+				// The words a context's reading can't expand are past the budget those readings share, which readScoped takes up, or fail the reading every script gets too.
+				if !readAll && !scoped {
+					opaque("piko can't expand all of its words")
 				}
 				if readAll && len(args) > 0 {
 					if !scoped {
@@ -829,15 +842,16 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 	// contextSpent, contextAhead and contextEntries are what the readings in contexts have spent, all together, of maxContextBytes, maxPathFields and MaxGlobEntries; contextExhausted is set once a glob in one may have matched less than bash would.
 	contextSpent, contextAhead, contextEntries, contextExhausted := 0, 0, MaxGlobEntries, false
 	contextsSpent := func() bool { return contextSpent > maxContextBytes || contextAhead > maxPathFields }
-	// readScoped reads a script in a context its call gave it, against the budget those readings share, then puts back the variables, directory, glob settings and budgets the rest of the command is read with. Once that budget runs out, no more contexts are read.
-	readScoped := func(parsed parsedCommand, ctx sourceContext) {
+	// readScoped reads a script in a context its call gave it, against the budget those readings share, then puts back the variables, directory, glob settings and budgets the rest of the command is read with. It names no paths, so it leaves Complete as it was. Once that budget runs out, no more contexts are read.
+	readScoped := func(text string, parsed parsedCommand, ctx sourceContext) {
 		if contextsSpent() {
+			dropped(text, contextBudgetReason)
 			return
 		}
 		savedVars, savedPwd, savedPushed := vars.set, pwd, pushed
 		savedGlobs := [3]bool{cfg.DotGlob, cfg.GlobStar, cfg.NoCaseGlob}
 		savedCounts := [5]int{spent, spentLimit, aheadExpansions, expansions, budget}
-		savedExhausted := exhausted
+		savedExhausted, savedComplete, savedOverflow := exhausted, read.Complete, vars.overflow
 		spent, spentLimit, aheadExpansions, budget, exhausted = contextSpent, maxContextBytes, contextAhead, contextEntries, contextExhausted
 		vars.set, pwd, pushed = maps.Clone(ctx.vars), ctx.pwd, nil
 		for _, kv := range ctx.env {
@@ -845,22 +859,24 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 			setString(name, v)
 		}
 		scoped = true
-		if !readSource(parsed) {
-			read.Complete = false
-		}
+		readSource(parsed)
 		scoped = false
 		contextSpent, contextAhead, contextEntries, contextExhausted = spent, aheadExpansions, budget, exhausted
 		if contextsSpent() {
-			read.Complete, cut = false, true
+			dropped(text, contextBudgetReason)
 		}
 		vars.set, pwd, pushed = savedVars, savedPwd, savedPushed
 		cfg.DotGlob, cfg.GlobStar, cfg.NoCaseGlob = savedGlobs[0], savedGlobs[1], savedGlobs[2]
 		spent, spentLimit, aheadExpansions, expansions, budget = savedCounts[0], savedCounts[1], savedCounts[2], savedCounts[3], savedCounts[4]
-		exhausted = savedExhausted
+		exhausted, read.Complete, vars.overflow = savedExhausted, savedComplete, savedOverflow
 	}
 	for i := 0; i < len(sources); i++ {
 		if i == maxShellSources {
-			read.Complete, cut = false, true
+			read.Complete = false
+			// The scripts past the cap, and the contexts still to read, go unread.
+			for _, s := range slices.Concat(sources[i:], extra) {
+				dropped(s.text, scriptsReason)
+			}
 			return read
 		}
 		current = i
@@ -876,7 +892,7 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 		}
 		for _, ctx := range sources[i].contexts {
 			if !ctx.same(before) {
-				readScoped(parsed, ctx)
+				readScoped(sources[i].text, parsed, ctx)
 			}
 		}
 	}
@@ -885,19 +901,22 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 		next = j + 1
 		parsed := commandWords(extra[j].text)
 		for _, ctx := range extra[j].contexts {
-			readScoped(parsed, ctx)
+			readScoped(extra[j].text, parsed, ctx)
 		}
 	}
-	for _, dir := range scopedDirs {
-		if len(read.Dirs) == maxShellDirs {
-			read.Complete, read.UnknownDir = false, true
-			break
-		}
-		read.Dirs = append(read.Dirs, dir)
-	}
-	read.Complete = read.Complete && !vars.overflow && !exhausted && !contextExhausted
+	read.Complete = read.Complete && !vars.overflow && !exhausted
 	return read
 }
+
+// The reasons a command is opaque when a cap leaves one of its scripts, or a context to read one in, unread.
+var (
+	scriptsReason       = "it hands shells more scripts than the " + strconv.Itoa(maxShellSources) + " piko reads"
+	contextsReason      = "it runs one script in more places than piko reads"
+	contextBudgetReason = "its scripts expand to more than piko reads where they run"
+)
+
+// movesWord matches text that may move what it runs, or where git looks, to another directory: a cd, pushd or popd, a -C or --chdir, or a variable git reads for its repository.
+var movesWord = regexp.MustCompile(`(^|[^A-Za-z0-9_.-])(cd|pushd|popd|-C|--chdir)([^A-Za-z0-9_.-]|$)|GIT_(DIR|WORK_TREE|COMMON_DIR|INDEX_FILE)`)
 
 var gitWord = regexp.MustCompile(`(^|[^A-Za-z0-9_.-])git([^A-Za-z0-9_.-]|$)`)
 
