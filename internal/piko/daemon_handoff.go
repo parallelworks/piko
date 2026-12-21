@@ -1,6 +1,7 @@
 package piko
 
 import (
+	"bufio"
 	"bytes"
 	"cmp"
 	"context"
@@ -911,7 +912,7 @@ func (s *appServer) beginHandoff() bool {
 	return true
 }
 
-// watchForUpdate hands the daemon over once pw is updated under it.
+// watchForUpdate hands the daemon over once pw is updated under it, or to a successor a local client starts.
 func (s *appServer) watchForUpdate(ctx context.Context, server *http.Server, main *mainListener) {
 	if !handoffSupported {
 		return
@@ -922,11 +923,14 @@ func (s *appServer) watchForUpdate(ctx context.Context, server *http.Server, mai
 		select {
 		case <-ctx.Done():
 			return
+		case req := <-s.successorRequests:
+			req.done <- s.handOverToClient(ctx, server, main, req)
+			continue
 		case <-ticker.C:
 		}
 		// A Claude Code sign-in polls this daemon by an id only it knows, so
 		// one in progress finishes here first.
-		if s.handoff.Load() != nil || !s.executableReplaced() || s.refusedBinary() || s.claudeLogins.running() {
+		if s.handoff.Load() != nil || !s.executableReplaced() || s.refusedBinary() || s.claudeLogins.running() || loginSessionEnded() {
 			continue
 		}
 		if !s.beginHandoff() {
@@ -937,12 +941,114 @@ func (s *appServer) watchForUpdate(ctx context.Context, server *http.Server, mai
 			s.refuseBinary()
 			continue
 		}
-		if err := s.handOver(ctx, server, main); err != nil {
+		if err := s.handOver(ctx, server, main, updatedBuild{s}); err != nil {
 			s.handingOver.Store(false)
 			s.refuseBinary()
 			fmt.Fprintf(os.Stderr, "piko daemon: staying on this build until it is idle: %v\n", err)
 		}
 	}
+}
+
+func (s *appServer) handOverToClient(ctx context.Context, server *http.Server, main *mainListener, req *successorRequest) error {
+	if s.handoff.Load() != nil || s.claudeLogins.running() || !s.beginHandoff() {
+		return problem.Status(http.StatusConflict, "the daemon is handing over already, or is waiting on a Claude Code sign-in or a background task; try again once it finishes")
+	}
+	if missing := missingBackends(s.backendNeeds(), serverapi.Status{Backends: req.backends}); len(missing) > 0 {
+		s.handingOver.Store(false)
+		return problem.Status(http.StatusConflict, fmt.Sprintf("%s lacks the %s backend this daemon's sessions use", req.executable, strings.Join(missing, ", ")))
+	}
+	if err := s.handOver(ctx, server, main, req); err != nil {
+		s.handingOver.Store(false)
+		fmt.Fprintf(os.Stderr, "piko daemon: could not hand over to the daemon a client started from %s: %v\n", req.executable, err)
+		return err
+	}
+	return nil
+}
+
+type successor interface {
+	start(ctx context.Context, ln net.Listener, aliases []net.Listener) (exited <-chan error, err error)
+	lost(err error)
+}
+
+type updatedBuild struct{ s *appServer }
+
+func (u updatedBuild) start(ctx context.Context, ln net.Listener, aliases []net.Listener) (<-chan error, error) {
+	return startSuccessor(ctx, u.s.execPath, ln, aliases)
+}
+
+func (u updatedBuild) lost(err error) {
+	fmt.Fprintf(os.Stderr, "piko daemon: the updated daemon exited (%v); serving the socket again\n", err)
+	u.s.refuseBinary()
+}
+
+const (
+	successorUpgrade  = "pw-daemon-successor"
+	takeoverHeader    = "X-Pw-Daemon-Takeover"
+	hostKeyHeader     = "X-Pw-Daemon-Host-Key"
+	successorSend     = "send"
+	successorStarted  = "started"
+	successorReady    = "ready"
+	successorTookOver = "ok"
+)
+
+type successorBody struct {
+	Executable string   `json:"executable"`
+	Backends   []string `json:"backends"`
+}
+
+type successorRequest struct {
+	executable string
+	backends   []string
+	w          http.ResponseWriter
+	conn       net.Conn
+	rw         *bufio.ReadWriter
+	done       chan error
+}
+
+func (req *successorRequest) lost(err error) {
+	fmt.Fprintf(os.Stderr, "piko daemon: the daemon a client started from %s exited (%v); serving the socket again\n", req.executable, err)
+}
+
+func (req *successorRequest) finish(err error) {
+	if req.conn == nil {
+		if p, ok := errors.AsType[*problem.Problem](err); ok {
+			problem.Write(req.w, p)
+		} else if err != nil {
+			problem.Write(req.w, problem.Status(http.StatusInternalServerError, "the daemon could not hand over; its log says why").WithCause(err))
+		}
+		return
+	}
+	defer req.conn.Close()
+	if err == nil {
+		_, _ = req.rw.WriteString(successorTookOver + "\n")
+		_ = req.rw.Flush()
+	}
+}
+
+func (s *appServer) handleSuccessor(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get(serverapi.UserHeader) != "" || r.Header.Get(daemonForwardedHeader) != "" || !strings.EqualFold(r.Header.Get("Upgrade"), successorUpgrade) {
+		http.NotFound(w, r)
+		return
+	}
+	var in successorBody
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil || in.Executable == "" || len(in.Backends) == 0 {
+		problem.Write(w, problem.Status(http.StatusBadRequest, "invalid successor request"))
+		return
+	}
+	if !handoffSupported || !loginSessionEnded() {
+		problem.Write(w, problem.Status(http.StatusConflict, "this daemon still has its login session"))
+		return
+	}
+	req := &successorRequest{executable: in.Executable, backends: in.Backends, w: w, done: make(chan error, 1)}
+	select {
+	case s.successorRequests <- req:
+	case <-r.Context().Done():
+		return
+	case <-time.After(handoffReadyTimeout):
+		problem.Write(w, problem.Status(http.StatusServiceUnavailable, "the daemon is not taking a successor"))
+		return
+	}
+	req.finish(<-req.done)
 }
 
 // refusedBinary reports that the binary now at the daemon's path already
@@ -971,14 +1077,21 @@ func (s *appServer) replacementLacksBackends(ctx context.Context) bool {
 		}
 		return true
 	}
-	lacks := false
+	missing := missingBackends(needs, replacement)
+	for _, name := range missing {
+		log.Warn().Str("backend", name).Int("sessions", needs[name]).Msg("The updated pw lacks a backend in use here; the piko daemon stays on this build until it is idle")
+	}
+	return len(missing) > 0
+}
+
+func missingBackends(needs map[string]int, replacement serverapi.Status) []string {
+	var missing []string
 	for _, name := range slices.Sorted(maps.Keys(needs)) {
 		if !replacement.HasBackend(name) {
-			log.Warn().Str("backend", name).Int("sessions", needs[name]).Msg("The updated pw lacks a backend in use here; the piko daemon stays on this build until it is idle")
-			lacks = true
+			missing = append(missing, name)
 		}
 	}
-	return lacks
+	return missing
 }
 
 // backendNeeds counts, by backend, the live sessions that may run on it. A
@@ -1045,7 +1158,7 @@ func replacementBackends(ctx context.Context, exe string) (serverapi.Status, err
 
 // handOver starts the successor on the daemon socket, stops accepting there,
 // and drains this daemon's sessions into it.
-func (s *appServer) handOver(ctx context.Context, server *http.Server, main *mainListener) error {
+func (s *appServer) handOver(ctx context.Context, server *http.Server, main *mainListener, next successor) error {
 	peerPath, err := peerSocketPath(os.Getpid())
 	if err != nil {
 		return err
@@ -1062,7 +1175,7 @@ func (s *appServer) handOver(ctx context.Context, server *http.Server, main *mai
 	// whatever ends it, must not unlink the path the successor serves. A
 	// client reading this daemon as outdated meanwhile would try to replace it.
 	unlinkOnClose(sockets, false)
-	exited, err := startSuccessor(ctx, s.execPath, ln.Listener, aliases)
+	exited, err := next.start(ctx, ln.Listener, aliases)
 	if err != nil {
 		unlinkOnClose(sockets, true)
 		_ = peer.Close()
@@ -1094,8 +1207,7 @@ func (s *appServer) handOver(ctx context.Context, server *http.Server, main *mai
 		if h.complete.Load() || ctx.Err() != nil || socketAccepting(ctx, main.socket) {
 			return
 		}
-		fmt.Fprintf(os.Stderr, "piko daemon: the updated daemon exited (%v); serving the socket again\n", err)
-		s.refuseBinary()
+		next.lost(err)
 		if main.relisten(ctx) == nil {
 			s.handoff.Store(nil)
 			s.handingOver.Store(false)

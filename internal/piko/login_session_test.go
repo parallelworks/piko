@@ -33,30 +33,29 @@ func TestDaemonHealthReportsAnEndedLoginSession(t *testing.T) {
 	stubLoginSessionEnded(t, true)
 	require.Equal(t, serverapi.HealthLoginSessionEnded, s.daemonHealth())
 
+	s.handingOver.Store(true)
+	require.Empty(t, s.daemonHealth(), "a client that replaced a daemon handing over would also stop its successor")
+	s.handingOver.Store(false)
+
 	require.NoError(t, os.Remove(path))
 	require.Equal(t, serverapi.HealthExecutableDeleted, s.daemonHealth(), "a deleted executable is replaced whatever the daemon is doing")
 }
 
-func TestClientsReplaceADaemonWhoseLoginSessionEnded(t *testing.T) {
-	cases := []struct {
-		name         string
-		clientEnded  bool
-		busy         bool
-		replace      bool
-		noticeSaying string
-	}{
-		{name: "idle", replace: true, noticeSaying: "Restarting the piko daemon (pid 42)"},
-		{name: "busy", busy: true, noticeSaying: "daemon stop"},
-		{name: "client without a login session either", clientEnded: true, noticeSaying: "in a new terminal"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			stubLoginSessionEnded(t, tc.clientEnded)
-			replace, notice := daemonReplacementNeeded(&serverapi.Status{Pid: 42, Health: serverapi.HealthLoginSessionEnded, Busy: tc.busy, Sessions: 2})
-			require.Equal(t, tc.replace, replace)
-			require.Contains(t, notice, tc.noticeSaying)
-		})
-	}
+func TestClientsLeaveADaemonWhoseLoginSessionEndedForAHandoff(t *testing.T) {
+	stubLoginSessionEnded(t, false)
+	replace, notice := daemonReplacementNeeded(&serverapi.Status{Pid: 42, Health: serverapi.HealthLoginSessionEnded})
+	require.False(t, replace, "stopping it would end the turns it still runs")
+	require.Contains(t, notice, "in a new terminal to move its sessions to a new daemon")
+}
+
+func TestShellWithoutALoginSessionDoesNotStartTheNewDaemon(t *testing.T) {
+	setShortStateDir(t)
+	stubLoginSessionEnded(t, true)
+	printed := capturePipe(t, &os.Stderr, func() {
+		moveOffEndedLoginSession(t.Context(), &serverapi.Status{Pid: 42, Health: serverapi.HealthLoginSessionEnded})
+	})
+	require.Contains(t, printed, "this shell have both lost their macOS login session")
+	require.Contains(t, printed, "in a new terminal")
 }
 
 func TestSessionWarnsOnceThatItsLoginSessionEnded(t *testing.T) {
