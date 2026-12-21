@@ -23,7 +23,7 @@ import {
   useTakeBackImages,
 } from './useComposerImages'
 import { useMounted } from './useMounted'
-import { useSendNow } from './useSendNow'
+import { type OnQueued, useSendNow } from './useSendNow'
 import { composerState, sessionLabel } from './wording'
 
 type Session = Schemas['AgentSession']
@@ -247,13 +247,6 @@ export function usePwCodeComposer({
     : null
   const unreachable = machineUnreachable(machineInfo, feed.connected)
   const working = status === 'running' && !unreachable
-  const sendNow = useSendNow({
-    post: postNow,
-    working,
-    transcript,
-    delivering,
-    onRefusal: showError,
-  })
 
   // The machine starts the model's reply to a `!` run itself, unless the owner's hook stopped it.
   const onShellRun = useCallback(
@@ -321,7 +314,8 @@ export function usePwCodeComposer({
   const sendTyped = useCallback(
     async (
       typed: string,
-      pastes?: MessagePaste[]
+      pastes?: MessagePaste[],
+      onQueued?: OnQueued
     ): Promise<boolean | 'withdrawn'> => {
       // The machine refuses a `!` command mid-turn; this says so without the
       // round trip, and the machine catches a turn the reader has not seen yet.
@@ -423,6 +417,7 @@ export function usePwCodeComposer({
       // its own, as it does when typed into a busy terminal.
       const refusal = await deliver(message, {
         ...resolvedDelivery(text, typed),
+        onQueued,
         pastes,
         images: refs,
         previews,
@@ -489,7 +484,16 @@ export function usePwCodeComposer({
   })
   const branchLatest = branch?.branch
   const isBranch = branch?.matches
-  const sendItNow = sendNow.send
+  const { sendNow, send: sendMessage } = useSendNow({
+    post: postNow,
+    running,
+    working,
+    transcript,
+    queue: conversation.sendNowQueue,
+    delivering,
+    sendTyped,
+    onRefusal: conversation.setSendNowRefusal,
+  })
   /** Sends what was typed, restoring an archived session first, then with
    *  `now` has the running turn read what waits at once, as ctrl+enter does
    *  in the terminal. */
@@ -518,14 +522,7 @@ export function usePwCodeComposer({
           return false
         }
       }
-      const sent = await sendTyped(typed, pastes)
-      if (sent === 'withdrawn') {
-        return true
-      }
-      if (sent && options?.now && running) {
-        void sendItNow()
-      }
-      return sent
+      return sendMessage(typed, pastes, options)
     },
     [
       archived,
@@ -534,9 +531,7 @@ export function usePwCodeComposer({
       onArchived,
       palette,
       restoreArchived,
-      running,
-      sendItNow,
-      sendTyped,
+      sendMessage,
       showError,
       t,
       warn,

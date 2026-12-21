@@ -390,6 +390,182 @@ describe('usePwCodeComposer sending what was typed', () => {
       turnId: 't0',
     })
     expect(composer(open).sendNow.available).toBe(false)
+    expect(composer(open).sendNow.sending).toBe(false)
+  })
+
+  it('waits for every original direction, but not a later one, after acceptance', async () => {
+    const host = hostApi()
+    const held = heldAnswers()
+    const now = `${direction}/now`
+    host.state.routes[`POST ${now}`] = held.answer
+    const open = await opened(openSession(host))
+    turnRuns()
+    const steer = async (id: string) => {
+      host.state.routes[`POST ${direction}`] = { body: { delivered: true, id } }
+      expect(await send(open, id)).toBe(true)
+    }
+    await steer('one')
+    await steer('two')
+    const ids = new Set(
+      open.hook.result.current.conversation.transcript?.steered.map(m => m.id)
+    )
+    const { sendNow } = composer(open)
+    act(() => {
+      void sendNow.send()
+      void sendNow.send()
+    })
+    expect(composer(open).sendNow.sending).toBe(true)
+    await waitFor(() => expect(held.held).toHaveLength(1))
+    await steer('later')
+    expect(composer(open).sendNow.pendingIds).toEqual(ids)
+    await act(async () => held.release({ body: {} }))
+    expect(composer(open).sendNow.pendingIds).toEqual(ids)
+    frames({ seq: 2, type: 'user_note', noteId: 'one', content: 'one' })
+    expect(composer(open).sendNow.sending).toBe(true)
+    await act(() => composer(open).sendNow.send())
+    expect(host.posts(now)).toHaveLength(1)
+    frames({ seq: 3, type: 'user_note', noteId: 'two', content: 'two' })
+    expect(composer(open).sendNow).toMatchObject({
+      available: true,
+      sending: false,
+    })
+    host.state.routes[`POST ${now}`] = { body: {} }
+    await act(() => composer(open).sendNow.send())
+    expect(host.posts(now)).toHaveLength(2)
+  })
+
+  it.each([false, true])(
+    'releases an interrupted batch without losing unread directions (accepted: %s)',
+    async accepted => {
+      const host = hostApi()
+      const held = heldAnswers()
+      const now = `${direction}/now`
+      host.state.routes[`POST ${direction}`] = {
+        body: { delivered: true, id: 'note-1' },
+      }
+      host.state.routes[`POST ${now}`] = held.answer
+      const open = await opened(openSession(host))
+      turnRuns()
+      expect(await send(open, 'Read the docs')).toBe(true)
+      await act(async () => {
+        void composer(open).sendNow.send()
+      })
+      if (accepted) {
+        await act(async () => held.release({ body: {} }))
+      }
+      expect(composer(open).sendNow.sending).toBe(true)
+      frames({
+        seq: 2,
+        type: 'error',
+        content: 'stream error: context canceled',
+      })
+      expect(composer(open).sendNow.sending).toBe(false)
+      frames({ seq: 3, type: 'turn_start', turnId: 't1' })
+      expect(composer(open).sendNow.available).toBe(true)
+      host.state.routes[`POST ${now}`] = { body: {} }
+      await act(() => composer(open).sendNow.send())
+      expect(host.posts(now)).toHaveLength(2)
+      if (!accepted) {
+        await act(async () =>
+          held.release({ status: 403, body: { code: 'forbidden' } })
+        )
+        expect(notice(open)).not.toBe('refused: forbidden')
+      }
+      expect(composer(open).sendNow.sending).toBe(true)
+      frames({
+        seq: 4,
+        type: 'user_note',
+        noteId: 'note-1',
+        content: 'Read the docs',
+      })
+      expect(composer(open).sendNow.sending).toBe(false)
+    }
+  )
+
+  it('keeps the shortcut and its guard when reopening before a follow-up leaves the outbox', async () => {
+    const host = hostApi()
+    const held = heldAnswers()
+    host.state.routes[`POST ${messages}`] = held.answer
+    host.state.routes[`POST ${direction}`] = {
+      body: { delivered: true, id: 'note-1' },
+    }
+    const first = await opened(openSession(host))
+    await act(async () => {
+      void composer(first).send('Start')
+    })
+    await act(async () => {
+      void composer(first).send('Check the docs', undefined, { now: true })
+    })
+    expect(composer(first).sendNow.sending).toBe(true)
+    first.hook.unmount()
+    const open = await opened(openSession(host))
+    expect(composer(open).sendNow.sending).toBe(true)
+    await act(() => composer(open).sendNow.send())
+    await act(async () => held.release({ body: { turnId: 't1' } }))
+    expect(host.posts(`${direction}/now`)).toHaveLength(1)
+    expect(composer(open).sendNow.sending).toBe(true)
+    frames({
+      seq: 1,
+      type: 'user_note',
+      noteId: 'note-1',
+      content: 'Check the docs',
+    })
+    expect(composer(open).sendNow.sending).toBe(false)
+  })
+
+  it('guards the shortcut and the queue while typed text is still being delivered', async () => {
+    const host = hostApi()
+    const held = heldAnswers()
+    host.state.routes[`POST ${direction}`] = held.answer
+    const open = await opened(openSession(host))
+    turnRuns()
+    const { send, sendNow } = composer(open)
+    const typed = () => send('stop and look', undefined, { now: true })
+    await act(async () => {
+      void typed()
+      expect(await typed()).toBe(false)
+      await sendNow.send()
+    })
+    expect(composer(open).sendNow.sending).toBe(true)
+    await waitFor(() => expect(held.held).toHaveLength(1))
+    expect(host.posts(`${direction}/now`)).toHaveLength(0)
+    await act(async () =>
+      held.release({ body: { delivered: true, id: 'note-1' } })
+    )
+    expect(host.posts(direction)).toHaveLength(1)
+    expect(host.posts(`${direction}/now`)).toHaveLength(1)
+    expect(composer(open).sendNow.sending).toBe(true)
+  })
+
+  it('does not wait for a later ordinary send or include it in the shortcut’s batch', async () => {
+    const host = hostApi()
+    const held = heldAnswers()
+    host.state.routes[`POST ${direction}`] = held.answer
+    const open = await opened(openSession(host))
+    turnRuns()
+    act(() => {
+      void composer(open).send('first', undefined, { now: true })
+    })
+    await waitFor(() => expect(held.held).toHaveLength(1))
+    await act(async () => {
+      void composer(open).send('later')
+    })
+    const first = open.hook.result.current.conversation.transcript?.steered[0]
+    expect(composer(open).sendNow.pendingIds).toEqual(new Set([first?.id]))
+    await act(async () =>
+      held.release({ body: { delivered: true, id: 'one' } })
+    )
+    expect(
+      host.calls.map(c => c.path).filter(p => p.includes('direction'))
+    ).toEqual([direction, `${direction}/now`, direction])
+    await act(async () =>
+      held.release({ body: { delivered: true, id: 'two' } })
+    )
+    frames({ seq: 2, type: 'user_note', noteId: 'one', content: 'first' })
+    expect(composer(open).sendNow).toMatchObject({
+      available: true,
+      sending: false,
+    })
   })
 
   it('sends what is typed, then has the turn read it now', async () => {
@@ -452,6 +628,52 @@ describe('usePwCodeComposer sending what was typed', () => {
     }
   )
 
+  it('ignores a late refusal when the turn already read the batch', async () => {
+    const host = hostApi()
+    const held = heldAnswers()
+    host.state.routes[`POST ${direction}`] = {
+      body: { delivered: true, id: 'note-1' },
+    }
+    host.state.routes[`POST ${direction}/now`] = held.answer
+    const open = await opened(openSession(host))
+    turnRuns()
+    expect(await send(open, 'also the docs')).toBe(true)
+    await act(async () => {
+      void composer(open).sendNow.send()
+    })
+    expect(held.held).toHaveLength(1)
+    frames({
+      seq: 2,
+      type: 'user_note',
+      noteId: 'note-1',
+      content: 'also the docs',
+    })
+    expect(composer(open).sendNow.sending).toBe(false)
+    await act(async () =>
+      held.release({ status: 403, body: { code: 'forbidden' } })
+    )
+    expect(notice(open)).toBeUndefined()
+  })
+
+  it('leaves an unrelated delivery warning visible when asking for an earlier message now', async () => {
+    const host = hostApi()
+    host.state.routes[`POST ${direction}`] = {
+      body: { delivered: true, id: 'note-1' },
+    }
+    const open = await opened(openSession(host))
+    turnRuns()
+    expect(await send(open, 'also the docs')).toBe(true)
+    host.state.routes[`POST ${direction}`] = {
+      status: 504,
+      body: { code: 'upstream_no_answer' },
+    }
+    expect(await send(open, 'and the examples')).toBe(false)
+    expect(notice(open)).toBe(en.detail.steerUncertain)
+    await act(() => composer(open).sendNow.send())
+    expect(host.posts(`${direction}/now`)).toHaveLength(1)
+    expect(notice(open)).toBe(en.detail.steerUncertain)
+  })
+
   it('says why the machine refused to send now', async () => {
     const host = hostApi()
     host.state.routes[`POST ${direction}`] = {
@@ -466,6 +688,17 @@ describe('usePwCodeComposer sending what was typed', () => {
     expect(await send(open, 'also the docs')).toBe(true)
     await act(() => composer(open).sendNow.send())
     expect(notice(open)).toBe('refused: forbidden')
+    expect(composer(open).sendNow.sending).toBe(false)
+    vi.spyOn(host.api, 'sendDirectionNow').mockRejectedValueOnce(
+      new Error('offline')
+    )
+    await act(() => composer(open).sendNow.send())
+    expect(composer(open).sendNow.sending).toBe(false)
+    host.state.routes[`POST ${direction}/now`] = { body: {} }
+    await act(() => composer(open).sendNow.send())
+    expect(composer(open).sendNow.sending).toBe(true)
+    expect(notice(open)).toBeUndefined()
+    expect(host.posts(direction)).toHaveLength(1)
   })
 
   it('keeps a recalled follow-up’s image and never sends it now', async () => {
@@ -922,6 +1155,27 @@ describe('usePwCodeComposer sending what was typed', () => {
         expect(composer(open).runningCommands).toEqual([])
         return { open, held, sent: () => sent }
       }
+
+      it('keeps Send now available while a shortcut command waits for its own turn', async () => {
+        const host = hostApi()
+        const held = heldAnswers()
+        host.state.routes[`POST ${compact}`] = held.answer
+        host.state.routes[`POST ${direction}`] = {
+          body: { delivered: true, id: 'note-1' },
+        }
+        const open = await opened(openSession(host))
+        turnRuns()
+        expect(await send(open, 'also the docs')).toBe(true)
+        await act(async () => {
+          void composer(open).send(typed, undefined, { now: true })
+        })
+        await waitFor(() => expect(held.held).toHaveLength(1))
+        expect(composer(open).sendNow.sending).toBe(false)
+        await act(() => composer(open).sendNow.send())
+        expect(host.posts(`${direction}/now`)).toHaveLength(1)
+        await act(async () => held.release({ body: { compacted: false } }))
+        expect(composer(open).sendNow.sending).toBe(true)
+      })
 
       it('shows nothing when the machine refuses it', async () => {
         const { open, held, sent } = await behindATurn(hostApi())

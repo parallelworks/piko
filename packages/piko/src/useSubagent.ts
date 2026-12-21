@@ -36,7 +36,7 @@ import {
   takeMessageImages,
   useTakeBackImages,
 } from './useComposerImages'
-import { useSendNow } from './useSendNow'
+import { type OnQueued, useSendNow } from './useSendNow'
 import { composerState } from './wording'
 
 // What a running subagent is sent goes into its next step: none of it waits for a reply.
@@ -113,7 +113,9 @@ export function usePwCodeSubagent({
     () => (data ? subagentSessionDetail(data) : undefined),
     [data]
   )
-  const [notice, setNotice] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | { sendNow: string } | null>(
+    null
+  )
 
   const postMessage = useCallback(
     async (text: string, sent?: MessagePaste[], images?: PwCodeImageRef[]) => {
@@ -184,6 +186,8 @@ export function usePwCodeSubagent({
     sending,
     onEvent,
     deliver,
+    delivering,
+    sendNowQueue,
     resolveApproval,
     canRemoveQueued,
     removeQueued: removeFromTranscript,
@@ -249,34 +253,27 @@ export function usePwCodeSubagent({
     ? turnRunning(transcript)
     : known?.status === 'running'
   const working = running && !sessionLock
-  const delivering = useRef<Promise<unknown> | null>(null)
   const postNow = useCallback(
     () => api.sendSubagentDirectionNow(machine, sessionId, subId),
     [api, machine, sessionId, subId]
   )
-  const showRefusal = useCallback(
-    (refusal: unknown) => setNotice(describeError(refusal)),
+  const setSendNowRefusal = useCallback(
+    (refusal: unknown) => {
+      if (refusal === null) {
+        setNotice(current => (typeof current === 'string' ? current : null))
+      } else {
+        setNotice({ sendNow: describeError(refusal) })
+      }
+    },
     [describeError]
   )
-  const sendNow = useSendNow({
-    post: postNow,
-    working,
-    transcript,
-    delivering,
-    onRefusal: showRefusal,
-  })
-  const sendItNow = sendNow.send
-
   const takeImages = images?.take
-  const send = useCallback(
+  const sendTyped = useCallback(
     async (
       typed: string,
       sent?: MessagePaste[],
-      options?: {
-        /** Then has the running work read it at once, as ctrl+enter does in the terminal. */
-        now?: boolean
-      }
-    ): Promise<boolean> => {
+      onQueued?: OnQueued
+    ): Promise<boolean | 'withdrawn'> => {
       // Commands and `!` act on the session, which the main conversation's composer runs.
       const command =
         shellCommand(typed) !== null ||
@@ -293,29 +290,35 @@ export function usePwCodeSubagent({
         previews,
         settle,
       } = await takeMessageImages(typed, takeImages)
-      const delivery = deliver(text, {
+      const refusal = await deliver(text, {
+        onQueued,
         pastes: sent,
         images: refs,
         previews,
       })
-      delivering.current = delivery
-      const refusal = await delivery
       if (refusal === 'withdrawn') {
         settle(true)
-        return true
+        return 'withdrawn'
       }
       settle(!refusal)
       setNotice(refusal?.text ?? null)
       if (!refusal) {
         onSent()
-        if (options?.now && running) {
-          void sendItNow()
-        }
       }
       return !refusal
     },
-    [deliver, loadPalette, onSent, running, sendItNow, t, takeImages]
+    [deliver, loadPalette, onSent, t, takeImages]
   )
+  const { sendNow, send } = useSendNow({
+    post: postNow,
+    running,
+    working,
+    transcript,
+    queue: sendNowQueue,
+    delivering,
+    sendTyped,
+    onRefusal: setSendNowRefusal,
+  })
 
   const [stopping, setStopping] = useState(false)
   const stop = useCallback(async () => {
@@ -324,7 +327,7 @@ export function usePwCodeSubagent({
     const refusal = await api.stopSubagent(machine, sessionId, subId)
     setStopping(false)
     setNotice(refusal ? describeError(refusal) : null)
-  }, [api, describeError, machine, sessionId, subId])
+  }, [api, delivering, describeError, machine, sessionId, subId])
 
   const answerApproval = useCallback(
     async (approvalId: string, answer: ApprovalAnswerValue) => {
@@ -391,7 +394,7 @@ export function usePwCodeSubagent({
     sending,
     running,
     approvals,
-    notice,
+    notice: typeof notice === 'string' ? notice : (notice?.sendNow ?? null),
     dismissNotice,
     /** Sends what was typed; false hands it back to the composer. */
     send,

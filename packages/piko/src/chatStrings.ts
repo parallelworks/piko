@@ -98,6 +98,10 @@ function chatStrings(
       edit: t('queue.edit'),
       editLabel: t('queue.editLabel'),
       editHint: t('queue.editHint'),
+      sendNow: t('queue.sendNow'),
+      sendingNow: t('queue.sendingNow'),
+      sendNowLabel: t('queue.sendNowLabel'),
+      sendNowHint: t('queue.sendNowHint'),
     },
     paste: {
       title: t('paste.title'),

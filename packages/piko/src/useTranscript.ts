@@ -38,6 +38,7 @@ import type {
   PwCodeStreamEvent,
 } from './types'
 import { IMAGE_TYPES } from './useComposerImages'
+import { canSteerText, createSendNowQueue, type OnQueued } from './useSendNow'
 import type {
   ChatMessage,
   MessagePaste,
@@ -99,6 +100,7 @@ interface Unechoed {
 
 interface Outbox {
   seq: number
+  sendNowQueue: ReturnType<typeof createSendNowQueue>
   delivering: { current: Promise<Delivery> | null }
   waiting: Map<string, Unechoed>
   unechoed: Map<string, Unechoed>
@@ -127,6 +129,7 @@ function sessionOutbox(history: PwCodeSessionHistory | undefined): Outbox {
   }
   const box: Outbox = {
     seq: 0,
+    sendNowQueue: createSendNowQueue(id => !!box.unechoed.get(id)?.steered),
     delivering: { current: null },
     waiting: new Map(),
     unechoed: new Map(),
@@ -614,6 +617,7 @@ function forgetPlaced(
 }
 
 export interface SendOptions {
+  onQueued?: OnQueued | undefined
   steer?: boolean
   /** What was typed, when the text is what a command resolved it to, such as /plan's prompt; taken back, it returns as typed. */
   typed?: string | undefined
@@ -775,6 +779,7 @@ export function usePwCodeTranscript({
   deliver: (text: string, options?: SendOptions) => Promise<Delivery>
   /** Stop and Send now must not overtake a send, including one from a previous view. */
   delivering: { readonly current: Promise<Delivery> | null }
+  sendNowQueue: Outbox['sendNowQueue']
   resolveApproval: (approvalId: string) => void
   noteShellRun: (command: string, output: string, replyId?: string) => void
   /** Shows a command as typed while the machine runs it, until the call it
@@ -829,20 +834,26 @@ export function usePwCodeTranscript({
     },
     getSnapshot: () => transcriptRef.current?.streaming ?? null,
   }))
-  const show = useCallback((next: TranscriptState) => {
-    const before = transcriptRef.current
-    transcriptRef.current = next
-    if (!(replyApartRef.current && onlyReplyText(shownRef.current, next))) {
-      shownRef.current = next
-      setTranscript(next)
-    }
-    if (next.streaming !== before?.streaming) {
-      for (const listener of replyListeners.current) {
-        listener()
-      }
-    }
-  }, [])
   const [box] = useState(() => sessionOutbox(subagent ? undefined : history))
+  const show = useCallback(
+    (next: TranscriptState) => {
+      const before = transcriptRef.current
+      if (next.turnEnded && !turnRunning(next)) {
+        box.sendNowQueue.interrupt()
+      }
+      transcriptRef.current = next
+      if (!(replyApartRef.current && onlyReplyText(shownRef.current, next))) {
+        shownRef.current = next
+        setTranscript(next)
+      }
+      if (next.streaming !== before?.streaming) {
+        for (const listener of replyListeners.current) {
+          listener()
+        }
+      }
+    },
+    [box]
+  )
   const [sending, setSending] = useState(!!box.delivering.current)
   // A local follow-up can be taken back, but no echo or refetch can place it yet.
   const [outbox, setOutbox] = useState(() => [...box.waiting])
@@ -1330,7 +1341,7 @@ export function usePwCodeTranscript({
       turnRunning(transcriptRef.current) &&
       !transcriptRef.current?.queued.length &&
       commands.current.size === 0 &&
-      !/^[/!]/.test(text.trimStart())
+      canSteerText(text)
         ? steerRef.current
         : undefined,
     []
@@ -1450,7 +1461,7 @@ export function usePwCodeTranscript({
   )
 
   const deliver = useCallback(
-    (text: string, options: SendOptions = {}) => {
+    (text: string, { onQueued, ...options }: SendOptions = {}) => {
       const localId = `own-${++box.seq}`
       const previous = box.delivering.current
       if (previous) {
@@ -1478,6 +1489,7 @@ export function usePwCodeTranscript({
         }
       })
       box.delivering.current = next
+      onQueued?.(localId, next)
       publish(box, { type: 'changed' })
       return next
     },
@@ -1650,6 +1662,7 @@ export function usePwCodeTranscript({
     sendMessage,
     deliver,
     delivering: box.delivering,
+    sendNowQueue: box.sendNowQueue,
     resolveApproval,
     noteShellRun,
     showCommand,

@@ -195,12 +195,71 @@ describe('usePwCodeSubagent', () => {
       host.posts('/api/code/machines/m1/sessions/s1/direction/now')
     ).toEqual([])
 
+    expect(view(open).sendNow.sending).toBe(true)
+    await act(() => view(open).sendNow.send())
+    expect(host.posts(`${sub}/direction/now`)).toHaveLength(1)
+    await act(async () => {
+      frames({
+        seq: 6,
+        type: 'subagent_user_note',
+        id: 'task-1',
+        content: 'Skip the vendored code',
+      })
+    })
+    expect(view(open).sendNow.sending).toBe(false)
+  })
+
+  it('keeps a delivery warning when asking for an earlier direction now', async () => {
+    const host = hostApi()
+    host.state.subagent = subagentDetail({
+      status: 'running',
+      startedAt: '2026-11-13T10:00:00Z',
+    })
+    host.state.routes[`POST ${sub}/direction`] = {
+      body: { delivered: true, id: 'note-1' },
+    }
+    const open = await shown(host)
+    expect(await send(open, 'Read the docs')).toBe(true)
+    const held = heldAnswers()
+    host.state.routes[`POST ${sub}/direction`] = held.answer
+    await act(async () => {
+      void view(open).send('Check the examples too')
+    })
+    await act(async () => {
+      const now = view(open).sendNow.send()
+      held.release({ status: 504, body: { code: 'upstream_no_answer' } })
+      await now
+    })
+    expect(host.posts(`${sub}/direction/now`)).toHaveLength(1)
+    expect(view(open).notice).toBe(en.detail.steerUncertain)
+  })
+
+  it('allows retry after identical refusals without sending the direction again', async () => {
+    const host = hostApi()
+    host.state.subagent = subagentDetail({
+      status: 'running',
+      startedAt: '2026-11-13T10:00:00Z',
+    })
+    host.state.routes[`POST ${sub}/direction`] = {
+      body: { delivered: true, id: 'note-1' },
+    }
     host.state.routes[`POST ${sub}/direction/now`] = {
       status: 403,
       body: { code: 'forbidden' },
     }
+    const open = await shown(host)
+    expect(await send(open, 'Skip the vendored code')).toBe(true)
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      await act(() => view(open).sendNow.send())
+      expect(host.posts(`${sub}/direction/now`)).toHaveLength(attempt)
+      expect(view(open).notice).toBe('refused: forbidden')
+      expect(view(open).sendNow.sending).toBe(false)
+    }
+    host.state.routes[`POST ${sub}/direction/now`] = { body: {} }
     await act(() => view(open).sendNow.send())
-    expect(view(open).notice).toBe('refused: forbidden')
+    expect(view(open).sendNow.sending).toBe(true)
+    expect(view(open).notice).toBeNull()
+    expect(host.posts(`${sub}/direction`)).toHaveLength(1)
   })
 
   it('takes back a direction its model has not read, and says when it already has', async () => {
