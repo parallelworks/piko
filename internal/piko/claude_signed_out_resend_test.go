@@ -19,7 +19,7 @@ func lapsedSession(t *testing.T) (*clientTestRig, *liveSession) {
 	rig := newClientTestRig(t)
 	installClaudeTestBinary(t)
 	for _, name := range []string{"lapsed", "work"} {
-		_, err := claudecode.AccountConfig(name, true)
+		_, err := claudecode.CreateAccountConfig(t.Context(), name)
 		require.NoError(t, err)
 	}
 	lapsed, err := appdirs.ConfigPath("claude-code", "accounts", "lapsed")

@@ -16,7 +16,7 @@ func TestRenameAccountPreservesProfile(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", home)
-	before, err := AccountConfig("work", true)
+	before, err := CreateAccountConfig(t.Context(), "work")
 	require.NoError(t, err)
 	dir, err := configDirectory(before)
 	require.NoError(t, err)
@@ -25,17 +25,17 @@ func TestRenameAccountPreservesProfile(t *testing.T) {
 	require.NoError(t, os.WriteFile(transcript, []byte("test conversation"), 0600))
 	require.NoError(t, RenameAccount(t.Context(), "work", "Work-Subscription"))
 	require.Equal(t, "Work-Subscription", AccountLabel("work"))
-	after, err := AccountConfig("work", false)
+	after, err := AccountConfig("work")
 	require.NoError(t, err)
 	require.Equal(t, before, after)
 	found, err := FindTranscript(after, "conversation")
 	require.NoError(t, err)
 	require.Equal(t, transcript, found)
-	_, err = AccountConfig("work-subscription", true)
+	_, err = CreateAccountConfig(t.Context(), "work-subscription")
 	require.ErrorIs(t, err, ErrAccountNameTaken)
 	require.NoError(t, RenameAccount(t.Context(), "work", "work"))
 	require.Empty(t, AccountLabel("work"))
-	_, err = AccountConfig("work-subscription", true)
+	_, err = CreateAccountConfig(t.Context(), "work-subscription")
 	require.NoError(t, err)
 }
 
@@ -44,7 +44,7 @@ func TestRenameAccountRejectsInvalidAndDuplicateNames(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", home)
 	for _, name := range []string{"work", "personal", "Default"} {
-		_, err := AccountConfig(name, true)
+		_, err := CreateAccountConfig(t.Context(), name)
 		require.NoError(t, err)
 	}
 	for _, name := range []string{"", "..", "../work", "bad name", "profile.lock", strings.Repeat("a", 65)} {
@@ -67,7 +67,7 @@ func TestLegacyAccountCreationDoesNotShowDuplicateDisplayNames(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", home)
-	_, err := AccountConfig("work", true)
+	_, err := CreateAccountConfig(t.Context(), "work")
 	require.NoError(t, err)
 	require.NoError(t, RenameAccount(t.Context(), "work", "Office"))
 	names, err := Accounts()
@@ -88,7 +88,7 @@ func TestAccountDisplayNamesDoesNotShowTheSameLabelTwice(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", home)
 	for _, name := range []string{"work", "personal"} {
-		_, err := AccountConfig(name, true)
+		_, err := CreateAccountConfig(t.Context(), name)
 		require.NoError(t, err)
 		dir, err := accountDirectory(name)
 		require.NoError(t, err)
@@ -104,7 +104,7 @@ func TestResettingAccountLabelRestoresItsExactProfileName(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", home)
 	for _, name := range []string{"work", "Work"} {
-		_, err := AccountConfig(name, true)
+		_, err := CreateAccountConfig(t.Context(), name)
 		require.NoError(t, err)
 	}
 	require.NoError(t, RenameAccount(t.Context(), "work", "Office"))
@@ -119,7 +119,7 @@ func TestRemoveAccountAcquiresProfileLockBeforeSigningOut(t *testing.T) {
 	t.Setenv("PW_CLAUDE_REMOVAL_HELPER", "1")
 	binary := fakeClaudeBinary(t, "^TestAccountRemovalSubprocess$")
 	t.Setenv("PATH", filepath.Dir(binary)+string(os.PathListSeparator)+os.Getenv("PATH"))
-	cfg, err := AccountConfig("work", true)
+	cfg, err := CreateAccountConfig(t.Context(), "work")
 	require.NoError(t, err)
 	dir, err := configDirectory(cfg)
 	require.NoError(t, err)
@@ -137,7 +137,7 @@ func TestConcurrentAccountRenamesCannotTakeTheSameLabel(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", home)
 	names := []string{"work", "personal"}
 	for _, name := range names {
-		_, err := AccountConfig(name, true)
+		_, err := CreateAccountConfig(t.Context(), name)
 		require.NoError(t, err)
 	}
 	var renames sync.WaitGroup

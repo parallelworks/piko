@@ -53,7 +53,7 @@ func TestClaudeContextWindowSurvivesPlatformCatalogAndFollowsAccount(t *testing.
 	a.SetModel("claude-code/sonnet")
 	require.EqualValues(t, 1_000_000, a.platformContextWindow())
 
-	_, err := claudecode.AccountConfig("personal", true)
+	_, err := claudecode.CreateAccountConfig(t.Context(), "personal")
 	require.NoError(t, err)
 	t.Setenv("PW_CLAUDE_CONTEXT_WINDOW", "200000")
 	a.changeTurnSettings(serverapi.SessionSettingsPatch{ClaudeAccount: new("personal")})

@@ -279,7 +279,7 @@ func TestSubscriptionStatusCancellationStopsItsChildren(t *testing.T) {
 	loginTerminalFixture(t, "status-parent")
 	addressFile := filepath.Join(t.TempDir(), "address")
 	t.Setenv("PW_CLAUDE_LOGIN_CHILD_ADDRESS", addressFile)
-	cfg, err := AccountConfig("work", true)
+	cfg, err := CreateAccountConfig(t.Context(), "work")
 	require.NoError(t, err)
 	cfg.Policy = allowClaude
 	ctx, cancel := context.WithCancel(t.Context())

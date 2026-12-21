@@ -182,7 +182,7 @@ func TestWorkflowClaudeTasksFollowSelectedAccountBetweenRequests(t *testing.T) {
 				}
 			}, func(rig *clientTestRig, request *serverapi.CreateSessionRequest) {
 				for _, name := range []string{"first", "second"} {
-					_, err := claudecode.AccountConfig(name, true)
+					_, err := claudecode.CreateAccountConfig(t.Context(), name)
 					require.NoError(t, err)
 				}
 				request.ClaudeAccount = "first"

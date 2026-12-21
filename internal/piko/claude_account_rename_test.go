@@ -17,7 +17,7 @@ func TestRenamingClaudeAccountKeepsSessionAndTranscript(t *testing.T) {
 	rig := newClientTestRig(t)
 	installClaudeTestBinary(t)
 	for _, name := range []string{"work", "personal"} {
-		_, err := claudecode.AccountConfig(name, true)
+		_, err := claudecode.CreateAccountConfig(t.Context(), name)
 		require.NoError(t, err)
 	}
 	previous := currentPlatformSubject

@@ -272,7 +272,7 @@ func formatClaudeAccountUsage(info *claudecode.UsageInfo) (string, error) {
 func readClaudeAccountUsage(ctx context.Context, policy claudecode.Policy, name string) claudeusage.Read {
 	read := claudeusage.Read{Account: serverapi.ClaudeAccount{Name: name}}
 	entry := &read.Account
-	cfg, err := claudecode.AccountConfig(name, false)
+	cfg, err := claudecode.AccountConfig(name)
 	cfg.Policy = policy
 	if err == nil {
 		var status claudecode.AuthStatus
@@ -482,11 +482,11 @@ func (s *appServer) registerClaudeAccountRoutes(api huma.API) {
 func claudeAccountRenameErr(name string, err error) error {
 	switch {
 	case errors.Is(err, claudecode.ErrAccountNameTaken):
-		return problems.ClaudeAccountNameTaken.New(err.Error()).WithCause(err)
+		return problems.ClaudeAccountNameTaken.New("another Claude Code account on this computer already uses this name").WithCause(err)
 	case errors.Is(err, claudecode.ErrDefaultAccount):
 		return problem.Status(http.StatusUnprocessableEntity, "default is reserved for your existing Claude login and cannot be renamed").WithCause(err)
 	case errors.Is(err, claudecode.ErrInvalidAccountName):
-		return problem.Status(http.StatusUnprocessableEntity, err.Error()).WithCause(err)
+		return problem.Status(http.StatusUnprocessableEntity, "Claude account names contain 1–64 letters, numbers, dots, @, hyphens or underscores, cannot be . or .., and cannot end in .lock").WithCause(err)
 	case errors.Is(err, fs.ErrNotExist):
 		return problem.Status(http.StatusNotFound, "Claude account "+name+" is not on this computer").WithCause(err)
 	}
