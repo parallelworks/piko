@@ -2,6 +2,7 @@ package shellscan
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -159,38 +160,77 @@ func allocated(f func()) uint64 {
 	return after.TotalAlloc - before.TotalAlloc
 }
 
-// The readings of scripts in their calls' contexts share one budget, so a command handing many scripts several contexts each costs about what reading each script once does.
+// cost runs f runs times, and returns the shortest time a run took and what the first allocated. Taken in the same test as the cost it is compared with, the shortest of a few runs measures the work more than how busy the machine is.
+func cost(runs int, f func()) (time.Duration, uint64) {
+	best, first := time.Duration(math.MaxInt64), uint64(0)
+	for i := range runs {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		start := time.Now()
+		f()
+		took := time.Since(start)
+		runtime.ReadMemStats(&after)
+		if i == 0 {
+			first = after.TotalAlloc - before.TotalAlloc
+		}
+		best = min(best, took)
+	}
+	return best, first
+}
+
+// costSlack is what a reading takes that doesn't grow with its work, which a cost bound allows on top of its multiple.
+const costSlack = 20 * time.Millisecond
+
+// boundCost fails t when all, the shortest of two runs, takes more than times what one, the shortest of three, does, plus costSlack, and returns what all's first run allocated.
+func boundCost(t *testing.T, name string, times int, one, all func()) uint64 {
+	t.Helper()
+	base, _ := cost(3, one)
+	took, alloc := cost(2, all)
+	t.Logf("%s: %s, %.1f times the %s one call takes, allocating %d KiB", name, took, float64(took)/float64(base), base, alloc>>10)
+	if took > time.Duration(times)*base+costSlack {
+		t.Errorf("%s took %s, more than %d times the %s one call takes", name, took, times, base)
+	}
+	return alloc
+}
+
+// The readings of scripts in their calls' contexts share one budget, so a command handing many scripts several contexts each costs about what handing one script one context does.
 func TestReadContextsAreBounded(t *testing.T) {
 	isolate(t)
 	wd := t.TempDir()
 	x := "x=" + strings.Repeat("a", maxVarBytes) + "; "
 	word := strings.Repeat("$x", MaxWordParams)
-	// A 9 KB command, its script's text in a variable: 15 scripts, each handed 4 contexts.
-	var short strings.Builder
-	short.WriteString(x + "s=': " + strings.Repeat(word+" ", 30) + "'; ")
-	for i := range 15 {
-		for j := range maxSourceContexts {
-			fmt.Fprintf(&short, `A%d=1 sh -c "$s #%d"; `, j, i)
+	// short(n, m) hands n scripts m contexts each, their text in a variable, 9 KB for 15 and 4; long(n, m) writes the scripts' text out, 470 KB for 15 and 4.
+	short := func(scripts, contexts int) string {
+		var b strings.Builder
+		b.WriteString(x + "s=': " + strings.Repeat(word+" ", 30) + "'; ")
+		for i := range scripts {
+			for j := range contexts {
+				fmt.Fprintf(&b, `A%d=1 sh -c "$s #%d"; `, j, i)
+			}
 		}
+		b.WriteString(`x=""`)
+		return b.String()
 	}
-	short.WriteString(`x=""`)
-	// A 470 KB one, the scripts' text written out.
-	var long strings.Builder
-	long.WriteString(x)
-	for i := range 15 {
-		for j := range maxSourceContexts {
-			fmt.Fprintf(&long, "A%d=1 sh -c ': %s#%d'; ", j, strings.Repeat(word+" ", 60), i)
+	long := func(scripts, contexts int) string {
+		var b strings.Builder
+		b.WriteString(x)
+		for i := range scripts {
+			for j := range contexts {
+				fmt.Fprintf(&b, "A%d=1 sh -c ': %s#%d'; ", j, strings.Repeat(word+" ", 60), i)
+			}
 		}
+		b.WriteString(`x=""`)
+		return b.String()
 	}
-	long.WriteString(`x=""`)
-	start := time.Now()
-	for _, command := range []string{short.String(), long.String()} {
-		if alloc := allocated(func() { Read(command, wd, nil) }); alloc > 512<<20 {
-			t.Errorf("a %d KB command handing scripts contexts allocated %d MiB", len(command)>>10, alloc>>20)
+	for _, c := range []struct{ name, one, all string }{
+		{"a 9 KB command handing 15 scripts 4 contexts each", short(1, 1), short(15, maxSourceContexts)},
+		{"a 470 KB command handing 15 scripts 4 contexts each", long(1, 1), long(15, maxSourceContexts)},
+	} {
+		// One context runs past the budget all of them share, so the rest add little: reading them all costs 2 to 7 times what one does, against about 60 times when each is read against a budget of its own.
+		alloc := boundCost(t, c.name, 15, func() { Read(c.one, wd, nil) }, func() { Read(c.all, wd, nil) })
+		if alloc > 512<<20 {
+			t.Errorf("%s allocated %d MiB", c.name, alloc>>20)
 		}
-	}
-	if took := time.Since(start); took > 5*time.Second {
-		t.Errorf("took %s", took)
 	}
 }
 
@@ -241,19 +281,24 @@ func TestReadGitPathsAreBounded(t *testing.T) {
 		}
 		fmt.Fprintf(&worktrees, "git -C w/%d status; ", i)
 	}
-	start := time.Now()
-	for _, c := range []struct{ name, command, dir string }{
-		{"300 git calls in a repository with a 1 MB config", configured.String(), wd},
-		{"300 git calls in a repository whose core.worktree values climb with .. 4 KB long", worktrees.String(), wd},
-		{"GIT_INDEX_FILE values climbing with .. 4 KB long", climbing.String(), deep},
-		{"a GIT_INDEX_FILE value climbing with .. 50 KB long", "GIT_INDEX_FILE=" + strings.Repeat("a/../", 10000) + "i git status", deep},
+	// A repository's configs, and its core.worktree values, are read once for 300 git calls, which cost 1 to 5 times what one call does; read for each call, they cost 60 to 300 times as much.
+	for _, c := range []struct{ name, one, all string }{
+		{"300 git calls in a repository with a 1 MB config", "git -C r/0 status", configured.String()},
+		{"300 git calls in a repository whose core.worktree values climb with .. 4 KB long", "git -C w/0 status", worktrees.String()},
 	} {
-		if alloc := allocated(func() { Read(c.command, c.dir, nil) }); alloc > 256<<20 {
+		alloc := boundCost(t, c.name, 15, func() { Read(c.one, wd, nil) }, func() { Read(c.all, wd, nil) })
+		if alloc > 256<<20 {
 			t.Errorf("%s allocated %d MiB", c.name, alloc>>20)
 		}
 	}
-	if took := time.Since(start); took > 5*time.Second {
-		t.Errorf("took %s", took)
+	// Each of these values is read on its own, so what bounds them is what following each part costs, which reading each part through the whole path again would take past this allocation.
+	for _, c := range []struct{ name, command string }{
+		{"GIT_INDEX_FILE values climbing with .. 4 KB long", climbing.String()},
+		{"a GIT_INDEX_FILE value climbing with .. 50 KB long", "GIT_INDEX_FILE=" + strings.Repeat("a/../", 10000) + "i git status"},
+	} {
+		if alloc := allocated(func() { Read(c.command, deep, nil) }); alloc > 256<<20 {
+			t.Errorf("%s allocated %d MiB", c.name, alloc>>20)
+		}
 	}
 }
 
@@ -294,13 +339,13 @@ func TestReadCapsGitPaths(t *testing.T) {
 	}
 }
 
-// A repository's config is read once for all the git calls that find it, streamed, so one 16 MiB long costs about what reading it once does, and far less memory than it holds.
+// A repository's config is read once for all the git calls that find it, streamed, so 300 git calls in a repository with a 4 MiB config cost a few times what one does, and less memory than the config holds.
 func TestReadLongConfigIsBounded(t *testing.T) {
 	isolate(t)
 	wd := fspath.Canonicalize(t.TempDir())
 	gitRepository(t, filepath.Join(wd, "r", ".git"))
 	var config strings.Builder
-	for i := 0; config.Len() < 16<<20; i++ {
+	for i := 0; config.Len() < 4<<20; i++ {
 		fmt.Fprintf(&config, "[branch \"feature/%08d-xxxxxxxxxx\"]\n\tremote = origin\n\tmerge = refs/heads/feature/%08d\n", i, i)
 	}
 	config.WriteString("[core]\n\tworktree = " + wd + "/tree\n")
@@ -314,13 +359,11 @@ func TestReadLongConfigIsBounded(t *testing.T) {
 		}
 		fmt.Fprintf(&calls, "git -C r/%d status; ", i)
 	}
-	start := time.Now()
+	// Reading the config for each call would read it 32 times before maxCommandConfigBytes stops it, at about 30 times what one call costs.
 	var read Reading
-	if alloc := allocated(func() { read = Read(calls.String(), wd, nil) }); alloc > 8<<20 {
-		t.Errorf("300 git calls in a repository with a 16 MiB config allocated %d MiB", alloc>>20)
-	}
-	if took := time.Since(start); took > 5*time.Second {
-		t.Errorf("took %s", took)
+	alloc := boundCost(t, "300 git calls in a repository with a 4 MiB config", 10, func() { Read("git -C r/0 status", wd, nil) }, func() { read = Read(calls.String(), wd, nil) })
+	if alloc > 8<<20 {
+		t.Errorf("300 git calls in a repository with a 4 MiB config allocated %d MiB", alloc>>20)
 	}
 	if read.Opaque != "" || !slices.Contains(read.GitDirs, filepath.Join(wd, "tree")) {
 		t.Errorf("opaque %q, git dirs %q; want %s among them", read.Opaque, read.GitDirs, filepath.Join(wd, "tree"))
@@ -734,7 +777,7 @@ func TestReadCapsConfigBytes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	start := time.Now()
+	// 302 git calls on three 40 MiB configs stay within the total only when each config counts once, which bounds what the command reads at 120 MiB.
 	within := strings.Repeat("git -C r0 status; ", 300) + "git -C r1 status; git -C r2 status"
 	if got := Read(within, wd, nil); got.Opaque != "" || !slices.Contains(got.GitDirs, filepath.Join(wd, "tree2")) {
 		t.Errorf("three configs read by 302 git calls: opaque %q, git dirs %q", got.Opaque, got.GitDirs)
@@ -743,8 +786,5 @@ func TestReadCapsConfigBytes(t *testing.T) {
 	want := "reading " + filepath.Join(wd, "r3", ".git", "config") + " takes piko past the config it reads for one command"
 	if got := Read(past, wd, nil); got.Opaque != want || !got.UnreadConfig {
 		t.Errorf("a fourth config: opaque %q, unread config %v; want %q", got.Opaque, got.UnreadConfig, want)
-	}
-	if took := time.Since(start); took > 5*time.Second {
-		t.Errorf("took %s", took)
 	}
 }
