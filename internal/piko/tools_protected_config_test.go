@@ -14,8 +14,11 @@ import (
 
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/configdirs"
+	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/shellscan"
 	"github.com/parallelworks/piko/settings"
 )
 
@@ -36,14 +39,14 @@ func TestConfigFileWritesConfirm(t *testing.T) {
 	if err != nil || !strings.Contains(out, "Wrote") {
 		t.Fatalf("approved config write = %q, %v", out, err)
 	}
-	if len(prompts) != 1 || prompts[0] != "WriteFile "+canonicalizePath(local)+" | "+protectedConfigReason {
+	if len(prompts) != 1 || prompts[0] != "WriteFile "+fspath.Canonicalize(local)+" | "+protectedConfigReason {
 		t.Fatalf("confirm request = %v", prompts)
 	}
 	editRaw, _ := json.Marshal(editFileArgs{Path: ".agents/settings.local.json", OldString: "curl", NewString: "wget"})
 	if out, err := et.Execute(t.Context(), editRaw); err != nil || !strings.Contains(out, "Edited") {
 		t.Fatalf("approved config edit = %q, %v", out, err)
 	}
-	if len(prompts) != 2 || prompts[1] != "EditFile "+canonicalizePath(local)+" | "+protectedConfigReason {
+	if len(prompts) != 2 || prompts[1] != "EditFile "+fspath.Canonicalize(local)+" | "+protectedConfigReason {
 		t.Fatalf("confirm requests = %v", prompts)
 	}
 
@@ -481,7 +484,7 @@ func TestRemoteTurnCantChangeUserSettings(t *testing.T) {
 	}
 	socket := filepath.Join(state, "code-test.sock")
 	trust := filepath.Join(state, "code-hooks-trust.json")
-	switchOff := filepath.Join(state, gitSwitchOffDir, "switch-off-test")
+	switchOff := filepath.Join(state, gitguard.SwitchOffDir, "switch-off-test")
 	sessions, err := sessionDirPath()
 	if err != nil {
 		t.Fatal(err)
@@ -1043,7 +1046,7 @@ func TestBraceExpansionIsBounded(t *testing.T) {
 	// Copying the word once per group for each expansion would allocate gigabytes at the most groups a word may hold.
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	got := namesProtectedConfig("echo "+strings.Repeat("{a,b}", maxWordBraces), ws, ws)
+	got := namesProtectedConfig("echo "+strings.Repeat("{a,b}", shellscan.MaxWordBraces), ws, ws)
 	runtime.ReadMemStats(&after)
 	if got != uncheckedPathsReason {
 		t.Fatalf("the most groups a word may hold: %q, want %q", got, uncheckedPathsReason)
@@ -1136,8 +1139,8 @@ func TestConfigGuardStaysSmall(t *testing.T) {
 	for _, command := range []string{
 		"x=a" + strings.Repeat("; x=$x$x", 40) + "; echo $x",
 		"x=" + strings.Repeat("a", 200) + "; echo ${x//?/${x//?/${x//?/${x//?/$x}}}}",
-		"echo " + strings.Repeat("$HOME", maxWordParams+1),
-		"x=" + strings.Repeat("a", 4000) + "; echo " + strings.Repeat("{a,b}", 12) + strings.Repeat("$x", maxWordParams),
+		"echo " + strings.Repeat("$HOME", shellscan.MaxWordParams+1),
+		"x=" + strings.Repeat("a", 4000) + "; echo " + strings.Repeat("{a,b}", 12) + strings.Repeat("$x", shellscan.MaxWordParams),
 	} {
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/settings"
@@ -53,7 +54,7 @@ func whereServer(t *testing.T) map[string]any {
 func whereRepo(t *testing.T) (*Agent, string) {
 	t.Helper()
 	setTestHome(t)
-	repo := canonicalizePath(t.TempDir())
+	repo := fspath.Canonicalize(t.TempDir())
 	gitInit(t, repo)
 	writeTestFile(t, filepath.Join(repo, ".mcp.json"), mcpServersJSON(t, map[string]any{"where": whereServer(t)}))
 	runGit(t, repo, "add", ".mcp.json")
@@ -81,7 +82,7 @@ func whereRuns(t *testing.T, a *Agent) string {
 		dir = callTool(t, a, "mcp__where__cwd", map[string]any{})
 		return filepath.IsAbs(dir)
 	})
-	return canonicalizePath(dir)
+	return fspath.Canonicalize(dir)
 }
 
 func addWorktree(t *testing.T, repo, name string) string {
@@ -99,7 +100,7 @@ func TestStdioMCPServersRunWhereTheSessionWorks(t *testing.T) {
 	require.False(t, settings.LoadCode().WorkspaceTrusted(wt), "the worktree's settings must differ from those approved")
 	_, err := a.enterWorktree(t.Context(), "", wt)
 	require.NoError(t, err)
-	assert.Equal(t, canonicalizePath(wt), whereRuns(t, a), "the server still runs in the main checkout")
+	assert.Equal(t, fspath.Canonicalize(wt), whereRuns(t, a), "the server still runs in the main checkout")
 	servers := a.MCPServers()
 	require.Len(t, servers, 1)
 	assert.Equal(t, filepath.Join(wt, ".mcp.json"), servers[0].ConfigPath)
@@ -148,7 +149,7 @@ func TestMCPServersAt(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			home := setTestHome(t)
 			writeUserSettings(t, home, map[string]any{"mcpServers": userServers})
-			launch, wt := canonicalizePath(t.TempDir()), canonicalizePath(t.TempDir())
+			launch, wt := fspath.Canonicalize(t.TempDir()), fspath.Canonicalize(t.TempDir())
 			writeTestFile(t, filepath.Join(launch, ".mcp.json"), mcpServersJSON(t, launchServers))
 			writeTestFile(t, settings.ProjectSettingsPath(launch, "settings.json"), "{}")
 			require.NoError(t, settings.SaveWorkspaceSettingsTrust(launch, true))
@@ -175,7 +176,7 @@ func TestMCPServersAt(t *testing.T) {
 	t.Run("the launch checkout runs what it started with, approved or not", func(t *testing.T) {
 		home := setTestHome(t)
 		writeUserSettings(t, home, map[string]any{"mcpServers": userServers})
-		launch := canonicalizePath(t.TempDir())
+		launch := fspath.Canonicalize(t.TempDir())
 		writeTestFile(t, filepath.Join(launch, ".mcp.json"), mcpServersJSON(t, launchServers))
 		servers, _, ok := mcpServersAt(launch, launch)
 		require.True(t, ok)

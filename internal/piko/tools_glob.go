@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/bmatcuk/doublestar/v4"
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/serverapi"
 )
 
@@ -135,7 +136,7 @@ func (t *GlobTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 	baseDir := t.workspace
 	var escaped error
 	if args.Path != "" {
-		baseDir, escaped = ResolveSandboxedPath(t.workspace, args.Path)
+		baseDir, escaped = fspath.ResolveSandboxed(t.workspace, args.Path)
 	}
 	denied := t.access.pathDenials(t.workspace)
 	if deny := denied.refuse(t.workspace, accessRead, cmp.Or(args.Path, t.workspace), baseDir); deny != "" {

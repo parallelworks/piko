@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/bmatcuk/doublestar/v4"
+	"github.com/parallelworks/piko/internal/env"
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/grep"
 	"github.com/parallelworks/piko/serverapi"
 )
@@ -134,7 +136,7 @@ func (t *GrepTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 	searchPath := t.workspace
 	var escaped error
 	if args.Path != "" {
-		searchPath, escaped = ResolveSandboxedPath(t.workspace, args.Path)
+		searchPath, escaped = fspath.ResolveSandboxed(t.workspace, args.Path)
 	}
 	denied := t.access.pathDenials(t.workspace)
 	if deny := denied.refuse(t.workspace, accessRead, cmp.Or(args.Path, t.workspace), searchPath); deny != "" {
@@ -237,7 +239,7 @@ func (t *GrepTool) executeRipgrep(ctx context.Context, rgPath string, args grepA
 
 	cmd := exec.CommandContext(ctx, rgPath, rgArgs...)
 	cmd.Dir = t.workspace
-	cmd.Env = childEnv()
+	cmd.Env = env.Child()
 
 	out, err := cmd.Output()
 	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {

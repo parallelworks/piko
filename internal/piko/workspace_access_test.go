@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
@@ -47,7 +48,7 @@ func decisionHooks(t *testing.T, event, decision string) *hooks.Engine {
 }
 
 func TestWorkspaceAccessLadder(t *testing.T) {
-	outside := canonicalizePath(t.TempDir())
+	outside := fspath.Canonicalize(t.TempDir())
 	path := filepath.Join(outside, "notes.txt")
 	acceptEdits := func() *permissions.Engine { return permissions.NewEngine(permissions.ModeAcceptEdits, nil) }
 	noPrompt := func(_ context.Context, _, command, reason string) ConfirmResult {
@@ -77,7 +78,7 @@ func TestWorkspaceAccessLadder(t *testing.T) {
 		if deny, ok := write(w); !ok || prompts != 0 {
 			t.Fatalf("remote write in an added directory = %v %q after %d prompts, want no prompt", ok, deny, prompts)
 		}
-		elsewhere := filepath.Join(canonicalizePath(t.TempDir()), "x.txt")
+		elsewhere := filepath.Join(fspath.Canonicalize(t.TempDir()), "x.txt")
 		if deny, ok := authorized(w.authorize(t.Context(), "ReadFile", nil, elsewhere, accessRead)); !ok || prompts != 1 {
 			t.Fatalf("remote read elsewhere = %v %q after %d prompts, want a prompt despite bypass", ok, deny, prompts)
 		}
@@ -94,7 +95,7 @@ func TestWorkspaceAccessLadder(t *testing.T) {
 			prompts++
 			return ConfirmResult{Allowed: true}
 		}, outside)
-		elsewhere := filepath.Join(canonicalizePath(t.TempDir()), "x.txt")
+		elsewhere := filepath.Join(fspath.Canonicalize(t.TempDir()), "x.txt")
 		if deny, ok := authorized(w.authorize(t.Context(), "ReadFile", nil, elsewhere, accessRead)); !ok || prompts != 0 {
 			t.Fatalf("remote read elsewhere under auto = %v %q after %d prompts, want no prompt", ok, deny, prompts)
 		}
@@ -305,9 +306,9 @@ func TestParseFileConfirm(t *testing.T) {
 }
 
 func TestApprovePathsFromCommandRoutesFileTools(t *testing.T) {
-	home := canonicalizePath(setTestHome(t))
+	home := fspath.Canonicalize(setTestHome(t))
 	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
-	dir := canonicalizePath(t.TempDir())
+	dir := fspath.Canonicalize(t.TempDir())
 	sep := string(filepath.Separator)
 	file := filepath.Join(dir, "f.txt")
 
@@ -319,13 +320,13 @@ func TestApprovePathsFromCommandRoutesFileTools(t *testing.T) {
 		t.Fatal("a search approval granted writes")
 	}
 
-	other := canonicalizePath(t.TempDir())
+	other := fspath.Canonicalize(t.TempDir())
 	a.ApprovePathsFromCommand("GrepSearch "+filepath.Join(other, "g.txt"), outsideFileConfirmReason)
 	if !a.approvedReadDirs.contains(other) {
 		t.Fatal("GrepSearch file approval must grant its directory")
 	}
 
-	written := canonicalizePath(t.TempDir())
+	written := fspath.Canonicalize(t.TempDir())
 	a.ApprovePathsFromCommand("WriteFile "+filepath.Join(written, "w.txt"), outsideFileConfirmReason)
 	access := a.currentTools().access
 	if !access.allows(accessWrite, filepath.Join(written, "w.txt")) || !access.allows(accessRead, filepath.Join(written, "w.txt")) {
@@ -346,9 +347,9 @@ func outsideWriteReason(a *Agent, command string) string {
 }
 
 func TestApprovePathsFromCommandNeverGrantsBash(t *testing.T) {
-	home := canonicalizePath(setTestHome(t))
+	home := fspath.Canonicalize(setTestHome(t))
 	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
-	dir := canonicalizePath(t.TempDir())
+	dir := fspath.Canonicalize(t.TempDir())
 	file := filepath.Join(dir, "b.txt")
 
 	a.ApprovePathsFromCommand("cp a.txt "+file, outsideWriteReason(a, "cp a.txt "+file))
@@ -361,7 +362,7 @@ func TestApprovePathsFromCommandNeverGrantsBash(t *testing.T) {
 	if err := os.Mkdir(sub, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	moved := filepath.Join(canonicalizePath(t.TempDir()), "m.txt")
+	moved := filepath.Join(fspath.Canonicalize(t.TempDir()), "m.txt")
 	bash, _ := a.currentTools().tool("Bash").(*BashTool)
 	bash.ConfirmDangerous = func(_ context.Context, _, command, reason string) ConfirmResult {
 		a.ApprovePathsFromCommand(command, reason)
@@ -374,13 +375,13 @@ func TestApprovePathsFromCommandNeverGrantsBash(t *testing.T) {
 		t.Fatal("a workdir command's approval granted a directory")
 	}
 
-	destroyed := canonicalizePath(t.TempDir())
+	destroyed := fspath.Canonicalize(t.TempDir())
 	a.ApprovePathsFromCommand("rm -rf "+filepath.Join(destroyed, "x"), "destructive command")
 	if a.approvedWriteDirs.contains(destroyed) {
 		t.Fatal("a destructive-command approval granted a directory")
 	}
 
-	listed := canonicalizePath(t.TempDir())
+	listed := fspath.Canonicalize(t.TempDir())
 	a.ApprovePathsFromCommand("ls "+listed, "shell command")
 	if a.approvedWriteDirs.contains(listed) || a.approvedReadDirs.contains(listed) {
 		t.Fatal("a generic shell approval granted a directory")
@@ -393,9 +394,9 @@ func TestApprovePathsFromCommandNeverGrantsBash(t *testing.T) {
 }
 
 func TestProtectedConfigPath(t *testing.T) {
-	home := canonicalizePath(setTestHome(t))
+	home := fspath.Canonicalize(setTestHome(t))
 	ws := t.TempDir()
-	root := canonicalizePath(ws)
+	root := fspath.Canonicalize(ws)
 	for path, want := range map[string]bool{
 		filepath.Join(home, ".config", "pw", "code.json"):            true,
 		filepath.Join(home, ".config", "agents", "commands", "x.md"): true,
@@ -438,7 +439,7 @@ func TestProtectedConfigPath(t *testing.T) {
 			}
 		}
 		ws := filepath.Join(repo, "sub")
-		root := canonicalizePath(repo)
+		root := fspath.Canonicalize(repo)
 		for path, want := range map[string]bool{
 			".agents/settings.local.json":     true,
 			".agents/skills/x/SKILL.md":       true,
@@ -464,7 +465,7 @@ func TestProtectedConfigPath(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, path := range []string{".agents/settings.local.json", "cfg/settings.local.json"} {
-			resolved, _ := ResolveSandboxedPath(ws, path)
+			resolved, _ := fspath.ResolveSandboxed(ws, path)
 			if !isProtectedConfig(ws, resolved) {
 				t.Errorf("%s resolved to %s and was not protected", path, resolved)
 			}
@@ -481,7 +482,7 @@ func TestProtectedConfigReasonOffersNoGrantOrRule(t *testing.T) {
 }
 
 func TestAuthorizeProtectedLadder(t *testing.T) {
-	ws := canonicalizePath(t.TempDir())
+	ws := fspath.Canonicalize(t.TempDir())
 	target := filepath.Join(ws, ".agents", "settings.local.json")
 	protect := func(w *workspaceAccess) (string, bool) {
 		return authorized(w.authorizeProtected(t.Context(), "WriteFile", nil, ws, target, protectedConfigReason, protectedConfigDenied))
@@ -546,7 +547,7 @@ func isProtectedConfig(workspace, resolved string) bool {
 }
 
 func TestRepositoryMetadataIsProtected(t *testing.T) {
-	repo := canonicalizePath(t.TempDir())
+	repo := fspath.Canonicalize(t.TempDir())
 	if err := os.MkdirAll(filepath.Join(repo, ".git", "hooks"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -575,8 +576,8 @@ func TestRepositoryMetadataIsProtected(t *testing.T) {
 
 // Any repository's .git is protected, nested or not: git runs what its hooks and config name.
 func TestEveryGitDirIsProtected(t *testing.T) {
-	ws := canonicalizePath(t.TempDir())
-	elsewhere := canonicalizePath(t.TempDir())
+	ws := fspath.Canonicalize(t.TempDir())
+	elsewhere := fspath.Canonicalize(t.TempDir())
 	for path, want := range map[string]string{
 		filepath.Join(ws, "sub", ".git", "config"):               protectedMetadataReason,
 		filepath.Join(ws, "a", "b", ".git", "hooks", "pre-push"): protectedMetadataReason,
@@ -613,7 +614,7 @@ func TestEveryGitDirIsProtected(t *testing.T) {
 }
 
 func TestLinkedWorktreeMetadataIsProtected(t *testing.T) {
-	main := canonicalizePath(t.TempDir())
+	main := fspath.Canonicalize(t.TempDir())
 	gitDir := filepath.Join(main, ".git", "worktrees", "wt")
 	if err := os.MkdirAll(filepath.Join(main, ".git", "hooks"), 0o755); err != nil {
 		t.Fatal(err)
@@ -624,7 +625,7 @@ func TestLinkedWorktreeMetadataIsProtected(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(gitDir, "commondir"), []byte("../..\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	ws := canonicalizePath(t.TempDir())
+	ws := fspath.Canonicalize(t.TempDir())
 	if err := os.WriteFile(filepath.Join(ws, ".git"), []byte("gitdir: "+gitDir+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}

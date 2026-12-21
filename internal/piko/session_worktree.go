@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/owngit"
 )
 
@@ -62,7 +63,7 @@ func (w sessionWorktree) removeChecked(ctx context.Context) error {
 
 // removeEmptyFolders removes the empty folders holding dir, up to and including top.
 func removeEmptyFolders(dir, top string) {
-	for d := filepath.Dir(dir); underRoot(d, top) && d != filepath.Dir(d); d = filepath.Dir(d) {
+	for d := filepath.Dir(dir); fspath.UnderRoot(d, top) && d != filepath.Dir(d); d = filepath.Dir(d) {
 		if os.Remove(d) != nil {
 			return
 		}

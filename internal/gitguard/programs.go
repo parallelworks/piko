@@ -1,7 +1,8 @@
-package piko
+package gitguard
 
 import (
 	"fmt"
+	"iter"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -9,14 +10,16 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitindex"
+	"github.com/parallelworks/piko/internal/shellscan"
 )
 
 const (
-	// gitProgramConfigReason confirms a git command writing config that names a program git runs later, where no review sees it run.
-	gitProgramConfigReason = "sets git config that names a program for git to run"
-	// programmedRepositoryReason confirms git on a repository other than the workspace's own whose config or hooks name a program, which may have come with files no review read, such as an archive's.
-	programmedRepositoryReason = "runs git on a repository whose config or hooks name a program"
+	// ProgramConfigReason confirms a git command writing config that names a program git runs later, where no review sees it run.
+	ProgramConfigReason = "sets git config that names a program for git to run"
+	// ProgrammedRepositoryReason confirms git on a repository other than the workspace's own whose config or hooks name a program, which may have come with files no review read, such as an archive's.
+	ProgrammedRepositoryReason = "runs git on a repository whose config or hooks name a program"
 )
 
 // gitProgramSections are the sections whose every key is, or sets up, a command, helper, driver or tool git runs, or more config to read: git-config(1), gitattributes(5) and git-hook(1).
@@ -85,8 +88,8 @@ var gitProgramSettings = []*regexp.Regexp{
 	regexp.MustCompile(`^(?:sendemail|instaweb)\.`),
 }
 
-// configRunsProgram reports a key a repository's config sets, to value, that has git run a program or read more config, by what git does with the value: an alias or a submodule's update only runs a program when it starts with !, a pager setting or core.fsmonitor only when it isn't a boolean, and a protocol setting matters unless it forbids it.
-func configRunsProgram(key, value string) bool {
+// ConfigRunsProgram reports a key a repository's config sets, to value, that has git run a program or read more config, by what git does with the value: an alias or a submodule's update only runs a program when it starts with !, a pager setting or core.fsmonitor only when it isn't a boolean, and a protocol setting matters unless it forbids it.
+func ConfigRunsProgram(key, value string) bool {
 	key = strings.ToLower(key)
 	switch {
 	case key == "core.fsmonitor" || strings.HasPrefix(key, "pager."):
@@ -100,14 +103,16 @@ func configRunsProgram(key, value string) bool {
 	return slices.ContainsFunc(gitProgramSettings, func(re *regexp.Regexp) bool { return re.MatchString(key) })
 }
 
-func setsGitProgram(command, workdir string) string {
+// SetsProgram says why a git call in command, run from workdir, writes config that names a program, as ProgramConfigReason and the key or template it writes; "" when none does.
+func SetsProgram(command, workdir string) string {
 	if writes := gitProgramWrites(command, workdir); len(writes) > 0 {
-		return gitProgramConfigReason + ": " + writes[0].what
+		return ProgramConfigReason + ": " + writes[0].what
 	}
 	return ""
 }
 
-func gitConfigPrograms(command, workdir string) [][2]string {
+// ConfigPrograms are the key, lowercased, and value of each setting a git call in command writes that names a program; a template directory, which has neither, is left out.
+func ConfigPrograms(command, workdir string) [][2]string {
 	var out [][2]string
 	for _, w := range gitProgramWrites(command, workdir) {
 		if w.key != "" {
@@ -124,8 +129,8 @@ type gitProgramWrite struct {
 
 func gitProgramWrites(command, workdir string) []gitProgramWrite {
 	var out []gitProgramWrite
-	for _, call := range shellPaths(command, workdir, nil).gitCalls {
-		switch call.sub {
+	for _, call := range shellscan.Read(command, workdir, nil).GitCalls {
+		switch call.Sub {
 		case "config":
 			out = append(out, configWrites(call)...)
 		case "clone", "init":
@@ -156,8 +161,8 @@ var (
 	}
 )
 
-func configWrites(call gitCall) []gitProgramWrite {
-	args := call.args
+func configWrites(call shellscan.GitCall) []gitProgramWrite {
+	args := call.Args
 	if len(args) > 0 {
 		switch args[0] {
 		case "set":
@@ -200,7 +205,7 @@ scan:
 	// An option piko doesn't know may take the word after it, so each pair of neighbours is read as a key and its value.
 	var out []gitProgramWrite
 	for i := 0; i+1 < len(operands); i++ {
-		if w, ok := programSetting(operands[i], operands[i+1], call.computed); ok {
+		if w, ok := programSetting(operands[i], operands[i+1], call.Computed); ok {
 			out = append(out, w)
 		}
 	}
@@ -217,33 +222,33 @@ var (
 	initValueOptions = []string{"initial-branch", "object-format", "ref-format", "separate-git-dir", "template"}
 )
 
-func newRepositoryWrites(call gitCall) []gitProgramWrite {
+func newRepositoryWrites(call shellscan.GitCall) []gitProgramWrite {
 	var out []gitProgramWrite
 	template := func(what, dir string) {
 		switch {
 		case dir != "":
 			out = append(out, gitProgramWrite{what: what + " " + dir})
-		case call.computed:
+		case call.Computed:
 			out = append(out, gitProgramWrite{what: what})
 		}
 	}
-	for _, setting := range call.config {
+	for _, setting := range call.Config {
 		if key, dir, _ := strings.Cut(setting, "="); strings.EqualFold(key, "init.templatedir") {
 			template("init.templatedir", dir)
 		}
 	}
-	clone := call.sub == "clone"
+	clone := call.Sub == "clone"
 	longValues, shortValues := initValueOptions, "b"
 	if clone {
 		longValues, shortValues = cloneValueOptions, "bcjou"
 	}
 	setting := func(value string) {
 		key, v, _ := strings.Cut(value, "=")
-		if w, ok := programSetting(key, v, call.computed); ok {
+		if w, ok := programSetting(key, v, call.Computed); ok {
 			out = append(out, w)
 		}
 	}
-	args := call.args
+	args := call.Args
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
@@ -305,12 +310,12 @@ var hooklessGit = map[string]bool{
 	"help": true, "var": true, "config": true,
 }
 
-func gitHookUse(calls []gitCall) hookUse {
+func gitHookUse(calls []shellscan.GitCall) hookUse {
 	use := noHooks
 	for _, call := range calls {
 		switch {
-		case call.sub == "" || hooklessGit[call.sub]:
-		case call.sub == "status" || call.sub == "diff" || call.sub == "describe":
+		case call.Sub == "" || hooklessGit[call.Sub]:
+		case call.Sub == "status" || call.Sub == "diff" || call.Sub == "describe":
 			use = max(use, indexHooks)
 		default:
 			return allHooks
@@ -328,12 +333,15 @@ var gitHookNames = []string{
 	"p4-post-changelist", "p4-pre-submit", "post-index-change",
 }
 
+// HookNames lists the hooks git runs, from githooks(5).
+func HookNames() iter.Seq[string] { return slices.Values(gitHookNames) }
+
 const (
-	// maxSubmodules caps the repositories read for one repository git uses: it and its submodules.
-	maxSubmodules = 64
+	// MaxSubmodules caps the repositories read for one repository git uses: it and its submodules.
+	MaxSubmodules = 64
 	// maxModuleDirs caps the folders read looking for one repository's submodules.
 	maxModuleDirs = 256
-	// maxSubmodulePaths caps the paths an index or .gitmodules records that are looked at for a submodule, most of which may not be checked out; maxSubmodules caps those that are.
+	// maxSubmodulePaths caps the paths an index or .gitmodules records that are looked at for a submodule, most of which may not be checked out; MaxSubmodules caps those that are.
 	maxSubmodulePaths = 1024
 )
 
@@ -343,23 +351,23 @@ type commandGit struct {
 }
 
 // programmedRepository says what in a repository's config or hooks, or a submodule's, names a program git could run for these calls; "" when nothing does. git status and git diff run git in each submodule too.
-func programmedRepository(repo repository, use hookUse, set commandGit) string {
-	pending, seen := []repository{repo}, map[string]bool{}
+func programmedRepository(repo Repository, use hookUse, set commandGit) string {
+	pending, seen := []Repository{repo}, map[string]bool{}
 	for len(pending) > 0 {
 		next := pending[0]
 		pending = pending[1:]
-		if seen[next.gitDir] {
+		if seen[next.GitDir] {
 			continue
 		}
-		if len(seen) == maxSubmodules {
-			return repo.gitDir + " has more submodules than piko reads"
+		if len(seen) == MaxSubmodules {
+			return repo.GitDir + " has more submodules than piko reads"
 		}
-		seen[next.gitDir] = true
+		seen[next.GitDir] = true
 		if what := programmedGitDir(next, use); what != "" {
 			return what
 		}
 		var own commandGit
-		if next.gitDir == repo.gitDir {
+		if next.GitDir == repo.GitDir {
 			own = set
 		}
 		subs, problem := submodules(next, own)
@@ -372,35 +380,35 @@ func programmedRepository(repo repository, use hookUse, set commandGit) string {
 }
 
 // submodules are the repositories of repo's submodules: those in its modules folder, where git keeps them, and those its index or .gitmodules places in its working tree. The index is what git status and git diff go by; .gitmodules need not list a submodule it records. Says why when piko can't read them all.
-func submodules(repo repository, set commandGit) ([]repository, string) {
-	tooMany := repo.gitDir + " has more submodules than piko reads"
-	out, ok := moduleRepositories(gitCommonDir(repo.gitDir))
+func submodules(repo Repository, set commandGit) ([]Repository, string) {
+	tooMany := repo.GitDir + " has more submodules than piko reads"
+	out, ok := ModuleRepositories(CommonDir(repo.GitDir))
 	if !ok {
 		return nil, tooMany
 	}
 	// git takes its working tree from the command, the repository's core.worktree, or where it found the repository; each is read, as which applies depends on how the command found it.
 	roots, hashLen := slices.Clone(set.workTrees), 20
-	if repo.workTree != "" {
-		roots = append(roots, repo.workTree)
+	if repo.WorkTree != "" {
+		roots = append(roots, repo.WorkTree)
 	}
-	common := filepath.Join(gitCommonDir(repo.gitDir), "config")
+	common := filepath.Join(CommonDir(repo.GitDir), "config")
 	// With extensions.worktreeConfig, git reads core.worktree from config.worktree too.
-	for _, config := range []string{common, filepath.Join(repo.gitDir, "config.worktree")} {
-		entries, complete := gitConfigEntries(config)
+	for _, config := range []string{common, filepath.Join(repo.GitDir, "config.worktree")} {
+		entries, complete := ConfigEntries(config)
 		if !complete {
 			return nil, config + " is larger than piko reads"
 		}
 		for _, entry := range entries {
 			switch {
-			case config == common && entry.key == "extensions.objectformat" && strings.EqualFold(entry.value, "sha256"):
+			case config == common && entry.Key == "extensions.objectformat" && strings.EqualFold(entry.Value, "sha256"):
 				hashLen = 32
-			case entry.key == "core.worktree" && entry.value != "":
+			case entry.Key == "core.worktree" && entry.Value != "":
 				// A relative one is read from the git directory.
-				roots = append(roots, absPath(repo.gitDir, entry.value))
+				roots = append(roots, fspath.Abs(repo.GitDir, entry.Value))
 			}
 		}
 	}
-	indexes := []string{filepath.Join(repo.gitDir, "index")}
+	indexes := []string{filepath.Join(repo.GitDir, "index")}
 	for _, file := range set.indexFiles {
 		if filepath.IsAbs(file) {
 			indexes = append(indexes, file)
@@ -413,7 +421,7 @@ func submodules(repo repository, set commandGit) ([]repository, string) {
 	}
 	var paths []string
 	for _, index := range indexes {
-		links, ok := gitindex.Submodules(index, repo.gitDir, hashLen)
+		links, ok := gitindex.Submodules(index, repo.GitDir, hashLen)
 		if !ok {
 			return nil, index + " is an index piko can't read"
 		}
@@ -421,13 +429,13 @@ func submodules(repo repository, set commandGit) ([]repository, string) {
 	}
 	for _, root := range roots {
 		modules := filepath.Join(root, ".gitmodules")
-		entries, complete := gitConfigEntries(modules)
+		entries, complete := ConfigEntries(modules)
 		if !complete {
 			return nil, modules + " is larger than piko reads"
 		}
 		for _, entry := range entries {
-			if strings.HasPrefix(entry.key, "submodule.") && strings.HasSuffix(entry.key, ".path") && entry.value != "" {
-				paths = append(paths, entry.value)
+			if strings.HasPrefix(entry.Key, "submodule.") && strings.HasSuffix(entry.Key, ".path") && entry.Value != "" {
+				paths = append(paths, entry.Value)
 			}
 		}
 	}
@@ -444,11 +452,11 @@ func submodules(repo repository, set commandGit) ([]repository, string) {
 			case err != nil:
 			case info.IsDir():
 				if gitDirectory(dotGit) {
-					out = append(out, repository{gitDir: dotGit, workTree: dir})
+					out = append(out, Repository{GitDir: dotGit, WorkTree: dir})
 				}
 			default:
 				if target, ok := gitLinkTarget(dotGit); ok {
-					out = append(out, repository{gitDir: target, workTree: dir})
+					out = append(out, Repository{GitDir: target, WorkTree: dir})
 				}
 			}
 		}
@@ -456,9 +464,9 @@ func submodules(repo repository, set commandGit) ([]repository, string) {
 	return out, ""
 }
 
-// moduleRepositories are the submodule repositories git keeps in common's modules folder; false when there are more folders than piko reads.
-func moduleRepositories(common string) ([]repository, bool) {
-	var out []repository
+// ModuleRepositories are the submodule repositories git keeps in common's modules folder; false when there are more folders than piko reads.
+func ModuleRepositories(common string) ([]Repository, bool) {
+	var out []Repository
 	dirs, visited := []string{filepath.Join(common, "modules")}, 0
 	for len(dirs) > 0 {
 		entries, _ := os.ReadDir(dirs[0])
@@ -473,7 +481,7 @@ func moduleRepositories(common string) ([]repository, bool) {
 				return nil, false
 			}
 			if gitDirectory(dir) {
-				out = append(out, repository{gitDir: dir})
+				out = append(out, Repository{GitDir: dir})
 			} else {
 				// A submodule named a/b is kept in modules/a/b.
 				dirs = append(dirs, dir)
@@ -484,22 +492,22 @@ func moduleRepositories(common string) ([]repository, bool) {
 }
 
 // programmedGitDir says what in one repository's config or hooks names a program git could run for these calls; "" when nothing does.
-func programmedGitDir(repo repository, use hookUse) string {
-	common := gitCommonDir(repo.gitDir)
+func programmedGitDir(repo Repository, use hookUse) string {
+	common := CommonDir(repo.GitDir)
 	hooks := filepath.Join(common, "hooks")
-	for _, file := range []string{filepath.Join(common, "config"), filepath.Join(repo.gitDir, "config.worktree")} {
-		entries, complete := gitConfigEntries(file)
+	for _, file := range []string{filepath.Join(common, "config"), filepath.Join(repo.GitDir, "config.worktree")} {
+		entries, complete := ConfigEntries(file)
 		if !complete {
 			return file + " is larger than piko reads"
 		}
 		for _, entry := range entries {
-			if entry.key == "core.hookspath" {
+			if entry.Key == "core.hookspath" {
 				// Judged by the hooks it holds, below: a hooks folder only matters to a command that runs hooks.
-				hooks = hooksPath(entry.value, repo)
+				hooks = HooksPath(entry.Value, repo)
 				continue
 			}
-			if configRunsProgram(entry.key, entry.value) {
-				return fmt.Sprintf("%s sets %s", file, entry.key)
+			if ConfigRunsProgram(entry.Key, entry.Value) {
+				return fmt.Sprintf("%s sets %s", file, entry.Key)
 			}
 		}
 	}
@@ -509,8 +517,8 @@ func programmedGitDir(repo repository, use hookUse) string {
 	return ""
 }
 
-// hooksPath is where a core.hooksPath value points: a relative one from the working tree's root, where git runs hooks.
-func hooksPath(value string, repo repository) string {
+// HooksPath is where a core.hooksPath value points: a relative one from the working tree's root, where git runs hooks.
+func HooksPath(value string, repo Repository) string {
 	if rest, ok := strings.CutPrefix(value, "~/"); ok {
 		if home, err := os.UserHomeDir(); err == nil {
 			return filepath.Join(home, rest)
@@ -519,9 +527,9 @@ func hooksPath(value string, repo repository) string {
 	if filepath.IsAbs(value) {
 		return value
 	}
-	root := repo.workTree
+	root := repo.WorkTree
 	if root == "" {
-		root = filepath.Dir(repo.gitDir)
+		root = filepath.Dir(repo.GitDir)
 	}
 	return filepath.Join(root, value)
 }
@@ -550,16 +558,16 @@ func runnableHook(dir string, use hookUse) string {
 	return ""
 }
 
-// gitConfigEntry is a key a git config file sets, lowercased, and its value.
-type gitConfigEntry struct {
-	key, value string
+// ConfigEntry is a key a git config file sets, lowercased, and its value.
+type ConfigEntry struct {
+	Key, Value string
 }
 
 // maxGitConfigBytes caps what is read of one git config file.
 const maxGitConfigBytes = 1 << 20
 
-// gitConfigEntries reads the keys a git config file sets, as git parses it; nothing for a file that doesn't exist or isn't a regular file, and false for one larger than maxGitConfigBytes, whose rest git reads too.
-func gitConfigEntries(path string) ([]gitConfigEntry, bool) {
+// ConfigEntries reads the keys a git config file sets, as git parses it; nothing for a file that doesn't exist or isn't a regular file, and false for one larger than maxGitConfigBytes, whose rest git reads too.
+func ConfigEntries(path string) ([]ConfigEntry, bool) {
 	text, ok := readFileCapped(path, maxGitConfigBytes+1)
 	if !ok {
 		return nil, true
@@ -570,11 +578,11 @@ func gitConfigEntries(path string) ([]gitConfigEntry, bool) {
 	return parseGitConfig(text), true
 }
 
-func parseGitConfig(text string) []gitConfigEntry {
+func parseGitConfig(text string) []ConfigEntry {
 	settings := parseGitConfigSettings(text)
-	out := make([]gitConfigEntry, 0, len(settings))
+	out := make([]ConfigEntry, 0, len(settings))
 	for _, s := range settings {
-		out = append(out, gitConfigEntry{key: s.key(), value: s.value})
+		out = append(out, ConfigEntry{Key: s.key(), Value: s.value})
 	}
 	return out
 }

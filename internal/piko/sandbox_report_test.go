@@ -56,7 +56,7 @@ func TestSandboxDeniedHintFollowsRequirement(t *testing.T) {
 func TestSandboxEnvironmentDescribesActualMethod(t *testing.T) {
 	sb := &shellSandbox{method: ossandbox.MethodSeccomp, policy: ossandbox.Policy{Env: map[string]string{"GOCACHE": "isolated"}}}
 	overrides := map[string]string{"PW_SANDBOX": "other", "PW_SANDBOX_NETWORK_DISABLED": "0", "GOCACHE": "ordinary", "EXTRA": "value"}
-	env := sb.environ(overrides)
+	env := sb.withOverrides(overrides)
 	if env["PW_SANDBOX"] != string(sb.method) || env["PW_SANDBOX_NETWORK_DISABLED"] != "1" || env["GOCACHE"] != "isolated" || env["EXTRA"] != "value" || overrides["GOCACHE"] != "ordinary" {
 		t.Errorf("env = %v, overrides = %v", env, overrides)
 	}

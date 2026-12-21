@@ -20,6 +20,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/parallelworks/piko/internal/claudecode"
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testwait"
@@ -281,7 +282,7 @@ esac
 					}}}}
 				}
 				writeJSON(t, filepath.Join(dir, "settings.json"), map[string]any{"hooks": events})
-				workspace := canonicalizePath(rig.ws)
+				workspace := fspath.Canonicalize(rig.ws)
 				require.NoError(t, saveTrustedHooksFingerprint(workspace, projectHooksFingerprint(LoadHookLayers(workspace))))
 			})
 			runner := rig.runner(t, ls.id)

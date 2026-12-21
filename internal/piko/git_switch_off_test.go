@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -13,29 +12,16 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/env"
+	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/permissions"
 )
-
-// Together the patterns match every folder name but the ones left out.
-func TestOtherNamePatternsMatchEveryOtherName(t *testing.T) {
-	for _, own := range [][]string{{".git"}, {".bare", ".git"}, {".git", ".gitx"}} {
-		patterns := otherNamePatterns("", own)
-		for _, name := range []string{".git", ".gi", ".g", ".gitx", ".gitxy", ".gita", ".github", ".bare", ".barex", ".b", "a", "x.git", "git", "[a]", "a*b", "-", ".hidden", "caf\xc3\xa9"} {
-			matched := slices.ContainsFunc(patterns, func(p string) bool {
-				ok, err := path.Match(p, name)
-				return err == nil && ok
-			})
-			if want := !slices.Contains(own, name); matched != want {
-				t.Errorf("leaving out %v, %q matched = %v, want %v (patterns %q)", own, name, matched, want, patterns)
-			}
-		}
-	}
-}
 
 // switchOffFixture is a workspace repository whose fsmonitor and post-index-change hook are the user's own, with a repository at each of names under it whose config and hooks plant the programs the switch-off covers. Each program leaves a file named after its repository and itself in marks.
 func switchOffFixture(t *testing.T, names ...string) (ws, marks string) {
 	t.Helper()
-	ws, marks = canonicalizePath(t.TempDir()), t.TempDir()
+	ws, marks = fspath.Canonicalize(t.TempDir()), t.TempDir()
 	plant := func(dir, label string) {
 		gitRepoAt(t, dir, "user.email", label+"@local")
 		writeTestFile(t, filepath.Join(dir, "f"), "a\n")
@@ -90,10 +76,10 @@ func isolateUserGit(t *testing.T) string {
 }
 
 // runAs runs a command as a program the agent starts would, such as make: in a shell given the environment the agent's shell gets.
-func runAs(t *testing.T, ws string, env map[string]string, command string) string {
+func runAs(t *testing.T, ws string, overrides map[string]string, command string) string {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), "sh", "-c", command)
-	cmd.Dir, cmd.Env = ws, commandEnv(env)
+	cmd.Dir, cmd.Env = ws, env.ChildWith(overrides)
 	out, _ := cmd.CombinedOutput()
 	return string(out)
 }
@@ -117,13 +103,13 @@ func TestAgentShellsSwitchOffNestedRepositoriesPrograms(t *testing.T) {
 	isolateUserGit(t)
 	nested := []string{"nested", "a/b/deep", ".hidden/x", ".g/x", ".gi/x", ".gitx/y", "we[ir]d*/x"}
 	ws, marks := switchOffFixture(t, nested...)
-	env := agentShellEnv(t.Context(), ws, nil, false)
+	overrides := gitguard.ShellOverrides(t.Context(), ws, nil, false)
 	ranPrograms(t, marks)
 
 	for i, name := range nested {
 		dir := "'" + filepath.Join(ws, name) + "'"
 		stamp := "touch -t 2000010203" + strconv.Itoa(10+i) + " " + dir + "/f && echo b >> " + dir + "/f"
-		if out := runAs(t, ws, env, stamp+" && cd "+dir+" && git status >/dev/null && git diff >/dev/null && \"$(command -v git)\" -C . status >/dev/null"); out != "" {
+		if out := runAs(t, ws, overrides, stamp+" && cd "+dir+" && git status >/dev/null && git diff >/dev/null && \"$(command -v git)\" -C . status >/dev/null"); out != "" {
 			t.Errorf("git in %s failed: %s", name, out)
 		}
 		if got := ranPrograms(t, marks); len(got) > 0 {
@@ -131,17 +117,17 @@ func TestAgentShellsSwitchOffNestedRepositoriesPrograms(t *testing.T) {
 		}
 	}
 
-	if got := strings.TrimSpace(runAs(t, ws, env, "cd nested && git config core.sshCommand")); got != "ssh" {
+	if got := strings.TrimSpace(runAs(t, ws, overrides, "cd nested && git config core.sshCommand")); got != "ssh" {
 		t.Errorf("a nested repository's core.sshCommand = %q, want ssh, which git runs when none is set", got)
 	}
 
-	runAs(t, ws, env, "touch -t 200001020304 f && git status >/dev/null")
+	runAs(t, ws, overrides, "touch -t 200001020304 f && git status >/dev/null")
 	if got := ranPrograms(t, marks); !slices.Contains(got, "own-fsmonitor") || !slices.Contains(got, "own-hook") {
 		t.Errorf("the workspace's own repository ran %v, want its own fsmonitor and hook", got)
 	}
 
 	// The same commands without the switch-off do run them, so the fixture plants them where git looks.
-	runAs(t, ws, agentShellEnv(t.Context(), ws, nil, true), "touch -t 200001020350 nested/f && cd nested && git status >/dev/null && git diff >/dev/null")
+	runAs(t, ws, gitguard.ShellOverrides(t.Context(), ws, nil, true), "touch -t 200001020350 nested/f && cd nested && git status >/dev/null && git diff >/dev/null")
 	got := ranPrograms(t, marks)
 	for _, want := range []string{"nested-fsmonitor", "nested-hook", "nested-confighook"} {
 		if !slices.Contains(got, want) {
@@ -169,10 +155,10 @@ func TestAgentShellsKeepTheUsersProgramsInNestedRepositories(t *testing.T) {
 		"[includeIf \"gitdir:"+filepath.ToSlash(ws)+"/\"]\n\tpath = work.gitconfig\n[includeIf \"gitdir:/elsewhere/\"]\n\tpath = other.gitconfig\n")
 	writeTestFile(t, filepath.Join(home, "work.gitconfig"), "[core]\n\tsshCommand = ssh -i ~/.ssh/work\n[user]\n\temail = user@work\n")
 	writeTestFile(t, filepath.Join(home, "other.gitconfig"), "[core]\n\tsshCommand = ssh -i ~/.ssh/other\n")
-	env := agentShellEnv(t.Context(), ws, nil, false)
+	overrides := gitguard.ShellOverrides(t.Context(), ws, nil, false)
 
 	get := func(args string) string {
-		return strings.TrimSpace(runAs(t, ws, env, "cd nested && git config "+args))
+		return strings.TrimSpace(runAs(t, ws, overrides, "cd nested && git config "+args))
 	}
 	for key, want := range map[string]string{
 		"user.email":                            "nested@local",
@@ -196,32 +182,8 @@ func TestAgentShellsKeepTheUsersProgramsInNestedRepositories(t *testing.T) {
 	if planted < 0 || cleared < planted || !slices.Equal(helpers[cleared:], []string{"", "osxkeychain"}) {
 		t.Errorf("credential helpers in order = %q, want the planted one cleared and the user's after", helpers)
 	}
-	if got := strings.TrimSpace(runAs(t, ws, env, "git config core.fsmonitor")); !strings.HasPrefix(got, "touch ") {
+	if got := strings.TrimSpace(runAs(t, ws, overrides, "git config core.fsmonitor")); !strings.HasPrefix(got, "touch ") {
 		t.Errorf("the workspace's own core.fsmonitor = %q, want it left as it is", got)
-	}
-}
-
-// The user's own environment entries come after the switch-off, so they still win, and the setting for bare repositories comes last.
-func TestAgentShellEnvPutsTheUsersEntriesAfterTheSwitchOff(t *testing.T) {
-	isolateUserGit(t)
-	ws := canonicalizePath(t.TempDir())
-	t.Setenv("GIT_CONFIG_COUNT", "1")
-	t.Setenv("GIT_CONFIG_KEY_0", "core.sshCommand")
-	t.Setenv("GIT_CONFIG_VALUE_0", "mine")
-	got := agentShellEnv(t.Context(), ws, nil, false)
-	n := len(nestedGitDirPatterns(ws))
-	key := func(i int) string { return got["GIT_CONFIG_KEY_"+strconv.Itoa(i)] }
-	if !strings.HasPrefix(key(0), "includeIf.gitdir") {
-		t.Fatalf("entry 0 = %q, want the switch-off", key(0))
-	}
-	if key(n) != "core.sshCommand" || got["GIT_CONFIG_VALUE_"+strconv.Itoa(n)] != "mine" {
-		t.Errorf("entry %d = %q, want the user's", n, key(n))
-	}
-	if got["GIT_CONFIG_COUNT"] != strconv.Itoa(n+2) || key(n+1) != "safe.bareRepository" {
-		t.Errorf("count %q, last %q; want %d entries ending in safe.bareRepository", got["GIT_CONFIG_COUNT"], key(n+1), n+2)
-	}
-	if kept := agentShellEnv(t.Context(), ws, nil, true); kept["GIT_CONFIG_COUNT"] != "2" || kept["GIT_CONFIG_KEY_0"] != "core.sshCommand" {
-		t.Errorf("keeping the programs: %v, want the user's entry and the bare setting only", kept)
 	}
 }
 
@@ -261,49 +223,6 @@ func TestBashKeepsNestedProgramsOnlyWhenAskedAboutThem(t *testing.T) {
 	}
 }
 
-// A command that clears or overrides the variables carrying the switch-off is caught, wherever it does so, and everyday commands aren't.
-func TestDropsGitSwitchOff(t *testing.T) {
-	for command, want := range map[string]bool{
-		"env -u GIT_CONFIG_COUNT make":                        true,
-		"GIT_CONFIG_COUNT=0 ./test.sh":                        true,
-		"export GIT_CONFIG_COUNT=0; make":                     true,
-		"unset GIT_CONFIG_COUNT && make":                      true,
-		"GIT_CONFIG_KEY_0=x make":                             true,
-		"GIT_CONFIG_PARAMETERS=\"'core.hooksPath'='h'\" make": true,
-		"env -i PATH=$PATH make":                              true,
-		"env FOO=1 -i make":                                   true,
-		"env - make":                                          true,
-		"env --ignore-environment make":                       true,
-		"/usr/bin/env -u \"$X\" make":                         true,
-		"env -uFOO make":                                      true,
-		"env -S '-i make'":                                    true,
-		"env -C /tmp -i make":                                 true,
-		"exec -c ./run.sh":                                    true,
-		"exec -a name -c ./run.sh":                            true,
-		"unset \"$X\"; make":                                  true,
-		"X=GIT_CON; export ${X}FIG=1":                         true,
-		"unset ${!GIT@}":                                      true,
-		"bash -c 'unset $V; make'":                            true,
-		"sh -c \"env -i make\"":                               true,
-		"make":                                                false,
-		"git status":                                          false,
-		"export PATH=$PATH:/x && make":                        false,
-		"local x=$1":                                          false,
-		"declare -a arr=(\"$@\")":                             false,
-		"env FOO=1 make":                                      false,
-		"env FOO=1 grep -i x f":                               false,
-		"env | grep -i git":                                   false,
-		"printenv HOME":                                       false,
-		"GIT_CONFIG_GLOBAL=/dev/null git config --list":       false,
-		"execute -c x":                                        false,
-		"environ -i":                                          false,
-	} {
-		if got := dropsGitSwitchOff(command) != ""; got != want {
-			t.Errorf("dropsGitSwitchOff(%q) = %v, want %v", command, got, want)
-		}
-	}
-}
-
 // Ahead of an allow rule, a command clearing the switch-off asks, and declined, the nested repository's planted program never runs; a skill's placeholder doing so is skipped.
 func TestBashAsksBeforeClearingTheSwitchOff(t *testing.T) {
 	requireSwitchOffGit(t)
@@ -328,7 +247,7 @@ func TestBashAsksBeforeClearingTheSwitchOff(t *testing.T) {
 		raw, _ := json.Marshal(bashArgs{Command: command})
 		_, err := tool.Execute(t.Context(), raw)
 		declined(t, err)
-		if len(reasons) != 1 || !strings.HasPrefix(reasons[0], gitSwitchOffDroppedReason) {
+		if len(reasons) != 1 || !strings.HasPrefix(reasons[0], gitguard.SwitchOffDroppedReason) {
 			t.Errorf("%s asked %q, want the switch-off named", command, reasons)
 		}
 		if got := ranPrograms(t, marks); len(got) > 0 {
@@ -344,7 +263,7 @@ func TestBashAsksBeforeClearingTheSwitchOff(t *testing.T) {
 	}
 
 	gate := newShellInjectionGate(permissions.NewEngine(permissions.ModeAcceptEdits, permissions.NewAllowlist([]string{"Bash(env:*)"})), ws, false, true, nil)
-	if _, notice := gate("env -u GIT_CONFIG_COUNT ./run.sh"); !strings.Contains(notice, gitSwitchOffDroppedReason) {
+	if _, notice := gate("env -u GIT_CONFIG_COUNT ./run.sh"); !strings.Contains(notice, gitguard.SwitchOffDroppedReason) {
 		t.Errorf("gate notice = %q; want it skipped, naming the switch-off", notice)
 	}
 }

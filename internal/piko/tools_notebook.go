@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/notebookdoc"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -45,7 +46,7 @@ func openNotebookFile(ctx context.Context, tool string, rawArgs json.RawMessage,
 		}
 		return notebookFile{path: path, remote: workspaceFileURL(rel), client: client()}, "", nil
 	}
-	resolved, err := ResolveSandboxedPath(workspace, path)
+	resolved, err := fspath.ResolveSandboxed(workspace, path)
 	if deny := access.denyPath(workspace, kind, path, resolved); deny != "" {
 		return notebookFile{}, deny, nil
 	}

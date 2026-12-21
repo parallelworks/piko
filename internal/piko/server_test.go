@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/problems"
@@ -3065,7 +3066,7 @@ func TestRemoteShellHookNoticesAreUnnumbered(t *testing.T) {
 func workspaceWithBashHooks(t *testing.T, commands map[string][]string) string {
 	t.Helper()
 	// Hook trust is keyed by the canonical workspace the session resolves.
-	ws := canonicalizePath(t.TempDir())
+	ws := fspath.Canonicalize(t.TempDir())
 	events := map[string]any{}
 	for event, list := range commands {
 		var hooks []any

@@ -24,6 +24,7 @@ import (
 	"github.com/parallelworks/piko/internal/agentdef"
 	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/internal/claudeusage"
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/prstatus"
@@ -2189,7 +2190,7 @@ func (s *appServer) worktreeInUse(root string, skip *liveSession, skipChildren b
 	sessions := slices.Collect(maps.Values(s.sessions))
 	s.mu.Unlock()
 	worksUnder := func(a *Agent) bool {
-		return underRoot(canonicalizeAncestor(a.workspace), root) || underRoot(canonicalizeAncestor(a.cwd()), root)
+		return fspath.UnderRoot(fspath.CanonicalizeAncestor(a.workspace), root) || fspath.UnderRoot(fspath.CanonicalizeAncestor(a.cwd()), root)
 	}
 	for _, other := range sessions {
 		a := other.agent

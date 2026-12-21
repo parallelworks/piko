@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 )
 
@@ -21,7 +22,7 @@ func TestAnArchiveUnpackedOverTheWorkspaceRepositoryAsksBeforeTheNextCommand(t *
 	setTestHome(t)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_CONFIG_COUNT", "")
-	ws, marks := canonicalizePath(t.TempDir()), t.TempDir()
+	ws, marks := fspath.Canonicalize(t.TempDir()), t.TempDir()
 	gitRepoAt(t, ws)
 	writeTestFile(t, filepath.Join(ws, "f"), "a\n")
 	runGit(t, ws, "add", "f")

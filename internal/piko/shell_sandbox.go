@@ -16,6 +16,8 @@ import (
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/host"
 	"github.com/parallelworks/piko/internal/env"
+	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/ossandbox"
 	"github.com/parallelworks/piko/owngit"
@@ -31,7 +33,7 @@ func shellSandboxPolicy(ctx context.Context, workspace string, writable []string
 	if err != nil {
 		return ossandbox.Policy{}, err
 	}
-	ws := canonicalizePath(spelled)
+	ws := fspath.Canonicalize(spelled)
 	state, err := appdirs.StatePath()
 	if err != nil {
 		return ossandbox.Policy{}, err
@@ -51,8 +53,8 @@ func shellSandboxPolicy(ctx context.Context, workspace string, writable []string
 		}
 	}
 	p := ossandbox.Policy{
-		StateDir:      canonicalizeAncestor(state),
-		OtherStateDir: canonicalizeAncestor(otherState),
+		StateDir:      fspath.CanonicalizeAncestor(state),
+		OtherStateDir: fspath.CanonicalizeAncestor(otherState),
 		Localhost:     localhost,
 		Env:           map[string]string{"GOCACHE": goCache, "npm_config_cache": npmCache},
 	}
@@ -65,22 +67,22 @@ func shellSandboxPolicy(ctx context.Context, workspace string, writable []string
 	// spell are paths as pw or the user's git spell them, which the symlinks on the way to could send somewhere else.
 	var spell []string
 	protect := func(list *[]string, raw string) {
-		add(list, canonicalizeAncestor(raw))
+		add(list, fspath.CanonicalizeAncestor(raw))
 		spell = append(spell, raw)
 	}
 
 	add(&p.Writable, ws)
 	add(&p.NoGit, ws)
-	add(&p.Writable, canonicalizeAncestor(os.TempDir()))
-	add(&p.Writable, canonicalizeAncestor("/tmp"))
-	add(&p.Writable, canonicalizeAncestor(cache))
+	add(&p.Writable, fspath.CanonicalizeAncestor(os.TempDir()))
+	add(&p.Writable, fspath.CanonicalizeAncestor("/tmp"))
+	add(&p.Writable, fspath.CanonicalizeAncestor(cache))
 	for _, dir := range writable {
 		abs, err := filepath.Abs(dir)
 		if err != nil {
 			return ossandbox.Policy{}, err
 		}
-		add(&p.Writable, canonicalizeAncestor(abs))
-		add(&p.NoGit, canonicalizeAncestor(abs))
+		add(&p.Writable, fspath.CanonicalizeAncestor(abs))
+		add(&p.NoGit, fspath.CanonicalizeAncestor(abs))
 	}
 	// A program a sandboxed command put in a folder PATH searches, such as an activated virtualenv's bin, would run outside the sandbox the next time pw, a hook, an MCP server or an approved command looks one up.
 	for _, dir := range filepath.SplitList(env.Path()) {
@@ -88,14 +90,14 @@ func shellSandboxPolicy(ctx context.Context, workspace string, writable []string
 			continue
 		}
 		// A link on the way in a writable folder could be replaced by a folder of the command's own, wherever it leads now.
-		if slices.ContainsFunc(symlinksAlong(dir), func(link string) bool { return underAnyRoot(link, p.Writable) }) {
+		if slices.ContainsFunc(symlinksAlong(dir), func(link string) bool { return fspath.UnderAnyRoot(link, p.Writable) }) {
 			spell = append(spell, dir)
 		}
-		resolved := canonicalizeAncestor(dir)
-		if !underAnyRoot(resolved, p.Writable) {
+		resolved := fspath.CanonicalizeAncestor(dir)
+		if !fspath.UnderAnyRoot(resolved, p.Writable) {
 			continue
 		}
-		if slices.ContainsFunc(p.Writable, func(root string) bool { return underRoot(root, resolved) }) {
+		if slices.ContainsFunc(p.Writable, func(root string) bool { return fspath.UnderRoot(root, resolved) }) {
 			return ossandbox.Policy{}, fmt.Errorf("PATH searches %s, which holds a folder sandboxed commands write, so a program one put there would run outside the sandbox; take it off PATH", dir)
 		}
 		if _, err := os.Stat(resolved); err != nil {
@@ -113,7 +115,7 @@ func shellSandboxPolicy(ctx context.Context, workspace string, writable []string
 	}
 	// pw runs git outside the sandbox: a git a sandboxed command put where pw finds it would run there too.
 	if git := owngit.Path(); git != "git" {
-		if underAnyRoot(git, p.Writable) {
+		if fspath.UnderAnyRoot(git, p.Writable) {
 			return ossandbox.Policy{}, fmt.Errorf("pw runs %s, outside the sandbox, from a folder sandboxed commands can write", git)
 		}
 	} else if dir := writableGitSearch(p.Writable); dir != "" {
@@ -126,7 +128,7 @@ func shellSandboxPolicy(ctx context.Context, workspace string, writable []string
 			protect(&p.Git, path)
 			// A submodule's missing folder, made empty as git leaves one not checked out.
 			if _, err := os.Lstat(path); err != nil {
-				add(&p.Dirs, canonicalizeAncestor(path))
+				add(&p.Dirs, fspath.CanonicalizeAncestor(path))
 			}
 		}
 	}
@@ -135,7 +137,7 @@ func shellSandboxPolicy(ctx context.Context, workspace string, writable []string
 		for _, root := range p.NoGit {
 			for _, dotGit := range nestedGitPaths(root) {
 				spell = append(spell, dotGit)
-				for _, path := range gitMetadataRoots(dotGit) {
+				for _, path := range gitguard.MetadataRoots(dotGit) {
 					add(&p.Git, path)
 				}
 			}
@@ -143,12 +145,12 @@ func shellSandboxPolicy(ctx context.Context, workspace string, writable []string
 	}
 
 	// Only the active state can have worktree exceptions.
-	if underRoot(p.StateDir, p.OtherStateDir) || underRoot(p.OtherStateDir, p.StateDir) {
+	if fspath.UnderRoot(p.StateDir, p.OtherStateDir) || fspath.UnderRoot(p.OtherStateDir, p.StateDir) {
 		return ossandbox.Policy{}, errors.New("pw and piko state directories overlap")
 	}
 	configRoots := userConfigRoots(ws)
 	for _, root := range slices.Concat(configRoots, userSettingsRoots(ws)) {
-		if !underRoot(root, p.StateDir) && !underRoot(root, p.OtherStateDir) {
+		if !fspath.UnderRoot(root, p.StateDir) && !fspath.UnderRoot(root, p.OtherStateDir) {
 			add(&p.Locked, root)
 		}
 	}
@@ -156,14 +158,14 @@ func shellSandboxPolicy(ctx context.Context, workspace string, writable []string
 	for _, root := range configRoots {
 		add(&p.Dirs, root)
 	}
-	for _, name := range []string{gitSwitchOffDir, "code-tool-output", "plans"} {
+	for _, name := range []string{gitguard.SwitchOffDir, "code-tool-output", "plans"} {
 		add(&p.StateReadable, filepath.Join(p.StateDir, name))
 	}
 	// piko's own worktrees, a session's and an isolated subagent's, are in its state directory; the rest of it stays locked whatever the workspace.
 	if dir := pwWorktreesDir(ws); dir != "" {
 		add(&p.Unlocked, ws)
 		// git reads the checkout from its root, above a workspace in one of its folders.
-		if root := filepath.Dir(dotGitAbove(ws)); root != ws && underRoot(root, dir) {
+		if root := filepath.Dir(gitguard.DotGitAbove(ws)); root != ws && fspath.UnderRoot(root, dir) {
 			add(&p.StateReadable, root)
 		}
 	}
@@ -171,7 +173,7 @@ func shellSandboxPolicy(ctx context.Context, workspace string, writable []string
 	for _, root := range workspaceConfigRoots(ws) {
 		add(&p.Protected, root)
 	}
-	add(&p.Protected, canonicalizeAncestor(filepath.Join(ws, ".aws")))
+	add(&p.Protected, fspath.CanonicalizeAncestor(filepath.Join(ws, ".aws")))
 	for _, dir := range []string{spelled, ws} {
 		for _, name := range []string{".git", ".agents", ".mcp.json", ".aws"} {
 			spell = append(spell, filepath.Join(dir, name))
@@ -188,7 +190,7 @@ func shellSandboxPolicy(ctx context.Context, workspace string, writable []string
 	if cred, err := host.Current().CredentialsFile(); err == nil {
 		spell = append(spell, cred)
 		for _, root := range rootsAroundWorkspace(ws, []string{filepath.Dir(cred)}) {
-			if !underRoot(root, p.StateDir) && !underRoot(root, p.OtherStateDir) {
+			if !fspath.UnderRoot(root, p.StateDir) && !fspath.UnderRoot(root, p.OtherStateDir) {
 				add(&p.Locked, root)
 				add(&p.Dirs, root)
 			}
@@ -212,8 +214,8 @@ func pwWorktreesDir(ws string) string {
 	if err != nil {
 		return ""
 	}
-	for _, dir := range []string{canonicalizeAncestor(sessions), canonicalizeAncestor(subagents)} {
-		if underRoot(ws, dir) {
+	for _, dir := range []string{fspath.CanonicalizeAncestor(sessions), fspath.CanonicalizeAncestor(subagents)} {
+		if fspath.UnderRoot(ws, dir) {
 			return dir
 		}
 	}
@@ -225,7 +227,7 @@ func symlinksAlong(path string) []string {
 	var links []string
 	for p := filepath.Clean(path); filepath.Dir(p) != p; p = filepath.Dir(p) {
 		if info, err := os.Lstat(p); err == nil && info.Mode()&os.ModeSymlink != 0 {
-			links = append(links, filepath.Join(canonicalizePath(filepath.Dir(p)), filepath.Base(p)))
+			links = append(links, filepath.Join(fspath.Canonicalize(filepath.Dir(p)), filepath.Base(p)))
 		}
 	}
 	return links
@@ -239,7 +241,7 @@ func writableGitSearch(writable []string) string {
 			continue
 		}
 		git := filepath.Join(dir, "git")
-		if underAnyRoot(filepath.Clean(dir), writable) || underAnyRoot(canonicalizeAncestor(git), writable) || slices.ContainsFunc(symlinksAlong(git), func(link string) bool { return underAnyRoot(link, writable) }) {
+		if fspath.UnderAnyRoot(filepath.Clean(dir), writable) || fspath.UnderAnyRoot(fspath.CanonicalizeAncestor(git), writable) || slices.ContainsFunc(symlinksAlong(git), func(link string) bool { return fspath.UnderAnyRoot(link, writable) }) {
 			return dir
 		}
 		if info, err := os.Stat(git); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
@@ -303,12 +305,12 @@ func repositoryGitPaths(ctx context.Context, dir string) []string {
 			out = append(out, path)
 		}
 	}
-	dotGit := dotGitAbove(dir)
+	dotGit := gitguard.DotGitAbove(dir)
 	if dotGit == "" {
 		return nil
 	}
 	add(dotGit)
-	roots := gitMetadataRoots(dotGit)
+	roots := gitguard.MetadataRoots(dotGit)
 	for _, root := range roots {
 		add(root)
 	}
@@ -316,7 +318,7 @@ func repositoryGitPaths(ctx context.Context, dir string) []string {
 	records, _ := filepath.Glob(filepath.Join(roots[len(roots)-1], "worktrees", "*", "gitdir"))
 	for _, record := range records {
 		if data, err := os.ReadFile(record); err == nil {
-			add(absPath(filepath.Dir(record), strings.TrimSpace(string(data))))
+			add(fspath.Abs(filepath.Dir(record), strings.TrimSpace(string(data))))
 		}
 	}
 	// git status enters a submodule and runs what its config names, so a .git written there would run a program.
@@ -436,12 +438,12 @@ func (sb *shellSandbox) allowsApproval() bool {
 	return sb != nil && sb.err == nil && sb.ownerAllowsApproval && sb.policy.AllowsApproval(sb.method)
 }
 
-func (sb *shellSandbox) environ(env map[string]string) map[string]string {
+func (sb *shellSandbox) withOverrides(overrides map[string]string) map[string]string {
 	if sb == nil {
-		return env
+		return overrides
 	}
-	out := make(map[string]string, len(env)+len(sb.policy.Env)+2)
-	maps.Copy(out, env)
+	out := make(map[string]string, len(overrides)+len(sb.policy.Env)+2)
+	maps.Copy(out, overrides)
 	// The result and child must agree about the sandbox and its separate caches.
 	maps.Copy(out, sb.policy.Environ(sb.method))
 	return out
