@@ -35,7 +35,7 @@ func claudeCompletionAgent(t *testing.T) (*Agent, string) {
 	}))
 	t.Cleanup(srv.Close)
 	t.Cleanup(func() { require.Zero(t, requests.Load(), "helper inference contacted a platform inference endpoint") })
-	_, err := claudecode.AccountConfig("work", true)
+	_, err := claudecode.CreateAccountConfig(t.Context(), "work")
 	require.NoError(t, err)
 	logPath := filepath.Join(t.TempDir(), "completions.jsonl")
 	t.Setenv("PW_CLAUDE_COMPLETION_LOG", logPath)
@@ -103,7 +103,7 @@ func TestClaudeSessionNamesWithHaikuWhenItsAccountOffersIt(t *testing.T) {
 func TestClaudeCompletionCapturesAccountAndModelTogether(t *testing.T) {
 	a, logPath := claudeCompletionAgent(t)
 	captured := a.completionSettings("")
-	_, err := claudecode.AccountConfig("personal", true)
+	_, err := claudecode.CreateAccountConfig(t.Context(), "personal")
 	require.NoError(t, err)
 	a.changeTurnSettings(serverapi.SessionSettingsPatch{Model: new("claude-code/opus"), ClaudeAccount: new("personal")})
 	result := claudeCompletion(t.Context(), captured, "low", []parallelworks.ChatMessage{{Role: "system", Content: "helper policy"}, {Role: "user", Content: "helper request"}}, nil, 0)

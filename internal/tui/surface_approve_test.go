@@ -80,7 +80,7 @@ func TestApproveWithoutDenialsSaysSo(t *testing.T) {
 	if m.host.owner() != nil {
 		t.Fatalf("opened %T with nothing to approve", m.host.owner())
 	}
-	if view := m.View().Content; !strings.Contains(view, "No recent auto-review denials") {
+	if view := m.View().Content; !strings.Contains(view, "No recently denied actions are available for approval.") {
 		t.Errorf("empty notice missing:\n%s", view)
 	}
 }

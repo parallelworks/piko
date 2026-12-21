@@ -11,6 +11,8 @@ import (
 	"github.com/parallelworks/piko/internal/textutil"
 )
 
+const noActionsToApprove = "No recently denied actions are available for approval."
+
 type approveIntentMsg struct{ denial ReviewDenial }
 
 type approveResultMsg struct{ err error }
@@ -142,7 +144,7 @@ func (t *deniedTab) body(width, height int) string {
 	case t.away:
 		return dimStyle.Render("Recent denials are only available from the main session.")
 	case len(t.denials) == 0:
-		return dimStyle.Render("No recent denials. Actions the auto-reviewer denies appear here.")
+		return dimStyle.Render(noActionsToApprove)
 	}
 	return t.denialList.view(width, height-3)
 }

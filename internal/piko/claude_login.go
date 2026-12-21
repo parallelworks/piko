@@ -169,6 +169,9 @@ func (s *claudeLoginService) start(ctx context.Context, session, actor, account 
 	terminal, err := claudecode.StartLoginTerminal(ctx, account, s.policy, columns, rows)
 	if err != nil {
 		cancel()
+		if errors.Is(err, claudecode.ErrAccountNameTaken) {
+			return nil, problems.ClaudeAccountNameTaken.New("another Claude Code account on this computer already uses this name").WithCause(err)
+		}
 		return nil, err
 	}
 	login := &claudeLoginRecord{
