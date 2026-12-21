@@ -203,6 +203,7 @@ const (
 	// HealthExecutableReplaced: another binary now sits at the daemon's path
 	// (pw was updated). The daemon still works; clients replace it when idle.
 	HealthExecutableReplaced = "executable_replaced"
+	HealthLoginSessionEnded  = "login_session_ended"
 )
 
 type Session struct {

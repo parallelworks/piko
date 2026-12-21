@@ -621,7 +621,7 @@ func TestAgentsWorktreesFolderIsNotProtectedConfig(t *testing.T) {
 		"rm .agents/settings.json":                    true,
 		"ls .agents/*":                                true,
 	} {
-		if got := namesProtectedConfig(command, repo, repo); (got != "") != protected {
+		if got := namesProtectedConfig(command, repo, repo, nil); (got != "") != protected {
 			t.Errorf("%q: %q, want protected=%v", command, got, protected)
 		}
 	}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
@@ -566,10 +567,10 @@ func TestRepositoryMetadataIsProtected(t *testing.T) {
 			t.Errorf("protectedPathReason(%s) = %q, want %q", path, got, want)
 		}
 	}
-	if got := namesProtectedConfig("printf x > ../.git/hooks/pre-commit", ws, ws); got != protectedMetadataReason {
+	if got := namesProtectedConfig("printf x > ../.git/hooks/pre-commit", ws, ws, nil); got != protectedMetadataReason {
 		t.Errorf("a shell write into .git = %q, want %q", got, protectedMetadataReason)
 	}
-	if got := namesProtectedConfig("git commit -m wip", ws, ws); got != "" {
+	if got := namesProtectedConfig("git commit -m wip", ws, ws, nil); got != "" {
 		t.Errorf("git itself writing .git = %q, want nothing to confirm", got)
 	}
 }
@@ -604,12 +605,90 @@ func TestEveryGitDirIsProtected(t *testing.T) {
 		"printf x > .github/workflows/ci.yml":                 "",
 		"git commit -m wip":                                   "",
 	} {
-		if got := namesProtectedConfig(command, ws, ws); got != want {
+		if got := namesProtectedConfig(command, ws, ws, nil); got != want {
 			t.Errorf("namesProtectedConfig(%q) = %q, want %q", command, got, want)
 		}
 	}
-	if got := changesProtectedConfig(permissions.ValidateBashCommand("cat sub/.git/config", permissions.ModeAcceptEdits, ws), "cat sub/.git/config", ws, ws); got != "" {
+	if got := changesProtectedConfig(permissions.ValidateBashCommand("cat sub/.git/config", permissions.ModeAcceptEdits, ws), "cat sub/.git/config", ws, ws, nil); got != "" {
 		t.Errorf("reading a nested .git = %q, want nothing to confirm", got)
+	}
+}
+
+// A variable given in the Bash tool's env asks the question the same assignment written in the command asks, and only that: its value is named as the assignment's is, and it expands in the command's words.
+func TestProtectedConfigReadsTheBashToolsEnv(t *testing.T) {
+	setTestHome(t)
+	ws := fspath.Canonicalize(t.TempDir())
+	for _, c := range []struct {
+		text, command string
+		env           map[string]string
+		// want is what the written form asks.
+		want string
+	}{
+		{"GIT_DIR=sub/.git git commit -m wip", "git commit -m wip", map[string]string{"GIT_DIR": "sub/.git"}, protectedMetadataReason},
+		{"GIT_WORK_TREE=sub/.git git checkout -- .", "git checkout -- .", map[string]string{"GIT_WORK_TREE": "sub/.git"}, protectedMetadataReason},
+		{"GIT_COMMON_DIR=sub/.git git commit -m wip", "git commit -m wip", map[string]string{"GIT_COMMON_DIR": "sub/.git"}, protectedMetadataReason},
+		{"GIT_INDEX_FILE=.git/index.alt git add .", "git add .", map[string]string{"GIT_INDEX_FILE": ".git/index.alt"}, protectedMetadataReason},
+		{"GIT_OBJECT_DIRECTORY=sub/.git/objects git add .", "git add .", map[string]string{"GIT_OBJECT_DIRECTORY": "sub/.git/objects"}, protectedMetadataReason},
+		{"OUT=.git/hooks/pre-commit make", "make", map[string]string{"OUT": ".git/hooks/pre-commit"}, protectedMetadataReason},
+		{"CFG=.agents/settings.json make", "make", map[string]string{"CFG": ".agents/settings.json"}, protectedConfigReason},
+		{"D=sub/.git/hooks; printf x > $D/pre-commit", "printf x > $D/pre-commit", map[string]string{"D": "sub/.git/hooks"}, protectedMetadataReason},
+		{"LANG=C make", "make", map[string]string{"LANG": "C"}, ""},
+		{"FLAGS=--fast make", "make", map[string]string{"FLAGS": "--fast"}, ""},
+		{"PATH=/usr/local/bin:/usr/bin make", "make", map[string]string{"PATH": "/usr/local/bin:/usr/bin"}, ""},
+		// A variable an inspection may not set makes it more than one, as written ahead of it.
+		{"OUT=.mcp.json cat notes.txt", "cat notes.txt", map[string]string{"OUT": ".mcp.json"}, protectedConfigReason},
+		{"LC_ALL=C cat .mcp.json", "cat .mcp.json", map[string]string{"LC_ALL": "C"}, ""},
+		// git config whose key or template the env gives.
+		{`X=core.hooksPath; git config "$X" /tmp/hooks`, `git config "$X" /tmp/hooks`, map[string]string{"X": "core.hooksPath"}, gitguard.ProgramConfigReason + ": core.hookspath"},
+		{"GIT_TEMPLATE_DIR=/tmp/t git init v", "git init v", map[string]string{"GIT_TEMPLATE_DIR": "/tmp/t"}, gitguard.ProgramConfigReason + ": init.templatedir /tmp/t"},
+	} {
+		written := permissions.ValidateBashCommand(c.text, permissions.ModeAcceptEdits, ws)
+		if got := changesProtectedConfig(written, c.text, ws, ws, nil); got != c.want {
+			t.Fatalf("changesProtectedConfig(%q) = %q, want %q", c.text, got, c.want)
+		}
+		v := permissions.ValidateBashCommand(c.command, permissions.ModeAcceptEdits, ws)
+		if got := changesProtectedConfig(v, c.command, ws, ws, c.env); got != c.want {
+			t.Errorf("changesProtectedConfig(%q) with env %v = %q, want %q as %q gets", c.command, c.env, got, c.want, c.text)
+		}
+		if got := changesProtectedConfig(v, c.command, ws, ws, nil); got != "" {
+			t.Errorf("changesProtectedConfig(%q) with no env = %q, want nothing to confirm", c.command, got)
+		}
+	}
+	// An empty value names the directory the command runs in, as X='' does.
+	hooks := filepath.Join(ws, ".git", "hooks")
+	if err := os.MkdirAll(hooks, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := namesProtectedConfig("X='' make", ws, hooks, nil); got != protectedMetadataReason {
+		t.Fatalf("namesProtectedConfig(X='' make) in .git/hooks = %q, want %q", got, protectedMetadataReason)
+	}
+	if got := namesProtectedConfig("make", ws, hooks, map[string]string{"X": ""}); got != protectedMetadataReason {
+		t.Errorf("namesProtectedConfig(make) with an empty X in .git/hooks = %q, want %q", got, protectedMetadataReason)
+	}
+}
+
+// An override sets what the command runs with but takes away no question its text raises alone: one it can't read without the override, or one about piko's configuration in the daemon's own environment.
+func TestAnOverrideKeepsTheCommandsOwnQuestions(t *testing.T) {
+	setTestHome(t)
+	ws := fspath.Canonicalize(t.TempDir())
+	elsewhere := t.TempDir()
+	t.Setenv("PIKO_TEST_KEY", "core.fsmonitor")
+	for _, c := range []struct {
+		command string
+		env     map[string]string
+		want    string
+	}{
+		{`printf x > "${OUT:?}"`, map[string]string{"OUT": "notes.txt"}, uncheckedPathsReason},
+		{`echo x > "$XDG_CONFIG_HOME/pw/code.json"`, map[string]string{"XDG_CONFIG_HOME": elsewhere}, userSettingsReason},
+		{`git config "$PIKO_TEST_KEY" ./run.sh`, map[string]string{"PIKO_TEST_KEY": "user.name"}, gitguard.ProgramConfigReason + ": core.fsmonitor"},
+	} {
+		v := permissions.ValidateBashCommand(c.command, permissions.ModeAcceptEdits, ws)
+		if got := changesProtectedConfig(v, c.command, ws, ws, nil); got != c.want {
+			t.Fatalf("changesProtectedConfig(%q) with no env = %q, want %q", c.command, got, c.want)
+		}
+		if got := changesProtectedConfig(v, c.command, ws, ws, c.env); got != c.want {
+			t.Errorf("changesProtectedConfig(%q) with env %v = %q, want %q as with no env", c.command, c.env, got, c.want)
+		}
 	}
 }
 

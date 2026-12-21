@@ -214,7 +214,7 @@ func TestRunningAProgramIsNotAConfigEdit(t *testing.T) {
 		"env " + script:                     true,
 		"cd ~/.agents && ls":                true,
 	} {
-		if got := namesProtectedConfig(command, ws, ws) != ""; got != want {
+		if got := namesProtectedConfig(command, ws, ws, nil) != ""; got != want {
 			t.Errorf("namesProtectedConfig(%q) names config = %v, want %v", command, got, want)
 		}
 	}
@@ -222,10 +222,10 @@ func TestRunningAProgramIsNotAConfigEdit(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(ws, ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if got := namesProtectedConfig(".git/hooks/pre-commit", ws, ws); got != "" {
+	if got := namesProtectedConfig(".git/hooks/pre-commit", ws, ws, nil); got != "" {
 		t.Errorf("running a hook: %q", got)
 	}
-	if got := namesProtectedConfig("echo x > .git/hooks/pre-commit", ws, ws); got != protectedMetadataReason {
+	if got := namesProtectedConfig("echo x > .git/hooks/pre-commit", ws, ws, nil); got != protectedMetadataReason {
 		t.Errorf("writing a hook: %q", got)
 	}
 }
@@ -288,6 +288,13 @@ func TestSkillScriptIsReviewedInAutoMode(t *testing.T) {
 // These tests exercise the text guards, not the OS sandbox. Don't execute the command even if neither guard asks.
 func bashAnswers(t *testing.T, ws string, engine *permissions.Engine, command string) (reviewed, prompted []string) {
 	t.Helper()
+	_, reviewed, prompted = bashAuthorized(t, ws, engine, bashArgs{Command: command})
+	return reviewed, prompted
+}
+
+// bashAuthorized is bashAnswers for a call with any arguments, with its refusal.
+func bashAuthorized(t *testing.T, ws string, engine *permissions.Engine, args bashArgs) (refused string, reviewed, prompted []string) {
+	t.Helper()
 	writeUserCode(t, `{"sandbox":{"enabled":false}}`)
 	tool := &BashTool{
 		workspace: ws,
@@ -301,10 +308,86 @@ func bashAnswers(t *testing.T, ws string, engine *permissions.Engine, command st
 			return ConfirmResult{}
 		},
 	}
-	args := bashArgs{Command: command}
 	raw, _ := json.Marshal(args)
-	_, _, _ = tool.authorize(t.Context(), "Bash", raw, args)
-	return reviewed, prompted
+	_, refused, _ = tool.authorize(t.Context(), "Bash", raw, args)
+	return refused, reviewed, prompted
+}
+
+// A path given in the Bash tool's env is asked about, or refused, as the same assignment written ahead of the command is, in every mode: a session that asks no one, whether a child follows it or a remote turn's ceiling allows it, doesn't skip the question.
+func TestBashEnvIsCheckedAsTheWrittenAssignment(t *testing.T) {
+	setTestHome(t)
+	ws := t.TempDir()
+	if err := os.Mkdir(filepath.Join(ws, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	codeFile, err := settings.ReadPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := func(mode permissions.Mode) func() *permissions.Engine {
+		return func() *permissions.Engine { return permissions.NewEngine(mode, nil) }
+	}
+	quietChild := func() *permissions.Engine {
+		root := permissions.NewEngine(permissions.ModeBypass, nil)
+		child := permissions.NewEngine(permissions.ModeAcceptEdits, nil)
+		child.Follow(root, permissions.ModeAcceptEdits)
+		return child
+	}
+	remote := func(mode, ceiling permissions.Mode) func() *permissions.Engine {
+		return func() *permissions.Engine {
+			engine := permissions.NewEngine(mode, nil)
+			engine.SetRemoteCeiling(ceiling)
+			engine.SetRemoteTurn(true)
+			return engine
+		}
+	}
+	for _, c := range []struct {
+		name   string
+		engine func() *permissions.Engine
+		value  string
+		// reason is what a person, or the reviewer, is asked; "" when the call is refused.
+		reason     string
+		byReviewer bool
+		// quiet is set where the session asks no one.
+		quiet bool
+	}{
+		{name: "accept-edits", engine: local(permissions.ModeAcceptEdits), value: ".git/hooks/pre-commit", reason: protectedMetadataReason},
+		{name: "auto", engine: local(permissions.ModeAuto), value: ".git/hooks/pre-commit", reason: protectedMetadataReason, byReviewer: true},
+		{name: "a child of a session that asks no one", engine: quietChild, value: ".git/hooks/pre-commit", reason: protectedMetadataReason, quiet: true},
+		{name: "a remote turn", engine: remote(permissions.ModeAuto, permissions.ModeAuto), value: codeFile},
+		{name: "a remote turn whose ceiling asks no one", engine: remote(permissions.ModeBypass, permissions.ModeBypass), value: codeFile, quiet: true},
+	} {
+		for _, command := range []string{"make", "cat notes.txt"} {
+			for form, args := range map[string]bashArgs{
+				"written": {Command: "OUT='" + c.value + "' " + command},
+				"env":     {Command: command, Env: map[string]string{"OUT": c.value}},
+			} {
+				t.Run(c.name+"/"+command+"/"+form, func(t *testing.T) {
+					engine := c.engine()
+					if got := engine.SessionBypass(); got != c.quiet {
+						t.Fatalf("the session asks no one = %v, want %v", got, c.quiet)
+					}
+					refused, reviewed, prompted := bashAuthorized(t, ws, engine, args)
+					if c.reason == "" {
+						if refused != "Error: "+remoteSettingsRefusal+"." || len(reviewed)+len(prompted) != 0 {
+							t.Fatalf("refused %q, reviewer %q, person %q; want it refused with nobody asked", refused, reviewed, prompted)
+						}
+						return
+					}
+					answered, other := prompted, reviewed
+					if c.byReviewer {
+						answered, other = reviewed, prompted
+					}
+					if refused != "" || len(other) != 0 || len(answered) != 1 {
+						t.Fatalf("refused %q, reviewer %q, person %q; want one question", refused, reviewed, prompted)
+					}
+					if reason, _, _ := strings.Cut(answered[0], " (env: "); reason != c.reason {
+						t.Fatalf("asked %q, want %q", answered[0], c.reason)
+					}
+				})
+			}
+		}
+	}
 }
 
 // A file an interpreter runs as its script still confirms, but says it runs
@@ -348,7 +431,7 @@ func TestScriptAnInterpreterRunsSaysSo(t *testing.T) {
 		// A word the guard can't read could name anything, so the script can't answer for it.
 		"node " + script + "; echo x > notes${x@Q}.txt": uncheckedPathsReason,
 	} {
-		if got := namesProtectedConfig(command, ws, ws); got != want {
+		if got := namesProtectedConfig(command, ws, ws, nil); got != want {
 			t.Errorf("namesProtectedConfig(%q) = %q, want %q", command, got, want)
 		}
 	}
@@ -410,7 +493,7 @@ func TestInlineCodeOnlyNamesConfig(t *testing.T) {
 		// A word the guard can't read could name anything, so the code can't answer for it.
 		`python3 -c 'print(".git")'; echo x > notes${x@Q}.txt`: uncheckedPathsReason,
 	} {
-		if got := namesProtectedConfig(command, ws, ws); got != want {
+		if got := namesProtectedConfig(command, ws, ws, nil); got != want {
 			t.Errorf("namesProtectedConfig(%q) = %q, want %q", command, got, want)
 		}
 	}
@@ -704,7 +787,7 @@ func TestRemoteTurnCantChangeUserSettings(t *testing.T) {
 		}
 	})
 	t.Run("a local turn's install prefix", func(t *testing.T) {
-		if got := namesProtectedConfig("./configure --prefix="+filepath.Join(home, ".local"), ws, ws); got != "" {
+		if got := namesProtectedConfig("./configure --prefix="+filepath.Join(home, ".local"), ws, ws, nil); got != "" {
 			t.Fatalf("namesProtectedConfig = %q, want none", got)
 		}
 	})
@@ -1022,7 +1105,7 @@ func TestGlobsNameConfigAsBashExpandsThem(t *testing.T) {
 		"shopt -s dotglob; echo x | tee *.json": true,
 		"GLOBIGNORE=x; echo x | tee *.json":     true,
 	} {
-		if got := namesProtectedConfig(command, ws, ws) != ""; got != want {
+		if got := namesProtectedConfig(command, ws, ws, nil) != ""; got != want {
 			t.Errorf("namesProtectedConfig(%q) names config = %v, want %v", command, got, want)
 		}
 	}
@@ -1034,10 +1117,10 @@ func TestBraceExpansionIsBounded(t *testing.T) {
 	setTestHome(t)
 	ws := t.TempDir()
 	start := time.Now()
-	if got := namesProtectedConfig("echo "+strings.Repeat("{a,b}", 40), ws, ws); got != uncheckedPathsReason {
+	if got := namesProtectedConfig("echo "+strings.Repeat("{a,b}", 40), ws, ws, nil); got != uncheckedPathsReason {
 		t.Fatalf("an expansion past the cap: %q, want %q", got, uncheckedPathsReason)
 	}
-	if got := namesProtectedConfig("echo "+strings.Repeat("{", 200000), ws, ws); got != uncheckedPathsReason {
+	if got := namesProtectedConfig("echo "+strings.Repeat("{", 200000), ws, ws, nil); got != uncheckedPathsReason {
 		t.Fatalf("a word with too many braces to split: %q, want %q", got, uncheckedPathsReason)
 	}
 	if took := time.Since(start); took > 5*time.Second {
@@ -1046,7 +1129,7 @@ func TestBraceExpansionIsBounded(t *testing.T) {
 	// Copying the word once per group for each expansion would allocate gigabytes at the most groups a word may hold.
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	got := namesProtectedConfig("echo "+strings.Repeat("{a,b}", shellscan.MaxWordBraces), ws, ws)
+	got := namesProtectedConfig("echo "+strings.Repeat("{a,b}", shellscan.MaxWordBraces), ws, ws, nil)
 	runtime.ReadMemStats(&after)
 	if got != uncheckedPathsReason {
 		t.Fatalf("the most groups a word may hold: %q, want %q", got, uncheckedPathsReason)
@@ -1054,7 +1137,7 @@ func TestBraceExpansionIsBounded(t *testing.T) {
 	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > 512<<20 {
 		t.Fatalf("the most groups a word may hold allocated %d MiB", alloc>>20)
 	}
-	if got := namesProtectedConfig("for i in {1..100}; do echo $i; done", ws, ws); got != "" {
+	if got := namesProtectedConfig("for i in {1..100}; do echo $i; done", ws, ws, nil); got != "" {
 		t.Fatalf("a sequence within the cap: %q", got)
 	}
 }
@@ -1105,7 +1188,7 @@ func TestConfigGuardReadsCommandStructure(t *testing.T) {
 		`files=(a.go b.go); gofmt -l "${files[@]}"`: false,
 		"a[1]=x": true,
 	} {
-		if got := namesProtectedConfig(command, ws, ws) != ""; got != want {
+		if got := namesProtectedConfig(command, ws, ws, nil) != ""; got != want {
 			t.Errorf("namesProtectedConfig(%q) names config = %v, want %v", command, got, want)
 		}
 	}
@@ -1145,7 +1228,7 @@ func TestConfigGuardStaysSmall(t *testing.T) {
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
 		start := time.Now()
-		got := namesProtectedConfig(command, ws, ws)
+		got := namesProtectedConfig(command, ws, ws, nil)
 		runtime.ReadMemStats(&after)
 		if got != uncheckedPathsReason {
 			t.Errorf("namesProtectedConfig(%.60q) = %q, want %q", command, got, uncheckedPathsReason)
@@ -1167,7 +1250,7 @@ func TestConfigGuardSkipsFIFOs(t *testing.T) {
 		t.Skipf("mkfifo: %v", err)
 	}
 	done := make(chan string, 1)
-	go func() { done <- namesProtectedConfig("cat s?b/pipe", ws, ws) }()
+	go func() { done <- namesProtectedConfig("cat s?b/pipe", ws, ws, nil) }()
 	select {
 	case got := <-done:
 		if got != "" {

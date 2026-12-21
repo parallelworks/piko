@@ -315,6 +315,14 @@ func newAppServerWithPullRequestLookup(ctx context.Context, client *parallelwork
 // Security.framework call (all TLS dies), and a replaced executable means it
 // runs stale code. Clients read it from /v1/status and replace the daemon.
 func (s *appServer) daemonHealth() string {
+	health := s.executableHealth()
+	if health != serverapi.HealthExecutableDeleted && loginSessionEnded() {
+		return serverapi.HealthLoginSessionEnded
+	}
+	return health
+}
+
+func (s *appServer) executableHealth() string {
 	if s.execPath == "" || s.execInfo == nil {
 		return ""
 	}
@@ -385,6 +393,8 @@ type liveSession struct {
 	// the owner has not trusted, left unloaded under the daemon's non-TTY
 	// stance; clients print the notice from it.
 	untrustedDefs bool
+
+	loginSessionWarned atomic.Bool
 
 	taskControls  sync.RWMutex // Acknowledged stops and direction must precede the handoff snapshot.
 	mu            sync.Mutex
@@ -2326,6 +2336,7 @@ func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelCauseF
 		ls.armGoalCheck()
 		return
 	}
+	ls.warnLoginSessionEnded()
 	// Emitted before expansion (which can run skill shell) so watchers show the
 	// message as it was typed, at the moment the turn starts. Auto-wake
 	// continuations have no message and echo nothing.
