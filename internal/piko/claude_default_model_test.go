@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/parallelworks/piko/appdirs"
@@ -210,6 +211,20 @@ func TestAClaudeSessionKeepsDefaultWhileClaudeCodeDoesntNameIt(t *testing.T) {
 	_, err = ls.agent.RunTurn(t.Context(), "run on Claude Code's default")
 	require.NoError(t, err)
 	require.Equal(t, "claude-code/default", ls.agent.Model())
+}
+
+func TestAClaudeSessionOnAModelNoChoiceListsKeepsItsEffortLevelsAndAWayBack(t *testing.T) {
+	rig := newClientTestRig(t)
+	installClaudeTestBinary(t)
+	t.Setenv("PW_CLAUDE_MODELS_JSON", `[{"value":"default","displayName":"Default (recommended)","resolvedModel":"claude-opus-solo","supportsEffort":true,"supportedEffortLevels":["low","high"]},{"value":"sonnet","displayName":"Sonnet test","resolvedModel":"claude-sonnet-test"}]`)
+
+	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Backend: backendClaudeCode}, false, false)
+	require.NoError(t, err)
+	require.Equal(t, "claude-code/claude-opus-solo", ls.agent.Model())
+	require.Equal(t, []string{"low", "high"}, ls.agent.SupportedEfforts())
+	listed, err := ls.agent.LocalModels(t.Context(), false)
+	require.NoError(t, err)
+	require.True(t, slices.ContainsFunc(listed, func(model parallelworks.ModelEntry) bool { return model.ID == "claude-code/claude-opus-solo" }), "the model the session runs on isn't offered to switch back to")
 }
 
 func TestAClaudeSessionKeptOnDefaultRunsTheEffortLevelsDefaultSupports(t *testing.T) {

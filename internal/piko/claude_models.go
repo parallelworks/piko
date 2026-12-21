@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -84,6 +85,7 @@ func (c *claudeModelCache) load(ctx context.Context, refresh bool, cfg claudecod
 	catalog, err := claudecode.DiscoverModels(ctx, cfg)
 	var names map[string]string
 	if err == nil {
+		catalog = listRecommendedModel(catalog)
 		fetch.models = make([]parallelworks.ModelEntry, 0, len(catalog))
 		for _, model := range catalog {
 			fetch.models = append(fetch.models, parallelworks.ModelEntry{ID: serverapi.ClaudeModelPrefix + model.Value, Name: new(cmp.Or(model.DisplayName, model.Value)), OwnedBy: "Claude subscription", ProviderName: new("Claude subscription"), Object: "model", ToolCallingMode: "native", ReasoningEfforts: model.SupportedEffortLevels})
@@ -128,6 +130,18 @@ func claudeRecommendedModel(catalog []claudecode.ModelInfo) string {
 		}
 	}
 	return serverapi.ClaudeModelPrefix + resolved
+}
+
+// listRecommendedModel lists the model Claude Code's default resolves to when no choice does, with the default's effort levels,
+// so a session moved onto it keeps them and /model offers it again.
+func listRecommendedModel(catalog []claudecode.ModelInfo) []claudecode.ModelInfo {
+	recommended := strings.TrimPrefix(claudeRecommendedModel(catalog), serverapi.ClaudeModelPrefix)
+	if recommended == "" || slices.ContainsFunc(catalog, func(model claudecode.ModelInfo) bool { return model.Value == recommended }) {
+		return catalog
+	}
+	model := catalog[slices.IndexFunc(catalog, func(model claudecode.ModelInfo) bool { return model.Value == "default" })]
+	model.Value, model.DisplayName, model.Description = recommended, recommended, ""
+	return append(slices.Clone(catalog), model)
 }
 
 // refuseClaudeCodeDefault turns away a change to Claude Code's default from any other model.
