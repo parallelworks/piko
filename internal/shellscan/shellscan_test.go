@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -77,11 +78,12 @@ func TestReadCapsWords(t *testing.T) {
 	}
 	// spending holds a script that spends more than a quarter of maxContextBytes, so four contexts run past it.
 	spending := func(tail string) string {
-		s := "s='" + strings.Repeat("y="+word+"; ", maxContextBytes/4/(MaxWordParams*maxVarBytes)+1) + tail + "'; "
+		var s strings.Builder
+		s.WriteString(x + "s='" + strings.Repeat("y="+word+"; ", maxContextBytes/4/(MaxWordParams*maxVarBytes)+1) + tail + "'; ")
 		for i := range maxSourceContexts {
-			s += fmt.Sprintf(`A%d=1 sh -c "$s"; `, i)
+			fmt.Fprintf(&s, `A%d=1 sh -c "$s"; `, i)
 		}
-		return x + s
+		return s.String()
 	}
 	for _, c := range []struct {
 		command  string
@@ -186,7 +188,7 @@ func TestReadGitPathsAreBounded(t *testing.T) {
 	}
 	var configured strings.Builder
 	for i := range 300 {
-		if err := os.MkdirAll(filepath.Join(wd, "r", fmt.Sprint(i)), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Join(wd, "r", strconv.Itoa(i)), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		fmt.Fprintf(&configured, "git -C r/%d status; ", i)
