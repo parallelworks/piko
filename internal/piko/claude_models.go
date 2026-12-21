@@ -132,16 +132,17 @@ func claudeRecommendedModel(catalog []claudecode.ModelInfo) string {
 	return serverapi.ClaudeModelPrefix + resolved
 }
 
-// listRecommendedModel lists the model Claude Code's default resolves to when no choice does, with the default's effort levels,
-// so a session moved onto it keeps them and /model offers it again.
+// listRecommendedModel lists the model Claude Code's default resolves to when no choice does, in the default's place and with its effort levels,
+// so a session moved onto it keeps them and /model offers it again where Claude Code puts its recommendation.
 func listRecommendedModel(catalog []claudecode.ModelInfo) []claudecode.ModelInfo {
 	recommended := strings.TrimPrefix(claudeRecommendedModel(catalog), serverapi.ClaudeModelPrefix)
 	if recommended == "" || slices.ContainsFunc(catalog, func(model claudecode.ModelInfo) bool { return model.Value == recommended }) {
 		return catalog
 	}
-	model := catalog[slices.IndexFunc(catalog, func(model claudecode.ModelInfo) bool { return model.Value == "default" })]
+	i := slices.IndexFunc(catalog, func(model claudecode.ModelInfo) bool { return model.Value == "default" })
+	model := catalog[i]
 	model.Value, model.DisplayName, model.Description = recommended, recommended, ""
-	return append(slices.Clone(catalog), model)
+	return slices.Insert(slices.Clone(catalog), i+1, model)
 }
 
 // refuseClaudeCodeDefault turns away a change to Claude Code's default from any other model.

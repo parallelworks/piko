@@ -201,6 +201,31 @@ func TestAClaudeSessionOnDefaultNamesItsModelOnceClaudeCodeCanSay(t *testing.T) 
 	require.Equal(t, "claude-code/opus", headerCopy(ls.agent).Model)
 }
 
+func TestAClaudeSessionSavedOnDefaultKeepsItUntilItsNextTurn(t *testing.T) {
+	rig := newClientTestRig(t)
+	installClaudeTestBinary(t)
+	_, err := claudecode.AccountConfig("lapsed", true)
+	require.NoError(t, err)
+	account, err := appdirs.ConfigPath("claude-code", "accounts", "lapsed")
+	require.NoError(t, err)
+	signedOut := filepath.Join(account, "signed-out")
+	require.NoError(t, os.WriteFile(signedOut, nil, 0600))
+	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Backend: backendClaudeCode, ClaudeAccount: "lapsed"}, false, false)
+	require.NoError(t, err)
+	require.Equal(t, claudeCodeDefaultModel, ls.agent.Model())
+	require.NoError(t, ls.agent.saveHeader())
+	rig.server.drop(ls.id, reasonOther)
+	require.NoError(t, os.Remove(signedOut))
+
+	resumed, err := rig.server.createSession(ls.id, serverapi.CreateSessionRequest{}, true, false)
+	require.NoError(t, err)
+	require.Equal(t, claudeCodeDefaultModel, resumed.agent.Model(), "adopting a session saved on Claude Code's default named its model before a turn")
+	_, err = resumed.agent.RunTurn(t.Context(), "carry on")
+	require.NoError(t, err)
+	require.Equal(t, "claude-code/opus", resumed.agent.Model())
+	require.Equal(t, "claude-code/opus", headerCopy(resumed.agent).Model)
+}
+
 func TestAClaudeSessionKeepsDefaultWhileClaudeCodeDoesntNameIt(t *testing.T) {
 	rig := newClientTestRig(t)
 	installClaudeTestBinary(t)
@@ -225,6 +250,7 @@ func TestAClaudeSessionOnAModelNoChoiceListsKeepsItsEffortLevelsAndAWayBack(t *t
 	listed, err := ls.agent.LocalModels(t.Context(), false)
 	require.NoError(t, err)
 	require.True(t, slices.ContainsFunc(listed, func(model parallelworks.ModelEntry) bool { return model.ID == "claude-code/claude-opus-solo" }), "the model the session runs on isn't offered to switch back to")
+	require.Equal(t, "claude-code/claude-opus-solo", listed[0].ID, "the model Claude Code recommends isn't listed where its default stood")
 }
 
 func TestAClaudeSessionKeptOnDefaultRunsTheEffortLevelsDefaultSupports(t *testing.T) {
