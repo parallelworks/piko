@@ -1,0 +1,105 @@
+// Package gitrepo reads folders as git does when it looks for a repository: which it takes for a git directory, where a .git file or link leads, and where a git directory keeps its objects and config.
+package gitrepo
+
+import (
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/regularfile"
+)
+
+// IsGitDir reports a folder git would take for a repository, as its is_git_directory does: a HEAD naming a branch or a commit, and objects and refs in the folder or in the common directory its commondir file names. git only needs objects and refs to be reachable, so any entry by those names counts, wider than git when one isn't executable.
+func IsGitDir(dir string) bool {
+	return validHead(filepath.Join(dir, "HEAD")) && holdsObjects(CommonDir(dir))
+}
+
+func holdsObjects(common string) bool {
+	for _, sub := range []string{"objects", "refs"} {
+		if _, err := os.Stat(filepath.Join(common, sub)); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// CommonDir is the folder holding a git directory's objects, refs, config and hooks: the one its commondir file names, or itself.
+func CommonDir(dir string) string {
+	named, ok := readSmallFile(filepath.Join(dir, "commondir"))
+	if named = strings.TrimRight(named, "\r\n"); !ok || named == "" {
+		return dir
+	}
+	if !filepath.IsAbs(named) {
+		named = filepath.Join(dir, named)
+	}
+	return named
+}
+
+// LinkTarget is the git directory a .git link leads to, or a .git file names on its gitdir: line, canonicalized; false when git couldn't use it either.
+func LinkTarget(dotGit string) (string, bool) {
+	resolved, err := filepath.EvalSymlinks(dotGit)
+	if err != nil {
+		return "", false
+	}
+	info, err := os.Stat(resolved)
+	switch {
+	case err != nil:
+		return "", false
+	case info.IsDir():
+		return resolved, true
+	case !info.Mode().IsRegular():
+		// Opening a FIFO would block until a writer comes.
+		return "", false
+	}
+	f, err := os.Open(resolved)
+	if err != nil {
+		return "", false
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, 1<<16))
+	if err != nil {
+		return "", false
+	}
+	target, ok := strings.CutPrefix(string(data), "gitdir:")
+	if !ok {
+		return "", false
+	}
+	if target = strings.TrimSpace(target); !filepath.IsAbs(target) {
+		target = filepath.Join(filepath.Dir(dotGit), target)
+	}
+	return fspath.CanonicalizeAncestor(target), true
+}
+
+// objectName is a HEAD git reads as a commit: an object name at its start, whatever follows, in either case and either hash.
+var objectName = regexp.MustCompile(`^[0-9a-fA-F]{40}`)
+
+// validHead reports a HEAD git accepts: a link into refs/, which it doesn't follow, or a file naming a branch after ref: or starting with an object name.
+func validHead(head string) bool {
+	info, err := os.Lstat(head)
+	if err != nil {
+		return false
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		target, err := os.Readlink(head)
+		return err == nil && strings.HasPrefix(target, "refs/")
+	}
+	data, ok := readSmallFile(head)
+	if !ok {
+		return false
+	}
+	// git reads at most 255 bytes of it.
+	data = data[:min(len(data), 255)]
+	if ref, ok := strings.CutPrefix(data, "ref:"); ok && strings.HasPrefix(strings.TrimLeft(ref, " \t\n\v\f\r"), "refs/") {
+		return true
+	}
+	return objectName.MatchString(data)
+}
+
+// readSmallFile reads up to 4 KiB of a regular file, following links; a FIFO is never opened, as reading one would block until a writer comes.
+func readSmallFile(path string) (string, bool) {
+	data, ok := regularfile.ReadCapped(path, 4096)
+	return string(data), ok
+}

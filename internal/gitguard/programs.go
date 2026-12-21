@@ -12,6 +12,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitindex"
+	"github.com/parallelworks/piko/internal/gitrepo"
 	"github.com/parallelworks/piko/internal/shellscan"
 )
 
@@ -382,7 +383,7 @@ func programmedRepository(repo Repository, use hookUse, set commandGit) string {
 // submodules are the repositories of repo's submodules: those in its modules folder, where git keeps them, and those its index or .gitmodules places in its working tree. The index is what git status and git diff go by; .gitmodules need not list a submodule it records. Says why when piko can't read them all.
 func submodules(repo Repository, set commandGit) ([]Repository, string) {
 	tooMany := repo.GitDir + " has more submodules than piko reads"
-	out, ok := ModuleRepositories(CommonDir(repo.GitDir))
+	out, ok := ModuleRepositories(gitrepo.CommonDir(repo.GitDir))
 	if !ok {
 		return nil, tooMany
 	}
@@ -391,7 +392,7 @@ func submodules(repo Repository, set commandGit) ([]Repository, string) {
 	if repo.WorkTree != "" {
 		roots = append(roots, repo.WorkTree)
 	}
-	common := filepath.Join(CommonDir(repo.GitDir), "config")
+	common := filepath.Join(gitrepo.CommonDir(repo.GitDir), "config")
 	// With extensions.worktreeConfig, git reads core.worktree from config.worktree too.
 	for _, config := range []string{common, filepath.Join(repo.GitDir, "config.worktree")} {
 		entries, complete := ConfigEntries(config)
@@ -451,11 +452,11 @@ func submodules(repo Repository, set commandGit) ([]Repository, string) {
 			switch {
 			case err != nil:
 			case info.IsDir():
-				if gitDirectory(dotGit) {
+				if gitrepo.IsGitDir(dotGit) {
 					out = append(out, Repository{GitDir: dotGit, WorkTree: dir})
 				}
 			default:
-				if target, ok := gitLinkTarget(dotGit); ok {
+				if target, ok := gitrepo.LinkTarget(dotGit); ok {
 					out = append(out, Repository{GitDir: target, WorkTree: dir})
 				}
 			}
@@ -480,7 +481,7 @@ func ModuleRepositories(common string) ([]Repository, bool) {
 			if visited++; visited > maxModuleDirs {
 				return nil, false
 			}
-			if gitDirectory(dir) {
+			if gitrepo.IsGitDir(dir) {
 				out = append(out, Repository{GitDir: dir})
 			} else {
 				// A submodule named a/b is kept in modules/a/b.
@@ -493,7 +494,7 @@ func ModuleRepositories(common string) ([]Repository, bool) {
 
 // programmedGitDir says what in one repository's config or hooks names a program git could run for these calls; "" when nothing does.
 func programmedGitDir(repo Repository, use hookUse) string {
-	common := CommonDir(repo.GitDir)
+	common := gitrepo.CommonDir(repo.GitDir)
 	hooks := filepath.Join(common, "hooks")
 	for _, file := range []string{filepath.Join(common, "config"), filepath.Join(repo.GitDir, "config.worktree")} {
 		entries, complete := ConfigEntries(file)
