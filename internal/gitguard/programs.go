@@ -103,9 +103,9 @@ func ConfigRunsProgram(key, value string) bool {
 	return slices.ContainsFunc(gitProgramSettings, func(re *regexp.Regexp) bool { return re.MatchString(key) })
 }
 
-// SetsProgram says why a git call in command, run from workdir, writes config that names a program, as ProgramConfigReason and the key or template it writes; "" when none does.
-func SetsProgram(command, workdir string) string {
-	if writes := gitProgramWrites(command, workdir); len(writes) > 0 {
+// SetsProgram says why a git call in command, run from workdir with these environment overrides, writes config that names a program, as ProgramConfigReason and the key or template it writes; "" when none does.
+func SetsProgram(command, workdir string, overrides map[string]string) string {
+	if writes := gitProgramWrites(command, workdir, overrides); len(writes) > 0 {
 		return ProgramConfigReason + ": " + writes[0].what
 	}
 	return ""
@@ -114,7 +114,7 @@ func SetsProgram(command, workdir string) string {
 // ConfigPrograms are the key, lowercased, and value of each setting a git call in command writes that names a program; a template directory, which has neither, is left out.
 func ConfigPrograms(command, workdir string) [][2]string {
 	var out [][2]string
-	for _, w := range gitProgramWrites(command, workdir) {
+	for _, w := range gitProgramWrites(command, workdir, nil) {
 		if w.key != "" {
 			out = append(out, [2]string{w.key, w.value})
 		}
@@ -127,9 +127,9 @@ type gitProgramWrite struct {
 	key, value, what string
 }
 
-func gitProgramWrites(command, workdir string) []gitProgramWrite {
+func gitProgramWrites(command, workdir string, overrides map[string]string) []gitProgramWrite {
 	var out []gitProgramWrite
-	for _, call := range shellscan.Read(command, workdir, nil).GitCalls {
+	for _, call := range shellscan.Read(command, workdir, overrides).GitCalls {
 		switch call.Sub {
 		case "config":
 			out = append(out, configWrites(call)...)

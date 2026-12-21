@@ -152,9 +152,36 @@ func TestGitConfigWritesThatNameAProgramConfirm(t *testing.T) {
 		"git init --template= v":                                   "",
 		"echo git config core.fsmonitor x":                         "",
 	} {
-		got := SetsProgram(command, ws)
+		got := SetsProgram(command, ws, nil)
 		if want == "" && got != "" || want != "" && got != ProgramConfigReason+": "+want {
 			t.Errorf("SetsProgram(%q) = %q, want %q", command, got, want)
+		}
+	}
+}
+
+// A key, value or template the Bash tool's env gives is read as the same variable assigned in the command is.
+func TestGitConfigWritesReadTheBashToolsEnv(t *testing.T) {
+	ws := t.TempDir()
+	for _, c := range []struct {
+		written, command string
+		env              map[string]string
+		want             string
+	}{
+		{`X=core.hooksPath; git config "$X" /tmp/hooks`, `git config "$X" /tmp/hooks`, map[string]string{"X": "core.hooksPath"}, "core.hookspath"},
+		{`X='core.fsmonitor ./run'; git config $X`, `git config $X`, map[string]string{"X": "core.fsmonitor ./run"}, "core.fsmonitor"},
+		{`X=core.hooksPath=h; git clone -c "$X" https://e.com/r v`, `git clone -c "$X" https://e.com/r v`, map[string]string{"X": "core.hooksPath=h"}, "core.hookspath"},
+		{"GIT_TEMPLATE_DIR=/tmp/t git init v", "git init v", map[string]string{"GIT_TEMPLATE_DIR": "/tmp/t"}, "init.templatedir /tmp/t"},
+		{`X=user.name; git config "$X" me`, `git config "$X" me`, map[string]string{"X": "user.name"}, ""},
+	} {
+		want := ""
+		if c.want != "" {
+			want = ProgramConfigReason + ": " + c.want
+		}
+		if got := SetsProgram(c.written, ws, nil); got != want {
+			t.Fatalf("SetsProgram(%q) = %q, want %q", c.written, got, want)
+		}
+		if got := SetsProgram(c.command, ws, c.env); got != want {
+			t.Errorf("SetsProgram(%q) with env %v = %q, want %q as %q gets", c.command, c.env, got, want, c.written)
 		}
 	}
 }

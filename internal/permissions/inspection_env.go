@@ -59,6 +59,16 @@ func arithmName(expr syntax.ArithmExpr) string {
 	return ""
 }
 
+// InspectionOverrides reports whether an inspection may run with these environment overrides, as it may with the same assignments written ahead of it.
+func InspectionOverrides(overrides map[string]string) bool {
+	for name, value := range overrides {
+		if !inspectionEnv[name] || !inspectionValue(name, value) {
+			return false
+		}
+	}
+	return true
+}
+
 func inspectionAssign(a *syntax.Assign) bool {
 	if a.Name == nil || a.Naked || a.Append || a.Index != nil || a.Array != nil || !inspectionEnv[a.Name.Value] {
 		return false

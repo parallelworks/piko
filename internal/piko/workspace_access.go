@@ -618,29 +618,47 @@ func protectedConfigWrite(engine *permissions.Engine, v permissions.BashValidati
 }
 
 func changesProtectedConfig(v permissions.BashValidationResult, command, workspace, workdir string, overrides map[string]string) string {
-	if onlyInspects(v, command) {
+	if onlyInspects(v, command, overrides) {
 		return ""
 	}
 	if reason := namesProtectedConfig(command, workspace, workdir, overrides); reason != "" {
 		return reason
 	}
 	// git writes a repository's config or hooks without naming a .git path.
-	return gitguard.SetsProgram(command, workdir)
+	return withoutOverridesToo(overrides, func(env map[string]string) string { return gitguard.SetsProgram(command, workdir, env) })
+}
+
+// withoutOverridesToo answers check for the command run with its environment overrides and, when that finds nothing, without them: an override takes away no question the command's text raises alone, as ${X:?} or $XDG_CONFIG_HOME/pw/code.json does.
+func withoutOverridesToo(overrides map[string]string, check func(env map[string]string) string) string {
+	if reason := check(overrides); reason != "" || len(overrides) == 0 {
+		return reason
+	}
+	return check(nil)
 }
 
 // changesUserSettings reports a command, read with its environment overrides, that names the user's settings for more than inspecting them.
 func changesUserSettings(v permissions.BashValidationResult, command, workspace, workdir string, overrides map[string]string) bool {
-	if onlyInspects(v, command) {
+	if onlyInspects(v, command, overrides) {
 		return false
 	}
-	read := shellscan.Read(command, workdir, overrides)
+	read := readWithOverrides(command, workdir, overrides)
 	words := read.Without(read.Programs)
 	return namesRoot(words, workdir, userSettingsRoots(workspace), userSettingsExempt()...) || namesDir(words, workdir, userSettingsHolders(workspace))
 }
 
-func onlyInspects(v permissions.BashValidationResult, command string) bool {
+// readWithOverrides reads command as bash does, run with these environment overrides, and names each override's value as the same assignment written in the command does.
+func readWithOverrides(command, workdir string, overrides map[string]string) shellscan.Reading {
+	read := shellscan.Read(command, workdir, overrides)
+	for _, name := range slices.Sorted(maps.Keys(overrides)) {
+		read.Named = append(read.Named, overrides[name])
+	}
+	return read
+}
+
+// onlyInspects reports a command that only inspects, its environment overrides read as the same assignments written ahead of it.
+func onlyInspects(v permissions.BashValidationResult, command string, overrides map[string]string) bool {
 	_, inspects := permissions.InspectsOnly(command)
-	return inspects && v.Risk == permissions.BashRiskReadOnly
+	return inspects && permissions.InspectionOverrides(overrides) && v.Risk == permissions.BashRiskReadOnly
 }
 
 // uncheckedPathsReason confirms a command whose paths the guard can't all read.
@@ -651,15 +669,15 @@ const (
 	maxOptionCluster = 8
 )
 
-// namesProtectedConfig reads command as bash does, run with these environment overrides, and answers why it may touch piko's configuration; "" when it doesn't.
+// namesProtectedConfig reads command as bash does, run with these environment overrides and without them, and answers why it may touch piko's configuration; "" when it doesn't.
 func namesProtectedConfig(command, workspace, workdir string, overrides map[string]string) string {
-	read := shellscan.Read(command, workdir, overrides)
-	// An override names its value as the same assignment written in the command does.
-	for _, name := range slices.Sorted(maps.Keys(overrides)) {
-		if v := overrides[name]; v != "" {
-			read.Named = append(read.Named, v)
-		}
-	}
+	return withoutOverridesToo(overrides, func(env map[string]string) string {
+		return protectedConfigNamed(readWithOverrides(command, workdir, env), workspace, workdir)
+	})
+}
+
+// protectedConfigNamed answers why a command's reading may touch piko's configuration; "" when it doesn't.
+func protectedConfigNamed(read shellscan.Reading, workspace, workdir string) string {
 	protections := []struct {
 		roots, exempt []string
 		// anyGitDir counts a path in any repository's .git too, not only the workspace's.
