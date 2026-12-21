@@ -786,11 +786,16 @@ func (t *antigravityTurn) execute(name string, input json.RawMessage) bridgetool
 	}
 	room := antigravityResultImageBytes
 	for i, image := range images {
-		if room -= len(image.Data); room < 0 {
+		data, mime, ok := antigravity.StillImage(image.Data, image.Mime)
+		if !ok {
+			result.Text += "\n\n" + antigravity.GIFLeftOut
+			continue
+		}
+		if room -= len(data); room < 0 {
 			result.Text += fmt.Sprintf("\n\n[Images left out, as Antigravity takes no more in one result: %d]", len(images)-i)
 			break
 		}
-		result.Images = append(result.Images, bridgetool.Image{Data: image.Data, MIME: image.Mime})
+		result.Images = append(result.Images, bridgetool.Image{Data: data, MIME: mime})
 	}
 	return result
 }

@@ -43,7 +43,7 @@ Each call goes through piko's permission mode, rules, auto review and hooks, and
 piko's sandbox, as they do on any other backend. Antigravity shows its model only the smallest images
 in a tool's result, so piko sends the images its tools return, such as a picture ReadFile opens or the
 frames ReadVideo takes, in a message to the running turn instead. Gemini models take no GIFs, so a GIF
-reaches Antigravity as a picture of its first frame.
+reaches Antigravity as a picture of its first frame, or as a note when piko can't read it.
 
 A message you send while Antigravity works reaches it after its current tool calls, as on other
 backends, and Antigravity reads it before its next step in the same turn. A message sent while it

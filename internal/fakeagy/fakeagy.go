@@ -86,7 +86,7 @@ type Entry struct {
 	Result string `json:"result,omitempty"`
 	// Images counts the images a prompt or a tool's result held.
 	Images int `json:"images,omitempty"`
-	// ImageTypes is the MIME type of each image a prompt held.
+	// ImageTypes is the MIME type of each image a prompt or a tool's result held.
 	ImageTypes []string `json:"imageTypes,omitempty"`
 	// Steer marks a prompt that arrived while its conversation's turn ran, which steers that turn.
 	Steer bool `json:"steer,omitempty"`
@@ -579,11 +579,11 @@ func (f *fake) call(ctx context.Context, sessionID string, callID acp.ToolCallId
 	if err != nil {
 		return err
 	}
-	f.log(Entry{Method: "tool", Session: sessionID, Value: step.Call, Result: result, Images: images})
+	f.log(Entry{Method: "tool", Session: sessionID, Value: step.Call, Result: result, Images: len(images), ImageTypes: images})
 	return nil
 }
 
-func (f *fake) run(ctx context.Context, callID acp.ToolCallId, step Step, update func(acp.SessionUpdate)) (string, int, error) {
+func (f *fake) run(ctx context.Context, callID acp.ToolCallId, step Step, update func(acp.SessionUpdate)) (string, []string, error) {
 	var config struct {
 		MCPServers map[string]struct {
 			ServerURL string            `json:"serverUrl"`
@@ -592,14 +592,14 @@ func (f *fake) run(ctx context.Context, callID acp.ToolCallId, step Step, update
 	}
 	data, err := os.ReadFile(filepath.Join(f.dir, "config", "mcp_config.json"))
 	if err != nil {
-		return "", 0, err
+		return "", nil, err
 	}
 	if err := json.Unmarshal(data, &config); err != nil {
-		return "", 0, err
+		return "", nil, err
 	}
 	server, ok := config.MCPServers["pw"]
 	if !ok {
-		return "", 0, errors.New("piko configured no tool server")
+		return "", nil, errors.New("piko configured no tool server")
 	}
 	function := antigravity.FunctionName(step.Call)
 	args := step.Args
@@ -610,7 +610,7 @@ func (f *fake) run(ctx context.Context, callID acp.ToolCallId, step Step, update
 	transport := &mcp.StreamableClientTransport{Endpoint: server.ServerURL, HTTPClient: &http.Client{Transport: headerTransport(server.Headers)}, MaxRetries: -1}
 	cs, err := client.Connect(ctx, transport, nil)
 	if err != nil {
-		return "", 0, err
+		return "", nil, err
 	}
 	defer cs.Close()
 	var arguments map[string]any
@@ -618,18 +618,17 @@ func (f *fake) run(ctx context.Context, callID acp.ToolCallId, step Step, update
 	result, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: strings.TrimPrefix(function, antigravity.ToolPrefix), Arguments: arguments})
 	if err != nil {
 		if ctx.Err() != nil {
-			return "", 0, nil
+			return "", nil, nil
 		}
-		return "", 0, err
+		return "", nil, err
 	}
-	var text []string
-	images := 0
+	var text, images []string
 	for _, content := range result.Content {
 		switch c := content.(type) {
 		case *mcp.TextContent:
 			text = append(text, c.Text)
 		case *mcp.ImageContent:
-			images++
+			images = append(images, c.MIMEType)
 		}
 	}
 	joined := strings.Join(text, "\n")

@@ -992,15 +992,7 @@ func (nativeBackend) usage(ctx context.Context, agent *Agent, _ bool) (string, e
 }
 
 func handleModel(ctx context.Context, agent *Agent, args string) (string, error) {
-	// A bare name is a model of the backend the session runs on.
-	if args != "" && !strings.Contains(args, "/") {
-		switch {
-		case runsOnClaudeCode(agent.Model()):
-			args = serverapi.ClaudeModelPrefix + args
-		case runsOnAntigravity(agent.Model()):
-			args = serverapi.AntigravityModelPrefix + args
-		}
-	}
+	args = besideModel(agent.Model(), args)
 	if err := requireOfferedModel(ctx, agent.currentClient(), args); err != nil {
 		return "", err
 	}

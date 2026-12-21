@@ -367,25 +367,45 @@ func (p *Process) send(id string, t *turn, prompt []acp.ContentBlock) *sentPromp
 	return sent
 }
 
-// withoutGIFs is prompt with the first frame of each GIF as a PNG: Gemini models take no GIF, and one in the history piko replays would fail every later turn too.
+const mimeGIF = "image/gif"
+
+// GIFLeftOut stands in for a GIF StillImage can't read.
+const GIFLeftOut = "[A GIF was left out here: piko couldn't read it.]"
+
+// StillImage is an image in a format every model agy offers takes: a GIF's first frame as a PNG, as Gemini models take no GIF, and any other image as it is; false for a GIF that can't be read.
+func StillImage(data []byte, mime string) ([]byte, string, bool) {
+	if mime != mimeGIF {
+		return data, mime, true
+	}
+	frame, err := gif.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, "", false
+	}
+	var still bytes.Buffer
+	if png.Encode(&still, frame) != nil {
+		return nil, "", false
+	}
+	return still.Bytes(), "image/png", true
+}
+
+// withoutGIFs is prompt with each GIF as its StillImage, or a note in place of one that has none: a GIF in the history piko replays would fail every later turn too.
 func withoutGIFs(prompt []acp.ContentBlock) []acp.ContentBlock {
 	var converted []acp.ContentBlock
 	for i, block := range prompt {
-		if block.Image == nil || block.Image.MimeType != "image/gif" {
-			continue
-		}
-		frame, err := gif.Decode(base64.NewDecoder(base64.StdEncoding, strings.NewReader(block.Image.Data)))
-		if err != nil {
-			continue
-		}
-		var data bytes.Buffer
-		if png.Encode(&data, frame) != nil {
+		if block.Image == nil || block.Image.MimeType != mimeGIF {
 			continue
 		}
 		if converted == nil {
 			converted = slices.Clone(prompt)
 		}
-		converted[i] = acp.ImageBlock(base64.StdEncoding.EncodeToString(data.Bytes()), "image/png")
+		converted[i] = acp.TextBlock(GIFLeftOut)
+		data, err := base64.StdEncoding.DecodeString(block.Image.Data)
+		if err != nil {
+			continue
+		}
+		if still, mime, ok := StillImage(data, mimeGIF); ok {
+			converted[i] = acp.ImageBlock(base64.StdEncoding.EncodeToString(still), mime)
+		}
 	}
 	if converted == nil {
 		return prompt

@@ -42,6 +42,7 @@ func TestPromptShowsAGIFAsAPNG(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, image.Rect(0, 0, 3, 2), first.Bounds())
 	require.Equal(t, red, color.RGBAModel.Convert(first.At(1, 1)))
-	require.Equal(t, broken, shown[2])
+	require.Equal(t, acp.TextBlock(GIFLeftOut), shown[2])
 	require.Equal(t, "image/gif", prompt[1].Image.MimeType, "the caller's blocks changed")
+	require.Equal(t, broken, prompt[2], "the caller's blocks changed")
 }

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"image"
+	"image/color"
+	"image/gif"
 	"image/png"
 	"io"
 	"net/http"
@@ -1383,6 +1385,54 @@ func TestAntigravityShowsAgyTheImagesItsCallsReturned(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAntigravityToolResultsHoldNoGIFs(t *testing.T) {
+	var data bytes.Buffer
+	if err := gif.Encode(&data, image.NewPaletted(image.Rect(0, 0, 40, 40), color.Palette{color.Black, color.White}), nil); err != nil {
+		t.Fatal(err)
+	}
+	for name, script := range map[string]fakeagy.Script{
+		"agy refuses the steer":      {Images: true, RefuseSteers: true},
+		"agy takes none in a prompt": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			script.Rules = []fakeagy.Rule{{When: "look at them", Steps: []fakeagy.Step{
+				{Call: "ReadFile", Args: json.RawMessage(`{"path":"whole.gif"}`)},
+				{Call: "ReadFile", Args: json.RawMessage(`{"path":"cut.gif"}`)},
+			}}}
+			log := installAgyTestBinary(t, script)
+			rig := newClientTestRig(t)
+			for file, content := range map[string][]byte{"whole.gif": data.Bytes(), "cut.gif": data.Bytes()[:data.Len()-8]} {
+				if err := os.WriteFile(filepath.Join(rig.ws, file), content, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ls := newAntigravitySession(t, rig, "accept-edits")
+			if msg := turnError(runAntigravityTurn(t, ls, "look at them")); msg != "" {
+				t.Fatalf("turn failed: %s", msg)
+			}
+			results := agyEntries(agyLog(t, log), "tool")
+			if len(results) != 2 || !slices.Equal(results[0].ImageTypes, []string{"image/png"}) || len(results[1].ImageTypes) != 0 || !strings.Contains(results[1].Result, antigravity.GIFLeftOut) {
+				t.Fatalf("results = %+v", results)
+			}
+		})
+	}
+}
+
+// A hook's bare model name is one of the backend the session runs on, as it is to /model.
+func TestAntigravityPromptHookTakesABareModelName(t *testing.T) {
+	log := installAgyTestBinary(t, fakeagy.Script{Default: []fakeagy.Step{{Say: "verdict"}}})
+	setTestHome(t)
+	agent := NewAgent(AgentConfig{Model: antigravityTestModel, Workspace: t.TempDir()})
+	defer agent.Close(t.Context())
+	reply, err := promptCompleter{agent}.Complete(t.Context(), "fake-flash", "is it done?")
+	if err != nil || reply != "verdict" {
+		t.Fatalf("reply = %q, %v", reply, err)
+	}
+	if set := agyEntries(agyLog(t, log), "session/set_config_option"); len(set) != 1 || set[0].Value != "fake-flash" {
+		t.Fatalf("agy's model was set by %+v", set)
 	}
 }
 
