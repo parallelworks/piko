@@ -575,6 +575,28 @@ func TestRepositoryMetadataIsProtected(t *testing.T) {
 	}
 }
 
+// agy reads a session's rules, hooks and conversation from its Antigravity folder and runs outside the sandbox, so a write there confirms as one to the user's settings does.
+func TestAntigravityHomeIsProtected(t *testing.T) {
+	setTestHome(t)
+	ws := fspath.Canonicalize(t.TempDir())
+	home, _, err := antigravityHome("session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{
+		filepath.Join(string(home), "config", "AGENTS.md"),
+		filepath.Join(string(home), "antigravity-cli", "conversations", "c.db"),
+		filepath.Join(string(home), "piko.json"),
+	} {
+		if got, _ := protectedPathReason(ws, fspath.CanonicalizeAncestor(path)); got != userSettingsReason {
+			t.Errorf("protectedPathReason(%s) = %q, want %q", path, got, userSettingsReason)
+		}
+	}
+	if got := namesProtectedConfig("printf '{}' > "+filepath.Join(string(home), "config", "hooks.json"), ws, ws, nil); got != userSettingsReason {
+		t.Errorf("a shell write into the Antigravity folder = %q, want %q", got, userSettingsReason)
+	}
+}
+
 // Any repository's .git is protected, nested or not: git runs what its hooks and config name.
 func TestEveryGitDirIsProtected(t *testing.T) {
 	ws := fspath.Canonicalize(t.TempDir())

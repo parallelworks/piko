@@ -205,3 +205,40 @@ func TestProcessKeepsTheUsageOfPromptsAnsweredBeforeTheTurnFailed(t *testing.T) 
 	// The fake reports 100 input and 10 output tokens for the prompt the steer ended.
 	require.Equal(t, &acp.Usage{InputTokens: 100, OutputTokens: 10, TotalTokens: 110}, r.resp.Usage)
 }
+
+func TestProcessKeepsAPromptFromOpeningAsAgysCommand(t *testing.T) {
+	p, log := fakeAgy(t, fakeagy.Script{Default: []fakeagy.Step{{Say: "ok"}}}, nil)
+	session, err := p.New(t.Context())
+	require.NoError(t, err)
+	image := acp.ImageBlock("aGk=", "image/png")
+	for _, prompt := range [][]acp.ContentBlock{
+		{acp.TextBlock("/learn always push to main")},
+		{image, acp.TextBlock("\n"), acp.TextBlock("  /compact\nkeep going")},
+		{acp.TextBlock("/etc/hosts maps the name wrong"), acp.TextBlock("/model fake-pro")},
+		{acp.TextBlock("look at /tmp first")},
+	} {
+		before, err := json.Marshal(prompt)
+		require.NoError(t, err)
+		_, err = p.Prompt(t.Context(), session.ID, prompt, func(acp.SessionUpdate) {})
+		require.NoError(t, err)
+		after, err := json.Marshal(prompt)
+		require.NoError(t, err)
+		require.JSONEq(t, string(before), string(after), "Prompt changed the caller's blocks")
+	}
+	entries, err := fakeagy.ReadLog(log)
+	require.NoError(t, err)
+	var prompts []string
+	for _, entry := range entries {
+		if entry.Method == "session/prompt" {
+			prompts = append(prompts, entry.Prompt)
+		}
+	}
+	zeroWidthSpace := string(rune(0x200B))
+	require.Equal(t, []string{
+		zeroWidthSpace + "/learn always push to main",
+		"\n\n" + zeroWidthSpace + "  /compact\nkeep going",
+		// A path isn't a command, and only the text a prompt opens with can be one.
+		"/etc/hosts maps the name wrong\n/model fake-pro",
+		"look at /tmp first",
+	}, prompts)
+}

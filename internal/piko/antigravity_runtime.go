@@ -60,13 +60,15 @@ type antigravityConversation struct {
 
 const antigravityCheckpointLimit = 20
 
+const antigravityStateDir = "antigravity"
+
 // antigravityHome is a session's folder for agy, temporary for a session with no ID. A subagent's ID is a path under its root session's, so its folder is inside the root's, which goes with the root's.
 func antigravityHome(sessionID string) (home antigravity.Home, temporary bool, err error) {
 	if !filepath.IsLocal(sessionID) {
-		dir, err := appdirs.MkdirStateTemp("antigravity", "session-")
+		dir, err := appdirs.MkdirStateTemp(antigravityStateDir, "session-")
 		return antigravity.Home(dir), true, err
 	}
-	dir, err := appdirs.StatePath("antigravity", "sessions", sessionID)
+	dir, err := appdirs.StatePath(antigravityStateDir, "sessions", sessionID)
 	if err != nil {
 		return "", false, err
 	}
@@ -77,7 +79,7 @@ func removeAntigravityHome(sessionID string) error {
 	if !filepath.IsLocal(sessionID) {
 		return nil
 	}
-	dir, err := appdirs.StatePath("antigravity", "sessions", sessionID)
+	dir, err := appdirs.StatePath(antigravityStateDir, "sessions", sessionID)
 	if err != nil {
 		return err
 	}

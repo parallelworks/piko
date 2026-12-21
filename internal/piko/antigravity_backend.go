@@ -47,7 +47,7 @@ func antigravityConfig() antigravity.Config {
 
 // antigravityScratch is the folder for agy's tool-less runs, such as listing models and naming a session, each in a folder of its own.
 func antigravityScratch() (string, error) {
-	dir, err := appdirs.StatePath("antigravity", "scratch")
+	dir, err := appdirs.StatePath(antigravityStateDir, "scratch")
 	if err != nil {
 		return "", err
 	}

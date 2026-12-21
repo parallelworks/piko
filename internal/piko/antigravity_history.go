@@ -78,10 +78,10 @@ func antigravityMissed(messages []parallelworks.ChatMessage) string {
 	for _, message := range messages {
 		switch message.Role {
 		case "user":
-			fmt.Fprintf(&b, "<user>\n%s\n</user>\n", capMissed(contentText(message.Content)))
+			fmt.Fprintf(&b, "<user>\n%s\n</user>\n", capMissed(missedText(message.Content)))
 		case "assistant":
 			b.WriteString("<assistant>\n")
-			if text := strings.TrimSpace(contentText(message.Content)); text != "" {
+			if text := strings.TrimSpace(missedText(message.Content)); text != "" {
 				b.WriteString(capMissed(text) + "\n")
 			}
 			for _, call := range message.ToolCalls {
@@ -97,13 +97,20 @@ func antigravityMissed(messages []parallelworks.ChatMessage) string {
 			if message.ToolCallID != nil {
 				id = *message.ToolCallID
 			}
-			fmt.Fprintf(&b, "<tool_result id=%q>\n%s\n</tool_result>\n", escapeMissedTags(id), capMissed(contentText(message.Content)))
+			fmt.Fprintf(&b, "<tool_result id=%q>\n%s\n</tool_result>\n", escapeMissedTags(id), capMissed(missedText(message.Content)))
 		}
 	}
 	if b.Len() == 0 {
 		return ""
 	}
 	return systemReminder(antigravityMissedNote) + "\n<conversation>\n" + b.String() + "</conversation>"
+}
+
+const antigravityMissedImage = "[An image was attached here, which messages you missed don't pass on.]"
+
+// missedText is content's text, with a note where each image was.
+func missedText(content any) string {
+	return contentText(withImageNotes(content, func(string) string { return "\n" + antigravityMissedImage + "\n" }))
 }
 
 // antigravityMissedTag is a tag of the missed conversation's own, which a message inside it could otherwise close and open, as a tool result passing itself off as the user would.

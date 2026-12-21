@@ -63,7 +63,7 @@ piko's history is the session's record; Antigravity holds a copy of it.
   new conversation, which reads the history before it written out in full.
 - Turns another model took, such as after switching away and back, reach Antigravity in its next
   prompt, written out in full with each tool call's arguments and result. Very long results are cut
-  short with a note.
+  short with a note, and an image is a note where it was.
 - After `/compact`, Antigravity starts a new conversation from piko's summary.
 
 Each session keeps its conversations in a folder of its own under piko's state directory

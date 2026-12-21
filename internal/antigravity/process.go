@@ -10,6 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -346,6 +348,7 @@ type answer struct {
 func (p *Process) send(id string, t *turn, prompt []acp.ContentBlock) *sentPrompt {
 	sent := &sentPrompt{done: make(chan struct{})}
 	t.prompts = append(t.prompts, sent)
+	prompt = literal(prompt)
 	go func() {
 		resp, err := p.conn.Prompt(t.callCtx, acp.PromptRequest{SessionId: acp.SessionId(id), Prompt: prompt})
 		sent.err = err
@@ -356,6 +359,30 @@ func (p *Process) send(id string, t *turn, prompt []acp.ContentBlock) *sentPromp
 		}
 	}()
 	return sent
+}
+
+// commandStart is a prompt's text opening with a word as agy's slash commands and skills do, such as /compact or /learn, which agy runs itself in place of passing the prompt to the model.
+var commandStart = regexp.MustCompile(`^\s*/[^\s/]+(\s|$)`)
+
+// zeroWidthSpace goes ahead of a slash that would open one of agy's commands, which leaves the text the model reads as it was.
+const zeroWidthSpace = string(rune(0x200B))
+
+// literal is prompt with its first text kept from opening as one of agy's commands, which agy has no switch to turn off: piko's prompts are only ever for the model.
+func literal(prompt []acp.ContentBlock) []acp.ContentBlock {
+	for i, block := range prompt {
+		if block.Text == nil || strings.TrimSpace(block.Text.Text) == "" {
+			continue
+		}
+		if !commandStart.MatchString(block.Text.Text) {
+			return prompt
+		}
+		text := *block.Text
+		text.Text = zeroWidthSpace + text.Text
+		prompt = slices.Clone(prompt)
+		prompt[i] = acp.ContentBlock{Text: &text}
+		return prompt
+	}
+	return prompt
 }
 
 // await is the answer agy gave last, once it answered every prompt of the turn, with the usage of them all; or what the turn had once agy exited. agy answers the prompt before a steer it takes at once, so the last answer is the last prompt's, or that of the prompt before a steer it refused.
