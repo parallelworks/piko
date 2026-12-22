@@ -354,7 +354,7 @@ func (m FSModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if fm.composer.paletteDismissedFor != "" && fm.composer.value() != fm.composer.paletteDismissedFor {
 		fm.composer.paletteDismissedFor = ""
 	}
-	cmd = tea.Batch(cmd, fm.refreshModelCompletions())
+	cmd = tea.Batch(cmd, fm.refreshArguments())
 	cmd = tea.Batch(cmd, fm.refreshClaudeAccountCompletions())
 	cmd = tea.Batch(cmd, fm.refreshClaudeUsage())
 	fm.relayout()
@@ -1270,6 +1270,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case CommandsChangedMsg, skillsChangedMsg:
+		if a := m.composer.arguments; a != nil && strings.HasPrefix(a.prefix, "skills ") {
+			m.composer.closeArguments()
+		}
 		m.composer.reloadCommands(m.agent)
 		return m, nil
 
@@ -1602,6 +1605,10 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		// Startup landed in a picker; the queued prompt submits when it closes.
 		m.cur().queued = append(m.cur().queued, prompt)
+		return m, nil
+
+	case argumentOptionsMsg:
+		m.landArgumentOptions(msg)
 		return m, nil
 
 	case pickerCatalogMsg:

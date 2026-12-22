@@ -1055,8 +1055,10 @@ func (ls *liveSession) compact(ctx context.Context, focus, client string) (strin
 
 // announceSkillsChange tells every window a /skills change may have moved its palette and skills list.
 func (ls *liveSession) announceSkillsChange(name, args string) {
-	verb, _, _ := strings.Cut(strings.TrimSpace(args), " ")
-	if name == "skills" && slices.Contains(skillsStateVerbs, verb) {
+	if name != "skills" {
+		return
+	}
+	if verb, _ := splitSkillsArgs(args); slices.Contains(skillsStateVerbs, verb) {
 		ls.emit(serverapi.StreamEvent{Type: serverapi.EventSkillsChanged})
 	}
 }

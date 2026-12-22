@@ -8,6 +8,7 @@ import agentTranscript from '../locales/en/agentTranscript.json'
 import agents from '../locales/en/agents.json'
 import { type Call, fakeApi } from '../test/fakeApi'
 import { slashAction } from './command'
+import { completeCommand } from './commandCompletion'
 import { createPwCodeApi } from './createPwCodeApi'
 import type { PwCodeTranslator } from './messages'
 import {
@@ -252,6 +253,23 @@ function renderPicker(over: Partial<PickerOptions> = {}) {
 }
 
 describe('useModelPicker inline /model choices', () => {
+  it('shares model matches without opening the picker or completing another command', () => {
+    const { result, calls } = renderPicker()
+    const picker = result.current
+    const commands = [{ name: 'model' }]
+    const input = '/model org:openai/gpt'
+    const completion = completeCommand(input, { commands, picker })
+    expect(completion?.matches).toEqual(picker.completeCommand(input)?.matches)
+    expect(completion?.accept('Enter')).toEqual({ kind: 'submit', text: input })
+    expect(completion?.accept('Tab')).toEqual({
+      kind: 'fill',
+      text: `/model ${gpt.id} `,
+    })
+    expect(completeCommand(input, { commands: [], picker })).toBeUndefined()
+    expect(picker.completeCommand('/effort h')).toBeUndefined()
+    expect(calls).toHaveLength(0)
+  })
+
   it('offers the platform immediately and adds Claude models on request, without picking one', async () => {
     const { result, calls, pickModel } = renderPicker()
     const complete = (input: string) => result.current.completeCommand(input)

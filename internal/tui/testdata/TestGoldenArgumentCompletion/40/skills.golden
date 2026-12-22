@@ -1,0 +1,18 @@
+piko                                    
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+  ❯ reload   Refresh skills and commands
+    enable   Enable a disabled skill
+    disable  Hide a skill
+    trust    Allow tools and shell
+             commands             
+    untrust  Revoke saved trust
+────────────────────────────────────────
+> /skills                               
+────────────────────────────────────────
+   (shift+tab to cycle)
+  org:test/model high
