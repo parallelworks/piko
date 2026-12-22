@@ -8,7 +8,7 @@ const panels = {
   models: { commands: ['/model'] },
   claude: {
     commands: accountsCommands.map(name => `/${name}`),
-    startCommands: ['/usage'],
+    startCommands: ['/status', '/usage', '/cost'],
   },
   status: {
     commands: ['/status', '/usage', '/cost'],
@@ -73,7 +73,7 @@ export interface PwCodePanelHost {
   addsToTranscript: (typed: string) => boolean
 }
 
-/** The panel host for a page offering `offered`. On a page `starting` a session, `/usage` opens the accounts. */
+/** The panel host for a page offering `offered`. On a page `starting` a session, `/status`, `/usage` and `/cost` open the accounts. */
 export function usePanelHost(
   offered: readonly PwCodePanel[],
   { starting = false }: { starting?: boolean } = {}

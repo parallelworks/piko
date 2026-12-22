@@ -390,8 +390,8 @@ showing a toast, wording an error. Types are exported beside each.
   picker for `/model`, the Claude Code accounts for `/claude-code`, and a
   session's changes for `/diff`. Each page says which panels it offers, and
   how each renders is the host's to decide. A page that starts a session
-  passes `{ starting: true }`, so `/usage` opens the accounts, whose usage
-  needs no session.
+  passes `{ starting: true }`, so `/status`, `/usage` and `/cost` open the
+  accounts, whose usage needs no session.
 - The models a session can run (`isClaudeModel`, `runsClaude`,
   `runsAntigravity`, `canRunModel`, `modelLabel`), and the model picker: the
   platform's models by provider and the machine's Claude and Antigravity ones
