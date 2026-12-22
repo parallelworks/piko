@@ -108,25 +108,25 @@ describe('paletteOptions', () => {
     }
   })
 
-  it('offers the local Claude account command before a session has a palette', () => {
-    expect(paletteOptions(null, 'Choose a Claude account')).toEqual([
-      { name: 'claude-code', description: 'Choose a Claude account' },
+  it('offers AI accounts before a session has a palette', () => {
+    expect(paletteOptions(null, 'Choose an account')).toEqual([
+      { name: 'accounts', description: 'Choose an account' },
     ])
   })
 
-  it('hides cached Claude entries when policy disables them and avoids duplicates when enabled', () => {
-    const cached = {
-      ...palette,
-      commands: [...(palette.commands ?? []), { name: 'claude-code' }],
+  it('replaces daemon entries and aliases with one local accounts command', () => {
+    const advertised = {
+      commands: [
+        { name: 'plan' },
+        { name: 'claude-code', description: 'Choose an account' },
+        { name: 'claude-code use' },
+        { name: 'accounts', usage: '/accounts <name>' },
+      ],
     }
-    expect(paletteOptions(cached).some(c => c.name === 'claude-code')).toBe(
-      false
-    )
-    expect(
-      paletteOptions(cached, 'Choose a Claude account').filter(
-        c => c.name === 'claude-code'
-      )
-    ).toHaveLength(1)
+    expect(paletteOptions(advertised, 'Choose an account')).toEqual([
+      { name: 'accounts', description: 'Choose an account' },
+      { name: 'plan' },
+    ])
   })
 
   it('offers commands then MCP prompts', () => {

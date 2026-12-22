@@ -388,7 +388,6 @@
     "waitingForUsageLimit": "Waiting for the usage limit to reset",
     "waitingForUsageLimitUntil": "Waiting for the usage limit to reset at {time}",
     "retryNow": "Retry now",
-    "switchClaudeAccount": "Switch account",
     "cleared": "The session was cleared; showing the new session.",
     "dismiss": "Dismiss",
     "transcriptLabel": "Session transcript",
@@ -672,6 +671,20 @@
     "keyUp": "Up arrow",
     "keyDown": "Down arrow",
     "keyEnter": "Return"
+  },
+  "aiAccounts": {
+    "title": "AI accounts",
+    "command": "Check usage and switch AI accounts",
+    "switch": "Switch account",
+    "close": "Close AI accounts",
+    "add": "Add {provider} account",
+    "empty": "No AI accounts found. Connect one that reports usage in AI providers, or sign in to one on this host.",
+    "noModels": "This account has no available models.",
+    "account": "{provider} · {name}",
+    "chip": "{account}: {usage}",
+    "providers": "Your AI providers",
+    "onHost": "{provider} on {host}",
+    "limits": "Usage limits"
   },
   "terminal": {
     "title": "Continue in a terminal",

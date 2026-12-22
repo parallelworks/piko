@@ -250,7 +250,8 @@ export function claudeApi(client: PwCodeClient) {
     machine: string,
     sessionId: string | undefined,
     enabled: boolean,
-    fresh?: boolean
+    fresh?: boolean,
+    watchUsage = false
   ): {
     accounts: ClaudeAccount[]
     loadedUsage: boolean
@@ -271,19 +272,22 @@ export function claudeApi(client: PwCodeClient) {
         void reloadNames()
       }
     }, [fresh, reloadNames])
+    const usageCache = watchUsage
+      ? { ...cache, refreshInterval: 60_000 }
+      : cache
     const hostUsage = useQuery(
       hostAccountsPath,
       enabled && machine && !sessionId
         ? hostAccountOptions(machine, false)
         : null,
-      cache
+      usageCache
     )
     const sessionUsage = useQuery(
       sessionAccountsPath,
       enabled && machine && sessionId
         ? sessionAccountOptions(machine, sessionId, false)
         : null,
-      cache
+      usageCache
     )
     const usage = sessionId ? sessionUsage : hostUsage
     const pending = !usage.error && !!usage.data?.some(a => a.refreshing)

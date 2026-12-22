@@ -7,6 +7,7 @@ import {
   useRef,
   useSyncExternalStore,
 } from 'react'
+import { DateTime } from 'luxon'
 import useSWR, { type KeyedMutator } from 'swr'
 import type {
   PwCodeApiError,
@@ -58,6 +59,20 @@ const READ_RETRY_MS = 5000
 // both share one cache entry.
 const PREFERENCES_INIT = {}
 
+const USAGE_POLL_MS = 60_000
+
+/** How long until a connection's usage is read again. A provider that reports it only
+ *  on responses says when it last did: the platform repeats that for five
+ *  minutes, then spends one of its requests, for one token, to ask again, so one
+ *  nothing is using is asked only every fifteen. */
+function usagePollMs(usage: Schemas['AIProviderUsage'] | undefined): number {
+  const observedAt = usage?.observedAt
+  return observedAt &&
+    DateTime.fromISO(observedAt).diffNow('minutes').minutes < -4
+    ? 15 * USAGE_POLL_MS
+    : USAGE_POLL_MS
+}
+
 export function accountApi(
   client: PwCodeClient,
   { onPreferenceError }: PwCodeAccountOptions = {}
@@ -78,6 +93,26 @@ export function accountApi(
       error,
       refresh,
     }
+  }
+
+  function useAiConnectionUsage(
+    owner: string,
+    name: string,
+    enabled: boolean,
+    organization: string
+  ): PwCodeQuery<Schemas['AIProviderUsage']> {
+    const read = enabled && !!owner && !!name && !!organization
+    return useQuery(
+      '/api/organizations/{organization}/users/{user}/ai-providers/{name}/usage',
+      read ? { params: { path: { organization, user: owner, name } } } : null,
+      {
+        dedupingInterval: 0,
+        keepPreviousData: false,
+        revalidateOnFocus: false,
+        revalidateOnMount: true,
+        refreshInterval: read ? usagePollMs : 0,
+      }
+    )
   }
 
   /** The reader's allocations, every kind, once `read`. */
@@ -312,5 +347,11 @@ export function accountApi(
     return [current(accountKey, data, fallback) as T, set]
   }
 
-  return { usePlatformModels, useAllocations, usePwCodeEnabled, usePreference }
+  return {
+    usePlatformModels,
+    useAiConnectionUsage,
+    useAllocations,
+    usePwCodeEnabled,
+    usePreference,
+  }
 }

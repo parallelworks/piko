@@ -20,7 +20,7 @@ import {
   type PwCodeMachine,
 } from './machine'
 import type { PwCodeTranslator } from './messages'
-import { runsClaude } from './models'
+import type { runsClaude } from './models'
 import { isActiveSession, type PwCodeSession } from './session'
 import { RC_SETUP, setupGuideShown } from './setupGuide'
 import type { PwCodeStartLocation, PwCodeStartMachine } from './startSession'
@@ -216,19 +216,14 @@ export function sessionLinkNotice(
   }
 }
 
-/** The commands a new session's composer offers: the directory's palette,
- *  led by the Claude Code account choice on a machine where Claude Code
- *  runs. Archiving needs a session, so it is not offered. */
+/** The directory's palette led by AI accounts. Archiving needs a session. */
 export function startCommands(
   palette: PwCodePalette | null,
-  machine: Parameters<typeof runsClaude>[0],
+  _machine: Parameters<typeof runsClaude>[0],
   t: Translate,
   canAddDirectory?: boolean
 ): PwCodeSlashCommand[] {
-  const commands = paletteOptions(
-    palette,
-    runsClaude(machine) ? t('claude.choose') : undefined
-  )
+  const commands = paletteOptions(palette, t('aiAccounts.command'))
   return folderCommands(commands, t('start.addFolderCommand'), canAddDirectory)
 }
 

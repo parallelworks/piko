@@ -41,6 +41,8 @@ export interface PwCodeSessionSettings {
   effort: BoundSetting
   allocation: BoundSetting
   account: BoundSetting
+  /** One patch so a turn waiting on a limit resumes on the chosen account. */
+  switchAccount: (model: string, claudeAccount?: string) => void
   setMode: (mode: PermissionMode) => void
   saving: boolean
 }
@@ -151,19 +153,24 @@ export function settingsApi(
         if (error) {
           setPicked(null)
           onError(error)
-          return false
+          return
         }
         onPatched()
-        return true
+        if (body.claudeAccount !== undefined) {
+          onAccountSaved?.(body.claudeAccount)
+        }
       },
-      [machine, sessionId, onError, onPatched]
+      [machine, sessionId, onError, onPatched, onAccountSaved]
     )
 
     const shownModel = pick?.model ?? model
     const shownAllocation = pick?.allocation ?? allocation
     const disabled = !live || locked || saving
 
-    const modelSetting = useBoundSetting(shownModel, disabled, next => {
+    const switchAccount = useLatest((next: string, account?: string) => {
+      if (disabled) {
+        return
+      }
       const bills = billsAllocation(next)
       const nextAllocation = bills
         ? shownAllocation ||
@@ -176,12 +183,17 @@ export function settingsApi(
           }) ||
           ''
         : ''
-      pickNext({ model: next, allocation: nextAllocation })
-      void patch({
+      const change = {
         model: next,
-        ...(nextAllocation || !bills ? { allocation: nextAllocation } : {}),
-      })
+        ...(account !== undefined && { claudeAccount: account }),
+        ...((nextAllocation || !bills) && { allocation: nextAllocation }),
+      }
+      pickNext(change)
+      void patch(change)
     })
+    const modelSetting = useBoundSetting(shownModel, disabled, next =>
+      switchAccount(next)
+    )
     const allocationSetting = useBoundSetting(
       shownAllocation,
       disabled,
@@ -245,11 +257,7 @@ export function settingsApi(
       disabled,
       next => {
         pickNext({ claudeAccount: next })
-        void patch({ claudeAccount: next }).then(saved => {
-          if (saved) {
-            onAccountSaved?.(next)
-          }
-        })
+        void patch({ claudeAccount: next })
       }
     )
     return {
@@ -257,6 +265,7 @@ export function settingsApi(
       effort: effortSetting,
       allocation: allocationSetting,
       account: accountSetting,
+      switchAccount,
       setMode,
       saving,
     }
