@@ -170,11 +170,18 @@ func TestReadCapsWords(t *testing.T) {
 		{"GIT_CONFIG_VALUE_0=$U sh -c 'mkdir -p {1..60}/{1..40}'; GIT_CONFIG_VALUE_1=$U sh -c 'mkdir -p {1..60}/{1..40}'; env -S 'true 1'", false, ""},
 		// A command env -S splits that a cap leaves unread is read nowhere else.
 		{splits.String() + "env -S 'true'", false, ""},
+		// The same for one a context gives first, which on its own leaves nothing of the command unread.
+		{"C='true 0'; " + splits.String() + `env C='true x' sh -c 'env -S "$C"'; sh -c 'C="true x"; env -S "$C"'`, false, ""},
 		{`env A=1 sh -c 'sh -c "true $A"'; ` + splits.String(), false, ""},
 		// A cap on what piko reads a command further for doesn't hide the reason its own reading gives.
 		{strings.ReplaceAll(splits.String(), "true", "git log") + "env -S 'git log'; " + own, false, ownReason},
 		{"env GIT_DIR=a env GIT_DIR=b env GIT_DIR=c env GIT_DIR=d env GIT_DIR=e env GIT_DIR=f nice git status; " + own, true, ownReason},
 		{"env A=1 env A=2 env A=3 env A=4 env A=5 env A=6 nice sh -c 'echo $A; git status'; " + own, true, ownReason},
+		// As many values as piko reads a script with, one of them the value held before too, and one more.
+		{"export A=1; env A=1 B=1 nice find . A=2 B=2 -exec sh -c 'echo $A$B; git status' \\;", true, ""},
+		{"env A=1 find . -name sh A=2 B=1 B=2 -exec sh -c 'echo $A$B; git status' \\;", true, "it runs one script in more places than piko reads"},
+		// A script moved in more ways than piko reads it in.
+		{"env -C a sh -c 'git status'; env -C a bash -c 'git status'; env -C a zsh -c 'git status'; env -C a dash -c 'git status'; env -C a ksh -c 'git status'", true, "it runs one script in more places than piko reads"},
 		{computed.String() + own, true, ownReason},
 	} {
 		got := Read(c.command, wd, nil)
@@ -398,7 +405,7 @@ func TestReadCapsGitPaths(t *testing.T) {
 	}
 }
 
-// A repository's config is read once for all the git calls that find it, and streamed, so 200 git calls in a repository with a 4 MiB config cost a few times what one does, and none of the config stays in memory.
+// A repository's config is read once for the 200 git calls that find it, and streamed, so none of its 4 MiB stays in memory. A reading counts against maxCommandConfigBytes, and allocates a buffer, so reading it for each call shows in one or the other.
 func TestReadLongConfigIsBounded(t *testing.T) {
 	isolate(t)
 	wd := fspath.Canonicalize(t.TempDir())
@@ -407,10 +414,8 @@ func TestReadLongConfigIsBounded(t *testing.T) {
 	for i := 0; config.Len() < 4<<20; i++ {
 		fmt.Fprintf(&config, "[branch \"feature/%08d-xxxxxxxxxx\"]\n\tremote = origin\n\tmerge = refs/heads/feature/%08d\n", i, i)
 	}
-	config.WriteString("[core]\n\tworktree = " + wd + "/tree\n")
-	if err := os.WriteFile(filepath.Join(wd, "r", ".git", "config"), []byte(config.String()), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	short := "[core]\n\tworktree = " + wd + "/tree\n"
+	config.WriteString(short)
 	var calls strings.Builder
 	for i := range 200 {
 		if err := os.MkdirAll(filepath.Join(wd, "r", strconv.Itoa(i)), 0o755); err != nil {
@@ -418,15 +423,45 @@ func TestReadLongConfigIsBounded(t *testing.T) {
 		}
 		fmt.Fprintf(&calls, "git -C r/%d status; ", i)
 	}
-	// Reading the config for each call would read it 32 times before maxCommandConfigBytes stops it, at about 30 times what one call costs.
 	var read Reading
-	alloc := boundCost(t, "200 git calls in a repository with a 4 MiB config", 10, func() { Read("git -C r/0 status", wd, nil) }, func() { read = Read(calls.String(), wd, nil) })
-	// The calls take about 5 MiB, to which holding the config would add another 4.
+	readWith := func(config string) uint64 {
+		if err := os.WriteFile(filepath.Join(wd, "r", ".git", "config"), []byte(config), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return allocated(func() { read = Read(calls.String(), wd, nil) })
+	}
+	base := readWith(short)
+	alloc := readWith(config.String())
+	// Holding the config would add its 4 MiB to what the calls take with a short one, however long the temporary directory's path makes that.
+	if alloc > base+2<<20 {
+		t.Errorf("200 git calls in a repository with a 4 MiB config allocated %d KiB, and %d KiB with a short one", alloc>>10, base>>10)
+	}
+	// The buffers of a reading for each call would add about 12 MiB to the 4 to 7 they take, with either config.
 	if alloc > 8<<20 {
 		t.Errorf("200 git calls in a repository with a 4 MiB config allocated %d MiB", alloc>>20)
 	}
 	if read.Opaque != "" || !slices.Contains(read.GitDirs, filepath.Join(wd, "tree")) {
 		t.Errorf("opaque %q, git dirs %q; want %s among them", read.Opaque, read.GitDirs, filepath.Join(wd, "tree"))
+	}
+	// The configs of a and b leave room for r's once, and then for none, not even c's one byte.
+	left := int64(maxCommandConfigBytes - config.Len())
+	for name, size := range map[string]int64{"a": left / 2, "b": left - left/2, "c": 1} {
+		gitRepository(t, filepath.Join(wd, name, ".git"))
+		file := filepath.Join(wd, name, ".git", "config")
+		if err := os.WriteFile(file, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Truncate(file, size); err != nil {
+			t.Fatal(err)
+		}
+	}
+	full := "git -C a status; git -C b status; " + calls.String()
+	if got := Read(full, wd, nil); got.Opaque != "" {
+		t.Errorf("200 git calls with room to read their config once: opaque %q", got.Opaque)
+	}
+	want := "reading " + filepath.Join(wd, "c", ".git", "config") + " takes piko past the config it reads for one command"
+	if got := Read(full+"git -C c status", wd, nil); got.Opaque != want {
+		t.Errorf("a config past the room they leave: opaque %q, want %q", got.Opaque, want)
 	}
 }
 
@@ -898,6 +933,11 @@ func TestReadScriptsTakeTheirCallsVariables(t *testing.T) {
 		{"nice find . -name sh -exec env GIT_DIR=x sh -c 'git status' \\;", []string{at("x")}},
 		// find doesn't pass a later NAME=value on, and env does, so a variable given again is read with each value, the one held before the call included.
 		{"env GIT_DIR=x find . GIT_DIR=y -exec sh -c 'git status' \\;", []string{at("x"), at("y")}},
+		{"env GIT_DIR=x find . GIT_DIR=y -exec env -S 'git status' \\;", []string{at("x"), at("y")}},
+		// The value held before says nothing of a variable the call's prefix gives one.
+		{"export GIT_DIR=a; GIT_DIR=x nice find . GIT_DIR=y -exec sh -c 'git status' \\;; GIT_DIR=b", []string{at("b"), at("x"), at("y")}},
+		// None of the words may reach the script but those of the env that runs it.
+		{"export GIT_DIR=a; env GIT_INDEX_FILE=i arch env GIT_DIR=y sh -c 'git status'; GIT_DIR=b", []string{at("b"), at("i"), at("y")}},
 		{"env GIT_DIR=x sudo GIT_DIR=y sh -c 'git status'", []string{at("x"), at("y")}},
 		// A command's name can look like a variable's word, and its folder's file like env.
 		{"'A=x/env' GIT_DIR=x sh -c 'git status'; 'A=x/env' B=1 git -C sub status", []string{at("sub"), at("x")}},
@@ -911,6 +951,9 @@ func TestReadScriptsTakeTheirCallsVariables(t *testing.T) {
 		{"env D=sub find . D=x -exec sh -c 'git -C \"$D\" status' \\;", []string{wd, at("sub"), at("x")}},
 		{"export D=sub; env E=z find . D=x -exec sh -c 'git -C \"$D/$E\" status' \\;", []string{at("sub"), at("sub", "z"), at("x", "z")}},
 		{"env D=sub S='git -C $D status' find . D=x -exec sh -c 'eval \"$S\"' \\;", []string{at("sub"), at("x")}},
+		{"export S='git -C \"$D\" status'; env D=sub find . D=x -exec sh -c 'eval \"$S\"' \\;", []string{wd, at("sub"), at("x")}},
+		// watch hands its words to a shell as a line, whose own variables that shell expands before the env in it gives one another value.
+		{"export D=sub; nice watch env D=x sh -c '\"git -C $D status\"'; D=y", []string{at("sub"), at("x"), at("y")}},
 		{"env GIT_INDEX_FILE=i find . GIT_INDEX_FILE=k -exec git status \\;", []string{at("i"), at("k")}},
 		{"export GIT_INDEX_FILE=i; exec -a GIT_INDEX_FILE=k nice git status", []string{at("i"), at("k")}},
 		{"env GIT_INDEX_FILE=i sh -c 'xargs -n 1 sudo -p GIT_INDEX_FILE=k git status'", []string{at("i"), at("k")}},
