@@ -2,6 +2,7 @@ package permissions
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -82,12 +83,37 @@ func TestDeniesBashReadsEverySimpleCommand(t *testing.T) {
 		"watch 'cd x && rm y'",
 		"env -S'rm y'",
 		"env --split-string='rm y'",
+		"env -S 'rm y'",
+		"env -iS 'rm y'",
+		"env --split-string 'rm y'",
+		"env --sp='rm y'",
+		"env -u X --s 'rm y'",
+		"env -S 'sh -c' 'x && rm y'",
+		"env -S 'arch env' -S'sh -c '\\''x && rm y'\\'''",
 		"alias r='rm y'",
 		"mapfile -C 'rm y' -c 1 lines <<< x",
 	} {
 		if _, ok := d.Denies("Bash", bashArgs(command)); !ok {
 			t.Errorf("%q was not denied", command)
 		}
+	}
+}
+
+// The commands env -S splits are read after the scripts a command hands a shell, and take none of their places among the texts piko reads.
+func TestReadingsPutEnvSplitCommandsLast(t *testing.T) {
+	var splits strings.Builder
+	for i := range maxCommandSources {
+		fmt.Fprintf(&splits, "env -S 'true %d'; ", i)
+	}
+	if readings, _ := CommandReadings(splits.String() + "sh -c 'x && rm y'"); !slices.Contains(readings, "rm y") {
+		t.Errorf("a script after %d env -S strings: readings %q, want rm y among them", maxCommandSources, readings)
+	}
+	if readings, complete := CommandReadings("env -S 'true 0'"); !complete {
+		t.Errorf("one env -S string: readings %q, incomplete", readings)
+	}
+	// One past the texts piko reads leaves the reading incomplete, which refuses the command.
+	if reason, ok := denyRules("Bash(rm:*)").Denies("Bash", bashArgs(splits.String()+"env -S 'nice -n 5 rm y'")); !ok || !strings.HasSuffix(reason, "it is too long to check against the deny rules.") {
+		t.Errorf("rm y in the last of %d env -S strings: %q, %v; want it refused as too long to check", maxCommandSources+1, reason, ok)
 	}
 }
 
@@ -180,6 +206,11 @@ func TestUncheckedNamesTheRulesAnUnreadPartCouldMatch(t *testing.T) {
 		"zsh -c 'echo *(e:x:)'":                           both,
 		"parallel echo ::: a":                             both,
 		"ssh $HOST ls":                                    both,
+		`env -S 'rm\_y'`:                                  both,
+		`env -S'git\_push'`:                               both,
+		`env A=1 env -S'rm\_y'`:                           both,
+		`sudo env -S'rm\_-r y'`:                           both,
+		"env -S 'x\nrm y'":                                both,
 		"alias g=git":                                     push,
 		"PS4='$(git push origin main)'; set -x; :":        push,
 		"let 'a[$(rm y)]=1'":                              rm,
@@ -191,6 +222,7 @@ func TestUncheckedNamesTheRulesAnUnreadPartCouldMatch(t *testing.T) {
 		"ls | xargs -I{} mv {} d/":                        "",
 		`find . -type f -exec sh -c 'wc -l "$1"' _ {} \;`: "",
 		"ssh host ls -la":                                 "",
+		"env FOO=1 git log -S 'rm y'":                     "",
 		"$X push":                                         both,
 		`"$(echo git)" push`:                              both,
 		`eval "$CMD"`:                                     both,
@@ -391,6 +423,33 @@ func TestBlocks(t *testing.T) {
 		r, ok := d.Blocks(allow)
 		if ok != (want != "") || r.Raw != want {
 			t.Errorf("Blocks(%q) = %q, %v; want %q", allow, r.Raw, ok, want)
+		}
+	}
+}
+
+// XargsFills reads --replace abbreviated as getopt_long does, to any prefix only it starts with.
+func TestXargsFillsReadsAbbreviatedReplace(t *testing.T) {
+	for _, c := range []struct {
+		args  []string
+		fills []string
+		start int
+	}{
+		{[]string{"--replace", "git", "-C", "{}"}, []string{"{}"}, 1},
+		{[]string{"--repl", "git"}, []string{"{}"}, 1},
+		{[]string{"--rep=%", "git"}, []string{"%"}, 1},
+		{[]string{"-I%", "git"}, []string{"%"}, 1},
+		{[]string{"--max-a", "2", "git"}, []string{}, 2},
+		{[]string{"-0", "git", "add"}, []string{}, 1},
+		// -e, -i and -l take a value only attached.
+		{[]string{"-l1", "git", "log"}, []string{}, 1},
+		{[]string{"-l", "git", "log"}, []string{}, 1},
+		{[]string{"-i%", "git", "add", "%"}, []string{"%"}, 1},
+		{[]string{"-i", "git", "add", "{}"}, []string{"{}"}, 1},
+		{[]string{"-e", "git", "log"}, []string{}, 1},
+	} {
+		fills, _, start := XargsFills(c.args)
+		if !slices.Equal(fills, c.fills) || start != c.start {
+			t.Errorf("XargsFills(%q) = %q, %d; want %q, %d", c.args, fills, start, c.fills, c.start)
 		}
 	}
 }

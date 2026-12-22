@@ -107,6 +107,12 @@ func (iso *worktreeIsolation) refuseShell(command string, overrides map[string]s
 	if read.UnknownDir {
 		return fmt.Sprintf("the command changes to a directory piko can't read before it runs, which could be the main checkout this session left for the worktree at %s. Set workdir instead.", iso.root)
 	}
+	if at := slices.IndexFunc(read.GitCalls, func(c shellscan.GitCall) bool { return c.MovedBy != "" }); at >= 0 {
+		return fmt.Sprintf("%s, so git could run in the main checkout this session left for the worktree at %s. Set workdir instead, and give git its options directly.", read.GitCalls[at].MovedBy, iso.root)
+	}
+	if slices.ContainsFunc(read.GitCalls, func(c shellscan.GitCall) bool { return c.ShellAlias }) {
+		return fmt.Sprintf("git's subcommand is, or may be, an alias the command defines, and an alias the command defines runs a shell command or has text only known as it runs. git runs that from its working tree's root and piko doesn't read it, so it could point git at the main checkout this session left for the worktree at %s. Run the aliases' commands directly instead.", iso.root)
+	}
 	return ""
 }
 

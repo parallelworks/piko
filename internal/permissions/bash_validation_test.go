@@ -414,6 +414,7 @@ func TestBashRiskCategories(t *testing.T) {
 		{"bash -c 'rm -rf build'", BashRiskDestructive},
 		{"xargs rm -rf < list.txt", BashRiskDestructive},
 		{"git -C sub reset --hard", BashRiskDestructive},
+		{"git --attr-source HEAD reset --hard", BashRiskDestructive},
 		{"git clean -fdx", BashRiskDestructive},
 		{"git checkout -- .", BashRiskDestructive},
 		{"git restore .", BashRiskDestructive},

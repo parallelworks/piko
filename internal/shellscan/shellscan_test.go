@@ -1,6 +1,7 @@
 package shellscan
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"os"
@@ -71,6 +72,26 @@ func TestReadCapsWords(t *testing.T) {
 	for i := range maxSourceContexts {
 		fmt.Fprintf(&contexts, "A%d=1 sh -c 'git status'; ", i)
 	}
+	var splits, computed strings.Builder
+	for i := range maxShellSources {
+		fmt.Fprintf(&splits, "env -S 'true %d'; ", i)
+	}
+	for i := range maxSourceContexts + 1 {
+		fmt.Fprintf(&computed, "GIT_CONFIG_KEY_%d=''; ", i)
+	}
+	for i := range maxSourceContexts + 1 {
+		fmt.Fprintf(&computed, "GIT_CONFIG_KEY_%d=$U sh -c 'git status'; ", i)
+	}
+	const own, ownReason = `git -C "$(pwd)" log`, "an option git reads before its subcommand is only known when the command runs"
+	// Reading many in four contexts takes more than MaxGlobEntries, and as a command's own array and words less.
+	if err := os.Mkdir(filepath.Join(wd, "many"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := range MaxGlobEntries / 6 {
+		if err := os.WriteFile(filepath.Join(wd, "many", fmt.Sprintf("f%d", i)), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	x := "x=" + strings.Repeat("a", maxVarBytes) + "; "
 	word := strings.Repeat("$x", MaxWordParams)
 	// padded spends the command's own budget on prefix assignments of calls that aren't git.
@@ -105,6 +126,8 @@ func TestReadCapsWords(t *testing.T) {
 		{"echo " + strings.Repeat("$HOME", MaxWordParams), true, ""},
 		{"echo " + strings.Repeat("$HOME", MaxWordParams+1), false, ""},
 		{`git -C "$(pwd)" log`, true, "an option git reads before its subcommand is only known when the command runs"},
+		{`GIT_CONFIG_VALUE_0=${y:=..} git -C $y log`, true, "an option git reads before its subcommand is only known when the command runs"},
+		{`env -S 'x\_y'; git -C "$(pwd)" log`, true, "an option git reads before its subcommand is only known when the command runs"},
 		// Words past maxPathFields, or past maxExpandedBytes, stop the reading.
 		{"a={1..5000}; git -C .. status", false, "it is longer than piko reads"},
 		{"a={1..5000}; ls ..", false, ""},
@@ -123,11 +146,36 @@ func TestReadCapsWords(t *testing.T) {
 		{strings.ReplaceAll(contexts.String(), "git status", "cd ../.. && make") + "B=1 sh -c 'cd ../.. && make'", true, "it runs one script in more places than piko reads"},
 		{strings.ReplaceAll(contexts.String(), "git status", "ls") + "B=1 sh -c 'ls'", true, ""},
 		{"mkdir -p a b c d e && cd a && sh -c 'make'; cd ../b && sh -c 'make'; cd ../c && sh -c 'make'; cd ../d && sh -c 'make'; cd ../e && sh -c 'make'; cd .. && git status", true, ""},
+		// The same for scripts found only reading another in a context: one that runs itself in one directory after another, and one run in five contexts.
+		{`D=.; X='git -C "$D" status; D="$D/a" sh -c "$X"'; D=a sh -c "$X"`, true, "it hands shells more scripts than the 16 piko reads"},
+		{`env A=1 sh -c 'B=1 sh -c "${A:+git status}"; B=2 sh -c "${A:+git status}"; B=3 sh -c "${A:+git status}"; B=4 sh -c "${A:+git status}"; B=5 sh -c "${A:+git status}"'`, true, "it runs one script in more places than piko reads"},
+		// What contexts expand to counts against no reading of the command's own.
+		{"env A=1 sh -c 'true {1..1500}'; env A=2 sh -c 'true {1..1500}'; sh -c 'echo {1..1500}'", true, ""},
+		{"env A=1 sh -c 'a=(many/z*)'; env A=2 sh -c 'a=(many/z*)'; env A=3 sh -c 'a=(many/z*)'; env A=4 sh -c 'a=(many/z*)'; sh -c 'ls many/z*'", true, ""},
+		{x + "s=': " + strings.Repeat(word+" ", 5) + `'; env A=1 sh -c "$s"; env A=2 sh -c "$s"; env A=3 sh -c "$s"; sh -c ': ` + strings.Repeat(word+" ", 26) + "'", true, ""},
+		// Nor do the words of one env -S command against another's.
+		{strings.Repeat("env -S 'true >$n"+strings.Repeat("{,}", 11)+"'; ", 2) + strings.Repeat("env -S 'nice true >$n"+strings.Repeat("{,}", 11)+"'; ", 2), true, ""},
 		// Contexts past what their readings may expand to, all together.
 		{spending("git status"), false, "its scripts expand to more than piko reads where they run"},
 		{spending("true"), false, ""},
 		{spendingCalls("git status"), true, "its scripts expand to more than piko reads where they run"},
 		{spendingCalls("true"), true, ""},
+		// A script read again to say which of its variables are only known as it runs spends a budget of its own the second time.
+		{fmt.Sprintf("GIT_CONFIG_VALUE_0=$U sh -c 'git add {1..%d}'", maxPathFields/2+100), true, ""},
+		{fmt.Sprintf("GIT_CONFIG_VALUE_0=$U sh -c 'git add {1..%d}'", maxPathFields+100), false, "piko can't expand all of its words"},
+		{x + "GIT_CONFIG_VALUE_0=$U sh -c ': " + strings.Repeat(word+" ", maxContextBytes/2/(MaxWordParams*maxVarBytes)+1) + "; git status'", true, ""},
+		{"env A=1 sh -c 'a=(many/z*)'; env A=2 sh -c 'a=(many/z*)'; env A=3 sh -c 'a=(many/z*)'; env A=4 sh -c 'a=(many/z*)'; env -S 'ls many/z*'", true, ""},
+		// That budget is one for all of them, however many env -S strings are inside one another.
+		{`B='mkdir -p {1..60}/{1..40}; git status'; Y='A=2 sh -c "$B"'; Z='sh -c "$Y"'; X='A=1 sh -c "$B"; env -S "$Z"'; env -S 'sh -c "$X"'`, true, "its scripts expand to more than piko reads where they run"},
+		{"GIT_CONFIG_VALUE_0=$U sh -c 'mkdir -p {1..60}/{1..40}'; GIT_CONFIG_VALUE_1=$U sh -c 'mkdir -p {1..60}/{1..40}'; env -S 'true 1'", false, ""},
+		// A command env -S splits that a cap leaves unread is read nowhere else.
+		{splits.String() + "env -S 'true'", false, ""},
+		{`env A=1 sh -c 'sh -c "true $A"'; ` + splits.String(), false, ""},
+		// A cap on what piko reads a command further for doesn't hide the reason its own reading gives.
+		{strings.ReplaceAll(splits.String(), "true", "git log") + "env -S 'git log'; " + own, false, ownReason},
+		{"env GIT_DIR=a env GIT_DIR=b env GIT_DIR=c env GIT_DIR=d env GIT_DIR=e env GIT_DIR=f nice git status; " + own, true, ownReason},
+		{"env A=1 env A=2 env A=3 env A=4 env A=5 env A=6 nice sh -c 'echo $A; git status'; " + own, true, ownReason},
+		{computed.String() + own, true, ownReason},
 	} {
 		got := Read(c.command, wd, nil)
 		if got.Complete != c.complete || got.Opaque != c.opaque {
@@ -318,6 +366,10 @@ func TestReadCapsGitPaths(t *testing.T) {
 		return b.String()
 	}
 	within := maxWalkedParts / (strings.Count(climb, "/") + 1)
+	var others strings.Builder
+	for i := range within {
+		fmt.Fprintf(&others, "env GIT_DIR=%so%d env GIT_DIR=. nice git status; ", climb, i)
+	}
 	for _, c := range []struct{ command, opaque string }{
 		{"GIT_INDEX_FILE=" + long + " git status", "a path it points git at is longer than piko reads"},
 		{"git -C " + long + " status", "a path it points git at is longer than piko reads"},
@@ -328,6 +380,13 @@ func TestReadCapsGitPaths(t *testing.T) {
 		{calls(0, within+1), "the paths it points git at are longer than piko reads"},
 		// A path followed once is read again for free.
 		{calls(0, within) + calls(0, within), ""},
+		// Each other value a call may give GIT_DIR counts apart.
+		{others.String() + calls(0, within), ""},
+		{strings.ReplaceAll(others.String(), "o", "") + calls(0, within+1), "the paths it points git at are longer than piko reads"},
+		// So does git run by watch, or past an option's value named git.
+		{strings.ReplaceAll(calls(0, within), " git", " watch git") + calls(within, 2*within), ""},
+		{strings.ReplaceAll(strings.ReplaceAll(calls(0, within), "GIT_INDEX_FILE", "sudo -u git env GIT_INDEX_FILE"), "nice ", "") + calls(within, 2*within), ""},
+		{others.String() + "env GIT_DIR=" + climb + "x env GIT_DIR=. nice git status", "the paths it points git at are longer than piko reads"},
 	} {
 		if got := Read(c.command, wd, nil); got.Opaque != c.opaque {
 			t.Errorf("Read(%.60q): opaque %q, want %q", c.command, got.Opaque, c.opaque)
@@ -399,6 +458,12 @@ func TestReadLongConfigs(t *testing.T) {
 	}
 	if got := Read("git status", wd, nil); got.Opaque != "" {
 		t.Errorf("a git call that doesn't use either repository: opaque %q", got.Opaque)
+	}
+	if got := Read(`env -S 'x\_y'; git -C h status`, wd, nil); got.Opaque != huge+" is longer than piko reads" || !got.UnreadConfig {
+		t.Errorf("a long config after an env -S string piko can't read: opaque %q, unread config %v", got.Opaque, got.UnreadConfig)
+	}
+	if got := Read(`env GIT_DIR=h/.git env GIT_DIR=. nice git status; git -C "$(pwd)" log`, wd, nil); got.Opaque != "an option git reads before its subcommand is only known when the command runs" || got.UnreadConfig {
+		t.Errorf("a long config another value of GIT_DIR names, before an option only known as the command runs: opaque %q, unread config %v", got.Opaque, got.UnreadConfig)
 	}
 }
 
@@ -477,12 +542,14 @@ func TestReadGitCalls(t *testing.T) {
 		{"git init repo", map[string]string{"GIT_COMMON_DIR": common, "GIT_INDEX_FILE": "idx", "GIT_TEMPLATE_DIR": template}, GitCall{CommonDirs: []string{common}, IndexFile: "idx", Config: []string{"init.templatedir=" + template}, Cwd: wd, Sub: "init", Args: []string{"repo"}}, []string{common, at("idx")}},
 		{"git status", map[string]string{"GIT_DIR": ".g", "GIT_WORK_TREE": "tree"}, GitCall{GitDir: at(".g"), WorkTree: at("tree"), Cwd: wd, Sub: "status"}, []string{at(".g"), at("tree")}},
 		{"git -c core.pager=cat log", nil, GitCall{Config: []string{"core.pager=cat"}, Cwd: wd, Sub: "log"}, []string{}},
+		{"git --attr-source HEAD -C sub status", nil, GitCall{Dir: at("sub"), Cwd: at("sub"), Sub: "status"}, []string{at("sub")}},
+		{"git --config-env core.pager=P log", nil, GitCall{Config: []string{"core.pager=P"}, Cwd: wd, Sub: "log"}, []string{}},
 		{"cd sub && git status", nil, GitCall{Cwd: at("sub"), Sub: "status"}, nil},
 		{`git config core.fsmonitor "$V"`, nil, GitCall{Computed: true, Cwd: wd, Sub: "config", Args: []string{"core.fsmonitor", "x"}}, nil},
 		{"env GIT_DIR=.g git status", nil, GitCall{GitDir: at(".g"), Cwd: wd, Sub: "status"}, []string{at(".g")}},
 		{"nice -n 5 git status", nil, GitCall{Cwd: wd, Sub: "status"}, nil},
 		{"xargs git log", nil, GitCall{Unknown: true, Cwd: wd, Sub: "log"}, nil},
-		{"sudo -D sub git status", nil, GitCall{Unknown: true, Cwd: wd, Sub: "status"}, nil},
+		{"sudo -D sub git status", nil, GitCall{Unknown: true, MovedBy: "sudo -D runs git in another directory", Cwd: wd, Sub: "status"}, nil},
 	} {
 		read := Read(c.command, wd, c.overrides)
 		if len(read.GitCalls) != 1 || !sameCall(read.GitCalls[0], c.want) {
@@ -490,6 +557,311 @@ func TestReadGitCalls(t *testing.T) {
 		}
 		if c.dirs != nil && !slices.Equal(read.GitDirs, c.dirs) {
 			t.Errorf("Read(%q) git dirs %q, want %q", c.command, read.GitDirs, c.dirs)
+		}
+	}
+}
+
+// A wrapper runs git at its command's place, past its own options, their values and the words it takes first. MovedBy says which wrapper word runs git, or the command git is an argument of, elsewhere, which option piko can't read, and which xargs option puts what it reads before git's subcommand or gives git none. A git call is still read wherever a wrapper's later word is git, with Unknown as before.
+func TestReadWrappersMoveGit(t *testing.T) {
+	isolate(t)
+	wd := t.TempDir()
+	moves := func(word string) string { return word + " runs git in another directory" }
+	unknown := func(wrapper, option string) string {
+		return "piko doesn't know " + wrapper + "'s option " + option + ", which may set where its command runs"
+	}
+	fills := func(option, fill string) string {
+		return "xargs " + option + " puts what it reads in place of " + fill + " before git's subcommand"
+	}
+	const noSubcommand = "xargs gives git its subcommand from its input, with any option before it, such as -C"
+	for _, c := range []struct {
+		command string
+		calls   int
+		movedBy string
+	}{
+		{"env -C sub git status", 1, moves("env -C")},
+		{"env -Csub git status", 1, moves("env -C")},
+		{"env -iC sub git status", 1, moves("env -C")},
+		{"env --ch=sub git status", 1, moves("env --chdir")},
+		{"sudo -D sub git status", 1, moves("sudo -D")},
+		{"sudo -R / git status", 1, moves("sudo -R")},
+		{"sudo --chroot=/srv git status", 1, moves("sudo --chroot")},
+		{"nice sudo -D sub git status", 1, moves("sudo -D")},
+		{"xargs git", 1, noSubcommand},
+		{"xargs git -C", 1, noSubcommand},
+		{"xargs -I{} git -C {} status", 1, fills("-I", "{}")},
+		{"xargs -0I% git % status", 1, fills("-I", "%")},
+		{"xargs --repl git -C {} status", 1, fills("--replace", "{}")},
+		{"xargs --rep=% git -C % status", 1, fills("--replace", "%")},
+		{"xargs -I{} env GIT_DIR={} git status", 1, fills("-I", "{}")},
+		{"xargs -J % git -C % status", 1, fills("-J", "%")},
+		{"sudo --frobnicate git status", 1, unknown("sudo", "--frobnicate")},
+		{"sudo -iZ git status", 1, unknown("sudo", "-Z")},
+		{"nice -Z git status", 1, unknown("nice", "-Z")},
+		{"xargs -I{} git add {}", 1, ""},
+		{"xargs git log", 1, ""},
+		{"xargs -0 git update-index --assume-unchanged", 1, ""},
+		{"chrt -R 10 git status", 1, ""},
+		{"chrt --sched-runtime 5 10 git status", 1, ""},
+		{"sudo -C 3 git status", 1, ""},
+		{"sudo -u x git status", 1, ""},
+		{"sudo -c cls git status", 1, ""},
+		{"sudo -a type git status", 1, ""},
+		{"doas -a style git status", 1, ""},
+		{"watch -C git status", 1, ""},
+		{"watch -s x git status", 1, ""},
+		{"watch --shotsdir x git status", 1, ""},
+		{"timeout 60 git fetch", 1, ""},
+		{"env -u HOME git status", 1, ""},
+		// The words after env -S's string follow what it splits into: a command's arguments, or env's options.
+		{"env -S 'git log' --oneline", 1, ""},
+		{"env --split-string 'git log' --oneline", 1, ""},
+		{"env -S 'git log' -C x", 1, ""},
+		{"env -S '-u X' -C sub git status", 2, moves("env -C")},
+		{"nice -n 5 git status", 1, ""},
+		// Options that take an optional value attached, and options of each wrapper's GNU, util-linux, procps or BSD version.
+		{"xargs -l1 git log -1 --", 1, ""},
+		{"xargs -i% git add %", 1, ""},
+		{"xargs -i git add {}", 1, ""},
+		{"xargs -e git log", 1, ""},
+		{"xargs -i% git -C % status", 1, fills("-i", "%")},
+		{"/usr/bin/time -l git status", 1, ""},
+		{"/usr/bin/time -al git status", 1, ""},
+		{"command time -h -o out git status", 1, ""},
+		{"timeout -f 30 git fetch", 1, ""},
+		{"timeout -p 30 git fetch", 1, ""},
+		{"flock --fcntl /tmp/l git status", 1, ""},
+		{"nice --5 git log", 1, ""},
+		{"nice -+5 git log", 1, ""},
+		{"nice -5 git log", 1, ""},
+		{"nice --x git log", 1, unknown("nice", "--x")},
+		{"watch -dpermanent git status", 1, ""},
+		{"chrt -e 0 git status", 1, ""},
+		// git named as another program's argument: still a git call, as before, though nothing moves it.
+		{"nice rg git src", 1, ""},
+		{"git ls-files | xargs grep -l git", 2, ""},
+		{"sudo -u git ls", 1, ""},
+		{"time echo git", 0, ""},
+		// A wrapper that moves its command, or has an option piko can't read, with git among that command's arguments: the command may run git.
+		{"env -C a/b/c grep -rn git .", 1, "env -C runs grep in another directory, with git among its arguments"},
+		{"sudo --frobnicate rg git", 1, unknown("sudo", "--frobnicate")},
+		// A script a wrapper runs elsewhere, or whose text or variables hold the string xargs replaces.
+		{"env -C sub sh -c 'git status'", 2, "env -C runs sh in another directory"},
+		{"env -u sh -C sub sh -c 'git status'", 2, "env -C runs sh in another directory"},
+		{"env -u bash --chdir=sub bash -c 'git status'", 2, "env --chdir runs bash in another directory"},
+		{"ls | xargs -I{} sh -c 'git -C {} status'", 2, "xargs -I puts what it reads in place of {} in a script it runs, or in that script's variables"},
+		{"xargs -I{} env GIT_DIR={} sh -c 'git status'", 3, "xargs -I puts what it reads in place of {} in a script it runs, or in that script's variables"},
+		{"ls | xargs sh -c 'git add \"$@\"' _", 1, ""},
+		{"export GIT_CONFIG_VALUE_0=$U; sh -c 'git status'; env -C sub sh -c 'git status'", 3, "env -C runs sh in another directory"},
+		{`env -S 'sh -c "git status"'; env -C sub -S 'true'`, 1, ""},
+	} {
+		read := Read(c.command, wd, nil)
+		movedBy := ""
+		for _, call := range read.GitCalls {
+			movedBy = cmp.Or(movedBy, call.MovedBy)
+		}
+		if len(read.GitCalls) != c.calls || movedBy != c.movedBy {
+			t.Errorf("Read(%q): %d git calls moved by %q, want %d moved by %q", c.command, len(read.GitCalls), movedBy, c.calls, c.movedBy)
+		}
+	}
+}
+
+// git is read where a wrapper runs its command, past an option's value named git, as well as at the first word named git.
+func TestReadGitWhereAWrapperRunsIt(t *testing.T) {
+	isolate(t)
+	wd := fspath.Canonicalize(t.TempDir())
+	sub := filepath.Join(wd, "sub")
+	for _, c := range []struct {
+		command string
+		calls   int
+		dirs    []string
+	}{
+		{"sudo -u git git -C sub status", 2, []string{sub}},
+		{"sudo -g git git -C sub status", 2, []string{sub}},
+		{"doas -u git git -C sub status", 2, []string{sub}},
+		{"env -u git git -C sub status", 2, []string{sub}},
+		{"sudo -u git git status", 2, nil},
+		{"sudo -u git ls", 1, nil},
+	} {
+		read := Read(c.command, wd, nil)
+		if len(read.GitCalls) != c.calls || !slices.Equal(read.GitDirs, c.dirs) {
+			t.Errorf("Read(%q): %d git calls pointed at %q, want %d pointed at %q", c.command, len(read.GitCalls), read.GitDirs, c.calls, c.dirs)
+		}
+	}
+}
+
+// The paths an env -S string and the words after it name are read as a command's are.
+func TestReadNamesThePathsAnEnvSplitStringNames(t *testing.T) {
+	isolate(t)
+	wd := t.TempDir()
+	for _, command := range []string{"env -S 'cat sub/x'", "env -S'cat sub/x'", "env -S 'nice env' -S 'cat sub/x'", "env -S 'sh -c' 'cat sub/x'"} {
+		if read := Read(command, wd, nil); !slices.Contains(read.Named, "sub/x") || !read.Complete {
+			t.Errorf("Read(%q) names %q, complete %v; want sub/x among them", command, read.Named, read.Complete)
+		}
+	}
+}
+
+// A backslash in env -S's string, which GNU and BSD env read as a sequence of their own, such as \_ between words, or a line break, which they read as a space, leaves the command opaque; a -S after env's command is that command's own, which env doesn't split.
+func TestReadEnvSplitStringEnvReadsOtherwise(t *testing.T) {
+	isolate(t)
+	wd := t.TempDir()
+	for command, opaque := range map[string]bool{
+		`env -S 'git\_-C\_sub\_status'`: true,
+		`env -iS'git\_status'`:          true,
+		`env --split-string 'a\tb'`:     true,
+		"env -S 'git -C sub status'":    false,
+		`env FOO=1 git log -S 'a\_b'`:   false,
+		`env -u X git grep -S 'a\_b'`:   false,
+		`env FOO=1 git log -S'a\_b'`:    false,
+		// An env another wrapper, or a command piko doesn't list, runs.
+		`env FOO=1 env -S'git\_-C\_sub\_status'`:   true,
+		`sudo env -S'git\_-C sub status'`:          true,
+		`flock f env -S 'git\_-C sub status'`:      true,
+		`flock f -c "env -S 'git\_-C sub status'"`: true,
+		`nice arch env -S 'git\_status'`:           true,
+		// env takes each of these between words, where bash ends the command or reads on.
+		"env -S 'git\n-C sub status'": true,
+		"env -S 'git\v-C sub status'": true,
+		"env -S 'git\f-C sub status'": true,
+		"env -S 'git\r-C sub status'": true,
+		"env -S 'git\t-C sub status'": false,
+		"env FOO=1 git log -S'a\nb'":  false,
+	} {
+		if got := Read(command, wd, nil).Opaque != ""; got != opaque {
+			t.Errorf("Read(%q) opaque %v, want %v", command, got, opaque)
+		}
+	}
+}
+
+// ShellAlias is set when the subcommand is, or may be, an alias the command defines, while one it defines runs a shell command or has its text in a variable: -c, --config-env, GIT_CONFIG_PARAMETERS matched by key, and GIT_CONFIG_KEY_n with a VALUE_n that starts with ! or is only known as the command runs.
+func TestReadShellAliases(t *testing.T) {
+	isolate(t)
+	wd := t.TempDir()
+	for _, c := range []struct {
+		command   string
+		overrides map[string]string
+		shell     bool
+	}{
+		{"git -c alias.z='!true' Z", nil, true},
+		{"git --config-env=alias.z=CMD z", nil, true},
+		{"git --config-env alias.z=CMD z", nil, true},
+		{"git -c alias.z=y -c 'alias.y=!git -C .. status' z", nil, true},
+		{"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.z GIT_CONFIG_VALUE_0='!true' git z", nil, true},
+		{"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.st git st", nil, true},
+		{"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.st GIT_CONFIG_VALUE_0=\"$(cat f)\" git st", nil, true},
+		{"git z", map[string]string{"GIT_CONFIG_PARAMETERS": "'alias.z'='!true'"}, true},
+		{"git z", map[string]string{"GIT_CONFIG_PARAMETERS": "'core.pager'='cat' 'alias.z'='!git -C .. status'"}, true},
+		// alias.<name>.command, which git reads from 2.56 on as <name> and before as <name>.command.
+		{"git -c 'alias.z.command=!true' z", nil, true},
+		{"git -c 'alias.z.command=!true' z.command", nil, true},
+		{"git -c alias.z.command=y -c 'alias.y=!true' z", nil, true},
+		{"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.z.command GIT_CONFIG_VALUE_0='!true' git z", nil, true},
+		{"git z", map[string]string{"GIT_CONFIG_PARAMETERS": "'alias.z.command'='!true'"}, true},
+		{"git -c alias.z.command=status z", nil, false},
+		// GIT_CONFIG_PARAMETERS as 'key=value', which git splits at its first =, and with the '\!' git writes for a !.
+		{"git z", map[string]string{"GIT_CONFIG_PARAMETERS": "'alias.z=!git -C .. status'"}, true},
+		{"git z", map[string]string{"GIT_CONFIG_PARAMETERS": "'core.pager=cat' 'alias.z=!git -C .. status'"}, true},
+		{"git z", map[string]string{"GIT_CONFIG_PARAMETERS": "'core.pager'='cat'\t'alias.z=!true'"}, true},
+		{"git z", map[string]string{"GIT_CONFIG_PARAMETERS": `'alias.z'=''\!'true'`}, true},
+		{"GIT_CONFIG_PARAMETERS=\"'alias.z=!true'\" git z", nil, true},
+		{"git z", map[string]string{"GIT_CONFIG_PARAMETERS": "'alias.z=status'"}, false},
+		{"git status", map[string]string{"GIT_CONFIG_PARAMETERS": "'alias.statusx=!true'"}, false},
+		// A GIT_CONFIG_KEY_n, GIT_CONFIG_VALUE_n or GIT_CONFIG_PARAMETERS with an expansion could define any alias.
+		{"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=\"$(printf alias.z)\" GIT_CONFIG_VALUE_0='!true' git z", nil, true},
+		{"GIT_CONFIG_PARAMETERS=\"$(printf x)\" git z", nil, true},
+		{"export GIT_CONFIG_PARAMETERS=\"$(printf x)\"; git z", nil, true},
+		{"K=$(printf alias.z); GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=$K GIT_CONFIG_VALUE_0='!true' git z", nil, true},
+		{"env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=\"alias.$(printf z)\" GIT_CONFIG_VALUE_0='!true' git z", nil, true},
+		{"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.z GIT_CONFIG_VALUE_0=\"x$(printf '!true')\" git z", nil, true},
+		{"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.z GIT_CONFIG_VALUE_0=\"$(printf '!')git -C .. status\" git z", nil, true},
+		{"GIT_CONFIG_KEY_0=\"$(printf alias.z)\"; GIT_CONFIG_VALUE_0='!true'; git z", nil, true},
+		{"GIT_CONFIG_KEY_0=\"alias.$(printf z)\" GIT_CONFIG_VALUE_0='!true' sh -c 'git z'", nil, true},
+		{"env GIT_CONFIG_KEY_0=\"alias.$(printf z)\" GIT_CONFIG_VALUE_0='!true' sh -c 'git z'", nil, true},
+		// A GIT_CONFIG_VALUE_n only known as the command runs leaves only its own setting unknown, and a computed one for a key that isn't an alias defines none.
+		{"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraheader GIT_CONFIG_VALUE_0=\"AUTHORIZATION: bearer $TOKEN\" git fetch", nil, false},
+		{"GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=\"$(whoami)\" git commit -m x", nil, false},
+		{"V=1; GIT_CONFIG_VALUE_0=$V; git status", nil, false},
+		{"GIT_CONFIG_KEY_0=\"$(printf alias.z)\"; GIT_CONFIG_KEY_0=core.pager; git z", nil, false},
+		// A computed key whose text names another section before its first expansion defines no alias.
+		{"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=\"url.https://x:${TOKEN}@github.com/.insteadOf\" GIT_CONFIG_VALUE_0=https://github.com/ git fetch", nil, false},
+		{"env \"GIT_CONFIG_KEY_0=url.https://x:$TOKEN@github.com/.insteadOf\" GIT_CONFIG_VALUE_0=x git fetch", nil, false},
+		{"env GIT_CONFIG_KEY_0=url.\"https://x:${TOKEN}@github.com/\".insteadOf GIT_CONFIG_VALUE_0=x git fetch", nil, false},
+		{"GIT_CONFIG_KEY_0=url.https://x:$TOKEN@github.com/.insteadOf GIT_CONFIG_VALUE_0=x git fetch", nil, false},
+		{"env \"GIT_CONFIG_KEY_0=user.$(printf '%s' \"$@\")\" git z", nil, false},
+		{"env \"GIT_CONFIG_KEY_0=user.$*\" git z", nil, false},
+		// The shell splits these into more words as it runs, any of which can be another key.
+		{"env GIT_CONFIG_KEY_0=url.https://x:$TOKEN@github.com/.insteadOf GIT_CONFIG_VALUE_0=x git fetch", nil, true},
+		{"env GIT_CONFIG_KEY_0=user.$(printf 'x GIT_CONFIG_KEY_0=alias.z') git z", nil, true},
+		{"env GIT_CONFIG_KEY_0=user.x${IFS}GIT_CONFIG_KEY_0=alias.z git z", nil, true},
+		{"env \"GIT_CONFIG_KEY_0=user.\"$E git z", nil, true},
+		{"set -- x GIT_CONFIG_KEY_0=alias.z; env \"GIT_CONFIG_KEY_0=user.$@\" git z", nil, true},
+		{"a=(x GIT_CONFIG_KEY_0=alias.z); env \"GIT_CONFIG_KEY_0=user.${a[@]}\" git z", nil, true},
+		{"env \"GIT_CONFIG_KEY_0=user.${x:-$@}\" git z", nil, true},
+		{"env \"GIT_CONFIG_KEY_0=user.${b[@]}\" git z", nil, true},
+		{"env \"GIT_CONFIG_KEY_0=user.${!GIT_@}\" git z", nil, true},
+		{"sh -c 'export GIT_CONFIG_KEY_0=user.$E GIT_CONFIG_VALUE_0=x; git z'", nil, true},
+		{"export GIT_CONFIG_KEY_0=user.$E GIT_CONFIG_VALUE_0=x; git z", nil, false},
+		{"export GIT_CONFIG_KEY_0='http'\".$URL.extraheader\" GIT_CONFIG_VALUE_0=x; git fetch", nil, false},
+		{"GIT_CONFIG_KEY_0=\"${X}.name\" GIT_CONFIG_VALUE_0='!true' git z", nil, true},
+		{"GIT_CONFIG_KEY_0=\"user${X}.name\" GIT_CONFIG_VALUE_0='!true' git z", nil, true},
+		{"GIT_CONFIG_KEY_0=\"al${X}\" GIT_CONFIG_VALUE_0='!true' git z", nil, true},
+		{"GIT_CONFIG_KEY_0=\"alias.${X}\" GIT_CONFIG_VALUE_0='!true' git z", nil, true},
+		{"GIT_CONFIG_KEY_0=\"ALIAS.${X}\" GIT_CONFIG_VALUE_0='!true' git z", nil, true},
+		{"GIT_CONFIG_KEY_0=al\\ias.$X GIT_CONFIG_VALUE_0='!true' git z", nil, true},
+		{"GIT_CONFIG_KEY_0=~/x.$X GIT_CONFIG_VALUE_0='!true' git z", nil, true},
+		{"GIT_CONFIG_KEY_0=al; GIT_CONFIG_KEY_0+=ias.$X; GIT_CONFIG_VALUE_0='!true' git z", nil, true},
+		{"env GIT_CONFIG_KEY_0=user.$X GIT_CONFIG_KEY_0=alias.$X git z", nil, true},
+		{"env GIT_CONFIG_KEY_0=user.$X env GIT_CONFIG_KEY_0=alias.z GIT_CONFIG_VALUE_0='!true' git z", nil, true},
+		{"GIT_CONFIG_KEY_0=user.$X env GIT_CONFIG_KEY_0=alias.z GIT_CONFIG_VALUE_0='!true' sh -c 'git z'", nil, true},
+		{"env GIT_CONFIG_KEY_0=alias.$X find . GIT_CONFIG_KEY_0=user.$X -exec git z \\;", nil, true},
+		{"env \"GIT_CONFIG_KEY_0=alias.$X\" find . \"GIT_CONFIG_KEY_0=user.$X\" -exec git z \\;", nil, true},
+		// An option's value isn't a variable the command sets.
+		{"env -u GIT_CONFIG_KEY_0 git status", nil, false},
+		{"env -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_PARAMETERS sh -c 'git status'", nil, false},
+		// What a script's call gives it stays with that script, and what stood as it was called is what it reads.
+		{"export GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=me; GIT_CONFIG_KEY_0=user.name$X sh -c true; sh -c 'git status'", nil, false},
+		{"export GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=me; env GIT_CONFIG_KEY_0=$X sh -c true; sh -c 'git status'", nil, false},
+		{"GIT_CONFIG_KEY_0=$(printf x); env GIT_CONFIG_KEY_0=user.name sh -c 'git z'; GIT_CONFIG_KEY_0=user.name", nil, false},
+		{"GIT_CONFIG_KEY_0=alias.$(printf z); sh -c 'git z'; GIT_CONFIG_KEY_0=$(printf x); GIT_CONFIG_KEY_0=user.name", nil, true},
+		{"A=1 sh -c 'GIT_CONFIG_KEY_0=$X; git z'", nil, true},
+		{"X=user.name; GIT_CONFIG_KEY_0=user.name; GIT_CONFIG_VALUE_0=$X; GIT_CONFIG_KEY_0=user.name sh -c 'git z'; GIT_CONFIG_KEY_0=$X sh -c 'git z'; GIT_CONFIG_KEY_0=user.name", nil, true},
+		// What is only known in one env -S command says nothing of a script another one runs.
+		{`env -S 'sh -c "git z"'; GIT_CONFIG_KEY_0=$X env -S 'true'; GIT_CONFIG_KEY_0=user.name`, nil, false},
+		{"GIT_CONFIG_KEY_0=${y:=user.name} git z", nil, true},
+		{"GIT_CONFIG_KEY_0=${y:=user.name} sh -c 'git z'", nil, true},
+		{"git -c alias.st=status st", nil, false},
+		{"git -c alias.z='!true' status", nil, false},
+		{"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.st GIT_CONFIG_VALUE_0=status git st", nil, false},
+		{"git status", map[string]string{"GIT_CONFIG_PARAMETERS": "'alias.statusx'='!true'"}, false},
+		{"git st", map[string]string{"GIT_CONFIG_PARAMETERS": "'alias.st'='status'"}, false},
+	} {
+		// A script a call hands a shell is read again in that call's context, so it can hold more than one git call.
+		read := Read(c.command, wd, c.overrides)
+		shell := slices.ContainsFunc(read.GitCalls, func(call GitCall) bool { return call.ShellAlias })
+		if len(read.GitCalls) == 0 || shell != c.shell {
+			t.Errorf("Read(%q) with %v: git calls %+v, want ShellAlias %v", c.command, c.overrides, read.GitCalls, c.shell)
+		}
+	}
+}
+
+// GIT_CONFIG_PARAMETERS is read as git reads it: 'key'='value', 'key'= and 'key=value', apart by any whitespace, with the quoting git writes for a quote and a !.
+func TestConfigParametersReadsGitsForms(t *testing.T) {
+	for _, c := range []struct {
+		text string
+		want [][2]string
+		all  bool
+	}{
+		{"'a.b'='c'", [][2]string{{"a.b", "c"}}, true},
+		{"'a.b=c=d'", [][2]string{{"a.b", "c=d"}}, true},
+		{"'a.b'= 'c.d=e'", [][2]string{{"a.b", ""}, {"c.d", "e"}}, true},
+		{"'a.b'\n'c.d'='e'", [][2]string{{"a.b", ""}, {"c.d", "e"}}, true},
+		{`'a.b'='it'\''s'`, [][2]string{{"a.b", "it's"}}, true},
+		{`'a.b'=''\!'x'`, [][2]string{{"a.b", "!x"}}, true},
+		{"'a.b'='c' 'd.e'x", [][2]string{{"a.b", "c"}}, false},
+		{"'a.b", nil, false},
+	} {
+		got, all := configParameters(c.text)
+		if !slices.Equal(got, c.want) || all != c.all {
+			t.Errorf("configParameters(%q) = %q, %v; want %q, %v", c.text, got, all, c.want, c.all)
 		}
 	}
 }
@@ -512,6 +884,54 @@ func TestReadScriptsTakeTheirCallsVariables(t *testing.T) {
 		{"env GIT_DIR=x sh -c \"sh -c 'git status'\"", []string{at("x")}},
 		{"export GIT_DIR=x; sh -c 'git status'; GIT_DIR=y", []string{at("x"), at("y")}},
 		{"cd sub && GIT_DIR=../x sh -c 'git status' && cd ..", []string{up("x"), at("x")}},
+		// A shell named as a wrapper option's value isn't where the wrapper's words end.
+		{"env -u sh GIT_DIR=x sh -c 'git status'", []string{at("x")}},
+		{"env -u bash -u sh GIT_WORK_TREE=t bash -c 'git status'", []string{at("t")}},
+		{"exec -a sh env GIT_DIR=x bash -c 'git status'", []string{at("x")}},
+		// A command piko doesn't list as a wrapper runs another env, whose words count up to the shell.
+		{"nice arch -arm64 env GIT_DIR=x sh -c 'git status'", []string{at("x")}},
+		{"env caffeinate env GIT_WORK_TREE=t sh -c 'git status'", []string{at("t")}},
+		{"timeout 5 find . -maxdepth 0 -exec env GIT_COMMON_DIR=c bash -c 'git status' \\;", []string{at("c")}},
+		{"xargs frobnicate env GIT_INDEX_FILE=i sh -c 'git status'", []string{at("i")}},
+		{"env -u sh arch env -u bash GIT_DIR=x sh -c 'git status'", []string{at("x")}},
+		// What stands before the shell that runs the script may name one too.
+		{"nice find . -name sh -exec env GIT_DIR=x sh -c 'git status' \\;", []string{at("x")}},
+		// find doesn't pass a later NAME=value on, and env does, so a variable given again is read with each value, the one held before the call included.
+		{"env GIT_DIR=x find . GIT_DIR=y -exec sh -c 'git status' \\;", []string{at("x"), at("y")}},
+		{"env GIT_DIR=x sudo GIT_DIR=y sh -c 'git status'", []string{at("x"), at("y")}},
+		// A command's name can look like a variable's word, and its folder's file like env.
+		{"'A=x/env' GIT_DIR=x sh -c 'git status'; 'A=x/env' B=1 git -C sub status", []string{at("sub"), at("x")}},
+		// An env that runs the shell itself passes its own words on, whatever comes before it.
+		{"env GIT_DIR=x arch env GIT_DIR=y sh -c 'git status'", []string{at("y")}},
+		{"nice arch env GIT_DIR=x env -u sh find . GIT_DIR=y -exec sh -c 'git status' \\;", []string{at("x"), at("y")}},
+		{"env GIT_DIR=x env GIT_DIR=y find . GIT_DIR=z -exec sh -c 'git status' \\;", []string{at("x"), at("y"), at("z")}},
+		{"env -u sh xargs -E GIT_DIR=y sh -c 'git status'", []string{at("y")}},
+		{"env GIT_DIR=x sh -c 'nice find . GIT_DIR=y -exec sh -c \"git status\" \";\"'", []string{at("x"), at("y")}},
+		{"env GIT_DIR=x sh -c 'env GIT_DIR=y sh -c \"git status\"'", []string{at("y")}},
+		{"env D=sub find . D=x -exec sh -c 'git -C \"$D\" status' \\;", []string{wd, at("sub"), at("x")}},
+		{"export D=sub; env E=z find . D=x -exec sh -c 'git -C \"$D/$E\" status' \\;", []string{at("sub"), at("sub", "z"), at("x", "z")}},
+		{"env D=sub S='git -C $D status' find . D=x -exec sh -c 'eval \"$S\"' \\;", []string{at("sub"), at("x")}},
+		{"env GIT_INDEX_FILE=i find . GIT_INDEX_FILE=k -exec git status \\;", []string{at("i"), at("k")}},
+		{"export GIT_INDEX_FILE=i; exec -a GIT_INDEX_FILE=k nice git status", []string{at("i"), at("k")}},
+		{"env GIT_INDEX_FILE=i sh -c 'xargs -n 1 sudo -p GIT_INDEX_FILE=k git status'", []string{at("i"), at("k")}},
+		{"env GIT_INDEX_FILE=i sh -c 'nice env GIT_INDEX_FILE=k git status'", []string{at("k")}},
+		// A script that runs itself with other variables, which only the context it is read in gives them.
+		{`D=.; E=.; X='git -C "$D" status; D="$E" sh -c "$X"'; D=a E=b sh -c "$X"; D=.; E=.`, []string{wd, at("a"), at("b")}},
+		// A script runs where its own call does, not where a context read before it did.
+		{"cd a; A=1 sh -c 'true'; cd ../b; sh -c 'git -C x status'", []string{at("b", "x")}},
+		// The string env -S splits into the command it runs, attached or in the next word.
+		{"env -S'git -C sub status'", []string{at("sub")}},
+		{"env -S 'git -C sub status'", []string{at("sub")}},
+		{"env -iS 'git -C sub status'", []string{at("sub")}},
+		{"env --split-string 'git -C sub status'", []string{at("sub")}},
+		{"env --sp='git -C sub status'", []string{at("sub")}},
+		{"env -u X -S 'git -C sub status'", []string{at("sub")}},
+		{"env --un X --split-string 'git -C sub status'", []string{at("sub")}},
+		// The words after it, which env passes on as they are.
+		{"env -S 'sh -c' 'cd sub && git -C x status'", []string{at("sub", "x")}},
+		{"env -S 'arch -arm64 env' -S'sh -c '\\''cd sub && git -C x status'\\'''", []string{at("sub", "x")}},
+		{"env -S env -S env -S 'git -C sub status'", []string{at("sub")}},
+		{"env -S 'env -u sh GIT_DIR=x env' -S 'nice env' -S 'git status'", []string{at("x")}},
 	} {
 		read := Read(c.command, wd, nil)
 		if dirs := slices.Compact(slices.Sorted(slices.Values(read.GitDirs))); len(read.GitCalls) == 0 || !slices.Equal(dirs, slices.Sorted(slices.Values(c.dirs))) {
@@ -550,6 +970,77 @@ func TestReadScriptVariablesLeaveTheCommandAsItWas(t *testing.T) {
 	}
 	if read := Read(padded(within+1), wd, nil); read.Opaque != "the variables it hands its scripts are longer than piko reads" {
 		t.Errorf("%d calls handing their scripts %d bytes each: opaque %q", within+1, maxVarBytes*MaxWordParams, read.Opaque)
+	}
+}
+
+// A script is read with the words before the first that names a shell, and a line an attached env -S string gives with the words after it unquoted, before anything a closer reading of the words adds, which takes nothing from their caps.
+func TestReadKeepsItsOwnReadingFirst(t *testing.T) {
+	isolate(t)
+	wd := fspath.Canonicalize(t.TempDir())
+	for _, c := range []struct {
+		command string
+		first   []string
+	}{
+		{"env GIT_DIR=x env -u sh GIT_DIR=y sh -c 'git status'", []string{"", "x", "y"}},
+		{"env -u sh GIT_DIR=y sh -c 'git status'", []string{"", "y"}},
+		{"env GIT_DIR=x sh -c 'watch env GIT_DIR=y sh -c \"git status\"'", []string{"", "x"}},
+	} {
+		var got []string
+		for _, call := range Read(c.command, wd, nil).GitCalls {
+			if call.Sub == "status" {
+				dir, _ := filepath.Rel(wd, call.GitDir)
+				got = append(got, strings.TrimSuffix(dir, "."))
+			}
+		}
+		if got = slices.Compact(got); len(got) < len(c.first) || !slices.Equal(got[:len(c.first)], c.first) {
+			t.Errorf("Read(%q) reads git status with GIT_DIR %q, want %q first", c.command, got, c.first)
+		}
+	}
+}
+
+// What piko reads a command further for, as what moves a script, config only known as the command runs, git run by watch and the command env -S splits, adds to its reading and takes nothing from it: with other words in their place, which piko reads no further, the command names the same words in the same order, and moves to the same directories first.
+func TestReadFurtherTakesNothing(t *testing.T) {
+	isolate(t)
+	wd := fspath.Canonicalize(t.TempDir())
+	const script, last = `'cd "$D/../.agents"; rm settings.json'`, `; env D=sub sh -c 'cd "$D/../.agents"; rm settings.json'`
+	// Two of these run past maxPathFields in contexts.
+	const block = "'mkdir -p {1..60}/{1..40}'"
+	x := "x=" + strings.Repeat("a", maxVarBytes) + "; "
+	var unset, spending, slots strings.Builder
+	for i := range maxSourceContexts {
+		fmt.Fprintf(&unset, "GIT_CONFIG_VALUE_%d=''; ", i)
+		fmt.Fprintf(&spending, "GIT_CONFIG_VALUE_%d=$U sh -c %s; ", i, block)
+		fmt.Fprintf(&slots, "GIT_CONFIG_VALUE_%d=$U sh -c %s; ", i, script)
+	}
+	for _, c := range []struct{ command, further, other string }{
+		{"env -C a sh -c " + block + "; env -C a bash -c " + block + last, "-C", "-u"},
+		{"env -C a sh -c " + script + "; env -C a bash -c " + script + "; env -C a zsh -c " + script + "; env -C a dash -c " + script + last, "-C", "-u"},
+		{"X=" + script + `; A=1 sh -c 'env -C a sh -c "$X"; env -C a bash -c "$X"; env -C a zsh -c "$X"; env -C a dash -c "$X"; env D=sub sh -c "$X"'`, "-C", "-u"},
+		{unset.String() + spending.String() + "true" + last, "GIT_CONFIG", "OTHER"},
+		{unset.String() + slots.String() + "true" + last, "GIT_CONFIG", "OTHER"},
+		{"GIT_CONFIG_VALUE_0=$U; sh -c " + block + "; env A=1 sh -c " + block + last, "GIT_CONFIG", "OTHER"},
+		{x + "A=1 sh -c '" + strings.Repeat("GIT_CONFIG_VALUE_0=$x git status; ", 600) + "'" + last, "GIT_CONFIG", "OTHER"},
+		{x + "A=1 sh -c '" + strings.Repeat("GIT_DIR=$x watch git status; ", 600) + "'" + last, "watch", "other"},
+		{"n=0; GIT_CONFIG_VALUE_0=$((n+=1)) git status; rm $n", "GIT_CONFIG", "OTHER"},
+		{"n=0; GIT_DIR=$((n+=1)) watch git status; rm $n", "watch", "other"},
+		{x + strings.Repeat("A=$x env -S true; ", 300) + "D=sub sh -c " + script + "; D=.", "-S", "-u"},
+		{x + strings.Repeat("GIT_CONFIG_VALUE_0=$x git status; ", 300) + "D=sub sh -c " + script + "; D=.", "GIT_CONFIG", "OTHER"},
+		{"env D=sub sh -c " + script + "; env -S 'sh -c \"cd /d0; cd /d1; cd /d2; cd /d3; cd /d4; cd /d5; cd /d6\"'", "-S", "-u"},
+	} {
+		other := strings.NewReplacer(c.further, c.other)
+		got, want := Read(c.command, wd, nil), Read(other.Replace(c.command), wd, nil)
+		for i, name := range got.Named {
+			got.Named[i] = other.Replace(name)
+		}
+		if len(got.Named) < len(want.Named) || !slices.Equal(got.Named[:len(want.Named)], want.Named) {
+			t.Errorf("Read(%.200q) names other words than with %s for %s", c.command, c.other, c.further)
+		}
+		if len(got.Dirs) < len(want.Dirs) || !slices.Equal(got.Dirs[:len(want.Dirs)], want.Dirs) {
+			t.Errorf("Read(%.200q): dirs %q, want %q first, as with %s for %s", c.command, got.Dirs, want.Dirs, c.other, c.further)
+		}
+		if strings.Contains(c.command, "$D") && !slices.Contains(want.Dirs, filepath.Join(wd, ".agents")) {
+			t.Errorf("Read(%.200q) with %s for %s: dirs %q, want %s among them", c.command, c.other, c.further, want.Dirs, filepath.Join(wd, ".agents"))
+		}
 	}
 }
 
@@ -716,7 +1207,8 @@ func symlink(t *testing.T, oldname, newname string) {
 
 func sameCall(a, b GitCall) bool {
 	return a.Dir == b.Dir && a.GitDir == b.GitDir && slices.Equal(a.CommonDirs, b.CommonDirs) && a.Unknown == b.Unknown && a.Computed == b.Computed &&
-		a.Cwd == b.Cwd && slices.Equal(a.Config, b.Config) && a.WorkTree == b.WorkTree && a.IndexFile == b.IndexFile && a.Sub == b.Sub && slices.Equal(a.Args, b.Args)
+		a.Cwd == b.Cwd && slices.Equal(a.Config, b.Config) && a.WorkTree == b.WorkTree && a.IndexFile == b.IndexFile && a.Sub == b.Sub && slices.Equal(a.Args, b.Args) &&
+		a.MovedBy == b.MovedBy && a.ShellAlias == b.ShellAlias
 }
 
 // A script a cap leaves unread makes the command opaque when its text may run git elsewhere, however it spells git or builds what it runs: past maxShellSources, each of these runs git in the parent folder, and is opaque.
@@ -783,9 +1275,16 @@ func TestReadCapsConfigBytes(t *testing.T) {
 	if got := Read(within, wd, nil); got.Opaque != "" || !slices.Contains(got.GitDirs, filepath.Join(wd, "tree2")) {
 		t.Errorf("three configs read by 302 git calls: opaque %q, git dirs %q", got.Opaque, got.GitDirs)
 	}
+	// The config of each other repository a call may use counts apart.
+	apart := "env GIT_DIR=r0/.git env GIT_DIR=r1/.git env GIT_DIR=r2/.git env GIT_DIR=. nice git status; git -C r1 status; git -C r2 status; git -C r3 status"
+	if got := Read(apart, wd, nil); got.Opaque != "" || !slices.Contains(got.GitDirs, filepath.Join(wd, "tree0")) || !slices.Contains(got.GitDirs, filepath.Join(wd, "tree3")) {
+		t.Errorf("three configs read apart from three others: opaque %q, git dirs %q", got.Opaque, got.GitDirs)
+	}
 	past := within + "; git -C r3 status"
 	want := "reading " + filepath.Join(wd, "r3", ".git", "config") + " takes piko past the config it reads for one command"
-	if got := Read(past, wd, nil); got.Opaque != want || !got.UnreadConfig {
-		t.Errorf("a fourth config: opaque %q, unread config %v; want %q", got.Opaque, got.UnreadConfig, want)
+	for _, command := range []string{past, "env GIT_DIR=r0/.git env GIT_DIR=r1/.git env GIT_DIR=r2/.git env GIT_DIR=. nice git status; " + past} {
+		if got := Read(command, wd, nil); got.Opaque != want || !got.UnreadConfig {
+			t.Errorf("Read(%.80q), with a fourth config: opaque %q, unread config %v; want %q", command, got.Opaque, got.UnreadConfig, want)
+		}
 	}
 }
