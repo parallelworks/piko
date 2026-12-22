@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.14.0](https://github.com/parallelworks/piko/compare/v0.13.0...v0.14.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* organizations and members can turn Antigravity off ([#119](https://github.com/parallelworks/piko/issues/119))
+
+### Features
+
+* a Claude Code session names the model it runs on ([#128](https://github.com/parallelworks/piko/issues/128)) ([8ad037d](https://github.com/parallelworks/piko/commit/8ad037dddbd3b7d48b976d309970c94f782c4eb9))
+* **daemon:** a client can attach a file of any type to a session for the agent to read with its tools ([#78](https://github.com/parallelworks/piko/issues/78)) ([1aac968](https://github.com/parallelworks/piko/commit/1aac968f3efb700c0487d328adc13063c94883f5))
+* organizations and members can turn Antigravity off ([#119](https://github.com/parallelworks/piko/issues/119)) ([9721841](https://github.com/parallelworks/piko/commit/972184131835d4c2a6c337acc933f3c0b827d6ef))
+* preview which files a rewind restores from the web, and accept the ones it can ([#156](https://github.com/parallelworks/piko/issues/156)) ([518c5be](https://github.com/parallelworks/piko/commit/518c5be088f78828129ed3b9132fdbeace8d75ec))
+* rewind to prompts from before a conversation was compacted ([#152](https://github.com/parallelworks/piko/issues/152)) ([08f907f](https://github.com/parallelworks/piko/commit/08f907f06449de207c46e593f4aa0059f666c70d))
+* run sessions on a Google AI plan through the Antigravity CLI ([#112](https://github.com/parallelworks/piko/issues/112)) ([6a23209](https://github.com/parallelworks/piko/commit/6a23209167b0d3f8c0daeeee78296c109c6526f3))
+
+
+### Bug Fixes
+
+* a message sent while Antigravity works can show as read before Antigravity has read it ([#148](https://github.com/parallelworks/piko/issues/148)) ([3f7e7c4](https://github.com/parallelworks/piko/commit/3f7e7c4a1d0f59b4e03e2b028046f5da5e0feef0))
+* a worktree session reads git where a wrapper, an alias or a script runs it ([#146](https://github.com/parallelworks/piko/issues/146)) ([b450393](https://github.com/parallelworks/piko/commit/b450393e537cacf1315aba8b08b90a5282bef785))
+* a worktree session refuses git when a command sets where it looks in a way its text doesn't show ([#149](https://github.com/parallelworks/piko/issues/149)) ([e5c98a9](https://github.com/parallelworks/piko/commit/e5c98a92ac166e352187c13fef28e88f1d08e860))
+* a worktree session refuses git when a value set for one call hid the one git will use ([#157](https://github.com/parallelworks/piko/issues/157)) ([46583df](https://github.com/parallelworks/piko/commit/46583dfaabb612e22e962749474128f18e0abb08))
+* an idle session doesn't show how full its context is until its next message ([#155](https://github.com/parallelworks/piko/issues/155)) ([86048f4](https://github.com/parallelworks/piko/commit/86048f4894f471a38fc67e225d6ade157fa666b8))
+* **client:** /status and /cost on the start page are refused instead of showing your accounts ([#151](https://github.com/parallelworks/piko/issues/151)) ([945b38f](https://github.com/parallelworks/piko/commit/945b38fae356453db8cec3f07d4fe7c52848db5d))
+* **client:** /usage on the start page is refused instead of showing your usage ([#150](https://github.com/parallelworks/piko/issues/150)) ([e6166fa](https://github.com/parallelworks/piko/commit/e6166fa1a4ed1327c2e8d0edb8e9d20bca5229d2))
+
 ## [0.13.0](https://github.com/parallelworks/piko/compare/v0.12.1...v0.13.0) (2026-12-22)
 
 
