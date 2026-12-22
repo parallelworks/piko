@@ -604,6 +604,7 @@
     "notInstalled": "此代理主机未安装 Claude Code。要使用 /claude-code，请用官方安装程序安装它，或将 claude 添加到 piko 运行时使用的 PATH 中。",
     "models": "Claude 订阅",
     "loadingModels": "正在加载 Claude 模型…",
+    "defaultModel": "默认（推荐）",
     "refreshModels": "刷新模型",
     "accounts": "Claude Code 账户",
     "close": "关闭 Claude Code 账户",

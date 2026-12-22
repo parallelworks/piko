@@ -821,6 +821,13 @@ describe('usePwCodeSubagent', () => {
     expect(view(open).modelLabel).toBe('Haiku 4.5')
   })
 
+  it('names Claude Code’s default before the session names it', async () => {
+    const host = hostApi()
+    host.state.subagent = subagentDetail({ model: 'claude-code/default' })
+    const open = await shown(host)
+    expect(view(open).modelLabel).toBe('Default (recommended)')
+  })
+
   it('names no model before it is read', async () => {
     const host = hostApi()
     host.state.routes[`GET ${sub}`] = () => new Promise(() => {})

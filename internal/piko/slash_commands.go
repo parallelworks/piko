@@ -1005,6 +1005,9 @@ func handleModel(ctx context.Context, agent *Agent, args string) (string, error)
 	if err := validateEndpointModel(args); err != nil {
 		return "", err
 	}
+	if err := refuseClaudeCodeDefault(args, agent.Model()); err != nil {
+		return "", err
+	}
 	// Switching back to the running model mid-turn has to replace the one held for the turn's end.
 	if args == agent.Model() && args == agent.nextModel() {
 		return fmt.Sprintf("Already using model: %s", agent.modelName(args)), nil

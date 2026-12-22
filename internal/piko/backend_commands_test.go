@@ -48,7 +48,7 @@ func TestSlashCommandsOnEachBackend(t *testing.T) {
 		usage   string
 	}{
 		{model: "o:p/m", status: "\nModel:       o:p/m\nEffort:      high\nPermissions:", usage: "This model's provider doesn't report usage."},
-		{model: "claude-code/default", refused: []string{"allocation"}, status: "\nModel:       claude-code/default\nAccount:     default\nEffort:      high\nPermissions:", account: "default", usage: "Claude Code account: default\n\nProvider usage"},
+		{model: "claude-code/opus", refused: []string{"allocation"}, status: "\nModel:       claude-code/opus\nAccount:     default\nEffort:      high\nPermissions:", account: "default", usage: "Claude Code account: default\n\nProvider usage"},
 	} {
 		t.Run(tc.model, func(t *testing.T) {
 			subject = "user:owner@platform.test"

@@ -24,12 +24,15 @@ func TestClaudeModelsFromDaemon(t *testing.T) {
 	countFile := filepath.Join(t.TempDir(), "discoveries")
 	t.Setenv("PW_CLAUDE_MODELS_COUNT", countFile)
 	// A known window keeps the session's window lookup out of the discovery count.
-	if err := claudecode.RecordContextWindow("", "default", 200_000); err != nil {
+	if err := claudecode.RecordContextWindow("", "opus", 200_000); err != nil {
 		t.Fatal(err)
 	}
 	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/default"}, false, false)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if got := ls.agent.Model(); got != "claude-code/opus" {
+		t.Fatalf("a new session asked for Claude Code's default runs on %q, want the model it recommends", got)
 	}
 	ls.agent.SetModelCatalog([]parallelworks.ModelEntry{{ID: "owner:provider/model", ReasoningEfforts: []string{"medium"}}})
 	runner := rig.runner(t, ls.id)
@@ -115,7 +118,7 @@ func TestClaudeSessionNamesItsModelFromTheDaemonCatalog(t *testing.T) {
 	if _, err := launch.LocalModels(t.Context(), false); err != nil {
 		t.Fatal(err)
 	}
-	if err := claudecode.RecordContextWindow("", "default", 200_000); err != nil {
+	if err := claudecode.RecordContextWindow("", "opus", 200_000); err != nil {
 		t.Fatal(err)
 	}
 	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/default"}, false, false)

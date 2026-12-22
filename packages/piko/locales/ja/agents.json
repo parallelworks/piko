@@ -604,6 +604,7 @@
     "notInstalled": "このエージェントホストには Claude Code がインストールされていません。/claude-code を使うには、公式インストーラーでインストールするか、piko の実行時の PATH に claude を追加してください。",
     "models": "Claude サブスクリプション",
     "loadingModels": "Claude モデルを読み込み中…",
+    "defaultModel": "デフォルト（推奨）",
     "refreshModels": "モデルを更新",
     "accounts": "Claude Code アカウント",
     "close": "Claude Code アカウントを閉じる",
