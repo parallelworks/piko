@@ -16,6 +16,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/internal/tui"
@@ -344,7 +345,7 @@ func TestResolveWorkspace(t *testing.T) {
 		// whose mtime CI derives from the root tree, so no cached result would survive a commit.
 		t.Chdir(dir)
 		got, err := resolveWorkspace("")
-		if want := canonicalizePath(dir); err != nil || got != want {
+		if want := fspath.Canonicalize(dir); err != nil || got != want {
 			t.Fatalf("empty workspace = %q err=%v, want the cwd %q", got, err, want)
 		}
 	})

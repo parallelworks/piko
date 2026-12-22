@@ -20,7 +20,10 @@ func requireAntigravity(ctx context.Context, client *parallelworks.Client) error
 	if err := requireAntigravityPolicy(ctx, client); err != nil {
 		return err
 	}
-	return antigravity.Installed("")
+	if err := antigravity.Installed(""); err != nil {
+		return errAntigravityNotInstalled(err)
+	}
+	return nil
 }
 
 // requireAntigravityPolicy fails closed: Antigravity runs only once the platform says the organization allows it.

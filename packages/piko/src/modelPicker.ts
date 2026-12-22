@@ -1,14 +1,25 @@
 import type { BoundSetting } from '@parallelworks/ui/ai/headless'
 import type { Schemas } from './apiClient'
 import { billsAllocation } from './allocations'
+import {
+  argumentMatches,
+  commandDraft,
+  type CommandMatches,
+} from './commandCompletion'
 import type { PwCodeApi } from './createPwCodeApi'
 import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
-import { modelLabel, useAntigravityCatalog, useModelCatalog } from './models'
+import {
+  modelLabel,
+  shorthandPrefix,
+  useAntigravityCatalog,
+  useModelCatalog,
+} from './models'
 
 type PlatformModel = Pick<
   Schemas['ModelEntry'],
   'id' | 'name' | 'provider' | 'provider_name' | 'provider_owner' | 'manual'
->
+> &
+  Partial<Pick<Schemas['ModelEntry'], 'tool_calling_mode'>>
 type ProviderIssue = Pick<
   Schemas['ProviderIssue'],
   'provider_name' | 'provider_owner' | 'status'
@@ -31,6 +42,7 @@ export interface PwCodeModelChoice {
   /** Under the label, so a long name's truncation can't hide it. */
   description?: string | undefined
   disabled?: boolean
+  chatOnly?: boolean
 }
 
 export interface PwCodeModelGroup {
@@ -108,6 +120,7 @@ export function modelGroups(
         value: model.id,
         label: modelLabel(model.id, model.name),
         ...(model.manual && { description: t('modelPicker.addedByName') }),
+        ...(model.tool_calling_mode === 'none' && { chatOnly: true }),
         disabled: !!issue,
       },
     ]
@@ -129,11 +142,44 @@ export function platformModelStatus(
 const ACCOUNTS_CHOICE = 'claude-code-accounts'
 const REFRESH_CHOICE = 'refresh'
 
+function completeModelCommand(
+  input: string,
+  groups: readonly PwCodeModelGroup[],
+  loading: boolean,
+  shorthandOf: string | undefined,
+  toolsDisabled: boolean
+): CommandMatches | undefined {
+  const draft = commandDraft(input)
+  if (draft?.command !== 'model') {
+    return undefined
+  }
+  const typed = draft.args.trim()
+  const shorthand = !!shorthandOf && !/[\s/]/.test(typed)
+  const choices = groups.flatMap(group =>
+    group.items
+      .filter(
+        item =>
+          !item.disabled &&
+          item.value !== ACCOUNTS_CHOICE &&
+          (!item.chatOnly || toolsDisabled)
+      )
+      .map(item => ({ value: item.value, description: item.label }))
+  )
+  return argumentMatches('model', draft.args, choices, {
+    exact: shorthand ? `${shorthandOf}${typed}` : typed,
+    loading,
+    // Qualified IDs, and Claude and Antigravity shorthand, can be valid even if unlisted.
+    preserveTyped: shorthand || typed.includes('/'),
+  })
+}
+
 export interface PwCodeModelPicker {
   entries: PwCodeModelEntry[]
+  /** Inline choices for a `/model ` draft; undefined outside an active query. */
+  completeCommand: (input: string) => CommandMatches | undefined
   /** The chosen model's name, or what asks for one. */
   label: string
-  /** Called as the picker opens: the machine's Claude models are read from then on. */
+  /** Call as the picker or its inline choices open to request the machine's Claude and Antigravity models. */
   opened: () => void
   /** Picks a choice from `entries`. */
   pick: (value: string) => void
@@ -158,6 +204,7 @@ export function useModelPicker(
     account,
     open,
     model,
+    toolsDisabled = false,
     allocation,
     platform,
     reader,
@@ -179,6 +226,7 @@ export function useModelPicker(
     /** The picker is showing. */
     open: boolean
     model: BoundSetting
+    toolsDisabled?: boolean | undefined
     allocation: BoundSetting
     /** The host's list, such as its chat's, or `usePlatformDefaults`'s `list`. */
     platform: PwCodePlatformModelList
@@ -267,6 +315,16 @@ export function useModelPicker(
       ...groups,
       { value: REFRESH_CHOICE, label: t('claude.refreshModels') },
     ],
+    completeCommand: input =>
+      model.disabled
+        ? undefined
+        : completeModelCommand(
+            input,
+            groups,
+            platform.isLoading || catalog.isLoading || antigravity.isLoading,
+            shorthandPrefix(model.value),
+            toolsDisabled
+          ),
     label:
       modelLabel(id, names?.[id] ?? listed?.name) ||
       words('modelPicker.select'),

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/serverapi"
 )
 
@@ -24,6 +25,8 @@ type ReadFileTool struct {
 	// skillRuntime grants reads inside active skill directories, so a skill's
 	// bundled resources work for active personal skills outside the workspace.
 	skillRuntime *SkillRuntime
+	// videos is whether ReadVideo can read the videos ReadFile refuses.
+	videos bool
 }
 
 type readFileArgs struct {
@@ -79,7 +82,7 @@ func (t *ReadFileTool) ExecuteResult(ctx context.Context, rawArgs json.RawMessag
 		return ToolResult{}, errors.New("path is required")
 	}
 
-	resolved, err := ResolveSandboxedPath(t.workspace, args.Path)
+	resolved, err := fspath.ResolveSandboxed(t.workspace, args.Path)
 	if deny := t.access.denyPath(t.workspace, accessRead, args.Path, resolved); deny != "" {
 		return TextResult(deny), nil
 	}
@@ -117,6 +120,12 @@ func (t *ReadFileTool) ExecuteResult(ctx context.Context, rawArgs json.RawMessag
 			}
 		}
 		if isBinary(header[:n]) {
+			if isVideoFile(resolved, header[:n]) {
+				if t.videos {
+					return TextResult(fmt.Sprintf("Error: %s is a video. Use ReadVideo to look at its frames.", args.Path)), nil
+				}
+				return TextResult(fmt.Sprintf("Error: %s is a video, and ReadVideo is unavailable on this machine (it requires ffmpeg, ffprobe and secure file-descriptor access).", args.Path)), nil
+			}
 			return TextResult(fmt.Sprintf("Error: %s appears to be a binary file", args.Path)), nil
 		}
 	}
@@ -173,9 +182,13 @@ func (t *ReadFileTool) ExecuteResult(ctx context.Context, rawArgs json.RawMessag
 }
 
 func openReadFile(workspace, resourceRoot, resolved string) (*os.File, error) {
-	rootPath := canonicalizePath(workspace)
+	return openReadFileFlags(workspace, resourceRoot, resolved, os.O_RDONLY)
+}
+
+func openReadFileFlags(workspace, resourceRoot, resolved string, flags int) (*os.File, error) {
+	rootPath := fspath.Canonicalize(workspace)
 	if workspace == "" || !pathWithin(rootPath, resolved) {
-		rootPath = canonicalizePath(resourceRoot)
+		rootPath = fspath.Canonicalize(resourceRoot)
 	}
 	if rootPath != "" && pathWithin(rootPath, resolved) {
 		root, err := os.OpenRoot(rootPath)
@@ -183,7 +196,7 @@ func openReadFile(workspace, resourceRoot, resolved string) (*os.File, error) {
 			return nil, err
 		}
 		rel, _ := filepath.Rel(rootPath, resolved)
-		f, openErr := root.Open(rel)
+		f, openErr := root.OpenFile(rel, flags, 0)
 		closeErr := root.Close()
 		if openErr != nil {
 			return nil, openErr
@@ -194,7 +207,7 @@ func openReadFile(workspace, resourceRoot, resolved string) (*os.File, error) {
 		}
 		return f, nil
 	}
-	return os.Open(resolved)
+	return os.OpenFile(resolved, flags, 0)
 }
 
 // maxLineBytes caps a single rendered line so an over-long line (e.g. minified

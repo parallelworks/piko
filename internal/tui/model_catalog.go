@@ -40,12 +40,16 @@ func (p *modelPickerSurface) closed() {
 	}
 }
 func (p *modelPickerSurface) fetchCombined(refresh bool) tea.Cmd {
+	return p.fetch.start(p.loadCatalog(true, refresh))
+}
+
+// Inline suggestions use cached discovery and don't start a panel spinner.
+func (p *modelPickerSurface) loadCatalog(refreshClaude, refresh bool) tea.Cmd {
 	p.closed()
 	ctx, cancel := context.WithCancel(p.ctx)
 	p.cancel = cancel
 	p.gen++
 	gen := p.gen
-	p.sources = 1
 	p.platformModels = nil
 	p.claudeModels = nil
 	p.endpointModels = nil
@@ -56,42 +60,43 @@ func (p *modelPickerSurface) fetchCombined(refresh bool) tea.Cmd {
 	p.models = nil
 	p.picker = newPickerWithSearch(0)
 	p.want = p.currentModel()
-	commands := []tea.Cmd{func() tea.Msg {
-		msg := pickerCatalogMsg{from: p, gen: gen}
-		if p.client == nil || p.client.PlatformHost() == "" {
-			msg.err = errors.New("ACTIVATE is not configured on this host")
-			return msg
-		}
-		response, err := p.client.ListAiChatModels(ctx)
-		msg.err = err
-		if err == nil {
-			msg.models = response.Data
-			msg.issues = response.ProviderIssues
-		}
-		return msg
-	}}
-	if p.target == sessionModel {
-		p.sources++
+	var commands []tea.Cmd
+	if p.unified() || !hasSessionLocalModels(p.svc) {
 		commands = append(commands, func() tea.Msg {
-			models, err := p.svc.(localModelProvider).LocalModels(ctx, true)
+			msg := pickerCatalogMsg{from: p, gen: gen}
+			if p.client == nil || p.client.PlatformHost() == "" {
+				msg.err = errors.New("ACTIVATE is not configured on this host")
+				return msg
+			}
+			response, err := p.client.ListAiChatModels(ctx)
+			msg.err = err
+			if err == nil {
+				msg.models = response.Data
+				msg.issues = response.ProviderIssues
+			}
+			return msg
+		})
+	}
+	if svc, ok := p.svc.(localModelProvider); ok && p.target == sessionModel && (p.unified() || svc.HasLocalModels()) {
+		commands = append(commands, func() tea.Msg {
+			models, err := svc.LocalModels(ctx, refreshClaude)
 			return pickerCatalogMsg{from: p, gen: gen, claude: true, models: models, err: err}
 		})
 	}
-	if svc, ok := p.svc.(endpointModelProvider); ok {
-		p.sources++
+	if svc, ok := p.svc.(endpointModelProvider); ok && p.unified() {
 		commands = append(commands, func() tea.Msg {
 			models, err := svc.EndpointModels(ctx, refresh)
 			return pickerCatalogMsg{from: p, gen: gen, endpoint: true, models: models, err: err}
 		})
 	}
 	if svc, ok := p.svc.(antigravityModelProvider); ok && p.target == sessionModel {
-		p.sources++
 		commands = append(commands, func() tea.Msg {
 			models, err := svc.AntigravityModels(ctx, refresh)
 			return pickerCatalogMsg{from: p, gen: gen, antigravity: true, models: models, err: err}
 		})
 	}
-	return p.fetch.start(tea.Batch(commands...))
+	p.sources = len(commands)
+	return tea.Batch(commands...)
 }
 func (p *modelPickerSurface) landCatalog(msg pickerCatalogMsg) {
 	if msg.from != p || msg.gen != p.gen {

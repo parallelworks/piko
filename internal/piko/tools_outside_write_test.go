@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
 )
@@ -148,7 +149,7 @@ func TestBashCommandCannotForgeWriteApproval(t *testing.T) {
 // without prompting, like ReadFile's path-scoped reads.
 func TestWriteFileOutsideAllowlistedPath(t *testing.T) {
 	dir := t.TempDir()
-	engine := permissions.NewEngine(permissions.ModeAcceptEdits, permissions.NewAllowlist([]string{"WriteFile(" + canonicalizePath(dir) + "/**)"}))
+	engine := permissions.NewEngine(permissions.ModeAcceptEdits, permissions.NewAllowlist([]string{"WriteFile(" + fspath.Canonicalize(dir) + "/**)"}))
 	tool := &WriteFileTool{workspace: t.TempDir(), access: testAccess(engine, nil)}
 	out, err := tool.Execute(t.Context(), outsideWriteArgs(t, filepath.Join(dir, "ok.txt"), "hi"))
 	if err != nil || !strings.Contains(out, "Wrote") {

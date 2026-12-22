@@ -25,8 +25,10 @@ import (
 
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/internal/antigravity"
 	"github.com/parallelworks/piko/internal/backend"
 	"github.com/parallelworks/piko/internal/env"
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/inference"
 	"github.com/parallelworks/piko/internal/mcpclient"
@@ -278,7 +280,7 @@ type Agent struct {
 	// settledCalls holds the running batch's finished results by call id, which history reads show before the batch appends them.
 	settledCalls map[string]parallelworks.ChatMessage
 	// inFlight is the reply streaming now whose calls may already run, until the reply joins the conversation.
-	inFlight  *replyCalls
+	inFlight  streamingReply
 	announced *announcedPrompt
 	// replies counts the assistant messages appended to the conversation, raised under messagesMu, so a read of the
 	// history can tell whether the reply a chunk streamed is in it yet.
@@ -555,7 +557,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 	// write would raise an out-of-workspace confirmation the user never asked for.
 	if dir, err := PlanDir(); err == nil {
 		// The directory may not exist yet; a write's target resolves through its deepest existing ancestor, so this must too.
-		canon := canonicalizeAncestor(dir)
+		canon := fspath.CanonicalizeAncestor(dir)
 		a.approvedReadDirs.add(canon, true)
 		// Writing there is the session root's: a child cannot leave plan mode, and
 		// pre-approving it would let one overwrite the plan under review with no
@@ -569,6 +571,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 	a.usage.SetContextLimit(defaultContextWindow, true)
 	a.usage.SetContextCap(a.autoCompactWindow)
 	a.seedClaudeContextWindow()
+	a.seedAntigravityContextWindow()
 	if cfg.SubagentDepth == 0 {
 		a.shellTasks = newShellTaskRegistry(a.currentSubagentEpoch, a.queueShellExit, a.shellsChanged)
 		a.shellTasks.remote = a.engine.RemoteTurn
@@ -1250,17 +1253,29 @@ func (a *Agent) snapshotThrough(callID string) []parallelworks.ChatMessage {
 	a.messagesMu.Lock()
 	defer a.messagesMu.Unlock()
 	a.wakeLocked()
-	return append(slices.Clone(a.messages), a.inFlight.soFar(callID)...)
+	return append(slices.Clone(a.messages), a.inFlightLocked(callID)...)
 }
 
 // replySoFar is the reply still streaming as far as it reached before callID, or nothing once it joined the conversation.
 func (a *Agent) replySoFar(callID string) []parallelworks.ChatMessage {
 	a.messagesMu.Lock()
 	defer a.messagesMu.Unlock()
+	return a.inFlightLocked(callID)
+}
+
+// streamingReply is a reply whose calls may run before the conversation holds it.
+type streamingReply interface {
+	soFar(before string) []parallelworks.ChatMessage
+}
+
+func (a *Agent) inFlightLocked(callID string) []parallelworks.ChatMessage {
+	if a.inFlight == nil {
+		return nil
+	}
 	return a.inFlight.soFar(callID)
 }
 
-func (a *Agent) setInFlight(r *replyCalls) {
+func (a *Agent) setInFlight(r streamingReply) {
 	a.messagesMu.Lock()
 	a.inFlight = r
 	a.messagesMu.Unlock()
@@ -1454,6 +1469,7 @@ func isContextLengthError(err error) bool {
 		"exceeds the context window",
 		"exceeds the maximum context length",
 		"input token count exceeds",
+		"exceeds the maximum number of tokens allowed",
 		"input is too long",
 		"prompt is too long",
 		"request_too_large",
@@ -3730,6 +3746,7 @@ func (a *Agent) SetModel(model string) {
 		a.usage.SetContextLimit(ContextWindowFor(seeded), seeded == 0)
 		a.modelMetadataMu.Unlock()
 		a.seedClaudeContextWindow()
+		a.seedAntigravityContextWindow()
 		a.refreshLiveContextEstimate()
 	}
 	a.notifyConfigChange("model", "model", old, model)
@@ -3886,13 +3903,7 @@ func (a *Agent) effortsFor(model string) []string {
 		return nil
 	}
 	if runsOnAntigravity(model) {
-		models, _ := antigravityModels.cached()
-		for _, entry := range models {
-			if entry.ID == model {
-				return slices.Clone(entry.ReasoningEfforts)
-			}
-		}
-		return nil
+		return antigravityModels.effortsOf(model)
 	}
 	a.modelMetadataMu.RLock()
 	defer a.modelMetadataMu.RUnlock()
@@ -5806,7 +5817,7 @@ func (a *Agent) runTurnStreamingForOrigin(ctx context.Context, userPrompt string
 				a.recordTurnError(ctx, userPrompt, invocation, pastes, images, err)
 			}
 			a.releaseNotices(!a.promptDropped)
-			signedOut := !interrupted && a.promptDropped && backend.IsSignInRequired(err)
+			signedOut := !interrupted && a.promptDropped && backend.IsSignInRequired(err) && !errors.Is(err, antigravity.ErrSignInRequired)
 			closing := a.withTurnEnd(AgentStreamEvent{Type: "error", Content: turnErrorText(err), Interrupted: interrupted, SignedOut: signedOut})
 			// A prompt handed back takes its turn's stop with it, which a reader removes along with the prompt.
 			if a.promptDropped {

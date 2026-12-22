@@ -10,6 +10,10 @@ blockExoticSubdeps: true
 trustPolicy: no-downgrade
 verifyDepsBeforeRun: warn
 
+overrides:
+  # Base UI 1.10.0 breaks late-bound portal containers in @parallelworks/ui.
+  '@parallelworks/ui>@base-ui/react': 1.9.0
+
 allowBuilds:
   '@parcel/watcher': false
   esbuild: false
@@ -17,4 +21,3 @@ allowBuilds:
 packages:
   - packages/chrome-extension
   - packages/piko
-  - packages/piko/openapi

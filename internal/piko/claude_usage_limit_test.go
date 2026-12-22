@@ -28,7 +28,7 @@ func TestClaudeUsageLimitUsesTheQueuedAccount(t *testing.T) {
 					rig := newClientTestRig(t)
 					installClaudeTestBinary(t)
 					for _, name := range []string{"work", "personal"} {
-						_, err := claudecode.AccountConfig(name, true)
+						_, err := claudecode.CreateAccountConfig(t.Context(), name)
 						require.NoError(t, err)
 					}
 					ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/sonnet", ClaudeAccount: "work"}, false, false)
@@ -250,7 +250,7 @@ func TestClaudeUsageLimitThatFailsTheTurnKeepsItsPromptForTheNext(t *testing.T) 
 	rig := newClientTestRig(t)
 	installClaudeTestBinary(t)
 	for _, name := range []string{"work", "personal"} {
-		_, err := claudecode.AccountConfig(name, true)
+		_, err := claudecode.CreateAccountConfig(t.Context(), name)
 		require.NoError(t, err)
 	}
 	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/sonnet", ClaudeAccount: "work"}, false, false)

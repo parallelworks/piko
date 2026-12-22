@@ -25,6 +25,14 @@ func startSuccessor(context.Context, string, net.Listener, []net.Listener) (<-ch
 	return nil, errors.New("handing the daemon over is not supported on Windows")
 }
 
+func (*successorRequest) start(context.Context, net.Listener, []net.Listener) (<-chan error, error) {
+	return nil, errors.New("handing the daemon over is not supported on Windows")
+}
+
+func takeOverDaemon(context.Context) error {
+	return errors.New("handing the daemon over is not supported on Windows")
+}
+
 // refusedBuild holds nothing here: no build is refused, and an open pw.exe
 // could not be replaced.
 type refusedBuild struct{}

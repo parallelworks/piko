@@ -1,20 +1,28 @@
 package antigravity
 
 import (
+	"bytes"
 	"cmp"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/gif" // register the decoders of the formats agy takes
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+	_ "golang.org/x/image/webp"
 
 	"github.com/parallelworks/piko/internal/bridgetool"
 	"github.com/parallelworks/piko/procgroup"
@@ -35,7 +43,7 @@ type Config struct {
 // Process is one agy acp process serving one piko session's conversations.
 type Process struct {
 	cmd    *exec.Cmd
-	stdin  io.WriteCloser
+	stdin  *input
 	conn   *acp.ClientSideConnection
 	client *client
 	home   Home
@@ -73,7 +81,7 @@ func Start(ctx context.Context, cfg Config) (*Process, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &Process{cmd: cmd, stdin: stdin, client: newClient(), home: cfg.Home, exited: make(chan struct{}), stderr: &tail{limit: 8 << 10}, turns: map[string]*turn{}}
+	p := &Process{cmd: cmd, stdin: &input{WriteCloser: stdin, broken: make(chan struct{})}, client: newClient(), home: cfg.Home, exited: make(chan struct{}), stderr: &tail{limit: 8 << 10}, turns: map[string]*turn{}}
 	cmd.Stderr = p.stderr
 	if err := cmd.Start(); err != nil {
 		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
@@ -87,17 +95,27 @@ func Start(ctx context.Context, cfg Config) (*Process, error) {
 		p.err = err
 		close(p.exited)
 	}()
-	p.conn = acp.NewClientSideConnection(p.client, stdin, stdout)
+	p.conn = acp.NewClientSideConnection(p.client, p.stdin, stdout)
 	p.conn.SetLogger(slog.New(slog.DiscardHandler))
-	startCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	// The connection can close under an agy that goes on, as over a message too long to read, which then answers nothing more.
+	go func() {
+		select {
+		case <-p.conn.Done():
+		case <-p.stdin.broken:
+		}
+		p.Shutdown()
+	}()
+	startCtx, cancel := context.WithTimeoutCause(ctx, 30*time.Second, errStartTimeout)
 	defer cancel()
 	init, err := p.conn.Initialize(startCtx, acp.InitializeRequest{
 		ProtocolVersion: acp.ProtocolVersionNumber,
 		ClientInfo:      &acp.Implementation{Name: "piko", Version: cmp.Or(cfg.Version, "dev")},
 	})
 	if err != nil {
+		// Before shutting agy down, which would pass for it stopping on its own.
+		err = p.failure("start Antigravity", err)
 		p.Shutdown()
-		return nil, p.failure("start Antigravity", err)
+		return nil, err
 	}
 	if init.ProtocolVersion != acp.ProtocolVersionNumber {
 		p.Shutdown()
@@ -163,17 +181,22 @@ func (p *Process) Shutdown() {
 func (p *Process) failure(action string, err error) error {
 	select {
 	case <-p.exited:
-		detail := strings.TrimSpace(p.stderr.String())
-		if detail == "" && p.err != nil {
-			detail = p.err.Error()
-		}
-		if detail == "" {
-			detail = "it exited"
-		}
-		return fmt.Errorf("%s: %w (%s)", action, ErrExited, detail)
+	case <-p.conn.Done():
+		// The connection closes just before agy is seen to exit, or before Start has it shut down.
+		<-p.exited
+	case <-p.stdin.broken:
+		<-p.exited
 	default:
+		return classify(err)
 	}
-	return classify(err)
+	detail := strings.TrimSpace(p.stderr.String())
+	if detail == "" && p.err != nil {
+		detail = p.err.Error()
+	}
+	if detail == "" {
+		detail = "it exited"
+	}
+	return fmt.Errorf("%s: %w (%s)", action, ErrExited, detail)
 }
 
 // Session is a conversation agy holds, and its options at the time.
@@ -233,16 +256,28 @@ const cancelGrace = 5 * time.Second
 
 // Prompt runs one turn, handing each of the session's updates to update until it ends. When ctx ends, it asks agy to stop the turn and returns ctx's cause; an agy that hasn't stopped after cancelGrace is shut down, so the turn's tool calls can't reach a later one. A turn Steer added prompts to ends when agy answers the last of them, and its usage is that of every prompt.
 func (p *Process) Prompt(ctx context.Context, id string, prompt []acp.ContentBlock, update func(acp.SessionUpdate)) (acp.PromptResponse, error) {
+	// Before the check below, since a replay's images take long enough to decode for the turn to be stopped meanwhile.
+	prompt = readableImages(prompt)
 	// A cancel sent before the prompt reaches no turn, so agy would run it to the end.
 	if ctx.Err() != nil {
 		return acp.PromptResponse{StopReason: acp.StopReasonCancelled}, context.Cause(ctx)
 	}
-	p.client.listen(id, update)
-	defer p.client.listen(id, nil)
+	turnCtx, giveUp := context.WithCancel(ctx)
+	defer giveUp()
 	callCtx, cancelCall := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancelCall()
-	stopping := context.AfterFunc(ctx, func() {
-		_ = p.conn.Cancel(context.WithoutCancel(ctx), acp.CancelNotification{SessionId: acp.SessionId(id)})
+	t := &turn{ctx: turnCtx, callCtx: callCtx, answers: make(chan answer), over: make(chan struct{})}
+	defer close(t.over)
+	t.replies = &replyUpdates{next: update, unanswered: func() {
+		if p.steered(t) {
+			giveUp()
+		}
+	}}
+	p.client.listen(id, t.replies.update)
+	defer p.client.listen(id, nil)
+	stopping := context.AfterFunc(turnCtx, func() {
+		// Apart, as an agy that stopped reading holds up every write until Shutdown closes its input.
+		go p.cancel(callCtx, id)
 		timer := time.NewTimer(cancelGrace)
 		defer timer.Stop()
 		select {
@@ -253,25 +288,44 @@ func (p *Process) Prompt(ctx context.Context, id string, prompt []acp.ContentBlo
 		}
 	})
 	defer stopping()
-	t := &turn{ctx: ctx, callCtx: callCtx, answers: make(chan answer), over: make(chan struct{})}
-	defer close(t.over)
 	p.mu.Lock()
 	p.turns[id] = t
 	p.send(id, t, prompt)
 	p.mu.Unlock()
 	defer p.endTurn(id, t)
 	resp, err := p.await(id, t)
+	failed := t.replies.end()
 	// agy answers a cancelled turn with a cancelled stop and no error, which is still the turn ctx ended.
 	if ctx.Err() != nil {
 		return acp.PromptResponse{StopReason: acp.StopReasonCancelled, Usage: resp.Usage}, context.Cause(ctx)
 	}
+	// The prompts agy answered before the turn failed still cost their usage.
+	if failed != nil && (err == nil || turnCtx.Err() != nil) {
+		return acp.PromptResponse{Usage: resp.Usage}, failed
+	}
 	if err == nil && resp.StopReason == "" {
-		return acp.PromptResponse{}, p.failure("run the Antigravity turn", ErrExited)
+		return acp.PromptResponse{Usage: resp.Usage}, p.failure("run the Antigravity turn", ErrExited)
 	}
 	if err != nil {
-		return acp.PromptResponse{}, p.failure("run the Antigravity turn", err)
+		return acp.PromptResponse{Usage: resp.Usage}, p.failure("run the Antigravity turn", err)
 	}
 	return resp, nil
+}
+
+// cancelAgain is how long a cancelled turn has before it's cancelled again.
+const cancelAgain = 250 * time.Millisecond
+
+// cancel asks agy to stop the session's turn until turn, its context, ends. One cancel can reach no turn, as when it overtakes a long prompt still being encoded, or miss one: a steer agy only queued, or read after the cancel, runs as a turn of its own once the cancelled prompt ends.
+func (p *Process) cancel(turn context.Context, id string) {
+	again := time.NewTicker(cancelAgain)
+	defer again.Stop()
+	for turn.Err() == nil {
+		_ = p.conn.Cancel(context.WithoutCancel(turn), acp.CancelNotification{SessionId: acp.SessionId(id)})
+		select {
+		case <-again.C:
+		case <-turn.Done():
+		}
+	}
 }
 
 // steerAckWait bounds how long Steer waits for agy to take a steer. An agy that only queues the prompt still runs it, as a turn of its own once this one ends.
@@ -279,6 +333,7 @@ const steerAckWait = 2 * time.Second
 
 // Steer sends prompt to the turn Prompt runs in session id, which agy reads before its next step as the user's message in the same turn. agy takes it by answering the prompt it ran until then, which Steer waits for, so a tool result sent after Steer returns reaches agy after the steer.
 func (p *Process) Steer(ctx context.Context, id string, prompt []acp.ContentBlock) error {
+	prompt = readableImages(prompt)
 	if ctx.Err() != nil {
 		return context.Cause(ctx)
 	}
@@ -290,11 +345,9 @@ func (p *Process) Steer(ctx context.Context, id string, prompt []acp.ContentBloc
 		return ErrNoTurn
 	}
 	previous := t.prompts[len(t.prompts)-1]
-	select {
-	case <-previous.done:
+	if !previous.waits() {
 		p.mu.Unlock()
 		return ErrNoTurn
-	default:
 	}
 	next := p.send(id, t, prompt)
 	p.mu.Unlock()
@@ -322,6 +375,7 @@ type turn struct {
 	callCtx context.Context
 	prompts []*sentPrompt
 	answers chan answer
+	replies *replyUpdates
 	// over closes when Prompt returns, so an answer it no longer waits for is let go.
 	over chan struct{}
 }
@@ -330,6 +384,16 @@ type turn struct {
 type sentPrompt struct {
 	done chan struct{}
 	err  error
+}
+
+// waits reports a prompt agy hasn't answered.
+func (s *sentPrompt) waits() bool {
+	select {
+	case <-s.done:
+		return false
+	default:
+		return true
+	}
 }
 
 type answer struct {
@@ -341,16 +405,122 @@ type answer struct {
 func (p *Process) send(id string, t *turn, prompt []acp.ContentBlock) *sentPrompt {
 	sent := &sentPrompt{done: make(chan struct{})}
 	t.prompts = append(t.prompts, sent)
+	prompt = literal(withinMediaLimit(prompt))
 	go func() {
 		resp, err := p.conn.Prompt(t.callCtx, acp.PromptRequest{SessionId: acp.SessionId(id), Prompt: prompt})
-		sent.err = err
-		close(sent.done)
+		p.answered(t, sent, err)
 		select {
 		case t.answers <- answer{resp: resp, err: err}:
 		case <-t.over:
 		}
 	}()
 	return sent
+}
+
+// answered records agy's answer to a prompt of the turn, under the lock Steer adds one after it with.
+func (p *Process) answered(t *turn, sent *sentPrompt, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	sent.err = err
+	close(sent.done)
+	if err == nil && slices.ContainsFunc(t.prompts, (*sentPrompt).waits) {
+		t.replies.drop()
+	}
+}
+
+func (p *Process) steered(t *turn) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(t.prompts) > 1
+}
+
+// ImageUnreadable stands in for an image agy wouldn't take.
+const ImageUnreadable = "[An image was left out here: it's damaged, or isn't a PNG, JPEG, GIF or WebP.]"
+
+// ImageType is the MIME type an image's data has, or false when it can't be decoded, as agy decodes each image of a prompt and refuses the whole prompt over a damaged or mislabelled one. agy passes on an animated WebP unchecked, and the model's API refuses a damaged one.
+func ImageType(data []byte) (string, bool) {
+	if frame, animated := webpFrame(data); animated {
+		data = frame
+	}
+	_, format, err := image.Decode(bytes.NewReader(data))
+	return "image/" + format, err == nil
+}
+
+// readableImages is prompt with each image under the type its data has, or a note in place of one agy wouldn't take, which would fail every later turn too once piko replays it from history.
+func readableImages(prompt []acp.ContentBlock) []acp.ContentBlock {
+	readable := slices.Clone(prompt)
+	for i, block := range prompt {
+		if block.Image == nil {
+			continue
+		}
+		readable[i] = acp.TextBlock(ImageUnreadable)
+		if data, err := base64.StdEncoding.DecodeString(block.Image.Data); err == nil {
+			if mime, ok := ImageType(data); ok {
+				readable[i] = acp.ImageBlock(block.Image.Data, mime)
+			}
+		}
+	}
+	return readable
+}
+
+// promptMediaLimit is how many bytes of images agy takes in one prompt, past which it refuses the whole prompt.
+const promptMediaLimit = 30 << 20
+
+const imageLeftOut = "[An image was left out here: Antigravity takes 30 MB of images at most in one message.]"
+
+// withinMediaLimit is prompt with a note in place of each image that doesn't fit promptMediaLimit beside those after it.
+func withinMediaLimit(prompt []acp.ContentBlock) []acp.ContentBlock {
+	total := 0
+	var fit []acp.ContentBlock
+	for i, block := range slices.Backward(prompt) {
+		if block.Image == nil {
+			continue
+		}
+		if total += base64.StdEncoding.DecodedLen(len(block.Image.Data)); total <= promptMediaLimit {
+			continue
+		}
+		if fit == nil {
+			fit = slices.Clone(prompt)
+		}
+		fit[i] = acp.TextBlock(imageLeftOut)
+	}
+	if fit == nil {
+		return prompt
+	}
+	return fit
+}
+
+// opensWithCommand reports text opening with a word as agy's slash commands and skills do, such as /compact or /learn, which agy runs itself in place of passing the prompt to the model; blank is text with no word. agy takes any Unicode space, such as a non-breaking one, as a space, as strings.Fields does.
+func opensWithCommand(text string) (command, blank bool) {
+	for word := range strings.FieldsSeq(text) {
+		return len(word) > 1 && word[0] == '/' && !strings.Contains(word[1:], "/"), false
+	}
+	return false, true
+}
+
+// zeroWidthSpace goes ahead of a slash that would open one of agy's commands, which leaves the text the model reads as it was.
+const zeroWidthSpace = string(rune(0x200B))
+
+// literal is prompt with its first text kept from opening as one of agy's commands, which agy has no switch to turn off: piko's prompts are only ever for the model.
+func literal(prompt []acp.ContentBlock) []acp.ContentBlock {
+	for i, block := range prompt {
+		if block.Text == nil {
+			continue
+		}
+		command, blank := opensWithCommand(block.Text.Text)
+		if blank {
+			continue
+		}
+		if !command {
+			return prompt
+		}
+		text := *block.Text
+		text.Text = zeroWidthSpace + text.Text
+		prompt = slices.Clone(prompt)
+		prompt[i] = acp.ContentBlock{Text: &text}
+		return prompt
+	}
+	return prompt
 }
 
 // await is the answer agy gave last, once it answered every prompt of the turn, with the usage of them all; or what the turn had once agy exited. agy answers the prompt before a steer it takes at once, so the last answer is the last prompt's, or that of the prompt before a steer it refused.
@@ -412,6 +582,22 @@ func addCount(a, b *int64) *int64 {
 		return cmp.Or(a, b)
 	}
 	return new(*a + *b)
+}
+
+// input is agy's stdin. A write to an agy that is gone can fail before the connection closes, with an error that reads as agy's answer.
+type input struct {
+	io.WriteCloser
+	// broken closes at the first write that fails.
+	broken chan struct{}
+	once   sync.Once
+}
+
+func (i *input) Write(b []byte) (int, error) {
+	n, err := i.WriteCloser.Write(b)
+	if err != nil {
+		i.once.Do(func() { close(i.broken) })
+	}
+	return n, err
 }
 
 // tail keeps the end of what a process wrote.

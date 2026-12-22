@@ -31,6 +31,8 @@ type antigravityRuntime struct {
 	// mu is held through a turn, which is the only time agy runs.
 	mu      sync.Mutex
 	process *antigravity.Process
+	// end releases the context process runs on.
+	end     context.CancelFunc
 	tools   *antigravity.ToolHost
 	catalog [32]byte
 	prompt  string
@@ -46,6 +48,8 @@ type antigravityState struct {
 	Live antigravityConversation `json:"live"`
 	// Checkpoints are copies of the live conversation as each turn ended, oldest first, which rewinding and branching continue from.
 	Checkpoints []antigravityConversation `json:"checkpoints,omitempty"`
+	// Refused names the images of requests the model refused, any of which could be why.
+	Refused []string `json:"refused,omitempty"`
 }
 
 type antigravityConversation struct {
@@ -60,13 +64,15 @@ type antigravityConversation struct {
 
 const antigravityCheckpointLimit = 20
 
+const antigravityStateDir = "antigravity"
+
 // antigravityHome is a session's folder for agy, temporary for a session with no ID. A subagent's ID is a path under its root session's, so its folder is inside the root's, which goes with the root's.
 func antigravityHome(sessionID string) (home antigravity.Home, temporary bool, err error) {
 	if !filepath.IsLocal(sessionID) {
-		dir, err := appdirs.MkdirStateTemp("antigravity", "session-")
+		dir, err := appdirs.MkdirStateTemp(antigravityStateDir, "session-")
 		return antigravity.Home(dir), true, err
 	}
-	dir, err := appdirs.StatePath("antigravity", "sessions", sessionID)
+	dir, err := appdirs.StatePath(antigravityStateDir, "sessions", sessionID)
 	if err != nil {
 		return "", false, err
 	}
@@ -77,11 +83,35 @@ func removeAntigravityHome(sessionID string) error {
 	if !filepath.IsLocal(sessionID) {
 		return nil
 	}
-	dir, err := appdirs.StatePath("antigravity", "sessions", sessionID)
+	dir, err := appdirs.StatePath(antigravityStateDir, "sessions", sessionID)
 	if err != nil {
 		return err
 	}
 	return os.RemoveAll(dir)
+}
+
+// copyRefusedImages carries the images from's model refused over to the session to, which starts on a copy of the conversation that holds them.
+func copyRefusedImages(from, to string) {
+	if !filepath.IsLocal(from) || !filepath.IsLocal(to) {
+		return
+	}
+	dir, err := appdirs.StatePath(antigravityStateDir, "sessions", from)
+	if err != nil {
+		return
+	}
+	data, err := os.ReadFile((&antigravityRuntime{home: antigravity.Home(dir)}).statePath())
+	if err != nil {
+		return
+	}
+	var state antigravityState
+	if json.Unmarshal(data, &state) != nil || len(state.Refused) == 0 {
+		return
+	}
+	home, _, err := antigravityHome(to)
+	if err != nil {
+		return
+	}
+	_ = (&antigravityRuntime{home: home, state: antigravityState{Refused: state.Refused}}).save()
 }
 
 // antigravityRuntime is the session's runtime, made on its first turn; it outlives ctx, keeping only its values. An agent that moved to another session, as /clear and resuming one do, closes the runtime of the session it left.
@@ -112,6 +142,7 @@ func (a *Agent) antigravityRuntime(ctx context.Context) (*antigravityRuntime, er
 	return rt, nil
 }
 
+// closeAntigravity stops the agent's agy and its reviewers', removing the folders of those with no session to find them again.
 func (a *Agent) closeAntigravity() {
 	a.antigravityMu.Lock()
 	rt := a.antigravity
@@ -120,6 +151,20 @@ func (a *Agent) closeAntigravity() {
 	if rt != nil {
 		rt.close()
 	}
+	a.reviewers.close()
+}
+
+// stopAntigravity stops the session's agy, keeping its conversations for the next turn to resume.
+func (a *Agent) stopAntigravity() {
+	a.antigravityMu.Lock()
+	rt := a.antigravity
+	a.antigravityMu.Unlock()
+	if rt == nil {
+		return
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	rt.stop()
 }
 
 // antigravityPlan is the Google AI plan agy last reported for this session's account.
@@ -132,8 +177,7 @@ func (a *Agent) antigravityPlan() string {
 			return *plan
 		}
 	}
-	_, plan := antigravityModels.cached()
-	return plan
+	return antigravityModels.listedPlan()
 }
 
 func (rt *antigravityRuntime) statePath() string { return filepath.Join(string(rt.home), "piko.json") }
@@ -160,7 +204,8 @@ func (rt *antigravityRuntime) close() {
 func (rt *antigravityRuntime) stop() {
 	if rt.process != nil {
 		rt.process.Shutdown()
-		rt.process = nil
+		rt.end()
+		rt.process, rt.end = nil, nil
 	}
 	if rt.tools != nil {
 		rt.tools.Close()
@@ -181,8 +226,8 @@ func (rt *antigravityRuntime) running() bool {
 	}
 }
 
-// ensure runs agy with these tools and system prompt. Different tools restart it, as agy reads its MCP servers once; a different prompt only rewrites the agent, which a conversation started or forked after reads.
-func (rt *antigravityRuntime) ensure(tools []bridgetool.Tool, prompt string) error {
+// ensure runs agy with these tools and system prompt, giving up on one still starting when ctx ends. Different tools restart it, as agy reads its MCP servers once; a different prompt only rewrites the agent, which a conversation started or forked after reads.
+func (rt *antigravityRuntime) ensure(ctx context.Context, tools []bridgetool.Tool, prompt string) error {
 	catalog := claudeCatalogDigest(tools)
 	if rt.running() && catalog == rt.catalog {
 		if prompt == rt.prompt {
@@ -209,12 +254,19 @@ func (rt *antigravityRuntime) ensure(tools []bridgetool.Tool, prompt string) err
 	}
 	cfg := antigravityConfig()
 	cfg.Home = rt.home
-	process, err := antigravity.Start(rt.ctx, cfg)
+	life, end := context.WithCancel(rt.ctx)
+	unwatch := context.AfterFunc(ctx, end)
+	process, err := antigravity.Start(life, cfg)
+	if !unwatch() && err == nil {
+		process.Shutdown()
+		err = ctx.Err()
+	}
 	if err != nil {
+		end()
 		rt.stop()
 		return err
 	}
-	rt.process, rt.catalog, rt.prompt, rt.open = process, catalog, prompt, map[string]antigravity.Options{}
+	rt.process, rt.end, rt.catalog, rt.prompt, rt.open = process, end, catalog, prompt, map[string]antigravity.Options{}
 	return nil
 }
 

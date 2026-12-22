@@ -117,6 +117,7 @@ func shellPromptFunc(info textarea.PromptInfo) string {
 type composer struct {
 	textarea         textarea.Model
 	commands         []SlashCommandInfo
+	arguments        *argumentCompletion
 	claudeCompletion claudeAccountCompletion
 	claudeUsage      *claudeAccountUsageCache
 
@@ -382,8 +383,11 @@ func (c composer) recallable(i int) bool {
 	return !c.historyShells || isShellPrefix(c.inputHistory[i].Text)
 }
 
-// filteredCommands returns the commands whose name or an alias prefix-matches the slash command being typed.
+// filteredCommands returns argument choices or the matching slash commands.
 func (c composer) filteredCommands() []SlashCommandInfo {
+	if a := c.arguments; a != nil && a.argumentQuery == c.argumentQuery() {
+		return a.choices
+	}
 	if query, ok := claudeAccountQuery(c.textarea.Value()); ok {
 		if _, available := c.knownCommand("claude-code"); !available {
 			return nil
@@ -434,6 +438,12 @@ func (c composer) argumentHint() (string, bool) {
 		return "", false
 	}
 	name, args, _ := serverapi.SplitSlashInvocation(value)
+	if c.arguments != nil || (name == "model" && strings.Contains(args, "/")) {
+		return "", false
+	}
+	if value == c.paletteDismissedFor && (c.argumentQuery().prefix != "" || name == "skills" && args == "reload") {
+		return "", false
+	}
 	if name == "claude-code" {
 		fields := strings.Fields(args)
 		if len(fields) > 0 && (fields[0] == "use" || (fields[0] == "login" && len(fields) >= 2)) {
@@ -448,26 +458,52 @@ func (c composer) argumentHint() (string, bool) {
 	return hint, hint != ""
 }
 
-// insertPaletteSelection replaces the trailing slash token, keeping whatever was typed before it.
+func (c composer) completingArgument() bool {
+	_, account := claudeAccountQuery(c.textarea.Value())
+	return account || c.arguments != nil
+}
+
+// chooseCommand returns true when the composer keeps the draft instead of submitting it.
+func (c *composer) chooseCommand(name string, tab bool) bool {
+	defer c.palettePicker.resetTop()
+	a := c.arguments
+	if !tab && a != nil && !c.palettePicker.moved && a.submitTyped() {
+		return false
+	}
+	advance := a != nil && a.prefix == "skills" && skillTakesName(strings.TrimPrefix(name, "skills "))
+	if tab || advance {
+		c.insertPaletteSelection(name, " ")
+		if a != nil && !advance {
+			c.paletteDismissedFor = c.value()
+		}
+		return true
+	}
+	c.insertPaletteSelection(name, "")
+	return false
+}
+
+// Argument completions replace the whole invocation, command names only the trailing token.
 func (c *composer) insertPaletteSelection(name, suffix string) {
 	val := c.textarea.Value()
-	if _, ok := claudeAccountQuery(val); ok {
+	if c.completingArgument() {
 		c.textarea.SetValue("/" + name + suffix)
 		return
 	}
 	c.textarea.SetValue(val[:strings.LastIndexAny(val, " \t\n")+1] + "/" + name + suffix)
 }
 
+func (c composer) paletteEnabled() bool {
+	return !c.shell && !c.browsingHistory() && c.textarea.Value() != c.paletteDismissedFor
+}
+
 // paletteTyping reports a slash command being typed with matches to show; callers add the composerActive gate.
 func (c composer) paletteTyping() bool {
-	_, account := claudeAccountQuery(c.textarea.Value())
-	return !c.shell && !c.browsingHistory() && (isSlashTyping(c.textarea.Value()) || account) &&
-		c.textarea.Value() != c.paletteDismissedFor && len(c.filteredCommands()) > 0
+	return c.paletteEnabled() && (isSlashTyping(c.textarea.Value()) || c.completingArgument()) && len(c.filteredCommands()) > 0
 }
 
 // pathTyping returns the path the @ picker completes: an @ reference's, or in shell mode, where @ means nothing, a word holding a /.
 func (c composer) pathTyping() (string, bool) {
-	if _, account := claudeAccountQuery(c.textarea.Value()); account {
+	if c.completingArgument() && !c.shell {
 		return "", false
 	}
 	if c.shell {
@@ -558,11 +594,11 @@ func (c *composer) refreshEmojiMatches() {
 // emojiPickerTyping reports a :shortcode being typed with matches; callers add the composerActive gate.
 func (c composer) emojiPickerTyping() bool {
 	_, ok := colonQuery(c.textarea.Value())
-	return !c.shell && !c.browsingHistory() && ok && len(c.emojiMatches) > 0
+	return !c.shell && !c.browsingHistory() && ok && len(c.emojiMatches) > 0 && !c.completingArgument()
 }
 
 func (c *composer) completeEmojiShortcode() {
-	if c.shell {
+	if c.shell || c.completingArgument() {
 		return
 	}
 	value := c.textarea.Value()
@@ -598,10 +634,10 @@ func (c *composer) insertEmojiSelection() {
 
 func (c *composer) pressSelection(at cell) {
 	c.textarea.ClearSelection()
-	c.sel.press(at)
+	c.sel.press(at, c.contentLines())
 }
 
-func (c *composer) dragSelection(at cell) { c.sel.drag(at) }
+func (c *composer) dragSelection(at cell) { c.sel.drag(at, c.contentLines()) }
 
 func (c *composer) clearSelection() {
 	c.sel.clear()

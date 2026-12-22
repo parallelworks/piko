@@ -3,10 +3,12 @@ package fakeagy
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"image"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -35,6 +37,18 @@ const (
 type Script struct {
 	Rules   []Rule `json:"rules,omitempty"`
 	Default []Step `json:"default,omitempty"`
+	// QueueSteers makes a prompt sent during a turn wait for the turn to end and run as a turn of its own, as an agy that doesn't steer would.
+	QueueSteers bool `json:"queueSteers,omitempty"`
+	// RefuseSteers fails a prompt sent during a turn, as an agy that runs one prompt at a time would.
+	RefuseSteers bool `json:"refuseSteers,omitempty"`
+	// Images reports taking images in a prompt, as agy does.
+	Images bool `json:"images,omitempty"`
+	// StartGate holds the fake as it starts until a file exists at this path.
+	StartGate string `json:"startGate,omitempty"`
+	// StartFail fails the fake's initialize with this message.
+	StartFail string `json:"startFail,omitempty"`
+	// Linger keeps the fake running once it stops reading, as it does at a message longer than the connection takes.
+	Linger bool `json:"linger,omitempty"`
 }
 
 type Rule struct {
@@ -64,6 +78,10 @@ type Step struct {
 	Gate string `json:"gate,omitempty"`
 	// Fail fails the prompt with this message.
 	Fail string `json:"fail,omitempty"`
+	// FailRequest fails the request to the model with this message, once its Gate opens, which agy passes on as the reply's text before it ends the turn as a finished one.
+	FailRequest string `json:"failRequest,omitempty"`
+	// Stop ends the turn with this stop reason.
+	Stop acp.StopReason `json:"stop,omitempty"`
 }
 
 // Entry is one request the fake received.
@@ -78,6 +96,10 @@ type Entry struct {
 	System string `json:"system,omitempty"`
 	// Result is a tool's result text, for a call the fake made.
 	Result string `json:"result,omitempty"`
+	// Images counts the images a prompt or a tool's result held.
+	Images int `json:"images,omitempty"`
+	// ImageTypes is the MIME type of each image a prompt or a tool's result held.
+	ImageTypes []string `json:"imageTypes,omitempty"`
 	// Steer marks a prompt that arrived while its conversation's turn ran, which steers that turn.
 	Steer bool `json:"steer,omitempty"`
 }
@@ -108,8 +130,11 @@ func ReadLog(path string) ([]Entry, error) {
 // Models are the models the fake offers, each with two thinking levels.
 var Models = []string{"fake-pro", "fake-flash"}
 
-// ContextUsed is how many tokens the fake reports a conversation takes of its context, which no turn's usage adds up to.
-const ContextUsed = 4321
+// ContextUsed is how many tokens the fake reports the first request of a turn took of the context, and ContextGrowth how many more each request after it did. No turn's usage adds up to them, unlike agy's.
+const (
+	ContextUsed   = 4321
+	ContextGrowth = 100
+)
 
 // Main runs `agy acp --gemini-dir <dir> --agent <name>` on stdio.
 func Main(ctx context.Context) {
@@ -125,6 +150,13 @@ func Main(ctx context.Context) {
 	f.conn = acp.NewAgentSideConnection(f, os.Stdout, os.Stdin)
 	select {
 	case <-f.conn.Done():
+		if script, _ := f.script(); script.Linger {
+			f.log(Entry{Method: "linger"})
+			select {
+			case <-ctx.Done():
+			case <-time.After(time.Minute):
+			}
+		}
 	case <-ctx.Done():
 	}
 }
@@ -145,6 +177,9 @@ type session struct {
 	cancel        context.CancelFunc
 	// turn is the turn the conversation runs, which a prompt arriving meanwhile steers.
 	turn *turn
+	// context is what the conversation's last request took, which its next turn opens by reporting again once an option is set, as agy's can.
+	context int64
+	set     bool
 }
 
 // turn is a turn the fake runs: the request it answers when it ends, the steer it hasn't taken up yet, and how many of its prompts it answered.
@@ -152,11 +187,20 @@ type turn struct {
 	answer   chan outcome
 	steer    *string
 	answered int
+	// queued are the prompts QueueSteers held while the turn ran, which run one after another once it ends.
+	queued []queuedPrompt
+}
+
+type queuedPrompt struct {
+	answer  chan outcome
+	message string
 }
 
 type outcome struct {
 	resp acp.PromptResponse
 	err  error
+	// requestFailed marks a turn that ended on a failed request, which has no usage.
+	requestFailed bool
 }
 
 func (f *fake) log(entry Entry) {
@@ -192,8 +236,12 @@ func (f *fake) start(id string) (acp.SessionId, error) {
 	if err := os.MkdirAll(filepath.Dir(f.conversationPath(id)), 0o700); err != nil {
 		return "", err
 	}
+	s := &session{model: Models[0], effort: "high"}
+	if data, err := os.ReadFile(f.conversationPath(id)); err == nil {
+		_ = json.Unmarshal(data, &s.context)
+	}
 	f.mu.Lock()
-	f.sessions[id] = &session{model: Models[0], effort: "high"}
+	f.sessions[id] = s
 	f.mu.Unlock()
 	return acp.SessionId(id), nil
 }
@@ -220,12 +268,20 @@ func (f *fake) options(id string) []acp.SessionConfigOption {
 
 var meta = acp.Meta{"antigravity": json.RawMessage(`{"tier":{"name":"Fake AI Ultra"}}`)}
 
-func (f *fake) Initialize(context.Context, acp.InitializeRequest) (acp.InitializeResponse, error) {
+func (f *fake) Initialize(ctx context.Context, _ acp.InitializeRequest) (acp.InitializeResponse, error) {
+	script, _ := f.script()
+	f.log(Entry{Method: "initialize"})
+	if script.StartGate != "" {
+		waitForFile(ctx, script.StartGate)
+	}
+	if script.StartFail != "" {
+		return acp.InitializeResponse{}, acp.NewInternalError(map[string]string{"error": script.StartFail})
+	}
 	return acp.InitializeResponse{
 		ProtocolVersion: acp.ProtocolVersionNumber,
 		AgentInfo:       &acp.Implementation{Name: "Fake Antigravity", Version: "0.0.1"},
 		AuthMethods:     []acp.AuthMethod{},
-		AgentCapabilities: acp.AgentCapabilities{LoadSession: true, SessionCapabilities: acp.SessionCapabilities{
+		AgentCapabilities: acp.AgentCapabilities{LoadSession: true, PromptCapabilities: acp.PromptCapabilities{Image: script.Images}, SessionCapabilities: acp.SessionCapabilities{
 			Fork: &acp.SessionForkCapabilities{}, Resume: &acp.SessionResumeCapabilities{}, Close: &acp.SessionCloseCapabilities{},
 		}},
 	}, nil
@@ -236,7 +292,7 @@ func (f *fake) NewSession(context.Context, acp.NewSessionRequest) (acp.NewSessio
 	if err != nil {
 		return acp.NewSessionResponse{}, err
 	}
-	if err := os.WriteFile(f.conversationPath(string(id)), []byte("{}"), 0o600); err != nil {
+	if err := os.WriteFile(f.conversationPath(string(id)), []byte("0"), 0o600); err != nil {
 		return acp.NewSessionResponse{}, err
 	}
 	f.log(Entry{Method: "session/new", Session: string(id), System: f.system()})
@@ -248,11 +304,12 @@ func (f *fake) UnstableForkSession(_ context.Context, req acp.UnstableForkSessio
 	if err != nil {
 		return acp.UnstableForkSessionResponse{}, acp.NewInternalError(map[string]string{"error": "Failed to read session"})
 	}
-	id, err := f.start(f.newID())
-	if err != nil {
+	copied := f.newID()
+	if err := os.WriteFile(f.conversationPath(copied), data, 0o600); err != nil {
 		return acp.UnstableForkSessionResponse{}, err
 	}
-	if err := os.WriteFile(f.conversationPath(string(id)), data, 0o600); err != nil {
+	id, err := f.start(copied)
+	if err != nil {
 		return acp.UnstableForkSessionResponse{}, err
 	}
 	f.log(Entry{Method: "session/fork", Session: string(id), From: string(req.SessionId), System: f.system()})
@@ -292,6 +349,7 @@ func (f *fake) SetSessionConfigOption(_ context.Context, req acp.SetSessionConfi
 		case "thought_level":
 			s.effort = string(set.Value)
 		}
+		s.set = true
 	}
 	f.mu.Unlock()
 	if s == nil {
@@ -302,6 +360,8 @@ func (f *fake) SetSessionConfigOption(_ context.Context, req acp.SetSessionConfi
 }
 
 func (f *fake) Cancel(_ context.Context, req acp.CancelNotification) error {
+	// Before the turn ends, after which a test may read the log.
+	f.log(Entry{Method: "session/cancel", Session: string(req.SessionId)})
 	var cancel context.CancelFunc
 	f.mu.Lock()
 	if s := f.sessions[string(req.SessionId)]; s != nil {
@@ -311,16 +371,22 @@ func (f *fake) Cancel(_ context.Context, req acp.CancelNotification) error {
 	if cancel != nil {
 		cancel()
 	}
-	f.log(Entry{Method: "session/cancel", Session: string(req.SessionId)})
 	return nil
 }
 
 func (f *fake) Prompt(ctx context.Context, req acp.PromptRequest) (acp.PromptResponse, error) {
 	id := string(req.SessionId)
-	var text []string
-	for _, block := range req.Prompt {
+	var text, images []string
+	for i, block := range req.Prompt {
 		if block.Text != nil {
 			text = append(text, block.Text.Text)
+		}
+		if block.Image != nil {
+			_, format, err := image.Decode(base64.NewDecoder(base64.StdEncoding, strings.NewReader(block.Image.Data)))
+			if err != nil || "image/"+format != block.Image.MimeType {
+				return acp.PromptResponse{}, acp.NewRequestError(-32602, fmt.Sprintf("Invalid prompt: prompt[%d]: image: invalid %s payload", i, block.Image.MimeType), nil)
+			}
+			images = append(images, block.Image.MimeType)
 		}
 	}
 	last := ""
@@ -328,12 +394,23 @@ func (f *fake) Prompt(ctx context.Context, req acp.PromptRequest) (acp.PromptRes
 		last = text[len(text)-1]
 	}
 	answer := make(chan outcome, 1)
+	script, _ := f.script()
 	f.mu.Lock()
 	s := f.sessions[id]
-	f.log(Entry{Method: "session/prompt", Session: id, Prompt: strings.Join(text, "\n"), Steer: s != nil && s.turn != nil})
+	f.log(Entry{Method: "session/prompt", Session: id, Prompt: strings.Join(text, "\n"), Images: len(images), ImageTypes: images, Steer: s != nil && s.turn != nil && !script.QueueSteers})
 	if s == nil {
 		f.mu.Unlock()
 		return acp.PromptResponse{}, acp.NewRequestError(-32002, "Resource not found", nil)
+	}
+	if s.turn != nil && script.RefuseSteers {
+		f.mu.Unlock()
+		return acp.PromptResponse{}, acp.NewInternalError(map[string]string{"error": "a prompt is already running"})
+	}
+	if t := s.turn; t != nil && script.QueueSteers {
+		t.queued = append(t.queued, queuedPrompt{answer: answer, message: last})
+		f.mu.Unlock()
+		o := <-answer
+		return o.resp, o.err
 	}
 	// A prompt while the conversation's turn runs steers it, as agy's does: the prompt the turn ran until then ends at once, and the turn goes on with this prompt's steps once its current step ends.
 	if t := s.turn; t != nil {
@@ -346,13 +423,17 @@ func (f *fake) Prompt(ctx context.Context, req acp.PromptRequest) (acp.PromptRes
 		return o.resp, o.err
 	}
 	// Only session/cancel stops the turn: the connection cancels a prompt's request when a steer replaces it, which leaves agy's turn running.
-	turnCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	t := &turn{answer: answer}
-	s.cancel, s.turn = cancel, t
+	f.startTurnLocked(context.WithoutCancel(ctx), req.SessionId, s, &turn{answer: answer}, last)
 	f.mu.Unlock()
-	go f.runTurn(turnCtx, cancel, req.SessionId, s, t, last)
 	o := <-answer
 	return o.resp, o.err
+}
+
+// startTurnLocked runs t as the conversation's turn, which session/cancel stops; f.mu is held.
+func (f *fake) startTurnLocked(ctx context.Context, sessionID acp.SessionId, s *session, t *turn, message string) {
+	turnCtx, cancel := context.WithCancel(ctx)
+	s.cancel, s.turn = cancel, t
+	go f.runTurn(turnCtx, cancel, sessionID, s, t, message)
 }
 
 // promptUsage is the usage the fake reports for its turn's nth answer, which differs from one answer to the next.
@@ -369,11 +450,16 @@ func (f *fake) runTurn(ctx context.Context, cancel context.CancelFunc, sessionID
 	if s.turn == t {
 		s.turn = nil
 	}
-	if o.err == nil && o.resp.StopReason == acp.StopReasonEndTurn {
+	if o.err == nil && !o.requestFailed && o.resp.StopReason != acp.StopReasonCancelled {
 		t.answered++
 		o.resp.Usage = promptUsage(t.answered)
 	}
 	answer := t.answer
+	// Before the answer, so a cancel sent once it arrives reaches the queued prompt's turn.
+	if len(t.queued) > 0 {
+		next := t.queued[0]
+		f.startTurnLocked(context.WithoutCancel(ctx), sessionID, s, &turn{answer: next.answer, queued: t.queued[1:]}, next.message)
+	}
 	f.mu.Unlock()
 	answer <- o
 }
@@ -388,17 +474,60 @@ func (f *fake) play(ctx context.Context, sessionID acp.SessionId, s *session, t 
 	update := func(u acp.SessionUpdate) {
 		_ = f.conn.SessionUpdate(sendCtx, acp.SessionNotification{SessionId: sessionID, Update: u})
 	}
-	update(acp.SessionUpdate{UsageUpdate: &acp.SessionUsageUpdate{SessionUpdate: "usage_update", Size: 500000, Used: ContextUsed}})
+	// As agy does, each request reports the context it took once it ends: after its text and before its calls, or where the turn stops.
+	requests, took, open := int64(0), int64(0), false
+	usage := func(used int64, meta acp.Meta) {
+		update(acp.SessionUpdate{UsageUpdate: &acp.SessionUsageUpdate{Meta: meta, SessionUpdate: "usage_update", Size: 500000, Used: used}})
+	}
+	report := func() {
+		used := ContextUsed + ContextGrowth*requests
+		f.mu.Lock()
+		s.context = used
+		f.mu.Unlock()
+		_ = os.WriteFile(f.conversationPath(id), []byte(strconv.FormatInt(used, 10)), 0o600)
+		took += used
+		usage(used, acp.Meta{"antigravity": json.RawMessage(fmt.Sprintf(`{"turnUsage":{"totalTokens":%d}}`, took))})
+		requests, open = requests+1, false
+	}
+	f.mu.Lock()
+	held, set := s.context, s.set
+	s.set = false
+	f.mu.Unlock()
+	if set {
+		usage(held, nil)
+	}
+	defer func() {
+		if open {
+			report()
+		}
+	}()
 	n := 0
 	for {
 		steered := false
 		for _, step := range steps {
+			switch {
+			case step.Say != "" || step.Think != "":
+				open = true
+			case step.Call != "" || step.Own != "" || len(step.Batch) > 0 || step.FailRequest != "" && open:
+				report()
+			}
 			if err := f.step(ctx, id, n, step, update); err != nil {
 				return outcome{err: err}
 			}
 			n++
 			if ctx.Err() != nil {
 				return outcome{resp: acp.PromptResponse{StopReason: acp.StopReasonCancelled}}
+			}
+			if step.Stop != "" {
+				return outcome{resp: acp.PromptResponse{StopReason: step.Stop}}
+			}
+			if step.FailRequest != "" {
+				// agy never answers a steer it took while the request that failed was under way, until it's cancelled.
+				if _, steered := f.steered(s, t, true); steered {
+					<-ctx.Done()
+					return outcome{resp: acp.PromptResponse{StopReason: acp.StopReasonCancelled}}
+				}
+				return outcome{resp: acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, requestFailed: true}
 			}
 			if message, steered = f.steered(s, t, false); steered {
 				break
@@ -463,42 +592,60 @@ func (f *fake) step(ctx context.Context, id string, n int, step Step, update fun
 			if err := f.call(ctx, id, ids[i], call, update); err != nil {
 				return err
 			}
-			if ctx.Err() != nil {
-				break
+			select {
+			case <-ctx.Done():
+				return nil
+			default:
 			}
 		}
 	case step.Wait:
 		<-ctx.Done()
-	case step.Gate != "":
-		ticker := time.NewTicker(10 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			if _, err := os.Stat(step.Gate); err == nil {
-				return nil
-			}
-			select {
-			case <-ticker.C:
-			case <-ctx.Done():
-				return nil
-			}
+	case step.FailRequest != "":
+		if step.Gate != "" {
+			waitForFile(ctx, step.Gate)
 		}
+		update(acp.UpdateAgentMessageText("\n⚠ " + step.FailRequest + "\n"))
+	case step.Gate != "":
+		waitForFile(ctx, step.Gate)
 	case step.Fail != "":
 		return acp.NewInternalError(map[string]string{"error": step.Fail})
 	}
 	return nil
 }
 
-func (f *fake) steps(message string) ([]Step, error) {
+// waitForFile waits until a file exists at path or ctx ends.
+func waitForFile(ctx context.Context, path string) {
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+func (f *fake) script() (Script, error) {
+	var script Script
 	path := f.env[ScriptEnv]
 	if path == "" {
-		return []Step{{Say: "ok"}}, nil
+		return script, nil
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return script, err
 	}
-	var script Script
-	if err := json.Unmarshal(data, &script); err != nil {
+	err = json.Unmarshal(data, &script)
+	return script, err
+}
+
+func (f *fake) steps(message string) ([]Step, error) {
+	script, err := f.script()
+	if err != nil {
 		return nil, err
 	}
 	for _, rule := range script.Rules {
@@ -528,15 +675,15 @@ func announce(callID acp.ToolCallId, step Step, update func(acp.SessionUpdate)) 
 
 // call runs one of piko's tools over the MCP server piko configured, reporting its result as agy does, and logs it.
 func (f *fake) call(ctx context.Context, sessionID string, callID acp.ToolCallId, step Step, update func(acp.SessionUpdate)) error {
-	result, err := f.run(ctx, callID, step, update)
+	result, images, err := f.run(ctx, callID, step, update)
 	if err != nil {
 		return err
 	}
-	f.log(Entry{Method: "tool", Session: sessionID, Value: step.Call, Result: result})
+	f.log(Entry{Method: "tool", Session: sessionID, Value: step.Call, Result: result, Images: len(images), ImageTypes: images})
 	return nil
 }
 
-func (f *fake) run(ctx context.Context, callID acp.ToolCallId, step Step, update func(acp.SessionUpdate)) (string, error) {
+func (f *fake) run(ctx context.Context, callID acp.ToolCallId, step Step, update func(acp.SessionUpdate)) (string, []string, error) {
 	var config struct {
 		MCPServers map[string]struct {
 			ServerURL string            `json:"serverUrl"`
@@ -545,14 +692,14 @@ func (f *fake) run(ctx context.Context, callID acp.ToolCallId, step Step, update
 	}
 	data, err := os.ReadFile(filepath.Join(f.dir, "config", "mcp_config.json"))
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if err := json.Unmarshal(data, &config); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	server, ok := config.MCPServers["pw"]
 	if !ok {
-		return "", errors.New("piko configured no tool server")
+		return "", nil, errors.New("piko configured no tool server")
 	}
 	function := antigravity.FunctionName(step.Call)
 	args := step.Args
@@ -563,7 +710,7 @@ func (f *fake) run(ctx context.Context, callID acp.ToolCallId, step Step, update
 	transport := &mcp.StreamableClientTransport{Endpoint: server.ServerURL, HTTPClient: &http.Client{Transport: headerTransport(server.Headers)}, MaxRetries: -1}
 	cs, err := client.Connect(ctx, transport, nil)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	defer cs.Close()
 	var arguments map[string]any
@@ -571,14 +718,17 @@ func (f *fake) run(ctx context.Context, callID acp.ToolCallId, step Step, update
 	result, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: strings.TrimPrefix(function, antigravity.ToolPrefix), Arguments: arguments})
 	if err != nil {
 		if ctx.Err() != nil {
-			return "", nil
+			return "", nil, nil
 		}
-		return "", err
+		return "", nil, err
 	}
-	var text []string
+	var text, images []string
 	for _, content := range result.Content {
-		if t, ok := content.(*mcp.TextContent); ok {
-			text = append(text, t.Text)
+		switch c := content.(type) {
+		case *mcp.TextContent:
+			text = append(text, c.Text)
+		case *mcp.ImageContent:
+			images = append(images, c.MIMEType)
 		}
 	}
 	joined := strings.Join(text, "\n")
@@ -590,7 +740,7 @@ func (f *fake) run(ctx context.Context, callID acp.ToolCallId, step Step, update
 		update(acp.SessionUpdate{ToolCallUpdate: &acp.SessionToolCallUpdate{SessionUpdate: "tool_call_update", ToolCallId: callID,
 			Status: acp.PatchSet(status), Content: acp.PatchSet([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock(joined))})}})
 	}
-	return joined, nil
+	return joined, images, nil
 }
 
 func environ() map[string]string {

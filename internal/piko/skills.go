@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/builtinskills"
+	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/skillmeta"
 	"github.com/parallelworks/piko/internal/textutil"
@@ -1496,7 +1497,7 @@ func newShellInjectionGateForOrigin(engine *permissions.Engine, workspace string
 		mode := engine.TurnModeForOrigin(remote, ceiling)
 		// A placeholder runs with the switch-off, as the Bash tool does; asking isn't possible here.
 		if remote || mode != permissions.ModeBypass {
-			if reason := dropsGitSwitchOff(command); reason != "" {
+			if reason := gitguard.DropsSwitchOff(command); reason != "" {
 				return shellOrigin{}, fmt.Sprintf("[shell command skipped: requires confirmation for %s]", reason)
 			}
 		}
@@ -1618,10 +1619,10 @@ func runShellInjection(ctx context.Context, workspace, command string, gate shel
 	if notice != "" {
 		return notice
 	}
-	env := agentShellEnv(ctx, workspace, nil, false)
+	overrides := gitguard.ShellOverrides(ctx, workspace, nil, false)
 	// Only the workspace and the temp folders are writable: a placeholder gathers context, and runs without asking.
 	sb, unsandboxed := shellSandboxFor(ctx, workspace, nil, origin, false)
-	out, err := runShellCommand(ctx, workspace, "bash", command, skillShellTimeout, env, sb)
+	out, err := runShellCommand(ctx, workspace, "bash", command, skillShellTimeout, overrides, sb)
 	if err != nil {
 		return "Shell placeholder did not run: " + err.Error()
 	}

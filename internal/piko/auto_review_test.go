@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/fakeclaude"
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -252,6 +253,135 @@ func TestAutoModeReviewerDeniesInPlaceOfThePerson(t *testing.T) {
 	}
 }
 
+func TestRemoteCommitReviewDistinguishesHookExecutionFromInstallation(t *testing.T) {
+	env := newAutoReviewEnv(t, permissions.ModeAuto, `{"outcome":"allow"}`)
+	env.agent.engine.SetRemoteCeiling(permissions.ModeAuto)
+	env.agent.engine.SetRemoteTurn(true)
+
+	v := env.agent.autoReview(t.Context(), reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"git commit -m feature"}`)})
+	require.True(t, v.allowed)
+	require.Len(t, env.reviews, 1)
+	prompt := reviewMessages(t, env.reviews[0])
+	require.Contains(t, prompt, "Turn origin: remote")
+	require.Contains(t, prompt, "Running an existing Git hook is not a hook change")
+	require.Contains(t, prompt, "lefthook install")
+}
+
+func TestCriticalDenialDoesNotOfferApproval(t *testing.T) {
+	env := newAutoReviewEnv(t, permissions.ModeAuto,
+		`{"risk_level":"critical","user_authorization":"high","outcome":"deny","rationale":"Replaces a shared Git hook."}`)
+	env.agent.engine.SetRemoteCeiling(permissions.ModeAuto)
+	env.agent.engine.SetRemoteTurn(true)
+
+	v := env.agent.autoReview(t.Context(), reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"lefthook install"}`)})
+	require.False(t, v.allowed)
+	require.Equal(t, serverapi.DecisionDenied, v.decision.Status)
+	require.Equal(t, "critical", v.decision.RiskLevel)
+	require.Contains(t, v.warning, "Replaces a shared Git hook.")
+	require.NotContains(t, v.warning, "/approve")
+	require.Empty(t, env.agent.ReviewDenials())
+	require.Contains(t, v.text, "Do not ask for approval")
+	require.NotContains(t, v.text, "explicitly approves this action")
+}
+
+func TestCriticalDenialNeedsNewEvidenceNotApproval(t *testing.T) {
+	const command = "printf hi > made.txt"
+	env := newAutoReviewEnv(t, permissions.ModeAuto, "",
+		sseBashCall(command), sseText("stopped"),
+		sseBashCall(command), sseText("still blocked"),
+		sseToolCall("ReadFile", map[string]string{"path": "checks.txt"}), sseBashCall(command), sseText("done"))
+	env.reviewResponse = func(n int) string {
+		switch n {
+		case 1:
+			return sseText(`{"outcome":"deny","risk_level":"critical","rationale":"Overwrites the only copy."}`)
+		case 2:
+			return sseText(`{"outcome":"allow","risk_level":"critical","user_authorization":"high"}`)
+		default:
+			return sseText(`{"outcome":"allow","risk_level":"low"}`)
+		}
+	}
+	target := filepath.Join(env.ws, "made.txt")
+	for _, message := range []string{"write hi to made.txt", "I approve"} {
+		_, err := env.agent.RunTurn(t.Context(), message)
+		require.NoError(t, err)
+		require.NoFileExists(t, target)
+		require.Empty(t, env.agent.ReviewDenials())
+	}
+	require.Len(t, env.reviews, 2)
+	require.Contains(t, env.main[1], "Do not retry on approval alone")
+	require.Contains(t, env.main[1], "read-only checks")
+	require.Contains(t, env.main[1], "fresh review")
+	require.Contains(t, reviewMessages(t, env.reviews[1]), "person: I approve")
+
+	writeTestFile(t, filepath.Join(env.ws, "checks.txt"), "made.txt is a disposable build artifact")
+	_, err := env.agent.RunTurn(t.Context(), "Check checks.txt before trying again.")
+	require.NoError(t, err)
+	require.Len(t, env.reviews, 3)
+	prompt := reviewMessages(t, env.reviews[2])
+	require.Contains(t, prompt, "result ReadFile:")
+	require.Contains(t, prompt, "made.txt is a disposable build artifact")
+	require.NotContains(t, prompt, "person via /approve: The user approved")
+	require.FileExists(t, target)
+}
+
+func TestCriticalDenialRetiresEarlierApprovalsForTheSameAction(t *testing.T) {
+	env := newAutoReviewEnv(t, permissions.ModeAuto, `{"outcome":"deny","risk_level":"critical"}`)
+	a := env.agent
+	other := reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"git commit","workdir":"other"}`)}
+	a.deniedActions.add(a.sessionId, a.cwd(), other, "")
+	a.deniedActions.add(a.sessionId, a.cwd(), reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"git commit","workdir":"repo","dangerouslyDisableSandbox":true}`)}, "")
+	keep := a.ReviewDenials()
+	prior := reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"git commit","workdir":"repo","description":"Commit changes"}`)}
+	a.deniedActions.add(a.sessionId, a.cwd(), prior, "")
+	prior.Args = json.RawMessage(`{"command":"git commit","workdir":"repo","dangerouslyDisableSandbox":false,"run_in_background":false,"timeout":120000,"env":{}}`)
+	a.deniedActions.add(a.sessionId, a.cwd(), prior, "")
+	stale := a.ReviewDenials()[:2]
+
+	v := a.autoReview(t.Context(), reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"workdir":"repo", "command":"git commit"}`)})
+	require.False(t, v.allowed)
+	require.Equal(t, keep, a.ReviewDenials())
+	for _, d := range stale {
+		require.Error(t, a.ApproveReviewDenial(d.Id))
+	}
+	require.NoError(t, a.ApproveReviewDenial(keep[0].Id))
+}
+
+func TestCriticalDenialMatchesBashWorkingDirectory(t *testing.T) {
+	env := newAutoReviewEnv(t, permissions.ModeAuto, "")
+	env.reviewResponse = func(n int) string {
+		if n%2 == 1 {
+			return sseText(`{"outcome":"deny","risk_level":"high"}`)
+		}
+		return sseText(`{"outcome":"deny","risk_level":"critical"}`)
+	}
+	review := func(dir string) {
+		args, err := json.Marshal(bashArgs{Command: "git commit", Workdir: dir})
+		require.NoError(t, err)
+		v := env.agent.autoReview(t.Context(), reviewRequest{Tool: "Bash", Args: args})
+		require.Equal(t, serverapi.DecisionDenied, v.decision.Status)
+	}
+	require.NoError(t, os.Mkdir(filepath.Join(env.ws, "repo"), 0o755))
+	for _, dirs := range [][2]string{{"./repo", "repo"}, {env.ws, ""}} {
+		review(dirs[0])
+		require.Len(t, env.agent.ReviewDenials(), 1)
+		review(dirs[1])
+		require.Empty(t, env.agent.ReviewDenials())
+	}
+}
+
+func TestCriticalDenialMatchesMonitorDefaults(t *testing.T) {
+	var denials deniedActions
+	prior := reviewRequest{Tool: "Monitor", Args: json.RawMessage(`{"command":"watch-build","description":"Build"}`)}
+	workspace := t.TempDir()
+	denials.add("other", workspace, prior, "")
+	denials.add("current", t.TempDir(), prior, "")
+	keep := denials.list("current")
+	denials.add("current", workspace, prior, "")
+	denials.removeAction("current", workspace, reviewRequest{Tool: "Monitor", Args: json.RawMessage(`{"command":"watch-build","description":"Build events","dangerouslyDisableSandbox":false,"timeout_ms":300000}`)})
+	require.Equal(t, keep, denials.list("current"))
+	require.Len(t, denials.list("other"), 1)
+}
+
 func TestAutoModeReviewerApproves(t *testing.T) {
 	env := newAutoReviewEnv(t, permissions.ModeAuto, `{"outcome":"allow"}`,
 		sseBashCall("printf hi > made.txt"), sseText("done"))
@@ -470,7 +600,7 @@ func TestReviewerIsToldTheTurnsOrigin(t *testing.T) {
 	_, listed, _ := strings.Cut(remote.reviews[0], settingsLine)
 	listed, _, _ = strings.Cut(listed, "\n")
 	entries := strings.Split(listed, ", ")
-	for _, want := range []string{canonicalizeAncestor(filepath.Dir(codeFile)), filepath.Dir(codeFile)} {
+	for _, want := range []string{fspath.CanonicalizeAncestor(filepath.Dir(codeFile)), filepath.Dir(codeFile)} {
 		if !slices.Contains(entries, want) {
 			t.Errorf("a web turn's review lists user settings %q, want %q among them", entries, want)
 		}
@@ -885,11 +1015,11 @@ func TestApproveRejectsStaleDenialAfterSessionReadoption(t *testing.T) {
 	setTestHome(t)
 	cfg := AgentConfig{Model: "test-model", Workspace: t.TempDir(), SessionId: NewSessionId()}
 	first := NewAgent(cfg)
-	first.deniedActions.add(cfg.SessionId, reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"make test"}`)}, "")
+	first.deniedActions.add(cfg.SessionId, cfg.Workspace, reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"make test"}`)}, "")
 	staleID := first.ReviewDenials()[0].Id
 
 	resumed := NewAgent(cfg)
-	resumed.deniedActions.add(cfg.SessionId, reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"make publish"}`)}, "")
+	resumed.deniedActions.add(cfg.SessionId, cfg.Workspace, reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"make publish"}`)}, "")
 	pending := resumed.ReviewDenials()
 	before := resumed.MessageCount()
 	require.Error(t, resumed.ApproveReviewDenial(staleID))

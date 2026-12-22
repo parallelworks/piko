@@ -315,6 +315,8 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 
 	huma.Get(api, "/v1/sessions/{id}/workspace-file", s.workspaceFilePreview)
 
+	huma.Get(api, "/v1/sessions/{id}/file", s.sessionFile)
+
 	huma.Get(api, "/v1/sessions/{id}/subagents", func(ctx context.Context, input *sessionIdPath) (*subagentsOutput, error) {
 		ls, err := s.liveOnly(input.Id)
 		if err != nil {
@@ -414,15 +416,16 @@ func (ls *liveSession) applySettings(ctx context.Context, p serverapi.SessionSet
 			return err
 		}
 	}
-	model := agent.nextModel()
+	current := agent.nextModel()
+	model := current
 	if p.Model != nil {
 		model = *p.Model
 	}
-	if err := requireBackend(ctx, agent.currentClient(), model); err != nil {
+	if err := requireModelChange(ctx, agent.currentClient(), current, model); err != nil {
 		return err
 	}
 	if p.SubagentModel != nil {
-		if err := requireBackend(ctx, agent.currentClient(), *p.SubagentModel); err != nil {
+		if err := requireModelChange(ctx, agent.currentClient(), agent.SubagentModel(), *p.SubagentModel); err != nil {
 			return err
 		}
 	}

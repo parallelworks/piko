@@ -351,6 +351,10 @@ func (m FSModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			fm.onDraft(InputEntry{Text: draft, Pastes: fm.composer.pasteRefs(draft)})
 		}
 	}
+	if fm.composer.paletteDismissedFor != "" && fm.composer.value() != fm.composer.paletteDismissedFor {
+		fm.composer.paletteDismissedFor = ""
+	}
+	cmd = tea.Batch(cmd, fm.refreshArguments())
 	cmd = tea.Batch(cmd, fm.refreshClaudeAccountCompletions())
 	cmd = tea.Batch(cmd, fm.refreshClaudeUsage())
 	fm.relayout()
@@ -1214,7 +1218,11 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case modelMetadataLoadedMsg:
+		if msg.client != m.client {
+			return m, nil
+		}
 		m.agent.SetModelCatalog(msg.Models)
+		m.catalog.models = msg.Models
 		m.catalog.issues = newProviderIssueSet(msg.Issues)
 		if issue := m.activeModelIssue(msg.Models, m.catalog.issues); issue != nil {
 			m.addNotice("The connection behind "+m.agent.Model()+" is unavailable: "+providerIssueSummary(*issue)+". Chatting will fail until it is fixed; use /model to pick another.", warnStyle)
@@ -1262,6 +1270,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case CommandsChangedMsg, skillsChangedMsg:
+		if a := m.composer.arguments; a != nil && strings.HasPrefix(a.prefix, "skills ") {
+			m.composer.closeArguments()
+		}
 		m.composer.reloadCommands(m.agent)
 		return m, nil
 
@@ -1594,6 +1605,14 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		// Startup landed in a picker; the queued prompt submits when it closes.
 		m.cur().queued = append(m.cur().queued, prompt)
+		return m, nil
+
+	case argumentOptionsMsg:
+		m.landArgumentOptions(msg)
+		return m, nil
+
+	case pickerCatalogMsg:
+		m.landModelCompletions(msg)
 		return m, nil
 
 	case claudeAccountNamesMsg:
@@ -2405,7 +2424,7 @@ func (m FSModel) handleApproveCommand() (tea.Model, tea.Cmd) {
 	}
 	denials := m.agent.ReviewDenials()
 	if len(denials) == 0 {
-		m.addNotice("No recent auto-review denials in this session.\nActions the auto-reviewer denies are listed here.", dimStyle)
+		m.addNotice(noActionsToApprove, dimStyle)
 		m.rebuild()
 		return m, nil
 	}

@@ -129,7 +129,11 @@
     "handedOver": "已发送到正在进行的轮次",
     "edit": "编辑",
     "editLabel": "编辑排队的消息",
-    "editHint": "按 ↑ 编辑排队的消息"
+    "editHint": "按 ↑ 编辑排队的消息",
+    "sendNow": "立即发送",
+    "sendingNow": "发送中…",
+    "sendNowLabel": "立即发送排队的消息",
+    "sendNowHint": "代理会立即读取这些消息"
   },
   "paste": {
     "title": "粘贴的文本",

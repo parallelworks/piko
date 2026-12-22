@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/parallelworks/piko/internal/atomicfile"
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/textutil"
@@ -258,7 +259,11 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 			r.register(&MonitorTool{bash: bash, shells: cfg.ShellTasks})
 		}
 	}
-	r.register(&ReadFileTool{workspace: cfg.Workspace, access: r.access, skillRuntime: cfg.SkillRuntime})
+	ffmpeg, ffprobe, videos := videoReaders()
+	r.register(&ReadFileTool{workspace: cfg.Workspace, access: r.access, skillRuntime: cfg.SkillRuntime, videos: videos})
+	if videos {
+		r.register(&ReadVideoTool{workspace: cfg.Workspace, access: r.access, ffmpeg: ffmpeg, ffprobe: ffprobe})
+	}
 	r.register(&WriteFileTool{workspace: cfg.Workspace, access: r.access, checkpoints: cfg.Checkpoints})
 	r.register(&EditFileTool{workspace: cfg.Workspace, access: r.access, checkpoints: cfg.Checkpoints})
 	if cfg.Notebook != nil {
@@ -425,7 +430,7 @@ func approvedDirSet(dirs []string) map[string]bool {
 		if err != nil {
 			continue
 		}
-		set[canonicalizePath(abs)] = true
+		set[fspath.Canonicalize(abs)] = true
 	}
 	return set
 }

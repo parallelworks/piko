@@ -568,7 +568,7 @@ func TestClientRunnerCarriesSkillsStatus(t *testing.T) {
 	id := rig.newSession(t)
 	runner := rig.runner(t, id)
 
-	got, err := runner.SkillsStatus()
+	got, err := runner.SkillsStatus(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -596,13 +596,15 @@ func TestSkillsChangeReachesEveryWindow(t *testing.T) {
 	if !paletteLists(typist, "deploy") || !paletteLists(watcher, "deploy") {
 		t.Fatal("the skill is missing from the palette before it is disabled")
 	}
-	if _, err := typist.HandleSlashCommand(t.Context(), "skills", "disable deploy"); err != nil {
-		t.Fatal(err)
-	}
-	for name, runner := range map[string]*ClientRunner{"the window that disabled it": typist, "another window": watcher} {
-		awaitUI[tui.CommandsChangedMsg](t, runner)
-		if paletteLists(runner, "deploy") {
-			t.Errorf("%s still lists the disabled skill", name)
+	for _, args := range []string{"disable deploy", "enable\tdeploy"} {
+		if _, err := typist.HandleSlashCommand(t.Context(), "skills", args); err != nil {
+			t.Fatal(err)
+		}
+		for name, runner := range map[string]*ClientRunner{"the typing window": typist, "another window": watcher} {
+			awaitUI[tui.CommandsChangedMsg](t, runner)
+			if paletteLists(runner, "deploy") != strings.HasPrefix(args, "enable") {
+				t.Errorf("%s has the wrong palette after /skills %q", name, args)
+			}
 		}
 	}
 }
@@ -2751,11 +2753,11 @@ func TestDeferredLaunchSkillsWaitForAModel(t *testing.T) {
 	rig := newClientTestRig(t)
 	runner := NewDeferredClientRunner(t.Context(), rig.dial, rig.sdk, serverapi.CreateSessionRequest{Workspace: rig.ws}, rig.ws, false)
 	t.Cleanup(runner.Close)
-	if _, err := runner.SkillsStatus(); err == nil || !strings.Contains(err.Error(), "model is chosen") {
+	if _, err := runner.SkillsStatus(t.Context()); err == nil || !strings.Contains(err.Error(), "model is chosen") {
 		t.Fatalf("before the session exists, skills fail with %v, want a word on choosing a model", err)
 	}
 	runner.SetModel("o:p/m")
-	if _, err := runner.SkillsStatus(); err != nil {
+	if _, err := runner.SkillsStatus(t.Context()); err != nil {
 		t.Fatalf("skills still fail once the session exists: %v", err)
 	}
 }

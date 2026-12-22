@@ -1,4 +1,4 @@
-package piko
+package gitguard
 
 import (
 	"context"
@@ -14,12 +14,14 @@ import (
 
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/atomicfile"
+	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/gitrepo"
 	"github.com/parallelworks/piko/owngit"
 	"github.com/rs/zerolog"
 )
 
-// gitSwitchOffDir is where piko keeps the config files the agent's shell has git include, under its state directory.
-const gitSwitchOffDir = "code-git"
+// SwitchOffDir is where piko keeps the config files the agent's shell has git include, under its state directory.
+const SwitchOffDir = "code-git"
 
 // gitSwitchOffEntries are the git config entries, as key and value, that have git include the switch-off for every repository under workspace other than its own; nil when piko couldn't write it.
 func gitSwitchOffEntries(ctx context.Context, workspace string) [][2]string {
@@ -46,9 +48,9 @@ func gitDirIgnoresCase() bool {
 
 // nestedGitDirPatterns match every git directory under workspace but its own, as includeIf.gitdir patterns: each names one folder directly under the workspace, other than those its own git directories take, such as .git, and both it and everything below it.
 func nestedGitDirPatterns(workspace string) []string {
-	root := canonicalizePath(workspace)
+	root := fspath.Canonicalize(workspace)
 	own := []string{".git"}
-	for _, dir := range workspaceGitRoots(root) {
+	for _, dir := range WorkspaceGitRoots(root) {
 		if rel, err := filepath.Rel(root, dir); err == nil && rel != "." && !strings.HasPrefix(rel, "..") {
 			name, _, _ := strings.Cut(filepath.ToSlash(rel), "/")
 			// gitdir/i lowercases the path, but not an escaped letter in the pattern.
@@ -107,8 +109,8 @@ func escapeWildmatch(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`).Replace(s)
 }
 
-// gitSwitchOffDroppedReason confirms a command that changes or clears the git config the agent's shell hands git, which carries the switch-off: git that it or a script runs would then run what a nested repository names.
-const gitSwitchOffDroppedReason = "changes the git config piko hands the command's git, which keeps nested repositories' programs switched off"
+// SwitchOffDroppedReason confirms a command that changes or clears the git config the agent's shell hands git, which carries the switch-off: git that it or a script runs would then run what a nested repository names.
+const SwitchOffDroppedReason = "changes the git config piko hands the command's git, which keeps nested repositories' programs switched off"
 
 var (
 	// gitConfigEnvName is a variable that carries git config to every git the command runs; one set later overrides the switch-off.
@@ -123,17 +125,17 @@ var (
 	computedName = regexp.MustCompile(`(?:^|[\s;&|()` + "`" + `'"])(?:unset|export|declare|typeset|local|readonly)(?:\s+-\S*)*\s+[^\s=;&|]*[$` + "`" + `]`)
 )
 
-// dropsGitSwitchOff says how a command could change or clear the git config the agent's shell hands git: it names a variable that carries it, clears the environment with env or exec, or sets or unsets a variable whose name it computes. It reads the text, so a shell's -c string or eval counts too. "" when it does none of these.
-func dropsGitSwitchOff(command string) string {
+// DropsSwitchOff says how a command could change or clear the git config the agent's shell hands git: it names a variable that carries it, clears the environment with env or exec, or sets or unsets a variable whose name it computes. It reads the text, so a shell's -c string or eval counts too. "" when it does none of these.
+func DropsSwitchOff(command string) string {
 	switch {
 	case gitConfigEnvName.MatchString(command):
-		return gitSwitchOffDroppedReason + ": it names " + strings.TrimSuffix(gitConfigEnvName.FindString(command), "_")
+		return SwitchOffDroppedReason + ": it names " + strings.TrimSuffix(gitConfigEnvName.FindString(command), "_")
 	case envClears.MatchString(command):
-		return gitSwitchOffDroppedReason + ": env clears or unsets variables"
+		return SwitchOffDroppedReason + ": env clears or unsets variables"
 	case execClears.MatchString(command):
-		return gitSwitchOffDroppedReason + ": exec -c clears the environment"
+		return SwitchOffDroppedReason + ": exec -c clears the environment"
 	case namesByPrefix.MatchString(command), computedName.MatchString(command):
-		return gitSwitchOffDroppedReason + ": it sets or unsets a variable whose name is only known as it runs"
+		return SwitchOffDroppedReason + ": it sets or unsets a variable whose name is only known as it runs"
 	}
 	return ""
 }
@@ -172,11 +174,11 @@ func gitProgramDefaults() string {
 }
 
 // userProgramSetting reports a setting gitProgramDefaults sets back, which the user's own config gets to set again.
-func userProgramSetting(s gitConfigSetting) bool {
-	sub := strings.ToLower(s.subsection)
-	switch s.section + "." + s.name {
+func userProgramSetting(s gitrepo.ConfigSetting) bool {
+	sub := strings.ToLower(s.Subsection)
+	switch s.Section + "." + s.Name {
 	case "core.editor", "core.sshcommand", "core.askpass", "sequence.editor":
-		return !s.hasSubsection
+		return !s.HasSubsection
 	case "gpg.program":
 		return true
 	case "gpg.defaultkeycommand":
@@ -216,23 +218,23 @@ func (w gitSwitchOffWriter) write(prefix, content string) (string, error) {
 
 // userPrograms copies the program settings of the user's config file at path, as gitProgramDefaults lists them, in order, with what its includes give: an include read in place, and a conditional one kept around a copy of its own, so git still decides it for each repository.
 func (w gitSwitchOffWriter) userPrograms(path string, depth int) (string, error) {
-	text, ok := readFileCapped(path, maxGitConfigBytes)
+	text, ok := readFileCapped(path, gitrepo.MaxConfigBytes)
 	if !ok || depth > maxGitIncludeDepth {
 		return "", nil
 	}
 	var b strings.Builder
-	for _, s := range parseGitConfigSettings(text) {
+	for _, s := range gitrepo.ConfigSettings(text) {
 		switch {
 		case userProgramSetting(s):
-			writeGitSetting(&b, s.section, s.subsection, s.name, s.value)
-		case s.section == "include" && s.name == "path" && !s.hasSubsection:
-			included, err := w.userPrograms(gitIncludePath(s.value, path), depth+1)
+			writeGitSetting(&b, s.Section, s.Subsection, s.Name, s.Value)
+		case s.Section == "include" && s.Name == "path" && !s.HasSubsection:
+			included, err := w.userPrograms(IncludePath(s.Value, path), depth+1)
 			if err != nil {
 				return "", err
 			}
 			b.WriteString(included)
-		case s.section == "includeif" && s.name == "path" && s.hasSubsection:
-			included, err := w.userPrograms(gitIncludePath(s.value, path), depth+1)
+		case s.Section == "includeif" && s.Name == "path" && s.HasSubsection:
+			included, err := w.userPrograms(IncludePath(s.Value, path), depth+1)
 			if err != nil {
 				return "", err
 			}
@@ -243,27 +245,27 @@ func (w gitSwitchOffWriter) userPrograms(path string, depth int) (string, error)
 			if err != nil {
 				return "", err
 			}
-			writeGitSetting(&b, "includeIf", gitIncludeCondition(s.subsection, path), "path", copied)
+			writeGitSetting(&b, "includeIf", gitIncludeCondition(s.Subsection, path), "path", copied)
 		}
 	}
 	return b.String(), nil
 }
 
-// gitIncludePath is where an include's path points, as git reads it: ~/ from home, and a relative one from the folder of the file naming it.
-func gitIncludePath(value, from string) string {
+// IncludePath is where an include's path points, as git reads it: ~/ from home, and a relative one from the folder of the file naming it.
+func IncludePath(value, from string) string {
 	if rest, ok := strings.CutPrefix(value, "~/"); ok {
 		if home, err := os.UserHomeDir(); err == nil {
 			return filepath.Join(home, rest)
 		}
 	}
-	return absPath(filepath.Dir(from), value)
+	return fspath.Abs(filepath.Dir(from), value)
 }
 
 // gitIncludeCondition is a condition as it reads from another file: git takes a gitdir pattern starting with ./ from the folder of the file naming it, its links followed.
 func gitIncludeCondition(condition, from string) string {
 	for _, kind := range []string{"gitdir:", "gitdir/i:"} {
 		if rest, ok := strings.CutPrefix(condition, kind+"./"); ok {
-			return kind + escapeWildmatch(filepath.ToSlash(filepath.Dir(canonicalizePath(from)))) + "/" + rest
+			return kind + escapeWildmatch(filepath.ToSlash(filepath.Dir(fspath.Canonicalize(from)))) + "/" + rest
 		}
 	}
 	return condition
@@ -271,7 +273,7 @@ func gitIncludeCondition(condition, from string) string {
 
 // writeGitSwitchOff writes the file the agent's shell has git include for a repository under the workspace other than its own, and returns its path.
 func writeGitSwitchOff(ctx context.Context) (string, error) {
-	dir, err := appdirs.StatePath(gitSwitchOffDir)
+	dir, err := appdirs.StatePath(SwitchOffDir)
 	if err != nil {
 		return "", err
 	}

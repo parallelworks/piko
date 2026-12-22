@@ -83,3 +83,12 @@ func planName(meta acp.Meta) string {
 	}
 	return ""
 }
+
+// reportsRequest tells a usage report agy sends as a request to the model ends, whose metadata names what the turn took so far, from one of the context a conversation holds.
+func reportsRequest(meta acp.Meta) bool {
+	var antigravity struct {
+		TurnUsage *struct{} `json:"turnUsage"`
+	}
+	raw, ok := meta["antigravity"]
+	return ok && json.Unmarshal(raw, &antigravity) == nil && antigravity.TurnUsage != nil
+}

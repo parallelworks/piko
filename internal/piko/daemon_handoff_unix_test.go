@@ -359,7 +359,7 @@ func TestHandoffMovesAClaudeOutageWaitToTheSuccessor(t *testing.T) {
 		t.Skipf("socket path unusable in this environment: %v", err)
 	}
 	installClaudeTestBinary(t)
-	_, err = claudecode.AccountConfig("work", true)
+	_, err = claudecode.CreateAccountConfig(t.Context(), "work")
 	require.NoError(t, err)
 	successor := newAppServer(t.Context(), rig.sdk, "test")
 	t.Cleanup(func() { successor.shutdownAll(reasonOther) })
@@ -697,7 +697,7 @@ func TestHandoffMovesABackgroundClaudeTaskWaitingAtAUsageLimit(t *testing.T) {
 		t.Skipf("socket path unusable in this environment: %v", err)
 	}
 	installClaudeTestBinary(t)
-	_, err = claudecode.AccountConfig("work", true)
+	_, err = claudecode.CreateAccountConfig(t.Context(), "work")
 	require.NoError(t, err)
 	successor := newAppServer(t.Context(), rig.sdk, "test")
 	t.Cleanup(func() { successor.shutdownAll(reasonOther) })

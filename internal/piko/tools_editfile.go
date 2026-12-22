@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/serverapi"
 )
@@ -78,7 +79,7 @@ func (t *EditFileTool) Execute(ctx context.Context, rawArgs json.RawMessage) (st
 		return "", errors.New("old_string and new_string are identical")
 	}
 
-	resolved, err := ResolveSandboxedPath(t.workspace, args.Path)
+	resolved, err := fspath.ResolveSandboxed(t.workspace, args.Path)
 	if deny := t.access.denyPath(t.workspace, accessWrite, args.Path, resolved); deny != "" {
 		return deny, nil
 	}

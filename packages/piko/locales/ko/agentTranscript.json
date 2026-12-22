@@ -129,7 +129,11 @@
     "handedOver": "실행 중인 턴에 전송됨",
     "edit": "편집",
     "editLabel": "대기 중인 메시지 편집",
-    "editHint": "↑ 키를 눌러 대기 중인 메시지 편집"
+    "editHint": "↑ 키를 눌러 대기 중인 메시지 편집",
+    "sendNow": "지금 전송",
+    "sendingNow": "전송 중…",
+    "sendNowLabel": "대기 중인 메시지 지금 전송",
+    "sendNowHint": "에이전트가 바로 읽습니다"
   },
   "paste": {
     "title": "붙여넣은 텍스트",

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/bmatcuk/doublestar/v4"
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/grep"
 )
 
@@ -41,7 +42,7 @@ type grepView struct {
 func (t *GrepTool) view(args grepArgs, searchPath string, offset, limit int) grepView {
 	info, err := os.Stat(searchPath)
 	return grepView{
-		workspace: t.workspace, canonical: canonicalizePath(t.workspace),
+		workspace: t.workspace, canonical: fspath.Canonicalize(t.workspace),
 		single:  err == nil && !info.IsDir(),
 		numbers: args.LineNums == nil || *args.LineNums,
 		offset:  offset, limit: limit,

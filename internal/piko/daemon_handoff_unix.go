@@ -3,18 +3,25 @@
 package piko
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/host"
 	"github.com/parallelworks/piko/internal/env"
 	"github.com/parallelworks/piko/internal/process"
 	"github.com/parallelworks/piko/serverapi"
@@ -145,19 +152,34 @@ func inheritableSocket(ln net.Listener) (*os.File, error) {
 // startSuccessor starts a daemon from exe on ln and aliases and waits until it
 // serves; exited reports when it ends.
 func startSuccessor(ctx context.Context, exe string, ln net.Listener, aliases []net.Listener) (exited <-chan error, err error) {
+	sockets, err := inheritableSockets(append([]net.Listener{ln}, aliases...))
+	if err != nil {
+		return nil, err
+	}
+	defer closeFiles(sockets)
+	return spawnSuccessor(ctx, exe, os.Environ(), hostKey(), sockets, nil)
+}
+
+func inheritableSockets(listeners []net.Listener) ([]*os.File, error) {
 	var sockets []*os.File
-	defer func() {
-		for _, socket := range sockets {
-			socket.Close()
-		}
-	}()
-	for _, listener := range append([]net.Listener{ln}, aliases...) {
+	for _, listener := range listeners {
 		socket, err := inheritableSocket(listener)
 		if err != nil {
+			closeFiles(sockets)
 			return nil, err
 		}
 		sockets = append(sockets, socket)
 	}
+	return sockets, nil
+}
+
+func closeFiles(files []*os.File) {
+	for _, file := range files {
+		_ = file.Close()
+	}
+}
+
+func spawnSuccessor(ctx context.Context, exe string, environ []string, key string, sockets []*os.File, started func(pid int) error) (<-chan error, error) {
 	readyR, readyW, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -174,7 +196,7 @@ func startSuccessor(ctx context.Context, exe string, ln net.Listener, aliases []
 	cmd := exec.CommandContext(context.WithoutCancel(ctx), exe, daemonRunArgs()...)
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
-	cmd.Env = append(os.Environ(), env.DaemonTakeover+"="+takeoverValue(len(aliases)), env.DaemonHostKey+"="+hostKey())
+	cmd.Env = append(slices.Clip(environ), env.DaemonTakeover+"="+takeoverValue(len(sockets)-1), env.DaemonHostKey+"="+key)
 	cmd.ExtraFiles = append([]*os.File{sockets[0], readyW}, sockets[1:]...)
 	cmd.SysProcAttr = process.DaemonSysProcAttr()
 	err = cmd.Start()
@@ -190,19 +212,184 @@ func startSuccessor(ctx context.Context, exe string, ln net.Listener, aliases []
 		_, err := readyR.Read(b[:])
 		ready <- err
 	}()
-	select {
-	case err = <-ready:
-		if err == nil {
-			return done, nil
+	if started != nil {
+		err = started(cmd.Process.Pid)
+	}
+	if err == nil {
+		select {
+		case err = <-ready:
+			if err == nil {
+				return done, nil
+			}
+		case <-time.After(handoffReadyTimeout):
+			err = errors.New("timed out")
 		}
-	case <-time.After(handoffReadyTimeout):
-		err = errors.New("timed out")
 	}
 	_ = cmd.Process.Kill()
 	if waitErr := <-done; waitErr != nil {
 		err = waitErr
 	}
-	return nil, fmt.Errorf("the updated daemon did not start (%w); check %s", err, logPath)
+	return nil, fmt.Errorf("the daemon from %s did not start (%w); check %s", exe, err, logPath)
+}
+
+func (req *successorRequest) start(ctx context.Context, ln net.Listener, aliases []net.Listener) (<-chan error, error) {
+	if err := req.hijack(); err != nil {
+		return nil, err
+	}
+	conn, ok := req.conn.(*net.UnixConn)
+	if !ok {
+		return nil, errors.New("the connection can't carry sockets")
+	}
+	_ = conn.SetDeadline(time.Now().Add(2 * handoffReadyTimeout))
+	defer func() { _ = conn.SetDeadline(time.Time{}) }()
+	fmt.Fprintf(req.rw, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: %s\r\n%s: %s\r\n%s: %s\r\n\r\n",
+		successorUpgrade, takeoverHeader, takeoverValue(len(aliases)), hostKeyHeader, hostKey())
+	if err := req.rw.Flush(); err != nil {
+		return nil, err
+	}
+	if _, err := req.readLine(successorSend); err != nil {
+		return nil, err
+	}
+	if err := sendSockets(conn, append([]net.Listener{ln}, aliases...)); err != nil {
+		return nil, err
+	}
+	started, err := req.readLine(successorStarted)
+	if err != nil {
+		return nil, err
+	}
+	pid, err := strconv.Atoi(started)
+	if err != nil || pid <= 0 {
+		return nil, fmt.Errorf("the client started pid %q", started)
+	}
+	if _, err := req.readLine(successorReady); err != nil {
+		if !errors.Is(err, errClientDaemonFailed) {
+			_ = unix.Kill(pid, unix.SIGKILL)
+		}
+		return nil, err
+	}
+	return watchSuccessor(ctx, pid), nil
+}
+
+func sendSockets(conn *net.UnixConn, listeners []net.Listener) error {
+	sockets, err := inheritableSockets(listeners)
+	if err != nil {
+		return err
+	}
+	defer closeFiles(sockets)
+	fds := make([]int, len(sockets))
+	for i, socket := range sockets {
+		fds[i] = int(socket.Fd())
+	}
+	_, _, err = conn.WriteMsgUnix([]byte{0}, unix.UnixRights(fds...), nil)
+	return err
+}
+
+func receiveSockets(conn *net.UnixConn, n int) ([]*os.File, error) {
+	oob := make([]byte, unix.CmsgSpace(4*n))
+	_, oobn, _, _, err := conn.ReadMsgUnix(make([]byte, 1), oob)
+	if err != nil {
+		return nil, err
+	}
+	messages, err := unix.ParseSocketControlMessage(oob[:oobn])
+	if err != nil {
+		return nil, err
+	}
+	var sockets []*os.File
+	for _, message := range messages {
+		fds, err := unix.ParseUnixRights(&message)
+		if err != nil {
+			continue
+		}
+		for _, fd := range fds {
+			unix.CloseOnExec(fd)
+			sockets = append(sockets, os.NewFile(uintptr(fd), "daemon socket"))
+		}
+	}
+	if len(sockets) != n {
+		closeFiles(sockets)
+		return nil, fmt.Errorf("the daemon passed %d sockets, not %d", len(sockets), n)
+	}
+	return sockets, nil
+}
+
+type successorSpawner func(ctx context.Context, exe string, environ []string, key string, sockets []*os.File, started func(pid int) error) (<-chan error, error)
+
+func takeOverDaemon(ctx context.Context) error {
+	return takeOverDaemonWith(ctx, spawnSuccessor)
+}
+
+func takeOverDaemonWith(ctx context.Context, spawn successorSpawner) error {
+	exe, err := host.Current().Executable()
+	if err != nil {
+		return err
+	}
+	dialed, err := dialDaemon(ctx)
+	if err != nil {
+		return err
+	}
+	defer dialed.Close()
+	conn, ok := dialed.(*net.UnixConn)
+	if !ok {
+		return errors.New("the daemon's socket can't carry sockets")
+	}
+	_ = conn.SetDeadline(time.Now().Add(4 * handoffReadyTimeout))
+	body, err := json.Marshal(successorBody{Executable: exe, Backends: backends.Names()})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://daemon/v1/daemon/successor", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", successorUpgrade)
+	if err := req.Write(conn); err != nil {
+		return err
+	}
+	reader := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(reader, req)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		defer resp.Body.Close()
+		return errors.New(decodeDaemonError(resp))
+	}
+	aliases, err := parseTakeover(resp.Header.Get(takeoverHeader))
+	if err != nil {
+		return err
+	}
+	if reader.Buffered() > 0 {
+		return errors.New("the daemon sent more than it was asked for")
+	}
+	if _, err := io.WriteString(conn, successorSend+"\n"); err != nil {
+		return err
+	}
+	sockets, err := receiveSockets(conn, 1+aliases)
+	if err != nil {
+		return err
+	}
+	defer closeFiles(sockets)
+	announce := func(pid int) error {
+		_, err := fmt.Fprintf(conn, "%s %d\n", successorStarted, pid)
+		return err
+	}
+	if _, err := spawn(ctx, exe, process.DaemonEnv(ctx), resp.Header.Get(hostKeyHeader), sockets, announce); err != nil {
+		_, _ = io.WriteString(conn, successorFailed+"\n")
+		return err
+	}
+	if _, err := io.WriteString(conn, successorReady+"\n"); err != nil {
+		return err
+	}
+	answer, err := reader.ReadString('\n')
+	if err != nil {
+		return fmt.Errorf("the daemon did not say it handed over: %w", err)
+	}
+	if answer = strings.TrimSuffix(answer, "\n"); answer != successorTookOver {
+		return fmt.Errorf("the daemon did not hand over: it said %q", answer)
+	}
+	return nil
 }
 
 // refusedBuild is the pw the daemon won't hand over to, held open: freed, its
@@ -256,3 +443,51 @@ func (r *refusedBuild) hold(file *os.File, info os.FileInfo) {
 }
 
 func (r *refusedBuild) release() { r.hold(nil, nil) }
+
+func (req *successorRequest) hijack() error {
+	hijacker, ok := req.w.(http.Hijacker)
+	if !ok {
+		return errors.New("the connection can't carry sockets")
+	}
+	conn, rw, err := hijacker.Hijack()
+	if err != nil {
+		return err
+	}
+	req.conn, req.rw = conn, rw
+	return nil
+}
+
+var errClientDaemonFailed = errors.New("the daemon the client started did not start, and the client stopped it")
+
+func (req *successorRequest) readLine(want string) (string, error) {
+	line, err := req.rw.ReadString('\n')
+	if err != nil {
+		return "", fmt.Errorf("the client went away before it said %q: %w", want, err)
+	}
+	word, rest, _ := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
+	if word == successorFailed {
+		return "", errClientDaemonFailed
+	}
+	if word != want {
+		return "", fmt.Errorf("the client said %q, not %q", word, want)
+	}
+	return rest, nil
+}
+
+func watchSuccessor(ctx context.Context, pid int) <-chan error {
+	exited := make(chan error, 1)
+	ticker := time.NewTicker(handoffCheckInterval)
+	go func() {
+		defer close(exited)
+		defer ticker.Stop()
+		for process.Alive(pid) {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+		exited <- fmt.Errorf("pid %d is gone", pid)
+	}()
+	return exited
+}

@@ -129,7 +129,11 @@
     "handedOver": "Sent to the running turn",
     "edit": "Edit",
     "editLabel": "Edit queued messages",
-    "editHint": "Press ↑ to edit queued messages"
+    "editHint": "Press ↑ to edit queued messages",
+    "sendNow": "Send now",
+    "sendingNow": "Sending…",
+    "sendNowLabel": "Send queued messages now",
+    "sendNowHint": "The agent reads it right away"
   },
   "paste": {
     "title": "Pasted text",

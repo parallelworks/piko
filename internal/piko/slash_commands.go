@@ -992,16 +992,8 @@ func (nativeBackend) usage(ctx context.Context, agent *Agent, _ bool) (string, e
 }
 
 func handleModel(ctx context.Context, agent *Agent, args string) (string, error) {
-	// A bare name is a model of the backend the session runs on.
-	if args != "" && !strings.Contains(args, "/") {
-		switch {
-		case runsOnClaudeCode(agent.Model()):
-			args = serverapi.ClaudeModelPrefix + args
-		case runsOnAntigravity(agent.Model()):
-			args = serverapi.AntigravityModelPrefix + args
-		}
-	}
-	if err := requireBackend(ctx, agent.currentClient(), args); err != nil {
+	args = serverapi.BesideModel(agent.Model(), args)
+	if err := requireOfferedModel(ctx, agent.currentClient(), args); err != nil {
 		return "", err
 	}
 	if args == "" {
@@ -1333,11 +1325,18 @@ var skillsStateVerbs = []string{"reload", "disable", "enable", "trust", "untrust
 
 const skillsUsage = "Usage:\n  /skills                  list discovered skills, status, and invocation syntax\n  /skills reload           re-discover skills and custom commands from disk\n  /skills disable <name>   hide a skill from the palette, model, and invocation\n  /skills enable <name>    re-enable a disabled skill\n  /skills trust <name>     trust a project skill or command's allowed-tools and dynamic shell\n  /skills untrust <name>   revoke trust for a project skill or command"
 
+func splitSkillsArgs(args string) (verb, name string) {
+	args = strings.TrimSpace(args)
+	if i := strings.IndexAny(args, " \t"); i >= 0 {
+		return args[:i], strings.TrimSpace(args[i:])
+	}
+	return args, ""
+}
+
 func handleSkills(ctx context.Context, agent *Agent, args string) (string, error) {
 	viewAgent := agent
 	agent = agent.subagentRoot()
-	verb, name, _ := strings.Cut(strings.TrimSpace(args), " ")
-	name = strings.TrimSpace(name)
+	verb, name := splitSkillsArgs(args)
 	if slices.Contains(skillsStateVerbs, verb) {
 		release, ok := agent.tryBeginSkillMutation()
 		if !ok {

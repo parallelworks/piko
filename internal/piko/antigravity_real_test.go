@@ -1,6 +1,12 @@
 package piko
 
 import (
+	"bytes"
+	"encoding/base64"
+	"image"
+	"image/color"
+	"image/png"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -48,6 +54,78 @@ func calledTool(ls *liveSession, name string) bool {
 	return slices.ContainsFunc(ls.agent.snapshotMessages(), func(m parallelworks.ChatMessage) bool {
 		return slices.ContainsFunc(m.ToolCalls, func(c parallelworks.ToolCall) bool { return c.Function.Name == name })
 	})
+}
+
+func TestRealAntigravitySeesAnImageAToolReturned(t *testing.T) {
+	rig, ls := realAntigravitySession(t)
+	// Noise keeps the file past the few KB up to which agy shows an image in a tool result.
+	picture := image.NewRGBA(image.Rect(0, 0, 400, 400))
+	for y := range 400 {
+		for x := range 400 {
+			c := color.RGBA{230, 20, 200, 255}
+			if y < 100 {
+				c = color.RGBA{uint8(rand.IntN(256)), uint8(rand.IntN(256)), uint8(rand.IntN(256)), 255}
+			}
+			picture.SetRGBA(x, y, c)
+		}
+	}
+	var data bytes.Buffer
+	if err := png.Encode(&data, picture); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rig.ws, "picture.png"), data.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if msg := turnError(runAntigravityTurn(t, ls, "Read picture.png once with ReadFile. Which colour fills its lower part: green, magenta, blue or orange? Reply with only that word, or with unseen if you can't see the picture.")); msg != "" {
+		t.Fatalf("turn failed: %s", msg)
+	}
+	if reply := lastReply(t, ls); !strings.Contains(strings.ToLower(reply), "magenta") {
+		t.Fatalf("reply = %q", reply)
+	}
+}
+
+func TestRealAntigravityDamagedImageFailsNoTurn(t *testing.T) {
+	_, ls := realAntigravitySession(t)
+	var data bytes.Buffer
+	if err := png.Encode(&data, image.NewRGBA(image.Rect(0, 0, 300, 300))); err != nil {
+		t.Fatal(err)
+	}
+	for event := range ls.agent.RunTurnStreaming(t.Context(), "Reply with exactly SEEN.", ImageAttachment{Data: data.Bytes()[:data.Len()/2], Mime: "image/png"}) {
+		if e, ok := event.(AgentStreamEvent); ok && e.Type == "error" {
+			t.Fatalf("turn failed: %s", e.Content)
+		}
+	}
+	if msg := turnError(runAntigravityTurn(t, ls, "Reply with exactly AFTER.")); msg != "" {
+		t.Fatalf("the turn after failed: %s", msg)
+	}
+	if reply := lastReply(t, ls); !strings.Contains(reply, "AFTER") {
+		t.Fatalf("reply = %q", reply)
+	}
+}
+
+// A WebP damaged past its first frame passes piko's check, and the model's API refuses each request holding it.
+func TestRealAntigravityLeavesOutAnImageTheModelRefused(t *testing.T) {
+	_, ls := realAntigravitySession(t)
+	damaged, err := base64.StdEncoding.DecodeString("UklGRsAAAABXRUJQVlA4WAoAAAACAAAADwAADwAAQU5JTQYAAAD/////AABBTk1GSAAAAAAAAAAAAA8AAA8AAGQAAAJWUDggMAAAANABAJ0BKhAAEAACADQloAJ0ugH4AAOwAP7w6Pf/ILlhdcjX/yA/5Af8gP/48gAAAEFOTUZEAAAAAAAAAAAADwAADwAAZAAAAFZQOCAsAAAAlAEAnQEqEAAQAAAANCWgAnS6AAOYAP75k2//kB//kB//kB//ID/iF3sgMAA=")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(damaged[bytes.LastIndex(damaged, []byte("ANMF"))+32:])
+	var events []AgentStreamEvent
+	for event := range ls.agent.RunTurnStreaming(t.Context(), "Reply with exactly SEEN.", ImageAttachment{Data: damaged, Mime: "image/webp"}) {
+		if e, ok := event.(AgentStreamEvent); ok {
+			events = append(events, e)
+		}
+	}
+	if msg := turnError(events); !strings.Contains(msg, "(code 400)") {
+		t.Fatalf("the refused turn ended with %q", msg)
+	}
+	if msg := turnError(runAntigravityTurn(t, ls, "Reply with exactly AFTER.")); msg != "" {
+		t.Fatalf("the turn after failed: %s", msg)
+	}
+	if reply := lastReply(t, ls); !strings.Contains(reply, "AFTER") {
+		t.Fatalf("reply = %q", reply)
+	}
 }
 
 func TestRealAntigravityPikoSession(t *testing.T) {

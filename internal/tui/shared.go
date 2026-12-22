@@ -378,7 +378,7 @@ type noteCommandService interface {
 // SkillsService is the part of AgentRunner the /skills browser drives; its changes run as /skills subcommands.
 type SkillsService interface {
 	CommandService
-	SkillsStatus() (SkillsStatus, error)
+	SkillsStatus(context.Context) (SkillsStatus, error)
 }
 
 // PermissionsService is the part of AgentRunner the Permissions panel reads its rules from, and adds directories through.
@@ -730,7 +730,7 @@ func fetchModelMetadataCmd(ctx context.Context, client *parallelworks.Client) te
 		if err != nil {
 			return nil
 		}
-		return modelMetadataLoadedMsg{Models: resp.Data, Issues: resp.ProviderIssues}
+		return modelMetadataLoadedMsg{client: client, Models: resp.Data, Issues: resp.ProviderIssues}
 	}
 }
 

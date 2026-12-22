@@ -1,0 +1,116 @@
+package fspath
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestResolveSandboxed(t *testing.T) {
+	tests := []struct {
+		name      string
+		workspace string
+		requested string
+		want      string
+		wantErr   bool
+	}{
+		{"relative path", "/workspace", "src/main.go", "/workspace/src/main.go", false},
+		{"absolute within workspace", "/workspace", "/workspace/src/main.go", "/workspace/src/main.go", false},
+		{"workspace root", "/workspace", ".", "/workspace", false},
+		{"traversal escape", "/workspace", "../../etc/passwd", "", true},
+		{"absolute escape", "/workspace", "/etc/passwd", "", true},
+		{"nested traversal", "/workspace", "src/../../etc/passwd", "", true},
+		{"dot-dot at boundary", "/workspace", "../workspace-other/file", "", true},
+		{"workspace itself", "/workspace", "/workspace", "/workspace", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ResolveSandboxed(tt.workspace, tt.requested)
+			if (err != nil) != tt.wantErr {
+				t.Errorf("ResolveSandboxed() error = %v, wantErr %v", err, tt.wantErr)
+				return
+			}
+			if !tt.wantErr && got != tt.want {
+				t.Errorf("ResolveSandboxed() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestResolveSandboxedSymlinkEscape verifies that a symlink inside the
+// workspace pointing outside it cannot be used to read or write past the
+// boundary — the canonicalized target is rejected.
+func TestResolveSandboxedSymlinkEscape(t *testing.T) {
+	ws := t.TempDir()
+	outside := t.TempDir()
+	secret := filepath.Join(outside, "secret.txt")
+	if err := os.WriteFile(secret, []byte("top secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// A symlink inside the workspace that points at the outside directory.
+	link := filepath.Join(ws, "escape")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+
+	// Reading through the symlink must be rejected.
+	if _, err := ResolveSandboxed(ws, "escape/secret.txt"); err == nil {
+		t.Error("expected symlink read escape to be rejected, got nil error")
+	}
+	// Writing a new file through the symlink must be rejected too.
+	if _, err := ResolveSandboxed(ws, "escape/planted.txt"); err == nil {
+		t.Error("expected symlink write escape to be rejected, got nil error")
+	}
+	// Writing through a symlinked ancestor with a not-yet-existent intermediate
+	// directory must also be rejected: the immediate parent (escape/newsub) does
+	// not exist, so a naive "resolve only the parent" check would fall back to the
+	// lexical path and let the write escape.
+	if _, err := ResolveSandboxed(ws, "escape/newsub/planted.txt"); err == nil {
+		t.Error("expected symlink write escape through missing intermediate dir to be rejected, got nil error")
+	}
+
+	// A genuine in-workspace path still resolves, including one whose parent dirs
+	// do not exist yet.
+	if _, err := ResolveSandboxed(ws, "real.txt"); err != nil {
+		t.Errorf("expected in-workspace path to resolve, got %v", err)
+	}
+	if _, err := ResolveSandboxed(ws, "newdir/nested/real.txt"); err != nil {
+		t.Errorf("expected in-workspace path with new parent dirs to resolve, got %v", err)
+	}
+}
+
+// Walk follows a link before the .. after it, as the filesystem does, where Abs cleans the .. away first.
+func TestWalkFollowsLinksBeforeDotDot(t *testing.T) {
+	root := Canonicalize(t.TempDir())
+	if err := os.MkdirAll(filepath.Join(root, "far", "deep"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "far", "deep"), filepath.Join(root, "s")); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+	if err := os.Symlink(filepath.Join(root, "none"), filepath.Join(root, "dangling")); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ dir, p, want string }{
+		{root, "s/..", filepath.Join(root, "far")},
+		{root, "s/../x/y", filepath.Join(root, "far", "x", "y")},
+		{filepath.Join(root, "s"), "..", filepath.Join(root, "far")},
+		{root, root + string(filepath.Separator) + "s" + string(filepath.Separator) + ".." + string(filepath.Separator) + "z", filepath.Join(root, "far", "z")},
+		{root, "a/../b", filepath.Join(root, "b")},
+		// A part that doesn't exist is kept by name, and what climbs back out of it reads links again.
+		{root, "none/x/../../s/..", filepath.Join(root, "far")},
+		{root, "s/none/../..", filepath.Join(root, "far")},
+		{root, "dangling/x", filepath.Join(root, "dangling", "x")},
+		{root, "dangling/../s/..", filepath.Join(root, "far")},
+		{filepath.Join(root, "none", "x"), "../../s/..", filepath.Join(root, "far")},
+	} {
+		if got := Walk(c.dir, c.p); got != c.want {
+			t.Errorf("Walk(%s, %s) = %s, want %s", c.dir, c.p, got, c.want)
+		}
+	}
+	if got := Abs(root, "s/.."); got != root {
+		t.Errorf("Abs(%s, s/..) = %s, want %s", root, got, root)
+	}
+}

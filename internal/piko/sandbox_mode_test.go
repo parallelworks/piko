@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/ossandbox"
 	"github.com/parallelworks/piko/serverapi"
@@ -54,7 +55,7 @@ func TestSandboxModeBuildApproval(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			setTestHome(t)
-			ws := canonicalizePath(t.TempDir())
+			ws := fspath.Canonicalize(t.TempDir())
 			stubSandboxProbe(t, tc.method, nil)
 			writeUserCode(t, `{"sandbox":`+tc.owner+`}`)
 			if tc.workspace {

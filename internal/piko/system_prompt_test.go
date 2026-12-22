@@ -367,6 +367,29 @@ func TestBuildSystemPromptWithToolsKeepsToolGuidance(t *testing.T) {
 	}
 }
 
+func TestBuildSystemPromptScopesWorkflowExceptions(t *testing.T) {
+	setTestHome(t)
+	ws := t.TempDir()
+	for _, instructions := range []string{"", "## AGENTS.md\n\nRead CONTRIBUTING.md. Never merge a draft PR."} {
+		prompt := buildSystemPrompt(t.Context(), instructions, ws, permissions.ModeAuto, "", newTestRegistry(ws), nil, false)
+		if instructions != "" && (!strings.Contains(prompt, "mandatory project policy") || !strings.Contains(prompt, instructions)) {
+			t.Error("an exception to a convention must not displace mandatory project instructions")
+		}
+		for _, want := range []string{
+			"already approved that exact action and its effects",
+			"workflow conventions in repository documentation as defaults",
+			"explicitly authorizes for this action",
+			"mandatory instructions and permission checks",
+			`"Merge this PR" doesn't authorize bypassing reviews`,
+			"only after CI passes",
+		} {
+			if !strings.Contains(prompt, want) {
+				t.Errorf("with project instructions %q, missing %q", instructions, want)
+			}
+		}
+	}
+}
+
 func TestBuildSystemPromptIncludesAgentsInstructions(t *testing.T) {
 	setTestHome(t)
 

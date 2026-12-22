@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 )
 
@@ -54,7 +55,7 @@ func TestBashEnvOverridesArePerCommand(t *testing.T) {
 					"PW_CODE_ENV_EMPTY": "",
 				},
 			}
-			want := canonicalizePath(filepath.Join(workspace, "sub")) + "\n" + literal + "\n<>:set\ninherited"
+			want := fspath.Canonicalize(filepath.Join(workspace, "sub")) + "\n" + literal + "\n<>:set\ninherited"
 			if got := run(args); got != want {
 				t.Fatalf("command environment = %q, want %q", got, want)
 			}
@@ -66,7 +67,7 @@ func TestBashEnvOverridesArePerCommand(t *testing.T) {
 			}
 			args.Env = nil
 			args.Workdir = ""
-			want = canonicalizePath(workspace) + "\nparent\n<parent>:set\ninherited"
+			want = fspath.Canonicalize(workspace) + "\nparent\n<parent>:set\ninherited"
 			if got := run(args); got != want {
 				t.Fatalf("next call inherited overrides: %q", got)
 			}
@@ -132,7 +133,7 @@ func TestBashEnvOverridesRequireConfirmation(t *testing.T) {
 			_, err := tool.Execute(t.Context(), raw)
 			declined(t, err)
 			allow = true
-			if out := executeBash(t, tool, args); out != canonicalizePath(workspace) {
+			if out := executeBash(t, tool, args); out != fspath.Canonicalize(workspace) {
 				t.Fatalf("approved env command result = %q", out)
 			}
 			if _, err := os.Stat(filepath.Join(workspace, "startup-ran")); err != nil {

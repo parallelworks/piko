@@ -3,15 +3,13 @@ package antigravity
 import (
 	"context"
 	"os"
-	"slices"
 )
 
 // Model is a model agy offers the account, with its thinking levels.
 type Model struct {
-	ID            string
-	Name          string
-	Efforts       []string
-	DefaultEffort string
+	ID      string
+	Name    string
+	Efforts []string
 }
 
 // Account is what agy reports about who it runs as.
@@ -51,12 +49,9 @@ func Discover(ctx context.Context, dir string, cfg Config) ([]Model, Account, er
 				return nil, account, err
 			}
 		}
-		model := Model{ID: choice.Value, Name: choice.Name, DefaultEffort: options.Effort}
+		model := Model{ID: choice.Value, Name: choice.Name}
 		for _, effort := range options.Efforts {
 			model.Efforts = append(model.Efforts, effort.Value)
-		}
-		if !slices.Contains(model.Efforts, model.DefaultEffort) {
-			model.DefaultEffort = ""
 		}
 		models = append(models, model)
 	}

@@ -35,17 +35,46 @@ type availabilityBackend interface {
 	require(ctx context.Context, client *parallelworks.Client) error
 }
 
+// offeringBackend offers only some of the models it owns.
+type offeringBackend interface {
+	refuseModel(model string) error
+}
+
 var (
 	_ availabilityBackend = claudeCodeBackend{}
 	_ availabilityBackend = antigravityBackend{}
+	_ offeringBackend     = antigravityBackend{}
 )
 
 // requireBackend is why model's backend can't run here now, or nil when it can.
 func requireBackend(ctx context.Context, client *parallelworks.Client, model string) error {
-	if b, ok := backends.ForModel(model).(availabilityBackend); ok {
-		return b.require(ctx, client)
+	if available, ok := backends.ForModel(model).(availabilityBackend); ok {
+		return available.require(ctx, client)
 	}
 	return nil
+}
+
+// requireOfferedModel is why model can't be chosen here now: its backend can't run, or doesn't offer it. A session already on a model its backend stopped offering still opens, so the user can choose another.
+func requireOfferedModel(ctx context.Context, client *parallelworks.Client, model string) error {
+	if err := requireBackend(ctx, client, model); err != nil {
+		return err
+	}
+	return refuseUnofferedModel(model)
+}
+
+func refuseUnofferedModel(model string) error {
+	if offering, ok := backends.ForModel(model).(offeringBackend); ok {
+		return offering.refuseModel(model)
+	}
+	return nil
+}
+
+// requireModelChange is why a setting on current can't move to model: requireOfferedModel when it changes, requireBackend when it stays.
+func requireModelChange(ctx context.Context, client *parallelworks.Client, current, model string) error {
+	if model == current {
+		return requireBackend(ctx, client, model)
+	}
+	return requireOfferedModel(ctx, client, model)
 }
 
 func registeredBackends[T any]() []T {

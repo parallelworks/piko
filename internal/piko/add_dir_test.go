@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -23,27 +24,27 @@ func TestAddDirectoryOpensTheFileTools(t *testing.T) {
 	if out, err := a.currentTools().tool("WriteFile").Execute(t.Context(), outsideWriteArgs(t, target, "hi")); err != nil || !strings.Contains(out, "cannot prompt") {
 		t.Fatalf("write before /add-dir = %q, %v", out, err)
 	}
-	want := "Added " + canonicalizePath(dir) + " as a working directory for this session · /permissions to manage"
+	want := "Added " + fspath.Canonicalize(dir) + " as a working directory for this session · /permissions to manage"
 	if msg := a.AddDirectory(t.Context(), dir, false); msg != want {
 		t.Fatalf("AddDirectory = %q, want %q", msg, want)
 	}
 	if out, err := a.currentTools().tool("WriteFile").Execute(t.Context(), outsideWriteArgs(t, target, "hi")); err != nil || !strings.Contains(out, "Wrote") {
 		t.Fatalf("write after /add-dir = %q, %v (must not prompt)", out, err)
 	}
-	if got := a.AddedDirs(); !slices.Equal(got, []string{canonicalizePath(dir)}) {
+	if got := a.AddedDirs(); !slices.Equal(got, []string{fspath.Canonicalize(dir)}) {
 		t.Errorf("AddedDirs = %q", got)
 	}
 	a.rebuildTools()
 	if out, err := a.currentTools().tool("WriteFile").Execute(t.Context(), outsideWriteArgs(t, target, "again")); err != nil || !strings.Contains(out, "Wrote") {
 		t.Errorf("write after a registry rebuild = %q, %v", out, err)
 	}
-	if notice := a.drainDirNotice(); !strings.Contains(notice, canonicalizePath(dir)) {
+	if notice := a.drainDirNotice(); !strings.Contains(notice, fspath.Canonicalize(dir)) {
 		t.Errorf("the next message announces %q", notice)
 	}
 	if notice := a.drainDirNotice(); notice != "" {
 		t.Errorf("the notice was announced twice: %q", notice)
 	}
-	if prompt := a.addedDirsPrompt(); !strings.Contains(prompt, "- "+canonicalizePath(dir)) {
+	if prompt := a.addedDirsPrompt(); !strings.Contains(prompt, "- "+fspath.Canonicalize(dir)) {
 		t.Errorf("system prompt section = %q", prompt)
 	}
 }
@@ -64,7 +65,7 @@ func TestCheckDirectorySaysWhyAPathCannotBeAdded(t *testing.T) {
 	}
 	a := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAcceptEdits})
 	rel := `"../` + filepath.Base(sibling) + `"`
-	if dir, problem := a.CheckDirectory(rel); problem != "" || dir != canonicalizePath(sibling) {
+	if dir, problem := a.CheckDirectory(rel); problem != "" || dir != fspath.Canonicalize(sibling) {
 		t.Fatalf("a quoted relative path = %q, %q; want it against the working directory", dir, problem)
 	}
 	a.AddDirectory(t.Context(), rel, false)
@@ -77,7 +78,7 @@ func TestCheckDirectorySaysWhyAPathCannotBeAdded(t *testing.T) {
 		ws:          ws + " is already the current working directory.",
 		inWorkspace: inWorkspace + " is already accessible within the working directory " + ws + ".",
 		sibling:     sibling + " is already added as a working directory.",
-		inside:      inside + " is already accessible within the additional working directory " + canonicalizePath(sibling) + ".",
+		inside:      inside + " is already accessible within the additional working directory " + fspath.Canonicalize(sibling) + ".",
 	} {
 		if _, problem := a.CheckDirectory(input); problem != want {
 			t.Errorf("CheckDirectory(%q) = %q, want %q", input, problem, want)
@@ -121,7 +122,7 @@ func TestAddDirectoryRemembersInLocalSettings(t *testing.T) {
 	ws := t.TempDir()
 	dir := t.TempDir()
 	a := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAcceptEdits})
-	if msg := a.AddDirectory(t.Context(), dir, true); !strings.HasPrefix(msg, "Added "+canonicalizePath(dir)+" as a working directory and saved to local settings") {
+	if msg := a.AddDirectory(t.Context(), dir, true); !strings.HasPrefix(msg, "Added "+fspath.Canonicalize(dir)+" as a working directory and saved to local settings") {
 		t.Fatalf("remember = %q", msg)
 	}
 	data, err := os.ReadFile(settings.ProjectSettingsPath(ws, "settings.local.json"))
@@ -131,13 +132,13 @@ func TestAddDirectoryRemembersInLocalSettings(t *testing.T) {
 	var saved struct {
 		Permissions settings.PermissionSettings `json:"permissions"`
 	}
-	if err := json.Unmarshal(data, &saved); err != nil || !slices.Equal(saved.Permissions.AdditionalDirectories, []string{canonicalizePath(dir)}) {
+	if err := json.Unmarshal(data, &saved); err != nil || !slices.Equal(saved.Permissions.AdditionalDirectories, []string{fspath.Canonicalize(dir)}) {
 		t.Fatalf("local settings = %s, %v", data, err)
 	}
 	if err := settings.SaveWorkspaceSettingsTrust(ws, true); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := sessionAddDirs(ws, nil, nil); err != nil || !slices.Equal(got, []string{canonicalizePath(dir)}) {
+	if got, err := sessionAddDirs(ws, nil, nil); err != nil || !slices.Equal(got, []string{fspath.Canonicalize(dir)}) {
 		t.Errorf("the next session opens %q, %v", got, err)
 	}
 	if got := directorySources(ws, dir); !slices.Equal(got, []permissions.RuleSource{permissions.SourceLocal}) {
@@ -168,7 +169,7 @@ func TestSettingsDirectoriesWaitForWorkspaceTrust(t *testing.T) {
 		t.Fatal(err)
 	}
 	gone := filepath.Join(t.TempDir(), "gone")
-	if got, _ := sessionAddDirs(ws, []string{dir}, []string{gone}); !slices.Equal(got, []string{canonicalizePath(dir)}) {
+	if got, _ := sessionAddDirs(ws, []string{dir}, []string{gone}); !slices.Equal(got, []string{fspath.Canonicalize(dir)}) {
 		t.Errorf("sessionAddDirs = %q; want the directory once and the missing entries skipped", got)
 	}
 	if _, err := sessionAddDirs(ws, []string{gone}, nil); err == nil {
@@ -196,7 +197,7 @@ func TestAddDirectoryReachesLiveSubagents(t *testing.T) {
 		if !a.approvedWriteDirs.contains(dir) || !a.approvedReadDirs.contains(dir) {
 			t.Errorf("%s did not get the added directory", name)
 		}
-		if got := a.AddedDirs(); !slices.Equal(got, []string{canonicalizePath(dir)}) {
+		if got := a.AddedDirs(); !slices.Equal(got, []string{fspath.Canonicalize(dir)}) {
 			t.Errorf("%s AddedDirs = %q", name, got)
 		}
 	}
@@ -223,10 +224,10 @@ func TestHandleAddDir(t *testing.T) {
 	if out, err := handleAddDir(t.Context(), a, dir); err != nil || !strings.HasPrefix(out, "Added ") {
 		t.Fatalf("/add-dir %s = %q, %v", dir, out, err)
 	}
-	if out, err := handleAddDir(t.Context(), a, " "); err != nil || !strings.Contains(out, " 1. "+canonicalizePath(dir)+"  (this session)") {
+	if out, err := handleAddDir(t.Context(), a, " "); err != nil || !strings.Contains(out, " 1. "+fspath.Canonicalize(dir)+"  (this session)") {
 		t.Fatalf("listing = %q, %v", out, err)
 	}
-	if out, err := handlePermissions(t.Context(), a, "remove dir 1"); err != nil || out != "Removed directory "+canonicalizePath(dir)+" from workspace" {
+	if out, err := handlePermissions(t.Context(), a, "remove dir 1"); err != nil || out != "Removed directory "+fspath.Canonicalize(dir)+" from workspace" {
 		t.Fatalf("/permissions remove dir 1 = %q, %v", out, err)
 	}
 	if out, _ := handlePermissions(t.Context(), a, "remove dir 1"); out != "No directory number 1; run /add-dir to list them." {
@@ -263,7 +264,7 @@ func TestAddedDirectoryKeepsTheRemoteCeiling(t *testing.T) {
 
 // A confirm names the directory its allowDir answer opens, as the grant makes it.
 func TestConfirmAllowDirNamesTheGrant(t *testing.T) {
-	dir := canonicalizePath(t.TempDir())
+	dir := fspath.Canonicalize(t.TempDir())
 	file := filepath.Join(dir, "notes.txt")
 	for name, c := range map[string]struct {
 		command, reason string
@@ -285,7 +286,7 @@ func TestConfirmAllowDirNamesTheGrant(t *testing.T) {
 func TestAllowedDirectoriesListWhatApprovalsOpened(t *testing.T) {
 	setTestHome(t)
 	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
-	added, read, edited := canonicalizePath(t.TempDir()), canonicalizePath(t.TempDir()), canonicalizePath(t.TempDir())
+	added, read, edited := fspath.Canonicalize(t.TempDir()), fspath.Canonicalize(t.TempDir()), fspath.Canonicalize(t.TempDir())
 	a.AddDirectory(t.Context(), added, false)
 	if got := a.allowedDirectories(); len(got) != 0 {
 		t.Fatalf("before any approval: %+v", got)
@@ -319,7 +320,7 @@ func TestAddDirFromARemoteOrigin(t *testing.T) {
 		t.Errorf("remote /add-dir --remember with no path = %q", out)
 	}
 	dir := t.TempDir()
-	if out, _ := handleAddDir(remote, a, dir); out != "Added "+canonicalizePath(dir)+" as a working directory for this session" {
+	if out, _ := handleAddDir(remote, a, dir); out != "Added "+fspath.Canonicalize(dir)+" as a working directory for this session" {
 		t.Errorf("remote add = %q", out)
 	}
 }

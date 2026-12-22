@@ -73,6 +73,7 @@ var testToolHeaders = map[string]ToolHeader{
 	"EditFile":    {Label: "Update", Arg: "path"},
 	"WriteFile":   {Label: "Write", Arg: "path"},
 	"ReadFile":    {Label: "Read", Arg: "path"},
+	"ReadVideo":   {Label: "Read video", Arg: "path"},
 	"GlobSearch":  {Label: "Glob", Arg: "pattern"},
 	"GrepSearch":  {Label: "Grep", Arg: "pattern"},
 	"Bash":        {Label: "Bash", Arg: "command"},
@@ -600,7 +601,7 @@ func (s *stubAgent) ShellOutput(context.Context, string) (serverapi.ShellOutput,
 	return s.shellTail, nil
 }
 func (s *stubAgent) StopShell(context.Context, string) error { return nil }
-func (s *stubAgent) SkillsStatus() (SkillsStatus, error) {
+func (s *stubAgent) SkillsStatus(context.Context) (SkillsStatus, error) {
 	return s.skillsStatus, s.skillsErr
 }
 func (s *stubAgent) MCPServers() []MCPServerInfo { return s.mcpServers }

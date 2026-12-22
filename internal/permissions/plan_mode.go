@@ -15,6 +15,7 @@ var planAllowedTools = map[string]bool{
 	"ArchiveSession":  true,
 	"ReadFile":        true,
 	"NotebookRead":    true,
+	"ReadVideo":       true,
 	"GlobSearch":      true,
 	"GrepSearch":      true,
 	"WebFetch":        true,

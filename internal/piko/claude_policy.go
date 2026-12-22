@@ -65,7 +65,7 @@ func claudeCodeDisabled(ctx context.Context, client *parallelworks.Client) (bool
 
 // claudeAccountConfig gives an account config that launches Claude Code only while the org and local policy allow it.
 func claudeAccountConfig(client *parallelworks.Client, account string) (claudecode.Config, error) {
-	cfg, err := claudecode.AccountConfig(account, false)
+	cfg, err := claudecode.AccountConfig(account)
 	cfg.Policy = claudePolicy(client)
 	return cfg, err
 }

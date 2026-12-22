@@ -302,7 +302,7 @@ describe('sessionActivity', () => {
     ).toMatchObject({ kind: 'reconnecting' })
   })
 
-  it('says the turn waits for a usage limit, offering accounts only on Claude Code', () => {
+  it('says the turn waits for a usage limit and whether it can switch accounts', () => {
     expect(activity({}, waiting)).toEqual({
       kind: 'usageLimit',
       resumeAt: null,
@@ -330,6 +330,7 @@ describe('claudeOnMachine', () => {
       allowed: false,
       login: false,
       accountRemove: false,
+      accountRename: false,
     })
   })
 
@@ -342,6 +343,19 @@ describe('claudeOnMachine', () => {
         .accountRemove
     ).toBe(true)
   })
+
+  it('renames accounts only when advertised by a remote-start machine', () => {
+    expect(claudeOnMachine(machine({ remoteStart: true })).accountRename).toBe(
+      false
+    )
+    expect(
+      claudeOnMachine(machine({ claudeAccountRename: true })).accountRename
+    ).toBe(false)
+    expect(
+      claudeOnMachine(machine({ claudeAccountRename: true, remoteStart: true }))
+        .accountRename
+    ).toBe(true)
+  })
 })
 
 const sessionPanels: readonly PwCodePanel[] = ['models', 'claude', 'changes']
@@ -350,7 +364,8 @@ const sessionPanels: readonly PwCodePanel[] = ['models', 'claude', 'changes']
 function openScreen(
   host: ReturnType<typeof hostApi>,
   model?: string,
-  resume?: () => Promise<unknown>
+  resume?: () => Promise<unknown>,
+  hasAiConnections?: boolean
 ) {
   FakeSocket.all = []
   const { api } = host
@@ -410,9 +425,11 @@ function openScreen(
           : settings,
         images: [],
         describeError,
+        hasAiConnections,
       })
       return {
         ...screen,
+        panel: panels.current,
         openPalette: composer.openPalette,
         notice: conversation.notice,
         detail: conversation.detail,
@@ -527,32 +544,28 @@ describe('usePwCodeSessionScreen', () => {
     listed.resolve({ body: { machines: [machine()], sessions: [] } })
   })
 
-  it('has the command menu offer archive, and the Claude Code accounts only where Claude Code runs', async () => {
+  it('offers AI accounts before archive and opens them locally even without Claude Code', async () => {
     const host = hostApi()
     const screen = openScreen(host)
     await waitFor(() => expect(screen.current.statusText).not.toBe(''))
+    expect(screen.current.claude.available).toBe(false)
+    expect(screen.current.commands[0]).toEqual({
+      name: 'accounts',
+      description: en.aiAccounts.command,
+    })
     act(() => screen.current.openPalette())
     await waitFor(() =>
       expect(screen.current.commands.map(c => c.name)).toEqual([
+        'accounts',
         'archive',
         'status',
         'clear',
       ])
     )
-
-    const claude = hostApi()
-    claude.state.machine = machine({
-      claudeInstalled: true,
-      claudeCodeAllowed: true,
+    await act(async () => {
+      await screen.current.send('/accounts')
     })
-    const offered = openScreen(claude)
-    await waitFor(() => expect(offered.current.claude.available).toBe(true))
-    await waitFor(() =>
-      expect(offered.current.commands[0]).toEqual({
-        name: 'claude-code',
-        description: en.claude.choose,
-      })
-    )
+    expect(screen.current.panel).toBe('claude')
   })
 
   // Both would attach the session, which restores an archived one before anything is sent.
@@ -564,7 +577,10 @@ describe('usePwCodeSessionScreen', () => {
     await waitFor(() => expect(screen.current.permission.disabled).toBe(true))
     await act(async () => screen.current.openPalette())
     expect(reads(host, '/api/code/machines/m1/sessions/s1/palette')).toBe(0)
-    expect(screen.current.commands.map(c => c.name)).toEqual(['archive'])
+    expect(screen.current.commands.map(c => c.name)).toEqual([
+      'accounts',
+      'archive',
+    ])
   })
 
   it('checks for a machine that does not answer, and reads the session again', async () => {
@@ -854,32 +870,34 @@ describe('usePwCodeSessionScreen', () => {
     })
   })
 
-  it('offers another Claude Code account to a turn waiting on a usage limit', async () => {
-    const host = hostApi()
-    host.state.machine = machine({
-      claudeInstalled: true,
-      claudeCodeAllowed: true,
-    })
-    const screen = openScreen(host, 'claude-code/sonnet')
-    await waitFor(() => expect(feedSockets().length).toBeGreaterThan(0))
-    act(() => lastSocket().open())
-    frames(
-      { seq: 1, type: 'turn_start', turnId: 't0' },
-      {
-        seq: 2,
-        type: 'usage_limit_wait',
-        turnId: 't0',
-        content: 'Waiting for usage limit reset',
+  it.each([
+    ['claude-code/sonnet', undefined, true],
+    ['gpt-5', true, true],
+    ['gpt-5', undefined, false],
+  ] as const)(
+    'offers switching at a usage limit for %s with hasAiConnections=%s: %s',
+    async (model, hasAiConnections, offersAccounts) => {
+      const screen = openScreen(hostApi(), model, undefined, hasAiConnections)
+      await waitFor(() => expect(feedSockets().length).toBeGreaterThan(0))
+      act(() => lastSocket().open())
+      frames(
+        { seq: 1, type: 'turn_start', turnId: 't0' },
+        {
+          seq: 2,
+          type: 'usage_limit_wait',
+          turnId: 't0',
+          content: 'Waiting for usage limit reset',
+          resumeAt: '2026-11-13T21:30:00Z',
+        }
+      )
+      expect(screen.current.activity).toEqual({
+        kind: 'usageLimit',
         resumeAt: '2026-11-13T21:30:00Z',
-      }
-    )
-    expect(screen.current.activity).toEqual({
-      kind: 'usageLimit',
-      resumeAt: '2026-11-13T21:30:00Z',
-      offersAccounts: true,
-    })
-    expect(screen.current.waitingAtLimit).toBe(true)
-  })
+        offersAccounts,
+      })
+      expect(screen.current.waitingAtLimit).toBe(true)
+    }
+  )
 
   it('stops saying the turn waits at its limit while the feed reconnects', async () => {
     const host = hostApi()

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -16,7 +17,7 @@ import (
 
 func TestGuardedWorktreeExit(t *testing.T) {
 	s, srv := newTestServer(t)
-	repo := canonicalizePath(t.TempDir())
+	repo := fspath.Canonicalize(t.TempDir())
 	gitInit(t, repo)
 	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: repo, Model: "o:p/m"}, false, false)
 	if err != nil {
@@ -161,7 +162,7 @@ func TestWorktreeExitUsesRequestOrigin(t *testing.T) {
 
 func TestGuardedWorktreeExitClaimsTurnSlot(t *testing.T) {
 	s, srv := newTestServer(t)
-	repo := canonicalizePath(t.TempDir())
+	repo := fspath.Canonicalize(t.TempDir())
 	gitInit(t, repo)
 	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: repo, Model: "o:p/m"}, false, false)
 	if err != nil {

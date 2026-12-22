@@ -21,8 +21,10 @@ import (
 	"github.com/parallelworks/foundation/problem"
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/internal/agentdef"
 	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/internal/claudeusage"
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/prstatus"
@@ -85,7 +87,8 @@ const (
 	// maxQueuedMessages caps steering messages waiting on a busy session. Far
 	// past anything a person types; it exists so a looping client cannot grow
 	// the queue, and the session's own memory, without bound.
-	maxQueuedMessages = 64
+	maxQueuedMessages   = 64
+	maxWithdrawnNoteIds = 64
 )
 
 // appServer hosts live agent sessions and serves them to any number of
@@ -134,7 +137,8 @@ type appServer struct {
 	handingOver atomic.Bool
 	// handoffRefused is the binary a successor failed to start from; the
 	// handoff waits for the next update rather than retrying it.
-	handoffRefused refusedBuild
+	handoffRefused    refusedBuild
+	successorRequests chan *successorRequest
 	// peerRows caches each other daemon's listing, so a burst of list
 	// refreshes reads it once.
 	peerRows peerRowCache
@@ -287,6 +291,8 @@ func newAppServerWithPullRequestLookup(ctx context.Context, client *parallelwork
 		clearedTo: map[string]*liveSession{},
 		creating:  map[string]chan struct{}{},
 		unloaded:  map[string]unloadedSession{},
+
+		successorRequests: make(chan *successorRequest),
 	}
 	s.lastActivity = time.Now().UnixNano()
 	s.refreshRemotePolicy()
@@ -313,6 +319,14 @@ func newAppServerWithPullRequestLookup(ctx context.Context, client *parallelwork
 // Security.framework call (all TLS dies), and a replaced executable means it
 // runs stale code. Clients read it from /v1/status and replace the daemon.
 func (s *appServer) daemonHealth() string {
+	health := s.executableHealth()
+	if health != serverapi.HealthExecutableDeleted && !s.handingOver.Load() && loginSessionEnded() {
+		return serverapi.HealthLoginSessionEnded
+	}
+	return health
+}
+
+func (s *appServer) executableHealth() string {
 	if s.execPath == "" || s.execInfo == nil {
 		return ""
 	}
@@ -383,6 +397,8 @@ type liveSession struct {
 	// the owner has not trusted, left unloaded under the daemon's non-TTY
 	// stance; clients print the notice from it.
 	untrustedDefs bool
+
+	loginSessionWarned atomic.Bool
 
 	taskControls  sync.RWMutex // Acknowledged stops and direction must precede the handoff snapshot.
 	mu            sync.Mutex
@@ -473,7 +489,8 @@ type liveSession struct {
 	// clients prompting one child get a conflict instead of interleaved turns.
 	childTurns map[string]bool
 	// childReplies is reply for each subagent answering a turn the user prompted on it.
-	childReplies map[string]streamedReply
+	childReplies     map[string]streamedReply
+	withdrawnNoteIds map[string][]string
 	// lastUserMessageAt is when the newest user_message was numbered; the subagents started since belong to its turn.
 	lastUserMessageAt time.Time
 }
@@ -645,7 +662,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 
 	// The agent definition is resolved per session — the CLI's launch-time
 	// global cannot serve a daemon hosting many sessions at once.
-	var adhoc map[string]AgentDef
+	var adhoc map[string]agentdef.Def
 	if req.AgentsJSON != "" {
 		parsed, err := ParseAgentDefsJSON(req.AgentsJSON)
 		if err != nil {
@@ -655,7 +672,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	}
 	agents := newAgentCatalog(ws, defsWorkspace, adhoc)
 	agentTypes, _ := agents.listed()
-	var mainDef *AgentDef
+	var mainDef *agentdef.Def
 	if req.Agent != "" {
 		def, ok := agentTypes[req.Agent]
 		if !ok {
@@ -691,6 +708,14 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	}
 	if model == "" {
 		model = modelPreference(req.Backend, cfgSettings)
+	}
+	if req.Backend == backendACP && model == "" {
+		model, err = antigravityStartModel(s.ctx, s.sdkClient())
+	} else {
+		model, err = replaceAntigravityOldDefault(s.ctx, s.sdkClient(), model)
+	}
+	if err != nil {
+		return nil, err
 	}
 	if req.Backend == backendNative && runsExternally(model) {
 		return nil, invalid(problems.ModelInvalid, "select a platform model for the native backend")
@@ -729,16 +754,23 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 			}
 		}
 		if resumeSession == nil {
-			if _, err := claudecode.AccountConfig(req.ClaudeAccount, false); err != nil {
+			if _, err := claudecode.AccountConfig(req.ClaudeAccount); err != nil {
 				return nil, err
 			}
 		}
 		if strings.TrimPrefix(model, serverapi.ClaudeModelPrefix) == "" {
 			return nil, invalid(problems.ModelInvalid, "a Claude model or 'default' is required")
 		}
-	} else if backends.ForModel(model).Name() != readyBackend {
-		if err := requireBackend(s.ctx, s.sdkClient(), model); err != nil {
-			return nil, err
+	} else {
+		if backends.ForModel(model).Name() != readyBackend {
+			if err := requireBackend(s.ctx, s.sdkClient(), model); err != nil {
+				return nil, err
+			}
+		}
+		if resumeSession == nil || model != resumeSession.Model {
+			if err := refuseUnofferedModel(model); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -1279,8 +1311,8 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	metaCtx, cancelMeta := context.WithTimeout(ls.ctx, unknownContextRefreshTimeout)
 	agent.ensureModelMetadata(metaCtx)
 	cancelMeta()
-	// Asking Claude Code or Antigravity takes seconds, longer than adoption should wait.
-	if runsExternally(agent.Model()) {
+	// Asking Claude Code takes seconds, longer than adoption should wait.
+	if runsOnClaudeCode(agent.Model()) {
 		ls.loadModelMetadata()
 	}
 	// `pw piko --remote` is the owner turning remote control on, as /rc and a
@@ -1985,6 +2017,7 @@ func (ls *liveSession) clear(ctx context.Context, client string, fresh func() er
 	ls.lastError = ""
 	ls.signedOut = nil
 	ls.timing = turnTiming{}
+	ls.withdrawnNoteIds = nil
 	s.sessions[newId] = ls
 	ls.mu.Unlock()
 	s.mu.Unlock()
@@ -2194,7 +2227,7 @@ func (s *appServer) worktreeInUse(root string, skip *liveSession, skipChildren b
 	sessions := slices.Collect(maps.Values(s.sessions))
 	s.mu.Unlock()
 	worksUnder := func(a *Agent) bool {
-		return underRoot(canonicalizeAncestor(a.workspace), root) || underRoot(canonicalizeAncestor(a.cwd()), root)
+		return fspath.UnderRoot(fspath.CanonicalizeAncestor(a.workspace), root) || fspath.UnderRoot(fspath.CanonicalizeAncestor(a.cwd()), root)
 	}
 	for _, other := range sessions {
 		a := other.agent
@@ -2312,6 +2345,7 @@ func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelCauseF
 		ls.armGoalCheck()
 		return
 	}
+	ls.warnLoginSessionEnded()
 	// Emitted before expansion (which can run skill shell) so watchers show the
 	// message as it was typed, at the moment the turn starts. Auto-wake
 	// continuations have no message and echo nothing.
@@ -3146,8 +3180,9 @@ func (ls *liveSession) subagentDetail(subId string) (serverapi.SubagentDetail, b
 	// duplicate rather than vanishing from both. The approvals and the streaming reply are read with it.
 	ls.mu.Lock()
 	detail := serverapi.SubagentDetail{
-		LastSeq:   ls.seq,
-		Approvals: ls.pendingApprovalsLocked(func(req serverapi.ApprovalRequest) bool { return req.SubagentId == subId }),
+		LastSeq:          ls.seq,
+		WithdrawnNoteIds: slices.Clone(ls.withdrawnNoteIds[subId]),
+		Approvals:        ls.pendingApprovalsLocked(func(req serverapi.ApprovalRequest) bool { return req.SubagentId == subId }),
 	}
 	reply := ls.childReplies[subId]
 	ls.mu.Unlock()
@@ -3238,6 +3273,16 @@ func (ls *liveSession) emitEventLocked(ev serverapi.StreamEvent, touch bool) {
 	}
 	if ev.Type == serverapi.EventUserMessage {
 		ls.lastUserMessageAt = time.Now()
+	}
+	if ev.Type == serverapi.EventUserNoteWithdrawn {
+		if ls.withdrawnNoteIds == nil {
+			ls.withdrawnNoteIds = make(map[string][]string)
+		}
+		ids := ls.withdrawnNoteIds[ev.Id]
+		if len(ids) == maxWithdrawnNoteIds {
+			ids = slices.Delete(ids, 0, 1)
+		}
+		ls.withdrawnNoteIds[ev.Id] = append(ids, ev.NoteId)
 	}
 	if listChangingEvent(ev.Type) {
 		ls.notifyList()

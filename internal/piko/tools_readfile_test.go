@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 )
 
@@ -121,7 +122,7 @@ func TestReadFileOutsideWorkspace(t *testing.T) {
 	})
 
 	t.Run("path-scoped allowlist entry reads silently", func(t *testing.T) {
-		scoped := "ReadFile(" + canonicalizePath(outside) + "/**)"
+		scoped := "ReadFile(" + fspath.Canonicalize(outside) + "/**)"
 		tool := &ReadFileTool{
 			workspace: ws,
 			access:    testAccess(permissions.NewEngine(permissions.ModeAcceptEdits, permissions.NewAllowlist([]string{scoped})), nil),
@@ -202,7 +203,7 @@ func TestReadFileOutsideWorkspace(t *testing.T) {
 	})
 
 	t.Run("path-scoped allowlist entry does not match other paths", func(t *testing.T) {
-		scoped := "ReadFile(" + canonicalizePath(outside) + "/**)"
+		scoped := "ReadFile(" + fspath.Canonicalize(outside) + "/**)"
 		other := t.TempDir()
 		otherFile := filepath.Join(other, "x.txt")
 		if err := os.WriteFile(otherFile, []byte("x\n"), 0o644); err != nil {
@@ -274,7 +275,7 @@ func TestReadFileOutsideWorkspace(t *testing.T) {
 	})
 
 	t.Run("plan mode ignores the allowlist for outside reads", func(t *testing.T) {
-		scoped := "ReadFile(" + canonicalizePath(outside) + "/**)"
+		scoped := "ReadFile(" + fspath.Canonicalize(outside) + "/**)"
 		tool := &ReadFileTool{
 			workspace: ws,
 			access:    testAccess(permissions.NewEngine(permissions.ModePlan, permissions.NewAllowlist([]string{scoped})), nil),
@@ -289,7 +290,7 @@ func TestReadFileOutsideWorkspace(t *testing.T) {
 	})
 
 	t.Run("plan child ignores parent bypass for outside reads", func(t *testing.T) {
-		scoped := "ReadFile(" + canonicalizePath(outside) + "/**)"
+		scoped := "ReadFile(" + fspath.Canonicalize(outside) + "/**)"
 		root := permissions.NewEngine(permissions.ModeBypass, permissions.NewAllowlist([]string{scoped}))
 		plan := permissions.NewEngine(permissions.ModePlan, nil)
 		plan.Follow(root, permissions.ModePlan)
@@ -307,7 +308,7 @@ func TestReadFileOutsideWorkspace(t *testing.T) {
 
 	t.Run("AllowDir approval routes to read approvals", func(t *testing.T) {
 		// The confirm command carries the canonical resolved path, so mirror that here.
-		canonicalTarget := canonicalizePath(target)
+		canonicalTarget := fspath.Canonicalize(target)
 		agent := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAcceptEdits})
 		agent.ApprovePathsFromCommand("ReadFile "+canonicalTarget, outsideFileConfirmReason)
 
@@ -362,7 +363,7 @@ func TestReadFileOpenRejectsSymlinkSwapAfterResolution(t *testing.T) {
 	if err := os.WriteFile(path, []byte("safe"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	resolved, err := ResolveSandboxedPath(ws, path)
+	resolved, err := fspath.ResolveSandboxed(ws, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -398,7 +399,7 @@ func TestReadFileOpenRootsWalkUpSkillResources(t *testing.T) {
 	if err := os.WriteFile(path, []byte("safe"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	resolved := canonicalizePath(path)
+	resolved := fspath.Canonicalize(path)
 	outside := filepath.Join(t.TempDir(), "secret.txt")
 	if err := os.WriteFile(outside, []byte("do not expose"), 0o644); err != nil {
 		t.Fatal(err)

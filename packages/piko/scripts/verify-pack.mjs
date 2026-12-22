@@ -20,6 +20,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -27,6 +28,7 @@ import { findUnsupported, HERMES_VERSION } from './hermesSupport.ts'
 
 const pkgDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const pkg = JSON.parse(readFileSync(path.join(pkgDir, 'package.json'), 'utf8'))
+const require = createRequire(import.meta.url)
 const run = (cmd, args, cwd) =>
   execFileSync(cmd, args, {
     cwd,
@@ -147,7 +149,7 @@ try {
           '@types/react': pkg.devDependencies['@types/react'],
           // Matches the compiler the repo builds with, so the consumer check
           // exercises the same resolution behaviour as our own type checks.
-          typescript: '7.0.2',
+          typescript: require('typescript/package.json').version,
         },
       },
       null,

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/parallelworks/piko/serverapi"
+	"github.com/parallelworks/piko/settings"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -21,6 +22,17 @@ func TestBackends(t *testing.T) {
 	assert.Equal(t, backendACP, backends.ForModel(serverapi.AntigravityModelPrefix+"gemini-4-neon").Name())
 	assert.Equal(t, backendNative, backends.ForModel("owner:provider/model").Name())
 	assert.Equal(t, backendNative, backends.ForModel("").Name())
+}
+
+func TestLaunchWithoutABackendStartsOnTheModelsOwn(t *testing.T) {
+	for model, want := range map[string]string{
+		serverapi.AntigravityModelPrefix + "gemini-4-carbon": backendACP,
+		serverapi.ClaudeModelPrefix + "opus":                 backendClaudeCode,
+		"owner:provider/model":                               backendNative,
+	} {
+		assert.Equal(t, want, launchBackend(t.Context(), nil, model, "", settings.CodeSettings{Backend: backendACP}), model)
+	}
+	assert.Equal(t, backendNative, launchBackend(t.Context(), nil, "", "research", settings.CodeSettings{Backend: backendACP}))
 }
 
 func TestStatusListsBackends(t *testing.T) {

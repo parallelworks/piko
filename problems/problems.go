@@ -20,6 +20,7 @@ var (
 	ClaudeLoginUnavailable = define("claude_login_unavailable", http.StatusNotFound, "Claude Code sign-in unavailable", "This sign-in is no longer available. Start sign-in again from /claude-code.")
 	ClaudeLoginLimit       = define("claude_login_limit", http.StatusTooManyRequests, "Too many Claude Code sign-ins", "Finish or cancel an existing Claude Code sign-in before starting another.")
 	ClaudeLoginScope       = define("claude_login_scope", http.StatusConflict, "Claude Code sign-in already running", "This account has a sign-in running in another session. Finish or cancel it there first.")
+	ClaudeAccountNameTaken = define("claude_account_name_taken", http.StatusConflict, "Claude Code account name already in use", "Choose a different name. Another Claude Code account on this computer already uses this name.")
 	ClaudeAccountInUse     = define("claude_account_in_use", http.StatusConflict, "Claude Code account in use", "A session or sign-in on this computer uses this account. Switch the session to another account or close it, or finish the sign-in, then remove the account.")
 	ClaudeSignOutFailed    = define("claude_sign_out_failed", http.StatusConflict, "Claude Code sign-out failed", "Claude Code could not sign this account out on the computer, so it was not removed. Try again, or remove it with /claude-code on the computer.")
 	ClaudeLoginInvalid     = define("claude_login_invalid", http.StatusUnprocessableEntity, "Invalid Claude Code sign-in request", "Use an account name of 1–64 letters, numbers, dots, @, hyphens or underscores, excluding the names \".\" and \"..\". Terminal input is limited to 4096 bytes and its size to 1–500 columns and 1–200 rows.")
@@ -28,6 +29,8 @@ var (
 	ClaudeNotInstalled     = define("claude_not_installed", http.StatusConflict, "Claude Code not installed", "Claude Code is not installed on this computer. Install it with the official installer, or add claude to the PATH piko runs with.")
 	ClaudeTimedOut         = define("claude_timed_out", http.StatusGatewayTimeout, "Claude Code did not answer", "Claude Code did not answer in time on this computer. Try again.")
 	ClaudeUpdateRequired   = define("claude_update_required", http.StatusConflict, "Claude Code update required", "This Claude Code version cannot report subscription usage. Update Claude Code on this computer.")
+	// AntigravityNotInstalled is a session asking for an Antigravity model where its CLI can't be found.
+	AntigravityNotInstalled = define("antigravity_not_installed", http.StatusConflict, "Antigravity not installed", "The Antigravity CLI (agy) is not installed on this computer. Install it from https://antigravity.google/download, or add agy to the PATH piko runs with.")
 	// AntigravitySignInRequired is the Antigravity CLI refusing to list or run models until its user signs in.
 	AntigravitySignInRequired = define("antigravity_sign_in_required", http.StatusConflict, "Antigravity not signed in", "The Antigravity CLI is not signed in on this computer. Run agy login in a terminal there, then try again.")
 	ClaudeUsageUnavailable    = define("claude_usage_unavailable", http.StatusBadGateway, "Claude Code usage unavailable", "Claude Code could not report this account's usage. Try again later, or run claude auth status on this computer.")

@@ -230,6 +230,40 @@ func TestDecideNonMutatingBash(t *testing.T) {
 	}
 }
 
+// An inspection may run with an environment override only where it may run with the same assignment written ahead of it.
+func TestInspectionOverridesMatchWrittenAssignments(t *testing.T) {
+	for _, env := range []map[string]string{
+		{"LC_ALL": "C"},
+		{"CI": "1", "TERM": "dumb"},
+		{"LANG": ""},
+		{"TZ": "UTC"},
+		{"GOOS": "linux", "GOARCH": "arm64"},
+		{"LC_ALL": "../x"},
+		{"LC_ALL": "xx_YY"},
+		{"TZ": "/tmp/zone"},
+		{"TERM": ""},
+		{"CI": "~/x"},
+		{"COLUMNS": "80;id"},
+		{"PATH": ".:/usr/bin"},
+		{"GIT_EXTERNAL_DIFF": "./x.sh"},
+		{"GOFLAGS": "-mod=mod"},
+		{"OUT": ".git/hooks/pre-commit"},
+		{"LANG": "C", "PAGER": "cat"},
+	} {
+		var written strings.Builder
+		for name, value := range env {
+			written.WriteString(name + "='" + value + "' ")
+		}
+		_, want := InspectsOnly(written.String() + "sort notes.txt")
+		if got := InspectionOverrides(env); got != want {
+			t.Errorf("InspectionOverrides(%v) = %v, want %v as %q gets", env, got, want, written.String()+"sort notes.txt")
+		}
+	}
+	if !InspectionOverrides(nil) {
+		t.Error("InspectionOverrides(nil) = false, want true")
+	}
+}
+
 func TestValidateBashCommand(t *testing.T) {
 	tests := []struct {
 		name        string

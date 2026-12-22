@@ -16,16 +16,19 @@ env:
   # pw builds piko in FIPS 140-3 mode; test it the way it ships.
   GOFIPS140: v1.26.0
 jobs:
-  test:
-    name: Test (${{ matrix.os }})
+  # internal/piko's tests run one after another, so each OS splits them across jobs: shard 0 builds,
+  # vets and tests every other package, and each other shard runs its share of internal/piko's tests.
+  # The shard list alone sets how many shares there are.
+  test-ubuntu:
+    name: Test (ubuntu-24.04, ${{ matrix.shard == 0 && 'packages' || format('internal/piko shard {0}', matrix.shard) }})
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    strategy:
+    strategy: &test-strategy
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
-    runs-on: ${{ matrix.os }}
+        shard: [0, 1, 2, 3, 4]
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
-    steps:
+    steps: &test-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -35,12 +38,13 @@ jobs:
       - name: Install ripgrep on macOS
         if: runner.os == 'macOS'
         run: brew install ripgrep
-      - name: Install ripgrep and bubblewrap on Linux
+      - name: Install ripgrep, bubblewrap and ffmpeg on Linux
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y apparmor bubblewrap ripgrep
+          sudo apt-get install -y apparmor bubblewrap ffmpeg ripgrep
           rg --version
+          ffmpeg -version | head -1
 
           # Allow only the packaged bwrap to create user namespaces without changing Ubuntu's system-wide restriction.
           sudo apparmor_parser -r <<'PROFILE'
@@ -52,11 +56,75 @@ jobs:
           /usr/bin/bwrap --new-session --die-with-parent --unshare-user --unshare-pid --unshare-ipc --unshare-net \
             --ro-bind / / --dev /dev --proc /proc -- /usr/bin/true
       - name: Build
+        if: matrix.shard == 0
         run: go build ./...
       - name: Vet
+        if: matrix.shard == 0
         run: go vet ./...
-      - name: Test with the race detector
-        run: go test -race -count=1 -p 4 -timeout 40m ./...
+      - name: Test every package but internal/piko with the race detector
+        if: matrix.shard == 0
+        run: |
+          set -euo pipefail
+          go list ./... | grep -Fvx github.com/parallelworks/piko/internal/piko > "$RUNNER_TEMP/packages"
+          xargs go test -race -count=1 -p 4 -timeout 40m < "$RUNNER_TEMP/packages"
+      - name: Test internal/piko shard ${{ matrix.shard }} with the race detector
+        if: matrix.shard != 0
+        env:
+          SHARD: ${{ matrix.shard }}
+          JOBS: ${{ strategy.job-total }}
+        run: |
+          set -euo pipefail
+          shards=$((JOBS - 1))
+          go test -race -list '^Test' ./internal/piko | grep '^Test' > "$RUNNER_TEMP/piko-tests"
+          # Every shard lists the same tests, so together the shards run each of them once.
+          tests=$(awk -v n="$shards" -v i="$SHARD" '(NR - 1) % n == i - 1' "$RUNNER_TEMP/piko-tests" | paste -s -d '|' -)
+          if [ -z "$tests" ]; then
+            echo "::error::internal/piko shard $SHARD of $shards selected no tests"
+            exit 1
+          fi
+          echo "internal/piko shard $SHARD of $shards runs $(tr '|' '\n' <<<"$tests" | wc -l | tr -d ' ') of $(wc -l < "$RUNNER_TEMP/piko-tests" | tr -d ' ') tests"
+          go test -race -count=1 -timeout 40m -run "^($tests)\$" ./internal/piko
+
+  test-macos:
+    name: Test (macos-15, ${{ matrix.shard == 0 && 'packages' || format('internal/piko shard {0}', matrix.shard) }})
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    strategy: *test-strategy
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps: *test-steps
+
+  # The required Test (<os>) checks, each passing once every shard on its OS has. They run even when
+  # the run is cancelled, so a cancelled shard fails them. A skipped job reports success, so each
+  # takes its name from a one-entry matrix: a skipped one (on a draft) never posts the required name.
+  test-ubuntu-result:
+    name: Test (${{ matrix.os }})
+    needs: test-ubuntu
+    if: ${{ always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    strategy:
+      matrix:
+        os: [ubuntu-24.04]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every test shard passed
+        env:
+          RESULT: ${{ needs.test-ubuntu.result }}
+        run: test "$RESULT" = success
+
+  test-macos-result:
+    name: Test (${{ matrix.os }})
+    needs: test-macos
+    if: ${{ always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    strategy:
+      matrix:
+        os: [macos-15]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every test shard passed
+        env:
+          RESULT: ${{ needs.test-macos.result }}
+        run: test "$RESULT" = success
 
   cross:
     name: Build and vet (${{ matrix.goos }}/${{ matrix.goarch }})

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 
+	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/permissions"
 )
 
@@ -52,10 +53,10 @@ func checkShellCommand(engine *permissions.Engine, command, workspace string, re
 	}
 	// A local bypass is the user's own standing yes; a remote origin never has one.
 	if remote || mode != permissions.ModeBypass {
-		if reason := changesProtectedConfig(validation, command, workspace, workspace); reason != "" {
+		if reason := changesProtectedConfig(validation, command, workspace, workspace, nil); reason != "" {
 			return shellConfig, reason
 		}
-		if reason := unprotectedRepository(command, nil, workspace, workspace); reason != "" {
+		if reason := gitguard.UnprotectedRepository(command, nil, workspace, workspace); reason != "" {
 			return shellConfig, reason
 		}
 		if reason, _ := baseline.check(workspace); reason != "" {

@@ -244,7 +244,7 @@ export type PwCodeSessionActivity =
   | {
       kind: 'usageLimit'
       resumeAt: string | null | undefined
-      /** Another Claude Code account can take the turn over. */
+      /** The reader can switch to another AI account. */
       offersAccounts: boolean
     }
   | {
@@ -286,6 +286,7 @@ export function sessionActivity(
     transcript,
     liveState,
     claudeModel,
+    hasAiConnections,
   }: {
     composer: Pick<
       PwCodeComposer,
@@ -294,8 +295,8 @@ export function sessionActivity(
       Partial<Pick<PwCodeComposer, 'runningCommands'>>
     transcript: TranscriptState | null
     liveState: PwCodeSessionState | null
-    /** The session runs a Claude Code model on a machine where Claude Code runs. */
     claudeModel: boolean
+    hasAiConnections?: boolean | undefined
   },
   t: Translate,
   tTranscript: PwCodeTranslator<'agentTranscript'>
@@ -318,7 +319,7 @@ export function sessionActivity(
     return {
       kind: 'usageLimit',
       resumeAt: transcript.usageLimitResumeAt,
-      offersAccounts: claudeModel,
+      offersAccounts: hasAiConnections || claudeModel,
     }
   }
   const reviewing = reviewingCount(transcript)
@@ -341,6 +342,7 @@ export function claudeOnMachine(machine: Machine | undefined): {
   allowed: boolean
   login: boolean
   accountRemove: boolean
+  accountRename: boolean
 } {
   return {
     available: runsClaude(machine),
@@ -349,6 +351,8 @@ export function claudeOnMachine(machine: Machine | undefined): {
     login: machine?.claudeLogin === true,
     accountRemove:
       machine?.claudeAccountRemove === true && machine.remoteStart === true,
+    accountRename:
+      machine?.claudeAccountRename === true && machine.remoteStart === true,
   }
 }
 
@@ -451,8 +455,10 @@ export function usePwCodeSessionScreen({
   images,
   describeError,
   directoryPicker = false,
+  hasAiConnections = false,
 }: {
   directoryPicker?: boolean
+  hasAiConnections?: boolean | undefined
   conversation: PwCodeConversation
   composer: PwCodeComposer
   /** The session, as `api.useSessionDetail` reads it. */
@@ -487,7 +493,7 @@ export function usePwCodeSessionScreen({
   const known = detail ?? read.preview ?? conversation.session
   const commands = paletteOptions(
     composer.palette,
-    claude.available ? t('claude.choose') : undefined,
+    t('aiAccounts.command'),
     t('detail.archiveCommand'),
     composer.branch?.enabled ? t('detail.branchCommand') : undefined
   )
@@ -557,7 +563,8 @@ export function usePwCodeSessionScreen({
       composer,
       transcript,
       liveState,
-      claudeModel: claude.available && isClaudeModel(settings.model.value),
+      claudeModel: isClaudeModel(settings.model.value),
+      hasAiConnections,
     },
     t,
     tTranscript

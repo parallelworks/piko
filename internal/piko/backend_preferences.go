@@ -32,7 +32,15 @@ func antigravityModelPreference(c settings.CodeSettings) string {
 	if runsOnAntigravity(c.Model) {
 		return c.Model
 	}
-	return serverapi.AntigravityModelPrefix + "default"
+	return ""
+}
+
+// launchBackend is the backend a session launched without --backend starts on: its model's, or the remembered one when the launch names neither a model nor an allocation.
+func launchBackend(ctx context.Context, client *parallelworks.Client, model, allocation string, c settings.CodeSettings) string {
+	if model != "" || allocation != "" {
+		return backends.ForModel(model).Name()
+	}
+	return rememberedBackend(ctx, client, c)
 }
 
 // rememberedBackend falls back to native when the remembered backend can no longer run here.

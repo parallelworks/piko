@@ -23,11 +23,13 @@ type antigravityModelCache struct {
 	mu     sync.Mutex
 	models []parallelworks.ModelEntry
 	plan   string
-	// defaultModel is the model a new conversation starts on, as agy last showed it, which a session on 'default' runs.
+	// defaultModel is the model a new conversation starts on, as agy last showed it, which a session started without a model starts on.
 	defaultModel string
-	expires      time.Time
-	fetch        chan struct{}
-	err          error
+	// efforts are the thinking levels conversations showed their models to have, for a model nothing has listed yet.
+	efforts map[string][]string
+	expires time.Time
+	fetch   chan struct{}
+	err     error
 	// failed is when the last failure stops being the answer, so a picker reopened meanwhile doesn't start agy again.
 	failed time.Time
 }
@@ -50,27 +52,33 @@ func (c *antigravityModelCache) load(ctx context.Context, refresh bool) ([]paral
 		c.mu.Unlock()
 		return nil, err
 	}
-	if fetch := c.fetch; fetch != nil {
-		c.mu.Unlock()
-		select {
-		case <-fetch:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-		c.mu.Lock()
-		err := c.err
-		models := slices.Clone(c.models)
-		c.mu.Unlock()
-		if err != nil {
-			return nil, err
-		}
-		return models, nil
+	fetch := c.fetch
+	if fetch == nil {
+		fetch = make(chan struct{})
+		c.fetch = fetch
+		// The listing outlives a caller that stops waiting, so the next finds it done.
+		go c.fetchModels(context.WithoutCancel(ctx), fetch)
 	}
-	fetch := make(chan struct{})
-	c.fetch = fetch
 	c.mu.Unlock()
-	models, account, err := discoverAntigravityModels(context.WithoutCancel(ctx))
+	select {
+	case <-fetch:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 	c.mu.Lock()
+	err := c.err
+	models := slices.Clone(c.models)
+	c.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return models, nil
+}
+
+func (c *antigravityModelCache) fetchModels(ctx context.Context, fetch chan struct{}) {
+	models, account, err := discoverAntigravityModels(ctx)
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.fetch, c.err = nil, err
 	if err == nil {
 		c.models, c.plan, c.expires = models, account.Plan, time.Now().Add(antigravityModelTTL)
@@ -79,11 +87,6 @@ func (c *antigravityModelCache) load(ctx context.Context, refresh bool) ([]paral
 		c.failed = time.Now().Add(antigravityFailureTTL)
 	}
 	close(fetch)
-	c.mu.Unlock()
-	if err != nil {
-		return nil, err
-	}
-	return slices.Clone(models), nil
 }
 
 // AntigravityModels lists the models agy offers the signed-in account, none where agy isn't installed.
@@ -107,11 +110,21 @@ func (r *ClientRunner) AntigravityModels(ctx context.Context, refresh bool) ([]p
 	return models, err
 }
 
-// cached is the catalog as last listed, without asking agy again.
-func (c *antigravityModelCache) cached() ([]parallelworks.ModelEntry, string) {
+// listedPlan is the account's plan as last listed, without asking agy again.
+func (c *antigravityModelCache) listedPlan() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.models, c.plan
+	return c.plan
+}
+
+// current is the catalog as last listed until it expires, when a plan changed since may offer other models; nil after.
+func (c *antigravityModelCache) current() []parallelworks.ModelEntry {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !time.Now().Before(c.expires) {
+		return nil
+	}
+	return c.models
 }
 
 // learnDefault keeps model as agy's default, which a conversation it just started shows.
@@ -122,6 +135,27 @@ func (c *antigravityModelCache) learnDefault(model string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.defaultModel = model
+}
+
+func (c *antigravityModelCache) learnEfforts(model string, efforts []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.efforts == nil {
+		c.efforts = map[string][]string{}
+	}
+	c.efforts[model] = efforts
+}
+
+// effortsOf is model's thinking levels, nil while neither a listing nor a conversation showed them.
+func (c *antigravityModelCache) effortsOf(model string) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, entry := range c.models {
+		if entry.ID == model {
+			return slices.Clone(entry.ReasoningEfforts)
+		}
+	}
+	return slices.Clone(c.efforts[model])
 }
 
 // defaultModelID is agy's default model, listing the models to learn it when no new conversation showed it yet; "" when agy shows none.

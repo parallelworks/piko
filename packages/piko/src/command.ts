@@ -70,6 +70,13 @@ export function slashAction(
   return { kind: 'message' }
 }
 
+const accountsCommand = 'accounts'
+export const accountsCommands = [
+  accountsCommand,
+  'claude-code',
+  'claude-code use',
+]
+
 export function folderCommands(
   options: PwCodePaletteOption[],
   description: string,
@@ -83,14 +90,17 @@ export function folderCommands(
   }
   // The daemon's terminal usage offers --remember, which remote clients cannot use.
   const folder = { name: 'add-dir', description, usage: '/add-dir' }
-  return options.some(c => c.name === folder.name)
-    ? options.map(c => (c.name === folder.name ? folder : c))
-    : [folder, ...options]
+  if (options.some(c => c.name === folder.name)) {
+    return options.map(c => (c.name === folder.name ? folder : c))
+  }
+  const commands = [...options]
+  commands.splice(options[0]?.name === accountsCommand ? 1 : 0, 0, folder)
+  return commands
 }
 
 export function paletteOptions(
   palette: PwCodePalette | null,
-  claudeAccountDescription?: string,
+  accountsDescription?: string,
   archiveDescription?: string,
   branchDescription?: string
 ): PwCodePaletteOption[] {
@@ -100,7 +110,8 @@ export function paletteOptions(
   ]
     .filter(
       c =>
-        c.name !== 'claude-code' && !(branchDescription && c.name === 'branch')
+        !accountsCommands.includes(c.name) &&
+        !(branchDescription && c.name === 'branch')
     )
     .map(c => ({
       name: c.name,
@@ -122,12 +133,9 @@ export function paletteOptions(
       })
     }
   }
-  return claudeAccountDescription === undefined
+  return accountsDescription === undefined
     ? commands
-    : [
-        { name: 'claude-code', description: claudeAccountDescription },
-        ...commands,
-      ]
+    : [{ name: accountsCommand, description: accountsDescription }, ...commands]
 }
 
 // The daemon's usage is the whole invocation, such as `/goal [condition|pause]`.
