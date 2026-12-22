@@ -337,9 +337,9 @@ func TestReadMarksGitVariablesInScriptsReadLater(t *testing.T) {
 		{`d=.g GIT_CONFIG_KEY_0=$UNSET_ELSEWHERE bash -c "env e=\$d bash -c 'GIT_DIR=\$e git status'"`, ""},
 		{`d=$(cat f) env -C a bash -c 'GIT_DIR=$d git status'`, sets},
 		{`d=$(cat f) GIT_CONFIG_KEY_0=$UNSET_ELSEWHERE bash -c 'GIT_DIR=$d git status'`, sets},
-		// One a script gives another before its own call's values are there says less than the same one given with them, whichever comes first.
-		{`e=x; env d= bash -c "e=x\$d bash -c 'GIT_DIR=\$e git status'"; e=x bash -c 'GIT_DIR=$e git status'`, ""},
-		{`env d= bash -c "e=x\$d bash -c 'GIT_DIR=\$e git status'"; bash -c "e=x bash -c 'GIT_DIR=\$e git status'"`, ""},
+		// One a script gives another before its own call's values are there may say more is unknown than the same one given with them, and the two read as one.
+		{`e=x; env d= bash -c "e=x\$d bash -c 'GIT_DIR=\$e git status'"; e=x bash -c 'GIT_DIR=$e git status'`, sets},
+		{`env d= bash -c "e=x\$d bash -c 'GIT_DIR=\$e git status'"; bash -c "e=x bash -c 'GIT_DIR=\$e git status'"`, sets},
 		{`env d= bash -c "e=x bash -c 'GIT_DIR=\$e git status'"; bash -c "e=x\$(cat f) bash -c 'GIT_DIR=\$e git status'"`, sets},
 		// A command opaque for another reason keeps it, whether its own reading gives it or a further one does.
 		{`$(cat f) x; read GIT_DIR < f; git status`, "its command name is only known when it runs"},

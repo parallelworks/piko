@@ -1473,14 +1473,10 @@ func (c sourceContext) same(o sourceContext) bool {
 	})
 }
 
-// merge takes in what a context alike says is only known as the command runs, so the two need one reading. A provisional one may say so of a variable only because what its call gives isn't there yet, so where just one is, the other's word stands.
+// merge takes in what a context alike says is only known as the command runs, so the two need one reading.
 func (c *sourceContext) merge(o sourceContext) {
-	switch {
-	case c.provisional == o.provisional:
-		maps.Copy(c.late, o.late)
-	case c.provisional:
-		c.late, c.provisional = maps.Clone(o.late), false
-	}
+	maps.Copy(c.late, o.late)
+	c.provisional = c.provisional && o.provisional
 }
 
 // assignmentWord is a NAME=value word, as env passes on to what it runs.
