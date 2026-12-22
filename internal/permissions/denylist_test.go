@@ -108,6 +108,10 @@ func TestReadingsPutEnvSplitCommandsLast(t *testing.T) {
 	if readings, _ := CommandReadings(splits.String() + "sh -c 'x && rm y'"); !slices.Contains(readings, "rm y") {
 		t.Errorf("a script after %d env -S strings: readings %q, want rm y among them", maxCommandSources, readings)
 	}
+	// One past the texts piko reads leaves the reading incomplete, which refuses the command.
+	if reason, ok := denyRules("Bash(rm:*)").Denies("Bash", bashArgs(splits.String()+"env -S 'nice -n 5 rm y'")); !ok || !strings.HasSuffix(reason, "it is too long to check against the deny rules.") {
+		t.Errorf("rm y in the last of %d env -S strings: %q, %v; want it refused as too long to check", maxCommandSources+1, reason, ok)
+	}
 }
 
 func TestDeniesBashLeavesOtherCommands(t *testing.T) {
