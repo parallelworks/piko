@@ -75,6 +75,9 @@ type Status struct {
 	RemoteMaxPermissionMode string `json:"remoteMaxPermissionMode"`
 	// RemoteRewindCode reports that remote file restores enforce the session's current edit permissions and workspace.
 	RemoteRewindCode bool `json:"remoteRewindCode,omitempty"`
+	// RewindPreview reports that /v1/sessions/{id}/checkpoints/{checkpointId}/files previews a file restore and that a
+	// rewind takes its Revision; an older daemon refuses the unknown field.
+	RewindPreview bool `json:"rewindPreview,omitempty"`
 	// PermissionModes are the modes this daemon accepts; a daemon that predates
 	// the list accepts LegacyPermissionModes.
 	PermissionModes []string `json:"permissionModes,omitempty"`
@@ -636,14 +639,47 @@ type RewindCheckpoint struct {
 type RewindRequest struct {
 	CheckpointId string     `json:"checkpointId"`
 	Mode         RewindMode `json:"mode" enum:"code_and_conversation,conversation,code"`
+	// Revision accepts a RewindFiles: only its Changes are restored, and nothing is if they would now differ. Without
+	// one, a remote rewind restores every file or refuses.
+	Revision string `json:"revision,omitempty"`
 }
 
 type RewindResponse struct {
 	UndoID        string     `json:"undoId,omitempty"`
 	Prompt        string     `json:"prompt"`
 	FilesRestored int        `json:"filesRestored"`
+	FilesSkipped  int        `json:"filesSkipped,omitempty"`
 	Mode          RewindMode `json:"mode"`
 }
+
+// RewindFiles previews restoring a checkpoint's files by the rules a remote session is held to, whoever asks.
+type RewindFiles struct {
+	// Revision names this preview for a RewindRequest to accept.
+	Revision string `json:"revision"`
+	// Changes are what the restore would do to the files as they are now; a file already as it was isn't listed.
+	Changes DiffSource          `json:"changes"`
+	Skipped []RewindSkippedFile `json:"skipped" nullable:"false"`
+}
+
+// RewindSkippedFile is a file the restore would leave as it is.
+type RewindSkippedFile struct {
+	Path   string           `json:"path"`
+	Reason RewindSkipReason `json:"reason" enum:"outside_workspace,other_checkout,protected,denied,not_regular"`
+}
+
+type RewindSkipReason string
+
+const (
+	RewindSkipOutsideWorkspace RewindSkipReason = "outside_workspace"
+	// RewindSkipOtherCheckout is a file in a worktree or repository other than the one the session works in.
+	RewindSkipOtherCheckout RewindSkipReason = "other_checkout"
+	// RewindSkipProtected is piko's own settings, the repository's .git or stored credentials.
+	RewindSkipProtected RewindSkipReason = "protected"
+	// RewindSkipDenied is a file the session's rules deny writing or ask about first.
+	RewindSkipDenied RewindSkipReason = "denied"
+	// RewindSkipNotRegular is a path that is, or is reached through, a link or anything else that isn't a plain file.
+	RewindSkipNotRegular RewindSkipReason = "not_regular"
+)
 
 type RewindMode string
 

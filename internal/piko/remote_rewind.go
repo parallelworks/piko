@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"maps"
@@ -13,135 +14,276 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parallelworks/piko/internal/filediff"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/problems"
+	"github.com/parallelworks/piko/serverapi"
 )
 
-// A checkpoint can span local turns, one-off approvals and worktrees. Check every target before changing any of them.
-func (a *Agent) restoreRemoteCheckpointFiles(ctx context.Context, dir string, states map[string]checkpointFile, preserve func(map[string]checkpointFile) error) (int, error) {
-	a.worktreeMu.Lock()
-	defer a.worktreeMu.Unlock()
-	refused := problems.RewindReadOnly.New("this session can't restore these files remotely")
+// remoteRestore is what restoring a checkpoint's files does where a remote session may write. Close it when done.
+type remoteRestore struct {
+	root    *os.Root
+	files   []remoteRestoreFile
+	skipped []serverapi.RewindSkippedFile
+	// skippedPaths are skipped's as the checkpoint names them.
+	skippedPaths map[string]bool
+}
+
+type remoteRestoreFile struct {
+	Path            string
+	rel             string
+	Target, Current checkpointFile
+}
+
+func errRewindReadOnly() error {
+	return problems.RewindReadOnly.New("this session can't restore these files remotely")
+}
+
+// planRemoteRestore decides every file before any of them changes. A checkpoint can span local turns, one-off approvals
+// and worktrees. The caller holds worktreeMu.
+func (a *Agent) planRemoteRestore(ctx context.Context, states map[string]checkpointFile) (*remoteRestore, error) {
 	workspace := a.cwd()
 	if wt := a.worktree.Load(); wt != nil {
 		if !pathWithin(wt.Root, workspace) || lostWorktree(ctx, wt.SessionWorktree, a.workspace) != "" || !wt.Hook && gitRoot(ctx, workspace) != wt.Root {
-			return 0, refused
+			return nil, errRewindReadOnly()
 		}
-	}
-	root, err := os.OpenRoot(workspace)
-	if err != nil {
-		return 0, refused
-	}
-	defer root.Close()
-	if !filepath.IsAbs(workspace) || !sameRootDirectory(root, workspace) {
-		return 0, refused
-	}
-	rules := append(newPathDenials(a.engine, workspace), newPathAsks(a.engine, workspace)...)
-	// Include the owner's settings even when the workspace itself is inside a settings directory.
-	settings := userSettingsRoots("")
-	type target struct {
-		rel   string
-		state checkpointFile
-	}
-	targets := make([]target, 0, len(states))
-	for _, path := range slices.Sorted(maps.Keys(states)) {
-		rel, err := filepath.Rel(workspace, path)
-		if err != nil || !filepath.IsLocal(rel) || rel == "." || filepath.Join(workspace, rel) != path || a.isolation().blocks(path) {
-			return 0, refused
-		}
-		// A previously active worktree may still live under the current checkout, even after its .git file is gone.
-		if fspath.UnderRoot(path, filepath.Join(workspace, ".agents")) || fspath.UnderAnyRoot(path, settings) || !safeRewindTarget(root, rel) {
-			return 0, refused
-		}
-		if reason, _ := protectedPathReason(workspace, path); reason != "" || rules.refuse(workspace, accessWrite, path, path) != "" {
-			return 0, refused
-		}
-		state := states[path]
-		if state.Exists {
-			if hash, err := hex.DecodeString(state.Blob); err != nil || len(hash) != sha256.Size {
-				return 0, refused
-			}
-		}
-		targets = append(targets, target{rel, state})
 	}
 	ceiling := remoteCeiling()
 	decision := a.engine.DecideForOrigin("WriteFile", nil, true, ceiling)
 	if exceedsCeiling(a.engine.Mode(), ceiling) || !decision.Allow || decision.NeedsConfirm {
-		return 0, refused
+		return nil, errRewindReadOnly()
+	}
+	root, err := os.OpenRoot(workspace)
+	if err != nil {
+		return nil, errRewindReadOnly()
+	}
+	plan := &remoteRestore{root: root, skippedPaths: map[string]bool{}}
+	if err := plan.add(a, workspace, states); err != nil {
+		plan.Close()
+		return nil, err
+	}
+	return plan, nil
+}
+
+func (r *remoteRestore) Close() { _ = r.root.Close() }
+
+func (r *remoteRestore) add(a *Agent, workspace string, states map[string]checkpointFile) error {
+	if !filepath.IsAbs(workspace) || !sameRootDirectory(r.root, workspace) {
+		return errRewindReadOnly()
+	}
+	rules := append(newPathDenials(a.engine, workspace), newPathAsks(a.engine, workspace)...)
+	// Include the owner's settings even when the workspace itself is inside a settings directory.
+	settings := userSettingsRoots("")
+	for _, path := range slices.Sorted(maps.Keys(states)) {
+		rel, reason := a.remoteRestoreTarget(r.root, workspace, path, settings, rules)
+		if reason != "" {
+			r.skipped = append(r.skipped, serverapi.RewindSkippedFile{Path: workspacePath(workspace, path), Reason: reason})
+			r.skippedPaths[path] = true
+			continue
+		}
+		target := states[path]
+		if target.Exists {
+			if hash, err := hex.DecodeString(target.Blob); err != nil || len(hash) != sha256.Size {
+				return errRewindReadOnly()
+			}
+		}
+		current, _, err := readRemoteFile(r.root, rel)
+		if err != nil {
+			return err
+		}
+		if current != target {
+			r.files = append(r.files, remoteRestoreFile{Path: path, rel: rel, Target: target, Current: current})
+		}
+	}
+	return nil
+}
+
+func (a *Agent) remoteRestoreTarget(root *os.Root, workspace, path string, settings []string, rules pathRules) (string, serverapi.RewindSkipReason) {
+	// A previously active worktree may still live under the current checkout, even after its .git file is gone.
+	if a.isolation().blocks(path) || fspath.UnderRoot(path, filepath.Join(workspace, ".agents", "worktrees")) {
+		return "", serverapi.RewindSkipOtherCheckout
+	}
+	rel, err := filepath.Rel(workspace, path)
+	if err != nil || !filepath.IsLocal(rel) || rel == "." || filepath.Join(workspace, rel) != path {
+		return "", serverapi.RewindSkipOutsideWorkspace
+	}
+	if fspath.UnderRoot(path, filepath.Join(workspace, ".agents")) || fspath.UnderAnyRoot(path, settings) {
+		return "", serverapi.RewindSkipProtected
+	}
+	if reason := unsafeRewindTarget(root, rel); reason != "" {
+		return "", reason
+	}
+	if reason, _ := protectedPathReason(workspace, path); reason != "" {
+		return "", serverapi.RewindSkipProtected
+	}
+	if rules.refuse(workspace, accessWrite, path, path) != "" {
+		return "", serverapi.RewindSkipDenied
+	}
+	return rel, ""
+}
+
+// revision names what the restore of checkpoint id does and to what, so a preview is accepted only for the same.
+func (r *remoteRestore) revision(id string) (string, error) {
+	data, err := json.Marshal(struct {
+		Checkpoint string
+		Files      []remoteRestoreFile
+		Skipped    []serverapi.RewindSkippedFile
+	}{id, r.files, r.skipped})
+	if err != nil {
+		return "", err
+	}
+	hash := sha256.Sum256(data)
+	return hex.EncodeToString(hash[:]), nil
+}
+
+// rewindFiles previews the files a rewind to checkpoint id would restore and changes nothing.
+func (a *Agent) rewindFiles(ctx context.Context, id string) (serverapi.RewindFiles, error) {
+	if remoteCantEdit(a.engine.Mode()) {
+		return serverapi.RewindFiles{}, errRewindReadOnly()
+	}
+	states, blobs, err := a.checkpoints.restoreStates(id)
+	if err != nil {
+		return serverapi.RewindFiles{}, err
+	}
+	a.worktreeMu.Lock()
+	defer a.worktreeMu.Unlock()
+	plan, err := a.planRemoteRestore(ctx, states)
+	if err != nil {
+		return serverapi.RewindFiles{}, err
+	}
+	defer plan.Close()
+	changes := []serverapi.DiffFile{}
+	for _, file := range plan.files {
+		current, err := readDiskVersion(file.rel, plan.root.Lstat, plan.root.OpenFile)
+		if err != nil {
+			return serverapi.RewindFiles{}, err
+		}
+		target, err := checkpointVersion(blobs, file.Target)
+		if err != nil {
+			return serverapi.RewindFiles{}, err
+		}
+		// Only the file's mode may differ, which is listed with no lines.
+		change, _ := filediff.Compare(filepath.ToSlash(file.rel), current, target)
+		changes = append(changes, change)
+	}
+	revision, err := plan.revision(id)
+	if err != nil {
+		return serverapi.RewindFiles{}, err
+	}
+	skipped := plan.skipped
+	if skipped == nil {
+		skipped = []serverapi.RewindSkippedFile{}
+	}
+	return serverapi.RewindFiles{Revision: revision, Changes: filediff.Source(changes), Skipped: skipped}, nil
+}
+
+func (a *Agent) restoreRemoteCheckpointFiles(ctx context.Context, dir string, request serverapi.RewindRequest, states map[string]checkpointFile, preserve func(map[string]checkpointFile) error) (restoredFiles, error) {
+	a.worktreeMu.Lock()
+	defer a.worktreeMu.Unlock()
+	plan, err := a.planRemoteRestore(ctx, states)
+	if err != nil {
+		return restoredFiles{}, err
+	}
+	defer plan.Close()
+	if request.Revision != "" {
+		revision, err := plan.revision(request.CheckpointId)
+		if err != nil {
+			return restoredFiles{}, err
+		}
+		if revision != request.Revision {
+			return restoredFiles{}, problems.RewindFilesChanged.New("the files changed since the preview")
+		}
+	}
+	if len(plan.skipped) > 0 && (request.Revision == "" || len(plan.files) == 0) {
+		return restoredFiles{}, errRewindReadOnly()
 	}
 	blobs, err := os.OpenRoot(filepath.Join(dir, "blobs"))
 	if err != nil {
-		return 0, err
+		return restoredFiles{}, err
 	}
 	defer blobs.Close()
-	before := make(map[string]checkpointFile, len(targets))
-	for _, target := range targets {
-		state, err := snapshotRemoteFile(root, dir, target.rel)
+	before := make(map[string]checkpointFile, len(plan.files))
+	for _, file := range plan.files {
+		state, err := snapshotRemoteFile(plan.root, dir, file.rel)
 		if err != nil {
-			return 0, err
+			return restoredFiles{}, err
 		}
-		before[filepath.Join(workspace, target.rel)] = state
+		if state != file.Current {
+			return restoredFiles{}, problems.RewindFilesChanged.New("a file changed during the restore")
+		}
+		before[file.Path] = state
 	}
 	if err := preserve(before); err != nil {
-		return 0, err
+		return restoredFiles{}, err
 	}
-	for i, target := range targets {
-		if err := restoreRemoteFile(root, blobs, target.rel, target.state); err != nil {
-			return i, err
+	for i, file := range plan.files {
+		if err := restoreRemoteFile(plan.root, blobs, file.rel, file.Target); err != nil {
+			return restoredFiles{count: i}, err
 		}
 	}
-	return len(targets), nil
+	return restoredFiles{count: len(plan.files), skipped: plan.skippedPaths}, nil
 }
 
 func snapshotRemoteFile(root *os.Root, dir, rel string) (checkpointFile, error) {
+	current, data, err := readRemoteFile(root, rel)
+	if err != nil || !current.Exists {
+		return checkpointFile{}, err
+	}
+	state, _, err := storeSnapshot(dir, data, current.Mode)
+	return state, err
+}
+
+func readRemoteFile(root *os.Root, rel string) (checkpointFile, []byte, error) {
 	parent, err := rewindParent(root, filepath.Dir(rel), false)
 	if errors.Is(err, os.ErrNotExist) {
-		return checkpointFile{}, nil
+		return checkpointFile{}, nil, nil
 	}
 	if err != nil {
-		return checkpointFile{}, err
+		return checkpointFile{}, nil, err
 	}
 	defer parent.Close()
 	name := filepath.Base(rel)
 	info, err := parent.Lstat(name)
 	if errors.Is(err, os.ErrNotExist) {
-		return checkpointFile{}, nil
+		return checkpointFile{}, nil, nil
 	}
 	if err != nil || !info.Mode().IsRegular() {
-		return checkpointFile{}, problems.RewindReadOnly.New("a file changed during the restore")
+		return checkpointFile{}, nil, problems.RewindReadOnly.New("a file changed during the restore")
 	}
 	f, err := parent.Open(name)
 	if err != nil {
-		return checkpointFile{}, err
+		return checkpointFile{}, nil, err
 	}
 	defer f.Close()
 	if opened, err := f.Stat(); err != nil || !os.SameFile(info, opened) {
-		return checkpointFile{}, problems.RewindReadOnly.New("a file changed during the restore")
+		return checkpointFile{}, nil, problems.RewindReadOnly.New("a file changed during the restore")
 	}
 	data, err := io.ReadAll(f)
 	if err != nil {
-		return checkpointFile{}, err
+		return checkpointFile{}, nil, err
 	}
-	state, _, err := storeSnapshot(dir, data, info.Mode())
-	return state, err
+	hash := sha256.Sum256(data)
+	return checkpointFile{Exists: true, Mode: info.Mode().Perm(), Blob: hex.EncodeToString(hash[:])}, data, nil
 }
 
-func safeRewindTarget(root *os.Root, rel string) bool {
+func unsafeRewindTarget(root *os.Root, rel string) serverapi.RewindSkipReason {
 	for dir := filepath.Dir(rel); dir != "."; dir = filepath.Dir(dir) {
 		info, err := root.Lstat(dir)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil || !info.IsDir() {
-			return false
+			return serverapi.RewindSkipNotRegular
 		}
 		// A nested checkout may be a worktree the session left.
 		if _, err := root.Lstat(filepath.Join(dir, ".git")); !errors.Is(err, os.ErrNotExist) {
-			return false
+			return serverapi.RewindSkipOtherCheckout
 		}
 	}
-	info, err := root.Lstat(rel)
-	return errors.Is(err, os.ErrNotExist) || err == nil && info.Mode().IsRegular()
+	if info, err := root.Lstat(rel); errors.Is(err, os.ErrNotExist) || err == nil && info.Mode().IsRegular() {
+		return ""
+	}
+	return serverapi.RewindSkipNotRegular
 }
 
 // OpenRoot follows symlinks. Compare the pinned handle to the original, canonical spelling before using it.

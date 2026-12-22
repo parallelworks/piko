@@ -224,75 +224,88 @@ func (a *Agent) rewindableMessages() []parallelworks.ChatMessage {
 	return append(transcript.compactedMessages(), messages...)
 }
 
-func (a *Agent) preserveRewind(ctx context.Context, remote bool, outgoing *savedTimeline, undoID *string) checkpointRestore {
-	return func(dir string, current []sessionCheckpoint, targets map[string]checkpointFile) (int, error) {
+func (a *Agent) preserveRewind(ctx context.Context, request serverapi.RewindRequest, remoteRules bool, outgoing *savedTimeline, undoID *string) checkpointRestore {
+	return func(dir string, current []sessionCheckpoint, targets map[string]checkpointFile) (restoredFiles, error) {
 		preserve := func(files map[string]checkpointFile) error {
 			outgoing.Checkpoints, outgoing.Files = current, files
 			id, err := outgoing.save(dir)
 			*undoID = id
 			return err
 		}
-		if targets != nil && remote {
-			return a.restoreRemoteCheckpointFiles(ctx, dir, targets, preserve)
+		if targets != nil && remoteRules {
+			return a.restoreRemoteCheckpointFiles(ctx, dir, request, targets, preserve)
 		}
 		before := make(map[string]checkpointFile, len(targets))
 		for path := range targets {
 			state, ok, err := snapshotFile(dir, path)
 			if err != nil {
-				return 0, err
+				return restoredFiles{}, err
 			}
 			if !ok {
-				return 0, fmt.Errorf("cannot save %s before rewind: not a regular file", path)
+				return restoredFiles{}, fmt.Errorf("cannot save %s before rewind: not a regular file", path)
 			}
 			before[path] = state
 		}
 		if err := preserve(before); err != nil {
-			return 0, err
+			return restoredFiles{}, err
 		}
-		return restoreCheckpointFiles(dir, targets)
+		count, err := restoreCheckpointFiles(dir, targets)
+		return restoredFiles{count: count}, err
 	}
 }
 
-func (s *checkpointStore) switchTimeline(id string, mode serverapi.RewindMode, restore checkpointRestore) (*savedTimeline, int, error) {
-	if s == nil || filepath.Base(id) != id || !filepath.IsLocal(id) {
-		return nil, 0, errors.New("invalid timeline")
+// readTimeline reads the timeline saved as id under a store's dir, and names its folder.
+func readTimeline(dir, id string) (*savedTimeline, string, error) {
+	if filepath.Base(id) != id || !filepath.IsLocal(id) {
+		return nil, "", errors.New("invalid timeline")
+	}
+	src := filepath.Join(dir, "timelines", id)
+	data, err := os.ReadFile(filepath.Join(src, "state.json"))
+	if err != nil {
+		return nil, "", errors.New("saved timeline is no longer available")
+	}
+	var t savedTimeline
+	if err := json.Unmarshal(data, &t); err != nil {
+		return nil, "", err
+	}
+	for _, entry := range t.Transcript {
+		if entry.Message == nil {
+			return nil, "", errors.New("invalid saved conversation")
+		}
+	}
+	return &t, src, nil
+}
+
+func (s *checkpointStore) switchTimeline(id string, mode serverapi.RewindMode, restore checkpointRestore) (*savedTimeline, restoredFiles, error) {
+	if s == nil {
+		return nil, restoredFiles{}, errors.New("invalid timeline")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	dir, err := s.dir()
 	if err != nil {
-		return nil, 0, err
+		return nil, restoredFiles{}, err
 	}
-	src := filepath.Join(dir, "timelines", id)
-	data, err := os.ReadFile(filepath.Join(src, "state.json"))
+	t, src, err := readTimeline(dir, id)
 	if err != nil {
-		return nil, 0, errors.New("saved timeline is no longer available")
-	}
-	var t savedTimeline
-	if err := json.Unmarshal(data, &t); err != nil {
-		return nil, 0, err
-	}
-	for _, entry := range t.Transcript {
-		if entry.Message == nil {
-			return nil, 0, errors.New("invalid saved conversation")
-		}
+		return nil, restoredFiles{}, err
 	}
 	if mode == serverapi.RewindCode || (len(t.Files) > 0) != (mode == serverapi.RewindCodeAndConversation) {
-		return nil, 0, errors.New("restore the saved timeline with its original files")
+		return nil, restoredFiles{}, errors.New("restore the saved timeline with its original files")
 	}
 	current, err := s.load()
 	if err != nil {
-		return nil, 0, err
+		return nil, restoredFiles{}, err
 	}
 	if err := t.pinBlobs(src, dir); err != nil {
-		return nil, 0, err
+		return nil, restoredFiles{}, err
 	}
 	restored, err := restore(dir, current, t.Files)
 	if err != nil {
-		return nil, 0, err
+		return nil, restoredFiles{}, err
 	}
 	if err := saveCheckpointsIn(dir, t.Checkpoints); err != nil {
-		return nil, 0, err
+		return nil, restoredFiles{}, err
 	}
-	return &t, restored, nil
+	return t, restored, nil
 }
