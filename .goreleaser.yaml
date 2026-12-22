@@ -1,0 +1,29 @@
+# Release Please owns the version, tag, changelog and GitHub release. This only builds the archives
+# that release-please.yml attaches to that release.
+version: 2
+project_name: piko
+builds:
+  - main: ./cmd/piko
+    binary: piko
+    env:
+      - CGO_ENABLED=0
+      # Keep in step with the Go workflow, which tests piko in this FIPS 140-3 mode.
+      - GOFIPS140=v1.26.0
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X main.releaseVersion={{ .Tag }} -X main.buildVersion={{ .Tag }}
+    mod_timestamp: '{{ .CommitTimestamp }}'
+    goos: [darwin, linux, windows]
+    goarch: [amd64, arm64]
+archives:
+  - formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files: [LICENSE, README.md]
+checksum:
+  name_template: checksums.txt
+changelog:
+  disable: true
+release:
+  disable: true

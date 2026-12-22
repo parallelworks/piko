@@ -156,11 +156,16 @@ Go and npm share one version. Release Please opens or updates a PR against
 and the README's install command. Review those changes and the required CI
 checks before merging. Merging that PR creates the Go `vX.Y.Z` tag and a
 GitHub release, then publishes `@parallelworks/piko` from the same commit.
-Stable versions go to `latest` and prereleases to `next`.
+Stable versions go to `latest` and prereleases to `next`. The same run builds
+the standalone CLI for macOS, Linux and Windows with
+[GoReleaser](../../.goreleaser.yaml) and attaches the archives and their
+checksums to the GitHub release.
 
 To inspect the artifact locally, run `PIKO_TARBALL=/tmp/piko.tgz pnpm verify:pack`
 and `pnpm lint:package` in `packages/piko`. Only `pnpm pack` applies the
 `publishConfig` exports. The `npm` environment publishes the verified tarball
 with trusted publishing, without an npm token. If publishing fails after the
 tag is created, check npm for that version and re-run only the failed jobs
-of the original `release-please.yml` run if the version is missing.
+of the original `release-please.yml` run if the version is missing. If
+`build-cli` or `upload-cli` fails, re-run the failed jobs; uploading again
+replaces any archives already attached.
