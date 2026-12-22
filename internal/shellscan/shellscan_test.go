@@ -400,7 +400,7 @@ func TestReadCapsGitPaths(t *testing.T) {
 	}
 }
 
-// A repository's config is read once for all the git calls that find it, and streamed, so 200 git calls in a repository with a 4 MiB config cost a few times what one does, and none of the config stays in memory.
+// A repository's config is read once for the 200 git calls that find it, and streamed, so none of its 4 MiB stays in memory. A reading counts against maxCommandConfigBytes, and allocates a buffer, so reading it for each call shows in one or the other.
 func TestReadLongConfigIsBounded(t *testing.T) {
 	isolate(t)
 	wd := fspath.Canonicalize(t.TempDir())
@@ -420,15 +420,34 @@ func TestReadLongConfigIsBounded(t *testing.T) {
 		}
 		fmt.Fprintf(&calls, "git -C r/%d status; ", i)
 	}
-	// Reading the config for each call would read it 32 times before maxCommandConfigBytes stops it, at about 30 times what one call costs.
 	var read Reading
-	alloc := boundCost(t, "200 git calls in a repository with a 4 MiB config", 10, func() { Read("git -C r/0 status", wd, nil) }, func() { read = Read(calls.String(), wd, nil) })
-	// The calls take about 5 MiB, to which holding the config would add another 4.
+	alloc := allocated(func() { read = Read(calls.String(), wd, nil) })
+	// The calls take about 5 MiB, to which holding the config would add another 4, and the buffers of a reading for each call about 12.
 	if alloc > 8<<20 {
 		t.Errorf("200 git calls in a repository with a 4 MiB config allocated %d MiB", alloc>>20)
 	}
 	if read.Opaque != "" || !slices.Contains(read.GitDirs, filepath.Join(wd, "tree")) {
 		t.Errorf("opaque %q, git dirs %q; want %s among them", read.Opaque, read.GitDirs, filepath.Join(wd, "tree"))
+	}
+	// The configs of a and b leave room for r's once, and then for none, not even c's one byte.
+	left := int64(maxCommandConfigBytes - config.Len())
+	for name, size := range map[string]int64{"a": left / 2, "b": left - left/2, "c": 1} {
+		gitRepository(t, filepath.Join(wd, name, ".git"))
+		file := filepath.Join(wd, name, ".git", "config")
+		if err := os.WriteFile(file, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Truncate(file, size); err != nil {
+			t.Fatal(err)
+		}
+	}
+	full := "git -C a status; git -C b status; " + calls.String()
+	if got := Read(full, wd, nil); got.Opaque != "" {
+		t.Errorf("200 git calls with room to read their config once: opaque %q", got.Opaque)
+	}
+	want := "reading " + filepath.Join(wd, "c", ".git", "config") + " takes piko past the config it reads for one command"
+	if got := Read(full+"git -C c status", wd, nil); got.Opaque != want {
+		t.Errorf("a config past the room they leave: opaque %q, want %q", got.Opaque, want)
 	}
 }
 
