@@ -389,6 +389,16 @@ func TestReadMarksGitVariablesAPrefixOrASubshellHid(t *testing.T) {
 		{"d=/x/.git; d=.git true; d=.git true; GIT_DIR=$d git status", sets},
 		// One variable given two values reads so inside the subshell too, where the second is the one it has.
 		{"d=/tmp/a; (d=/tmp/b; GIT_DIR=$d git add -A)", sets},
+		// A prefix before export and the like, an array a subshell gives, and a value given on a heredoc's line, before its text.
+		{"d=/x/.git; d=.git export X=1; GIT_DIR=$d git status", sets},
+		{"d=/x/.git; (d=(.git)); GIT_DIR=$d git status", sets},
+		{"cat <<E; d=/x/.git\n$(true)\nE\nd=.git true; GIT_DIR=$d git status", sets},
+		// A script run where the value lasts, and where it didn't.
+		{"d=/x/.git true; bash -c 'd=.git true; GIT_DIR=$d git status'; export d=/x/.git; bash -c 'd=.git true; GIT_DIR=$d git status'", sets},
+		{"d=/x/.git true; bash -c 'd=.git true; GIT_DIR=$d git status'; export d=/x/.git; bash -c 'd=.git true; GIT_DIR=$d git status'; d=y", sets},
+		{`bash -c "d=/x/.git true; bash -c 'd=.git true; GIT_DIR=\$d git status'"; export d=/x/.git; bash -c 'd=.git true; GIT_DIR=$d git status'`, sets},
+		// The last line doesn't parse, so each is read apart.
+		{"x=$(echo a subshell longer than the lines after it)\nd=/x/.git\nd=.git true; GIT_DIR=$d git status\n)", sets},
 		// One of git's own, for a call that isn't given it.
 		{"export GIT_DIR=/x/.git; GIT_DIR=.git true; git status", dir},
 		{"export GIT_DIR=/x/.git; GIT_DIR=.git git status; git log", dir},
@@ -411,6 +421,8 @@ func TestReadMarksGitVariablesAPrefixOrASubshellHid(t *testing.T) {
 		{"GIT_EDITOR=true git rebase --continue; git push", ""},
 		{"(cd sub && export X=1 && make); git status", ""},
 		{`GIT_DIR="${GIT_DIR:-.git}" git log -1; GIT_DIR="${GIT_DIR:-.git}" git status`, ""},
+		{"GIT_INDEX_FILE=/tmp/i export X=1; GIT_INDEX_FILE=/tmp/j git add -A; git status", ""},
+		{"cat <<E; GIT_INDEX_FILE=/tmp/i git add -A\n$(date)\nE\nGIT_INDEX_FILE=/tmp/j git add -A; git status", ""},
 		// Nor where the call is given its own, the command has given another since, or it's the same.
 		{"export GIT_DIR=.git; GIT_DIR=a/.git git log; GIT_DIR=.git git status", ""},
 		{"d=a; d=b make; d=.git; GIT_DIR=$d git status", ""},

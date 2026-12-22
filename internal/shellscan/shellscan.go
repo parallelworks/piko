@@ -1120,7 +1120,12 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 				if slices.Contains(gitLocationVars, w.array.Name.Value) {
 					setsGitVar("it sets " + w.array.Name.Value + " to an array")
 				}
-				setLate(w.array.Name.Value, w.array.Append && late[w.array.Name.Value] || slices.ContainsFunc(w.array.Array.Elems, func(el *syntax.ArrayElem) bool { return el.Value != nil && unread(el.Value) }))
+				if is := w.array.Append && late[w.array.Name.Value] || slices.ContainsFunc(w.array.Array.Elems, func(el *syntax.ArrayElem) bool { return el.Value != nil && unread(el.Value) }); is || !w.passes {
+					setLate(w.array.Name.Value, is)
+				} else {
+					// An array's elements aren't compared with what it hides.
+					pass(w.array.Name.Value, "\x00")
+				}
 				// Elements are split and globbed as arguments are; an index such as [3]= is read as the next element.
 				var list []string
 				for _, el := range w.array.Array.Elems {
@@ -1756,7 +1761,7 @@ func commandWords(command string) parsedCommand {
 				assigns[n.Value] = n
 			}
 			if n.Name != nil && n.Array != nil {
-				parsed.words = append(parsed.words, shellWord{array: n})
+				parsed.words = append(parsed.words, shellWord{array: n, passes: passing.After(n.Pos())})
 			}
 		case *syntax.CallExpr:
 			if len(n.Args) > 0 {
@@ -1769,14 +1774,15 @@ func commandWords(command string) parsedCommand {
 			if n.Hdoc == nil {
 				return true
 			}
-			// A heredoc's text is not paths, but an unquoted one runs the substitutions in it.
+			// A heredoc's text is not paths, but an unquoted one runs the substitutions in it. It comes after the rest of its line, so where a subshell in it ends says nothing of that.
+			was := passing
 			inHeredoc = true
 			for _, part := range n.Hdoc.Parts {
 				if _, text := part.(*syntax.Lit); !text {
 					syntax.Walk(part, visit)
 				}
 			}
-			inHeredoc = false
+			inHeredoc, passing = false, was
 			return false
 		}
 		return true
@@ -1786,6 +1792,8 @@ func commandWords(command string) parsedCommand {
 		if err != nil {
 			return false
 		}
+		// Each text parsed counts its positions from its own start.
+		passing = syntax.Pos{}
 		syntax.Walk(file, visit)
 		return true
 	}

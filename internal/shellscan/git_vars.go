@@ -2,6 +2,7 @@ package shellscan
 
 import (
 	"cmp"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -54,14 +55,22 @@ func passesUntil(node syntax.Node) syntax.Pos {
 		if len(n.Args) > 0 {
 			return n.Args[0].Pos()
 		}
+	case *syntax.DeclClause:
+		return n.Variant.Pos()
 	}
 	return syntax.Pos{}
 }
 
-// addLate adds from's late variables to into's, where one only known as the command runs stays so.
+// addLate adds from's late variables to into's, where one only known as the command runs stays so, and one stays only given values that didn't last when both say so.
 func addLate(into, from map[string]bool) {
+	maps.DeleteFunc(into, func(name string, is bool) bool {
+		_, ok := from[name]
+		return !is && !ok
+	})
 	for name, is := range from {
-		into[name] = into[name] || is
+		if is {
+			into[name] = true
+		}
 	}
 }
 
