@@ -21,7 +21,7 @@ piko uses the account `agy` is signed in to. It finds `agy` on the daemon's `PAT
 
 ```sh
 piko --backend acp -m gemini-4-neon
-piko --backend acp                    # the model agy starts on, named in /status
+piko --backend acp                    # the Antigravity model last picked in /model, else agy's default
 piko -m acp/antigravity/gemini-4-carbon
 ```
 
@@ -30,9 +30,9 @@ terminal. The list comes from `agy`, so it shows the models your plan offers, Ge
 among them. A model's thinking levels are its reasoning efforts. Switching between Antigravity models
 keeps the conversation, and so does switching to another backend's model and back.
 
-Antigravity models bill no ACTIVATE allocation; they draw on your Google AI plan's quota. `/status`
-names the plan. `/cost` counts the tokens Antigravity reports for each turn. For the plan's remaining
-quota, run `/usage` in `agy`.
+Antigravity models bill no ACTIVATE allocation; they draw on your Google AI plan's quota. In the
+terminal, `/status` names the plan. `/cost` counts the tokens Antigravity reports for each turn. For
+the plan's remaining quota, run `/usage` in `agy`.
 
 ## What runs where
 
@@ -79,7 +79,8 @@ folder's `antigravity-cli/log`.
 ## Limits
 
 - The subagent model picker doesn't list Antigravity models. Subagents an Antigravity session starts
-  run on its model.
+  run on its model, unless you picked a subagent model in `/settings`, or the agent type or the call
+  that starts one names another.
 - A per-turn token budget (`maxTurnTokens`) is checked once a reply's tool calls finish, so a turn can
   go past it by a reply.
 - piko needs an Antigravity CLI that can fork, resume and close sessions over ACP. Run `agy update`
@@ -98,6 +99,7 @@ subscribers in a list of third-party apps.
   again.
 - **The Antigravity CLI isn't installed:** install it from
   [antigravity.google/download](https://antigravity.google/download), or put `agy` on the daemon's
-  `PATH`. After changing that `PATH`, restart the daemon with `pw piko daemon stop`.
+  `PATH`. After changing that `PATH`, stop the daemon with `piko daemon stop`; the next `piko` starts
+  it again.
 - **No Antigravity group in `/model`:** the computer has no `agy`, or the web client reaches a piko
   daemon older than Antigravity support.

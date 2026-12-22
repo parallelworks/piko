@@ -1298,15 +1298,22 @@ func TestAntigravityReviewerReadsTheReplyACallCameFrom(t *testing.T) {
 		}},
 	}})
 	ls := newAntigravitySession(t, newClientTestRig(t), "auto")
+	// As where nothing opened /model, which lists the models' thinking levels.
+	resetAntigravityModels(t)
 	runAntigravityTurn(t, ls, "tidy up")
-	reviewed := ""
+	var reviewed fakeagy.Entry
 	for _, e := range agyEntries(agyLog(t, log), "session/prompt") {
 		if strings.Contains(e.Prompt, "ACTION UNDER REVIEW") {
-			reviewed = e.Prompt
+			reviewed = e
 		}
 	}
-	if !strings.Contains(reviewed, "[live 1] agent: Removing the old build.") {
-		t.Fatalf("the reviewer judged the call without the reply it came from: %q", reviewed)
+	if !strings.Contains(reviewed.Prompt, "[live 1] agent: Removing the old build.") {
+		t.Fatalf("the reviewer judged the call without the reply it came from: %q", reviewed.Prompt)
+	}
+	if !slices.ContainsFunc(agyEntries(agyLog(t, log), "session/set_config_option"), func(e fakeagy.Entry) bool {
+		return e.Session == reviewed.Session && e.Option == "thought_level" && e.Value == "low"
+	}) {
+		t.Fatal("the reviewer didn't think at its model's low level")
 	}
 }
 
@@ -1873,7 +1880,7 @@ func resetAntigravityModels(t *testing.T) {
 	reset := func() {
 		antigravityModels.mu.Lock()
 		antigravityModels.models, antigravityModels.defaultModel, antigravityModels.expires = nil, "", time.Time{}
-		antigravityModels.err, antigravityModels.failed = nil, time.Time{}
+		antigravityModels.efforts, antigravityModels.err, antigravityModels.failed = nil, nil, time.Time{}
 		antigravityModels.mu.Unlock()
 	}
 	reset()
@@ -2078,7 +2085,7 @@ func TestAntigravityModelListingLetsItsCallerStop(t *testing.T) {
 	reset := func() {
 		antigravityModels.mu.Lock()
 		antigravityModels.models, antigravityModels.defaultModel, antigravityModels.expires = nil, "", time.Time{}
-		antigravityModels.err, antigravityModels.failed = nil, time.Time{}
+		antigravityModels.efforts, antigravityModels.err, antigravityModels.failed = nil, nil, time.Time{}
 		antigravityModels.mu.Unlock()
 	}
 	reset()
@@ -2429,10 +2436,9 @@ func TestAntigravityReplyCutBeforeItBeganCostsNothing(t *testing.T) {
 	if a.turnHitLimit || lastReply(t, ls) != "answered" {
 		t.Fatalf("hit the limit = %t, reply = %q", a.turnHitLimit, lastReply(t, ls))
 	}
-	for _, usage := range conversationUsage(t, ls.id) {
-		if usage.Usage.PromptTokens >= fakeagy.ContextUsed {
-			t.Fatalf("the cut reply was charged the context held before it: %+v", usage)
-		}
+	// The first turn's and the answer's, which agy counted.
+	if usage := conversationUsage(t, ls.id); len(usage) != 2 || usage[0].Estimated || usage[1].Estimated {
+		t.Fatalf("the cut reply was charged: %+v", usage)
 	}
 }
 

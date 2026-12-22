@@ -25,9 +25,11 @@ type antigravityModelCache struct {
 	plan   string
 	// defaultModel is the model a new conversation starts on, as agy last showed it, which a session started without a model starts on.
 	defaultModel string
-	expires      time.Time
-	fetch        chan struct{}
-	err          error
+	// efforts are the thinking levels conversations showed their models to have, for a model nothing has listed yet.
+	efforts map[string][]string
+	expires time.Time
+	fetch   chan struct{}
+	err     error
 	// failed is when the last failure stops being the answer, so a picker reopened meanwhile doesn't start agy again.
 	failed time.Time
 }
@@ -105,11 +107,11 @@ func (r *ClientRunner) AntigravityModels(ctx context.Context, refresh bool) ([]p
 	return models, err
 }
 
-// cached is the catalog as last listed, without asking agy again.
-func (c *antigravityModelCache) cached() ([]parallelworks.ModelEntry, string) {
+// listedPlan is the account's plan as last listed, without asking agy again.
+func (c *antigravityModelCache) listedPlan() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.models, c.plan
+	return c.plan
 }
 
 // current is the catalog as last listed until it expires, when a plan changed since may offer other models; nil after.
@@ -130,6 +132,27 @@ func (c *antigravityModelCache) learnDefault(model string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.defaultModel = model
+}
+
+func (c *antigravityModelCache) learnEfforts(model string, efforts []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.efforts == nil {
+		c.efforts = map[string][]string{}
+	}
+	c.efforts[model] = efforts
+}
+
+// effortsOf is model's thinking levels, nil while neither a listing nor a conversation showed them.
+func (c *antigravityModelCache) effortsOf(model string) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, entry := range c.models {
+		if entry.ID == model {
+			return slices.Clone(entry.ReasoningEfforts)
+		}
+	}
+	return slices.Clone(c.efforts[model])
 }
 
 // defaultModelID is agy's default model, listing the models to learn it when no new conversation showed it yet; "" when agy shows none.

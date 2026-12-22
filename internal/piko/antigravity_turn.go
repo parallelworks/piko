@@ -225,7 +225,8 @@ func (a *Agent) runAntigravityExchange(ctx context.Context, work *turnWork, user
 	recorder.preserveLive = true
 	usage, estimated := turn.usage(resp.Usage, err != nil || cut)
 	recorder.estimated = estimated
-	recorder.record(turn.model, StreamResult{Content: turn.output.String(), Usage: usage, Err: err}, nil, nil)
+	// With a cut's cause, a reply cut before it began, which agy reports nothing of, records nothing.
+	recorder.record(turn.model, StreamResult{Content: turn.output.String(), Usage: usage, Err: cmp.Or(err, cause)}, nil, nil)
 	window, live := turn.reportedContext()
 	if !live {
 		a.usage.SetLiveContextEstimate(a.liveContextEstimate(systemPrompt))
@@ -290,6 +291,7 @@ func (a *Agent) applyAntigravityOptions(ctx context.Context, rt *antigravityRunt
 	for _, choice := range options.Efforts {
 		offered = append(offered, choice.Value)
 	}
+	antigravityModels.learnEfforts(a.Model(), offered)
 	if effort := serverapi.ModelEffort(a.turnEffort(), offered); effort != "" && effort != options.Effort && options.Offers(antigravity.OptionEffort, effort) {
 		if options, err = rt.process.Set(ctx, id, antigravity.OptionEffort, effort); err != nil {
 			return err

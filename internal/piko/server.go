@@ -1308,8 +1308,8 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	metaCtx, cancelMeta := context.WithTimeout(ls.ctx, unknownContextRefreshTimeout)
 	agent.ensureModelMetadata(metaCtx)
 	cancelMeta()
-	// Asking Claude Code or Antigravity takes seconds, longer than adoption should wait.
-	if runsExternally(agent.Model()) {
+	// Asking Claude Code takes seconds, longer than adoption should wait.
+	if runsOnClaudeCode(agent.Model()) {
 		ls.loadModelMetadata()
 	}
 	// `pw piko --remote` is the owner turning remote control on, as /rc and a

@@ -3903,13 +3903,7 @@ func (a *Agent) effortsFor(model string) []string {
 		return nil
 	}
 	if runsOnAntigravity(model) {
-		models, _ := antigravityModels.cached()
-		for _, entry := range models {
-			if entry.ID == model {
-				return slices.Clone(entry.ReasoningEfforts)
-			}
-		}
-		return nil
+		return antigravityModels.effortsOf(model)
 	}
 	a.modelMetadataMu.RLock()
 	defer a.modelMetadataMu.RUnlock()

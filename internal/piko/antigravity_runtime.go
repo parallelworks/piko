@@ -177,8 +177,7 @@ func (a *Agent) antigravityPlan() string {
 			return *plan
 		}
 	}
-	_, plan := antigravityModels.cached()
-	return plan
+	return antigravityModels.listedPlan()
 }
 
 func (rt *antigravityRuntime) statePath() string { return filepath.Join(string(rt.home), "piko.json") }
