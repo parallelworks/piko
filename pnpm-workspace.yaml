@@ -11,8 +11,9 @@ trustPolicy: no-downgrade
 verifyDepsBeforeRun: warn
 
 overrides:
-  # Base UI 1.10.0 breaks late-bound portal containers in @parallelworks/ui.
-  '@parallelworks/ui>@base-ui/react': 1.9.0
+  # The math renderer's markdown plugins still ask for katex 0.16, which has a
+  # prototype-pollution advisory fixed in 0.18.2.
+  'katex@<0.19.1': ^0.19.1
 
 allowBuilds:
   '@parcel/watcher': false
