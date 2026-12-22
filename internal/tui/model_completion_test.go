@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -217,7 +218,7 @@ func TestModelCompletionCancelsStaleDiscovery(t *testing.T) {
 
 func TestGoldenModelCompletion(t *testing.T) {
 	for _, width := range []int{80, 40} {
-		t.Run(fmt.Sprint(width), func(t *testing.T) {
+		t.Run(strconv.Itoa(width), func(t *testing.T) {
 			snapshot(t, cachedModelCompletion(t, width, "gpt"))
 		})
 	}

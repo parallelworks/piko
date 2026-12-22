@@ -18,7 +18,8 @@ type modelCompletion struct {
 
 func (c composer) modelQuery() (string, bool) {
 	value := c.textarea.Value()
-	if !(strings.HasPrefix(value, "/model ") || strings.HasPrefix(value, "/model\t")) || strings.ContainsAny(value, "\r\n") {
+	afterModel := strings.HasPrefix(value, "/model ") || strings.HasPrefix(value, "/model\t")
+	if !afterModel || strings.ContainsAny(value, "\r\n") {
 		return "", false
 	}
 	if _, ok := c.knownCommand("model"); !ok {
