@@ -1547,6 +1547,7 @@ func (s *appServer) sessionReadAll(id string, withHistory bool) (*serverapi.Sess
 		detail.Goal = ls.agent.GoalStatus()
 		detail.AddDirs = ls.agent.addedDirectories()
 		detail.AllowedDirs = ls.agent.allowedDirectories()
+		detail.Context = ls.agent.contextUsage(ls.agent.Usage().Report())
 		var unread error
 		if withHistory {
 			var history []serverapi.HistoryItem
@@ -1568,6 +1569,9 @@ func (s *appServer) sessionReadAll(id string, withHistory bool) (*serverapi.Sess
 		detail.Approvals = ls.pendingApprovals()
 		detail.WorkspaceUntrusted = ls.untrustedDefs
 		return detail, unread, nil
+	}
+	if prev, ok := s.peekUnload(id); ok && !summary.UpdatedAt.After(prev.at) {
+		detail.Context = prev.context
 	}
 	if withHistory {
 		detail.History = wireHistory(saved.history)

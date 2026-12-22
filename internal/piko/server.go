@@ -222,6 +222,8 @@ type unloadedSession struct {
 	selfWake *selfPacedWake
 	// addDirs holds what /add-dir opened, which no transcript records.
 	addDirs []string
+	// context is how full the context was, whose window only a loaded session knows.
+	context serverapi.ContextUsage
 	// limitWait is the usage-limit or outage wait the main turn handed over, which adoption resumes.
 	limitWait *handedOffLimitWait
 	// taskWaits are the waits background tasks handed over, which adoption resumes in their subagents.
@@ -2735,13 +2737,17 @@ func (ls *liveSession) stateSnapshot() serverapi.SessionState {
 		Worktree:             agent.WorktreeDir(),
 		AddDirs:              agent.addedDirectories(),
 		AllowedDirs:          agent.allowedDirectories(),
-		Context: serverapi.ContextUsage{
-			Tokens:          usage.ContextTokens,
-			TokensEstimated: usage.ContextEstimated,
-			Limit:           usage.ContextLimit,
-			LimitEstimated:  usage.ContextLimitEstimated,
-			CompactAt:       agent.compactThreshold(),
-		},
+		Context:              agent.contextUsage(usage),
+	}
+}
+
+func (a *Agent) contextUsage(usage serverapi.SessionUsage) serverapi.ContextUsage {
+	return serverapi.ContextUsage{
+		Tokens:          usage.ContextTokens,
+		TokensEstimated: usage.ContextEstimated,
+		Limit:           usage.ContextLimit,
+		LimitEstimated:  usage.ContextLimitEstimated,
+		CompactAt:       a.compactThreshold(),
 	}
 }
 
@@ -3841,6 +3847,7 @@ func (ls *liveSession) unloadRecord() unloadedSession {
 		remoteControl: ls.agent.RemoteControl(),
 		terminalEnv:   ls.agent.terminalEnv.get(),
 		addDirs:       ls.agent.AddedDirs(),
+		context:       ls.agent.contextUsage(ls.agent.Usage().Report()),
 	}
 	if ls.schedules != nil {
 		_, record.selfWake = ls.schedules.list()

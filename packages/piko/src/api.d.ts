@@ -2742,6 +2742,7 @@ export interface components {
             autoName?: string;
             branch?: string;
             claudeAccount?: string;
+            context?: components["schemas"]["ContextUsage"];
             /** Format: date-time */
             createdAt: string;
             /** @description On the tail of a transcript read with older=omit, what the history before historyStart holds that a reader of the tail shows. Absent when nothing comes before the tail. */

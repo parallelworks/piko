@@ -459,6 +459,8 @@ type SessionDetail struct {
 	// AddDirs and AllowedDirs are SessionState's at this read, for a client to show before a state event arrives.
 	AddDirs     []AddedDirectory   `json:"addDirs,omitempty"`
 	AllowedDirs []AllowedDirectory `json:"allowedDirs,omitempty"`
+	// Context is SessionState's at this read, or as the session was unloaded; unset when the daemon has neither.
+	Context ContextUsage `json:"context,omitzero"`
 	// Queued wait for turns of their own, in run order, and Steered for the running turn's next step; their echoes come past LastSeq.
 	Queued           []PendingMessage `json:"queued,omitempty"`
 	Steered          []PendingMessage `json:"steered,omitempty"`

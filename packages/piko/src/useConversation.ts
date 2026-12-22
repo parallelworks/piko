@@ -669,6 +669,7 @@ export function usePwCodeConversation({
   const goal = liveState ? liveState.goal : detail?.goal
   const addDirs = liveState ? liveState.addDirs : detail?.addDirs
   const allowedDirs = liveState ? liveState.allowedDirs : detail?.allowedDirs
+  const context = liveState ? liveState.context : detail?.context
 
   const steered = new Set(
     transcript
@@ -734,6 +735,7 @@ export function usePwCodeConversation({
     goal,
     addDirs,
     allowedDirs,
+    context,
     refetch: mutate,
     transcript,
     ...shown,
