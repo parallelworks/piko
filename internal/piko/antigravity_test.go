@@ -1475,7 +1475,7 @@ func TestAntigravityToolResultsLeaveOutDamagedImages(t *testing.T) {
 func TestAntigravityPromptHookTakesABareModelName(t *testing.T) {
 	log := installAgyTestBinary(t, fakeagy.Script{Default: []fakeagy.Step{{Say: "verdict"}}})
 	setTestHome(t)
-	agent := NewAgent(AgentConfig{Model: antigravityTestModel, Workspace: t.TempDir()})
+	agent := NewAgent(AgentConfig{Client: orgSettingsServer(t, http.StatusOK, `{"settings":{}}`), Model: antigravityTestModel, Workspace: t.TempDir()})
 	defer agent.Close(t.Context())
 	reply, err := promptCompleter{agent}.Complete(t.Context(), "fake-flash", "is it done?")
 	if err != nil || reply != "verdict" {
