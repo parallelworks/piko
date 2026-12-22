@@ -131,6 +131,9 @@ func TestReadCapsWords(t *testing.T) {
 		{spending("true"), false, ""},
 		{spendingCalls("git status"), true, "its scripts expand to more than piko reads where they run"},
 		{spendingCalls("true"), true, ""},
+		// A script read again to say which of its variables are only known as it runs spends a budget of its own the second time.
+		{fmt.Sprintf("GIT_CONFIG_VALUE_0=$U sh -c 'git add {1..%d}'", maxPathFields/2+100), true, ""},
+		{fmt.Sprintf("GIT_CONFIG_VALUE_0=$U sh -c 'git add {1..%d}'", maxPathFields+100), false, "piko can't expand all of its words"},
 	} {
 		got := Read(c.command, wd, nil)
 		if got.Complete != c.complete || got.Opaque != c.opaque {

@@ -1058,7 +1058,7 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 		}
 		return true
 	}
-	// contextSpent, contextAhead and contextEntries are what the readings in contexts have spent, all together, of maxContextBytes, maxPathFields and MaxGlobEntries; contextExhausted is set once a glob in one may have matched less than bash would.
+	// contextSpent, contextAhead and contextEntries are what the readings in contexts have spent, all together but for those later adds, which start over once, of maxContextBytes, maxPathFields and MaxGlobEntries; contextExhausted is set once a glob in one may have matched less than bash would.
 	contextSpent, contextAhead, contextEntries, contextExhausted := 0, 0, MaxGlobEntries, false
 	contextsSpent := func() bool { return contextSpent > maxContextBytes || contextAhead > maxPathFields }
 	// readScoped reads a script in a context its call gave it, against the budget those readings share, then puts back the variables, directory, glob settings and budgets the rest of the command is read with. It names no paths, so it leaves Complete as it was, unless plain is set, for a script read nowhere else. Once that budget runs out, no more contexts are read.
@@ -1095,7 +1095,7 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 		spent, spentLimit, aheadExpansions, expansions, budget = savedCounts[0], savedCounts[1], savedCounts[2], savedCounts[3], savedCounts[4]
 		exhausted, read.Complete, vars.overflow = savedExhausted, savedComplete, savedOverflow
 	}
-	for i, j := 0, 0; i < len(sources) || j < len(extra) || len(later) > 0; {
+	for i, j, own := 0, 0, true; i < len(sources) || j < len(extra) || len(later) > 0; {
 		for ; i < len(sources); i++ {
 			if i == maxShellSources {
 				read.Complete = false
@@ -1133,6 +1133,9 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 		}
 		if i == len(sources) {
 			addScopedDirs()
+			if own {
+				own, contextSpent, contextAhead, contextEntries, contextExhausted = false, 0, 0, MaxGlobEntries, false
+			}
 			for _, s := range later {
 				if len(extra) == maxShellSources {
 					read.Complete = read.Complete && !s.plain
