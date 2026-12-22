@@ -40,7 +40,7 @@ func TestBranchRetainedContextAndRewind(t *testing.T) {
 	// A rewind writes the retained set in bulk, instructions first, then re-emits the surviving messages.
 	var retained retainedContext
 	retained.replay(records)
-	require.NoError(t, AppendRetained(id, append([]SessionRetained{{Reset: true}}, retained.records()...)...))
+	require.NoError(t, AppendRetained(id, retained.set()...))
 	PersistCompaction(id, messages, SessionCompaction{Summary: rewindCompaction}, nil)
 	branch := func(index int, kind string, want []SessionRetained) string {
 		t.Helper()

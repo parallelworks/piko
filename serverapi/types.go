@@ -629,7 +629,7 @@ type RewindCheckpoint struct {
 	Prompt     string    `json:"prompt"`
 	CreatedAt  time.Time `json:"createdAt"`
 	HasChanges bool      `json:"hasChanges"`
-	// Summarized is a checkpoint whose turn a compaction replaced; only its code can be restored.
+	// Summarized is a checkpoint whose turn a compaction replaced and the transcript cannot place; only its code can be restored.
 	Summarized bool `json:"summarized,omitempty"`
 }
 

@@ -405,8 +405,8 @@ func persistFork(id string, session, fork *Session, transcript forkTranscript) (
 			discardForkedSession(fork.Id)
 			return nil, err
 		}
-	} else if records, found, err := loadRetainedAsOf(id, transcript.asOf); err == nil && found {
-		if err := AppendRetained(fork.Id, append([]SessionRetained{{Reset: true}}, records...)...); err != nil {
+	} else if set, found, err := loadRetainedSet(id, transcript.asOf); err == nil && found {
+		if err := AppendRetained(fork.Id, set...); err != nil {
 			discardForkedSession(fork.Id)
 			return nil, err
 		}

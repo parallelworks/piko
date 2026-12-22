@@ -129,40 +129,99 @@ func (t *savedTimeline) save(dir string) (string, error) {
 	return id, nil
 }
 
-func (a *Agent) captureTimeline(messages []parallelworks.ChatMessage, display []displayHistoryMessage) (*savedTimeline, error) {
-	t := &savedTimeline{Activations: a.skillRuntime.ActiveRecords(), Retained: a.retained.records()}
-	var entries []SessionMessage
-	log := compactionLog{keepContext: true}
-	if a.sessionId != "" {
-		var err error
-		_, entries, _, _, err = readSessionEntries(a.sessionId, &log)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, err
-		}
-	}
-	for i, msg := range mergeDisplayHistory(messages, display, 0) {
-		t.Transcript = append(t.Transcript, transcriptEntry(msg, entries, i))
-	}
-	if !slices.ContainsFunc(messages, isCompactSummaryMessage) {
+type fullTranscript struct {
+	entries []SessionMessage
+	log     compactionLog
+}
+
+func readFullTranscript(sessionID string) (fullTranscript, error) {
+	t := fullTranscript{log: compactionLog{keepContext: true}}
+	if sessionID == "" {
 		return t, nil
 	}
-	for i, span := range log.spans {
+	_, entries, _, _, err := readSessionEntries(sessionID, &t.log)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return t, err
+	}
+	t.entries = entries
+	return t, nil
+}
+
+func (t fullTranscript) spansBefore(end int, lead []SessionMessage) []SessionMessage {
+	var prefix []SessionMessage
+	spans := t.log.spans[:end]
+	for i, span := range spans {
 		for j := range span.activations {
-			t.Prefix = append(t.Prefix, SessionMessage{Type: "skill_activation", SkillActivation: &span.activations[j]})
+			prefix = append(prefix, SessionMessage{Type: "skill_activation", SkillActivation: &span.activations[j]})
 		}
-		t.Prefix = append(t.Prefix, span.lead...)
-		t.Prefix = append(t.Prefix, span.messages...)
+		prefix = append(prefix, span.lead...)
+		prefix = append(prefix, span.messages...)
 		// A rewind may have shortened the kept tail before the next compaction.
-		lead := entries[:log.skip]
-		if i+1 < len(log.spans) {
-			lead = log.spans[i+1].lead
+		next := lead
+		if i+1 < len(spans) {
+			next = spans[i+1].lead
 		}
-		kept := max(0, len(conversationEntries(lead))-1)
+		kept := max(0, len(conversationEntries(next))-1)
 		marker := span.marker
 		marker.Kept = &kept
-		t.Prefix = append(t.Prefix, SessionMessage{Type: "compaction", Compaction: &marker})
+		prefix = append(prefix, SessionMessage{Type: "compaction", Compaction: &marker})
 	}
-	return t, nil
+	return prefix
+}
+
+func (t fullTranscript) compactedMessages() []parallelworks.ChatMessage {
+	var messages []parallelworks.ChatMessage
+	for _, span := range t.log.spans {
+		messages = append(messages, entriesToMessages(slices.Concat(span.lead, span.messages))...)
+	}
+	return messages
+}
+
+func (t fullTranscript) compactedTimelineThrough(id string) *savedTimeline {
+	if id == "" {
+		return nil
+	}
+	for i, span := range t.log.spans {
+		conversation := slices.Concat(span.lead, span.messages)
+		at := slices.IndexFunc(conversation, func(entry SessionMessage) bool {
+			return entry.DisplayKind == "" && messageId(*entry.Message) == id
+		})
+		if at >= 0 {
+			return &savedTimeline{Prefix: t.spansBefore(i, conversation[:min(at, len(span.lead))]), Transcript: conversation[:at+1]}
+		}
+	}
+	return nil
+}
+
+func (t *savedTimeline) conversationAfterSystem(live []parallelworks.ChatMessage) ([]parallelworks.ChatMessage, []displayHistoryMessage) {
+	messages, display := splitDisplayHistory(entriesToTranscriptMessages(t.Transcript))
+	if len(live) > 0 && live[0].Role == "system" {
+		messages = append([]parallelworks.ChatMessage{live[0]}, messages...)
+	}
+	return messages, display
+}
+
+func (a *Agent) captureTimeline(transcript fullTranscript, messages []parallelworks.ChatMessage, display []displayHistoryMessage) *savedTimeline {
+	t := &savedTimeline{Activations: a.skillRuntime.ActiveRecords(), Retained: a.retained.set()}
+	for i, msg := range mergeDisplayHistory(messages, display, 0) {
+		t.Transcript = append(t.Transcript, transcriptEntry(msg, transcript.entries, i))
+	}
+	if slices.ContainsFunc(messages, isCompactSummaryMessage) {
+		t.Prefix = transcript.spansBefore(len(transcript.log.spans), transcript.entries[:transcript.log.skip])
+	}
+	return t
+}
+
+func (a *Agent) rewindableMessages() []parallelworks.ChatMessage {
+	messages := a.snapshotMessages()
+	if !slices.ContainsFunc(messages, isCompactSummaryMessage) {
+		return messages
+	}
+	transcript, err := readFullTranscript(a.sessionId)
+	if err != nil {
+		return messages
+	}
+	return append(transcript.compactedMessages(), messages...)
 }
 
 func (a *Agent) preserveRewind(ctx context.Context, remote bool, outgoing *savedTimeline, undoID *string) checkpointRestore {
