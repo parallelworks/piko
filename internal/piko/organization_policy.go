@@ -48,7 +48,11 @@ func readOrganizationPolicy(ctx context.Context, client *parallelworks.Client, i
 		}
 		return answer.Settings, nil
 	}
-	if ctx.Err() != nil || platformAnswered(err) {
+	if ctx.Err() != nil {
+		// Not the request's error, which gives the cause of the cancellation and so doesn't read as one.
+		return organizationPolicy{}, ctx.Err()
+	}
+	if platformAnswered(err) {
 		return organizationPolicy{}, err
 	}
 	if policy, ok := organizationPolicyAnswers.Load(identity); named && ok {

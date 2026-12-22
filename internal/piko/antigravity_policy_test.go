@@ -1,6 +1,7 @@
 package piko
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -100,6 +101,71 @@ func TestAntigravityTurnedOffDuringATurnGetsNoMoreRequests(t *testing.T) {
 			}), "the conversation lost what the turn was asked meanwhile")
 		})
 	}
+}
+
+func TestAntigravityTurnedOffDuringATurnAtItsStepLimitStillEndsAtTheLimit(t *testing.T) {
+	log := installAgyTestBinary(t, steeringScript())
+	rig := newClientTestRig(t)
+	ls := newAntigravitySession(t, rig, "bypass-permissions")
+	ls.agent.maxTurns = 1
+	stream := ls.agent.RunTurnStreaming(t.Context(), "run it")
+	testwait.Within(t, 10*time.Second, "the call to start", func() bool {
+		_, err := os.Stat(filepath.Join(rig.ws, "started"))
+		return err == nil
+	})
+	rig.antigravityDisabled.Store(true)
+	require.NoError(t, os.WriteFile(filepath.Join(rig.ws, "gate"), nil, 0o600))
+	var events []AgentStreamEvent
+	for event := range stream {
+		if e, ok := event.(AgentStreamEvent); ok {
+			events = append(events, e)
+		}
+	}
+	require.Empty(t, turnError(events), "a turn with nothing more to ask agy failed")
+	require.True(t, ls.agent.turnHitLimit)
+	require.Len(t, agyTurnPrompts(agyLog(t, log)), 1)
+}
+
+func TestAntigravityMessageARefusedSteerHeldGoesBeforeLaterOnes(t *testing.T) {
+	const laterBash = `{"command":"touch later && while [ ! -f later-gate ]; do sleep 0.05; done && echo finished","description":"wait for the later gate"}`
+	log := installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "run it", Steps: []fakeagy.Step{
+		{Call: "Bash", Args: json.RawMessage(gatedBash)},
+		{Say: "between"},
+		{Call: "Bash", Args: json.RawMessage(laterBash)},
+	}}}})
+	rig := newClientTestRig(t)
+	ls := newAntigravitySession(t, rig, "bypass-permissions")
+	stream := ls.agent.RunTurnStreaming(t.Context(), "run it")
+	sendDuring := func(started, gate, message string, disabled bool) {
+		testwait.Within(t, 10*time.Second, "the call to start", func() bool {
+			_, err := os.Stat(filepath.Join(rig.ws, started))
+			return err == nil
+		})
+		rig.antigravityDisabled.Store(disabled)
+		_, delivered := ls.agent.Steer(message)
+		require.True(t, delivered)
+		require.NoError(t, os.WriteFile(filepath.Join(rig.ws, gate), nil, 0o600))
+	}
+	sendDuring("started", "gate", "first message", true)
+	sendDuring("later", "later-gate", "second message", false)
+	var events []AgentStreamEvent
+	for event := range stream {
+		if e, ok := event.(AgentStreamEvent); ok {
+			events = append(events, e)
+		}
+	}
+	require.Empty(t, turnError(events))
+	prompts := agyTurnPrompts(agyLog(t, log))
+	require.Len(t, prompts, 2)
+	require.True(t, prompts[1].Steer)
+	require.Equal(t, "first message\nsecond message", prompts[1].Prompt)
+	var sent []string
+	for _, m := range ls.agent.snapshotMessages() {
+		if text := contentText(m.Content); m.Role == "user" && strings.HasSuffix(text, " message") {
+			sent = append(sent, text)
+		}
+	}
+	require.Equal(t, []string{"first message", "second message"}, sent)
 }
 
 func TestNothingReachesAgyWhileAntigravityIsTurnedOff(t *testing.T) {
@@ -260,6 +326,23 @@ func TestOrganizationPolicyRefusalShowsThePlatformsMessage(t *testing.T) {
 		require.True(t, ok)
 		require.Equal(t, http.StatusUnauthorized, apiErr.StatusCode)
 	}
+}
+
+func TestOrganizationPolicyLookupCutShortReadsAsACancellation(t *testing.T) {
+	setTestHome(t)
+	asked := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		asked <- struct{}{}
+		<-r.Context().Done()
+	}))
+	t.Cleanup(srv.Close)
+	sdk := newPolicyTestClient(t, srv.URL)
+	ctx, cancel := context.WithCancelCause(t.Context())
+	go func() {
+		<-asked
+		cancel(errDaemonStopped)
+	}()
+	require.Equal(t, context.Canceled, requireAntigravityPolicy(ctx, sdk))
 }
 
 // One answer holds both integrations' policy, so a check for either keeps it while the platform gives none.

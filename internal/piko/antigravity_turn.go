@@ -107,10 +107,13 @@ func (a *Agent) runAntigravityTurn(ctx context.Context, prompt string, pastes []
 		if reason := a.stopAtTokenBudget(work, emit); reason != "" {
 			return reason, ctx.Err()
 		}
-		if exchange > 0 {
+		// At the step limit the turn ends below without another request to refuse.
+		if exchange > 0 && !work.finalizing() {
 			if err := a.requireAntigravityRequest(ctx); err != nil {
 				return output.String(), a.antigravityTurnFailure(ctx, err)
 			}
+		}
+		if exchange > 0 {
 			compaction.maybe(ctx, a, 0, false, emit)
 		}
 		// agy can't be kept from calling tools, so unlike the native loop it isn't asked for a final summary.
@@ -421,7 +424,7 @@ type antigravityTurn struct {
 	unseen []string
 	// over marks a turn whose prompt returned. An agy that exited can leave updates the connection still hands over, which no longer count.
 	over bool
-	// unsteered is what a steer that didn't reach agy took, which the conversation records once the turn settles.
+	// unsteered is what a steer that didn't reach agy took, which goes with the next steer, or which the conversation records once the turn settles.
 	unsteered []handover
 }
 
@@ -928,7 +931,7 @@ func (t *antigravityTurn) batchImages(batch []antigravityFinished) ([]acp.Conten
 // antigravityImagesUnseen tells agy that images its calls returned never reached it.
 const antigravityImagesUnseen = "The images your last tool calls returned couldn't be shown to you. Make the calls again if you still need to see them."
 
-// steer hands agy the images the batch's calls returned and what arrived while the reply's calls ran, as the native loop hands it over after a batch, before agy has their last result: agy reads it as the user's message before its next step. Nothing is handed over in a turn that ended or that send now cuts, which hands it over with the next prompt. It returns what it handed over, which the conversation records after the reply's results, and the images it couldn't show; what a steer didn't reach agy with waits for the turn to settle.
+// steer hands agy the images the batch's calls returned and what arrived while the reply's calls ran, as the native loop hands it over after a batch, before agy has their last result: agy reads it as the user's message before its next step. Nothing is handed over in a turn that ended or that send now cuts, which hands it over with the next prompt. It returns what it handed over, which the conversation records after the reply's results, and the images it couldn't show; what a steer didn't reach agy with waits for the next message to steer, or for the turn to settle.
 func (t *antigravityTurn) steer(batch []antigravityFinished) ([]handover, []ImageAttachment) {
 	if t.ctx.Err() != nil || t.toolCtx.Err() != nil || t.a.sendingNow() {
 		return nil, nil
@@ -940,6 +943,8 @@ func (t *antigravityTurn) steer(batch []antigravityFinished) ([]handover, []Imag
 	}
 	var err error
 	if len(handovers) > 0 {
+		// What an earlier steer didn't reach agy with goes first, as it was sent first.
+		handovers = append(t.takeUnsteered(), handovers...)
 		// Refused, they wait for the turn's next request, which says why.
 		err = requireAntigravityPolicy(t.ctx, t.a.currentClient())
 	}
