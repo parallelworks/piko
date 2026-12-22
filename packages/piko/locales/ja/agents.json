@@ -668,16 +668,16 @@
     "keyDown": "下矢印",
     "keyEnter": "Return"
   },
-  "plans": {
-    "title": "個人プラン",
-    "command": "使用状況を確認して個人の AI プランを切り替える",
-    "switch": "プランを切り替える",
-    "close": "個人プランを閉じる",
+  "aiAccounts": {
+    "title": "AI アカウント",
+    "command": "使用状況を確認して AI アカウントを切り替える",
+    "switch": "アカウントを切り替え",
+    "close": "AI アカウントを閉じる",
     "add": "{provider} アカウントを追加",
-    "empty": "個人プランが見つかりません。AI プロバイダーで使用量を報告するプランに接続するか、このホストでアカウントにサインインしてください。",
+    "empty": "AI アカウントが見つかりません。AI プロバイダーで使用量を報告するアカウントに接続するか、このホストでアカウントにサインインしてください。",
     "noModels": "このアカウントで利用できるモデルはありません。",
-    "plan": "{provider} · {name}",
-    "chip": "{plan}：{usage}",
+    "account": "{provider} · {name}",
+    "chip": "{account}：{usage}",
     "providers": "自分の AI プロバイダー",
     "onHost": "{host} の {provider}",
     "limits": "使用量の上限"

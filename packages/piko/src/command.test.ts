@@ -108,23 +108,23 @@ describe('paletteOptions', () => {
     }
   })
 
-  it('offers personal plans before a session has a palette', () => {
-    expect(paletteOptions(null, 'Choose a plan')).toEqual([
-      { name: 'plans', description: 'Choose a plan' },
+  it('offers AI accounts before a session has a palette', () => {
+    expect(paletteOptions(null, 'Choose an account')).toEqual([
+      { name: 'accounts', description: 'Choose an account' },
     ])
   })
 
-  it('replaces daemon entries and aliases with one local plans command', () => {
+  it('replaces daemon entries and aliases with one local accounts command', () => {
     const advertised = {
       commands: [
         { name: 'plan' },
         { name: 'claude-code', description: 'Choose an account' },
         { name: 'claude-code use' },
-        { name: 'plans', usage: '/plans <name>' },
+        { name: 'accounts', usage: '/accounts <name>' },
       ],
     }
-    expect(paletteOptions(advertised, 'Choose a plan')).toEqual([
-      { name: 'plans', description: 'Choose a plan' },
+    expect(paletteOptions(advertised, 'Choose an account')).toEqual([
+      { name: 'accounts', description: 'Choose an account' },
       { name: 'plan' },
     ])
   })

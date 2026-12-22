@@ -90,7 +90,7 @@ describe('usePlatformModels', () => {
   })
 })
 
-describe('usePersonalPlanUsage', () => {
+describe('useAiConnectionUsage', () => {
   const usage = {
     plan: 'plus',
     limits: [{ id: 'primary', kind: 'rate_limit', usedPercent: 42 }],
@@ -108,7 +108,7 @@ describe('usePersonalPlanUsage', () => {
       }
       const { result, rerender } = renderHook(
         ({ owner, name, enabled, org }) =>
-          api.usePersonalPlanUsage(owner, name, enabled, org),
+          api.useAiConnectionUsage(owner, name, enabled, org),
         { wrapper, initialProps: { ...account, enabled: false } }
       )
       rerender({ ...account, owner: '' })
@@ -136,15 +136,15 @@ describe('usePersonalPlanUsage', () => {
     }
   })
 
-  // The platform spends a request of the plan to answer once its own record is five minutes old.
-  it('asks again only every fifteen minutes for usage a provider reports on its responses, once nothing uses the plan', async () => {
+  // The platform spends one of the connection's requests to answer once its own record is five minutes old.
+  it('asks again only every fifteen minutes for usage a provider reports on its responses, once nothing uses the connection', async () => {
     vi.useFakeTimers()
     try {
       const observedAt = DateTime.now().toISO()
       const { api, wrapper, calls } = setup(() => ({
         body: { ...usage, observedAt },
       }))
-      renderHook(() => api.usePersonalPlanUsage('alice', 'mil', true, 'lab'), {
+      renderHook(() => api.useAiConnectionUsage('alice', 'mil', true, 'lab'), {
         wrapper,
       })
       await act(() => vi.advanceTimersByTimeAsync(0))
@@ -164,7 +164,7 @@ describe('usePersonalPlanUsage', () => {
   it('keeps each account separate and refreshes cached usage on reopening', async () => {
     const { api, wrapper, answer } = setup(() => ({ body: usage }))
     const { result, rerender } = renderHook(
-      owner => ({ ...api.usePersonalPlanUsage(owner, 'home', true, 'lab') }),
+      owner => ({ ...api.useAiConnectionUsage(owner, 'home', true, 'lab') }),
       { wrapper, initialProps: 'alice' }
     )
     await waitFor(() => expect(result.current.data).toEqual(usage))
@@ -188,7 +188,7 @@ describe('usePersonalPlanUsage', () => {
       body: { code: 'bad_gateway' },
     }))
     const { result } = renderHook(
-      () => api.usePersonalPlanUsage('alice', 'home', true, 'lab'),
+      () => api.useAiConnectionUsage('alice', 'home', true, 'lab'),
       { wrapper }
     )
     await waitFor(() => expect(result.current.error?.code).toBe('bad_gateway'))

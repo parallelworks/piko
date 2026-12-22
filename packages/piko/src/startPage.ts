@@ -216,14 +216,14 @@ export function sessionLinkNotice(
   }
 }
 
-/** The directory's palette led by personal plans. Archiving needs a session. */
+/** The directory's palette led by AI accounts. Archiving needs a session. */
 export function startCommands(
   palette: PwCodePalette | null,
   _machine: Parameters<typeof runsClaude>[0],
   t: Translate,
   canAddDirectory?: boolean
 ): PwCodeSlashCommand[] {
-  const commands = paletteOptions(palette, t('plans.command'))
+  const commands = paletteOptions(palette, t('aiAccounts.command'))
   return folderCommands(commands, t('start.addFolderCommand'), canAddDirectory)
 }
 

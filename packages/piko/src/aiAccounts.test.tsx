@@ -10,12 +10,12 @@ import { type Call, fakeApi, type Reply } from '../test/fakeApi'
 import type { ClaudeAccount } from './claudeAccounts'
 import { createPwCodeApi } from './createPwCodeApi'
 import {
-  type PersonalPlan,
-  personalPlans,
-  usePlanChip,
-  useProviderPlanUsage,
-} from './personalPlans'
-import { usePlansPanel } from './plansPanel'
+  type AiConnection,
+  aiConnections,
+  useAiAccountChip,
+  useAiConnectionLimits,
+} from './aiAccounts'
+import { useAiAccountsPanel } from './aiAccountsPanel'
 
 const machine = '0123456789abcdef01234567'
 const sessionId = 'sess-1'
@@ -83,7 +83,7 @@ const claudeModels = [
   { id: 'claude-code/sonnet', name: 'Sonnet' },
 ]
 
-/** A machine running Claude Code, and the platform reporting each plan's usage. */
+/** A machine running Claude Code, and the platform reporting each connection's usage. */
 function platform(
   usage: Record<string, unknown> = { home: codexUsage },
   accounts = claudeAccounts
@@ -140,7 +140,7 @@ const models = [
   listed('alice', 'metered', 'zai', 'glm-5.2', { usage: false }),
 ]
 
-const codex: PersonalPlan = {
+const codex: AiConnection = {
   owner: 'alice',
   name: 'home',
   kind: 'codex',
@@ -152,7 +152,7 @@ const codex: PersonalPlan = {
   issue: undefined,
 }
 
-const copilot: PersonalPlan = {
+const copilot: AiConnection = {
   owner: 'alice',
   name: 'work',
   kind: 'github-copilot',
@@ -164,10 +164,10 @@ const copilot: PersonalPlan = {
   issue: undefined,
 }
 
-describe('personalPlans', () => {
-  it("offers one plan for each of the reader's own connections that report usage, keeping the model's name", () => {
+describe('aiConnections', () => {
+  it("offers one connection for each of the reader's own connections that report usage, keeping the model's name", () => {
     expect(
-      personalPlans(models, 'alice', 'org:openai/gpt-5', [
+      aiConnections(models, 'alice', 'org:openai/gpt-5', [
         {
           provider_name: 'work',
           provider_owner: 'alice',
@@ -177,8 +177,8 @@ describe('personalPlans', () => {
     ).toEqual([codex, { ...copilot, issue: 'unauthorized' }])
   })
 
-  it("marks the plan a session runs on, and offers another's first model when none shares the name", () => {
-    expect(personalPlans(models, 'alice', 'alice:home/gpt-5-codex')).toEqual([
+  it("marks the connection a session runs on, and offers another's first model when none shares the name", () => {
+    expect(aiConnections(models, 'alice', 'alice:home/gpt-5-codex')).toEqual([
       {
         ...codex,
         model: 'alice:home/gpt-5-codex',
@@ -187,11 +187,11 @@ describe('personalPlans', () => {
       },
       { ...copilot, model: 'alice:work/gpt-4.1', modelName: 'gpt-4.1' },
     ])
-    expect(personalPlans(models, '', 'org:openai/gpt-5')).toEqual([])
+    expect(aiConnections(models, '', 'org:openai/gpt-5')).toEqual([])
   })
 
   it('offers any provider that reports usage, naming the product only where the connection does not', () => {
-    const titles = personalPlans(
+    const titles = aiConnections(
       [
         listed('alice', 'glm', 'zai', 'glm-5.2', { provider: 'GLM' }),
         listed('alice', 'mycodex', 'codex', 'gpt-5', { provider: 'My Codex' }),
@@ -210,11 +210,11 @@ describe('personalPlans', () => {
   })
 })
 
-describe('useProviderPlanUsage', () => {
-  it("words a Codex plan's limits, and finds the one nearest running out", async () => {
+describe('useAiConnectionLimits', () => {
+  it("words a Codex connection's limits, and finds the one nearest running out", async () => {
     const { api } = platform()
     const { result } = renderHook(
-      () => useProviderPlanUsage(api, codex, 'lab'),
+      () => useAiConnectionLimits(api, codex, 'lab'),
       { wrapper: wrapperIn() }
     )
     expect(result.current.status).toBe('Loading usage…')
@@ -264,7 +264,7 @@ describe('useProviderPlanUsage', () => {
       },
     })
     const { result } = renderHook(
-      () => useProviderPlanUsage(api, copilot, 'lab'),
+      () => useAiConnectionLimits(api, copilot, 'lab'),
       // Already Jan 2 there, at noon UTC.
       { wrapper: wrapperIn('Pacific/Kiritimati') }
     )
@@ -312,14 +312,14 @@ describe('useProviderPlanUsage', () => {
         ],
       },
     })
-    const budgeted: PersonalPlan = {
+    const budgeted: AiConnection = {
       ...codex,
       name: 'budgeted',
       kind: 'some-new-provider',
       title: 'Budgeted',
     }
     const { result } = renderHook(
-      () => useProviderPlanUsage(api, budgeted, 'lab'),
+      () => useAiConnectionLimits(api, budgeted, 'lab'),
       { wrapper: wrapperIn() }
     )
     await waitFor(() => expect(result.current.status).toBeNull())
@@ -354,7 +354,7 @@ describe('useProviderPlanUsage', () => {
     })
     const { result } = renderHook(
       () =>
-        useProviderPlanUsage(
+        useAiConnectionLimits(
           api,
           { ...codex, name: 'glm', kind: 'zai' },
           'lab'
@@ -375,7 +375,7 @@ describe('useProviderPlanUsage', () => {
     const { api, calls } = platform()
     const { result } = renderHook(
       () =>
-        useProviderPlanUsage(api, { ...codex, issue: 'unauthorized' }, 'lab'),
+        useAiConnectionLimits(api, { ...codex, issue: 'unauthorized' }, 'lab'),
       { wrapper: wrapperIn() }
     )
     expect(result.current).toMatchObject({
@@ -389,7 +389,7 @@ describe('useProviderPlanUsage', () => {
   it('reads the usage again when the reader refreshes', async () => {
     const { api, calls } = platform()
     const { result, rerender } = renderHook(
-      refresh => useProviderPlanUsage(api, codex, 'lab', refresh),
+      refresh => useAiConnectionLimits(api, codex, 'lab', refresh),
       { wrapper: wrapperIn(), initialProps: 0 }
     )
     await waitFor(() => expect(result.current.status).toBeNull())
@@ -399,16 +399,16 @@ describe('useProviderPlanUsage', () => {
   })
 })
 
-describe('usePlanChip', () => {
-  it('shows the Codex plan a session runs on, warning as a limit nears', async () => {
+describe('useAiAccountChip', () => {
+  it('shows the Codex connection a session runs on, warning as a limit nears', async () => {
     const { api } = platform()
     const { result } = renderHook(
       () =>
-        usePlanChip(api, {
+        useAiAccountChip(api, {
           machine,
           model: codex.model,
           account: undefined,
-          plans: [{ ...codex, selected: true }],
+          connections: [{ ...codex, selected: true }],
           organization: 'lab',
           claudeReady: true,
         }),
@@ -435,11 +435,11 @@ describe('usePlanChip', () => {
     const { api, calls } = platform()
     const { result } = renderHook(
       () =>
-        usePlanChip(api, {
+        useAiAccountChip(api, {
           machine,
           model: 'claude-code/sonnet',
           account: 'work',
-          plans: [codex],
+          connections: [codex],
           organization: 'lab',
           claudeReady: true,
         }),
@@ -460,11 +460,11 @@ describe('usePlanChip', () => {
     const { api } = platform({}, [{ name: 'work', displayName: 'Lab account' }])
     const { result } = renderHook(
       () =>
-        usePlanChip(api, {
+        useAiAccountChip(api, {
           machine,
           model: 'claude-code/sonnet',
           account: 'work',
-          plans: [],
+          connections: [],
           organization: 'lab',
           claudeReady: true,
         }),
@@ -474,15 +474,15 @@ describe('usePlanChip', () => {
     expect(result.current?.label).toMatch(/^Claude Code · Lab account/)
   })
 
-  it('shows nothing, reading nothing, on a model outside a personal plan', async () => {
+  it("shows nothing, reading nothing, on a model outside the reader's accounts", async () => {
     const { api, calls } = platform()
     const { result } = renderHook(
       () =>
-        usePlanChip(api, {
+        useAiAccountChip(api, {
           machine,
           model: 'org:openai/gpt-5',
           account: 'work',
-          plans: [codex, copilot],
+          connections: [codex, copilot],
           organization: 'lab',
           claudeReady: true,
         }),
@@ -493,16 +493,16 @@ describe('usePlanChip', () => {
     expect(calls).toEqual([])
   })
 
-  it('opens without a machine for a Codex or Copilot plan, not for a Claude Code account', () => {
+  it('opens without a machine for a Codex or Copilot connection, not for a Claude Code account', () => {
     const { api } = platform()
-    const available = (model: string, plans: PersonalPlan[]) =>
+    const available = (model: string, connections: AiConnection[]) =>
       renderHook(
         () =>
-          usePlanChip(api, {
+          useAiAccountChip(api, {
             machine: '',
             model,
             account: undefined,
-            plans,
+            connections,
             organization: 'lab',
             claudeReady: false,
           }),
@@ -516,15 +516,15 @@ describe('usePlanChip', () => {
 type PanelProps = {
   model: string
   account?: string
-  plans?: PersonalPlan[]
+  connections?: AiConnection[]
   installed?: boolean
   waitingAtLimit?: boolean
   session?: string
 }
 
-function renderPlans(props: PanelProps) {
+function renderPanel(props: PanelProps) {
   const machineApi = platform()
-  const pickPlan = vi.fn()
+  const switchAccount = vi.fn()
   const remember = vi.fn()
   const onChange = vi.fn()
   const onClose = vi.fn()
@@ -532,12 +532,12 @@ function renderPlans(props: PanelProps) {
     ({
       model,
       account,
-      plans = [codex, copilot],
+      connections = [codex, copilot],
       installed = true,
       waitingAtLimit,
       session,
     }: PanelProps) =>
-      usePlansPanel(
+      useAiAccountsPanel(
         machineApi.api,
         {
           machine,
@@ -550,40 +550,40 @@ function renderPlans(props: PanelProps) {
           account: { value: account, onChange },
           onClose,
         },
-        { plans, model, disabled: false, pickPlan, remember }
+        { connections, model, disabled: false, switchAccount, remember }
       ),
     { wrapper: wrapperIn(), initialProps: props }
   )
-  return { ...machineApi, ...hook, pickPlan, remember, onChange, onClose }
+  return { ...machineApi, ...hook, switchAccount, remember, onChange, onClose }
 }
 
-describe('usePlansPanel', () => {
-  it("lists the reader's plans, then the machine's Claude Code accounts, and switches to a plan at once", async () => {
-    const { result, pickPlan, remember, onChange, onClose } = renderPlans({
+describe('useAiAccountsPanel', () => {
+  it("lists the reader's connections, then the machine's Claude Code accounts, and switches to a connection at once", async () => {
+    const { result, switchAccount, remember, onChange, onClose } = renderPanel({
       model: 'claude-code/sonnet',
       account: 'work',
     })
     await waitFor(() => expect(result.current.choices).toHaveLength(4))
     expect(result.current.choices).toEqual([
-      { kind: 'provider', plan: codex },
-      { kind: 'provider', plan: copilot },
+      { kind: 'connection', connection: codex },
+      { kind: 'connection', connection: copilot },
       { kind: 'claude', account: expect.objectContaining({ name: 'default' }) },
       { kind: 'claude', account: expect.objectContaining({ name: 'work' }) },
     ])
     expect(result.current.selectedIndex).toBe(3)
-    expect(result.current.title).toBe('Personal plans')
+    expect(result.current.title).toBe('AI accounts')
     expect(result.current.accountsLabel).toBe('Claude Code on My computer')
     expect(result.current.addLabel).toBe('Add Claude Code account')
     const [home] = result.current.choices
     act(() => result.current.choose(home!))
-    expect(pickPlan).toHaveBeenCalledExactlyOnceWith(codex.model)
+    expect(switchAccount).toHaveBeenCalledExactlyOnceWith(codex.model)
     expect(remember).toHaveBeenCalledExactlyOnceWith(codex.model, null)
     expect(onClose).toHaveBeenCalledOnce()
     expect(onChange).not.toHaveBeenCalled()
   })
 
   it('switches a Claude Code account alone while a Claude Code model runs', async () => {
-    const { result, pickPlan, onChange, onClose } = renderPlans({
+    const { result, switchAccount, onChange, onClose } = renderPanel({
       model: 'claude-code/sonnet',
       account: 'work',
     })
@@ -591,19 +591,25 @@ describe('usePlansPanel', () => {
     act(() => result.current.choose(result.current.choices[2]!))
     expect(onChange).toHaveBeenCalledExactlyOnceWith('default')
     expect(onClose).toHaveBeenCalledOnce()
-    expect(pickPlan).not.toHaveBeenCalled()
+    expect(switchAccount).not.toHaveBeenCalled()
   })
 
   it("picks one of a Claude Code account's models when switching to it from another provider", async () => {
-    const { result, calls, pickPlan, remember, onChange, onClose } =
-      renderPlans({ model: codex.model, plans: [{ ...codex, selected: true }] })
+    const { result, calls, switchAccount, remember, onChange, onClose } =
+      renderPanel({
+        model: codex.model,
+        connections: [{ ...codex, selected: true }],
+      })
     await waitFor(() => expect(result.current.choices).toHaveLength(3))
     expect(result.current.selectedIndex).toBe(0)
     act(() => result.current.choose(result.current.choices[2]!))
     expect(result.current.notice).toBe('Loading Claude models…')
     expect(result.current.isDisabled(result.current.choices[0]!)).toBe(true)
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
-    expect(pickPlan).toHaveBeenCalledExactlyOnceWith('claude-code/opus', 'work')
+    expect(switchAccount).toHaveBeenCalledExactlyOnceWith(
+      'claude-code/opus',
+      'work'
+    )
     expect(remember).toHaveBeenCalledExactlyOnceWith('claude-code/opus', null)
     expect(onChange).not.toHaveBeenCalled()
     expect(calls).toContainEqual(
@@ -614,25 +620,25 @@ describe('usePlansPanel', () => {
     )
   })
 
-  it("offers only the reader's plans where Claude Code doesn't run, and says when there are none", async () => {
-    const { result, rerender, calls } = renderPlans({
+  it("offers only the reader's connections where Claude Code doesn't run, and says when there are none", async () => {
+    const { result, rerender, calls } = renderPanel({
       model: 'org:openai/gpt-5',
       installed: false,
     })
     expect(result.current.showsClaude).toBe(false)
     expect(result.current.choices.map(c => c.kind)).toEqual([
-      'provider',
-      'provider',
+      'connection',
+      'connection',
     ])
     expect(result.current.empty).toBe(false)
-    rerender({ model: 'org:openai/gpt-5', installed: false, plans: [] })
+    rerender({ model: 'org:openai/gpt-5', installed: false, connections: [] })
     expect(result.current.empty).toBe(true)
     await act(() => Promise.resolve())
     expect(calls).toEqual([])
   })
 
-  it('offers to switch plans at a limit, taking Claude Code sessions along only from a Claude Code account', async () => {
-    const claude = renderPlans({
+  it('offers to switch connections at a limit, taking Claude Code sessions along only from a Claude Code account', async () => {
+    const claude = renderPanel({
       model: 'claude-code/sonnet',
       account: 'work',
       waitingAtLimit: true,
@@ -643,19 +649,19 @@ describe('usePlansPanel', () => {
         'Also move 1 other session on work'
       )
     )
-    expect(claude.result.current.title).toBe('Switch plan')
+    expect(claude.result.current.title).toBe('Switch account')
     cleanup()
-    const codexAtLimit = renderPlans({
+    const codexAtLimit = renderPanel({
       model: codex.model,
       account: 'work',
-      plans: [{ ...codex, selected: true }],
+      connections: [{ ...codex, selected: true }],
       waitingAtLimit: true,
       session: sessionId,
     })
     await waitFor(() =>
       expect(codexAtLimit.result.current.choices).toHaveLength(3)
     )
-    expect(codexAtLimit.result.current.title).toBe('Switch plan')
+    expect(codexAtLimit.result.current.title).toBe('Switch account')
     expect(codexAtLimit.result.current.accounts.moveOthersLabel).toBeNull()
   })
 })

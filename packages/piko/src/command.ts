@@ -70,8 +70,12 @@ export function slashAction(
   return { kind: 'message' }
 }
 
-const plansCommand = 'plans'
-export const plansCommands = [plansCommand, 'claude-code', 'claude-code use']
+const accountsCommand = 'accounts'
+export const accountsCommands = [
+  accountsCommand,
+  'claude-code',
+  'claude-code use',
+]
 
 export function folderCommands(
   options: PwCodePaletteOption[],
@@ -90,13 +94,13 @@ export function folderCommands(
     return options.map(c => (c.name === folder.name ? folder : c))
   }
   const commands = [...options]
-  commands.splice(options[0]?.name === plansCommand ? 1 : 0, 0, folder)
+  commands.splice(options[0]?.name === accountsCommand ? 1 : 0, 0, folder)
   return commands
 }
 
 export function paletteOptions(
   palette: PwCodePalette | null,
-  plansDescription?: string,
+  accountsDescription?: string,
   archiveDescription?: string,
   branchDescription?: string
 ): PwCodePaletteOption[] {
@@ -106,7 +110,7 @@ export function paletteOptions(
   ]
     .filter(
       c =>
-        !plansCommands.includes(c.name) &&
+        !accountsCommands.includes(c.name) &&
         !(branchDescription && c.name === 'branch')
     )
     .map(c => ({
@@ -129,9 +133,9 @@ export function paletteOptions(
       })
     }
   }
-  return plansDescription === undefined
+  return accountsDescription === undefined
     ? commands
-    : [{ name: plansCommand, description: plansDescription }, ...commands]
+    : [{ name: accountsCommand, description: accountsDescription }, ...commands]
 }
 
 // The daemon's usage is the whole invocation, such as `/goal [condition|pause]`.

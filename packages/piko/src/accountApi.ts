@@ -61,9 +61,9 @@ const PREFERENCES_INIT = {}
 
 const USAGE_POLL_MS = 60_000
 
-/** How long until a plan's usage is read again. A provider that reports it only
+/** How long until a connection's usage is read again. A provider that reports it only
  *  on responses says when it last did: the platform repeats that for five
- *  minutes, then spends a one-token request of the plan to ask again, so a plan
+ *  minutes, then spends one of its requests, for one token, to ask again, so one
  *  nothing is using is asked only every fifteen. */
 function usagePollMs(usage: Schemas['AIProviderUsage'] | undefined): number {
   const observedAt = usage?.observedAt
@@ -95,7 +95,7 @@ export function accountApi(
     }
   }
 
-  function usePersonalPlanUsage(
+  function useAiConnectionUsage(
     owner: string,
     name: string,
     enabled: boolean,
@@ -349,7 +349,7 @@ export function accountApi(
 
   return {
     usePlatformModels,
-    usePersonalPlanUsage,
+    useAiConnectionUsage,
     useAllocations,
     usePwCodeEnabled,
     usePreference,

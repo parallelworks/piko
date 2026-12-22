@@ -42,7 +42,7 @@ export interface PwCodeSessionSettings {
   allocation: BoundSetting
   account: BoundSetting
   /** One patch so a turn waiting on a limit resumes on the chosen account. */
-  pickPlan: (model: string, claudeAccount?: string) => void
+  switchAccount: (model: string, claudeAccount?: string) => void
   setMode: (mode: PermissionMode) => void
   saving: boolean
 }
@@ -167,7 +167,7 @@ export function settingsApi(
     const shownAllocation = pick?.allocation ?? allocation
     const disabled = !live || locked || saving
 
-    const pickPlan = useLatest((next: string, account?: string) => {
+    const switchAccount = useLatest((next: string, account?: string) => {
       if (disabled) {
         return
       }
@@ -183,16 +183,16 @@ export function settingsApi(
           }) ||
           ''
         : ''
-      const plan = {
+      const change = {
         model: next,
         ...(account !== undefined && { claudeAccount: account }),
         ...((nextAllocation || !bills) && { allocation: nextAllocation }),
       }
-      pickNext(plan)
-      void patch(plan)
+      pickNext(change)
+      void patch(change)
     })
     const modelSetting = useBoundSetting(shownModel, disabled, next =>
-      pickPlan(next)
+      switchAccount(next)
     )
     const allocationSetting = useBoundSetting(
       shownAllocation,
@@ -265,7 +265,7 @@ export function settingsApi(
       effort: effortSetting,
       allocation: allocationSetting,
       account: accountSetting,
-      pickPlan,
+      switchAccount,
       setMode,
       saving,
     }

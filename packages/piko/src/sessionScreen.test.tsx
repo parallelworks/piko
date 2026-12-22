@@ -365,7 +365,7 @@ function openScreen(
   host: ReturnType<typeof hostApi>,
   model?: string,
   resume?: () => Promise<unknown>,
-  hasPersonalPlans?: boolean
+  hasAiConnections?: boolean
 ) {
   FakeSocket.all = []
   const { api } = host
@@ -425,7 +425,7 @@ function openScreen(
           : settings,
         images: [],
         describeError,
-        hasPersonalPlans,
+        hasAiConnections,
       })
       return {
         ...screen,
@@ -544,26 +544,26 @@ describe('usePwCodeSessionScreen', () => {
     listed.resolve({ body: { machines: [machine()], sessions: [] } })
   })
 
-  it('offers plans before archive and opens them locally even without Claude Code', async () => {
+  it('offers AI accounts before archive and opens them locally even without Claude Code', async () => {
     const host = hostApi()
     const screen = openScreen(host)
     await waitFor(() => expect(screen.current.statusText).not.toBe(''))
     expect(screen.current.claude.available).toBe(false)
     expect(screen.current.commands[0]).toEqual({
-      name: 'plans',
-      description: en.plans.command,
+      name: 'accounts',
+      description: en.aiAccounts.command,
     })
     act(() => screen.current.openPalette())
     await waitFor(() =>
       expect(screen.current.commands.map(c => c.name)).toEqual([
-        'plans',
+        'accounts',
         'archive',
         'status',
         'clear',
       ])
     )
     await act(async () => {
-      await screen.current.send('/plans')
+      await screen.current.send('/accounts')
     })
     expect(screen.current.panel).toBe('claude')
   })
@@ -578,7 +578,7 @@ describe('usePwCodeSessionScreen', () => {
     await act(async () => screen.current.openPalette())
     expect(reads(host, '/api/code/machines/m1/sessions/s1/palette')).toBe(0)
     expect(screen.current.commands.map(c => c.name)).toEqual([
-      'plans',
+      'accounts',
       'archive',
     ])
   })
@@ -875,9 +875,9 @@ describe('usePwCodeSessionScreen', () => {
     ['gpt-5', true, true],
     ['gpt-5', undefined, false],
   ] as const)(
-    'offers switching at a usage limit for %s with hasPersonalPlans=%s: %s',
-    async (model, hasPersonalPlans, offersAccounts) => {
-      const screen = openScreen(hostApi(), model, undefined, hasPersonalPlans)
+    'offers switching at a usage limit for %s with hasAiConnections=%s: %s',
+    async (model, hasAiConnections, offersAccounts) => {
+      const screen = openScreen(hostApi(), model, undefined, hasAiConnections)
       await waitFor(() => expect(feedSockets().length).toBeGreaterThan(0))
       act(() => lastSocket().open())
       frames(

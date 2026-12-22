@@ -178,7 +178,7 @@ describe('sessionLinkNotice', () => {
 })
 
 describe('startCommands', () => {
-  const plans = { name: 'plans', description: 'plans.command' }
+  const accounts = { name: 'accounts', description: 'aiAccounts.command' }
   const palette = {
     commands: [
       { name: 'review', description: 'Review a change', usage: '/review' },
@@ -193,7 +193,7 @@ describe('startCommands', () => {
     }
     for (const source of [null, withFolder]) {
       expect(startCommands(source, machine(), t, true)).toEqual([
-        plans,
+        accounts,
         {
           name: 'add-dir',
           description: 'start.addFolderCommand',
@@ -203,7 +203,7 @@ describe('startCommands', () => {
     }
   })
 
-  it('leads with plans and omits archive whether or not Claude Code runs', () => {
+  it('leads with AI accounts and omits archive whether or not Claude Code runs', () => {
     for (const on of [
       machine({ claudeInstalled: true, claudeCodeAllowed: true }),
       machine({ claudeInstalled: true, claudeCodeAllowed: false }),
@@ -211,12 +211,12 @@ describe('startCommands', () => {
       undefined,
     ]) {
       expect(startCommands(palette, on, t)).toEqual([
-        plans,
+        accounts,
         { name: 'review', description: 'Review a change', usage: '/review' },
         { name: 'mcp__docs__search', description: 'Search' },
       ])
     }
-    expect(startCommands(null, undefined, t)).toEqual([plans])
+    expect(startCommands(null, undefined, t)).toEqual([accounts])
   })
 })
 

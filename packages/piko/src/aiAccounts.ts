@@ -10,7 +10,7 @@ import { providerIssueOf } from './modelPicker'
 import { isClaudeModel } from './models'
 import { limitItems, useClaudeAccountUsage, useUsageReset } from './usageLimits'
 
-type PlanModel = Pick<
+type ConnectionModel = Pick<
   Schemas['ModelEntry'],
   | 'id'
   | 'provider'
@@ -36,7 +36,7 @@ export const CLAUDE_CODE = 'Claude Code'
 
 /** A connection of the reader's own whose provider reports usage, such as a
  *  Codex or GitHub Copilot subscription. */
-export interface PersonalPlan {
+export interface AiConnection {
   owner: string
   /** The connection's name in the platform's routes. */
   name: string
@@ -46,16 +46,16 @@ export interface PersonalPlan {
   displayName: string
   /** The connection's name, led by the product's where it leaves that out. */
   title: string
-  /** The model a switch to the plan picks. */
+  /** The model a switch to the connection picks. */
   model: string
   modelName: string
-  /** The session runs on this plan. */
+  /** The session runs on this connection. */
   selected: boolean
   /** Why the connection can't serve its models, such as `unauthorized`. */
   issue: string | undefined
 }
 
-function planTitle(kind: string, displayName: string): string {
+function connectionTitle(kind: string, displayName: string): string {
   const product = PRODUCTS[kind] ?? ''
   return displayName.toLowerCase().includes(product.toLowerCase())
     ? displayName
@@ -64,16 +64,15 @@ function planTitle(kind: string, displayName: string): string {
 
 const modelSuffix = (id: string) => id.slice(id.indexOf('/') + 1)
 
-/** The reader's own connections that report usage, one plan for each. Each
- *  picks the session's model when it runs on that plan, else a model of the
- *  same name, so a switch keeps the model where it can, else the first offered. */
-export function personalPlans(
-  models: readonly PlanModel[],
+/** The reader's own connections that report usage. Each picks the session's
+ *  model when it runs on that connection, else a model of the same name, so a switch keeps the model where it can, else the first offered. */
+export function aiConnections(
+  models: readonly ConnectionModel[],
   reader: string,
   current: string | null | undefined,
   issues: readonly ProviderIssue[] = []
-): PersonalPlan[] {
-  const plans = new Map<string, PersonalPlan>()
+): AiConnection[] {
+  const connections = new Map<string, AiConnection>()
   for (const m of models) {
     const { provider_name: name, provider_type: kind = '' } = m
     if (
@@ -85,7 +84,7 @@ export function personalPlans(
     ) {
       continue
     }
-    const previous = plans.get(name)
+    const previous = connections.get(name)
     const keeps =
       !!current &&
       (m.id === current || modelSuffix(m.id) === modelSuffix(current))
@@ -93,12 +92,12 @@ export function personalPlans(
       continue
     }
     const displayName = m.provider || name
-    plans.set(name, {
+    connections.set(name, {
       owner: reader,
       name,
       kind,
       displayName,
-      title: planTitle(kind, displayName),
+      title: connectionTitle(kind, displayName),
       model: m.id,
       // The platform's name for a model repeats the connection's.
       modelName: modelSuffix(m.id),
@@ -106,11 +105,11 @@ export function personalPlans(
       issue: providerIssueOf(issues, m)?.status,
     })
   }
-  return [...plans.values()]
+  return [...connections.values()]
 }
 
-/** One of a plan's usage limits, as a row or the composer's chip shows it. */
-export interface PwCodePlanLimit {
+/** One of an account's usage limits, as a row or the composer's chip shows it. */
+export interface PwCodeAiAccountLimit {
   id: string
   /** Its name, such as "5-hour limit". */
   label: string
@@ -124,19 +123,21 @@ export interface PwCodePlanLimit {
   resetTitle: string | null
 }
 
-export interface PwCodePlanUsage {
+export interface PwCodeAiAccountUsage {
   /** Shown in place of the limits: loading, failed, signed out or none reported. */
   status: string | null
-  limits: PwCodePlanLimit[]
+  limits: PwCodeAiAccountLimit[]
   /** The limit nearest running out, of those that last an hour or more: a
    *  shorter one fills and clears while a turn runs. */
-  highest: PwCodePlanLimit | null
+  highest: PwCodeAiAccountLimit | null
   /** The provider's name for the subscription, such as plus. */
   tier: string | null
 }
 
-function highestOf(limits: PwCodePlanLimit[]): PwCodePlanLimit | null {
-  let highest: PwCodePlanLimit | null = null
+function highestOf(
+  limits: PwCodeAiAccountLimit[]
+): PwCodeAiAccountLimit | null {
+  let highest: PwCodeAiAccountLimit | null = null
   for (const limit of limits) {
     if (limit.used !== null && limit.used > (highest?.used ?? -1)) {
       highest = limit
@@ -145,12 +146,12 @@ function highestOf(limits: PwCodePlanLimit[]): PwCodePlanLimit | null {
   return highest ?? limits.find(l => l.reading) ?? null
 }
 
-function planUsage(
+function accountUsage(
   status: string | null,
-  limits: PwCodePlanLimit[],
+  limits: PwCodeAiAccountLimit[],
   tier: string | null = null,
   lasting = limits
-): PwCodePlanUsage {
+): PwCodeAiAccountUsage {
   return {
     status,
     limits: status ? [] : limits,
@@ -159,11 +160,11 @@ function planUsage(
   }
 }
 
-/** A Claude Code account's usage, worded as any other plan's. */
-export function useClaudePlanLimits(
+/** A Claude Code account's usage, worded as a connection's is. */
+export function useClaudeAccountLimits(
   account: ClaudeAccount,
   loaded: boolean
-): PwCodePlanUsage {
+): PwCodeAiAccountUsage {
   const t = usePwCodeTranslations('agents')
   const format = useFormatter()
   const usage = useClaudeAccountUsage(account, loaded)
@@ -190,17 +191,17 @@ export function useClaudePlanLimits(
       resetTitle: limit.reset?.at ?? null,
     }
   })
-  return planUsage(usage.status, limits, account.plan || null)
+  return accountUsage(usage.status, limits, account.plan || null)
 }
 
 /** The usage of the Claude Code account a composer runs on, from the
  *  machine's accounts, which a minute's polling reads from the daemon's cache. */
-export function useClaudePlanUsage(
+function useMachineClaudeLimits(
   api: Pick<PwCodeApi, 'useClaudeAccounts'>,
   machine: string,
   account: string | null | undefined,
   enabled: boolean
-): PwCodePlanUsage & {
+): PwCodeAiAccountUsage & {
   /** The account's name, as the reader renamed it. */
   accountLabel: string
 } {
@@ -215,7 +216,7 @@ export function useClaudePlanUsage(
   const name = account || 'default'
   const found = catalog.accounts.find(a => a.name === name) ?? { name }
   return {
-    ...useClaudePlanLimits(found, catalog.loadedUsage),
+    ...useClaudeAccountLimits(found, catalog.loadedUsage),
     accountLabel: found.displayName || name,
   }
 }
@@ -225,7 +226,7 @@ function limitName(id: string): string {
   return name.charAt(0).toUpperCase() + name.slice(1)
 }
 
-/** Reads a plan's usage again each time `version` changes. */
+/** Reads a connection's usage again each time `version` changes. */
 function useRevalidate(version: number, revalidate: () => unknown) {
   const last = useRef(version)
   useEffect(() => {
@@ -260,31 +261,31 @@ function calendarReset(
 const isLasting = (limit: { windowMinutes?: number } | undefined) =>
   !limit?.windowMinutes || limit.windowMinutes >= 60
 
-/** A connected plan's usage, read again while shown and whenever `refresh`
+/** A connection's usage, read again while shown and whenever `refresh`
  *  changes. */
-export function useProviderPlanUsage(
-  api: Pick<PwCodeApi, 'usePersonalPlanUsage'>,
-  plan: PersonalPlan | undefined,
+export function useAiConnectionLimits(
+  api: Pick<PwCodeApi, 'useAiConnectionUsage'>,
+  connection: AiConnection | undefined,
   organization: string,
   refresh = 0
-): PwCodePlanUsage {
+): PwCodeAiAccountUsage {
   const t = usePwCodeTranslations('agents')
   const words = usePwCodeTranslations('agentTranscript')
   const format = useFormatter()
   const reset = useUsageReset()
-  const { data, error, isLoading, mutate } = api.usePersonalPlanUsage(
-    plan?.owner ?? '',
-    plan?.name ?? '',
-    !!plan && !plan.issue,
+  const { data, error, isLoading, mutate } = api.useAiConnectionUsage(
+    connection?.owner ?? '',
+    connection?.name ?? '',
+    !!connection && !connection.issue,
     organization
   )
   useRevalidate(refresh, mutate)
-  if (!plan) {
-    return planUsage(null, [])
+  if (!connection) {
+    return accountUsage(null, [])
   }
-  if (plan.issue) {
-    return planUsage(
-      plan.issue === 'unauthorized'
+  if (connection.issue) {
+    return accountUsage(
+      connection.issue === 'unauthorized'
         ? words('providerIssue.keyRejected')
         : words('providerIssue.unreachable'),
       []
@@ -297,7 +298,7 @@ export function useProviderPlanUsage(
     ),
     { t, format, reset }
   )
-  const limits = items.map((item, index): PwCodePlanLimit => {
+  const limits = items.map((item, index): PwCodeAiAccountLimit => {
     const { resetsAt: at, unit } = reported[index] ?? {}
     const when = reset(at)
     return {
@@ -311,7 +312,7 @@ export function useProviderPlanUsage(
         : item.label,
       reading: item.value,
       used: item.used,
-      ...(plan.kind === 'github-copilot'
+      ...(connection.kind === 'github-copilot'
         ? calendarReset(at, format, t)
         : {
             reset: when?.shortCountdown ?? null,
@@ -323,7 +324,7 @@ export function useProviderPlanUsage(
     error || !organization
       ? t('claude.usageUnavailable')
       : usageStatus(!isLoading && !!data, limits.length, t)
-  return planUsage(
+  return accountUsage(
     status,
     limits,
     data?.plan || null,
@@ -342,66 +343,66 @@ function usageStatus(
   return reported === 0 ? t('statusPanel.noneReported') : null
 }
 
-/** The chip under a composer that runs on a personal plan. */
-export interface PwCodePlanChip {
+/** The chip under a composer that runs on one of the reader's AI accounts. */
+export interface PwCodeAiAccountChip {
   /** On the chip: the account's name, or the one the reader gave the connection. */
   name: string
   /** How much of the limit nearest running out is used; null when unknown. */
   reading: string | null
   /** How near that limit is, for the chip's color. */
   tone: 'normal' | 'warning' | 'danger'
-  /** The chip's accessible name and tooltip: the plan, then that limit. */
+  /** The chip's accessible name and tooltip: the account, then that limit. */
   label: string
-  /** It can open the plans: a Claude Code account needs the machine it is on. */
+  /** It can open the accounts: a Claude Code account needs the machine it is on. */
   available: boolean
 }
 
-function chipTone(used: number | null): PwCodePlanChip['tone'] {
+function chipTone(used: number | null): PwCodeAiAccountChip['tone'] {
   if (used === null) {
     return 'normal'
   }
   return used >= 100 ? 'danger' : used >= 80 ? 'warning' : 'normal'
 }
 
-/** The composer's chip for the plan its model runs on: a Claude Code account
+/** The composer's chip for the account its model runs on: a Claude Code account
  *  or a connection of the reader's own. Null on any other model. */
-export function usePlanChip(
-  api: Pick<PwCodeApi, 'useClaudeAccounts' | 'usePersonalPlanUsage'>,
+export function useAiAccountChip(
+  api: Pick<PwCodeApi, 'useClaudeAccounts' | 'useAiConnectionUsage'>,
   {
     machine,
     model,
     account,
-    plans,
+    connections,
     organization,
     claudeReady,
   }: {
     machine: string
     model: string | null | undefined
     account: string | null | undefined
-    plans: readonly PersonalPlan[]
+    connections: readonly AiConnection[]
     organization: string
     /** Claude Code runs on the machine, so its accounts can be read. */
     claudeReady: boolean
   }
-): PwCodePlanChip | null {
+): PwCodeAiAccountChip | null {
   const t = usePwCodeTranslations('agents')
   const claude = isClaudeModel(model)
-  const plan = claude ? undefined : plans.find(p => p.selected)
-  const claudeUsage = useClaudePlanUsage(
+  const connection = claude ? undefined : connections.find(c => c.selected)
+  const claudeUsage = useMachineClaudeLimits(
     api,
     machine,
     account,
     claude && claudeReady
   )
-  const providerUsage = useProviderPlanUsage(api, plan, organization)
-  if (!claude && !plan) {
+  const connectionUsage = useAiConnectionLimits(api, connection, organization)
+  if (!claude && !connection) {
     return null
   }
-  const name = plan ? plan.displayName : claudeUsage.accountLabel
-  const title = plan
-    ? plan.title
-    : t('plans.plan', { provider: CLAUDE_CODE, name })
-  const { highest } = plan ? providerUsage : claudeUsage
+  const name = connection ? connection.displayName : claudeUsage.accountLabel
+  const title = connection
+    ? connection.title
+    : t('aiAccounts.account', { provider: CLAUDE_CODE, name })
+  const { highest } = connection ? connectionUsage : claudeUsage
   const usage = highest
     ? [highest.label, highest.reading, highest.reset]
         .filter(Boolean)
@@ -411,7 +412,7 @@ export function usePlanChip(
     name,
     reading: highest?.reading || null,
     tone: chipTone(highest?.used ?? null),
-    label: usage ? t('plans.chip', { plan: title, usage }) : title,
-    available: !!plan || !!machine,
+    label: usage ? t('aiAccounts.chip', { account: title, usage }) : title,
+    available: !!connection || !!machine,
   }
 }

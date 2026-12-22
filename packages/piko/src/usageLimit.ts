@@ -5,7 +5,7 @@ export interface UsageLimitWait {
   /** That the turn waits for the limit to reset, and when once that is known. */
   waiting: string
   retryNow: string
-  /** Opens the choice of personal plans or Claude Code accounts. */
+  /** Opens the choice of AI accounts. */
   switchAccount: string
 }
 
@@ -20,6 +20,6 @@ export function useUsageLimitWait(
       ? t('detail.waitingForUsageLimitUntil', { time: resumeTime(resumeAt) })
       : t('detail.waitingForUsageLimit'),
     retryNow: t('detail.retryNow'),
-    switchAccount: t('plans.switch'),
+    switchAccount: t('aiAccounts.switch'),
   }
 }

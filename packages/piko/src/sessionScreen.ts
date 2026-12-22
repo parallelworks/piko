@@ -244,7 +244,7 @@ export type PwCodeSessionActivity =
   | {
       kind: 'usageLimit'
       resumeAt: string | null | undefined
-      /** The reader can switch personal plans or Claude Code accounts. */
+      /** The reader can switch to another AI account. */
       offersAccounts: boolean
     }
   | {
@@ -286,7 +286,7 @@ export function sessionActivity(
     transcript,
     liveState,
     claudeModel,
-    hasPersonalPlans,
+    hasAiConnections,
   }: {
     composer: Pick<
       PwCodeComposer,
@@ -296,7 +296,7 @@ export function sessionActivity(
     transcript: TranscriptState | null
     liveState: PwCodeSessionState | null
     claudeModel: boolean
-    hasPersonalPlans?: boolean | undefined
+    hasAiConnections?: boolean | undefined
   },
   t: Translate,
   tTranscript: PwCodeTranslator<'agentTranscript'>
@@ -319,7 +319,7 @@ export function sessionActivity(
     return {
       kind: 'usageLimit',
       resumeAt: transcript.usageLimitResumeAt,
-      offersAccounts: hasPersonalPlans || claudeModel,
+      offersAccounts: hasAiConnections || claudeModel,
     }
   }
   const reviewing = reviewingCount(transcript)
@@ -455,10 +455,10 @@ export function usePwCodeSessionScreen({
   images,
   describeError,
   directoryPicker = false,
-  hasPersonalPlans = false,
+  hasAiConnections = false,
 }: {
   directoryPicker?: boolean
-  hasPersonalPlans?: boolean | undefined
+  hasAiConnections?: boolean | undefined
   conversation: PwCodeConversation
   composer: PwCodeComposer
   /** The session, as `api.useSessionDetail` reads it. */
@@ -493,7 +493,7 @@ export function usePwCodeSessionScreen({
   const known = detail ?? read.preview ?? conversation.session
   const commands = paletteOptions(
     composer.palette,
-    t('plans.command'),
+    t('aiAccounts.command'),
     t('detail.archiveCommand'),
     composer.branch?.enabled ? t('detail.branchCommand') : undefined
   )
@@ -564,7 +564,7 @@ export function usePwCodeSessionScreen({
       transcript,
       liveState,
       claudeModel: isClaudeModel(settings.model.value),
-      hasPersonalPlans,
+      hasAiConnections,
     },
     t,
     tTranscript

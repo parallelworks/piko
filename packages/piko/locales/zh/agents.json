@@ -668,16 +668,16 @@
     "keyDown": "下箭头",
     "keyEnter": "Return"
   },
-  "plans": {
-    "title": "个人套餐",
-    "command": "查看用量并切换个人 AI 套餐",
-    "switch": "切换套餐",
-    "close": "关闭个人套餐",
+  "aiAccounts": {
+    "title": "AI 账户",
+    "command": "查看用量并切换 AI 账户",
+    "switch": "切换账户",
+    "close": "关闭 AI 账户",
     "add": "添加 {provider} 账户",
-    "empty": "未找到个人套餐。请在 AI 提供商中连接可报告用量的套餐，或在此主机上登录账户。",
+    "empty": "未找到 AI 账户。请在 AI 提供商中连接可报告用量的账户，或在此主机上登录账户。",
     "noModels": "此账户没有可用的模型。",
-    "plan": "{provider} · {name}",
-    "chip": "{plan}：{usage}",
+    "account": "{provider} · {name}",
+    "chip": "{account}：{usage}",
     "providers": "我的 AI 提供商",
     "onHost": "{host} 上的 {provider}",
     "limits": "用量限制"

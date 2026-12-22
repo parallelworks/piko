@@ -415,7 +415,7 @@ export interface PwCodeStartModel {
   account: string | undefined
   /** The account picked on this visit, rather than one remembered. */
   pickedAccount: string | undefined
-  pickPlan: (model: string, claudeAccount?: string) => void
+  switchAccount: (model: string, claudeAccount?: string) => void
   pickModel: (model: string) => void
   pickAllocation: (allocation: string) => void
   /** Picks the account and remembers it for the machine. */
@@ -508,7 +508,7 @@ export function useStartModel(
       : null,
     account,
     pickedAccount: choice?.account,
-    pickPlan: (model, account) =>
+    switchAccount: (model, account) =>
       pick(account === undefined ? { model } : { model, account }),
     pickModel: model => pick({ model }),
     pickAllocation: allocation => pick({ allocation }),

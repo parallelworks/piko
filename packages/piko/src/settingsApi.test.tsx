@@ -308,7 +308,7 @@ describe('useSessionSettings', () => {
     )
   })
 
-  it('switches plans in one patch and remembers the account only once accepted', async () => {
+  it('switches model and account in one patch and remembers the account only once accepted', async () => {
     const turns = heldAnswers()
     const { render, bodies, onAccountSaved } = setup(turns.answer)
     const { result } = render({
@@ -317,12 +317,12 @@ describe('useSessionSettings', () => {
       claudeAccount: 'default',
       live: true,
     })
-    const { pickPlan } = result.current
-    act(() => pickPlan('claude-code/opus', 'work'))
+    const { switchAccount } = result.current
+    act(() => switchAccount('claude-code/opus', 'work'))
     expect(result.current.model.value).toBe('claude-code/opus')
     expect(result.current.account.value).toBe('work')
     expect(result.current.allocation.value).toBe('')
-    act(() => pickPlan('claude-code/sonnet', 'other'))
+    act(() => switchAccount('claude-code/sonnet', 'other'))
     await waitFor(() => expect(turns.held).toHaveLength(1))
     expect(onAccountSaved).not.toHaveBeenCalled()
     await act(async () => turns.release({}))
@@ -332,7 +332,7 @@ describe('useSessionSettings', () => {
     ])
   })
 
-  it('takes back the whole plan if the account is refused', async () => {
+  it('takes back the whole switch if the account is refused', async () => {
     const { render, onError, onAccountSaved } = setup(() => ({
       status: 409,
       body: { code: 'claude_sign_in_required' },
@@ -343,7 +343,7 @@ describe('useSessionSettings', () => {
       claudeAccount: 'default',
       live: true,
     })
-    act(() => result.current.pickPlan('claude-code/opus', 'work'))
+    act(() => result.current.switchAccount('claude-code/opus', 'work'))
     await waitFor(() => expect(onError).toHaveBeenCalledOnce())
     expect(onAccountSaved).not.toHaveBeenCalled()
     expect(result.current.model.value).toBe(ORG)
@@ -359,7 +359,7 @@ describe('useSessionSettings', () => {
       claudeAccount: 'work',
       live: true,
     })
-    act(() => result.current.pickPlan('carol:openai/gpt'))
+    act(() => result.current.switchAccount('carol:openai/gpt'))
     await waitFor(() => expect(result.current.saving).toBe(false))
     expect(result.current.account.value).toBe('work')
     expect(result.current.allocation.value).toBe('')
@@ -483,11 +483,11 @@ describe('useSessionSettings', () => {
     })
     expect(result.current.model.disabled).toBe(true)
     expect(result.current.effort.disabled).toBe(true)
-    await act(() => result.current.pickPlan('claude-code/opus', 'work'))
+    await act(() => result.current.switchAccount('claude-code/opus', 'work'))
     rerender({ model: ORG, allocation: undefined, live: true, locked: true })
     expect(result.current.allocation.disabled).toBe(true)
     expect(result.current.account.disabled).toBe(true)
-    await act(() => result.current.pickPlan('claude-code/opus', 'work'))
+    await act(() => result.current.switchAccount('claude-code/opus', 'work'))
     expect(bodies()).toEqual([])
   })
 

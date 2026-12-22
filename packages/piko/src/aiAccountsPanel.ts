@@ -8,34 +8,34 @@ import {
 import type { PwCodeApi } from './createPwCodeApi'
 import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
 import { isClaudeModel } from './models'
-import { CLAUDE_CODE, type PersonalPlan } from './personalPlans'
+import { CLAUDE_CODE, type AiConnection } from './aiAccounts'
 
-export type PwCodePlanChoice =
-  | { kind: 'provider'; plan: PersonalPlan }
+export type PwCodeAiAccountChoice =
+  | { kind: 'connection'; connection: AiConnection }
   | { kind: 'claude'; account: ClaudeAccount }
 
-export interface PwCodePlanSelection {
-  plans: readonly PersonalPlan[]
+export interface PwCodeAiAccountSelection {
+  connections: readonly AiConnection[]
   model: string | null | undefined
   /** The model can't change now, such as while settings save. */
   disabled: boolean
   /** Switches the model, and the Claude Code account with it, at once. */
-  pickPlan: (model: string, claudeAccount?: string) => void
+  switchAccount: (model: string, claudeAccount?: string) => void
   /** Remembers a model picked, as the model picker does. */
   remember: (model: string, allocation: null) => void
 }
 
-export interface PwCodePlansPanel {
+export interface PwCodeAiAccountsPanel {
   /** The Claude Code accounts' own steps: signing in, adding and removing. */
   accounts: ClaudeAccountPanelState
-  /** The plans the list offers: the reader's connections, then the machine's Claude Code accounts. */
-  choices: PwCodePlanChoice[]
+  /** The accounts the list offers: the reader's connections, then the machine's Claude Code accounts. */
+  choices: PwCodeAiAccountChoice[]
   /** The Claude Code accounts are listed. */
   showsClaude: boolean
-  isSelected: (choice: PwCodePlanChoice) => boolean
-  isDisabled: (choice: PwCodePlanChoice) => boolean
-  /** Switches to a plan; an account that must sign in first opens its sign-in. */
-  choose: (choice: PwCodePlanChoice) => void
+  isSelected: (choice: PwCodeAiAccountChoice) => boolean
+  isDisabled: (choice: PwCodeAiAccountChoice) => boolean
+  /** Switches to an account; one that must sign in first opens its sign-in. */
+  choose: (choice: PwCodeAiAccountChoice) => void
   selectedIndex: number
   firstEnabledIndex: number
   title: string
@@ -48,9 +48,9 @@ export interface PwCodePlansPanel {
   error: unknown
   /** Said while a switch to Claude Code reads its models, or why none came. */
   notice: string | null
-  /** Neither a plan nor a Claude Code account is there to offer. */
+  /** Neither a connection nor a Claude Code account is there to offer. */
   empty: boolean
-  /** Changes whenever the reader refreshes, so each plan's usage reads again. */
+  /** Changes whenever the reader refreshes, so each connection's usage reads again. */
   refreshVersion: number
   refreshing: boolean
   refresh: () => void
@@ -64,10 +64,10 @@ function useClaudeSwitch(
     machine,
     sessionId,
     allowed,
-    pickPlan,
+    switchAccount,
     remember,
     onClose,
-  }: Pick<PwCodePlanSelection, 'pickPlan' | 'remember'> & {
+  }: Pick<PwCodeAiAccountSelection, 'switchAccount' | 'remember'> & {
     machine: string
     sessionId: string | undefined
     allowed: boolean
@@ -103,11 +103,11 @@ function useClaudeSwitch(
       setFailure(
         catalog.error
           ? { error: catalog.error }
-          : { message: t('plans.noModels') }
+          : { message: t('aiAccounts.noModels') }
       )
       return
     }
-    pickPlan(next.id, target)
+    switchAccount(next.id, target)
     remember(next.id, null)
     onClose()
   }, [
@@ -116,7 +116,7 @@ function useClaudeSwitch(
     catalog.data,
     catalog.error,
     target,
-    pickPlan,
+    switchAccount,
     remember,
     onClose,
     t,
@@ -133,17 +133,22 @@ function useClaudeSwitch(
 }
 
 const listTitle = (waitingAtLimit: boolean, t: PwCodeTranslator<'agents'>) =>
-  waitingAtLimit ? t('plans.switch') : t('plans.title')
+  waitingAtLimit ? t('aiAccounts.switch') : t('aiAccounts.title')
 
-/** The panel of personal plans: the reader's connections that report
- *  usage with the machine's Claude Code accounts, to compare their usage and switch.
+/** The panel of AI accounts: the reader's connections that report usage with the machine's Claude Code accounts, to compare their usage and switch.
  *  Picking a Claude Code account from another provider also picks one of its
  *  models, read for that account. */
-export function usePlansPanel(
+export function useAiAccountsPanel(
   api: ClaudeAccountCalls & Pick<PwCodeApi, 'useClaudeModels'>,
   options: Parameters<typeof useClaudeAccountPanel>[1],
-  { plans, model, disabled, pickPlan, remember }: PwCodePlanSelection
-): PwCodePlansPanel {
+  {
+    connections,
+    model,
+    disabled,
+    switchAccount,
+    remember,
+  }: PwCodeAiAccountSelection
+): PwCodeAiAccountsPanel {
   const t = usePwCodeTranslations('agents')
   const claude = isClaudeModel(model)
   const [refreshVersion, setRefreshVersion] = useState(0)
@@ -154,7 +159,7 @@ export function usePlansPanel(
     machine: options.machine,
     sessionId: options.sessionId,
     allowed: showsClaude && !disabled && !options.account.disabled,
-    pickPlan,
+    switchAccount,
     remember,
     onClose,
   })
@@ -166,8 +171,11 @@ export function usePlansPanel(
     waitingAtLimit: claude && options.waitingAtLimit,
     onSelect: claude ? undefined : claudeSwitch.start,
   })
-  const choices: PwCodePlanChoice[] = [
-    ...plans.map(plan => ({ kind: 'provider' as const, plan })),
+  const choices: PwCodeAiAccountChoice[] = [
+    ...connections.map(connection => ({
+      kind: 'connection' as const,
+      connection,
+    })),
     ...(showsClaude
       ? accounts.accounts.map(account => ({
           kind: 'claude' as const,
@@ -176,16 +184,16 @@ export function usePlansPanel(
       : []),
   ]
   const account = options.account.value || 'default'
-  const isSelected = (choice: PwCodePlanChoice) =>
-    choice.kind === 'provider'
-      ? choice.plan.selected
+  const isSelected = (choice: PwCodeAiAccountChoice) =>
+    choice.kind === 'connection'
+      ? choice.connection.selected
       : claude && choice.account.name === account
-  const isDisabled = (choice: PwCodePlanChoice) =>
-    choice.kind === 'provider'
-      ? disabled || switching || !!choice.plan.issue
+  const isDisabled = (choice: PwCodeAiAccountChoice) =>
+    choice.kind === 'connection'
+      ? disabled || switching || !!choice.connection.issue
       : accountDisabled || accounts.isDisabled(choice.account)
   const list = accounts.view.kind === 'list'
-  const choose = (choice: PwCodePlanChoice) => {
+  const choose = (choice: PwCodeAiAccountChoice) => {
     if (isDisabled(choice)) {
       return
     }
@@ -193,9 +201,9 @@ export function usePlansPanel(
       accounts.choose(choice.account)
       return
     }
-    if (!choice.plan.selected) {
-      pickPlan(choice.plan.model)
-      remember(choice.plan.model, null)
+    if (!choice.connection.selected) {
+      switchAccount(choice.connection.model)
+      remember(choice.connection.model, null)
     }
     onClose()
   }
@@ -209,16 +217,16 @@ export function usePlansPanel(
     selectedIndex: choices.findIndex(isSelected),
     firstEnabledIndex: choices.findIndex(c => !isDisabled(c)),
     title: list ? listTitle(!!options.waitingAtLimit, t) : accounts.title,
-    description: list ? t('plans.command') : accounts.description,
-    accountsLabel: t('plans.onHost', {
+    description: list ? t('aiAccounts.command') : accounts.description,
+    accountsLabel: t('aiAccounts.onHost', {
       provider: CLAUDE_CODE,
       host: options.machineName,
     }),
-    addLabel: t('plans.add', { provider: CLAUDE_CODE }),
+    addLabel: t('aiAccounts.add', { provider: CLAUDE_CODE }),
     error: failure?.error ?? accounts.error,
     notice: switching ? t('claude.loadingModels') : (failure?.message ?? null),
     empty:
-      plans.length === 0 &&
+      connections.length === 0 &&
       (!showsClaude || (!accounts.loading && accounts.accounts.length === 0)),
     refreshVersion,
     refreshing: accounts.refreshing,

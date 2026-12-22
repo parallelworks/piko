@@ -660,22 +660,21 @@ export {
   usePasteCards,
 } from './useComposerPastes'
 export {
-  type PersonalPlan,
-  type PwCodePlanChip,
-  type PwCodePlanLimit,
-  type PwCodePlanUsage,
-  personalPlans,
-  useClaudePlanLimits,
-  useClaudePlanUsage,
-  usePlanChip,
-  useProviderPlanUsage,
-} from './personalPlans'
+  type AiConnection,
+  type PwCodeAiAccountChip,
+  type PwCodeAiAccountLimit,
+  type PwCodeAiAccountUsage,
+  aiConnections,
+  useClaudeAccountLimits,
+  useAiAccountChip,
+  useAiConnectionLimits,
+} from './aiAccounts'
 export {
-  type PwCodePlanChoice,
-  type PwCodePlanSelection,
-  type PwCodePlansPanel,
-  usePlansPanel,
-} from './plansPanel'
+  type PwCodeAiAccountChoice,
+  type PwCodeAiAccountSelection,
+  type PwCodeAiAccountsPanel,
+  useAiAccountsPanel,
+} from './aiAccountsPanel'
 export {
   claudeAccountChip,
   claudeOnMachine,

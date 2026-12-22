@@ -20,7 +20,7 @@ describe('usePanelHost', () => {
   it.each([
     ['/model', 'models'],
     ['  /model  ', 'models'],
-    ['/plans', 'claude'],
+    ['/accounts', 'claude'],
     ['/claude-code', 'claude'],
     ['/claude-code use', 'claude'],
     ['/plan', null],
@@ -53,8 +53,8 @@ describe('usePanelHost', () => {
     expect(result.current.current).toBe(panel)
   })
 
-  it.each(['/plans', '/claude-code', '/claude-code use'])(
-    'opens personal plans locally on the start page for %s',
+  it.each(['/accounts', '/claude-code', '/claude-code use'])(
+    'opens AI accounts locally on the start page for %s',
     typed => {
       const { result } = renderHook(() => usePanelHost(start))
       act(() => {

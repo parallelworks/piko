@@ -668,16 +668,16 @@
     "keyDown": "Flecha abajo",
     "keyEnter": "Intro"
   },
-  "plans": {
-    "title": "Planes personales",
-    "command": "Consultar el uso y cambiar de plan personal de IA",
-    "switch": "Cambiar de plan",
-    "close": "Cerrar los planes personales",
+  "aiAccounts": {
+    "title": "Cuentas de IA",
+    "command": "Consultar el uso y cambiar de cuenta de IA",
+    "switch": "Cambiar de cuenta",
+    "close": "Cerrar las cuentas de IA",
     "add": "Añadir cuenta de {provider}",
-    "empty": "No se encontraron planes personales. Conecta un plan que informe su uso en Proveedores de IA, o inicia sesión en una cuenta en este host.",
+    "empty": "No se encontraron cuentas de IA. Conecta una que informe su uso en Proveedores de IA, o inicia sesión en una en este host.",
     "noModels": "Esta cuenta no tiene modelos disponibles.",
-    "plan": "{provider} · {name}",
-    "chip": "{plan}: {usage}",
+    "account": "{provider} · {name}",
+    "chip": "{account}: {usage}",
     "providers": "Tus proveedores de IA",
     "onHost": "{provider} en {host}",
     "limits": "Límites de uso"

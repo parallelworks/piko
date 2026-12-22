@@ -753,20 +753,20 @@ describe('useStartModel', () => {
       machine: claude,
       last: { model: gpt.id, allocation: 'research' },
     })
-    act(() => result.current.pickPlan('claude-code/opus', 'work'))
+    act(() => result.current.switchAccount('claude-code/opus', 'work'))
     expect(result.current).toMatchObject({
       model: 'claude-code/opus',
       account: 'work',
       pickedAccount: 'work',
       allocation: null,
     })
-    act(() => result.current.pickPlan('carol:openai/gpt'))
+    act(() => result.current.switchAccount('carol:openai/gpt'))
     expect(result.current).toMatchObject({
       model: 'carol:openai/gpt',
       account: 'work',
       allocation: null,
     })
-    act(() => result.current.pickPlan(gpt.id))
+    act(() => result.current.switchAccount(gpt.id))
     expect(result.current.allocation).toBe('research')
     expect(remember).toHaveBeenCalledExactlyOnceWith('work')
   })
