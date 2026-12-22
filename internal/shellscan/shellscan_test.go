@@ -414,10 +414,8 @@ func TestReadLongConfigIsBounded(t *testing.T) {
 	for i := 0; config.Len() < 4<<20; i++ {
 		fmt.Fprintf(&config, "[branch \"feature/%08d-xxxxxxxxxx\"]\n\tremote = origin\n\tmerge = refs/heads/feature/%08d\n", i, i)
 	}
-	config.WriteString("[core]\n\tworktree = " + wd + "/tree\n")
-	if err := os.WriteFile(filepath.Join(wd, "r", ".git", "config"), []byte(config.String()), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	short := "[core]\n\tworktree = " + wd + "/tree\n"
+	config.WriteString(short)
 	var calls strings.Builder
 	for i := range 200 {
 		if err := os.MkdirAll(filepath.Join(wd, "r", strconv.Itoa(i)), 0o755); err != nil {
@@ -426,8 +424,19 @@ func TestReadLongConfigIsBounded(t *testing.T) {
 		fmt.Fprintf(&calls, "git -C r/%d status; ", i)
 	}
 	var read Reading
-	alloc := allocated(func() { read = Read(calls.String(), wd, nil) })
-	// The calls take about 5 MiB, to which holding the config would add another 4, and the buffers of a reading for each call about 12.
+	readWith := func(config string) uint64 {
+		if err := os.WriteFile(filepath.Join(wd, "r", ".git", "config"), []byte(config), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return allocated(func() { read = Read(calls.String(), wd, nil) })
+	}
+	base := readWith(short)
+	alloc := readWith(config.String())
+	// Holding the config would add its 4 MiB to what the calls take with a short one, however long the temporary directory's path makes that.
+	if alloc > base+2<<20 {
+		t.Errorf("200 git calls in a repository with a 4 MiB config allocated %d KiB, and %d KiB with a short one", alloc>>10, base>>10)
+	}
+	// The buffers of a reading for each call would add about 12 MiB to the 4 to 7 they take, with either config.
 	if alloc > 8<<20 {
 		t.Errorf("200 git calls in a repository with a 4 MiB config allocated %d MiB", alloc>>20)
 	}
