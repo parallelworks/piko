@@ -77,7 +77,7 @@ func longOption(name string, options []string) (string, bool) {
 	return "", false
 }
 
-// wrapperWords reads the words of the wrapper at args[at]: where the command it runs stands, the word of its own that runs that command elsewhere, and the first option of its own that piko can't read.
+// wrapperWords reads the words of the wrapper at args[at], up to env's -S, as those after it follow what env splits its string into, and permissions.EnvSplit reads them there: where the command it runs stands, the word of its own that runs that command elsewhere, and the first option of its own that piko can't read.
 func wrapperWords(args []string, at int) (next int, moves, unknown string) {
 	name := filepath.Base(args[at])
 	syntax := wrapperSyntaxes[name]
@@ -100,6 +100,10 @@ options:
 				if !inline {
 					i++
 				}
+				if name == "env" && full == "split-string" {
+					i++
+					break options
+				}
 				continue
 			}
 			if _, ok := longOption(long, syntax.longFlags); !ok && unknown == "" {
@@ -117,6 +121,10 @@ options:
 					}
 					if j == len(arg)-1 {
 						i++
+					}
+					if name == "env" && c == 'S' {
+						i++
+						break options
 					}
 					break
 				}

@@ -398,13 +398,17 @@ func readCommand(command string, env map[string]string) commandReading {
 				sources = append(sources, readSource{text: script, maybe: src.maybe})
 			}
 			held, unknown := heldSources(c, src.maybe)
+			line, _, readable := envSplitLine(c)
+			if line != "" {
+				held = append(held, readSource{text: line, maybe: src.maybe})
+			}
 			for _, h := range held {
 				// A line with nothing left to unquote reads back as itself.
 				if h.text != src.text {
 					sources = append(sources, h)
 				}
 			}
-			if unknown || shellReadsInput(words) || rebindsCommand(words) {
+			if unknown || !readable || shellReadsInput(words) || rebindsCommand(words) {
 				unread("")
 			}
 			if src.partial {
@@ -553,33 +557,17 @@ func heldSources(c shellCall, maybe bool) (out []readSource, unknown bool) {
 	if line != "" {
 		out = append(out, readSource{text: line, maybe: maybe})
 	}
-	return out, unknown || splitsUnread(words)
+	return out, unknown
 }
 
-// splitsUnread reports a call in which an env's own -S has a string holding a backslash or a line break. GNU and BSD env read a backslash there as a sequence of their own, such as \_ between words or \c ending the string, or refuse it, and take a newline, vertical tab, form feed or carriage return as a space, where bash reads each otherwise.
-func splitsUnread(words []string) bool {
-	for i, w := range words {
-		if i > 0 && !isShellInterpreter(words[0]) {
-			break
-		}
-		if shellName(w) != "env" {
-			continue
-		}
-		if split, _, ok := envSplit(words[i+1:]); ok && strings.ContainsAny(split, "\\\n\v\f\r") {
-			return true
-		}
-	}
-	return false
-}
-
-// HeldScripts are the commands a call holds as text, read from its expanded arguments: an alias's value, a mapfile callback, and the line a wrapper hands a shell or env -S splits. readable is false when one is read otherwise than the call reads it, as splitsUnread says.
-func HeldScripts(args []string) (scripts []string, readable bool) {
-	held, unknown := heldSources(shellCall{words: args, open: make([]bool, len(args))}, false)
-	scripts = make([]string, 0, len(held))
+// HeldScripts are the commands a call holds as text, read from its expanded arguments: an alias's value, a mapfile callback, and the line a wrapper hands a shell or env -S splits.
+func HeldScripts(args []string) []string {
+	held, _ := heldSources(shellCall{words: args, open: make([]bool, len(args))}, false)
+	out := make([]string, 0, len(held))
 	for _, h := range held {
-		scripts = append(scripts, h.text)
+		out = append(out, h.text)
 	}
-	return scripts, !unknown
+	return out
 }
 
 // RunTimeCode is what a command run with env holds that only settles as it runs: quoted code that runs if something evaluates it, such as a '$(…)' set as PS4, and whether it runs code whose text piko can't know first, such as a script it reads from its input or a command it names with an expansion.
@@ -607,10 +595,6 @@ func wrappedLine(c shellCall) (line string, unknown bool) {
 		if name != "env" {
 			continue
 		}
-		if split, after, ok := envSplit(words[i+1:]); ok {
-			return strings.Join(append([]string{"env", split}, words[i+1+after:]...), " "), false
-		}
-		// Past the command env runs, a word with -S's string attached is still read as one, as piko read it before, though env passes it on to that command.
 		for k, a := range words[i+1:] {
 			if split := envSplitString.FindStringSubmatch(a); split != nil {
 				return strings.Join(append([]string{"env", split[1]}, words[i+k+2:]...), " "), false
@@ -680,6 +664,42 @@ func envSplit(args []string) (split string, after int, ok bool) {
 		}
 	}
 	return "", 0, false
+}
+
+// EnvSplit is the command env runs when a call's first env with a -S among its own words splits that string, with the words after it, which env passes on as they are, quoted; "" when no env has one, and at is where that env stands. A later env's -S is among those words, and is found reading the line. HeldScripts reads a string attached to any word after env instead, and joins the words after it without quotes. readable is false when the string holds a backslash or a line break: GNU and BSD env read a backslash there as a sequence of their own, such as \_ between words or \c ending the string, or refuse it, and take a newline, vertical tab, form feed or carriage return as a space, where bash reads each otherwise.
+func EnvSplit(args []string) (line string, at int, readable bool) {
+	return envSplitLine(shellCall{words: args, open: make([]bool, len(args))})
+}
+
+func envSplitLine(c shellCall) (line string, at int, readable bool) {
+	for i, w := range c.words {
+		if i > 0 && !isShellInterpreter(c.words[0]) {
+			break
+		}
+		if shellName(w) != "env" {
+			continue
+		}
+		split, after, ok := envSplit(c.words[i+1:])
+		if !ok {
+			continue
+		}
+		if strings.ContainsAny(split, "\\\n\v\f\r") {
+			return "", i, false
+		}
+		words := []string{"env", split}
+		for k := i + 1 + after; k < len(c.words); k++ {
+			word := c.words[k]
+			if !c.open[k] {
+				var err error
+				if word, err = syntax.Quote(word, syntax.LangBash); err != nil {
+					return "", i, false
+				}
+			}
+			words = append(words, word)
+		}
+		return strings.Join(words, " "), i, true
+	}
+	return "", 0, true
 }
 
 func hasShellSyntax(word string) bool {

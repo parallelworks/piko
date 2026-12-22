@@ -87,6 +87,8 @@ func TestDeniesBashReadsEverySimpleCommand(t *testing.T) {
 		"env --split-string 'rm y'",
 		"env --sp='rm y'",
 		"env -u X --s 'rm y'",
+		"env -S 'sh -c' 'x && rm y'",
+		"env -S 'arch env' -S'sh -c '\\''x && rm y'\\'''",
 		"alias r='rm y'",
 		"mapfile -C 'rm y' -c 1 lines <<< x",
 	} {

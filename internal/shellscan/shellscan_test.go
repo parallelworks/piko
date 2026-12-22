@@ -548,6 +548,10 @@ func TestReadWrappersMoveGit(t *testing.T) {
 		{"watch --shotsdir x git status", 1, ""},
 		{"timeout 60 git fetch", 1, ""},
 		{"env -u HOME git status", 1, ""},
+		// The words after env -S's string follow what it splits into: a command's arguments, or env's options.
+		{"env -S 'git log' --oneline", 1, ""},
+		{"env -S 'git log' -C x", 1, ""},
+		{"env -S '-u X' -C sub git status", 2, moves("env -C")},
 		{"nice -n 5 git status", 1, ""},
 		// Options that take an optional value attached, and options of each wrapper's GNU, util-linux, procps or BSD version.
 		{"xargs -l1 git log -1 --", 1, ""},
@@ -789,9 +793,26 @@ func TestReadScriptsTakeTheirCallsVariables(t *testing.T) {
 		{"timeout 5 find . -maxdepth 0 -exec env GIT_COMMON_DIR=c bash -c 'git status' \\;", []string{at("c")}},
 		{"xargs frobnicate env GIT_INDEX_FILE=i sh -c 'git status'", []string{at("i")}},
 		{"env -u sh arch env -u bash GIT_DIR=x sh -c 'git status'", []string{at("x")}},
-		// find doesn't pass a later NAME=value on, and env does, so a variable given again is read both ways.
+		// What stands before the shell that runs the script may name one too.
+		{"nice find . -name sh -exec env GIT_DIR=x sh -c 'git status' \\;", []string{at("x")}},
+		// find doesn't pass a later NAME=value on, and env does, so a variable given again is read with each value, the one held before the call included.
 		{"env GIT_DIR=x find . GIT_DIR=y -exec sh -c 'git status' \\;", []string{at("x"), at("y")}},
-		{"env GIT_DIR=x arch env GIT_DIR=y sh -c 'git status'", []string{at("x"), at("y")}},
+		{"env GIT_DIR=x sudo GIT_DIR=y sh -c 'git status'", []string{at("x"), at("y")}},
+		// A command's name can look like a variable's word, and its folder's file like env.
+		{"'A=x/env' GIT_DIR=x sh -c 'git status'; 'A=x/env' B=1 git -C sub status", []string{at("sub"), at("x")}},
+		// An env that runs the shell itself passes its own words on, whatever comes before it.
+		{"env GIT_DIR=x arch env GIT_DIR=y sh -c 'git status'", []string{at("y")}},
+		{"nice arch env GIT_DIR=x env -u sh find . GIT_DIR=y -exec sh -c 'git status' \\;", []string{at("x"), at("y")}},
+		{"env GIT_DIR=x env GIT_DIR=y find . GIT_DIR=z -exec sh -c 'git status' \\;", []string{at("x"), at("y"), at("z")}},
+		{"env -u sh xargs -E GIT_DIR=y sh -c 'git status'", []string{at("y")}},
+		{"env GIT_DIR=x sh -c 'nice find . GIT_DIR=y -exec sh -c \"git status\" \";\"'", []string{at("x"), at("y")}},
+		{"env GIT_DIR=x sh -c 'env GIT_DIR=y sh -c \"git status\"'", []string{at("y")}},
+		{"env D=sub find . D=x -exec sh -c 'git -C \"$D\" status' \\;", []string{wd, at("sub"), at("x")}},
+		{"env D=sub S='git -C $D status' find . D=x -exec sh -c 'eval \"$S\"' \\;", []string{at("sub"), at("x")}},
+		{"env GIT_INDEX_FILE=i find . GIT_INDEX_FILE=k -exec git status \\;", []string{at("i"), at("k")}},
+		{"export GIT_INDEX_FILE=i; exec -a GIT_INDEX_FILE=k nice git status", []string{at("i"), at("k")}},
+		{"env GIT_INDEX_FILE=i sh -c 'xargs -n 1 sudo -p GIT_INDEX_FILE=k git status'", []string{at("i"), at("k")}},
+		{"env GIT_INDEX_FILE=i sh -c 'nice env GIT_INDEX_FILE=k git status'", []string{at("k")}},
 		// The string env -S splits into the command it runs, attached or in the next word.
 		{"env -S'git -C sub status'", []string{at("sub")}},
 		{"env -S 'git -C sub status'", []string{at("sub")}},
@@ -800,6 +821,11 @@ func TestReadScriptsTakeTheirCallsVariables(t *testing.T) {
 		{"env --sp='git -C sub status'", []string{at("sub")}},
 		{"env -u X -S 'git -C sub status'", []string{at("sub")}},
 		{"env --un X --split-string 'git -C sub status'", []string{at("sub")}},
+		// The words after it, which env passes on as they are.
+		{"env -S 'sh -c' 'cd sub && git -C x status'", []string{at("sub", "x")}},
+		{"env -S 'arch -arm64 env' -S'sh -c '\\''cd sub && git -C x status'\\'''", []string{at("sub", "x")}},
+		{"env -S env -S env -S 'git -C sub status'", []string{at("sub")}},
+		{"env -S 'env -u sh GIT_DIR=x env' -S 'nice env' -S 'git status'", []string{at("x")}},
 	} {
 		read := Read(c.command, wd, nil)
 		if dirs := slices.Compact(slices.Sorted(slices.Values(read.GitDirs))); len(read.GitCalls) == 0 || !slices.Equal(dirs, slices.Sorted(slices.Values(c.dirs))) {

@@ -351,6 +351,8 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 	}
 	// extra are scripts given a context only after the guard read them, or found only reading another in a context; each is read in its contexts once the sources are.
 	var extra []shellSource
+	// later are the scripts permissions.EnvSplit gives, and the contexts eachValue adds to a script's. They join extra once every source and extra script is read, so they change nothing those are read with, and take nothing from their caps and budgets.
+	var later []shellSource
 	// current is the source being read, and next the first extra script still to read.
 	current, next := 0, 0
 	// scoped is set while a script is read in a context its call gave it. That reading adds to where git is pointed and the directories the command moves to, and leaves the paths the command names, its budgets, and the variables and directory the rest of it is read with as they were.
@@ -405,6 +407,22 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 			at = len(extra) - 1 - next
 		}
 		if !extra[next+at].add(ctx) {
+			dropped(text, contextsReason)
+		}
+	}
+	// queueLater hands over a context of a script, or with plain set a script the calls' words don't give as it stands, to read once the rest are.
+	queueLater := func(text string, ctx sourceContext, plain bool) {
+		at := slices.IndexFunc(later, func(s shellSource) bool { return s.text == text })
+		if at < 0 {
+			if len(later) == maxShellSources {
+				read.Complete = read.Complete && !plain
+				dropped(text, scriptsReason)
+				return
+			}
+			later = append(later, shellSource{text: text, plain: plain})
+			at = len(later) - 1
+		}
+		if !later[at].add(ctx) {
 			dropped(text, contextsReason)
 		}
 	}
@@ -674,16 +692,38 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 		}
 		return scratch.set, env
 	}
+	// held is the value a variable holds before a call, false for none, or for an empty one git reads as none.
+	held := func(name string) (string, bool) {
+		if _, ok := runTime[name]; ok {
+			// Only known as the command runs, so it differs from any other.
+			return "\x00", true
+		}
+		v := vars.Get(name)
+		return v.String(), v.IsSet() && (v.String() != "" || !gitVariable(name))
+	}
 	readCall := func(args, prefix []string, assigns []*syntax.Assign) {
+		// readGitAt reads the git call at args[at], which the wrappers before it run, with the last value they give each variable, and then with each of them.
+		readGitAt := func(at int) {
+			readAs := func(assigned []string) {
+				readGit(args[at+1:], assigned, slices.ContainsFunc(args[:at], movesOrFills))
+				call := &read.GitCalls[len(read.GitCalls)-1]
+				call.MovedBy = cmp.Or(moved, gitMovedBy(args, at, *call))
+			}
+			readAs(append(slices.Clone(prefix), args[1:at]...))
+			words := assignmentWords(args[1:at])
+			envs, all := eachValue(slices.Concat(prefix, words), prefix, words, sureWords(args, at), "", held)
+			if !all {
+				opaque(valuesReason)
+			}
+			for _, env := range envs {
+				readAs(env)
+			}
+		}
 		if at := wrappedGit(args); at > 0 {
-			readGit(args[at+1:], append(slices.Clone(prefix), args[1:at]...), slices.ContainsFunc(args[:at], movesOrFills))
-			call := &read.GitCalls[len(read.GitCalls)-1]
-			call.MovedBy = cmp.Or(moved, gitMovedBy(args, at, *call))
+			readGitAt(at)
 			// Where the wrappers run their command too, past an option's value named git, as in sudo -u git git -C dir status.
 			if next := readWrappers(args).next; next > at && next < len(args) && filepath.Base(args[next]) == "git" {
-				readGit(args[next+1:], append(slices.Clone(prefix), args[1:next]...), slices.ContainsFunc(args[:next], movesOrFills))
-				call := &read.GitCalls[len(read.GitCalls)-1]
-				call.MovedBy = cmp.Or(moved, gitMovedBy(args, next, *call))
+				readGitAt(next)
 			}
 		}
 		switch name := filepath.Base(args[0]); name {
@@ -716,42 +756,59 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 		if slices.ContainsFunc(args, func(a string) bool { return strings.EqualFold(filepath.Base(a), "zsh") }) {
 			cfg.GlobStar = true
 		}
-		held, readable := permissions.HeldScripts(args)
+		split, splitAt, readable := permissions.EnvSplit(args)
 		if !readable {
 			opaque("env -S's string holds a backslash or a line break, which env reads otherwise than bash")
 		}
-		if texts := append(permissions.ShellScripts(args), held...); len(texts) > 0 {
-			// A script runs where its call does, with the variables set as it runs and the NAME=value words its prefix and a wrapper such as env give it, up to the shell: a command piko doesn't list as a wrapper, such as arch, can run another env. A shell named among the wrappers' own words, as in env -u sh, isn't the one that runs the script.
+		scripts := permissions.ShellScripts(args)
+		if texts := append(slices.Clone(scripts), permissions.HeldScripts(args)...); len(texts) > 0 || split != "" {
+			// A script runs where its call does, with the variables set as it runs and the NAME=value words its prefix and a wrapper such as env give it.
 			set, env := scriptEnv(assigns)
-			envs := [][]string{env}
 			var w wrappers
-			if gitWrappers[filepath.Base(args[0])] {
+			var words, sure, before []string
+			plain := env
+			if name := filepath.Base(args[0]); gitWrappers[name] {
 				w = readWrappers(args)
-				shell := w.next
-				for shell < len(args) && !permissions.IsShell(args[shell]) {
-					shell += max(1, readWrappers(args[shell:]).next)
+				var own []string
+				// watch hands its words to a shell as text, so its own give that shell nothing.
+				if own, words, sure = scriptWords(args); name != "watch" {
+					plain = slices.Concat(env, own)
 				}
-				own, later := slices.Concat(env, assignmentWords(args[1:w.next])), assignmentWords(args[w.next:shell])
-				envs = [][]string{slices.Concat(own, later)}
-				// find, unlike env, doesn't pass a later NAME=value on, so a variable given again is read both ways.
-				if slices.ContainsFunc(later, func(a string) bool {
+				before = assignmentWords(args[1:max(1, splitAt)])
+			}
+			contextOf := func(text string, env []string) sourceContext {
+				given := maps.Clone(runTime)
+				for _, a := range env {
 					name, _, _ := strings.Cut(a, "=")
-					return slices.ContainsFunc(own, func(b string) bool { return strings.HasPrefix(b, name+"=") })
-				}) {
-					envs = append(envs, own)
+					delete(given, name)
+				}
+				maps.Copy(given, callRunTime)
+				return sourceContext{pwd: pwd, vars: set, env: env, moved: cmp.Or(moved, w.scriptMovedBy(text, env)), runTime: given}
+			}
+			// queueEach reads text, which is read with plain already, with whatever else words, those before what runs it, may give it.
+			queueEach := func(text string, plain, words, sure []string) {
+				envs, all := eachValue(plain, env, words, sure, text, held)
+				if !all {
+					dropped(text, contextsReason)
+				}
+				for _, env := range envs {
+					queueLater(text, contextOf(text, env), false)
 				}
 			}
-			for _, text := range texts {
-				for _, env := range envs {
-					given := maps.Clone(runTime)
-					for _, a := range env {
-						name, _, _ := strings.Cut(a, "=")
-						delete(given, name)
-					}
-					maps.Copy(given, callRunTime)
-					// A line with nothing left to unquote reads back as itself.
-					queue(text, sourceContext{pwd: pwd, vars: set, env: env, moved: cmp.Or(moved, w.scriptMovedBy(text, env)), runTime: given})
+			for i, text := range texts {
+				// A line with nothing left to unquote reads back as itself.
+				queue(text, contextOf(text, plain))
+				if i < len(scripts) {
+					queueEach(text, plain, words, sure)
+				} else if w.next > 0 {
+					// A line a wrapper holds isn't what a shell among the words runs, so any of them but a script's text may give it a variable.
+					queueEach(text, plain, slices.DeleteFunc(assignmentWords(args[1:]), func(a string) bool { return slices.Contains(scripts, a) }), nil)
 				}
+			}
+			if split != "" {
+				plain := slices.Concat(env, before)
+				queueLater(split, contextOf(split, plain), !scoped)
+				queueEach(split, plain, before, sureWords(args, max(1, splitAt)))
 			}
 		}
 		if scoped {
@@ -961,9 +1018,10 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 	// contextSpent, contextAhead and contextEntries are what the readings in contexts have spent, all together, of maxContextBytes, maxPathFields and MaxGlobEntries; contextExhausted is set once a glob in one may have matched less than bash would.
 	contextSpent, contextAhead, contextEntries, contextExhausted := 0, 0, MaxGlobEntries, false
 	contextsSpent := func() bool { return contextSpent > maxContextBytes || contextAhead > maxPathFields }
-	// readScoped reads a script in a context its call gave it, against the budget those readings share, then puts back the variables, directory, glob settings and budgets the rest of the command is read with. It names no paths, so it leaves Complete as it was. Once that budget runs out, no more contexts are read.
-	readScoped := func(text string, parsed parsedCommand, ctx sourceContext) {
+	// readScoped reads a script in a context its call gave it, against the budget those readings share, then puts back the variables, directory, glob settings and budgets the rest of the command is read with. It names no paths, so it leaves Complete as it was, unless plain is set, for a script read nowhere else. Once that budget runs out, no more contexts are read.
+	readScoped := func(text string, parsed parsedCommand, ctx sourceContext, plain bool) {
 		if contextsSpent() {
+			read.Complete = read.Complete && !plain
 			dropped(text, contextBudgetReason)
 			return
 		}
@@ -977,9 +1035,14 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 			name, v, _ := strings.Cut(kv, "=")
 			setString(name, v)
 		}
-		scoped = true
-		readSource(parsed)
+		scoped = !plain
+		if !readSource(parsed) && plain {
+			read.Complete = false
+		}
 		scoped, moved = false, ""
+		if plain {
+			savedComplete = read.Complete && !vars.overflow && !exhausted
+		}
 		contextSpent, contextAhead, contextEntries, contextExhausted = spent, aheadExpansions, budget, exhausted
 		if contextsSpent() {
 			dropped(text, contextBudgetReason)
@@ -989,38 +1052,52 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 		spent, spentLimit, aheadExpansions, expansions, budget = savedCounts[0], savedCounts[1], savedCounts[2], savedCounts[3], savedCounts[4]
 		exhausted, read.Complete, vars.overflow = savedExhausted, savedComplete, savedOverflow
 	}
-	for i := 0; i < len(sources); i++ {
-		if i == maxShellSources {
-			read.Complete = false
-			// The scripts past the cap, and the contexts still to read, go unread.
-			for _, s := range slices.Concat(sources[i:], extra) {
-				dropped(s.text, scriptsReason)
+	for i, j := 0, 0; i < len(sources) || j < len(extra) || len(later) > 0; {
+		for ; i < len(sources); i++ {
+			if i == maxShellSources {
+				read.Complete = false
+				// The scripts past the cap, and the contexts still to read, go unread.
+				for _, s := range slices.Concat(sources[i:], extra[j:], later) {
+					dropped(s.text, scriptsReason)
+				}
+				return read
 			}
-			return read
-		}
-		current = i
-		parsed := commandWords(sources[i].text)
-		// A context alike to the one the script is first read in needs no reading of its own.
-		var before sourceContext
-		if len(sources[i].contexts) > 0 {
-			before = sourceContext{pwd: pwd, vars: maps.Clone(vars.set), runTime: maps.Clone(runTime)}
-		}
-		if !readSource(parsed) {
-			cut = true
-			return read
-		}
-		for _, ctx := range sources[i].contexts {
-			if !ctx.same(before) {
-				readScoped(sources[i].text, parsed, ctx)
+			current = i
+			parsed := commandWords(sources[i].text)
+			// A context alike to the one the script is first read in needs no reading of its own.
+			var before sourceContext
+			if len(sources[i].contexts) > 0 {
+				before = sourceContext{pwd: pwd, vars: maps.Clone(vars.set), runTime: maps.Clone(runTime)}
+			}
+			if !readSource(parsed) {
+				cut = true
+				return read
+			}
+			for _, ctx := range sources[i].contexts {
+				if !ctx.same(before) {
+					readScoped(sources[i].text, parsed, ctx, false)
+				}
 			}
 		}
-	}
-	current = len(sources)
-	for j := 0; j < len(extra); j++ {
-		next = j + 1
-		parsed := commandWords(extra[j].text)
-		for _, ctx := range extra[j].contexts {
-			readScoped(extra[j].text, parsed, ctx)
+		// A script one in extra adds to the sources is still to be read.
+		current = len(sources) - 1
+		for ; j < len(extra); j++ {
+			next = j + 1
+			parsed := commandWords(extra[j].text)
+			for k, ctx := range extra[j].contexts {
+				readScoped(extra[j].text, parsed, ctx, extra[j].plain && k == 0)
+			}
+		}
+		if i == len(sources) {
+			for _, s := range later {
+				if len(extra) == maxShellSources {
+					read.Complete = read.Complete && !s.plain
+					dropped(s.text, scriptsReason)
+					continue
+				}
+				extra = append(extra, s)
+			}
+			later = nil
 		}
 	}
 	read.Complete = read.Complete && !vars.overflow && !exhausted
@@ -1032,6 +1109,7 @@ var (
 	scriptsReason       = "it hands shells more scripts than the " + strconv.Itoa(maxShellSources) + " piko reads"
 	contextsReason      = "it runs one script in more places than piko reads"
 	contextBudgetReason = "its scripts expand to more than piko reads where they run"
+	valuesReason        = "it gives git more values of its variables than piko reads"
 )
 
 // mayRunGitElsewhere reports a script, left unread, whose text may run git, or move what it runs elsewhere, unseen: with its quotes and backslashes dropped, which can spell a word in parts as g""it does, it says git, or a word that moves what runs or where git looks; it runs text it builds as it runs, with eval, source or ., or "$@" or $*; or it doesn't spell out the names of the commands it runs.
@@ -1132,6 +1210,8 @@ type parsedCommand struct {
 type shellSource struct {
 	text     string
 	contexts []sourceContext
+	// plain is set for one that isn't among the sources, whose first context's reading takes the paths it names, as a source's does.
+	plain bool
 }
 
 // add keeps a context to read the source in, false when it already holds as many as the guard reads.
