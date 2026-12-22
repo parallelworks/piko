@@ -329,15 +329,30 @@ export function usePwCodeConversation({
   }, [moved])
 
   const [liveState, setLiveState] = useState<PwCodeSessionState | null>(null)
-  const [notice, setNotice] = useState<PwCodeNotice | null>(null)
-  const showError = useCallback(
-    (error: unknown) =>
-      setNotice({
-        text: describeError(error),
-        warn: true,
-        unreachable: isUnreachableError(error),
-      }),
+  const [notice, setNotice] = useState<
+    (PwCodeNotice & { sendNow?: boolean }) | null
+  >(null)
+  const errorNotice = useCallback(
+    (error: unknown) => ({
+      text: describeError(error),
+      warn: true,
+      unreachable: isUnreachableError(error),
+    }),
     [describeError]
+  )
+  const showError = useCallback(
+    (error: unknown) => setNotice(errorNotice(error)),
+    [errorNotice]
+  )
+  const setSendNowRefusal = useCallback(
+    (error: unknown) => {
+      if (error === null) {
+        setNotice(current => (current?.sendNow ? null : current))
+      } else {
+        setNotice({ ...errorNotice(error), sendNow: true })
+      }
+    },
+    [errorNotice]
   )
   const warn = useCallback(
     (text: string, unreachable?: boolean) =>
@@ -485,6 +500,7 @@ export function usePwCodeConversation({
     onEvent: applyEvent,
     deliver,
     delivering,
+    sendNowQueue,
     resolveApproval,
     noteShellRun,
     showCommand,
@@ -749,6 +765,8 @@ export function usePwCodeConversation({
     reached,
     deliver,
     delivering,
+    sendNowQueue,
+    setSendNowRefusal,
     noteShellRun,
     showCommand,
     canRemoveQueued,

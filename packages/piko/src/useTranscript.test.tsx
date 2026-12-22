@@ -2801,6 +2801,14 @@ describe('usePwCodeTranscript opened while messages wait on the machine', () => 
     expect(waiting(hook)).toEqual({ queued: [], steered: [] })
   })
 
+  it('does not restore a withdrawn direction when a stale read still lists it', () => {
+    const { hook } = opened()
+    feed(hook, { seq: 5, type: 'user_note_withdrawn', noteId: 'note-1' })
+    hook.rerender({ detail: { ...running } })
+    expect(waiting(hook)).toEqual({ queued: [text], steered: [] })
+    expect(users(hook)).toEqual(['first'])
+  })
+
   it('leaves out one whose echo came after the read it is listed in', () => {
     const { hook } = opened()
     feed(

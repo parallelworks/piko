@@ -55,7 +55,7 @@ type completionSettings struct {
 
 func (a *Agent) completionSettings(model string) completionSettings {
 	a.modelMu.Lock()
-	model = cmp.Or(besideModel(a.model, model), a.model)
+	model = cmp.Or(serverapi.BesideModel(a.model, model), a.model)
 	settings := completionSettings{model: model, account: a.claudeAccount, allocation: a.allocation, workspace: a.cwd()}
 	a.modelMu.Unlock()
 	settings.client = a.currentClient()

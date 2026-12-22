@@ -1,14 +1,21 @@
 import type { BoundSetting } from '@parallelworks/ui/ai/headless'
 import type { Schemas } from './apiClient'
 import { billsAllocation } from './allocations'
+import type { PwCodePaletteOption } from './command'
 import type { PwCodeApi } from './createPwCodeApi'
 import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
-import { modelLabel, useAntigravityCatalog, useModelCatalog } from './models'
+import {
+  modelLabel,
+  shorthandPrefix,
+  useAntigravityCatalog,
+  useModelCatalog,
+} from './models'
 
 type PlatformModel = Pick<
   Schemas['ModelEntry'],
   'id' | 'name' | 'provider' | 'provider_name' | 'provider_owner' | 'manual'
->
+> &
+  Partial<Pick<Schemas['ModelEntry'], 'tool_calling_mode'>>
 type ProviderIssue = Pick<
   Schemas['ProviderIssue'],
   'provider_name' | 'provider_owner' | 'status'
@@ -31,6 +38,7 @@ export interface PwCodeModelChoice {
   /** Under the label, so a long name's truncation can't hide it. */
   description?: string | undefined
   disabled?: boolean
+  chatOnly?: boolean
 }
 
 export interface PwCodeModelGroup {
@@ -108,6 +116,7 @@ export function modelGroups(
         value: model.id,
         label: modelLabel(model.id, model.name),
         ...(model.manual && { description: t('modelPicker.addedByName') }),
+        ...(model.tool_calling_mode === 'none' && { chatOnly: true }),
         disabled: !!issue,
       },
     ]
@@ -129,11 +138,70 @@ export function platformModelStatus(
 const ACCOUNTS_CHOICE = 'claude-code-accounts'
 const REFRESH_CHOICE = 'refresh'
 
+interface ModelCompletion {
+  /** Each name is the full invocation without its slash, for the palette to insert. */
+  matches: PwCodePaletteOption[]
+  loading: boolean
+  /** Enter sends the draft as typed unless the reader moved to a match. */
+  submitTyped: boolean
+}
+
+function matchesModel(
+  { value, label, disabled }: PwCodeModelChoice,
+  query: string
+): boolean {
+  return (
+    !disabled &&
+    value !== ACCOUNTS_CHOICE &&
+    (value.toLowerCase().includes(query) || label.toLowerCase().includes(query))
+  )
+}
+
+function completeModelCommand(
+  input: string,
+  groups: readonly PwCodeModelGroup[],
+  loading: boolean,
+  shorthandOf: string | undefined,
+  toolsDisabled: boolean
+): ModelCompletion | undefined {
+  const typed = /^\/model[ \t]([^\r\n]*)$/.exec(input)?.[1]?.trim()
+  if (typed === undefined) {
+    return undefined
+  }
+  const query = typed.toLowerCase()
+  const matches: PwCodePaletteOption[] = []
+  const shorthand = !!shorthandOf && !/[\s/]/.test(typed)
+  const exactID = shorthand ? `${shorthandOf}${typed}` : typed
+  for (const group of groups) {
+    for (const item of group.items) {
+      if ((item.chatOnly && !toolsDisabled) || !matchesModel(item, query)) {
+        continue
+      }
+      // Tab has already filled the ID and left a space after it.
+      if (item.value === typed && /[ \t]$/.test(input)) {
+        return undefined
+      }
+      const match = { name: `model ${item.value}`, description: item.label }
+      if (item.value === exactID) {
+        matches.unshift(match)
+      } else {
+        matches.push(match)
+      }
+    }
+  }
+  // Qualified IDs, and Claude and Antigravity shorthand, can be valid even if unlisted.
+  const submitTyped =
+    !typed || shorthand || typed.includes('/') || !matches.length
+  return { matches, loading, submitTyped }
+}
+
 export interface PwCodeModelPicker {
   entries: PwCodeModelEntry[]
+  /** Inline choices for a `/model ` draft; undefined outside an active query. */
+  completeCommand: (input: string) => ModelCompletion | undefined
   /** The chosen model's name, or what asks for one. */
   label: string
-  /** Called as the picker opens: the machine's Claude models are read from then on. */
+  /** Call as the picker or its inline choices open to request the machine's Claude and Antigravity models. */
   opened: () => void
   /** Picks a choice from `entries`. */
   pick: (value: string) => void
@@ -157,6 +225,7 @@ export function useModelPicker(
     account,
     open,
     model,
+    toolsDisabled = false,
     allocation,
     platform,
     reader,
@@ -175,6 +244,7 @@ export function useModelPicker(
     /** The picker is showing. */
     open: boolean
     model: BoundSetting
+    toolsDisabled?: boolean | undefined
     allocation: BoundSetting
     /** The host's list, such as its chat's, or `usePlatformDefaults`'s `list`. */
     platform: PwCodePlatformModelList
@@ -262,6 +332,16 @@ export function useModelPicker(
       ...groups,
       { value: REFRESH_CHOICE, label: t('claude.refreshModels') },
     ],
+    completeCommand: input =>
+      model.disabled
+        ? undefined
+        : completeModelCommand(
+            input,
+            groups,
+            platform.isLoading || catalog.isLoading || antigravity.isLoading,
+            shorthandPrefix(model.value),
+            toolsDisabled
+          ),
     label:
       modelLabel(id, names?.[id] ?? listed?.name) ||
       words('modelPicker.select'),

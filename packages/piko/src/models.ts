@@ -10,6 +10,17 @@ export const isClaudeModel = (model: string | null | undefined): boolean =>
 export const isAntigravityModel = (model: string | null | undefined): boolean =>
   !!model?.startsWith('acp/antigravity/')
 
+/** What a bare model name, such as `sonnet` or `gemini-4-neon`, goes after in a
+ *  session on `model`; undefined where a name has to be a full id. */
+export function shorthandPrefix(
+  model: string | null | undefined
+): string | undefined {
+  if (isClaudeModel(model)) {
+    return 'claude-code/'
+  }
+  return isAntigravityModel(model) ? 'acp/antigravity/' : undefined
+}
+
 /** Claude Code runs only where it is installed and its owner allows it. */
 export function runsClaude(
   machine:

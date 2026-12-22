@@ -195,12 +195,188 @@ describe('usePwCodeSubagent', () => {
       host.posts('/api/code/machines/m1/sessions/s1/direction/now')
     ).toEqual([])
 
+    expect(view(open).sendNow.sending).toBe(true)
+    await act(() => view(open).sendNow.send())
+    expect(host.posts(`${sub}/direction/now`)).toHaveLength(1)
+    await act(async () => {
+      frames({
+        seq: 6,
+        type: 'subagent_user_note',
+        id: 'task-1',
+        content: 'Skip the vendored code',
+      })
+    })
+    expect(view(open).sendNow.sending).toBe(false)
+  })
+
+  it.each([true, false])(
+    'does not count another window’s same-text read again on refresh (receipt first: %s)',
+    async receiptFirst => {
+      const host = hostApi()
+      const held = heldAnswers()
+      host.state.subagent = subagentDetail({
+        status: 'running',
+        startedAt: '2026-11-13T10:00:00Z',
+      })
+      host.state.routes[`POST ${sub}/direction`] = held.answer
+      const open = await shown(host)
+      const content = 'Check the routes'
+      await act(async () => {
+        void view(open).send(content, undefined, { now: true })
+      })
+      const deliver = () =>
+        act(async () => held.release({ body: { delivered: true, id: 'mine' } }))
+      if (receiptFirst) {
+        await deliver()
+      }
+      host.state.subagent = {
+        ...host.state.subagent,
+        lastSeq: 7,
+        history: [{ kind: 'user', text: content }],
+      }
+      const note = { type: 'subagent_user_note', id: 'task-1', content }
+      frames({ ...note, seq: 6, noteId: 'other' })
+      await waitFor(() => expect(view(open).transcript?.cursor).toBe(7))
+      if (!receiptFirst) {
+        await deliver()
+      }
+      expect(host.posts(`${sub}/direction/now`)).toHaveLength(1)
+      expect(view(open).sendNow.sending).toBe(true)
+      await act(async () => frames({ ...note, seq: 8, noteId: 'mine' }))
+      expect(view(open).sendNow.sending).toBe(false)
+    }
+  )
+
+  it('stops sending when another window takes back this subagent’s direction', async () => {
+    const host = hostApi()
+    host.state.subagent = subagentDetail({
+      status: 'running',
+      startedAt: '2026-11-13T10:00:00Z',
+    })
+    host.state.routes[`POST ${sub}/direction`] = {
+      body: { delivered: true, id: 'note-1' },
+    }
+    const open = await shown(host)
+    expect(await send(open, 'Check the routes')).toBe(true)
+    await act(() => view(open).sendNow.send())
+    const withdrawn = { type: 'user_note_withdrawn', noteId: 'note-1' }
+    frames({ ...withdrawn, seq: 6, id: 'task-2' })
+    expect(view(open).sendNow.sending).toBe(true)
+    frames({ ...withdrawn, seq: 7, id: 'task-1' })
+    expect(view(open).sendNow.sending).toBe(false)
+    expect(view(open).queued).toEqual([])
+  })
+
+  it('settles a subagent withdrawal missed in a replay gap', async () => {
+    const host = hostApi()
+    host.state.subagent = subagentDetail({
+      status: 'running',
+      startedAt: '2026-11-13T10:00:00Z',
+    })
+    host.state.routes[`POST ${sub}/direction`] = {
+      body: { delivered: true, id: 'note-1' },
+    }
+    const open = await shown(host)
+    expect(await send(open, 'Check the routes')).toBe(true)
+    await act(() => view(open).sendNow.send())
+    expect(view(open).sendNow.sending).toBe(true)
+    host.state.subagent = {
+      ...host.state.subagent,
+      lastSeq: 8,
+      withdrawnNoteIds: ['note-1'],
+    }
+    frames({ seq: 7, type: 'replay_truncated' })
+    await waitFor(() => expect(view(open).transcript?.cursor).toBe(8))
+    expect(view(open).sendNow.sending).toBe(false)
+    expect(view(open).queued).toEqual([])
+  })
+
+  it('settles a direction read in a replay gap only when history gains another copy', async () => {
+    const host = hostApi()
+    const text = 'Check the routes'
+    const previous = { kind: 'user' as const, text }
+    host.state.subagent = subagentDetail({
+      status: 'running',
+      startedAt: '2026-11-13T10:00:00Z',
+      history: [previous],
+    })
+    host.state.routes[`POST ${sub}/direction`] = {
+      body: { delivered: true, id: 'note-1' },
+    }
+    const open = await shown(host)
+    expect(await send(open, text)).toBe(true)
+    await act(() => view(open).sendNow.send())
+    host.state.subagent = { ...host.state.subagent, lastSeq: 8 }
+    frames({ seq: 7, type: 'replay_truncated' })
+    await waitFor(() => expect(view(open).transcript?.cursor).toBe(8))
+    expect(view(open).sendNow.sending).toBe(true)
+    host.state.subagent = {
+      ...host.state.subagent,
+      history: [previous, previous],
+      lastSeq: 11,
+    }
+    frames({ seq: 10, type: 'replay_truncated' })
+    await waitFor(() => expect(view(open).transcript?.cursor).toBe(11))
+    expect(view(open).sendNow.sending).toBe(false)
+    expect(view(open).transcript?.steered).toEqual([])
+    expect(view(open).messages.map(m => m.content)).toEqual([text, text])
+    expect(await send(open, 'Now check the tests')).toBe(true)
+    expect(view(open).sendNow.available).toBe(true)
+    await act(() => view(open).sendNow.send())
+    expect(host.posts(`${sub}/direction/now`)).toHaveLength(2)
+  })
+
+  it('keeps a delivery warning when asking for an earlier direction now', async () => {
+    const host = hostApi()
+    host.state.subagent = subagentDetail({
+      status: 'running',
+      startedAt: '2026-11-13T10:00:00Z',
+    })
+    host.state.routes[`POST ${sub}/direction`] = {
+      body: { delivered: true, id: 'note-1' },
+    }
+    const open = await shown(host)
+    expect(await send(open, 'Read the docs')).toBe(true)
+    const held = heldAnswers()
+    host.state.routes[`POST ${sub}/direction`] = held.answer
+    await act(async () => {
+      void view(open).send('Check the examples too')
+    })
+    await act(async () => {
+      const now = view(open).sendNow.send()
+      held.release({ status: 504, body: { code: 'upstream_no_answer' } })
+      await now
+    })
+    expect(host.posts(`${sub}/direction/now`)).toHaveLength(1)
+    expect(view(open).notice).toBe(en.detail.steerUncertain)
+  })
+
+  it('allows retry after identical refusals without sending the direction again', async () => {
+    const host = hostApi()
+    host.state.subagent = subagentDetail({
+      status: 'running',
+      startedAt: '2026-11-13T10:00:00Z',
+    })
+    host.state.routes[`POST ${sub}/direction`] = {
+      body: { delivered: true, id: 'note-1' },
+    }
     host.state.routes[`POST ${sub}/direction/now`] = {
       status: 403,
       body: { code: 'forbidden' },
     }
+    const open = await shown(host)
+    expect(await send(open, 'Skip the vendored code')).toBe(true)
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      await act(() => view(open).sendNow.send())
+      expect(host.posts(`${sub}/direction/now`)).toHaveLength(attempt)
+      expect(view(open).notice).toBe('refused: forbidden')
+      expect(view(open).sendNow.sending).toBe(false)
+    }
+    host.state.routes[`POST ${sub}/direction/now`] = { body: {} }
     await act(() => view(open).sendNow.send())
-    expect(view(open).notice).toBe('refused: forbidden')
+    expect(view(open).sendNow.sending).toBe(true)
+    expect(view(open).notice).toBeNull()
+    expect(host.posts(`${sub}/direction`)).toHaveLength(1)
   })
 
   it('takes back a direction its model has not read, and says when it already has', async () => {

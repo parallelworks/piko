@@ -2,10 +2,8 @@ package piko
 
 import (
 	"context"
-	"strings"
 
 	"github.com/parallelworks/piko/internal/backend"
-	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
@@ -30,20 +28,6 @@ func runsOnAntigravity(model string) bool {
 // runsExternally reports a model whose agent loop is another program on this computer, which brings its own models and account and draws on no ACTIVATE allocation.
 func runsExternally(model string) bool {
 	return backends.ForModel(model).Name() != backendNative
-}
-
-// besideModel is name as a model of the backend current runs on when it's a bare one, such as sonnet or gemini-4-neon.
-func besideModel(current, name string) string {
-	if name == "" || strings.Contains(name, "/") {
-		return name
-	}
-	switch {
-	case runsOnClaudeCode(current):
-		return serverapi.ClaudeModelPrefix + name
-	case runsOnAntigravity(current):
-		return serverapi.AntigravityModelPrefix + name
-	}
-	return name
 }
 
 // availabilityBackend can be unavailable on this computer or to this user.

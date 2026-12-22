@@ -351,6 +351,10 @@ func (m FSModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			fm.onDraft(InputEntry{Text: draft, Pastes: fm.composer.pasteRefs(draft)})
 		}
 	}
+	if fm.composer.paletteDismissedFor != "" && fm.composer.value() != fm.composer.paletteDismissedFor {
+		fm.composer.paletteDismissedFor = ""
+	}
+	cmd = tea.Batch(cmd, fm.refreshModelCompletions())
 	cmd = tea.Batch(cmd, fm.refreshClaudeAccountCompletions())
 	cmd = tea.Batch(cmd, fm.refreshClaudeUsage())
 	fm.relayout()
@@ -1214,7 +1218,11 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case modelMetadataLoadedMsg:
+		if msg.client != m.client {
+			return m, nil
+		}
 		m.agent.SetModelCatalog(msg.Models)
+		m.catalog.models = msg.Models
 		m.catalog.issues = newProviderIssueSet(msg.Issues)
 		if issue := m.activeModelIssue(msg.Models, m.catalog.issues); issue != nil {
 			m.addNotice("The connection behind "+m.agent.Model()+" is unavailable: "+providerIssueSummary(*issue)+". Chatting will fail until it is fixed; use /model to pick another.", warnStyle)
@@ -1594,6 +1602,10 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		// Startup landed in a picker; the queued prompt submits when it closes.
 		m.cur().queued = append(m.cur().queued, prompt)
+		return m, nil
+
+	case pickerCatalogMsg:
+		m.landModelCompletions(msg)
 		return m, nil
 
 	case claudeAccountNamesMsg:

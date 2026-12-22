@@ -992,7 +992,7 @@ func (nativeBackend) usage(ctx context.Context, agent *Agent, _ bool) (string, e
 }
 
 func handleModel(ctx context.Context, agent *Agent, args string) (string, error) {
-	args = besideModel(agent.Model(), args)
+	args = serverapi.BesideModel(agent.Model(), args)
 	if err := requireOfferedModel(ctx, agent.currentClient(), args); err != nil {
 		return "", err
 	}

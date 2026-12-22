@@ -458,8 +458,9 @@ type SessionDetail struct {
 	AddDirs     []AddedDirectory   `json:"addDirs,omitempty"`
 	AllowedDirs []AllowedDirectory `json:"allowedDirs,omitempty"`
 	// Queued wait for turns of their own, in run order, and Steered for the running turn's next step; their echoes come past LastSeq.
-	Queued  []PendingMessage `json:"queued,omitempty"`
-	Steered []PendingMessage `json:"steered,omitempty"`
+	Queued           []PendingMessage `json:"queued,omitempty"`
+	Steered          []PendingMessage `json:"steered,omitempty"`
+	WithdrawnNoteIds []string         `json:"withdrawnNoteIds,omitempty"`
 }
 
 // PendingMessage is a message the session holds that the model has not been handed yet, as its echo will show it.
@@ -836,7 +837,7 @@ type StreamEvent struct {
 	StartLine int    `json:"startLine,omitempty"`
 	// CallId is set on "tool_start", "tool_update", "tool_end" and "images": the tool call's id, which its decision names too.
 	CallId string `json:"callId,omitempty"`
-	// NoteId names the steered message a user_note or subagent_user_note reports the model read.
+	// NoteId names the steered message the model read (user_note or subagent_user_note) or a window took back (user_note_withdrawn).
 	NoteId string `json:"noteId,omitempty"`
 	// MessageId is set on user_message and user_note, as the message's HistoryItem carries it.
 	MessageId string `json:"messageId,omitempty"`
@@ -959,7 +960,8 @@ const (
 	EventTurnStart = "turn_start"
 	// EventUserNote carries text steered into a running turn, emitted when the
 	// model is handed it, so every watcher places it where it was read.
-	EventUserNote = "user_note"
+	EventUserNote          = "user_note"
+	EventUserNoteWithdrawn = "user_note_withdrawn"
 	// EventPromptRead reports the model read the turn's prompt, so a stop from now on keeps it.
 	EventPromptRead = "prompt_read"
 	// EventUsageLimitWait has non-empty Content while the turn waits for a usage window to reset.
@@ -1906,8 +1908,9 @@ type Subagent struct {
 // SubagentDetail is a subagent with its conversation, to follow on the session's event feed.
 type SubagentDetail struct {
 	Subagent
-	History   []HistoryItem     `json:"history"`
-	Approvals []ApprovalRequest `json:"approvals"`
+	History          []HistoryItem     `json:"history"`
+	Approvals        []ApprovalRequest `json:"approvals"`
+	WithdrawnNoteIds []string          `json:"withdrawnNoteIds,omitempty"`
 	// LastSeq is the session feed's high-water mark at this read: History and Approvals hold what the feed carried up to it.
 	LastSeq int64 `json:"lastSeq"`
 }

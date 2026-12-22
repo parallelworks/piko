@@ -245,6 +245,11 @@ func (p *modelPickerSurface) mouse(msg tea.MouseMsg, row int) (surfaceResult, te
 	return surfaceResult{}, nil, took
 }
 
+func modelMatches(model parallelworks.ModelEntry, lower string) bool {
+	return strings.Contains(strings.ToLower(model.ID), lower) ||
+		model.Name != nil && strings.Contains(strings.ToLower(*model.Name), lower)
+}
+
 func (p *modelPickerSurface) refilter() {
 	if p.query() == "" {
 		p.models = p.all
@@ -252,9 +257,7 @@ func (p *modelPickerSurface) refilter() {
 		lower := strings.ToLower(p.query())
 		filtered := make([]parallelworks.ModelEntry, 0)
 		for _, model := range p.all {
-			if strings.Contains(strings.ToLower(model.ID), lower) {
-				filtered = append(filtered, model)
-			} else if model.Name != nil && strings.Contains(strings.ToLower(*model.Name), lower) {
+			if modelMatches(model, lower) {
 				filtered = append(filtered, model)
 			}
 		}
@@ -337,12 +340,16 @@ func modelHint(mouse bool) string {
 	return "type to filter · ↑/↓ move · enter select · ctrl+r refresh · esc close"
 }
 
+func modelDisplayName(model parallelworks.ModelEntry) string {
+	if model.Name != nil && *model.Name != "" && *model.Name != model.ID {
+		return *model.Name
+	}
+	return modelShortName(model)
+}
+
 // renderModelItem shows the friendly name, the full ID dimmed so the exact identifier stays visible, and what the model can't do.
 func renderModelItem(model parallelworks.ModelEntry, selected, noTools, unavailable bool) string {
-	name := modelShortName(model)
-	if model.Name != nil && *model.Name != "" && *model.Name != model.ID {
-		name = *model.Name
-	}
+	name := modelDisplayName(model)
 	id := dimStyle.Render("  " + model.ID)
 	if unavailable {
 		// The pinned header carries the reason; the row only reads as unpickable.

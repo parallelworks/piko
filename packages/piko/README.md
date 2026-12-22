@@ -379,8 +379,17 @@ showing a toast, wording an error. Types are exported beside each.
   how each renders is the host's to decide.
 - The models a session can run (`isClaudeModel`, `runsClaude`,
   `canRunModel`, `modelLabel`), and the model picker: the platform's models
-  by provider and the machine's Claude ones (`useModelPicker`, `modelGroups`,
-  `platformModelStatus`, `providerIssueOf`, `useModelCatalog`). For a host
+  by provider and the machine's Claude and Antigravity ones (`useModelPicker`, `modelGroups`,
+  `platformModelStatus`, `providerIssueOf`, `useModelCatalog`). For inline
+  `/model ` choices, pass the draft to `picker.completeCommand` while the
+  caret is at the end and the command is available. An `undefined` result
+  leaves the usual palette alone. Otherwise call `picker.opened()` as the
+  choices open, even if `matches` is empty, and show the matches as the
+  lists load. Tab inserts `/${match.name} `; Enter sends `/${match.name}`
+  unless `submitTyped` is true and the reader hasn't moved to a match, in
+  which case it sends the original draft. Escape hides the list until the
+  draft changes. Pass `toolsDisabled` for chat-only sessions so their
+  suggestions can include models that don't support tools. For a host
   with no chat of its own to take them from, `usePlatformDefaults` gives the
   platform model and allocation a chat would select.
 - The allocations a model bills (`useModelAllocations`, `billsAllocation`),
