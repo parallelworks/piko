@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 
 	"github.com/parallelworks/piko/internal/env"
@@ -244,6 +245,30 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 		out, err := fields(&whole, words...)
 		return strings.Join(out, " "), err == nil
 	}
+	// peek is what a word expands to without the assignments its expansion makes, as $((n+=1)) or ${x:=v} do, or its cost, counted apart: false when it makes one, has more brace alternatives than wordAlternatives gives, or is past maxScriptEnvBytes of them.
+	peekSpent := 0
+	peek := func(word *syntax.Word) ([]string, bool) {
+		if unboundedWord(word) {
+			return nil, false
+		}
+		readOnly := whole
+		readOnly.Env = struct{ expand.Environ }{vars}
+		var out []string
+		for alt, err := range wordAlternatives(&readOnly, word) {
+			if err != nil || peekSpent > maxScriptEnvBytes {
+				return out, false
+			}
+			fields, err := expand.Fields(&readOnly, alt)
+			if err != nil {
+				return out, false
+			}
+			for _, f := range fields {
+				peekSpent += len(f)
+			}
+			out = append(out, fields...)
+		}
+		return out, true
+	}
 	// argFields expands a word read ahead of its turn, as a call's argument or an array's element, under a brace cap of its own.
 	aheadExpansions := 0
 	argFields := func(cfg *expand.Config, word *syntax.Word) ([]string, bool) {
@@ -274,6 +299,23 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 			read.Opaque = why
 		}
 	}
+	// gitVars says how the command sets a variable git reads to find its repository in a way piko can't read, which matters once it runs git.
+	gitVars := ""
+	// provisional is set while a script is read without what its calls give it, whose variables read as unset: its readings in their contexts say how it sets git's.
+	provisional := false
+	setsGitVar := func(why string) {
+		if !provisional {
+			gitVars = cmp.Or(gitVars, why)
+		}
+	}
+	// named reports a command that names one of gitLocationVars, and one that says GIT, in its text or in a value its environment is given.
+	named := sync.OnceValues(func() (one, git bool) {
+		for _, text := range append(slices.Collect(maps.Values(overrides)), command) {
+			one = one || namesLocationVar(text)
+			git = git || strings.Contains(joined.Replace(text), "GIT")
+		}
+		return one, git
+	})
 	// cut is set once one of the command's own caps stops its reading short, which could leave a git call in its words unread.
 	cut := false
 	// scopedDirs are the directories a scoped reading moves to, added to Dirs once the sources and extra are read, ahead of any later adds, or once the reading ends, however it ends.
@@ -301,6 +343,9 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 		if read.Opaque == "" {
 			read.Opaque, read.UnreadConfig = apartOpaque, apartUnread
 		}
+		if gitVars != "" && len(read.GitCalls) > 0 {
+			opaque(gitVars)
+		}
 	}()
 	// dropped takes a script, or a context to read one in, that a cap leaves unread. Only one whose own text may run git elsewhere makes the command opaque, for why.
 	elsewhere := map[string]bool{}
@@ -309,6 +354,9 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 		if !ok {
 			may = mayRunGitElsewhere(text)
 			elsewhere[text] = may
+			if !may {
+				gitVars = cmp.Or(gitVars, maySetGitVar(text, named))
+			}
 		}
 		if may {
 			opaque(why)
@@ -323,6 +371,29 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 				found = true
 			case *syntax.ParamExp:
 				found = n.Param == nil || n.Excl || !vars.Get(n.Param.Value).IsSet()
+			}
+			return !found
+		})
+		return found
+	}
+	// late are the variables the command gives a value only known as it runs: what a call reads into one, a loop's words, or a value made of either or of a word unknown reports.
+	late := map[string]bool{}
+	setLate := func(name string, is bool) {
+		if delete(late, name); is {
+			late[name] = true
+		}
+	}
+	// callLate says whether a value the call being read gives a variable is only known as it runs: one in its prefix by the variable's name, and one in a NAME=value word that may reach what it runs by that word, as it can give one variable several.
+	var callLate map[string]bool
+	// unread reports a word any part of which is only known when the command runs: a substitution, or a variable that is late, that nothing sets or that is $_, which bash sets itself, but for one of git's given a default the text spells out, which piko reads as bash does.
+	unread := func(word *syntax.Word) bool {
+		found := false
+		syntax.Walk(word, func(node syntax.Node) bool {
+			switch n := node.(type) {
+			case *syntax.CmdSubst, *syntax.ProcSubst:
+				found = true
+			case *syntax.ParamExp:
+				found = found || n.Param == nil || n.Excl || late[n.Param.Value] || n.Param.Value == "_" || !vars.Get(n.Param.Value).IsSet() && !spelledDefault(n)
 			}
 			return !found
 		})
@@ -804,14 +875,24 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 				}
 				before = assignmentWords(args[1:max(1, splitAt)])
 			}
-			contextOf := func(text string, env []string) sourceContext {
-				given := maps.Clone(runTime)
+			// contextOf is the context env, the words a call gives a script, puts it in. A word that isn't in sure may not reach the script, which leaves its variable the value it had, so one only known as the command runs stays so; no reading of its own says that, as it would take the place of one that does.
+			contextOf := func(text string, env, sure []string) sourceContext {
+				given, unknown, certain := maps.Clone(runTime), maps.Clone(late), valuesOf(sure)
+				for _, a := range assigns {
+					if a.Name != nil && a.Value != nil {
+						unknown[a.Name.Value] = callLate[a.Name.Value]
+					}
+				}
 				for _, a := range env {
 					name, _, _ := strings.Cut(a, "=")
 					delete(given, name)
+					if is, ok := callLate[a]; ok {
+						unknown[name] = is || unknown[name] && certain[name] == nil
+					}
 				}
 				maps.Copy(given, callRunTime)
-				return sourceContext{pwd: pwd, vars: set, env: env, moved: cmp.Or(moved, w.scriptMovedBy(text, env)), runTime: given}
+				maps.DeleteFunc(unknown, func(_ string, is bool) bool { return !is })
+				return sourceContext{pwd: pwd, vars: set, env: env, moved: cmp.Or(moved, w.scriptMovedBy(text, env)), runTime: given, late: unknown, provisional: provisional}
 			}
 			// queueEach reads text, which is read with plain already, with whatever else words, those before what runs it, may give it.
 			queueEach := func(text string, plain, words, sure []string) {
@@ -820,28 +901,39 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 					apart(true, func() { dropped(text, contextsReason) })
 				}
 				for _, env := range envs {
-					queueLater(text, contextOf(text, env), false)
+					ctx := contextOf(text, env, sure)
+					// A variable the words leave unset here would read as only known as the command runs, where the reading with plain says what they give it.
+					ctx.provisional = ctx.provisional || slices.ContainsFunc(words, func(a string) bool {
+						name, _, _ := strings.Cut(a, "=")
+						_, holds := held(name)
+						return !holds && !slices.ContainsFunc(env, func(b string) bool { return strings.HasPrefix(b, name+"=") })
+					})
+					queueLater(text, ctx, false)
 				}
 			}
 			for i, text := range texts {
+				words, sure := words, sure
+				at := lineStart(args, text)
+				if i >= len(scripts) && w.next > 0 && at > 0 {
+					// The line holds the words from the wrapper that hands it to a shell on, so only those before that one may give it anything else.
+					words, sure = assignmentWords(args[1:at]), sureWords(args, at)
+				}
 				// A line with nothing left to unquote reads back as itself.
-				ctx := contextOf(text, plain)
-				queue(text, sourceContext{pwd: ctx.pwd, vars: ctx.vars, env: ctx.env, runTime: map[string]string{}})
+				ctx := contextOf(text, plain, sure)
+				queue(text, sourceContext{pwd: ctx.pwd, vars: ctx.vars, env: ctx.env, runTime: map[string]string{}, late: maps.Clone(ctx.late), provisional: ctx.provisional})
 				// What moves a script, or is only known as it runs, changes no path the script names, so a reading that says so waits in later and takes none of the contexts and budgets the others share.
 				if ctx.moved != "" || len(ctx.runTime) > 0 {
 					queueLater(text, ctx, false)
 				}
-				if i < len(scripts) {
+				if i < len(scripts) || w.next > 0 && at > 0 {
 					queueEach(text, plain, words, sure)
-				} else if at := lineStart(args, text); w.next > 0 && at > 0 {
-					// The line holds the words from the wrapper that hands it to a shell on, so only those before that one may give it anything else.
-					queueEach(text, plain, assignmentWords(args[1:at]), sureWords(args, at))
 				}
 			}
 			if split != "" {
 				plain := slices.Concat(env, before)
-				queueLater(split, contextOf(split, plain), !scoped)
-				queueEach(split, plain, before, sureWords(args, max(1, splitAt)))
+				sure := sureWords(args, max(1, splitAt))
+				queueLater(split, contextOf(split, plain, sure), !scoped)
+				queueEach(split, plain, before, sure)
 			}
 		}
 		if scoped {
@@ -871,11 +963,15 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 		if parsed.opaque != "" {
 			opaque(parsed.opaque)
 		}
+		setsGitVar(parsed.gitVars)
 		for _, name := range parsed.unbound {
 			read.UnboundVars = read.UnboundVars || !vars.Environ.Get(name).IsSet()
 		}
 		for _, w := range parsed.words {
 			switch {
+			case w.word == nil && w.assign != nil:
+				setLate(w.assign.Name.Value, true)
+				continue
 			case w.call != nil:
 				var args []string
 				var perWord [][]string
@@ -913,6 +1009,38 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 						opaque("eval runs text a substitution produces")
 					case len(permissions.ShellScripts(args)) > 0 && slices.ContainsFunc(w.call[1:], substitutes):
 						opaque("the script it hands a shell holds a substitution's output")
+					}
+					callLate = nil
+					if len(w.prefix) > 0 || gitWrappers[name] {
+						callLate = map[string]bool{}
+					}
+					for _, a := range w.prefix {
+						if a.Name != nil && a.Value != nil {
+							callLate[a.Name.Value] = unread(a.Value)
+							// By the time the assignment itself is read, those before it may have given a variable it reads a value, which the call is read without.
+							if callLate[a.Name.Value] && slices.Contains(gitLocationVars, a.Name.Value) {
+								setsGitVar("it sets " + a.Name.Value + " to a value only known when it runs")
+							}
+						}
+					}
+					if gitWrappers[name] {
+						own := givingWords(args)
+						for i, out := range perWord {
+							for _, arg := range out[:min(own, len(out))] {
+								if name, _, ok := strings.Cut(arg, "="); ok {
+									callLate[arg] = callLate[arg] || unread(w.call[i])
+									if callLate[arg] && slices.Contains(gitLocationVars, name) {
+										setsGitVar("it sets " + name + " to a value only known when it runs")
+									}
+								}
+							}
+							own -= min(own, len(out))
+						}
+					}
+					sets, why := callSets(w.call, perWord, unread, named)
+					setsGitVar(why)
+					for _, name := range sets {
+						setLate(name, true)
 					}
 					var prefix []string
 					if name == "git" || wrappedGit(args) > 0 {
@@ -970,6 +1098,10 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 				}
 				continue
 			case w.array != nil:
+				if slices.Contains(gitLocationVars, w.array.Name.Value) {
+					setsGitVar("it sets " + w.array.Name.Value + " to an array")
+				}
+				setLate(w.array.Name.Value, w.array.Append && late[w.array.Name.Value] || slices.ContainsFunc(w.array.Array.Elems, func(el *syntax.ArrayElem) bool { return el.Value != nil && unread(el.Value) }))
 				// Elements are split and globbed as arguments are; an index such as [3]= is read as the next element.
 				var list []string
 				for _, el := range w.array.Array.Elems {
@@ -989,7 +1121,7 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 			if a := w.assign; a != nil && gitConfigVariable(a.Name.Value) {
 				switch _, was := runTime[a.Name.Value]; {
 				case a.Append && was:
-				case w.declared && (scoped || current > 0) && maySplit(w.word):
+				case w.declared != "" && (scoped || current > 0) && maySplit(w.word):
 					// Bash, which runs the command itself, doesn't split it.
 					runTime[a.Name.Value] = ""
 				case computedWord(w.word):
@@ -997,6 +1129,40 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 				case !a.Append && a.Index == nil:
 					delete(runTime, a.Name.Value)
 				}
+			}
+			if isLet, ok := parsed.arithmWords[w.word]; ok {
+				out, ok := peek(w.word)
+				v := strings.Join(out, " ")
+				if !ok {
+					v = printWord(w.word)
+				}
+				if isLet && letSets(w.word, v, !ok || unread(w.word)) || gitLocationName.MatchString(v) {
+					setsGitVar(arithmeticReason)
+				}
+			}
+			if builtin := w.declared; builtin != "" && w.assign == nil {
+				setsGitVar(declaresUnseen(builtin, w.word, unread, named))
+				args, ok := peek(w.word)
+				if !ok {
+					args = []string{unquoted.Replace(printWord(w.word))}
+					if name, _, _ := strings.Cut(args[0], "="); strings.ContainsAny(name, "$`{") {
+						setsGitVar(builtin + " sets a variable whose name piko can't expand")
+					}
+				}
+				for _, arg := range args {
+					name, why := declares(builtin, arg)
+					setsGitVar(why)
+					if name != "" {
+						setLate(name, true)
+					}
+				}
+			}
+			if a := w.assign; a != nil {
+				is := a.Index != nil || a.Append && late[a.Name.Value] || unboundedWord(w.word) || unread(w.word)
+				if is && slices.Contains(gitLocationVars, a.Name.Value) {
+					setsGitVar("it sets " + a.Name.Value + " to a value only known when it runs")
+				}
+				setLate(a.Name.Value, is)
 			}
 			if unboundedWord(w.word) {
 				if !scoped {
@@ -1068,21 +1234,21 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 			dropped(text, contextBudgetReason)
 			return
 		}
-		savedVars, savedPwd, savedPushed, savedRunTime := vars.set, pwd, pushed, runTime
+		savedVars, savedLate, savedPwd, savedPushed, savedRunTime := vars.set, late, pwd, pushed, runTime
 		savedGlobs := [3]bool{cfg.DotGlob, cfg.GlobStar, cfg.NoCaseGlob}
 		savedCounts := [5]int{spent, spentLimit, aheadExpansions, expansions, budget}
 		savedExhausted, savedComplete, savedOverflow := exhausted, read.Complete, vars.overflow
 		spent, spentLimit, aheadExpansions, budget, exhausted = contextSpent, maxContextBytes, contextAhead, contextEntries, contextExhausted
-		vars.set, pwd, pushed, moved, runTime = maps.Clone(ctx.vars), ctx.pwd, nil, ctx.moved, maps.Clone(ctx.runTime)
+		vars.set, late, pwd, pushed, moved, runTime = maps.Clone(ctx.vars), maps.Clone(ctx.late), ctx.pwd, nil, ctx.moved, maps.Clone(ctx.runTime)
 		for _, kv := range ctx.env {
 			name, v, _ := strings.Cut(kv, "=")
 			setString(name, v)
 		}
-		scoped = !plain
+		scoped, provisional = !plain, ctx.provisional
 		if !readSource(parsed) && plain {
 			read.Complete = false
 		}
-		scoped, moved = false, ""
+		scoped, moved, provisional = false, "", false
 		if plain {
 			savedComplete = read.Complete && !vars.overflow && !exhausted
 		}
@@ -1090,7 +1256,7 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 		if contextsSpent() {
 			dropped(text, contextBudgetReason)
 		}
-		vars.set, pwd, pushed, runTime = savedVars, savedPwd, savedPushed, savedRunTime
+		vars.set, late, pwd, pushed, runTime = savedVars, savedLate, savedPwd, savedPushed, savedRunTime
 		cfg.DotGlob, cfg.GlobStar, cfg.NoCaseGlob = savedGlobs[0], savedGlobs[1], savedGlobs[2]
 		spent, spentLimit, aheadExpansions, expansions, budget = savedCounts[0], savedCounts[1], savedCounts[2], savedCounts[3], savedCounts[4]
 		exhausted, read.Complete, vars.overflow = savedExhausted, savedComplete, savedOverflow
@@ -1112,10 +1278,18 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 			if len(sources[i].contexts) > 0 {
 				before = sourceContext{pwd: pwd, vars: maps.Clone(vars.set)}
 			}
+			provisional = len(sources[i].contexts) > 0
+			for _, ctx := range sources[i].contexts {
+				if ctx.same(before) {
+					provisional = provisional && ctx.provisional
+					maps.Copy(late, ctx.late)
+				}
+			}
 			if !readSource(parsed) {
 				cut = true
 				return read
 			}
+			provisional = false
 			for _, ctx := range sources[i].contexts {
 				if !ctx.same(before) {
 					readScoped(sources[i].text, parsed, ctx, false)
@@ -1234,10 +1408,11 @@ func unboundedWord(word *syntax.Word) bool {
 
 // shellWord is a word the guard reads, with the assignment it is the value of; or, read ahead of their words, a simple command or an array assignment.
 type shellWord struct {
-	word   *syntax.Word
+	word *syntax.Word
+	// assign is the assignment word is the value of or, without a word, one of a value only the run decides: each of a loop's words in turn, a default a substitution gives, or what arithmetic assigns.
 	assign *syntax.Assign
-	// declared is set when the assignment is an argument of export, declare or the like, which some shells a script is handed to split.
-	declared bool
+	// declared is the export, declare or the like that word is an argument of. Some shells a script is handed to split an assignment there, and a word the parser doesn't read as one, as "NAME=value", sets a variable too.
+	declared string
 	call     []*syntax.Word
 	// prefix are the call's own assignments, as in GIT_DIR=x git log, which are read after it.
 	prefix []*syntax.Assign
@@ -1253,6 +1428,10 @@ type parsedCommand struct {
 	complete bool
 	// opaque says why the text doesn't spell out what the command runs: a command name computed when it runs, or an expansion that can run one.
 	opaque string
+	// gitVars says how the text sets a variable git reads to find its repository to what only the run decides: a loop over it, a default a substitution gives, or arithmetic that assigns it.
+	gitVars string
+	// arithmWords are words bash evaluates as arithmetic once it expands them: let's arguments, set true, and the operands of a [[ ]] comparison.
+	arithmWords map[*syntax.Word]bool
 }
 
 // shellSource is a command line the guard reads, the command itself or a script a call hands a shell, with the contexts its calls give it.
@@ -1265,7 +1444,8 @@ type shellSource struct {
 
 // add keeps a context to read the source in, false when it already holds as many as the guard reads.
 func (s *shellSource) add(ctx sourceContext) bool {
-	if slices.ContainsFunc(s.contexts, ctx.same) {
+	if at := slices.IndexFunc(s.contexts, ctx.same); at >= 0 {
+		s.contexts[at].merge(ctx)
 		return true
 	}
 	if len(s.contexts) == maxSourceContexts {
@@ -1275,19 +1455,32 @@ func (s *shellSource) add(ctx sourceContext) bool {
 	return true
 }
 
-// sourceContext is how a call hands a shell a script: the directory it runs in, the variables set as it runs, the NAME=value words its prefix or a wrapper such as env adds, what runs it elsewhere or fills it in as it runs, and the variables git reads config from whose value has an expansion, as Read's runTime holds them.
+// sourceContext is how a call hands a shell a script: the directory it runs in, the variables set as it runs, the NAME=value words its prefix or a wrapper such as env adds, what runs it elsewhere or fills it in as it runs, the variables git reads config from whose value has an expansion, as Read's runTime holds them, and those whose value is only known as the command runs, as its late does. provisional is set for one a script gives while it is itself read without what its call gives it.
 type sourceContext struct {
-	pwd     string
-	vars    map[string]expand.Variable
-	env     []string
-	moved   string
-	runTime map[string]string
+	pwd         string
+	vars        map[string]expand.Variable
+	env         []string
+	moved       string
+	runTime     map[string]string
+	late        map[string]bool
+	provisional bool
 }
 
+// same reports contexts that read a script alike, but for which of its variables are only known as the command runs.
 func (c sourceContext) same(o sourceContext) bool {
 	return c.pwd == o.pwd && c.moved == o.moved && slices.Equal(c.env, o.env) && maps.Equal(c.runTime, o.runTime) && maps.EqualFunc(c.vars, o.vars, func(a, b expand.Variable) bool {
 		return a.Kind == b.Kind && a.Str == b.Str && slices.Equal(a.List, b.List)
 	})
+}
+
+// merge takes in what a context alike says is only known as the command runs, so the two need one reading. A provisional one may say so of a variable only because what its call gives isn't there yet, so where just one is, the other's word stands.
+func (c *sourceContext) merge(o sourceContext) {
+	switch {
+	case c.provisional == o.provisional:
+		maps.Copy(c.late, o.late)
+	case c.provisional:
+		c.late, c.provisional = maps.Clone(o.late), false
+	}
 }
 
 // assignmentWord is a NAME=value word, as env passes on to what it runs.
@@ -1438,7 +1631,7 @@ func assignedStart(a *syntax.Assign) string {
 func commandWords(command string) parsedCommand {
 	parser := syntax.NewParser(syntax.Variant(syntax.LangBash))
 	var parsed parsedCommand
-	assigns, declared := map[*syntax.Word]*syntax.Assign{}, map[*syntax.Assign]bool{}
+	assigns, declared := map[*syntax.Word]*syntax.Assign{}, map[*syntax.Word]string{}
 	// mvdan skips ${x@P}, @K and @k and differs from bash on @Q and @E, so a command using any of them is unchecked.
 	transforms := false
 	// refs are the variables read outside heredoc text; a whole one is a word to itself, as "$f" is.
@@ -1446,6 +1639,21 @@ func commandWords(command string) parsedCommand {
 	whole := map[*syntax.ParamExp]bool{}
 	bound, loops := map[string]bool{}, map[string]bool{}
 	inHeredoc := false
+	setsGitVar := func(why string) {
+		parsed.gitVars = cmp.Or(parsed.gitVars, why)
+	}
+	parsed.arithmWords = map[*syntax.Word]bool{}
+	// arithmSets keeps the variable arithmetic assigns, which the parser takes only spelled out.
+	arithmSets := func(target syntax.ArithmExpr) {
+		name := arithmTarget(target)
+		if name == nil {
+			return
+		}
+		parsed.words = append(parsed.words, shellWord{assign: &syntax.Assign{Name: name}})
+		if slices.Contains(gitLocationVars, name.Value) {
+			setsGitVar("arithmetic sets " + name.Value)
+		}
+	}
 	var visit func(syntax.Node) bool
 	visit = func(node syntax.Node) bool {
 		switch n := node.(type) {
@@ -1457,28 +1665,61 @@ func commandWords(command string) parsedCommand {
 			if n.Excl && n.Names == 0 && n.Index == nil && parsed.opaque == "" {
 				parsed.opaque = "a ${!name} expansion reads a variable another one names, whose subscript can run a command"
 			}
+			if n.Param != nil && n.Exp != nil && (n.Exp.Op == syntax.AssignUnset || n.Exp.Op == syntax.AssignUnsetOrNull) && n.Exp.Word != nil && computedWord(n.Exp.Word) {
+				parsed.words = append(parsed.words, shellWord{assign: &syntax.Assign{Name: n.Param}})
+				if slices.Contains(gitLocationVars, n.Param.Value) {
+					setsGitVar("it sets " + n.Param.Value + " to a default only known when it runs")
+				}
+			}
+		case *syntax.LetClause:
+			// A quoted argument is arithmetic let reads only once it is expanded, which Read checks.
+			for _, e := range n.Exprs {
+				if w, ok := e.(*syntax.Word); ok {
+					parsed.arithmWords[w] = true
+				}
+			}
+		case *syntax.BinaryTest:
+			if arithmComparisons[n.Op] {
+				for _, operand := range []syntax.TestExpr{n.X, n.Y} {
+					if w, ok := operand.(*syntax.Word); ok {
+						parsed.arithmWords[w] = false
+					}
+				}
+			}
 		case *syntax.CmdSubst:
 			if (n.TempFile || n.ReplyVar) && parsed.opaque == "" {
 				parsed.opaque = "a ${ command; } substitution runs a command in the shell itself"
 			}
 		case *syntax.Word:
-			parsed.words = append(parsed.words, shellWord{word: n, assign: assigns[n], declared: declared[assigns[n]]})
+			parsed.words = append(parsed.words, shellWord{word: n, assign: assigns[n], declared: declared[n]})
 			if p := wholeParam(n); p != nil {
 				whole[p] = true
 			}
 		case *syntax.WordIter:
 			loops[n.Name.Value] = true
+			parsed.words = append(parsed.words, shellWord{assign: &syntax.Assign{Name: n.Name}})
+			if slices.Contains(gitLocationVars, n.Name.Value) {
+				setsGitVar("a loop sets " + n.Name.Value + " to each of its words in turn")
+			}
 		case *syntax.BinaryArithm:
-			if w, ok := n.X.(*syntax.Word); ok && (n.Op == syntax.Assgn || n.Op >= syntax.AddAssgn && n.Op <= syntax.PowAssgn) {
-				bound[w.Lit()] = true
+			if n.Op == syntax.Assgn || n.Op >= syntax.AddAssgn && n.Op <= syntax.PowAssgn {
+				if w, ok := n.X.(*syntax.Word); ok {
+					bound[w.Lit()] = true
+				}
+				arithmSets(n.X)
 			}
 		case *syntax.UnaryArithm:
-			if w, ok := n.X.(*syntax.Word); ok && (n.Op == syntax.Inc || n.Op == syntax.Dec) {
-				bound[w.Lit()] = true
+			if n.Op == syntax.Inc || n.Op == syntax.Dec {
+				if w, ok := n.X.(*syntax.Word); ok {
+					bound[w.Lit()] = true
+				}
+				arithmSets(n.X)
 			}
 		case *syntax.DeclClause:
 			for _, a := range n.Args {
-				declared[a] = true
+				if a.Value != nil {
+					declared[a.Value] = n.Variant.Value
+				}
 			}
 		case *syntax.Assign:
 			if n.Name != nil {

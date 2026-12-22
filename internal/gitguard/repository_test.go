@@ -5,11 +5,37 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitrepo"
 )
+
+// The guard asks about git a command runs after setting a variable git reads to find its repository in a way its text doesn't spell out, and reads a file the command sources no more than it did.
+func TestGitAsksWhenTheCommandSetsWhatGitReadsUnseen(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil || runtime.GOOS == "windows" {
+		t.Skip("needs git, and reads commands as bash")
+	}
+	ws := fspath.Canonicalize(t.TempDir())
+	gitRepoAt(t, ws)
+	writeTestFile(t, filepath.Join(ws, ".venv", "bin", "activate"), "export GIT_DIR=elsewhere/.git\n")
+	for command, asks := range map[string]bool{
+		"read GIT_DIR < f; export GIT_DIR; git status": true,
+		"(( GIT_DIR = 5 )); git status":                true,
+		"v=GIT_DIR; let \"$v=5\"; git status":          true,
+		"d=$(cat f); GIT_DIR=$d git status":            true,
+		"GIT_INDEX_FILE=$(mktemp) git add f":           true,
+		"GIT_DIR=${GIT_DIR:-.git} git status":          false,
+		"export \"V=$(git describe)\"; git tag v1":     false,
+		"read -r line < f; git status":                 false,
+		"source .venv/bin/activate && git status":      false,
+	} {
+		if got := UnprotectedRepository(command, nil, ws, ws); (got != "") != asks {
+			t.Errorf("%s = %q, want asked=%v", command, got, asks)
+		}
+	}
+}
 
 func writeGitFile(t *testing.T, dir, gitDir string) {
 	t.Helper()
