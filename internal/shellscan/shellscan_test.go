@@ -177,6 +177,11 @@ func TestReadCapsWords(t *testing.T) {
 		{strings.ReplaceAll(splits.String(), "true", "git log") + "env -S 'git log'; " + own, false, ownReason},
 		{"env GIT_DIR=a env GIT_DIR=b env GIT_DIR=c env GIT_DIR=d env GIT_DIR=e env GIT_DIR=f nice git status; " + own, true, ownReason},
 		{"env A=1 env A=2 env A=3 env A=4 env A=5 env A=6 nice sh -c 'echo $A; git status'; " + own, true, ownReason},
+		// As many values as piko reads a script with, one of them the value held before too, and one more.
+		{"export A=1; env A=1 B=1 nice find . A=2 B=2 -exec sh -c 'echo $A$B; git status' \\;", true, ""},
+		{"env A=1 find . -name sh A=2 B=1 B=2 -exec sh -c 'echo $A$B; git status' \\;", true, "it runs one script in more places than piko reads"},
+		// A script moved in more ways than piko reads it in.
+		{"env -C a sh -c 'git status'; env -C a bash -c 'git status'; env -C a zsh -c 'git status'; env -C a dash -c 'git status'; env -C a ksh -c 'git status'", true, "it runs one script in more places than piko reads"},
 		{computed.String() + own, true, ownReason},
 	} {
 		got := Read(c.command, wd, nil)
@@ -919,6 +924,11 @@ func TestReadScriptsTakeTheirCallsVariables(t *testing.T) {
 		{"nice find . -name sh -exec env GIT_DIR=x sh -c 'git status' \\;", []string{at("x")}},
 		// find doesn't pass a later NAME=value on, and env does, so a variable given again is read with each value, the one held before the call included.
 		{"env GIT_DIR=x find . GIT_DIR=y -exec sh -c 'git status' \\;", []string{at("x"), at("y")}},
+		{"env GIT_DIR=x find . GIT_DIR=y -exec env -S 'git status' \\;", []string{at("x"), at("y")}},
+		// The value held before says nothing of a variable the call's prefix gives one.
+		{"export GIT_DIR=a; GIT_DIR=x nice find . GIT_DIR=y -exec sh -c 'git status' \\;; GIT_DIR=b", []string{at("b"), at("x"), at("y")}},
+		// None of the words may reach the script but those of the env that runs it.
+		{"export GIT_DIR=a; env GIT_INDEX_FILE=i arch env GIT_DIR=y sh -c 'git status'; GIT_DIR=b", []string{at("b"), at("i"), at("y")}},
 		{"env GIT_DIR=x sudo GIT_DIR=y sh -c 'git status'", []string{at("x"), at("y")}},
 		// A command's name can look like a variable's word, and its folder's file like env.
 		{"'A=x/env' GIT_DIR=x sh -c 'git status'; 'A=x/env' B=1 git -C sub status", []string{at("sub"), at("x")}},
@@ -932,6 +942,9 @@ func TestReadScriptsTakeTheirCallsVariables(t *testing.T) {
 		{"env D=sub find . D=x -exec sh -c 'git -C \"$D\" status' \\;", []string{wd, at("sub"), at("x")}},
 		{"export D=sub; env E=z find . D=x -exec sh -c 'git -C \"$D/$E\" status' \\;", []string{at("sub"), at("sub", "z"), at("x", "z")}},
 		{"env D=sub S='git -C $D status' find . D=x -exec sh -c 'eval \"$S\"' \\;", []string{at("sub"), at("x")}},
+		{"export S='git -C \"$D\" status'; env D=sub find . D=x -exec sh -c 'eval \"$S\"' \\;", []string{wd, at("sub"), at("x")}},
+		// watch hands its words to a shell as a line, whose own variables that shell expands before the env in it gives one another value.
+		{"export D=sub; nice watch env D=x sh -c '\"git -C $D status\"'; D=y", []string{at("sub"), at("x"), at("y")}},
 		{"env GIT_INDEX_FILE=i find . GIT_INDEX_FILE=k -exec git status \\;", []string{at("i"), at("k")}},
 		{"export GIT_INDEX_FILE=i; exec -a GIT_INDEX_FILE=k nice git status", []string{at("i"), at("k")}},
 		{"env GIT_INDEX_FILE=i sh -c 'xargs -n 1 sudo -p GIT_INDEX_FILE=k git status'", []string{at("i"), at("k")}},

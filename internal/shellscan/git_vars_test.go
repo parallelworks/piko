@@ -327,6 +327,7 @@ func TestReadMarksGitVariablesInScriptsReadLater(t *testing.T) {
 		{`d=x; read d < f; export d; env d=.g nice caffeinate bash -c 'GIT_DIR=$d git status'`, sets},
 		{`read d < f; export d; env d=.g nice caffeinate bash -c 'GIT_DIR=$d git status'`, sets},
 		{`env v=GIT_DIR nice caffeinate env v=A nice bash -c 'export "$v=/x"; git status'`, "export sets GIT_DIR in a word piko doesn't read as an assignment"},
+		{`export v=GIT_DIR; nice find . v=A -exec bash -c 'export "$v=/x"; git status' \;; v=A`, "export sets GIT_DIR in a word piko doesn't read as an assignment"},
 		// It may leave the variable unset, which says nothing the value doesn't.
 		{`env d=.g nice caffeinate bash -c 'GIT_DIR=$d git status'`, ""},
 		{`env d=.g timeout 5 bash -c 'GIT_INDEX_FILE=$d git add -A'`, ""},
