@@ -751,6 +751,9 @@ func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
 		{command: "env GIT_WORK_TREE=../../.. sh -c 'env -u sh find . GIT_WORK_TREE=. -maxdepth 0 -exec sh -c \"git status\" \";\"'", refused: pointed},
 		{command: "env D=../../.. find . D=. -maxdepth 0 -exec sh -c 'cd \"$D\" && git status' \\;", refused: "changes to"},
 		{command: "env GIT_INDEX_FILE=../../../.git/index find . GIT_INDEX_FILE=idx -maxdepth 0 -exec git status \\;", refused: pointed},
+		// The word after find gives nothing its value, so the script gets the D the shell held before the call with the E env gives it, and git the alias's name the shell held with the command env gives it.
+		{command: "export D=. E=.; env E=../../.. find . D=a/b/c -maxdepth 0 -exec sh -c 'git -C \"$D/$E\" status' \\;", refused: pointed},
+		{command: "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.z GIT_CONFIG_VALUE_0=status; env GIT_CONFIG_VALUE_0='!git -C ../../.. status' find . GIT_CONFIG_KEY_0=user.name -maxdepth 0 -exec git z \\;", refused: aliased},
 		{command: "export GIT_INDEX_FILE=../../../.git/index; exec -a GIT_INDEX_FILE=idx nice git status", refused: pointed},
 		{command: "GIT_INDEX_FILE=../../../.git/index exec -a GIT_DIR=.git nice git -C a/b/c status", refused: pointed},
 		{command: "nice find . -maxdepth 0 ! -name sh -exec env GIT_DIR=../../../.git sh -c 'git status' \\;", refused: pointed},
