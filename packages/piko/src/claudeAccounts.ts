@@ -1,7 +1,5 @@
 import type { BoundSetting } from '@parallelworks/ui/ai/headless'
-import { DateTime } from 'luxon'
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { useFormatter } from 'use-intl'
+import { useEffect, useRef, useState } from 'react'
 import type { Schemas } from './apiClient'
 import type { claudeApi } from './claudeApi'
 import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
@@ -472,6 +470,7 @@ export function useClaudeAccountPanel(
     waitingAtLimit,
     account,
     onClose,
+    onSelect,
     onMovedOthers,
     onMoveError,
   }: {
@@ -490,6 +489,8 @@ export function useClaudeAccountPanel(
     waitingAtLimit?: boolean | undefined
     account: BoundSetting
     onClose: () => void
+    /** Crossing from another provider must also choose a Claude model before closing. */
+    onSelect?: ((name: string) => void) | undefined
     /** Called once a pick has taken other sessions along, with the words to
      *  tell the reader, how many moved and the account they moved to. */
     onMovedOthers?:
@@ -585,6 +586,10 @@ export function useClaudeAccountPanel(
     }
   }
   const select = (name: string) => {
+    if (onSelect) {
+      onSelect(name)
+      return
+    }
     account.onChange(name)
     takeAlong.to(name)
     onClose()
@@ -845,100 +850,5 @@ export function useClaudeAccountName(onContinue: (name: string) => void): {
       setInvalid(false)
       onContinue(valid)
     },
-  }
-}
-
-export interface ClaudeUsageReset {
-  /** When, as "resets Fri, Oct 30, 5:00 PM". */
-  at: string
-  countdown: string
-  /** The countdown for a narrow row. */
-  shortCountdown: string
-}
-
-export interface ClaudeUsageLimit {
-  window: 'fiveHour' | 'week'
-  label: string
-  /** Percent of the window used; undefined when not reported. */
-  used: number | undefined
-  reset: ClaudeUsageReset | null
-}
-
-export interface ClaudeAccountUsage {
-  /** Shown in place of the limits, which are then empty. */
-  status: string | null
-  limits: ClaudeUsageLimit[]
-}
-
-/** When a usage limit resets, worded as the Claude accounts panel words it. */
-export function useUsageReset(): (
-  resetsAt: string | undefined
-) => ClaudeUsageReset | null {
-  const t = usePwCodeTranslations('agents')
-  const format = useFormatter()
-  return useCallback(
-    (resetsAt: string | undefined) => {
-      const at = resetsAt ? DateTime.fromISO(resetsAt) : null
-      if (!at?.isValid) {
-        return null
-      }
-      const minutes = Math.max(0, Math.ceil(at.diffNow('minutes').minutes))
-      const unit = minutes >= 1440 ? 'day' : minutes >= 60 ? 'hour' : 'minute'
-      const duration = format.number(
-        Math.ceil(minutes / (unit === 'day' ? 1440 : unit === 'hour' ? 60 : 1)),
-        { style: 'unit', unit, unitDisplay: 'narrow' }
-      )
-      return {
-        at: t('claude.resets', {
-          time: format.dateTime(at.toJSDate(), {
-            weekday: 'short',
-            month: 'short',
-            day: 'numeric',
-            hour: 'numeric',
-            minute: '2-digit',
-            timeZoneName: 'short',
-          }),
-        }),
-        countdown: t('claude.resetsIn', { time: duration }),
-        shortCountdown: t('claude.resetsInShort', { time: duration }),
-      }
-    },
-    [t, format]
-  )
-}
-
-/** An account's usage limits as its row words them. */
-export function useClaudeAccountUsage(
-  account: ClaudeAccount,
-  loaded: boolean
-): ClaudeAccountUsage {
-  const t = usePwCodeTranslations('agents')
-  const reset = useUsageReset()
-  const status = account.signInRequired
-    ? t('claude.signedOut')
-    : account.error
-      ? t('claude.usageUnavailable')
-      : !loaded || (account.refreshing && !account.fetchedAt)
-        ? t('claude.loadingUsage')
-        : null
-  if (status) {
-    return { status, limits: [] }
-  }
-  return {
-    status: null,
-    limits: [
-      {
-        window: 'fiveHour',
-        label: t('claude.fiveHourColumn'),
-        used: account.fiveHourUsedPercent,
-        reset: reset(account.fiveHourResetsAt),
-      },
-      {
-        window: 'week',
-        label: t('claude.weekColumn'),
-        used: account.weeklyUsedPercent,
-        reset: reset(account.weeklyResetsAt),
-      },
-    ],
   }
 }

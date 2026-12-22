@@ -388,7 +388,6 @@
     "waitingForUsageLimit": "Esperando a que se restablezca el límite de uso",
     "waitingForUsageLimitUntil": "Esperando a que se restablezca el límite de uso a las {time}",
     "retryNow": "Reintentar ahora",
-    "switchClaudeAccount": "Cambiar de cuenta",
     "cleared": "La sesión se borró; mostrando la nueva sesión.",
     "dismiss": "Descartar",
     "transcriptLabel": "Transcripción de la sesión",
@@ -668,6 +667,20 @@
     "keyUp": "Flecha arriba",
     "keyDown": "Flecha abajo",
     "keyEnter": "Intro"
+  },
+  "aiAccounts": {
+    "title": "Cuentas de IA",
+    "command": "Consultar el uso y cambiar de cuenta de IA",
+    "switch": "Cambiar de cuenta",
+    "close": "Cerrar las cuentas de IA",
+    "add": "Añadir cuenta de {provider}",
+    "empty": "No se encontraron cuentas de IA. Conecta una que informe su uso en Proveedores de IA, o inicia sesión en una en este host.",
+    "noModels": "Esta cuenta no tiene modelos disponibles.",
+    "account": "{provider} · {name}",
+    "chip": "{account}: {usage}",
+    "providers": "Tus proveedores de IA",
+    "onHost": "{provider} en {host}",
+    "limits": "Límites de uso"
   },
   "terminal": {
     "title": "Continuar en una terminal",

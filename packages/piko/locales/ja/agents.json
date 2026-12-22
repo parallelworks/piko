@@ -388,7 +388,6 @@
     "waitingForUsageLimit": "使用量の上限のリセットを待っています",
     "waitingForUsageLimitUntil": "使用量の上限が {time} にリセットされるのを待っています",
     "retryNow": "今すぐ再試行",
-    "switchClaudeAccount": "アカウントを切り替え",
     "cleared": "セッションがクリアされました。新しいセッションを表示しています。",
     "dismiss": "閉じる",
     "transcriptLabel": "セッションのトランスクリプト",
@@ -668,6 +667,20 @@
     "keyUp": "上矢印",
     "keyDown": "下矢印",
     "keyEnter": "Return"
+  },
+  "aiAccounts": {
+    "title": "AI アカウント",
+    "command": "使用状況を確認して AI アカウントを切り替える",
+    "switch": "アカウントを切り替え",
+    "close": "AI アカウントを閉じる",
+    "add": "{provider} アカウントを追加",
+    "empty": "AI アカウントが見つかりません。AI プロバイダーで使用量を報告するアカウントに接続するか、このホストでアカウントにサインインしてください。",
+    "noModels": "このアカウントで利用できるモデルはありません。",
+    "account": "{provider} · {name}",
+    "chip": "{account}：{usage}",
+    "providers": "自分の AI プロバイダー",
+    "onHost": "{host} の {provider}",
+    "limits": "使用量の上限"
   },
   "terminal": {
     "title": "ターミナルで続ける",

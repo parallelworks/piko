@@ -82,6 +82,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/organizations/{organization}/users/{user}/ai-providers/{name}/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get AI provider usage
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Returns current usage information reported by an AI provider.
+         */
+        get: operations["get-ai-provider-usage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/previews": {
         parameters: {
             query?: never;
@@ -1937,6 +1959,55 @@ export interface webhooks {
 }
 export interface components {
     schemas: {
+        AIProviderUsage: {
+            /** @description Usage limits reported by the provider */
+            limits: components["schemas"]["AIProviderUsageLimit"][] | null;
+            /**
+             * Format: date-time
+             * @description When the provider last reported these limits, for providers that report them only on responses
+             */
+            observedAt?: string;
+            /** @description Provider plan or service tier */
+            plan?: string;
+        };
+        AIProviderUsageLimit: {
+            /** @description Stable identifier for this usage limit */
+            id: string;
+            /** @description Type of limit reported by the provider */
+            kind: string;
+            /**
+             * Format: double
+             * @description Maximum amount allowed by the limit
+             */
+            limit?: number;
+            /**
+             * Format: double
+             * @description Amount remaining before the limit is reached
+             */
+            remaining?: number;
+            /**
+             * Format: date-time
+             * @description When the usage limit resets
+             */
+            resetsAt?: string;
+            /** @description Unit for used, limit, and remaining values */
+            unit?: string;
+            /**
+             * Format: double
+             * @description Amount of the limit used
+             */
+            used?: number;
+            /**
+             * Format: double
+             * @description Percentage of the limit used
+             */
+            usedPercent?: number;
+            /**
+             * Format: int64
+             * @description Length of the usage window in minutes
+             */
+            windowMinutes?: number;
+        };
         AddSourcesInputBody: {
             sources: components["schemas"]["SandboxSourceBody"][] | null;
         };
@@ -4177,6 +4248,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ModelsResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "get-ai-provider-usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The name of the organization. */
+                organization: string;
+                /** @description Username of the target user. */
+                user: string;
+                /** @description AI provider name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIProviderUsage"];
                 };
             };
             /** @description Error */

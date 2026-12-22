@@ -13,9 +13,9 @@ import {
   useClaudeAccountPanel,
   useClaudeAccountRemoval,
   useClaudeAccountStartRow,
-  useClaudeAccountUsage,
 } from './claudeAccounts'
 import { createPwCodeApi } from './createPwCodeApi'
+import { useClaudeAccountUsage } from './usageLimits'
 
 const machine = '0123456789abcdef01234567'
 const accountsPath = `/api/code/machines/${machine}/claude-code/accounts`

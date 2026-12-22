@@ -25,7 +25,7 @@ describe('useUsageLimitWait', () => {
     expect(waitIn('en', '2026-11-13T21:30:00Z')).toEqual({
       waiting: 'Waiting for the usage limit to reset at Nov 13, 2026, 9:30 PM',
       retryNow: 'Retry now',
-      switchAccount: 'Switch account',
+      switchAccount: en.aiAccounts.switch,
     })
   })
 
@@ -36,6 +36,9 @@ describe('useUsageLimitWait', () => {
   })
 
   it('says it in the reader’s language', () => {
-    expect(waitIn('ja', null).waiting).toBe(ja.detail.waitingForUsageLimit)
+    expect(waitIn('ja', null)).toMatchObject({
+      waiting: ja.detail.waitingForUsageLimit,
+      switchAccount: ja.aiAccounts.switch,
+    })
   })
 })
