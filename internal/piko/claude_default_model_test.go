@@ -96,6 +96,13 @@ func TestTheRecommendedClaudeModelIsListedFirst(t *testing.T) {
 	require.Equal(t, []string{"claude-code/sonnet", "claude-code/opus", "claude-code/haiku"}, ids)
 }
 
+func TestARecommendedClaudeModelListedAheadOfTheDefaultStaysThere(t *testing.T) {
+	catalog := []claudecode.ModelInfo{{Value: "opus", ResolvedModel: "claude-opus-5"}, {Value: "opus-long", ResolvedModel: "claude-opus-5"}, {Value: "sonnet", ResolvedModel: "claude-sonnet-5"}, {Value: "default", ResolvedModel: "claude-opus-5"}}
+	listed := listRecommendedModel(catalog)
+	require.Equal(t, "opus", listed[0].Value)
+	require.Equal(t, claudeRecommendedModel(catalog), claudeRecommendedModel(listed), "listing the recommended model changed which one new sessions start on")
+}
+
 func TestASubagentOnClaudeCodesDefaultNamesItsModelFromTheSessionsCatalog(t *testing.T) {
 	rig := newClientTestRig(t)
 	installClaudeTestBinary(t)

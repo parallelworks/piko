@@ -141,7 +141,7 @@ func claudeRecommendedModel(catalog []claudecode.ModelInfo) string {
 	return serverapi.ClaudeModelPrefix + resolved
 }
 
-// listRecommendedModel lists the model Claude Code's default resolves to in the default's place, where the web client takes it when it switches to a Claude account from another provider.
+// listRecommendedModel lists the model Claude Code's default resolves to in the default's place, unless it's already ahead: the web client takes the first model when it switches to a Claude account from another provider.
 // One no choice lists takes the default's effort levels, so a session moved onto it keeps them.
 func listRecommendedModel(catalog []claudecode.ModelInfo) []claudecode.ModelInfo {
 	recommended := strings.TrimPrefix(claudeRecommendedModel(catalog), serverapi.ClaudeModelPrefix)
@@ -155,6 +155,9 @@ func listRecommendedModel(catalog []claudecode.ModelInfo) []claudecode.ModelInfo
 	model := catalog[index("default")]
 	model.Value, model.DisplayName, model.Description = recommended, recommended, ""
 	if i := index(recommended); i >= 0 {
+		if i < index("default") {
+			return catalog
+		}
 		model = catalog[i]
 		catalog = slices.Delete(catalog, i, i+1)
 	}
