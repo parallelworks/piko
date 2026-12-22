@@ -106,6 +106,8 @@ func TestReadCapsWords(t *testing.T) {
 		{"echo " + strings.Repeat("$HOME", MaxWordParams), true, ""},
 		{"echo " + strings.Repeat("$HOME", MaxWordParams+1), false, ""},
 		{`git -C "$(pwd)" log`, true, "an option git reads before its subcommand is only known when the command runs"},
+		{`GIT_CONFIG_VALUE_0=${y:=..} git -C $y log`, true, "an option git reads before its subcommand is only known when the command runs"},
+		{`env -S 'x\_y'; git -C "$(pwd)" log`, true, "an option git reads before its subcommand is only known when the command runs"},
 		// Words past maxPathFields, or past maxExpandedBytes, stop the reading.
 		{"a={1..5000}; git -C .. status", false, "it is longer than piko reads"},
 		{"a={1..5000}; ls ..", false, ""},
@@ -319,6 +321,10 @@ func TestReadCapsGitPaths(t *testing.T) {
 		return b.String()
 	}
 	within := maxWalkedParts / (strings.Count(climb, "/") + 1)
+	var others strings.Builder
+	for i := range within {
+		fmt.Fprintf(&others, "env GIT_DIR=%so%d env GIT_DIR=. nice git status; ", climb, i)
+	}
 	for _, c := range []struct{ command, opaque string }{
 		{"GIT_INDEX_FILE=" + long + " git status", "a path it points git at is longer than piko reads"},
 		{"git -C " + long + " status", "a path it points git at is longer than piko reads"},
@@ -329,6 +335,9 @@ func TestReadCapsGitPaths(t *testing.T) {
 		{calls(0, within+1), "the paths it points git at are longer than piko reads"},
 		// A path followed once is read again for free.
 		{calls(0, within) + calls(0, within), ""},
+		// Each other value a call may give GIT_DIR counts apart.
+		{others.String() + calls(0, within), ""},
+		{others.String() + "env GIT_DIR=" + climb + "x env GIT_DIR=. nice git status", "the paths it points git at are longer than piko reads"},
 	} {
 		if got := Read(c.command, wd, nil); got.Opaque != c.opaque {
 			t.Errorf("Read(%.60q): opaque %q, want %q", c.command, got.Opaque, c.opaque)
@@ -400,6 +409,9 @@ func TestReadLongConfigs(t *testing.T) {
 	}
 	if got := Read("git status", wd, nil); got.Opaque != "" {
 		t.Errorf("a git call that doesn't use either repository: opaque %q", got.Opaque)
+	}
+	if got := Read(`env -S 'x\_y'; git -C h status`, wd, nil); got.Opaque != huge+" is longer than piko reads" || !got.UnreadConfig {
+		t.Errorf("a long config after an env -S string piko can't read: opaque %q, unread config %v", got.Opaque, got.UnreadConfig)
 	}
 }
 
@@ -585,7 +597,7 @@ func TestReadWrappersMoveGit(t *testing.T) {
 		{"env -u sh -C sub sh -c 'git status'", 2, "env -C runs sh in another directory"},
 		{"env -u bash --chdir=sub bash -c 'git status'", 2, "env --chdir runs bash in another directory"},
 		{"ls | xargs -I{} sh -c 'git -C {} status'", 2, "xargs -I puts what it reads in place of {} in a script it runs, or in that script's variables"},
-		{"xargs -I{} env GIT_DIR={} sh -c 'git status'", 2, "xargs -I puts what it reads in place of {} in a script it runs, or in that script's variables"},
+		{"xargs -I{} env GIT_DIR={} sh -c 'git status'", 3, "xargs -I puts what it reads in place of {} in a script it runs, or in that script's variables"},
 		{"ls | xargs sh -c 'git add \"$@\"' _", 1, ""},
 	} {
 		read := Read(c.command, wd, nil)
@@ -756,6 +768,9 @@ func TestReadShellAliases(t *testing.T) {
 		{"export GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=me; env GIT_CONFIG_KEY_0=$X sh -c true; sh -c 'git status'", nil, false},
 		{"GIT_CONFIG_KEY_0=$(printf x); env GIT_CONFIG_KEY_0=user.name sh -c 'git z'; GIT_CONFIG_KEY_0=user.name", nil, false},
 		{"GIT_CONFIG_KEY_0=alias.$(printf z); sh -c 'git z'; GIT_CONFIG_KEY_0=$(printf x); GIT_CONFIG_KEY_0=user.name", nil, true},
+		{"A=1 sh -c 'GIT_CONFIG_KEY_0=$X; git z'", nil, true},
+		{"GIT_CONFIG_KEY_0=${y:=user.name} git z", nil, true},
+		{"GIT_CONFIG_KEY_0=${y:=user.name} sh -c 'git z'", nil, true},
 		{"git -c alias.st=status st", nil, false},
 		{"git -c alias.z='!true' status", nil, false},
 		{"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.st GIT_CONFIG_VALUE_0=status git st", nil, false},
@@ -918,6 +933,50 @@ func TestReadKeepsItsOwnReadingFirst(t *testing.T) {
 		}
 		if got = slices.Compact(got); len(got) < len(c.first) || !slices.Equal(got[:len(c.first)], c.first) {
 			t.Errorf("Read(%q) reads git status with GIT_DIR %q, want %q first", c.command, got, c.first)
+		}
+	}
+}
+
+// What piko reads a command further for, as what moves a script, config only known as the command runs, git run by watch and the command env -S splits, adds to its reading and takes nothing from it: with other words in their place, which piko reads no further, the command names the same words in the same order, and moves to the same directories first.
+func TestReadFurtherTakesNothing(t *testing.T) {
+	isolate(t)
+	wd := fspath.Canonicalize(t.TempDir())
+	const script, last = `'cd "$D/../.agents"; rm settings.json'`, `; env D=sub sh -c 'cd "$D/../.agents"; rm settings.json'`
+	// Two of these run past maxPathFields in contexts.
+	const block = "'mkdir -p {1..60}/{1..40}'"
+	x := "x=" + strings.Repeat("a", maxVarBytes) + "; "
+	unset, spending, slots := "", "", ""
+	for i := range maxSourceContexts {
+		unset += fmt.Sprintf("GIT_CONFIG_VALUE_%d=''; ", i)
+		spending += fmt.Sprintf("GIT_CONFIG_VALUE_%d=$U sh -c %s; ", i, block)
+		slots += fmt.Sprintf("GIT_CONFIG_VALUE_%d=$U sh -c %s; ", i, script)
+	}
+	for _, c := range []struct{ command, further, other string }{
+		{"env -C a sh -c " + block + "; env -C a bash -c " + block + last, "-C", "-u"},
+		{"env -C a sh -c " + script + "; env -C a bash -c " + script + "; env -C a zsh -c " + script + "; env -C a dash -c " + script + last, "-C", "-u"},
+		{"X=" + script + `; A=1 sh -c 'env -C a sh -c "$X"; env -C a bash -c "$X"; env -C a zsh -c "$X"; env -C a dash -c "$X"; env D=sub sh -c "$X"'`, "-C", "-u"},
+		{unset + spending + "true" + last, "GIT_CONFIG", "OTHER"},
+		{unset + slots + "true" + last, "GIT_CONFIG", "OTHER"},
+		{x + "A=1 sh -c '" + strings.Repeat("GIT_CONFIG_VALUE_0=$x git status; ", 600) + "'" + last, "GIT_CONFIG", "OTHER"},
+		{x + "A=1 sh -c '" + strings.Repeat("GIT_DIR=$x watch git status; ", 600) + "'" + last, "watch", "other"},
+		{"n=0; GIT_CONFIG_VALUE_0=$((n+=1)) git status; rm $n", "GIT_CONFIG", "OTHER"},
+		{"n=0; GIT_DIR=$((n+=1)) watch git status; rm $n", "watch", "other"},
+		{x + strings.Repeat("A=$x env -S true; ", 300) + "D=sub sh -c " + script + "; D=.", "-S", "-u"},
+		{"env D=sub sh -c " + script + "; env -S 'sh -c \"cd /d0; cd /d1; cd /d2; cd /d3; cd /d4; cd /d5; cd /d6\"'", "-S", "-u"},
+	} {
+		other := strings.NewReplacer(c.further, c.other)
+		got, want := Read(c.command, wd, nil), Read(other.Replace(c.command), wd, nil)
+		for i, name := range got.Named {
+			got.Named[i] = other.Replace(name)
+		}
+		if len(got.Named) < len(want.Named) || !slices.Equal(got.Named[:len(want.Named)], want.Named) {
+			t.Errorf("Read(%.200q) names other words than with %s for %s", c.command, c.other, c.further)
+		}
+		if len(got.Dirs) < len(want.Dirs) || !slices.Equal(got.Dirs[:len(want.Dirs)], want.Dirs) {
+			t.Errorf("Read(%.200q): dirs %q, want %q first, as with %s for %s", c.command, got.Dirs, want.Dirs, c.other, c.further)
+		}
+		if strings.Contains(c.command, "$D") && !slices.Contains(want.Dirs, filepath.Join(wd, ".agents")) {
+			t.Errorf("Read(%.200q) with %s for %s: dirs %q, want %s among them", c.command, c.other, c.further, want.Dirs, filepath.Join(wd, ".agents"))
 		}
 	}
 }
@@ -1152,6 +1211,11 @@ func TestReadCapsConfigBytes(t *testing.T) {
 	within := strings.Repeat("git -C r0 status; ", 300) + "git -C r1 status; git -C r2 status"
 	if got := Read(within, wd, nil); got.Opaque != "" || !slices.Contains(got.GitDirs, filepath.Join(wd, "tree2")) {
 		t.Errorf("three configs read by 302 git calls: opaque %q, git dirs %q", got.Opaque, got.GitDirs)
+	}
+	// The config of each other repository a call may use counts apart.
+	apart := "env GIT_DIR=r0/.git env GIT_DIR=r1/.git env GIT_DIR=r2/.git env GIT_DIR=. nice git status; git -C r1 status; git -C r2 status; git -C r3 status"
+	if got := Read(apart, wd, nil); got.Opaque != "" || !slices.Contains(got.GitDirs, filepath.Join(wd, "tree0")) || !slices.Contains(got.GitDirs, filepath.Join(wd, "tree3")) {
+		t.Errorf("three configs read apart from three others: opaque %q, git dirs %q", got.Opaque, got.GitDirs)
 	}
 	past := within + "; git -C r3 status"
 	want := "reading " + filepath.Join(wd, "r3", ".git", "config") + " takes piko past the config it reads for one command"

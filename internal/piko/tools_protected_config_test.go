@@ -3,11 +3,13 @@ package piko
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1215,6 +1217,58 @@ func TestConfigGuardReadsCommandStructure(t *testing.T) {
 }
 
 // An address names the absolute path after its colon, or the relative one after a socat file address, without the options after a comma.
+// A script that names configuration only with the variables its own call gives it is asked about whatever calls before it have piko read further: what moves a script, config only known as the command runs, git run by watch, and the command env -S splits.
+func TestConfigGuardReadsAScriptPastOtherCalls(t *testing.T) {
+	home := setTestHome(t)
+	ws := t.TempDir()
+	const block = "'mkdir -p {1..60}/{1..40}'"
+	x := "x=" + strings.Repeat("a", 4096) + "; "
+	unset, spending, slots := "", "", ""
+	for i := range 4 {
+		unset += fmt.Sprintf("GIT_CONFIG_VALUE_%d=''; ", i)
+		spending += fmt.Sprintf("GIT_CONFIG_VALUE_%d=$U sh -c %s; ", i, block)
+		slots += fmt.Sprintf("GIT_CONFIG_VALUE_%d=$U sh -c SCRIPT; ", i)
+	}
+	const last = "; env D=DIR sh -c SCRIPT"
+	for name, command := range map[string]string{
+		"moved scripts that spend the budget": "env -C a sh -c " + block + "; env -C a bash -c " + block + last,
+		"the script moved in four shells":     "env -C a sh -c SCRIPT; env -C a bash -c SCRIPT; env -C a zsh -c SCRIPT; env -C a dash -c SCRIPT" + last,
+		"the same in a script":                `X=SCRIPT; A=1 sh -c 'env -C a sh -c "$X"; env -C a bash -c "$X"; env -C a zsh -c "$X"; env -C a dash -c "$X"; env D=DIR sh -c "$X"'`,
+		"computed config, spending":           unset + spending + "true" + last,
+		"computed config in four contexts":    unset + slots + "true" + last,
+		"config prefixes in a context":        x + "A=1 sh -c '" + strings.Repeat("GIT_CONFIG_VALUE_0=$x git status; ", 600) + "'" + last,
+		"git under watch in a context":        x + "A=1 sh -c '" + strings.Repeat("GIT_DIR=$x watch git status; ", 600) + "'" + last,
+		"prefixes of env -S":                  x + strings.Repeat("A=$x env -S true; ", 300) + "D=DIR sh -c SCRIPT; D=.",
+		"directories env -S moves to":         "env D=DIR sh -c SCRIPT; env -S 'sh -c \"cd /d0; cd /d1; cd /d2; cd /d3; cd /d4; cd /d5; cd /d6\"'",
+	} {
+		workspace := strings.NewReplacer("D=DIR", "D=sub", "SCRIPT", `'cd "$D/../.agents"; rm settings.json'`).Replace(command)
+		if got := namesProtectedConfig(workspace, ws, ws, nil); got != protectedConfigReason {
+			t.Errorf("%s: namesProtectedConfig = %q, want %q", name, got, protectedConfigReason)
+		}
+		if !namesRuleFile(shellscan.Read(workspace, ws, nil), ws, ws) {
+			t.Errorf("%s: names no rule file", name)
+		}
+		user := strings.NewReplacer("D=DIR", "D="+home, "SCRIPT", `'cd "$D/.config/pw"; rm code.json'`).Replace(command)
+		if !changesUserSettings(permissions.ValidateBashCommandInDir(user, permissions.ModeAcceptEdits, ws, ws), user, ws, ws, nil) {
+			t.Errorf("%s: doesn't change the user's settings", name)
+		}
+	}
+	// A variable a prefix counts up reaches the same count wherever else piko reads that prefix.
+	for _, command := range []string{"GIT_CONFIG_VALUE_0=$((n+=1)) git status", "GIT_DIR=$((n+=1)) watch git status"} {
+		plain := strings.NewReplacer("GIT_CONFIG", "OTHER", "watch", "other").Replace(command)
+		named := shellscan.Read("n=0; "+plain+"; echo $n", ws, nil).Named
+		n, err := strconv.Atoi(named[slices.Index(named, "echo")+1])
+		if err != nil {
+			t.Fatalf("the words of %q: %q", plain, named)
+		}
+		elements := slices.Repeat([]string{"x"}, n+3)
+		elements[n] = "agents/settings.json"
+		if got := namesProtectedConfig("a=("+strings.Join(elements, " ")+"); n=0; "+command+"; rm .${a[n]}", ws, ws, nil); got != protectedConfigReason {
+			t.Errorf("%q before a path it counts to: namesProtectedConfig = %q, want %q", command, got, protectedConfigReason)
+		}
+	}
+}
+
 func TestOptionValuesReadsAddresses(t *testing.T) {
 	for field, want := range map[string]string{
 		"UNIX-CONNECT:/run/pw.sock":         "/run/pw.sock",

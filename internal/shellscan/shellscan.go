@@ -276,9 +276,9 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 	}
 	// cut is set once one of the command's own caps stops its reading short, which could leave a git call in its words unread.
 	cut := false
-	// scopedDirs are the directories a scoped reading moves to, added to Dirs once the reading ends, however it ends.
+	// scopedDirs are the directories a scoped reading moves to, added to Dirs once the sources and extra are read, ahead of any later adds, or once the reading ends, however it ends.
 	var scopedDirs []string
-	defer func() {
+	addScopedDirs := func() {
 		for _, dir := range scopedDirs {
 			if slices.Contains(read.Dirs, dir) {
 				continue
@@ -289,8 +289,17 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 			}
 			read.Dirs = append(read.Dirs, dir)
 		}
+		scopedDirs = nil
+	}
+	// apartOpaque and apartUnread are Opaque and UnreadConfig as the readings apart runs set them.
+	apartOpaque, apartUnread := "", false
+	defer func() {
+		addScopedDirs()
 		if cut && (MentionsGit(command) || len(read.GitCalls) > 0) {
 			opaque("it is longer than piko reads")
+		}
+		if read.Opaque == "" {
+			read.Opaque, read.UnreadConfig = apartOpaque, apartUnread
 		}
 	}()
 	// dropped takes a script, or a context to read one in, that a cap leaves unread. Only one whose own text may run git elsewhere makes the command opaque, for why.
@@ -351,7 +360,7 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 	}
 	// extra are scripts given a context only after the guard read them, or found only reading another in a context; each is read in its contexts once the sources are.
 	var extra []shellSource
-	// later are the scripts permissions.EnvSplit gives, and the contexts eachValue adds to a script's. They join extra once every source and extra script is read, so they change nothing those are read with, and take nothing from their caps and budgets.
+	// later are the scripts permissions.EnvSplit gives, the contexts eachValue adds to a script's, and those that say what moves a script or which of its variables are only known as it runs. They join extra once every source and extra script is read, so they change nothing those are read with, and take nothing from their caps and budgets.
 	var later []shellSource
 	// current is the source being read, and next the first extra script still to read.
 	current, next := 0, 0
@@ -407,22 +416,6 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 			at = len(extra) - 1 - next
 		}
 		if !extra[next+at].add(ctx) {
-			dropped(text, contextsReason)
-		}
-	}
-	// queueLater hands over a context of a script, or with plain set a script the calls' words don't give as it stands, to read once the rest are.
-	queueLater := func(text string, ctx sourceContext, plain bool) {
-		at := slices.IndexFunc(later, func(s shellSource) bool { return s.text == text })
-		if at < 0 {
-			if len(later) == maxShellSources {
-				read.Complete = read.Complete && !plain
-				dropped(text, scriptsReason)
-				return
-			}
-			later = append(later, shellSource{text: text, plain: plain})
-			at = len(later) - 1
-		}
-		if !later[at].add(ctx) {
 			dropped(text, contextsReason)
 		}
 	}
@@ -668,6 +661,37 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 	}
 	// envSpent is what the NAME=value words calls hand their scripts expanded to, counted apart from spent.
 	envSpent := 0
+	// apart runs do, against caps of its own when more is set, for what reads a command further than its sources and the contexts their calls give them: those keep their caps, and why they are opaque, as they were. One can't run inside another.
+	apartEnvSpent, apartWalked, apartWalks := 0, 0, map[[2]string]string{}
+	apartConfigured, apartScans := map[[2]string]workTrees{}, &gitrepo.ConfigScans{Limit: maxCommandConfigBytes}
+	swapCaps := func() {
+		envSpent, walked, walks, apartEnvSpent, apartWalked, apartWalks = apartEnvSpent, apartWalked, apartWalks, envSpent, walked, walks
+		configured, scans, apartConfigured, apartScans = apartConfigured, apartScans, configured, scans
+		read.Opaque, read.UnreadConfig, apartOpaque, apartUnread = apartOpaque, apartUnread, read.Opaque, read.UnreadConfig
+	}
+	apart := func(more bool, do func()) {
+		if more {
+			swapCaps()
+			defer swapCaps()
+		}
+		do()
+	}
+	// queueLater hands over a context of a script, or with plain set a script the calls' words don't give as it stands, to read once the rest are.
+	queueLater := func(text string, ctx sourceContext, plain bool) {
+		at := slices.IndexFunc(later, func(s shellSource) bool { return s.text == text })
+		if at < 0 {
+			if len(later) == maxShellSources {
+				read.Complete = read.Complete && !plain
+				apart(true, func() { dropped(text, scriptsReason) })
+				return
+			}
+			later = append(later, shellSource{text: text, plain: plain})
+			at = len(later) - 1
+		}
+		if !later[at].add(ctx) {
+			apart(true, func() { dropped(text, contextsReason) })
+		}
+	}
 	// scriptEnv is what a call's prefix assignments hand the scripts it gives a shell: the variables as they stand once bash expands the assignments, and the NAME=value words. They are expanded on a copy of the variables, so an expansion that assigns, as $((n+=1)) or ${x:=v} does, leaves the rest of the command read as it was.
 	scriptEnv := func(assigns []*syntax.Assign) (map[string]expand.Variable, []string) {
 		scratch := &shellEnv{Environ: vars.Environ, set: maps.Clone(vars.set)}
@@ -702,28 +726,28 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 		return v.String(), v.IsSet() && (v.String() != "" || !gitVariable(name))
 	}
 	readCall := func(args, prefix []string, assigns []*syntax.Assign) {
-		// readGitAt reads the git call at args[at], which the wrappers before it run, with the last value they give each variable, and then with each of them.
-		readGitAt := func(at int) {
+		// readGitAt reads the git call at args[at], which the wrappers before it run, with the last value they give each variable, apart when more is set, and then, apart, with each of them.
+		readGitAt := func(at int, more bool) {
 			readAs := func(assigned []string) {
 				readGit(args[at+1:], assigned, slices.ContainsFunc(args[:at], movesOrFills))
 				call := &read.GitCalls[len(read.GitCalls)-1]
 				call.MovedBy = cmp.Or(moved, gitMovedBy(args, at, *call))
 			}
-			readAs(append(slices.Clone(prefix), args[1:at]...))
+			apart(more, func() { readAs(append(slices.Clone(prefix), args[1:at]...)) })
 			words := assignmentWords(args[1:at])
 			envs, all := eachValue(slices.Concat(prefix, words), prefix, words, sureWords(args, at), "", held)
 			if !all {
-				opaque(valuesReason)
+				apart(true, func() { opaque(valuesReason) })
 			}
 			for _, env := range envs {
-				readAs(env)
+				apart(true, func() { readAs(env) })
 			}
 		}
 		if at := wrappedGit(args); at > 0 {
-			readGitAt(at)
+			readGitAt(at, filepath.Base(args[0]) == "watch")
 			// Where the wrappers run their command too, past an option's value named git, as in sudo -u git git -C dir status.
 			if next := readWrappers(args).next; next > at && next < len(args) && filepath.Base(args[next]) == "git" {
-				readGitAt(next)
+				readGitAt(next, true)
 			}
 		}
 		switch name := filepath.Base(args[0]); name {
@@ -758,12 +782,16 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 		}
 		split, splitAt, readable := permissions.EnvSplit(args)
 		if !readable {
-			opaque("env -S's string holds a backslash or a line break, which env reads otherwise than bash")
+			apart(true, func() {
+				opaque("env -S's string holds a backslash or a line break, which env reads otherwise than bash")
+			})
 		}
 		scripts := permissions.ShellScripts(args)
 		if texts := append(slices.Clone(scripts), permissions.HeldScripts(args)...); len(texts) > 0 || split != "" {
 			// A script runs where its call does, with the variables set as it runs and the NAME=value words its prefix and a wrapper such as env give it.
-			set, env := scriptEnv(assigns)
+			var set map[string]expand.Variable
+			var env []string
+			apart(len(texts) == 0, func() { set, env = scriptEnv(assigns) })
 			var w wrappers
 			var words, sure, before []string
 			plain := env
@@ -789,7 +817,7 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 			queueEach := func(text string, plain, words, sure []string) {
 				envs, all := eachValue(plain, env, words, sure, text, held)
 				if !all {
-					dropped(text, contextsReason)
+					apart(true, func() { dropped(text, contextsReason) })
 				}
 				for _, env := range envs {
 					queueLater(text, contextOf(text, env), false)
@@ -797,7 +825,12 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 			}
 			for i, text := range texts {
 				// A line with nothing left to unquote reads back as itself.
-				queue(text, contextOf(text, plain))
+				ctx := contextOf(text, plain)
+				queue(text, sourceContext{pwd: ctx.pwd, vars: ctx.vars, env: ctx.env, runTime: map[string]string{}})
+				// What moves a script, or is only known as it runs, changes no path the script names, so a reading that says so waits in later and takes none of the contexts and budgets the others share.
+				if ctx.moved != "" || len(ctx.runTime) > 0 {
+					queueLater(text, ctx, false)
+				}
 				if i < len(scripts) {
 					queueEach(text, plain, words, sure)
 				} else if at := lineStart(args, text); w.next > 0 && at > 0 {
@@ -883,13 +916,20 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 					}
 					var prefix []string
 					if name == "git" || wrappedGit(args) > 0 {
+						var others []*syntax.Assign
 						for _, a := range w.prefix {
-							if a.Name == nil || a.Value == nil || !slices.Contains([]string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_TEMPLATE_DIR", "GIT_INDEX_FILE"}, a.Name.Value) && !gitConfigVariable(a.Name.Value) {
+							if a.Name == nil || a.Value == nil || !gitVariable(a.Name.Value) {
 								continue
 							}
-							if v, ok := value(a.Value); ok && v != "" {
+							if name == "watch" || gitConfigVariable(a.Name.Value) {
+								others = append(others, a)
+							} else if v, ok := value(a.Value); ok && v != "" {
 								prefix = append(prefix, a.Name.Value+"="+v)
 							}
+						}
+						if len(others) > 0 {
+							// scriptEnv expands them on a copy of the variables.
+							apart(true, func() { _, env := scriptEnv(others); prefix = append(prefix, env...) })
 						}
 					}
 					callRunTime = map[string]string{}
@@ -1070,7 +1110,7 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 			// A context alike to the one the script is first read in needs no reading of its own.
 			var before sourceContext
 			if len(sources[i].contexts) > 0 {
-				before = sourceContext{pwd: pwd, vars: maps.Clone(vars.set), runTime: maps.Clone(runTime)}
+				before = sourceContext{pwd: pwd, vars: maps.Clone(vars.set)}
 			}
 			if !readSource(parsed) {
 				cut = true
@@ -1092,6 +1132,7 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 			}
 		}
 		if i == len(sources) {
+			addScopedDirs()
 			for _, s := range later {
 				if len(extra) == maxShellSources {
 					read.Complete = read.Complete && !s.plain
