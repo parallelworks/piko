@@ -682,6 +682,7 @@ func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
 		moreScripts = "it hands shells more scripts than the 16 piko reads"
 		moved       = "so git could run in the main checkout"
 		aliased     = "is, or may be, an alias the command defines"
+		unseen      = "can't verify"
 	)
 	// scripts are calls handing a shell maxShellSources scripts, and contexts calls handing one script maxSourceContexts contexts, the most piko reads.
 	var scripts, contexts strings.Builder
@@ -828,6 +829,37 @@ func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
 		{command: "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.z GIT_CONFIG_VALUE_0=\"$(printf '!')git -C ../../.. status\" git z", refused: aliased},
 		{command: "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=\"alias.${X}\" GIT_CONFIG_VALUE_0='!git -C ../../.. status' git z", refused: aliased},
 		{command: "export GIT_CONFIG_COUNT=1 GIT_CONFIG_VALUE_0='!git -C ../../.. status' GIT_CONFIG_KEY_0=alias.$(printf z); sh -c 'git z'; GIT_CONFIG_KEY_0=$(printf x); GIT_CONFIG_KEY_0=user.name", refused: aliased},
+		// The command sets a variable git reads to find its repository in a way its text doesn't spell out.
+		{command: "printf -v GIT_DIR %s " + up + "/.git; export GIT_DIR; git -C a/b/c status", refused: unseen},
+		{command: "read GIT_DIR < f && export GIT_DIR && git -C a/b/c status", refused: unseen},
+		{command: "for GIT_DIR in " + main + "/.git; do export GIT_DIR; git status; done", refused: unseen},
+		{command: "export GIT_DIR=$(cat f); git status", refused: unseen},
+		{command: "d=$(cat f); GIT_DIR=$d git status", refused: unseen},
+		{command: "env GIT_DIR=$(cat f) git status", refused: unseen},
+		{command: "GIT_CONFIG_VALUE_0=${d:=" + main + "/.git} GIT_DIR=$d git add new", refused: unseen},
+		{command: "declare -n ref=GIT_DIR; ref=" + main + "/.git; export GIT_DIR; git status", refused: unseen},
+		{command: "(( GIT_DIR = 5 )); export GIT_DIR; git status", refused: unseen},
+		{command: "let GIT_DIR=5; export GIT_DIR; git status", refused: unseen},
+		{command: "v=GIT_DIR; let \"$v=5\"; export GIT_DIR; git status", refused: unseen},
+		{command: "A=1 bash -c 'read GIT_DIR < f; export GIT_DIR; git status'", refused: unseen},
+		{command: "env -S 'bash -c \"read GIT_DIR < f; export GIT_DIR; git status\"'", refused: unseen},
+		{command: "v=GIT_DIR; export \"$v=$(cat f)\"; git status", refused: unseen},
+		{command: "x=" + main + "/.git; export \"GIT_DIR=$x\"; git add -f new", refused: unseen},
+		{command: "v=GIT_DIR; export \"$v=" + main + "/.git\"; git add -f new", refused: unseen},
+		{command: "export \"GIT_DIR=" + main + "/.git\"; git status", refused: unseen},
+		{command: "\\export GIT_DIR=" + main + "/.git; git status", refused: unseen},
+		{command: "command export GIT_DIR=" + main + "/.git; git status", refused: unseen},
+		{command: "export {GIT_DIR,X}=" + main + "/.git; git status", refused: unseen},
+		{command: "for v in GIT_DIR; do export \"$v=" + main + "/.git\"; done; git add new", refused: unseen},
+		{command: "setenv() { export \"$1=$2\"; }; setenv GIT_DIR " + main + "/.git; git add new", refused: unseen},
+		{command: "for v in DIR; do export \"GIT_$v=" + main + "/.git\"; done; git add new", refused: unseen},
+		{command: "for v in $N; do export \"$v=" + main + "/.git\"; done; git add new", env: map[string]string{"N": "GIT_DIR"}, refused: unseen},
+		{command: "GIT_INDEX_FILE=$(mktemp) git read-tree HEAD", refused: unseen},
+		{command: "GIT_WORK_TREE=$(pwd) git status", refused: unseen},
+		{command: "GIT_DIR=$(git rev-parse --git-dir) git log -1", refused: unseen},
+		{command: "GIT_INDEX_FILE=/tmp/idx.$$ git add -A", refused: unseen},
+		{command: "GIT_DIR=${GIT_DIR:-" + main + "/.git} git status", refused: pointed},
+		{command: "GIT_DIR=${GIT_DIR:-.git} git status", env: map[string]string{"GIT_DIR": main + "/.git"}, refused: pointed},
 		// A repository whose core.worktree is the main checkout.
 		{command: "git -C n2 status", refused: pointed},
 		{command: "git -C n2 checkout -- .", refused: pointed},
@@ -940,6 +972,27 @@ func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
 		{command: "env -u X GIT_INDEX_FILE=i sh -c 'git status'; env -u X GIT_INDEX_FILE=j sh -c 'git status'; env -u X GIT_INDEX_FILE=k sh -c 'git status'; env -u X GIT_INDEX_FILE=l sh -c 'git status'"},
 		{command: "read -r line < f; git status"},
 		{command: "source .venv/bin/activate && make test"},
+		// Sets no variable git reads unseen; a file a command sources isn't read.
+		{command: "for f in *; do git add \"$f\"; done"},
+		{command: "while read f; do git rm \"$f\"; done < list"},
+		{command: "read -r -p \"ok? \" ans; git push"},
+		{command: "printf -v ts '%(%s)T' -1; git commit -m \"$ts\""},
+		{command: "export GIT_PAGER=cat; git log"},
+		{command: "git ls-files -m | while read -r f; do git add \"$f\"; done"},
+		{command: "n=0; (( n++ )); git log -1"},
+		{command: "for r in a p; do (cd $r && R=$r bash -c 'git status'); done"},
+		{command: "source venv/bin/activate && git status"},
+		{command: ". ./scripts/env.sh && git push"},
+		{command: "git pull && source .venv/bin/activate && pytest"},
+		{command: "export \"VERSION=$(git describe --always)\"; git tag v1"},
+		{command: "export \"PATH=$PWD/bin:$PATH\"; git status"},
+		{command: "f() { local \"branch=$1\"; git checkout \"$branch\"; }; f main"},
+		{command: "export $(grep -v '^#' .env | xargs) && git push"},
+		{command: "while read -r line; do export \"$line\"; done < .env; git push"},
+		{command: "MY_GIT_DIR=x; export $(grep -v '^#' .env | xargs) && git push"},
+		{command: "for x in NAME EMAIL; do export \"GIT_AUTHOR_$x=a\"; done; git commit -m x"},
+		{command: "for i in 1 2; do let \"m=$i*2\"; git log -$m; done"},
+		{command: "GIT_DIR=${GIT_DIR:-.git} git status"},
 		{command: "git -c alias.st=status st"},
 		{command: "git -c alias.z='!echo hi' -C a/b/c status"},
 	} {
