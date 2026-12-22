@@ -2122,6 +2122,7 @@ func TestAntigravityHandsOverAfterTheResultsAgyReported(t *testing.T) {
 
 // agy can report a reply's last result while piko still ends the reply's calls, as when the user stops the turn while a PostToolBatch hook runs; agy never reads what went with that result.
 func TestAntigravityBatchContextAgyNeverReadWaitsForItsNextPrompt(t *testing.T) {
+	installAgyTestBinary(t, fakeagy.Script{})
 	rig := newClientTestRig(t)
 	ls := newAntigravitySession(t, rig, "accept-edits")
 	attachTestHooks(t, ls, rig.ws, map[string][]json.RawMessage{"PostToolBatch": {printingHook(t, "", `{"hookSpecificOutput":{"hookEventName":"PostToolBatch","additionalContext":"batch-feedback-marker"}}`)}})

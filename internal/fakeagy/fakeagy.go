@@ -320,6 +320,8 @@ func (f *fake) SetSessionConfigOption(_ context.Context, req acp.SetSessionConfi
 }
 
 func (f *fake) Cancel(_ context.Context, req acp.CancelNotification) error {
+	// Before the turn ends, after which a test may read the log.
+	f.log(Entry{Method: "session/cancel", Session: string(req.SessionId)})
 	var cancel context.CancelFunc
 	f.mu.Lock()
 	if s := f.sessions[string(req.SessionId)]; s != nil {
@@ -329,7 +331,6 @@ func (f *fake) Cancel(_ context.Context, req acp.CancelNotification) error {
 	if cancel != nil {
 		cancel()
 	}
-	f.log(Entry{Method: "session/cancel", Session: string(req.SessionId)})
 	return nil
 }
 
