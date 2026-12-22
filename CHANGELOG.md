@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.13.0](https://github.com/parallelworks/piko/compare/v0.12.1...v0.13.0) (2026-12-22)
+
+
+### Features
+
+* **cli:** releases include prebuilt binaries for macOS, Linux and Windows ([#141](https://github.com/parallelworks/piko/issues/141)) ([35977ab](https://github.com/parallelworks/piko/commit/35977ab2103d241cc2e76784ef7740e9d35e0a70))
+* **daemon:** open any file a session's replies link to ([#142](https://github.com/parallelworks/piko/issues/142)) ([60a0d8d](https://github.com/parallelworks/piko/commit/60a0d8d3820c1b4f9886aeb03ad9d8584a8ef6fb))
+* inline argument completion for slash commands ([#145](https://github.com/parallelworks/piko/issues/145)) ([dafd69e](https://github.com/parallelworks/piko/commit/dafd69e3a503c68f930f8966b1c108e0ad04530a))
+
 ## [0.12.1](https://github.com/parallelworks/piko/compare/v0.12.0...v0.12.1) (2026-12-21)
 
 
