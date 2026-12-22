@@ -32,3 +32,9 @@ updates:
       include: scope
     schedule:
       interval: weekly
+    # The repository's Actions settings allow these only at listed SHAs, so an administrator adds
+    # the new SHA there before its pin changes. This also stops Dependabot's security update PRs for
+    # them, so watch their releases.
+    ignore:
+      - dependency-name: actions/create-github-app-token
+      - dependency-name: googleapis/release-please-action

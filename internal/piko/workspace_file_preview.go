@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"unicode"
@@ -21,6 +22,12 @@ import (
 )
 
 const maxWorkspacePreviewBytes = 256 << 10
+
+var (
+	errFileUnavailable = problem.Status(http.StatusNotFound, "no readable file at that path in this session")
+	errFileDenied      = problem.Status(http.StatusForbidden, "the session does not allow previewing this file")
+	errPrivateKey      = problem.Status(http.StatusForbidden, "private keys cannot be previewed")
+)
 
 type workspaceFilePreviewInput struct {
 	Id         string `path:"id"`
@@ -61,42 +68,85 @@ func (s *appServer) workspaceFilePreview(ctx context.Context, input *workspaceFi
 }
 
 func (a *Agent) readWorkspacePreview(ctx context.Context, name string, remote bool) (string, error) {
+	f, err := a.openWorkspaceFile(ctx, name, remote)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxWorkspacePreviewBytes+1))
+	if err != nil {
+		return "", errFileUnavailable
+	}
+	if len(data) > maxWorkspacePreviewBytes {
+		return "", problem.Status(http.StatusRequestEntityTooLarge, "the file is too large to preview")
+	}
+	if !utf8.Valid(data) || isBinary(data) {
+		return "", problem.Status(http.StatusUnsupportedMediaType, "the file is not UTF-8 text")
+	}
+	if holdsPrivateKey(data) {
+		return "", errPrivateKey
+	}
+	return string(data), nil
+}
+
+// openWorkspaceFile opens a regular file the session lets its reader see, by its slash-separated path in the workspace.
+func (a *Agent) openWorkspaceFile(ctx context.Context, name string, remote bool) (*os.File, error) {
 	rel, err := filepath.Localize(name)
 	if err != nil || rel == "." || strings.ContainsAny(name, `\:`) || strings.ContainsFunc(name, unicode.IsControl) {
-		return "", problem.Status(http.StatusUnprocessableEntity, "expected a relative workspace file path")
+		return nil, problem.Status(http.StatusUnprocessableEntity, "expected a relative workspace file path")
 	}
 	workspace := a.cwd()
-	unavailable := problem.Status(http.StatusNotFound, "no readable file at that path in this session")
 	if !filepath.IsAbs(workspace) {
-		return "", unavailable
+		return nil, errFileUnavailable
 	}
 	// Git names the metadata directories; reading the .git entry covers a separate git-dir when git itself fails.
 	roots := workspacePreviewGitRoots(ctx, workspace)
 	metadata := append(roots, gitguard.MetadataRoots(filepath.Join(workspace, ".git"))...)
 	if wt := a.worktree.Load(); wt != nil {
 		if !pathWithin(wt.Root, workspace) || lostWorktree(ctx, wt.SessionWorktree, a.workspace) != "" {
-			return "", unavailable
+			return nil, errFileUnavailable
 		}
 		if !wt.Hook {
 			original := workspacePreviewGitRoots(ctx, a.workspace)
 			if len(original) != 2 || len(roots) != 2 || gitRoot(ctx, workspace) != wt.Root || original[1] != roots[1] {
-				return "", unavailable
+				return nil, errFileUnavailable
 			}
 		}
 	}
 	path := filepath.Join(workspace, rel)
 	if fspath.UnderAnyRoot(path, metadata) || a.previewDenied(workspace, path, rel, remote) {
-		return "", problem.Status(http.StatusForbidden, "the session does not allow previewing this file")
+		return nil, errFileDenied
 	}
 	root, err := os.OpenRoot(workspace)
 	if err != nil {
-		return "", unavailable
+		return nil, errFileUnavailable
 	}
 	defer root.Close()
 	if !sameRootDirectory(root, workspace) {
-		return "", unavailable
+		return nil, errFileUnavailable
 	}
-	return readWorkspacePreviewFile(root, rel, unavailable)
+	f, err := openPreviewFile(root, rel)
+	if err != nil {
+		return nil, err
+	}
+	spelled, err := openedPath(f, path)
+	switch {
+	case err != nil:
+		err = errFileUnavailable
+	case spelled != path && (fspath.UnderAnyRoot(spelled, metadata) || a.previewDenied(workspace, spelled, lastParts(spelled, rel), remote)):
+		err = errFileDenied
+	}
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+// lastParts is the end of path, as many parts of it as rel has.
+func lastParts(path, rel string) string {
+	parts := strings.Split(path, string(filepath.Separator))
+	return filepath.Join(parts[max(0, len(parts)-1-strings.Count(rel, string(filepath.Separator))):]...)
 }
 
 func workspacePreviewGitRoots(ctx context.Context, workspace string) []string {
@@ -113,14 +163,26 @@ func workspacePreviewGitRoots(ctx context.Context, workspace string) []string {
 }
 
 func (a *Agent) previewDenied(workspace, path, rel string, remote bool) bool {
-	if a.isolation().blocks(path) || gitguard.InGitDir(path) || fspath.UnderAnyRoot(path, userSettingsRoots("")) || privatePreviewPath(rel) || workspaceCredentialDirectory(workspace) {
+	home, _ := os.UserHomeDir()
+	// A session started in the home folder has the system's private folders in its workspace; one started inside such a folder was given it.
+	if privateSystemPath(runtime.GOOS, home, path) && !privateSystemPath(runtime.GOOS, home, workspace) {
 		return true
 	}
+	return a.privateFile(path, rel) || workspaceCredentialDirectory(workspace) || a.readRefused(workspace, path, path, rel, remote)
+}
+
+// privateFile reports a file no preview shows, whatever the session's rules say; rel is the part of path whose hidden folders count.
+func (a *Agent) privateFile(path, rel string) bool {
+	return a.isolation().blocks(path) || gitguard.InGitDir(path) || fspath.UnderAnyRoot(path, userSettingsRoots("")) || privatePreviewPath(rel)
+}
+
+// readRefused reports a read the session's rules and mode wouldn't run unasked; name is the path as ReadFile would be given it.
+func (a *Agent) readRefused(workspace, path, resolved, name string, remote bool) bool {
 	rules := append(newPathDenials(a.engine, workspace), newPathAsks(a.engine, workspace)...)
-	if _, _, found := rules.match(accessRead, path, path); found {
+	if _, _, found := rules.match(accessRead, path, resolved); found {
 		return true
 	}
-	args, _ := json.Marshal(readFileArgs{Path: rel})
+	args, _ := json.Marshal(readFileArgs{Path: name})
 	decision := a.engine.DecideForOrigin("ReadFile", args, remote, remoteCeiling())
 	return !decision.Allow || decision.NeedsConfirm
 }
@@ -148,7 +210,7 @@ func privatePreviewPath(rel string) bool {
 		}
 	}
 	switch strings.ToLower(filepath.Ext(rel)) {
-	case ".key", ".pem", ".p12", ".pfx", ".jks", ".kdbx", ".ppk":
+	case ".key", ".pem", ".p8", ".p12", ".pfx", ".pkcs12", ".jks", ".jceks", ".keystore", ".der", ".kdbx", ".ppk":
 		return true
 	}
 	switch strings.ToLower(filepath.Base(rel)) {
@@ -158,10 +220,10 @@ func privatePreviewPath(rel string) bool {
 	return false
 }
 
-func openPreviewParent(root *os.Root, dir string, unavailable error) (_ *os.Root, err error) {
+func openPreviewParent(root *os.Root, dir string) (_ *os.Root, err error) {
 	parent, err := root.OpenRoot(".")
 	if err != nil {
-		return nil, unavailable
+		return nil, errFileUnavailable
 	}
 	defer func() {
 		if err != nil {
@@ -174,80 +236,75 @@ func openPreviewParent(root *os.Root, dir string, unavailable error) (_ *os.Root
 		}
 		info, err := parent.Lstat(part)
 		if err != nil || !info.IsDir() {
-			return nil, unavailable
+			return nil, errFileUnavailable
 		}
 		next, err := parent.OpenRoot(part)
 		if err != nil {
-			return nil, unavailable
+			return nil, errFileUnavailable
 		}
 		parent.Close()
 		parent = next
 		opened, err := parent.Stat(".")
 		if err != nil || !os.SameFile(info, opened) {
-			return nil, unavailable
+			return nil, errFileUnavailable
 		}
 		if _, err := parent.Lstat(".git"); !errors.Is(err, os.ErrNotExist) {
-			return nil, unavailable
+			return nil, errFileUnavailable
 		}
 	}
 	return parent, nil
 }
 
-func readWorkspacePreviewFile(root *os.Root, rel string, unavailable error) (string, error) {
+// openPreviewFile opens root's regular file at rel, reached through no link and with no other name.
+func openPreviewFile(root *os.Root, rel string) (_ *os.File, err error) {
 	dir, name := filepath.Split(rel)
-	parent, err := openPreviewParent(root, dir, unavailable)
+	parent, err := openPreviewParent(root, dir)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer parent.Close()
 	info, err := parent.Lstat(name)
 	if err != nil || !info.Mode().IsRegular() {
-		return "", unavailable
-	}
-	tooLarge := problem.Status(http.StatusRequestEntityTooLarge, "the file is too large to preview")
-	if info.Size() > maxWorkspacePreviewBytes {
-		return "", tooLarge
+		return nil, errFileUnavailable
 	}
 	// Nonblocking open keeps a replaced regular file from turning the request into a FIFO wait.
 	f, err := parent.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return "", unavailable
+		return nil, errFileUnavailable
 	}
-	defer f.Close()
+	defer func() {
+		if err != nil {
+			f.Close()
+		}
+	}()
 	opened, err := f.Stat()
 	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) || !singlePreviewLink(f, opened) {
-		return "", unavailable
+		return nil, errFileUnavailable
 	}
 	// Check the opened file against the canonical spelling; Windows short names are aliases too.
 	path := filepath.Join(root.Name(), rel)
 	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil || resolved != path {
-		return "", unavailable
+		return nil, errFileUnavailable
 	}
-	verifiedParent, err := openPreviewParent(root, dir, unavailable)
+	verifiedParent, err := openPreviewParent(root, dir)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	current, err := verifiedParent.Lstat(name)
 	verifiedParent.Close()
 	if err != nil || !os.SameFile(current, opened) || !sameRootDirectory(root, root.Name()) {
-		return "", unavailable
+		return nil, errFileUnavailable
 	}
-	data, err := io.ReadAll(io.LimitReader(f, maxWorkspacePreviewBytes+1))
-	if err != nil {
-		return "", unavailable
-	}
-	if len(data) > maxWorkspacePreviewBytes {
-		return "", tooLarge
-	}
-	if !utf8.Valid(data) || isBinary(data) {
-		return "", problem.Status(http.StatusUnsupportedMediaType, "the file is not UTF-8 text")
-	}
+	return f, nil
+}
+
+func holdsPrivateKey(data []byte) bool {
 	for line := range bytes.Lines(data) {
 		line = bytes.TrimSpace(line)
 		if bytes.HasPrefix(line, []byte("-----BEGIN ")) && (bytes.HasSuffix(line, []byte("PRIVATE KEY-----")) || bytes.Equal(line, []byte("-----BEGIN PGP PRIVATE KEY BLOCK-----"))) || bytes.HasPrefix(line, []byte("PuTTY-User-Key-File-")) {
-			return "", problem.Status(http.StatusForbidden, "private keys cannot be previewed")
+			return true
 		}
 	}
-	return string(data), nil
+	return false
 }

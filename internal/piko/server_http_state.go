@@ -315,6 +315,8 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 
 	huma.Get(api, "/v1/sessions/{id}/workspace-file", s.workspaceFilePreview)
 
+	huma.Get(api, "/v1/sessions/{id}/file", s.sessionFile)
+
 	huma.Get(api, "/v1/sessions/{id}/subagents", func(ctx context.Context, input *sessionIdPath) (*subagentsOutput, error) {
 		ls, err := s.liveOnly(input.Id)
 		if err != nil {
