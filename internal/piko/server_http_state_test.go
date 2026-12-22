@@ -192,6 +192,32 @@ func TestStateReportsTheContextAndWhenItCompacts(t *testing.T) {
 	}
 }
 
+// A page opened on an idle session gets no state event, so it draws the context from the detail.
+func TestSessionDetailCarriesTheContext(t *testing.T) {
+	ls := newSettingsTestSession(t)
+	s, id := ls.server, ls.id
+	setContextWindow(ls.agent, 200_000)
+	ls.agent.usage.SetContextLimit(200_000, false)
+	ls.agent.usage.SetLiveContext(174_000, false)
+	require.NoError(t, AppendMessageAs(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, ""))
+	want := serverapi.ContextUsage{Tokens: 174_000, Limit: 200_000, CompactAt: 160_000}
+
+	detail, err := s.sessionDetail(id)
+	require.NoError(t, err)
+	assert.Equal(t, want, detail.Context, "loaded")
+
+	s.sweepIdle(time.Now().Add(2 * sessionIdleTimeout))
+	require.Nil(t, s.get(id), "the session should have been unloaded")
+	detail, err = s.sessionDetail(id)
+	require.NoError(t, err)
+	assert.Equal(t, want, detail.Context, "unloaded")
+
+	require.NoError(t, SaveSession(&Session{Id: id, Model: "o:p/m", Workspace: detail.Workspace, CreatedAt: detail.CreatedAt, UpdatedAt: time.Now()}))
+	detail, err = s.sessionDetail(id)
+	require.NoError(t, err)
+	assert.Zero(t, detail.Context, "run by another process since it was unloaded")
+}
+
 func TestHeldTurnSettingsApplyBeforeTheNextTurnRuns(t *testing.T) {
 	ls := newSettingsTestSession(t)
 	startTestTurn(ls)

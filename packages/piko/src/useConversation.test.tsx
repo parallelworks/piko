@@ -247,6 +247,18 @@ describe('usePwCodeConversation', () => {
     expect(conversation(open).addDirs).toBeUndefined()
   })
 
+  it("shows the fetch's context until a state frame says its own", async () => {
+    const host = hostApi()
+    const context = { tokens: 174_000, limit: 200_000, compactAt: 160_000 }
+    host.state.detail = detail({ context })
+    const open = await opened(openSession(host))
+    expect(conversation(open).context).toEqual(context)
+
+    const compacted = { ...context, tokens: 12_000 }
+    frames({ seq: 1, type: 'state', state: { model: 'm', context: compacted } })
+    expect(conversation(open).context).toEqual(compacted)
+  })
+
   // Frames applied together are not drawn between, so the second is judged against what the first made of the listing.
   it('puts a name back when frames applied together rename the session and take that back', async () => {
     const open = await opened(openSession(hostApi()))

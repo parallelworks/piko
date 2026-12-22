@@ -8197,6 +8197,9 @@
           "claudeAccount": {
             "type": "string"
           },
+          "context": {
+            "$ref": "#/components/schemas/ContextUsage"
+          },
           "createdAt": {
             "format": "date-time",
             "type": "string"

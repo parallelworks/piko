@@ -320,6 +320,7 @@ export interface PwCodeSessionDetail {
   goal?: PwCodeGoalStatus
   addDirs?: PwCodeAddedDirectory[] | null
   allowedDirs?: PwCodeAllowedDirectory[] | null
+  context?: PwCodeContextUsage
   /** Messages waiting for turns of their own, in the order they run. */
   queued?: PwCodePendingMessage[] | null
   /** Direction waiting for the running turn's next step. */
