@@ -800,9 +800,9 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 				queue(text, contextOf(text, plain))
 				if i < len(scripts) {
 					queueEach(text, plain, words, sure)
-				} else if w.next > 0 {
-					// A line a wrapper holds isn't what a shell among the words runs, so any of them but a script's text may give it a variable.
-					queueEach(text, plain, slices.DeleteFunc(assignmentWords(args[1:]), func(a string) bool { return slices.Contains(scripts, a) }), nil)
+				} else if at := lineStart(args, text); w.next > 0 && at > 0 {
+					// The line holds the words from the wrapper that hands it to a shell on, so only those before that one may give it anything else.
+					queueEach(text, plain, assignmentWords(args[1:at]), sureWords(args, at))
 				}
 			}
 			if split != "" {

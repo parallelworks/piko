@@ -29,6 +29,20 @@ func scriptWords(args []string) (plain, upTo, sure []string) {
 	return assignmentWords(args[1:first]), assignmentWords(args[1:last]), sure
 }
 
+// lineStart is where the words of args that line joins with spaces, up to the last, start; 0 when they aren't its end, as in the line an attached env -S string gives, which permissions.EnvSplit reads as env does.
+func lineStart(args []string, line string) int {
+	at := len(args)
+	for rest, ok := line, true; ok && at > 0; {
+		if rest == args[at-1] {
+			return at - 1
+		}
+		if rest, ok = strings.CutSuffix(rest, " "+args[at-1]); ok {
+			at--
+		}
+	}
+	return 0
+}
+
 // sureWords are the NAME=value words between an env and the command at args[at], which that env passes on to it whatever comes before.
 func sureWords(args []string, at int) []string {
 	from := at

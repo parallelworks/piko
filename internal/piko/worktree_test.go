@@ -753,6 +753,12 @@ func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
 		{command: "export GIT_INDEX_FILE=../../../.git/index; exec -a GIT_INDEX_FILE=idx nice git status", refused: pointed},
 		{command: "GIT_INDEX_FILE=../../../.git/index exec -a GIT_DIR=.git nice git -C a/b/c status", refused: pointed},
 		{command: "nice find . -maxdepth 0 ! -name sh -exec env GIT_DIR=../../../.git sh -c 'git status' \\;", refused: pointed},
+		{command: "env GIT_DIR=../../../.git find . GIT_DIR=.git -maxdepth 0 -exec flock /tmp/l -c 'git status' \\;", refused: pointed},
+		// Read with the words before the first that names a shell, and by a string attached to any word after env, whatever a closer reading says: these stay refused though git runs in the worktree.
+		{command: "nice env GIT_DIR=../../../.git env -u sh GIT_DIR=.git sh -c 'git status'", refused: pointed},
+		{command: "env GIT_DIR=../../../.git sh -c 'watch env GIT_DIR=.git sh -c \"git status\"'", refused: pointed},
+		{command: "env FOO=1 git log -S'git -C ../../.. status'", refused: pointed},
+		{command: "env -S 'GIT_DIR=.git git status' -S'git -C ../../.. status'", refused: pointed},
 		// More values than piko reads a script with.
 		{command: "env A=1 B=1 C=1 find . A=2 B=2 C=2 -exec sh -c 'cd \"$A$B$C\" && git status' \\;", refused: "it runs one script in more places than piko reads"},
 		{command: "env GIT_DIR=1 GIT_WORK_TREE=1 GIT_INDEX_FILE=1 find . GIT_DIR=2 GIT_WORK_TREE=2 GIT_INDEX_FILE=2 -exec git status \\;", refused: "more values of its variables than piko reads"},
@@ -928,6 +934,10 @@ func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
 		{command: "env HOME=/tmp LANG=C PATH=/usr/bin:/bin TERM=dumb sh -c 'git status'"},
 		{command: "env A=1 sh -c 'git status'; env A=2 sh -c 'git status'; env A=3 sh -c 'git status'; env A=4 sh -c 'git status'"},
 		{command: "env -S 'git log' --oneline"},
+		{command: "export A=1 B=1 C=1 D=1; sudo A=2 B=2 C=2 D=2 sh -c 'npm test && git status'"},
+		{command: "sudo GIT_INDEX_FILE=i sh -c 'git status'; sudo GIT_INDEX_FILE=j sh -c 'git status'"},
+		// As many contexts as piko reads one script in, each with one more that eachValue adds.
+		{command: "env -u X GIT_INDEX_FILE=i sh -c 'git status'; env -u X GIT_INDEX_FILE=j sh -c 'git status'; env -u X GIT_INDEX_FILE=k sh -c 'git status'; env -u X GIT_INDEX_FILE=l sh -c 'git status'"},
 		{command: "read -r line < f; git status"},
 		{command: "source .venv/bin/activate && make test"},
 		{command: "git -c alias.st=status st"},

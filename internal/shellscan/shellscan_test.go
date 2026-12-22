@@ -622,6 +622,17 @@ func TestReadGitWhereAWrapperRunsIt(t *testing.T) {
 	}
 }
 
+// The paths an env -S string and the words after it name are read as a command's are.
+func TestReadNamesThePathsAnEnvSplitStringNames(t *testing.T) {
+	isolate(t)
+	wd := t.TempDir()
+	for _, command := range []string{"env -S 'cat sub/x'", "env -S'cat sub/x'", "env -S 'nice env' -S 'cat sub/x'", "env -S 'sh -c' 'cat sub/x'"} {
+		if read := Read(command, wd, nil); !slices.Contains(read.Named, "sub/x") || !read.Complete {
+			t.Errorf("Read(%q) names %q, complete %v; want sub/x among them", command, read.Named, read.Complete)
+		}
+	}
+}
+
 // A backslash in env -S's string, which GNU and BSD env read as a sequence of their own, such as \_ between words, or a line break, which they read as a space, leaves the command opaque; a -S after env's command is that command's own, which env doesn't split.
 func TestReadEnvSplitStringEnvReadsOtherwise(t *testing.T) {
 	isolate(t)
@@ -718,6 +729,7 @@ func TestReadShellAliases(t *testing.T) {
 		{"set -- x GIT_CONFIG_KEY_0=alias.z; env \"GIT_CONFIG_KEY_0=user.$@\" git z", nil, true},
 		{"a=(x GIT_CONFIG_KEY_0=alias.z); env \"GIT_CONFIG_KEY_0=user.${a[@]}\" git z", nil, true},
 		{"env \"GIT_CONFIG_KEY_0=user.${x:-$@}\" git z", nil, true},
+		{"env \"GIT_CONFIG_KEY_0=user.${!GIT_@}\" git z", nil, true},
 		{"sh -c 'export GIT_CONFIG_KEY_0=user.$E GIT_CONFIG_VALUE_0=x; git z'", nil, true},
 		{"export GIT_CONFIG_KEY_0=user.$E GIT_CONFIG_VALUE_0=x; git z", nil, false},
 		{"export GIT_CONFIG_KEY_0='http'\".$URL.extraheader\" GIT_CONFIG_VALUE_0=x; git fetch", nil, false},
