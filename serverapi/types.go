@@ -645,7 +645,9 @@ type RewindRequest struct {
 }
 
 type RewindResponse struct {
-	UndoID        string     `json:"undoId,omitempty"`
+	UndoID string `json:"undoId,omitempty"`
+	// UndoMode is the mode that switches back to UndoID; an older daemon leaves it out, and restored files then mean code_and_conversation.
+	UndoMode      RewindMode `json:"undoMode,omitempty"`
 	Prompt        string     `json:"prompt"`
 	FilesRestored int        `json:"filesRestored"`
 	FilesSkipped  int        `json:"filesSkipped,omitempty"`
@@ -656,7 +658,8 @@ type RewindResponse struct {
 type RewindFiles struct {
 	// Revision names this preview for a RewindRequest to accept.
 	Revision string `json:"revision"`
-	// Changes are what the restore would do to the files as they are now; a file already as it was isn't listed.
+	// Changes are what the restore would do to the files as they are now, every file named and the first of them with
+	// their lines, but for files whose contents a remote session isn't shown; a file already as it was isn't listed.
 	Changes DiffSource          `json:"changes"`
 	Skipped []RewindSkippedFile `json:"skipped" nullable:"false"`
 }

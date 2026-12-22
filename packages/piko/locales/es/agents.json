@@ -842,7 +842,16 @@
     "code_and_conversationBody": "Restaura los archivos y elimina este prompt y todos los mensajes posteriores.",
     "warning": "Al restaurar los archivos, se pueden sobrescribir los cambios que hiciste desde que enviaste este prompt.",
     "restored": "{count, plural, one {Se restauró # archivo.} other {Se restauraron # archivos.}}",
-    "untitled": "Prompt sin título"
+    "untitled": "Prompt sin título",
+    "previewLoading": "Comprobando qué archivos se pueden restaurar…",
+    "filesToRestore": "{count, plural, one {Se restaurará # archivo} other {Se restaurarán # archivos}}",
+    "filesToSkip": "{count, plural, one {# archivo no se puede restaurar desde aquí} other {# archivos no se pueden restaurar desde aquí}}",
+    "filesToSkipBody": "{count, plural, one {Se queda como está. Quizá puedas restaurarlo con /rewind en el equipo que ejecuta la sesión.} other {Se quedan como están. Quizá puedas restaurarlos con /rewind en el equipo que ejecuta la sesión.}}",
+    "filesRefused": "Ninguno de los archivos se puede restaurar desde aquí. Prueba /rewind en el equipo que ejecuta la sesión.",
+    "filesUnchanged": "Los archivos ya están como estaban, así que no hay nada que restaurar.",
+    "skipReason": "{reason, select, outside_workspace {Fuera de la carpeta de la sesión} other_checkout {En otro worktree o repositorio} protected {Configuración o credenciales protegidas} denied {Bloqueado por las reglas de permisos de la sesión} not_regular {Un enlace o archivo especial} other {No se puede restaurar desde aquí}}",
+    "restoredSome": "{count, plural, one {Se restauró # archivo.} other {Se restauraron # archivos.}} {skipped, plural, one {# archivo se dejó como está.} other {# archivos se dejaron como están.}}",
+    "switchedSome": "Se cambió de cronología. {skipped, plural, one {# archivo se dejó como está.} other {# archivos se dejaron como están.}}"
   },
   "changes": {
     "open": "Cambios",

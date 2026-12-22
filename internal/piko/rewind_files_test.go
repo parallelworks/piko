@@ -2,6 +2,7 @@ package piko
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -111,13 +112,82 @@ func TestAcceptedRewindRestoresWhatThePreviewListedAndLeavesTheRest(t *testing.T
 				requireRewindContent(t, outside, "before")
 				return
 			}
+			writeTestFile(t, reverted, "changed since the rewind")
 			undone := previewRewind(t, rig, ls, result.UndoID)
-			require.Len(t, undone.Changes.Files, 3)
+			require.Len(t, undone.Changes.Files, 4, "a file the rewind had no need to change can need undoing later")
 			require.Empty(t, undone.Skipped)
-			status, _, body = acceptRewind(t, rig, ls, serverapi.RewindRequest{CheckpointId: result.UndoID, Mode: mode})
+			require.Equal(t, serverapi.RewindCodeAndConversation, result.UndoMode)
+			status, _, body = acceptRewind(t, rig, ls, serverapi.RewindRequest{CheckpointId: result.UndoID, Mode: result.UndoMode})
 			require.Equal(t, http.StatusOK, status, body)
 			require.Equal(t, workspace, treeOf(t, a.cwd()))
 			require.Len(t, a.ConversationHistory(), 1)
+		})
+	}
+}
+
+func TestAcceptedRewindOfUnchangedFilesCanBeUndone(t *testing.T) {
+	rig := newClientTestRigWithModel(t, "http://localhost:0")
+	ls := rewindSession(t, rig)
+	path := filepath.Join(ls.agent.cwd(), "edit.txt")
+	writeTestFile(t, path, "before")
+	id := checkpointEdits(t, ls.agent, path)
+	writeTestFile(t, path, "before")
+	files := previewRewind(t, rig, ls, id)
+	require.Empty(t, files.Changes.Files)
+	status, result, body := acceptRewind(t, rig, ls, serverapi.RewindRequest{CheckpointId: id, Mode: serverapi.RewindCodeAndConversation, Revision: files.Revision})
+	require.Equal(t, http.StatusOK, status, body)
+	require.Zero(t, result.FilesRestored)
+	writeTestFile(t, path, "changed since the rewind")
+	status, _, body = acceptRewind(t, rig, ls, serverapi.RewindRequest{CheckpointId: result.UndoID, Mode: result.UndoMode})
+	require.Equal(t, http.StatusOK, status, body)
+	requireRewindContent(t, path, "before")
+	require.Len(t, ls.agent.ConversationHistory(), 1)
+}
+
+func TestRewindUndoModeFollowsWhetherFilesWereInvolved(t *testing.T) {
+	a := newRewindTestAgent(t)
+	path := filepath.Join(a.cwd(), "edit.txt")
+	id := checkpointEdits(t, a, path)
+	for mode, undo := range map[serverapi.RewindMode]serverapi.RewindMode{
+		serverapi.RewindConversation:        serverapi.RewindConversation,
+		serverapi.RewindCodeAndConversation: serverapi.RewindCodeAndConversation,
+	} {
+		rewound, err := a.Rewind(t.Context(), id, mode)
+		require.NoError(t, err)
+		require.Equal(t, undo, rewound.UndoMode)
+		_, err = a.Rewind(t.Context(), rewound.UndoID, rewound.UndoMode)
+		require.NoError(t, err)
+	}
+}
+
+func TestRewindPreviewShowsNoContentsARemoteReaderIsRefused(t *testing.T) {
+	const secret = "the-secret-contents"
+	key := "-----BEGIN PRIVATE KEY-----\n" + secret + "\n-----END PRIVATE KEY-----\n"
+	rig := newClientTestRigWithModel(t, "http://localhost:0")
+	for name, tc := range map[string]struct {
+		file, before string
+		rules        []permissions.Rule
+	}{
+		"dotenv":                 {file: ".env", before: secret},
+		"key file":               {file: "server.key", before: secret},
+		"key in an ordinary one": {file: "notes.txt", before: key},
+		"reads denied":           {file: "notes.txt", before: secret, rules: []permissions.Rule{denyRule("ReadFile")}},
+		"reads asked about":      {file: "notes.txt", before: secret, rules: []permissions.Rule{askRule("ReadFile")}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ls := rewindSession(t, rig)
+			path := filepath.Join(ls.agent.cwd(), tc.file)
+			writeTestFile(t, path, tc.before)
+			id := checkpointEdits(t, ls.agent, path)
+			ls.agent.engine.SetRules(tc.rules)
+			status, body := remoteRequest(t, rig, http.MethodGet, "/v1/sessions/"+ls.currentId()+"/checkpoints/"+id+"/files", nil)
+			require.Equal(t, http.StatusOK, status, string(body))
+			require.NotContains(t, string(body), secret)
+			files := previewRewind(t, rig, ls, id)
+			require.Equal(t, map[string]serverapi.DiffStatus{tc.file: serverapi.DiffModified}, changedPaths(files), "it is still named")
+			status, _, answer := acceptRewind(t, rig, ls, serverapi.RewindRequest{CheckpointId: id, Mode: serverapi.RewindCode, Revision: files.Revision})
+			require.Equal(t, http.StatusOK, status, answer)
+			requireRewindContent(t, path, tc.before)
 		})
 	}
 }
@@ -223,6 +293,26 @@ func TestRewindPreviewSaysWhyItSkipsAFile(t *testing.T) {
 			require.Len(t, a.ConversationHistory(), 1)
 		})
 	}
+}
+
+func TestRewindPreviewNamesEveryFile(t *testing.T) {
+	rig := newClientTestRigWithModel(t, "http://localhost:0")
+	ls := rewindSession(t, rig)
+	var paths, names []string
+	for i := range maxPreviewedHunks + 5 {
+		names = append(names, fmt.Sprintf("file%03d.txt", i))
+		paths = append(paths, filepath.Join(ls.agent.cwd(), names[i]))
+		writeTestFile(t, paths[i], "before")
+	}
+	files := previewRewind(t, rig, ls, checkpointEdits(t, ls.agent, paths...))
+	var listed []string
+	for i, file := range files.Changes.Files {
+		listed = append(listed, file.Path)
+		require.Equal(t, [2]int{1, 1}, [2]int{file.Added, file.Removed}, file.Path)
+		require.Equal(t, i < maxPreviewedHunks, len(file.Hunks) > 0, file.Path)
+	}
+	require.Equal(t, names, listed)
+	require.Zero(t, files.Changes.More)
 }
 
 func TestRewindPreviewKeepsRemoteDriveGates(t *testing.T) {

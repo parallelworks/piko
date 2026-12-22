@@ -842,7 +842,16 @@
     "code_and_conversationBody": "ファイルを復元し、このプロンプトとそれ以降のすべてのメッセージを削除します。",
     "warning": "ファイルを復元すると、このプロンプトの送信後に加えた変更が上書きされることがあります。",
     "restored": "{count, plural, other {# 件のファイルを復元しました。}}",
-    "untitled": "無題のプロンプト"
+    "untitled": "無題のプロンプト",
+    "previewLoading": "復元できるファイルを確認しています…",
+    "filesToRestore": "{count, plural, other {# 件のファイルを復元します}}",
+    "filesToSkip": "{count, plural, other {# 件のファイルはここから復元できません}}",
+    "filesToSkipBody": "{count, plural, other {これらのファイルは今の状態のまま残ります。セッションを実行しているコンピューターで /rewind を実行すると、復元できる場合があります。}}",
+    "filesRefused": "ここから復元できるファイルはありません。セッションを実行しているコンピューターで /rewind をお試しください。",
+    "filesUnchanged": "ファイルはすでに元の状態のため、復元するものはありません。",
+    "skipReason": "{reason, select, outside_workspace {セッションのフォルダー外} other_checkout {別のワークツリーまたはリポジトリ内} protected {保護された設定または認証情報} denied {セッションの権限ルールによりブロック} not_regular {リンクまたは特殊なファイル} other {ここからは復元できません}}",
+    "restoredSome": "{count, plural, other {# 件のファイルを復元しました。}}{skipped, plural, other {# 件のファイルはそのまま残しました。}}",
+    "switchedSome": "タイムラインを切り替えました。{skipped, plural, other {# 件のファイルはそのまま残しました。}}"
   },
   "changes": {
     "open": "変更",

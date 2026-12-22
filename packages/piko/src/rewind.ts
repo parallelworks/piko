@@ -32,7 +32,7 @@ export function useRewindKey(enabled: boolean, open: () => void) {
   }
 }
 
-function switchMode(files: boolean): Mode {
+function switchMode(files: boolean): Exclude<Mode, 'code'> {
   return files ? 'code_and_conversation' : 'conversation'
 }
 
@@ -91,6 +91,83 @@ function picker(
   }
 }
 
+// An older pw, or a platform that predates the preview, still restores every file or refuses.
+const unpreviewed = new Set<string | undefined>([
+  'agents_rewind_preview_unsupported',
+  'not_found',
+])
+
+function filesNote(
+  t: PwCodeTranslator<'agents'>,
+  changed: number,
+  skipped: number
+) {
+  if (changed) {
+    return undefined
+  }
+  return skipped ? t('rewind.filesRefused') : t('rewind.filesUnchanged')
+}
+
+function filesPreview(
+  t: PwCodeTranslator<'agents'>,
+  mode: Mode,
+  preview?: Schemas['AgentRewindFiles']
+) {
+  const changes = preview?.changes.files ?? []
+  const skipped = preview?.skipped ?? []
+  const refused = !changes.length && !!skipped.length
+  return {
+    revision: preview?.revision,
+    changes,
+    changesTitle: t('rewind.filesToRestore', { count: changes.length }),
+    skipped: skipped.map(file => ({
+      path: file.path,
+      reason: t('rewind.skipReason', { reason: file.reason }),
+    })),
+    skippedTitle: t('rewind.filesToSkip', { count: skipped.length }),
+    skippedBody: refused
+      ? undefined
+      : t('rewind.filesToSkipBody', { count: skipped.length }),
+    note: preview && filesNote(t, changes.length, skipped.length),
+    ready:
+      !!preview && (!!changes.length || (mode !== 'code' && !skipped.length)),
+  }
+}
+
+/** The files the chosen rewind restores and leaves alone, or undefined for one that leaves every file. */
+function useFiles(
+  t: PwCodeTranslator<'agents'>,
+  api: Pick<PwCodeApi, 'useRewindPreview'>,
+  machine: string,
+  sessionId: string,
+  choice: { point: Checkpoint; mode: Mode } | null
+) {
+  const shown = choice && choice.mode !== 'conversation' ? choice : null
+  const read = api.useRewindPreview(machine, sessionId, shown?.point.id ?? null)
+  if (!shown) {
+    return undefined
+  }
+  const loading = read.isValidating
+  const error = loading ? undefined : read.error
+  const unseen = !!error && unpreviewed.has(error.code)
+  const view = filesPreview(
+    t,
+    shown.mode,
+    loading || error ? undefined : read.data
+  )
+  const warning = shown.point.timeline
+    ? t('rewind.switchWarning')
+    : t('rewind.warning')
+  return {
+    ...view,
+    loading,
+    error: unseen ? undefined : error,
+    retry: () => void read.mutate(),
+    warning: unseen || view.changes.length ? warning : undefined,
+    ready: unseen || view.ready,
+  }
+}
+
 export function useRewind({
   api,
   machine,
@@ -102,7 +179,7 @@ export function useRewind({
   undo,
   onClose,
 }: {
-  api: Pick<PwCodeApi, 'useCheckpoints' | 'rewindSession'>
+  api: Pick<PwCodeApi, 'useCheckpoints' | 'useRewindPreview' | 'rewindSession'>
   machine: string
   sessionId: string
   open?: boolean
@@ -129,6 +206,14 @@ export function useRewind({
     machine,
     sessionId,
     open && available && (!saving || !!choice)
+  )
+
+  const files = useFiles(
+    t,
+    api,
+    machine,
+    sessionId,
+    open && available ? choice : null
   )
 
   // An answer or toast from a previous idle session cannot act on this one.
@@ -197,41 +282,65 @@ export function useRewind({
   const restored = ({
     mode,
     filesRestored,
+    filesSkipped: skipped = 0,
     undoId,
+    undoMode = switchMode(filesRestored > 0),
     prompt,
   }: Schemas['AgentRewindResult']) => {
     if (!point?.timeline && mode !== 'code' && prompt) {
       conversation.restorePrompt(prompt)
     }
-    const message = point?.timeline
-      ? t('rewind.switched')
-      : mode === 'conversation'
-        ? t('rewind.rewound')
+    const message = () => {
+      if (point?.timeline) {
+        return skipped
+          ? t('rewind.switchedSome', { skipped })
+          : t('rewind.switched')
+      }
+      if (mode !== 'code' && !filesRestored) {
+        return t('rewind.rewound')
+      }
+      return skipped
+        ? t('rewind.restoredSome', { count: filesRestored, skipped })
         : t('rewind.restored', { count: filesRestored })
+    }
     if (undo && undoId) {
-      const close = undo.offer(message, () => {
+      const close = undo.offer(message(), () => {
         if (dismiss.current !== close) {
           return
         }
         dismiss.current = null
         void apply(
-          { checkpointId: undoId, mode: switchMode(filesRestored > 0) },
+          { checkpointId: undoId, mode: undoMode },
           () => notify(t('rewind.undone')),
           undo.onError
         )
       })
       dismiss.current = close
     } else if (point?.timeline || mode !== 'conversation') {
-      notify(message)
+      notify(message())
     }
     onClose()
   }
+  const ready = !files || files.ready
   const restore = async () => {
-    if (open && choice) {
+    if (open && choice && ready) {
+      const revision = files?.revision
       await apply(
-        { checkpointId: choice.point.id, mode: choice.mode },
+        {
+          checkpointId: choice.point.id,
+          mode: choice.mode,
+          ...(revision ? { revision } : {}),
+        },
         restored,
-        fail
+        error => {
+          fail(error)
+          if (
+            (error as { code?: unknown } | null | undefined)?.code ===
+            'agents_rewind_files_changed'
+          ) {
+            files?.retry()
+          }
+        }
       )
     }
   }
@@ -255,6 +364,8 @@ export function useRewind({
         choose({ point, mode })
       }
     },
+    files,
+    ready,
     restore,
     saving,
     error,

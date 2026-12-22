@@ -6513,7 +6513,7 @@ func (a *Agent) rewindForOrigin(ctx context.Context, request serverapi.RewindReq
 		_ = file.Close()
 	}
 	result := serverapi.RewindResponse{Mode: mode}
-	restore := a.preserveRewind(ctx, request, remoteRules, outgoing, &result.UndoID)
+	restore := a.preserveRewind(ctx, request, remoteRules, outgoing, &result)
 	var restored restoredFiles
 	var newMessages []parallelworks.ChatMessage
 	var activations []SessionSkillActivation

@@ -12,6 +12,26 @@ const point: Schemas['RewindCheckpoint'] = {
   hasChanges: true,
 }
 
+const filesRoute = `GET ${session}/checkpoints/${point.id}/files`
+const olderMachine = {
+  status: 422,
+  body: { code: 'agents_rewind_preview_unsupported' },
+}
+const change = {
+  path: 'main.go',
+  status: 'modified' as const,
+  added: 1,
+  removed: 1,
+}
+const preview = (
+  over: Partial<Schemas['AgentRewindFiles']> = {}
+): Schemas['AgentRewindFiles'] => ({
+  revision: 'r1',
+  changes: { files: [change] },
+  skipped: [{ path: '/tmp/notes.txt', reason: 'outside_workspace' }],
+  ...over,
+})
+
 describe('useRewindKey', () => {
   afterEach(() => vi.useRealTimers())
 
@@ -43,6 +63,7 @@ describe('useRewindKey', () => {
 function panel(available = true) {
   const host = hostApi()
   host.state.routes[`GET ${session}/checkpoints`] = { body: [point] }
+  host.state.routes[filesRoute] = olderMachine
   const conversation = { restorePrompt: vi.fn(), refetch: vi.fn() }
   const notify = vi.fn()
   const onClose = vi.fn()
@@ -91,6 +112,7 @@ describe('useRewind', () => {
       act(() => result.current.select(point))
       expect(result.current.mode).toBe('conversation')
       act(() => result.current.setMode(mode))
+      await waitFor(() => expect(result.current.ready).toBe(true))
       await act(async () => {
         await Promise.all([result.current.restore(), result.current.restore()])
       })
@@ -115,6 +137,7 @@ describe('useRewind', () => {
     await waitFor(() => expect(result.current.points).toEqual([point]))
     act(() => result.current.select(point))
     act(() => result.current.setMode('code_and_conversation'))
+    await waitFor(() => expect(result.current.ready).toBe(true))
     await act(() => result.current.restore())
     expect(result.current.error).toEqual(problem)
     expect(result.current.saving).toBe(false)
@@ -122,5 +145,212 @@ describe('useRewind', () => {
     expect(conversation.refetch).not.toHaveBeenCalled()
     expect(notify).not.toHaveBeenCalled()
     expect(onClose).not.toHaveBeenCalled()
+  })
+})
+
+describe('the files a rewind restores', () => {
+  const choose = async (
+    files: { status?: number; body: unknown },
+    over: Partial<Schemas['RewindCheckpoint']> = {},
+    mode = 'code_and_conversation'
+  ) => {
+    const shown = panel()
+    shown.host.state.routes[filesRoute] = files
+    await waitFor(() => expect(shown.result.current.points).toEqual([point]))
+    act(() => shown.result.current.select({ ...point, ...over }))
+    act(() => shown.result.current.setMode(mode))
+    await waitFor(() =>
+      expect(shown.result.current.files?.loading).not.toBe(true)
+    )
+    return shown
+  }
+  const reads = (host: ReturnType<typeof hostApi>) =>
+    host.calls.filter(call => call.path.endsWith('/files')).length
+
+  it('are read only once files are involved, and accepted by their revision', async () => {
+    const { result, host, notify, onClose } = await choose(
+      { body: preview() },
+      {},
+      'conversation'
+    )
+    expect(result.current.files).toBeUndefined()
+    expect(result.current.ready).toBe(true)
+    expect(reads(host)).toBe(0)
+
+    act(() => result.current.setMode('code_and_conversation'))
+    expect(result.current.ready).toBe(false)
+    await act(() => result.current.restore())
+    expect(host.posts(`${session}/rewind`)).toHaveLength(0)
+
+    await waitFor(() => expect(result.current.ready).toBe(true))
+    expect(result.current.files).toMatchObject({
+      changes: [change],
+      changesTitle: '1 file will be restored',
+      skipped: [
+        { path: '/tmp/notes.txt', reason: "Outside the session's folder" },
+      ],
+      skippedTitle: "1 file can't be restored from here",
+      warning:
+        'Restoring files can overwrite edits you made since this prompt.',
+    })
+    host.state.routes[`POST ${session}/rewind`] = {
+      body: {
+        mode: 'code_and_conversation',
+        filesRestored: 1,
+        filesSkipped: 1,
+        prompt: 'Original prompt',
+      },
+    }
+    await act(() => result.current.restore())
+    expect(host.posts(`${session}/rewind`).map(p => p.body)).toEqual([
+      { checkpointId: point.id, mode: 'code_and_conversation', revision: 'r1' },
+    ])
+    expect(notify).toHaveBeenCalledExactlyOnceWith(
+      'Restored 1 file. 1 file was left as it is.'
+    )
+    expect(onClose).toHaveBeenCalledOnce()
+  })
+
+  it('are shown again when they changed since the preview, for the reader to accept', async () => {
+    const { result, host, onClose } = await choose({ body: preview() })
+    const changed = { code: 'agents_rewind_files_changed' }
+    host.state.routes[`POST ${session}/rewind`] = { status: 409, body: changed }
+    host.state.routes[filesRoute] = {
+      body: preview({ revision: 'r2', skipped: [] }),
+    }
+    await act(() => result.current.restore())
+    expect(result.current.error).toEqual(changed)
+    expect(onClose).not.toHaveBeenCalled()
+    await waitFor(() => expect(result.current.files?.skipped).toEqual([]))
+    await waitFor(() => expect(result.current.ready).toBe(true))
+    await act(() => result.current.restore())
+    expect(
+      host
+        .posts(`${session}/rewind`)
+        .map(p => (p.body as { revision?: string }).revision)
+    ).toEqual(['r1', 'r2'])
+  })
+
+  it.each([
+    ['none can be restored', { changes: { files: [] } }, false, false],
+    ['none changed', { changes: { files: [] }, skipped: [] }, false, true],
+  ])(
+    'leave nothing to confirm for code alone when %s',
+    async (_name, over, code, both) => {
+      const { result, host } = await choose({ body: preview(over) }, {}, 'code')
+      expect(result.current.ready).toBe(code)
+      expect(result.current.files?.note).toBeTruthy()
+      expect(result.current.files?.warning).toBeUndefined()
+      await act(() => result.current.restore())
+      expect(host.posts(`${session}/rewind`)).toHaveLength(0)
+      act(() => result.current.setMode('code_and_conversation'))
+      await waitFor(() => expect(result.current.files?.loading).toBe(false))
+      expect(result.current.ready).toBe(both)
+      act(() => result.current.setMode('conversation'))
+      expect(result.current.ready).toBe(true)
+    }
+  )
+
+  it.each(['agents_rewind_preview_unsupported', 'not_found'])(
+    'are restored without a preview when the answer is %s',
+    async code => {
+      const { result, host } = await choose({ status: 422, body: { code } })
+      expect(result.current.files).toMatchObject({
+        error: undefined,
+        changes: [],
+        skipped: [],
+        note: undefined,
+        warning:
+          'Restoring files can overwrite edits you made since this prompt.',
+      })
+      expect(result.current.ready).toBe(true)
+      host.state.routes[`POST ${session}/rewind`] = {
+        body: { mode: 'code_and_conversation', filesRestored: 2, prompt: '' },
+      }
+      await act(() => result.current.restore())
+      expect(host.posts(`${session}/rewind`).map(p => p.body)).toEqual([
+        { checkpointId: point.id, mode: 'code_and_conversation' },
+      ])
+    }
+  )
+
+  it('are not restored when the preview is refused, and can be asked for again', async () => {
+    const problem = { code: 'agents_rewind_read_only' }
+    const { result, host } = await choose({ status: 403, body: problem })
+    expect(result.current.files?.error).toEqual(problem)
+    expect(result.current.ready).toBe(false)
+    await act(() => result.current.restore())
+    expect(host.posts(`${session}/rewind`)).toHaveLength(0)
+    host.state.routes[filesRoute] = { body: preview() }
+    act(() => result.current.files?.retry())
+    await waitFor(() => expect(result.current.ready).toBe(true))
+    expect(result.current.files?.error).toBeUndefined()
+  })
+
+  it('are undone as the machine says, even when none had to change', async () => {
+    const host = hostApi()
+    host.state.routes[`GET ${session}/checkpoints`] = { body: [point] }
+    host.state.routes[filesRoute] = {
+      body: preview({ changes: { files: [] }, skipped: [] }),
+    }
+    host.state.routes[`POST ${session}/rewind`] = {
+      body: {
+        mode: 'code_and_conversation',
+        filesRestored: 0,
+        prompt: '',
+        undoId: 'original',
+        undoMode: 'code_and_conversation',
+      },
+    }
+    const offer = vi.fn((_message: string, _run: () => void) => () => {})
+    const { result } = renderHook(
+      () =>
+        useRewind({
+          api: host.api,
+          machine: 'm1',
+          sessionId: 's1',
+          available: true,
+          conversation: { restorePrompt: vi.fn(), refetch: vi.fn() },
+          notify: vi.fn(),
+          undo: { offer, onError: vi.fn() },
+          onClose: vi.fn(),
+        }),
+      { wrapper: intlWrapper() }
+    )
+    await waitFor(() => expect(result.current.points).toEqual([point]))
+    act(() => result.current.select(point))
+    act(() => result.current.setMode('code_and_conversation'))
+    await waitFor(() => expect(result.current.files?.loading).toBe(false))
+    await act(() => result.current.restore())
+    expect(offer.mock.calls[0]?.[0]).toBe('Conversation rewound.')
+    act(() => offer.mock.calls[0]?.[1]())
+    await waitFor(() =>
+      expect(host.posts(`${session}/rewind`).at(-1)?.body).toEqual({
+        checkpointId: 'original',
+        mode: 'code_and_conversation',
+      })
+    )
+  })
+
+  it('are previewed for a saved timeline too', async () => {
+    const { result, host, notify } = await choose(
+      { body: preview() },
+      { timeline: true }
+    )
+    expect(result.current.files?.warning).toBe(
+      'Restoring files can overwrite your current edits.'
+    )
+    host.state.routes[`POST ${session}/rewind`] = {
+      body: {
+        mode: 'code_and_conversation',
+        filesRestored: 1,
+        filesSkipped: 2,
+        prompt: '',
+      },
+    }
+    await act(() => result.current.restore())
+    expect(notify).toHaveBeenCalledExactlyOnceWith(
+      'Switched timelines. 2 files were left as they are.'
+    )
   })
 })

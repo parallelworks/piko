@@ -822,6 +822,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/code/machines/{machine}/sessions/{id}/checkpoints/{checkpointId}/files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Preview the files a rewind restores
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Shows what rewinding to a checkpoint would do to the session's files as they are now, and which files it would leave alone and why. Changes nothing. Pass the revision to the rewind to restore only the files listed here.
+         */
+        get: operations["preview-agent-session-rewind"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/code/machines/{machine}/sessions/{id}/claude-code/accounts": {
         parameters: {
             query?: never;
@@ -2563,16 +2585,28 @@ export interface components {
             checkpointId: string;
             /** @enum {string} */
             mode: "code_and_conversation" | "conversation" | "code";
+            /** @description Revision of the file preview to accept. Only the files it lists are restored, and nothing is if they changed since. Without one, every file is restored or the rewind is refused. */
+            revision?: string;
         };
         AgentRewindResult: {
             /** Format: int64 */
             filesRestored: number;
+            /**
+             * Format: int64
+             * @description Files the accepted preview said the rewind would leave alone.
+             */
+            filesSkipped?: number;
             /** @enum {string} */
             mode: "code_and_conversation" | "conversation" | "code";
             /** @description The selected turn's prompt, ready to edit and resend. */
             prompt: string;
             /** @description Saved timeline to switch back to. */
             undoId?: string;
+            /**
+             * @description Mode that switches back to the saved timeline. Absent from a machine whose pw is too old to say.
+             * @enum {string}
+             */
+            undoMode?: "code_and_conversation" | "conversation";
         };
         AgentSandbox: {
             /** @description Name of the Kubernetes cluster. */
@@ -4110,6 +4144,22 @@ export interface components {
             id: string;
             name?: string;
         };
+        AgentRewindFiles: {
+            /** @description What the rewind would do to the files as they are now. A file already as it was is not listed. */
+            changes: components["schemas"]["AgentDiffSource"];
+            /** @description Names this preview for a rewind to accept. */
+            revision: string;
+            /** @description Files the rewind would leave as they are. */
+            skipped: components["schemas"]["AgentRewindSkippedFile"][];
+        };
+        AgentRewindSkippedFile: {
+            path: string;
+            /**
+             * @description Why the file can't be restored from here: it is outside the session's workspace, in another worktree or repository, one of piko's or git's own files, one the session's rules don't let it write unasked, or reached through a link.
+             * @enum {string}
+             */
+            reason: "outside_workspace" | "other_checkout" | "protected" | "denied" | "not_regular";
+        };
     };
     responses: never;
     parameters: never;
@@ -5592,6 +5642,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RewindCheckpoint"][];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "preview-agent-session-rewind": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Machine id from the machines list. */
+                machine: string;
+                /** @description Session id as the daemon reports it. */
+                id: string;
+                /** @description Id from the session's list of checkpoints. */
+                checkpointId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentRewindFiles"];
                 };
             };
             /** @description Error */

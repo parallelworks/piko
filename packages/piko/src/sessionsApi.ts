@@ -1457,6 +1457,25 @@ export function sessionsApi(
     )
   }
 
+  /** What rewinding to the checkpoint would do to the files; null reads nothing. */
+  function useRewindPreview(
+    machine: string,
+    id: string,
+    checkpointId: string | null
+  ) {
+    return useQuery(
+      '/api/code/machines/{machine}/sessions/{id}/checkpoints/{checkpointId}/files',
+      checkpointId === null
+        ? null
+        : { params: { path: { machine, id, checkpointId } } },
+      {
+        revalidateOnFocus: false,
+        dedupingInterval: 0,
+        shouldRetryOnError: false,
+      }
+    )
+  }
+
   function rewindSession(
     machine: string,
     id: string,
@@ -1554,6 +1573,7 @@ export function sessionsApi(
     answerApproval,
     removeSessionDirectory,
     useCheckpoints,
+    useRewindPreview,
     rewindSession,
     upgradePw,
     uploadPaste,

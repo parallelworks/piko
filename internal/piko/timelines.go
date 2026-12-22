@@ -224,12 +224,15 @@ func (a *Agent) rewindableMessages() []parallelworks.ChatMessage {
 	return append(transcript.compactedMessages(), messages...)
 }
 
-func (a *Agent) preserveRewind(ctx context.Context, request serverapi.RewindRequest, remoteRules bool, outgoing *savedTimeline, undoID *string) checkpointRestore {
+func (a *Agent) preserveRewind(ctx context.Context, request serverapi.RewindRequest, remoteRules bool, outgoing *savedTimeline, result *serverapi.RewindResponse) checkpointRestore {
 	return func(dir string, current []sessionCheckpoint, targets map[string]checkpointFile) (restoredFiles, error) {
 		preserve := func(files map[string]checkpointFile) error {
 			outgoing.Checkpoints, outgoing.Files = current, files
 			id, err := outgoing.save(dir)
-			*undoID = id
+			result.UndoID, result.UndoMode = id, serverapi.RewindConversation
+			if len(files) > 0 {
+				result.UndoMode = serverapi.RewindCodeAndConversation
+			}
 			return err
 		}
 		if targets != nil && remoteRules {

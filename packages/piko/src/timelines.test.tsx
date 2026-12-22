@@ -33,6 +33,12 @@ async function picker(points = [prompt, saved, empty]) {
   const endpoint = `POST ${path}/rewind`
   state.routes[`GET ${path}/checkpoints`] = { body: points }
   state.routes[endpoint] = { body: reply }
+  for (const { id } of points) {
+    state.routes[`GET ${path}/checkpoints/${id}/files`] = {
+      status: 422,
+      body: { code: 'agents_rewind_preview_unsupported' },
+    }
+  }
   const conversation = { restorePrompt: vi.fn(), refetch: vi.fn() }
   const notify = vi.fn()
   const onClose = vi.fn()
@@ -61,7 +67,10 @@ async function picker(points = [prompt, saved, empty]) {
     },
     requests: () => posts(`${path}/rewind`).map(call => call.body),
     select: (point = prompt) => act(() => result.current.select(point)),
-    restore: () => act(() => result.current.restore()),
+    restore: async () => {
+      await waitFor(() => expect(result.current.ready).toBe(true))
+      await act(() => result.current.restore())
+    },
     runUndo: () => {
       const offered = undo.offer.mock.calls[0]
       expect(offered).toBeDefined()

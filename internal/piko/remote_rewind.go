@@ -20,11 +20,16 @@ import (
 	"github.com/parallelworks/piko/serverapi"
 )
 
+// maxPreviewedHunks is how many files a preview shows the lines of. It names every file, since accepting it restores them all.
+const maxPreviewedHunks = 50
+
 // remoteRestore is what restoring a checkpoint's files does where a remote session may write. Close it when done.
 type remoteRestore struct {
-	root    *os.Root
-	files   []remoteRestoreFile
-	skipped []serverapi.RewindSkippedFile
+	root  *os.Root
+	files []remoteRestoreFile
+	// unchanged are already as the checkpoint has them; an undo records them too, as they can change before it.
+	unchanged []remoteRestoreFile
+	skipped   []serverapi.RewindSkippedFile
 	// skippedPaths are skipped's as the checkpoint names them.
 	skippedPaths map[string]bool
 }
@@ -91,8 +96,11 @@ func (r *remoteRestore) add(a *Agent, workspace string, states map[string]checkp
 		if err != nil {
 			return err
 		}
-		if current != target {
-			r.files = append(r.files, remoteRestoreFile{Path: path, rel: rel, Target: target, Current: current})
+		file := remoteRestoreFile{Path: path, rel: rel, Target: target, Current: current}
+		if current == target {
+			r.unchanged = append(r.unchanged, file)
+		} else {
+			r.files = append(r.files, file)
 		}
 	}
 	return nil
@@ -154,9 +162,16 @@ func (a *Agent) rewindFiles(ctx context.Context, id string) (serverapi.RewindFil
 	defer plan.Close()
 	changes := []serverapi.DiffFile{}
 	for _, file := range plan.files {
-		current, err := readDiskVersion(file.rel, plan.root.Lstat, plan.root.OpenFile)
+		state, data, err := readRemoteFile(plan.root, file.rel)
 		if err != nil {
 			return serverapi.RewindFiles{}, err
+		}
+		if state != file.Current {
+			return serverapi.RewindFiles{}, problems.RewindFilesChanged.New("a file changed during the preview")
+		}
+		current := filediff.Version{Exists: state.Exists, Data: data}
+		if len(data) > maxDiffFileBytes {
+			current = filediff.Version{Exists: true, Large: true}
 		}
 		target, err := checkpointVersion(blobs, file.Target)
 		if err != nil {
@@ -164,6 +179,9 @@ func (a *Agent) rewindFiles(ctx context.Context, id string) (serverapi.RewindFil
 		}
 		// Only the file's mode may differ, which is listed with no lines.
 		change, _ := filediff.Compare(filepath.ToSlash(file.rel), current, target)
+		if len(changes) >= maxPreviewedHunks || a.previewDenied(plan.root.Name(), file.Path, file.rel, true) || holdsPrivateKey(current.Data) || holdsPrivateKey(target.Data) {
+			change.Hunks = nil
+		}
 		changes = append(changes, change)
 	}
 	revision, err := plan.revision(id)
@@ -174,7 +192,7 @@ func (a *Agent) rewindFiles(ctx context.Context, id string) (serverapi.RewindFil
 	if skipped == nil {
 		skipped = []serverapi.RewindSkippedFile{}
 	}
-	return serverapi.RewindFiles{Revision: revision, Changes: filediff.Source(changes), Skipped: skipped}, nil
+	return serverapi.RewindFiles{Revision: revision, Changes: serverapi.DiffSource{Files: changes}, Skipped: skipped}, nil
 }
 
 func (a *Agent) restoreRemoteCheckpointFiles(ctx context.Context, dir string, request serverapi.RewindRequest, states map[string]checkpointFile, preserve func(map[string]checkpointFile) error) (restoredFiles, error) {
@@ -202,8 +220,8 @@ func (a *Agent) restoreRemoteCheckpointFiles(ctx context.Context, dir string, re
 		return restoredFiles{}, err
 	}
 	defer blobs.Close()
-	before := make(map[string]checkpointFile, len(plan.files))
-	for _, file := range plan.files {
+	before := make(map[string]checkpointFile, len(plan.files)+len(plan.unchanged))
+	for _, file := range slices.Concat(plan.files, plan.unchanged) {
 		state, err := snapshotRemoteFile(plan.root, dir, file.rel)
 		if err != nil {
 			return restoredFiles{}, err
@@ -221,7 +239,12 @@ func (a *Agent) restoreRemoteCheckpointFiles(ctx context.Context, dir string, re
 			return restoredFiles{count: i}, err
 		}
 	}
-	return restoredFiles{count: len(plan.files), skipped: plan.skippedPaths}, nil
+	count := len(plan.files)
+	if request.Revision == "" {
+		// A client that accepts no preview undoes by whether this is zero, so it counts every file the undo holds.
+		count = len(before)
+	}
+	return restoredFiles{count: count, skipped: plan.skippedPaths}, nil
 }
 
 func snapshotRemoteFile(root *os.Root, dir, rel string) (checkpointFile, error) {
