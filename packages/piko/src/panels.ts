@@ -1,11 +1,12 @@
 import { useCallback, useMemo, useState } from 'react'
+import { plansCommands } from './command'
 
 /** A tab a panel shows, which a command may open it on. */
 export type PwCodePanelTab = 'status' | 'usage'
 
 const panels = {
   models: { commands: ['/model'] },
-  claude: { commands: ['/claude-code', '/claude-code use'] },
+  claude: { commands: plansCommands.map(name => `/${name}`) },
   status: {
     commands: ['/status', '/usage', '/cost'],
     tabs: { '/usage': 'usage', '/cost': 'usage' },

@@ -308,6 +308,65 @@ describe('useSessionSettings', () => {
     )
   })
 
+  it('switches plans in one patch and remembers the account only once accepted', async () => {
+    const turns = heldAnswers()
+    const { render, bodies, onAccountSaved } = setup(turns.answer)
+    const { result } = render({
+      model: ORG,
+      allocation: 'research',
+      claudeAccount: 'default',
+      live: true,
+    })
+    const { pickPlan } = result.current
+    act(() => pickPlan('claude-code/opus', 'work'))
+    expect(result.current.model.value).toBe('claude-code/opus')
+    expect(result.current.account.value).toBe('work')
+    expect(result.current.allocation.value).toBe('')
+    act(() => pickPlan('claude-code/sonnet', 'other'))
+    await waitFor(() => expect(turns.held).toHaveLength(1))
+    expect(onAccountSaved).not.toHaveBeenCalled()
+    await act(async () => turns.release({}))
+    expect(onAccountSaved).toHaveBeenCalledExactlyOnceWith('work')
+    expect(bodies()).toEqual([
+      { model: 'claude-code/opus', claudeAccount: 'work', allocation: '' },
+    ])
+  })
+
+  it('takes back the whole plan if the account is refused', async () => {
+    const { render, onError, onAccountSaved } = setup(() => ({
+      status: 409,
+      body: { code: 'claude_sign_in_required' },
+    }))
+    const { result } = render({
+      model: ORG,
+      allocation: 'research',
+      claudeAccount: 'default',
+      live: true,
+    })
+    act(() => result.current.pickPlan('claude-code/opus', 'work'))
+    await waitFor(() => expect(onError).toHaveBeenCalledOnce())
+    expect(onAccountSaved).not.toHaveBeenCalled()
+    expect(result.current.model.value).toBe(ORG)
+    expect(result.current.account.value).toBe('default')
+    expect(result.current.allocation.value).toBe('research')
+  })
+
+  it('clears the org allocation for a personal provider without changing accounts', async () => {
+    const { render, bodies, onAccountSaved } = setup()
+    const { result } = render({
+      model: ORG,
+      allocation: 'research',
+      claudeAccount: 'work',
+      live: true,
+    })
+    act(() => result.current.pickPlan('carol:openai/gpt'))
+    await waitFor(() => expect(result.current.saving).toBe(false))
+    expect(result.current.account.value).toBe('work')
+    expect(result.current.allocation.value).toBe('')
+    expect(onAccountSaved).not.toHaveBeenCalled()
+    expect(bodies()).toEqual([{ model: 'carol:openai/gpt', allocation: '' }])
+  })
+
   it('patches only the account, and reports it once the machine takes it', async () => {
     const { render, bodies, onAccountSaved } = setup()
     const { result } = render({
@@ -415,8 +474,8 @@ describe('useSessionSettings', () => {
     expect(result.current.model.disabled).toBe(false)
   })
 
-  it('disables the pickers while the session cannot take a change', () => {
-    const { render } = setup()
+  it('disables the pickers while the session cannot take a change', async () => {
+    const { render, bodies } = setup()
     const { result, rerender } = render({
       model: ORG,
       allocation: undefined,
@@ -424,9 +483,12 @@ describe('useSessionSettings', () => {
     })
     expect(result.current.model.disabled).toBe(true)
     expect(result.current.effort.disabled).toBe(true)
+    await act(() => result.current.pickPlan('claude-code/opus', 'work'))
     rerender({ model: ORG, allocation: undefined, live: true, locked: true })
     expect(result.current.allocation.disabled).toBe(true)
     expect(result.current.account.disabled).toBe(true)
+    await act(() => result.current.pickPlan('claude-code/opus', 'work'))
+    expect(bodies()).toEqual([])
   })
 
   it('takes a refused pick back to what the session has and says why', async () => {

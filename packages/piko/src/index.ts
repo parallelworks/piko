@@ -293,18 +293,20 @@ export {
   type ClaudeAccountCalls,
   type ClaudeAccountDetail,
   type ClaudeAccountPanelState,
-  type ClaudeAccountUsage,
   type ClaudeAccountView,
-  type ClaudeUsageLimit,
-  type ClaudeUsageReset,
   claudeAccountName,
   claudeSignInRequired,
   useClaudeAccountName,
   useClaudeAccountPanel,
   useClaudeAccountRemoval,
   useClaudeAccountStartRow,
-  useClaudeAccountUsage,
 } from './claudeAccounts'
+export {
+  type ClaudeAccountUsage,
+  type ClaudeUsageLimit,
+  type ClaudeUsageReset,
+  useClaudeAccountUsage,
+} from './usageLimits'
 export {
   changesSubagents,
   reachedByFeed,
@@ -657,6 +659,23 @@ export {
   useComposerPastes,
   usePasteCards,
 } from './useComposerPastes'
+export {
+  type PersonalPlan,
+  type PwCodePlanChip,
+  type PwCodePlanLimit,
+  type PwCodePlanUsage,
+  personalPlans,
+  useClaudePlanLimits,
+  useClaudePlanUsage,
+  usePlanChip,
+  useProviderPlanUsage,
+} from './personalPlans'
+export {
+  type PwCodePlanChoice,
+  type PwCodePlanSelection,
+  type PwCodePlansPanel,
+  usePlansPanel,
+} from './plansPanel'
 export {
   claudeAccountChip,
   claudeOnMachine,

@@ -178,6 +178,7 @@ describe('sessionLinkNotice', () => {
 })
 
 describe('startCommands', () => {
+  const plans = { name: 'plans', description: 'plans.command' }
   const palette = {
     commands: [
       { name: 'review', description: 'Review a change', usage: '/review' },
@@ -192,6 +193,7 @@ describe('startCommands', () => {
     }
     for (const source of [null, withFolder]) {
       expect(startCommands(source, machine(), t, true)).toEqual([
+        plans,
         {
           name: 'add-dir',
           description: 'start.addFolderCommand',
@@ -201,36 +203,20 @@ describe('startCommands', () => {
     }
   })
 
-  it('leads with the Claude Code account choice where Claude Code runs', () => {
-    expect(
-      startCommands(
-        palette,
-        machine({ claudeInstalled: true, claudeCodeAllowed: true }),
-        t
-      )
-    ).toEqual([
-      { name: 'claude-code', description: 'claude.choose' },
-      { name: 'review', description: 'Review a change', usage: '/review' },
-      {
-        name: 'mcp__docs__search',
-        description: 'Search',
-        usage: undefined,
-      },
-    ])
-  })
-
-  it('offers the palette alone, without archive, where it does not', () => {
+  it('leads with plans and omits archive whether or not Claude Code runs', () => {
     for (const on of [
+      machine({ claudeInstalled: true, claudeCodeAllowed: true }),
       machine({ claudeInstalled: true, claudeCodeAllowed: false }),
       machine({ claudeInstalled: false, claudeCodeAllowed: true }),
       undefined,
     ]) {
-      expect(startCommands(palette, on, t).map(c => c.name)).toEqual([
-        'review',
-        'mcp__docs__search',
+      expect(startCommands(palette, on, t)).toEqual([
+        plans,
+        { name: 'review', description: 'Review a change', usage: '/review' },
+        { name: 'mcp__docs__search', description: 'Search' },
       ])
     }
-    expect(startCommands(null, undefined, t)).toEqual([])
+    expect(startCommands(null, undefined, t)).toEqual([plans])
   })
 })
 

@@ -403,6 +403,11 @@ function useRememberedModel(
   return runs && !handedOff ? last : null
 }
 
+// Without an explicit model, an allocation can select the machine's platform default.
+function takesAllocation(model: string | null | undefined) {
+  return !model || billsAllocation(model)
+}
+
 /** The model, allocation and Claude Code account a session starts on. */
 export interface PwCodeStartModel {
   model: string | null | undefined
@@ -410,6 +415,7 @@ export interface PwCodeStartModel {
   account: string | undefined
   /** The account picked on this visit, rather than one remembered. */
   pickedAccount: string | undefined
+  pickPlan: (model: string, claudeAccount?: string) => void
   pickModel: (model: string) => void
   pickAllocation: (allocation: string) => void
   /** Picks the account and remembers it for the machine. */
@@ -488,19 +494,25 @@ export function useStartModel(
     model?: string
     allocation?: string
     account?: string
-  }) => setPicked({ ...choice, ...change, target })
+  }) => {
+    setPicked({ ...choice, ...change, target })
+    if (change.account !== undefined) {
+      accountPreference.remember(change.account)
+    }
+  }
+  const model = choice?.model ?? lastModel?.model ?? platform.model
   return {
-    model: choice?.model ?? lastModel?.model ?? platform.model,
-    allocation:
-      choice?.allocation ?? lastModel?.allocation ?? platform.allocation,
+    model,
+    allocation: takesAllocation(model)
+      ? (choice?.allocation ?? lastModel?.allocation ?? platform.allocation)
+      : null,
     account,
     pickedAccount: choice?.account,
+    pickPlan: (model, account) =>
+      pick(account === undefined ? { model } : { model, account }),
     pickModel: model => pick({ model }),
     pickAllocation: allocation => pick({ allocation }),
-    pickAccount: next => {
-      pick({ account: next })
-      accountPreference.remember(next)
-    },
+    pickAccount: account => pick({ account }),
   }
 }
 

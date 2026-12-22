@@ -388,7 +388,6 @@
     "waitingForUsageLimit": "Waiting for the usage limit to reset",
     "waitingForUsageLimitUntil": "Waiting for the usage limit to reset at {time}",
     "retryNow": "Retry now",
-    "switchClaudeAccount": "Switch account",
     "cleared": "The session was cleared; showing the new session.",
     "dismiss": "Dismiss",
     "transcriptLabel": "Session transcript",
@@ -668,6 +667,20 @@
     "keyUp": "Up arrow",
     "keyDown": "Down arrow",
     "keyEnter": "Return"
+  },
+  "plans": {
+    "title": "Personal plans",
+    "command": "Check usage and switch personal AI plans",
+    "switch": "Switch plan",
+    "close": "Close personal plans",
+    "add": "Add {provider} account",
+    "empty": "No personal plans found. Connect a plan that reports usage in AI providers, or sign in to an account on this host.",
+    "noModels": "This account has no available models.",
+    "plan": "{provider} · {name}",
+    "chip": "{plan}: {usage}",
+    "providers": "Your AI providers",
+    "onHost": "{provider} on {host}",
+    "limits": "Usage limits"
   },
   "terminal": {
     "title": "Continue in a terminal",

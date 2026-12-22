@@ -20,8 +20,10 @@ describe('usePanelHost', () => {
   it.each([
     ['/model', 'models'],
     ['  /model  ', 'models'],
+    ['/plans', 'claude'],
     ['/claude-code', 'claude'],
     ['/claude-code use', 'claude'],
+    ['/plan', null],
     ['/diff', 'changes'],
     ['/rewind', 'rewind'],
     ['/rewind 1', null],
@@ -50,6 +52,18 @@ describe('usePanelHost', () => {
     })
     expect(result.current.current).toBe(panel)
   })
+
+  it.each(['/plans', '/claude-code', '/claude-code use'])(
+    'opens personal plans locally on the start page for %s',
+    typed => {
+      const { result } = renderHook(() => usePanelHost(start))
+      act(() => {
+        expect(result.current.handleLocally(typed)).toBe(true)
+      })
+      expect(result.current.current).toBe('claude')
+      expect(result.current.addsToTranscript(typed)).toBe(false)
+    }
+  )
 
   it.each(['/usage', '/cost', '\u0085/usage\u0085'])(
     '%s switches to Usage and /status returns to the first tab',

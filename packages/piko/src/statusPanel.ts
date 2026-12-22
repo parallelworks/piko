@@ -10,11 +10,16 @@ import { useCallback, useMemo, useState } from 'react'
 import useSWR, { unstable_serialize, useSWRConfig } from 'swr'
 import { useFormatter } from 'use-intl'
 import type { Schemas } from './apiClient'
-import { useUsageReset } from './claudeAccounts'
 import type { PwCodeApi } from './createPwCodeApi'
-import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
+import { usePwCodeTranslations } from './messages'
 import type { PwCodePanelTab } from './panels'
 import { isoMillis } from './session'
+import {
+  limitItems,
+  percentOf,
+  type UsageWords,
+  useUsageReset,
+} from './usageLimits'
 import { tokenCount } from './wording'
 
 type CommandOutput = Schemas['AgentCommandOutput']
@@ -111,11 +116,7 @@ function tabRead(answers: Answer[], previous: TabRead | undefined): TabRead {
 }
 
 /** The words and formats the sections are written in. */
-interface Words {
-  t: PwCodeTranslator<'agents'>
-  format: ReturnType<typeof useFormatter>
-  reset: ReturnType<typeof useUsageReset>
-}
+type Words = UsageWords
 
 function item(
   id: string,
@@ -134,10 +135,6 @@ function item(
     detail: null,
     ...more,
   }
-}
-
-function percentOf(part: number, whole: number): number {
-  return Math.min(100, Math.max(0, (part / whole) * 100))
 }
 
 /** A fact named by the messages' `fact` select. */
@@ -387,98 +384,14 @@ function costSection(u: SessionUsage, w: Words): PwCodeStatusSection {
   }
 }
 
-/** A window's limit, as "5-hour limit". */
-function windowLimit(minutes: number, { t, format }: Words): string {
-  const [unit, count] =
-    minutes === 10_080
-      ? ['week', 0]
-      : minutes % 1440 === 0
-        ? ['day', minutes / 1440]
-        : minutes % 60 === 0
-          ? ['hour', minutes / 60]
-          : ['minute', minutes]
-  return t('statusPanel.limit', { unit, count: format.number(count) })
-}
-
-/** A limit's name: piko's own for those it names, else its window, else the provider's. */
-function limitLabel(l: Schemas['UsageLimit'], w: Words): string {
-  const minutes = l.windowMinutes ?? 0
-  const named = (unit: string) => w.t('statusPanel.limit', { unit, count: '' })
-  const label =
-    l.kind === 'extra_usage'
-      ? named('extra')
-      : l.kind === 'weekly_scoped'
-        ? named('weeklyScoped')
-        : minutes > 0
-          ? windowLimit(minutes, w)
-          : sanitizeLabel(l.name ?? '') || named('none')
-  return l.model
-    ? w.t('statusPanel.qualifiedLimit', {
-        limit: label,
-        qualifier: sanitizeLabel(l.model),
-      })
-    : label
-}
-
-/** How much of a limit is used, as it reads and as a percent for its meter. */
-function limitReading(
-  l: Schemas['UsageLimit'],
-  { t, format }: Words
-): [string, number | null] {
-  const amount = (n: number) =>
-    l.unit ? `${format.number(n)} ${sanitizeLabel(l.unit)}` : format.number(n)
-  if (l.usedPercent !== undefined) {
-    return [
-      format.number(l.usedPercent / 100, {
-        style: 'percent',
-        maximumFractionDigits: 1,
-      }),
-      Math.min(100, Math.max(0, l.usedPercent)),
-    ]
-  }
-  if (l.used !== undefined && l.limit) {
-    return [
-      t('statusPanel.ofTotal', {
-        used: format.number(l.used),
-        total: amount(l.limit),
-      }),
-      percentOf(l.used, l.limit),
-    ]
-  }
-  if (l.remaining !== undefined) {
-    return [t('statusPanel.left', { amount: amount(l.remaining) }), null]
-  }
-  return l.used !== undefined
-    ? [t('statusPanel.used', { amount: amount(l.used) }), null]
-    : ['', null]
-}
-
-/** A provider's limits, those that would share a label told apart by the provider's own names. */
-function limitItems(
+/** A provider's limits as status rows. */
+function limitRows(
   limits: Schemas['UsageLimit'][],
   w: Words
 ): PwCodeStatusItem[] {
-  const labels = limits.map(l => limitLabel(l, w))
-  return limits.map((l, i) => {
-    const label = labels[i] ?? ''
-    const shared = labels.filter(other => other === label).length > 1
-    const [value, used] = limitReading(l, w)
-    const reset = w.reset(l.resetsAt)
-    return item(
-      `limit-${l.id}`,
-      shared && l.name
-        ? w.t('statusPanel.qualifiedLimit', {
-            limit: label,
-            qualifier: sanitizeLabel(l.name),
-          })
-        : label,
-      value,
-      {
-        used,
-        detail: reset ? { text: reset.countdown, title: reset.at } : null,
-      }
-    )
-  })
+  return limitItems(limits, w).map(({ id, label, value, ...more }) =>
+    item(id, label, value, more)
+  )
 }
 
 function usageSection(
@@ -486,7 +399,7 @@ function usageSection(
   w: Words
 ): PwCodeStatusSection {
   const claude = !!u.account
-  const limits = limitItems(u.limits ?? [], w)
+  const limits = limitRows(u.limits ?? [], w)
   const none = fact(
     w,
     'limits',

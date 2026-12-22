@@ -18,6 +18,7 @@ export const ROUTES = [
   '/api/aichat/conversations/{id}',
   '/api/allocations',
   '/api/openai/v1/models',
+  '/api/organizations/{organization}/users/{user}/ai-providers/{name}/usage',
   '/api/previews',
   '/api/storage',
   '/api/user/preferences',

@@ -748,6 +748,29 @@ describe('useStartModel', () => {
     expect(result.current.allocation).toBe('research')
   })
 
+  it('picks a model and account together and keeps the allocation for the next org model', () => {
+    const { result, remember } = renderModel({
+      machine: claude,
+      last: { model: gpt.id, allocation: 'research' },
+    })
+    act(() => result.current.pickPlan('claude-code/opus', 'work'))
+    expect(result.current).toMatchObject({
+      model: 'claude-code/opus',
+      account: 'work',
+      pickedAccount: 'work',
+      allocation: null,
+    })
+    act(() => result.current.pickPlan('carol:openai/gpt'))
+    expect(result.current).toMatchObject({
+      model: 'carol:openai/gpt',
+      account: 'work',
+      allocation: null,
+    })
+    act(() => result.current.pickPlan(gpt.id))
+    expect(result.current.allocation).toBe('research')
+    expect(remember).toHaveBeenCalledExactlyOnceWith('work')
+  })
+
   it('gives way when the platform no longer offers it', () => {
     const { result } = renderModel({
       last: { model: 'org:gone/model', allocation: 'research' },
@@ -892,6 +915,7 @@ describe('useStartModel', () => {
     const { result, rerender } = renderModel({
       machine: undefined,
       target: startTarget({ pending: workspace }),
+      platform: { models: [gpt], model: gpt.id, allocation: null },
     })
     act(() => result.current.pickAllocation('research'))
     rerender({
@@ -1138,6 +1162,19 @@ describe('useStartSession', () => {
     const { result, posts } = renderStart({ mode: 'plan' })
     await act(() => result.current.start('review the changes'))
     expect(posts()[0]?.body).toMatchObject({ permissionMode: 'read-only' })
+  })
+
+  it('omits an org allocation when starting on a personal provider', async () => {
+    const { result, posts } = renderStart({
+      model: 'carol:openai/gpt',
+      allocation: 'research',
+    })
+    await act(() => result.current.start(''))
+    expect(posts()[0]?.body).toEqual({
+      workspace: '/home/carol/core',
+      model: 'carol:openai/gpt',
+      permissionMode: 'accept-edits',
+    })
   })
 
   it('bills no allocation to a Claude model, and names the account only where Claude Code is allowed', async () => {

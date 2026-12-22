@@ -388,7 +388,6 @@
     "waitingForUsageLimit": "Esperando a que se restablezca el límite de uso",
     "waitingForUsageLimitUntil": "Esperando a que se restablezca el límite de uso a las {time}",
     "retryNow": "Reintentar ahora",
-    "switchClaudeAccount": "Cambiar de cuenta",
     "cleared": "La sesión se borró; mostrando la nueva sesión.",
     "dismiss": "Descartar",
     "transcriptLabel": "Transcripción de la sesión",
@@ -668,6 +667,20 @@
     "keyUp": "Flecha arriba",
     "keyDown": "Flecha abajo",
     "keyEnter": "Intro"
+  },
+  "plans": {
+    "title": "Planes personales",
+    "command": "Consultar el uso y cambiar de plan personal de IA",
+    "switch": "Cambiar de plan",
+    "close": "Cerrar los planes personales",
+    "add": "Añadir cuenta de {provider}",
+    "empty": "No se encontraron planes personales. Conecta un plan que informe su uso en Proveedores de IA, o inicia sesión en una cuenta en este host.",
+    "noModels": "Esta cuenta no tiene modelos disponibles.",
+    "plan": "{provider} · {name}",
+    "chip": "{plan}: {usage}",
+    "providers": "Tus proveedores de IA",
+    "onHost": "{provider} en {host}",
+    "limits": "Límites de uso"
   },
   "terminal": {
     "title": "Continuar en una terminal",
