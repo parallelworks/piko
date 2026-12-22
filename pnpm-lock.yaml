@@ -229,8 +229,8 @@ importers:
         specifier: ^0.7.0
         version: 0.7.0(react@19.3.1)(use-intl@4.16.2(@types/react@19.3.4)(react@19.3.1))
       '@parallelworks/ui':
-        specifier: ^0.171.1
-        version: 0.171.1(@date-fns/tz@1.5.0)(@types/react@19.3.4)(date-fns@4.4.0)(react-dom@19.3.1(react@19.3.1))(react-hook-form@7.93.0(@types/react@19.3.4)(react@19.3.1))(react@19.3.1)(supports-color@11.0.0)
+        specifier: ^0.172.3
+        version: 0.172.3(@date-fns/tz@1.5.0)(@types/react@19.3.4)(date-fns@4.4.0)(react-dom@19.3.1(react@19.3.1))(react-hook-form@7.93.0(@types/react@19.3.4)(react@19.3.1))(react@19.3.1)(supports-color@11.0.0)
       '@testing-library/dom':
         specifier: ^10.4.2
         version: 10.4.2
@@ -517,8 +517,8 @@ packages:
       use-intl:
         optional: true
 
-  '@parallelworks/ui@0.171.1':
-    resolution: {integrity: sha512-R1eavoKeyFF+aZTm0lFz9T2VeFvpO65CN3G+cBPuNLmbaXU11lLZw6Ll+9i8U66OOgJKzMuPtOka7WqAj/w8DQ==}
+  '@parallelworks/ui@0.172.3':
+    resolution: {integrity: sha512-2FPNmpDzTAESocCZZhtdCjzeq7XCRtHbfPDHEQ+je29V6W2W6B/1tF0mA1KqjKM8aFmrqbNavtSqqMiD0g8UbQ==}
     peerDependencies:
       '@streamdown/math': ^1.0.4
       '@streamdown/mermaid': ^1.0.4
@@ -2249,7 +2249,7 @@ snapshots:
       react: 19.3.1
       use-intl: 4.16.2(@types/react@19.3.4)(react@19.3.1)
 
-  '@parallelworks/ui@0.171.1(@date-fns/tz@1.5.0)(@types/react@19.3.4)(date-fns@4.4.0)(react-dom@19.3.1(react@19.3.1))(react-hook-form@7.93.0(@types/react@19.3.4)(react@19.3.1))(react@19.3.1)(supports-color@11.0.0)':
+  '@parallelworks/ui@0.172.3(@date-fns/tz@1.5.0)(@types/react@19.3.4)(date-fns@4.4.0)(react-dom@19.3.1(react@19.3.1))(react-hook-form@7.93.0(@types/react@19.3.4)(react@19.3.1))(react@19.3.1)(supports-color@11.0.0)':
     dependencies:
       '@base-ui/react': 1.9.0(@date-fns/tz@1.5.0)(@types/react@19.3.4)(date-fns@4.4.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@daypicker/react': 10.0.3(@types/react@19.3.4)(react@19.3.1)
