@@ -269,7 +269,7 @@ func (a *Agent) runAntigravityExchange(ctx context.Context, work *turnWork, user
 	// Past the step limit, the next exchange is the one that reports it.
 	again := stepLimit
 	// After settling, as the reminders below, so agy reads what a steer didn't reach it with in its next prompt.
-	if unsteered := turn.takeUnsteered(); len(unsteered) > 0 {
+	if unsteered := append(turn.takeUnread(), turn.takeUnsteered()...); len(unsteered) > 0 {
 		a.handOver(unsteered)
 		again = again || !toolEnded
 	}
@@ -426,6 +426,28 @@ type antigravityTurn struct {
 	over bool
 	// unsteered is what a steer that didn't reach agy took, which goes with the next steer, or which the conversation records once the turn settles.
 	unsteered []handover
+	// queued are the steers agy didn't take at once.
+	queued []*antigravityQueuedSteer
+}
+
+// antigravityQueuedSteer is a steer agy holds until the reply it's making ends, which it reads only then.
+type antigravityQueuedSteer struct {
+	handovers []handover
+	read      bool
+}
+
+// takeUnread is what agy never read of the steers it queued, as in a turn stopped before agy went on to them.
+func (t *antigravityTurn) takeUnread() []handover {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var unread []handover
+	for _, steer := range t.queued {
+		if !steer.read {
+			unread = append(unread, steer.handovers...)
+		}
+	}
+	t.queued = nil
+	return unread
 }
 
 func (t *antigravityTurn) takeUnsteered() []handover {
@@ -902,10 +924,14 @@ func (t *antigravityTurn) finishBatch(reply *antigravityReply, batch []antigravi
 		t.mu.Unlock()
 		todo = t.a.todoReminder(pending...)
 	}
-	handovers, unshown := t.steer(batch)
+	handovers, unshown, later := t.steer(batch)
 	t.afterResults(reply, reminders, todo, handovers)
+	reminders = slices.Clip(reminders)
 	if todo != "" {
-		reminders = append(slices.Clip(reminders), todo)
+		reminders = append(reminders, todo)
+	}
+	if later {
+		reminders = append(reminders, antigravityImagesLater)
 	}
 	return reminders, unshown
 }
@@ -931,16 +957,58 @@ func (t *antigravityTurn) batchImages(batch []antigravityFinished) ([]acp.Conten
 // antigravityImagesUnseen tells agy that images its calls returned never reached it.
 const antigravityImagesUnseen = "The images your last tool calls returned couldn't be shown to you. Make the calls again if you still need to see them."
 
-// steer hands agy the images the batch's calls returned and what arrived while the reply's calls ran, as the native loop hands it over after a batch, before agy has their last result: agy reads it as the user's message before its next step. Nothing is handed over in a turn that ended or that send now cuts, which hands it over with the next prompt. It returns what it handed over, which the conversation records after the reply's results, and the images it couldn't show; what a steer didn't reach agy with waits for the next message to steer, or for the turn to settle.
-func (t *antigravityTurn) steer(batch []antigravityFinished) ([]handover, []ImageAttachment) {
+// antigravityImagesLater tells agy, with its calls' last result, that it queued the images they returned.
+const antigravityImagesLater = "The images your last tool calls returned follow in a message of their own, which you may only get once you finish this reply."
+
+// sendSteer steers agy with blocks. When agy only queues them, the conversation records handovers once agy goes on to them, after the reply it finished without them.
+func (t *antigravityTurn) sendSteer(blocks []acp.ContentBlock, handovers []handover) (queued bool, err error) {
+	images := antigravityPromptImages(blocks)
+	t.sending(images...)
+	steer := &antigravityQueuedSteer{handovers: handovers}
+	queued, err = t.process.Steer(t.ctx, t.conversation, blocks, func() {
+		// Again, as the requests agy made since didn't hold them.
+		t.sending(images...)
+		t.readQueued(steer)
+	})
+	if queued {
+		t.mu.Lock()
+		t.queued = append(t.queued, steer)
+		t.mu.Unlock()
+	}
+	return queued, err
+}
+
+// readQueued records a queued steer's messages as agy goes on to it.
+func (t *antigravityTurn) readQueued(steer *antigravityQueuedSteer) {
+	t.mu.Lock()
+	steer.read = true
+	if len(steer.handovers) == 0 {
+		t.mu.Unlock()
+		return
+	}
+	// The calls that led to the steer are a reply's, so there is one.
+	reply := t.replies[len(t.replies)-1]
+	if reply.results < len(reply.calls) {
+		reply.handovers = append(reply.handovers, steer.handovers...)
+		t.mu.Unlock()
+		return
+	}
+	t.mu.Unlock()
+	t.appendReply(reply)
+	t.a.handOver(steer.handovers)
+}
+
+// steer hands agy the images the batch's calls returned and what arrived while the reply's calls ran, as the native loop hands it over after a batch, before agy has their last result: agy reads it as the user's message before its next step. Nothing is handed over in a turn that ended or that send now cuts, which hands it over with the next prompt. It returns what it handed over, which the conversation records after the reply's results, the images it couldn't show, and whether agy only queued images it reads later; what a steer didn't reach agy with waits for the next message to steer, or for the turn to settle.
+func (t *antigravityTurn) steer(batch []antigravityFinished) (handed []handover, unshown []ImageAttachment, later bool) {
 	if t.ctx.Err() != nil || t.toolCtx.Err() != nil || t.a.sendingNow() {
-		return nil, nil
+		return nil, nil, false
 	}
 	blocks, images := t.batchImages(batch)
 	handovers := t.a.betweenRequests(t.a.takePendingNotes(), t.emit)
 	if len(blocks) == 0 && len(handovers) == 0 {
-		return nil, nil
+		return nil, nil, false
 	}
+	queued := false
 	var err error
 	if len(handovers) > 0 {
 		// What an earlier steer didn't reach agy with goes first, as it was sent first.
@@ -958,16 +1026,18 @@ func (t *antigravityTurn) steer(batch []antigravityFinished) ([]handover, []Imag
 		blocks = append(blocks, direction...)
 	}
 	if err == nil {
-		t.sending(antigravityPromptImages(blocks)...)
-		err = t.process.Steer(t.ctx, t.conversation, blocks)
+		queued, err = t.sendSteer(blocks, handovers)
 	}
 	if err != nil {
 		t.mu.Lock()
 		t.unsteered = append(t.unsteered, handovers...)
 		t.mu.Unlock()
-		return nil, images
+		return nil, images, false
 	}
-	return handovers, nil
+	if queued {
+		return nil, nil, len(images) > 0
+	}
+	return handovers, nil, false
 }
 
 // afterResults keeps what the conversation records after the reply's results until agy reports the last of them: the context PostToolBatch hooks added and the TodoWrite nudge, which agy reads with that result, then what a steer handed it. When agy already reported it, as when the turn was stopped meanwhile, agy had the steer's handovers, which join the conversation at once, but never read the result the rest went with: the hooks' context waits for its next prompt, and the nudge, which the conversation then doesn't hold, is due again at the next batch.
@@ -1113,8 +1183,7 @@ func (t *antigravityTurn) result(id string, failed bool, reported string) {
 			var unseen []string
 			// A cut turn's images reach agy with its next prompt, which passes on the messages of the turn.
 			if blocks, _ := t.batchImages(batch); len(blocks) > 0 {
-				t.sending(antigravityPromptImages(blocks)...)
-				if t.process.Steer(t.ctx, t.conversation, blocks) != nil && t.ctx.Err() == nil {
+				if _, err := t.sendSteer(blocks, nil); err != nil && t.ctx.Err() == nil {
 					unseen = append(unseen, antigravityImagesUnseen)
 				}
 			}

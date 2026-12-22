@@ -9,10 +9,12 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/parallelworks/piko/internal/antigravity"
@@ -75,7 +77,7 @@ func TestProcessSteersARunningTurn(t *testing.T) {
 	}}, []bridgetool.Tool{heldTool(started, release)})
 	session, err := p.New(t.Context())
 	require.NoError(t, err)
-	require.ErrorIs(t, p.Steer(t.Context(), session.ID, []acp.ContentBlock{acp.TextBlock("steer")}), antigravity.ErrNoTurn, "a conversation with no turn running took a steer")
+	require.ErrorIs(t, steer(t.Context(), p, session.ID, []acp.ContentBlock{acp.TextBlock("steer")}), antigravity.ErrNoTurn, "a conversation with no turn running took a steer")
 
 	var mu sync.Mutex
 	var reply strings.Builder
@@ -95,7 +97,7 @@ func TestProcessSteersARunningTurn(t *testing.T) {
 		done <- result{resp, err}
 	}()
 	<-started
-	require.NoError(t, p.Steer(t.Context(), session.ID, []acp.ContentBlock{acp.TextBlock("steer")}))
+	require.NoError(t, steer(t.Context(), p, session.ID, []acp.ContentBlock{acp.TextBlock("steer")}))
 	entries, err := fakeagy.ReadLog(log)
 	require.NoError(t, err)
 	// agy took the steer before the call's result reached it.
@@ -110,7 +112,7 @@ func TestProcessSteersARunningTurn(t *testing.T) {
 	mu.Lock()
 	require.Equal(t, "steered", reply.String())
 	mu.Unlock()
-	require.ErrorIs(t, p.Steer(t.Context(), session.ID, []acp.ContentBlock{acp.TextBlock("steer")}), antigravity.ErrNoTurn, "a turn that ended took a steer")
+	require.ErrorIs(t, steer(t.Context(), p, session.ID, []acp.ContentBlock{acp.TextBlock("steer")}), antigravity.ErrNoTurn, "a turn that ended took a steer")
 }
 
 func TestProcessChecksTheImagesItSends(t *testing.T) {
@@ -133,7 +135,7 @@ func TestProcessChecksTheImagesItSends(t *testing.T) {
 	case err := <-done:
 		t.Fatalf("the turn ended before its call: %v", err)
 	}
-	require.NoError(t, p.Steer(t.Context(), session.ID, []acp.ContentBlock{mislabelled, damaged, acp.TextBlock("steer")}))
+	require.NoError(t, steer(t.Context(), p, session.ID, []acp.ContentBlock{mislabelled, damaged, acp.TextBlock("steer")}))
 	close(release)
 	require.NoError(t, <-done)
 	entries, err := fakeagy.ReadLog(log)
@@ -165,7 +167,7 @@ func TestProcessCancelsASteeredTurn(t *testing.T) {
 		done <- err
 	}()
 	<-started
-	require.NoError(t, p.Steer(ctx, session.ID, []acp.ContentBlock{acp.TextBlock("steer")}))
+	require.NoError(t, steer(ctx, p, session.ID, []acp.ContentBlock{acp.TextBlock("steer")}))
 	close(release)
 	cancel()
 	require.ErrorIs(t, <-done, context.Canceled)
@@ -223,7 +225,7 @@ func TestProcessCancelReachesASteerAgyOnlyQueued(t *testing.T) {
 		done <- err
 	}()
 	<-started
-	require.NoError(t, p.Steer(ctx, session.ID, []acp.ContentBlock{acp.TextBlock("steer")}))
+	require.NoError(t, steer(ctx, p, session.ID, []acp.ContentBlock{acp.TextBlock("steer")}))
 	close(release)
 	cancel()
 	require.ErrorIs(t, <-done, context.Canceled)
@@ -258,7 +260,7 @@ func TestProcessKeepsTheUsageOfPromptsAnsweredBeforeTheTurnFailed(t *testing.T) 
 		done <- result{resp, err}
 	}()
 	<-started
-	require.NoError(t, p.Steer(t.Context(), session.ID, []acp.ContentBlock{acp.TextBlock("steer")}))
+	require.NoError(t, steer(t.Context(), p, session.ID, []acp.ContentBlock{acp.TextBlock("steer")}))
 	close(release)
 	r := <-done
 	require.EqualError(t, r.err, "Antigravity: model unavailable")
@@ -335,6 +337,95 @@ func TestProcessEndsASteeredTurnAgyLeavesUnanswered(t *testing.T) {
 	}
 }
 
+// steer steers p's turn, for a test of an agy that takes a steer at once or whose queueing it doesn't look at.
+func steer(ctx context.Context, p *antigravity.Process, id string, prompt []acp.ContentBlock) error {
+	_, err := p.Steer(ctx, id, prompt, func() {})
+	return err
+}
+
+// queueingAgy holds a call for "go", then says rest; it answers "steer", which it queues until then, once gate exists.
+func queueingAgy(t *testing.T, after ...fakeagy.Step) (p *antigravity.Process, started, release chan struct{}, gate string) {
+	t.Helper()
+	started, release, gate = make(chan struct{}), make(chan struct{}), filepath.Join(t.TempDir(), "gate")
+	p, _ = fakeAgy(t, fakeagy.Script{QueueSteers: true, Rules: []fakeagy.Rule{
+		{When: "go", Steps: append([]fakeagy.Step{{Call: "Hold"}, {Say: "rest"}}, after...)},
+		{When: "steer", Steps: []fakeagy.Step{{Gate: gate}, {Say: "steered"}}},
+	}}, []bridgetool.Tool{heldTool(started, release)})
+	return p, started, release, gate
+}
+
+func TestProcessSaysWhenAgyGoesOnToASteerItQueued(t *testing.T) {
+	p, started, release, gate := queueingAgy(t)
+	session, err := p.New(t.Context())
+	require.NoError(t, err)
+	var mu sync.Mutex
+	var seen []string
+	saw := func(what string) {
+		mu.Lock()
+		defer mu.Unlock()
+		seen = append(seen, what)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := p.Prompt(t.Context(), session.ID, []acp.ContentBlock{acp.TextBlock("go")}, func(u acp.SessionUpdate) {
+			if chunk := u.AgentMessageChunk; chunk != nil && chunk.Content.Text != nil {
+				saw(chunk.Content.Text.Text)
+			}
+		})
+		done <- err
+	}()
+	<-started
+	queued, err := p.Steer(t.Context(), session.ID, []acp.ContentBlock{acp.TextBlock("steer")}, func() {
+		saw("moved on")
+		assert.NoError(t, os.WriteFile(gate, nil, 0o600))
+	})
+	require.NoError(t, err)
+	require.True(t, queued)
+	saw("queued")
+	close(release)
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(15 * time.Second):
+		t.Fatal("agy went on to the steer unnoticed")
+	}
+	require.Equal(t, []string{"queued", "rest", "moved on", "steered"}, seen)
+}
+
+func TestProcessNeverGoesOnToAQueuedSteerOfATurnThatEndedFirst(t *testing.T) {
+	for name, end := range map[string]func(p *antigravity.Process, cancel context.CancelFunc){
+		"stopped":    func(_ *antigravity.Process, cancel context.CancelFunc) { cancel() },
+		"agy exited": func(p *antigravity.Process, _ context.CancelFunc) { p.Shutdown() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, started, release, _ := queueingAgy(t, fakeagy.Step{Wait: true})
+			session, err := p.New(t.Context())
+			require.NoError(t, err)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				_, err := p.Prompt(ctx, session.ID, []acp.ContentBlock{acp.TextBlock("go")}, func(acp.SessionUpdate) {})
+				done <- err
+			}()
+			<-started
+			var moved atomic.Bool
+			queued, err := p.Steer(ctx, session.ID, []acp.ContentBlock{acp.TextBlock("steer")}, func() { moved.Store(true) })
+			require.NoError(t, err)
+			require.True(t, queued)
+			close(release)
+			end(p, cancel)
+			select {
+			case err := <-done:
+				require.Error(t, err)
+			case <-time.After(15 * time.Second):
+				t.Fatal("the turn never ended")
+			}
+			require.False(t, moved.Load(), "agy went on to a steer of a turn that had ended")
+		})
+	}
+}
+
 // An agy that queues a steer runs it as a turn of its own after one that failed, whose failure is no part of the reply.
 func TestProcessDropsAFailureAQueuedSteerCameAfter(t *testing.T) {
 	started, release, gate := make(chan struct{}), make(chan struct{}), filepath.Join(t.TempDir(), "gate")
@@ -376,7 +467,7 @@ func steeredPrompt(t *testing.T, p *antigravity.Process, ready, after func(), wa
 		done <- steeredResult{resp, reply.String(), err}
 	}()
 	ready()
-	require.NoError(t, p.Steer(t.Context(), session.ID, []acp.ContentBlock{acp.TextBlock("steer")}))
+	require.NoError(t, steer(t.Context(), p, session.ID, []acp.ContentBlock{acp.TextBlock("steer")}))
 	after()
 	return <-done
 }

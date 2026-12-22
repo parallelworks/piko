@@ -328,26 +328,28 @@ func (p *Process) cancel(turn context.Context, id string) {
 	}
 }
 
-// steerAckWait bounds how long Steer waits for agy to take a steer. An agy that only queues the prompt still runs it, as a turn of its own once this one ends.
+// steerAckWait bounds how long Steer waits for agy to take a steer before it counts as queued.
 const steerAckWait = 2 * time.Second
 
 // Steer sends prompt to the turn Prompt runs in session id, which agy reads before its next step as the user's message in the same turn. agy takes it by answering the prompt it ran until then, which Steer waits for, so a tool result sent after Steer returns reaches agy after the steer.
-func (p *Process) Steer(ctx context.Context, id string, prompt []acp.ContentBlock) error {
+//
+// queued reports an agy that hasn't taken it by then, as one that runs it as a turn of its own once this one ends. moved then runs once agy goes on to it, after every update of the reply before it, unless the turn is stopped, agy exits or agy refuses it first. agy asks the model before it writes anything for the steer, which leaves moved the time to come before those updates.
+func (p *Process) Steer(ctx context.Context, id string, prompt []acp.ContentBlock, moved func()) (queued bool, err error) {
 	prompt = readableImages(prompt)
 	if ctx.Err() != nil {
-		return context.Cause(ctx)
+		return false, context.Cause(ctx)
 	}
 	p.mu.Lock()
 	t := p.turns[id]
 	// A turn being cancelled has nothing to take the prompt, which agy would run as a turn of its own.
 	if t == nil || t.ctx.Err() != nil {
 		p.mu.Unlock()
-		return ErrNoTurn
+		return false, ErrNoTurn
 	}
 	previous := t.prompts[len(t.prompts)-1]
 	if !previous.waits() {
 		p.mu.Unlock()
-		return ErrNoTurn
+		return false, ErrNoTurn
 	}
 	next := p.send(id, t, prompt)
 	p.mu.Unlock()
@@ -355,16 +357,45 @@ func (p *Process) Steer(ctx context.Context, id string, prompt []acp.ContentBloc
 	defer timer.Stop()
 	select {
 	case <-previous.done:
-		return nil
+		return false, nil
 	case <-next.done:
 		// agy answered the steer while the prompt before it still ran, so it refused it.
-		return p.failure("steer the Antigravity turn", cmp.Or(next.err, errSteerRefused))
+		return false, p.failure("steer the Antigravity turn", cmp.Or(next.err, errSteerRefused))
 	case <-timer.C:
-		return nil
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if !previous.waits() {
+			return false, nil
+		}
+		next.moved = moved
+		return true, nil
 	case <-ctx.Done():
-		return context.Cause(ctx)
+		return false, context.Cause(ctx)
 	case <-p.exited:
-		return p.failure("steer the Antigravity turn", ErrExited)
+		return false, p.failure("steer the Antigravity turn", ErrExited)
+	}
+}
+
+// moveOn runs moved for each queued steer agy has gone on to, in the order they were sent.
+func (p *Process) moveOn(t *turn) {
+	select {
+	case <-p.conn.Done():
+		// The connection answered the turn's prompts as it closed, not agy.
+		return
+	default:
+	}
+	p.mu.Lock()
+	var moved []func()
+	for i, sent := range t.prompts[1:] {
+		refused := !sent.waits() && sent.err != nil
+		if sent.moved != nil && !t.prompts[i].waits() && !refused && t.ctx.Err() == nil {
+			moved = append(moved, sent.moved)
+			sent.moved = nil
+		}
+	}
+	p.mu.Unlock()
+	for _, run := range moved {
+		run()
 	}
 }
 
@@ -384,6 +415,8 @@ type turn struct {
 type sentPrompt struct {
 	done chan struct{}
 	err  error
+	// moved is what a queued steer runs once agy goes on to it.
+	moved func()
 }
 
 // waits reports a prompt agy hasn't answered.
@@ -532,6 +565,7 @@ func (p *Process) await(id string, t *turn) (acp.PromptResponse, error) {
 		case a := <-t.answers:
 			answered++
 			usage = addUsage(usage, a.resp.Usage)
+			p.moveOn(t)
 			if p.answeredAll(id, t, answered) {
 				a.resp.Usage = usage
 				return a.resp, a.err

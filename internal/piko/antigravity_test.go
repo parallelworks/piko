@@ -1715,8 +1715,8 @@ func steeringScript() fakeagy.Script {
 	}}
 }
 
-// steerDuringTheCall runs prompt in ls, sending note while agy's gated Bash call runs in workspace, and returns the turn's events.
-func steerDuringTheCall(t *testing.T, ls *liveSession, workspace, prompt, note string) []AgentStreamEvent {
+// steerDuringTheCall runs prompt in ls, sending note while agy's gated Bash call runs in workspace, and returns the turn's events, each of which watch sees as it comes.
+func steerDuringTheCall(t *testing.T, ls *liveSession, workspace, prompt, note string, watch ...func(AgentStreamEvent)) []AgentStreamEvent {
 	t.Helper()
 	stream := ls.agent.RunTurnStreaming(t.Context(), prompt)
 	testwait.Within(t, 10*time.Second, "the call to start", func() bool {
@@ -1733,6 +1733,9 @@ func steerDuringTheCall(t *testing.T, ls *liveSession, workspace, prompt, note s
 	for event := range stream {
 		if e, ok := event.(AgentStreamEvent); ok {
 			events = append(events, e)
+			for _, see := range watch {
+				see(e)
+			}
 		}
 	}
 	return events
@@ -1880,6 +1883,114 @@ func TestAntigravitySteerAgyRefusesReachesItInTheSameConversation(t *testing.T) 
 	}
 	if ls.agent.hasPendingNotes() {
 		t.Fatal("the refused message stayed queued")
+	}
+}
+
+// queueingScript is steeringScript for an agy that holds a message sent during its turn until the turn ends, answering it once gate exists.
+func queueingScript(gate string, after ...fakeagy.Step) fakeagy.Script {
+	return fakeagy.Script{QueueSteers: true, Rules: []fakeagy.Rule{
+		{When: "run it", Steps: append([]fakeagy.Step{{Call: "Bash", Args: json.RawMessage(gatedBash)}, {Say: "unsteered-marker"}}, after...)},
+		{When: "also this", Steps: []fakeagy.Step{{Gate: gate}, {Say: "steered reply"}}},
+	}}
+}
+
+func userMessagesSaying(ls *liveSession, text string) int {
+	count := 0
+	for _, m := range ls.agent.snapshotMessages() {
+		if m.Role == "user" && contentText(m.Content) == text {
+			count++
+		}
+	}
+	return count
+}
+
+func TestAntigravityRecordsAMessageAgyQueuedOnceAgyGoesOnToIt(t *testing.T) {
+	gate := filepath.Join(t.TempDir(), "gate")
+	log := installAgyTestBinary(t, queueingScript(gate))
+	rig := newClientTestRig(t)
+	ls := newAntigravitySession(t, rig, "bypass-permissions")
+	events := steerDuringTheCall(t, ls, rig.ws, "run it", "also this", func(e AgentStreamEvent) {
+		// agy answers the message only once the conversation holds it.
+		if e.Type == "user_note" {
+			if err := os.WriteFile(gate, nil, 0o600); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	if msg := turnError(events); msg != "" {
+		t.Fatalf("turn failed: %s", msg)
+	}
+	messages := nonSystemMessages(ls.agent.snapshotMessages())
+	if roles := messageRoles(messages); !slices.Equal(roles, []string{"user", "assistant", "tool", "assistant", "user", "assistant"}) ||
+		contentText(messages[3].Content) != "unsteered-marker" || contentText(messages[4].Content) != "also this" || contentText(messages[5].Content) != "steered reply" {
+		t.Fatalf("messages = %+v", messages)
+	}
+	// A window shows the message where agy read it, too.
+	rest := slices.IndexFunc(events, func(e AgentStreamEvent) bool { return e.Type == "chunk" && e.Content == "unsteered-marker" })
+	note := slices.IndexFunc(events, func(e AgentStreamEvent) bool { return e.Type == "user_note" && e.Content == "also this" })
+	if rest < 0 || note < rest || ls.agent.hasPendingNotes() {
+		t.Fatalf("chunk at %d, user_note at %d, pending %t: %+v", rest, note, ls.agent.hasPendingNotes(), events)
+	}
+	// What agy holds is the conversation piko recorded, so the next turn sends only its prompt.
+	runAntigravityTurn(t, ls, "next")
+	if prompts := agyTurnPrompts(agyLog(t, log)); len(prompts) != 3 || prompts[2].Session != prompts[0].Session || prompts[2].Prompt != "next" {
+		t.Fatalf("prompts = %+v", prompts)
+	}
+}
+
+func TestAntigravitySendNowPassesOnAMessageAgyOnlyQueued(t *testing.T) {
+	script := queueingScript(filepath.Join(t.TempDir(), "never"), fakeagy.Step{Wait: true})
+	script.Rules = append([]fakeagy.Rule{{When: "and that", Steps: []fakeagy.Step{{Say: "answered both"}}}}, script.Rules...)
+	log := installAgyTestBinary(t, script)
+	rig := newClientTestRig(t)
+	ls := newAntigravitySession(t, rig, "bypass-permissions")
+	events := steerDuringTheCall(t, ls, rig.ws, "run it", "also this", func(e AgentStreamEvent) {
+		if e.Type != "chunk" || e.Content != "unsteered-marker" {
+			return
+		}
+		if n := userMessagesSaying(ls, "also this"); n != 0 {
+			t.Errorf("the conversation holds a message agy hasn't read %d times", n)
+		}
+		if _, delivered := ls.agent.Steer("and that"); !delivered {
+			t.Error("the running turn didn't take the second message")
+		}
+		ls.agent.SendNow()
+	})
+	if msg := turnError(events); msg != "" {
+		t.Fatalf("turn failed: %s", msg)
+	}
+	if first, second := userMessagesSaying(ls, "also this"), userMessagesSaying(ls, "and that"); first != 1 || second != 1 {
+		t.Fatalf("the conversation holds the messages %d and %d times: %+v", first, second, nonSystemMessages(ls.agent.snapshotMessages()))
+	}
+	prompts := agyTurnPrompts(agyLog(t, log))
+	last := prompts[len(prompts)-1].Prompt
+	if first, second := strings.Index(last, "also this"), strings.Index(last, "and that"); first < 0 || second < first {
+		t.Fatalf("agy's next prompt doesn't pass on both messages in order: %q", last)
+	}
+}
+
+func TestAntigravityTellsAgyThatImagesItQueuedFollow(t *testing.T) {
+	log := installAgyTestBinary(t, fakeagy.Script{Images: true, QueueSteers: true, Rules: []fakeagy.Rule{{When: "look at it", Steps: []fakeagy.Step{
+		{Call: "ReadFile", Args: json.RawMessage(`{"path":"a.png"}`)},
+		{Say: "waiting"},
+	}}}})
+	rig := newClientTestRig(t)
+	writeTestImages(t, rig.ws, "a.png")
+	ls := newAntigravitySession(t, rig, "accept-edits")
+	if msg := turnError(runAntigravityTurn(t, ls, "look at it")); msg != "" {
+		t.Fatalf("turn failed: %s", msg)
+	}
+	entries := agyLog(t, log)
+	if results := agyEntries(entries, "tool"); len(results) != 1 || results[0].Images != 0 || !strings.Contains(results[0].Result, antigravityImagesLater) {
+		t.Fatalf("results = %+v", results)
+	}
+	if prompts := agyTurnPrompts(entries); len(prompts) != 2 || prompts[1].Images != 1 {
+		t.Fatalf("prompts = %+v", prompts)
+	}
+	for _, m := range ls.agent.snapshotMessages() {
+		if strings.Contains(contentText(m.Content), antigravityImagesLater) {
+			t.Fatalf("the conversation, which holds the image, says it follows: %+v", m)
+		}
 	}
 }
 
