@@ -138,8 +138,8 @@ func (m FSModel) layoutFooter() footerLayout {
 	}
 	if m.paletteActive() {
 		b.WriteString(renderPaletteList(m.composer.filteredCommands(), &m.composer.palettePicker, m.width))
-	} else if hint := m.composer.modelCompletionHint(); hint != "" {
-		b.WriteString(dimStyle.Render(truncateLine(hint, m.width)) + "\n")
+	} else if a := m.composer.arguments; a != nil {
+		b.WriteString(dimStyle.Render(truncateLine(a.hint, m.width)) + "\n")
 	} else if _, account := claudeAccountQuery(m.composer.value()); account && m.composer.value() != m.composer.paletteDismissedFor && m.composer.claudeCompletion.loading {
 		b.WriteString(dimStyle.Render("Loading Claude accounts…") + "\n")
 	} else if account && m.composer.value() != m.composer.paletteDismissedFor && m.composer.claudeCompletion.err != nil {

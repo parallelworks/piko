@@ -117,7 +117,7 @@ func shellPromptFunc(info textarea.PromptInfo) string {
 type composer struct {
 	textarea         textarea.Model
 	commands         []SlashCommandInfo
-	modelCompletion  modelCompletion
+	arguments        *argumentCompletion
 	claudeCompletion claudeAccountCompletion
 	claudeUsage      *claudeAccountUsageCache
 
@@ -385,8 +385,8 @@ func (c composer) recallable(i int) bool {
 
 // filteredCommands returns argument choices or the matching slash commands.
 func (c composer) filteredCommands() []SlashCommandInfo {
-	if query, ok := c.modelQuery(); ok && query == c.modelCompletion.query {
-		return c.modelCompletion.choices
+	if a := c.arguments; a != nil && a.argumentQuery == c.argumentQuery() {
+		return a.choices
 	}
 	if query, ok := claudeAccountQuery(c.textarea.Value()); ok {
 		if _, available := c.knownCommand("claude-code"); !available {
@@ -438,7 +438,10 @@ func (c composer) argumentHint() (string, bool) {
 		return "", false
 	}
 	name, args, _ := serverapi.SplitSlashInvocation(value)
-	if name == "model" && (c.modelCompletion.picker != nil || value == c.paletteDismissedFor || strings.Contains(args, "/")) {
+	if c.arguments != nil || (name == "model" && strings.Contains(args, "/")) {
+		return "", false
+	}
+	if value == c.paletteDismissedFor && (c.argumentQuery().prefix != "" || name == "skills" && args == "reload") {
 		return "", false
 	}
 	if name == "claude-code" {
@@ -457,8 +460,26 @@ func (c composer) argumentHint() (string, bool) {
 
 func (c composer) completingArgument() bool {
 	_, account := claudeAccountQuery(c.textarea.Value())
-	_, model := c.modelQuery()
-	return account || model
+	return account || c.arguments != nil
+}
+
+// chooseCommand returns true when the composer keeps the draft instead of submitting it.
+func (c *composer) chooseCommand(name string, tab bool) bool {
+	defer c.palettePicker.resetTop()
+	a := c.arguments
+	if !tab && a != nil && !c.palettePicker.moved && a.submitTyped() {
+		return false
+	}
+	advance := a != nil && a.prefix == "skills" && skillTakesName(strings.TrimPrefix(name, "skills "))
+	if tab || advance {
+		c.insertPaletteSelection(name, " ")
+		if a != nil && !advance {
+			c.paletteDismissedFor = c.value()
+		}
+		return true
+	}
+	c.insertPaletteSelection(name, "")
+	return false
 }
 
 // Argument completions replace the whole invocation, command names only the trailing token.
