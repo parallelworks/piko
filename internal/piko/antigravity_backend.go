@@ -27,11 +27,8 @@ func (antigravityBackend) Name() string { return backendACP }
 
 func (antigravityBackend) OwnsModel(model string) bool { return serverapi.IsAntigravityModel(model) }
 
-func (antigravityBackend) require(context.Context, *parallelworks.Client) error {
-	if err := antigravity.Installed(""); err != nil {
-		return errAntigravityNotInstalled(err)
-	}
-	return nil
+func (antigravityBackend) require(ctx context.Context, client *parallelworks.Client) error {
+	return requireAntigravity(ctx, client)
 }
 
 func errAntigravityNotInstalled(err error) error {
@@ -86,7 +83,7 @@ func (antigravityBackend) statusLines(r serverapi.StatusReport) []string {
 }
 
 func (antigravityBackend) usage(ctx context.Context, a *Agent, _ bool) (string, error) {
-	if err := antigravity.Installed(""); err != nil {
+	if err := requireAntigravity(ctx, a.currentClient()); err != nil {
 		return "", err
 	}
 	plan := a.antigravityPlan()
@@ -99,7 +96,7 @@ func (antigravityBackend) usage(ctx context.Context, a *Agent, _ bool) (string, 
 func (antigravityBackend) namingModel(context.Context, *Agent) string { return "" }
 
 func (antigravityBackend) completeHelper(ctx context.Context, _ *Agent, req helperRequest) StreamResult {
-	return antigravityCompletion(ctx, req.settings.model, req.effort, req.messages, req.onProgress)
+	return antigravityCompletion(ctx, req.settings.client, req.settings.model, req.effort, req.messages, req.onProgress)
 }
 
 func (b antigravityBackend) compactionCompleter(a *Agent, req helperRequest) func(context.Context, []parallelworks.ChatMessage) StreamResult {
@@ -110,12 +107,15 @@ func (b antigravityBackend) compactionCompleter(a *Agent, req helperRequest) fun
 	}
 }
 
-func antigravityCompletion(ctx context.Context, model, effort string, messages []parallelworks.ChatMessage, onProgress func()) StreamResult {
+func antigravityCompletion(ctx context.Context, client *parallelworks.Client, model, effort string, messages []parallelworks.ChatMessage, onProgress func()) StreamResult {
 	if err := checkTurnInference(ctx); err != nil {
 		return StreamResult{Err: err}
 	}
 	system, prompt, err := helperText(messages)
 	if err != nil {
+		return StreamResult{Err: err}
+	}
+	if err := requireAntigravity(ctx, client); err != nil {
 		return StreamResult{Err: err}
 	}
 	dir, err := antigravityScratch()
@@ -142,6 +142,9 @@ func (antigravityBackend) registerRoutes(s *appServer, api huma.API, _ chi.Route
 		// A computer without agy offers no Antigravity models, which a picker shows as no group rather than an error.
 		if !antigravityInstalled() {
 			return &output{Body: []parallelworks.ModelEntry{}}, nil
+		}
+		if err := requireAntigravityPolicy(ctx, s.sdkClient()); err != nil {
+			return nil, err
 		}
 		models, err := antigravityModels.load(ctx, in.Refresh)
 		if err != nil {
@@ -194,7 +197,9 @@ func errAntigravityModelNotOffered(id string) error {
 	return invalid(problems.ModelInvalid, "Antigravity doesn't offer the model %s; pick one of its models from /model", id)
 }
 
-func (antigravityBackend) reportStatus(*serverapi.Status) {}
+func (antigravityBackend) reportStatus(status *serverapi.Status) {
+	status.AntigravityAllowed = !antigravityLocallyDisabled()
+}
 
 // antigravityModelID is model as agy names it.
 func antigravityModelID(model string) string {

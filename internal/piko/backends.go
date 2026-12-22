@@ -59,6 +59,10 @@ func requireOfferedModel(ctx context.Context, client *parallelworks.Client, mode
 	if err := requireBackend(ctx, client, model); err != nil {
 		return err
 	}
+	return refuseUnofferedModel(model)
+}
+
+func refuseUnofferedModel(model string) error {
 	if offering, ok := backends.ForModel(model).(offeringBackend); ok {
 		return offering.refuseModel(model)
 	}

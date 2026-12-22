@@ -38,16 +38,28 @@ export function runsClaude(
   return machine?.claudeInstalled === true && machine.claudeCodeAllowed === true
 }
 
+/** Antigravity runs only where its organization allows it and the machine's
+ *  pw can run it; whether its CLI is signed in shows in the models it lists. */
+export function runsAntigravity(
+  machine: { antigravityAllowed?: boolean | undefined } | undefined
+): boolean {
+  return machine?.antigravityAllowed === true
+}
+
 /** Whether `model` is one the session could start on. A list still loading,
  *  or one that failed to load, is passed as undefined and keeps it. */
 export function canRunModel(
   model: string | undefined,
   claudeReady: boolean,
+  antigravityReady: boolean,
   platformModels: readonly { id: string }[] | undefined,
   claudeModels: readonly { id: string }[] | undefined,
   antigravityModels?: readonly { id: string }[] | undefined
 ): boolean {
   if (isClaudeModel(model) && !claudeReady) {
+    return false
+  }
+  if (isAntigravityModel(model) && !antigravityReady) {
     return false
   }
   const offered = isClaudeModel(model)
@@ -70,17 +82,20 @@ export interface PwCodeAntigravityCatalog {
 }
 
 /** The machine's Antigravity models for a model picker, read once the picker
- *  opens or a session could start on one. While a refresh reads them again,
- *  the machine's last list stays, so the group doesn't vanish meanwhile. */
+ *  opens or a session could start on one, and none where Antigravity cannot
+ *  run. While a refresh reads them again, the machine's last list stays, so
+ *  the group doesn't vanish meanwhile. */
 export function useAntigravityCatalog(
   api: Pick<PwCodeApi, 'useAntigravityModels'>,
   {
     machine,
+    antigravityReady,
     canStart,
     model,
     open,
   }: {
     machine: string
+    antigravityReady: boolean
     canStart: boolean
     model: string | null | undefined
     open: boolean
@@ -90,7 +105,9 @@ export function useAntigravityCatalog(
   const [forceRefresh, setForceRefresh] = useState(false)
   const list = api.useAntigravityModels(
     machine,
-    canStart && (requested || open || isAntigravityModel(model)),
+    antigravityReady &&
+      canStart &&
+      (requested || open || isAntigravityModel(model)),
     forceRefresh
   )
   const kept = useRef<{
@@ -105,7 +122,9 @@ export function useAntigravityCatalog(
   return {
     models:
       list.data ??
-      (kept.current?.machine === machine ? kept.current.models : []),
+      (antigravityReady && kept.current?.machine === machine
+        ? kept.current.models
+        : []),
     error,
     isLoading: list.isLoading,
     request: () => setRequested(true),

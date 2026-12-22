@@ -43,12 +43,14 @@ const (
 var LegacyPermissionModes = []string{"read-only", "accept-edits", "bypass-permissions", "plan"}
 
 type Status struct {
-	ClaudeCodeAllowed bool   `json:"claudeCodeAllowed"`
-	ClaudeInstalled   bool   `json:"claudeInstalled,omitempty"`
-	ClaudeAccounts    bool   `json:"claudeAccounts,omitempty"`
-	ClaudeLogin       bool   `json:"claudeLogin,omitempty"`
-	ProtocolVersion   int    `json:"protocolVersion"`
-	Version           string `json:"version"`
+	ClaudeCodeAllowed bool `json:"claudeCodeAllowed"`
+	ClaudeInstalled   bool `json:"claudeInstalled,omitempty"`
+	ClaudeAccounts    bool `json:"claudeAccounts,omitempty"`
+	ClaudeLogin       bool `json:"claudeLogin,omitempty"`
+	// AntigravityAllowed reports that the host's own settings allow Antigravity; the organization's policy is the platform's to add.
+	AntigravityAllowed bool   `json:"antigravityAllowed,omitempty"`
+	ProtocolVersion    int    `json:"protocolVersion"`
+	Version            string `json:"version"`
 	// BuildVersion is the daemon's build; canary builds share a Version, so only it tells them apart.
 	BuildVersion string `json:"buildVersion,omitempty"`
 	Pid          int    `json:"pid"`

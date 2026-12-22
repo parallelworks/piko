@@ -50,7 +50,7 @@ func (a *Agent) runAntigravityTurn(ctx context.Context, prompt string, pastes []
 	if a.depth > 0 {
 		defer a.stopAntigravity()
 	}
-	if err := antigravity.Installed(""); err != nil {
+	if err := a.requireAntigravityRequest(ctx); err != nil {
 		a.discardUnpreparedPrompt(prompt)
 		return "", err
 	}
@@ -107,6 +107,12 @@ func (a *Agent) runAntigravityTurn(ctx context.Context, prompt string, pastes []
 		if reason := a.stopAtTokenBudget(work, emit); reason != "" {
 			return reason, ctx.Err()
 		}
+		// At the step limit the turn ends below without another request to refuse.
+		if exchange > 0 && !work.finalizing() {
+			if err := a.requireAntigravityRequest(ctx); err != nil {
+				return output.String(), a.antigravityTurnFailure(ctx, err)
+			}
+		}
 		if exchange > 0 {
 			compaction.maybe(ctx, a, 0, false, emit)
 		}
@@ -120,13 +126,7 @@ func (a *Agent) runAntigravityTurn(ctx context.Context, prompt string, pastes []
 		a.iterations = work.stepCount()
 		output.WriteString(text)
 		if err != nil {
-			if ctx.Err() == nil {
-				a.fireStopFailure(err)
-			} else {
-				// Not agy's error for the request it cut, nor the cause, which would hide a subagent's stall.
-				err = ctx.Err()
-			}
-			return output.String(), err
+			return output.String(), a.antigravityTurnFailure(ctx, err)
 		}
 		if reason := a.stopAtTokenBudget(work, emit); reason != "" {
 			if a.endsOnReply() {
@@ -141,6 +141,25 @@ func (a *Agent) runAntigravityTurn(ctx context.Context, prompt string, pastes []
 		}
 		return output.String(), nil
 	}
+}
+
+// requireAntigravityRequest is requireAntigravity for the session's next request, stopping the agy an earlier one left running when it refuses.
+func (a *Agent) requireAntigravityRequest(ctx context.Context) error {
+	err := requireAntigravity(ctx, a.currentClient())
+	if err != nil && ctx.Err() == nil {
+		a.stopAntigravity()
+	}
+	return err
+}
+
+// antigravityTurnFailure is the error a turn that failed with err ends with.
+func (a *Agent) antigravityTurnFailure(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		// Not agy's error for the request it cut, nor the cause, which would hide a subagent's stall.
+		return ctx.Err()
+	}
+	a.fireStopFailure(err)
+	return err
 }
 
 // runAntigravityExchange runs one prompt in agy, in the conversation holding the most of pw's history, after what it hasn't seen. again asks for another exchange, for messages the user sent to replace the reply; ended reports a call or hook that ended the turn.
@@ -405,7 +424,7 @@ type antigravityTurn struct {
 	unseen []string
 	// over marks a turn whose prompt returned. An agy that exited can leave updates the connection still hands over, which no longer count.
 	over bool
-	// unsteered is what a steer that didn't reach agy took, which the conversation records once the turn settles.
+	// unsteered is what a steer that didn't reach agy took, which goes with the next steer, or which the conversation records once the turn settles.
 	unsteered []handover
 }
 
@@ -912,7 +931,7 @@ func (t *antigravityTurn) batchImages(batch []antigravityFinished) ([]acp.Conten
 // antigravityImagesUnseen tells agy that images its calls returned never reached it.
 const antigravityImagesUnseen = "The images your last tool calls returned couldn't be shown to you. Make the calls again if you still need to see them."
 
-// steer hands agy the images the batch's calls returned and what arrived while the reply's calls ran, as the native loop hands it over after a batch, before agy has their last result: agy reads it as the user's message before its next step. Nothing is handed over in a turn that ended or that send now cuts, which hands it over with the next prompt. It returns what it handed over, which the conversation records after the reply's results, and the images it couldn't show; what a steer didn't reach agy with waits for the turn to settle.
+// steer hands agy the images the batch's calls returned and what arrived while the reply's calls ran, as the native loop hands it over after a batch, before agy has their last result: agy reads it as the user's message before its next step. Nothing is handed over in a turn that ended or that send now cuts, which hands it over with the next prompt. It returns what it handed over, which the conversation records after the reply's results, and the images it couldn't show; what a steer didn't reach agy with waits for the next message to steer, or for the turn to settle.
 func (t *antigravityTurn) steer(batch []antigravityFinished) ([]handover, []ImageAttachment) {
 	if t.ctx.Err() != nil || t.toolCtx.Err() != nil || t.a.sendingNow() {
 		return nil, nil
@@ -924,6 +943,12 @@ func (t *antigravityTurn) steer(batch []antigravityFinished) ([]handover, []Imag
 	}
 	var err error
 	if len(handovers) > 0 {
+		// What an earlier steer didn't reach agy with goes first, as it was sent first.
+		handovers = append(t.takeUnsteered(), handovers...)
+		// Refused, they wait for the turn's next request, which says why.
+		err = requireAntigravityPolicy(t.ctx, t.a.currentClient())
+	}
+	if len(handovers) > 0 && err == nil {
 		messages := make([]parallelworks.ChatMessage, 0, len(handovers))
 		for _, h := range handovers {
 			messages = append(messages, h.message)

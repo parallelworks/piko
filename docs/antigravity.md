@@ -76,6 +76,28 @@ Each session keeps its conversations in a folder of its own under piko's state d
 last 20 copies and goes when the session is deleted. Antigravity's log for the session is in the
 folder's `antigravity-cli/log`.
 
+## Turning it off
+
+An organization admin can turn Antigravity off for everyone in the organization with the
+**Antigravity** switch on the organization's piko page, or the `disableAntigravity` managed setting:
+
+```json
+{
+  "disableAntigravity": true
+}
+```
+
+On your own computer, set `"disableAntigravity": true` in `~/.config/pw/code.json`. A workspace's
+settings can't turn it back on.
+
+While it is off, piko refuses to start or resume a session on an Antigravity model or switch one to
+it, lists no Antigravity models in `/model`, and refuses each turn and helper request of a session
+already open on one, on the web and in the terminal. A reply Antigravity is working on when it is
+turned off runs to its end, and a message sent meanwhile waits for the session's next turn on
+another model. Other models stay available, and an open session can switch to one. piko asks the
+platform for the organization's setting each time, and runs nothing on Antigravity while it can't
+get an answer, unless it has had one from the platform before.
+
 ## Limits
 
 - The subagent model picker doesn't list Antigravity models. Subagents an Antigravity session starts
@@ -101,5 +123,6 @@ subscribers in a list of third-party apps.
   [antigravity.google/download](https://antigravity.google/download), or put `agy` on the daemon's
   `PATH`. After changing that `PATH`, stop the daemon with `piko daemon stop`; the next `piko` starts
   it again.
-- **No Antigravity group in `/model`:** the computer has no `agy`, or the web client reaches a piko
-  daemon older than Antigravity support.
+- **No Antigravity group in `/model`:** the computer has no `agy`, Antigravity is
+  [turned off](#turning-it-off), or the web client reaches a piko daemon older than Antigravity
+  support.

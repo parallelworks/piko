@@ -38,8 +38,8 @@ func orgSettingsServer(t *testing.T, status int, body string) *parallelworks.Cli
 // newPolicyTestClient forgets the policy answers an earlier server on the same address gave.
 func newPolicyTestClient(t *testing.T, url string, opts ...parallelworks.ClientOption) *parallelworks.Client {
 	t.Helper()
-	claudePolicyAnswers.Clear()
-	t.Cleanup(claudePolicyAnswers.Clear)
+	organizationPolicyAnswers.Clear()
+	t.Cleanup(organizationPolicyAnswers.Clear)
 	return parallelworks.NewClient(url, opts...)
 }
 

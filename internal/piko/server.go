@@ -690,10 +690,10 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	if _, known := backends.ForName(req.Backend); req.Backend != "" && !known {
 		return nil, invalid(problems.ModelInvalid, "unknown backend %q", req.Backend)
 	}
-	claudeReady := false
+	readyBackend := ""
 	if req.Backend == "" && req.Model == "" && req.Allocation == "" && resumeSession == nil && (mainDef == nil || mainDef.Model == "") {
 		req.Backend = rememberedBackend(s.ctx, s.sdkClient(), cfgSettings)
-		claudeReady = req.Backend == backendClaudeCode
+		readyBackend = req.Backend
 	}
 
 	// A resumed session's own model outranks the user's default: adoption happens
@@ -716,6 +716,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	}
 	if req.Backend == backendACP && model == "" {
 		model, err = antigravityStartModel(s.ctx, s.sdkClient())
+		readyBackend = backendACP
 	} else {
 		model, err = replaceAntigravityOldDefault(s.ctx, s.sdkClient(), model)
 	}
@@ -753,7 +754,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	}
 	defer releaseAccount()
 	if runsOnClaudeCode(model) {
-		if !claudeReady {
+		if readyBackend != backendClaudeCode {
 			if err := requireClaudeCode(s.ctx, s.sdkClient()); err != nil {
 				return nil, err
 			}
@@ -773,12 +774,15 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 			}
 		}
 	} else {
-		recordedModel := ""
-		if resumeSession != nil {
-			recordedModel = resumeSession.Model
+		if backends.ForModel(model).Name() != readyBackend {
+			if err := requireBackend(s.ctx, s.sdkClient(), model); err != nil {
+				return nil, err
+			}
 		}
-		if err := requireModelChange(s.ctx, s.sdkClient(), recordedModel, model); err != nil {
-			return nil, err
+		if resumeSession == nil || model != resumeSession.Model {
+			if err := refuseUnofferedModel(model); err != nil {
+				return nil, err
+			}
 		}
 	}
 

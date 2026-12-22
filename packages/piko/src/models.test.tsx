@@ -8,7 +8,9 @@ import {
   canRunModel,
   isClaudeModel,
   modelLabel,
+  runsAntigravity,
   runsClaude,
+  useAntigravityCatalog,
   useModelCatalog,
 } from './models'
 
@@ -16,6 +18,7 @@ const machine = '0123456789abcdef01234567'
 const sessionId = '20261113-101500-ab12cd34'
 const hostModels = `/api/code/machines/${machine}/claude-code/models`
 const sessionModels = `/api/code/machines/${machine}/sessions/${sessionId}/models`
+const antigravityModels = `/api/code/machines/${machine}/antigravity/models`
 
 function wrapper({ children }: { children: ReactNode }) {
   return (
@@ -55,50 +58,76 @@ describe('runsClaude', () => {
   })
 })
 
+describe('runsAntigravity', () => {
+  it.each([
+    [{ antigravityAllowed: true }, true],
+    [{ antigravityAllowed: false }, false],
+    [{}, false],
+    [undefined, false],
+  ])('%o: %s', (on, runs) => {
+    expect(runsAntigravity(on)).toBe(runs)
+  })
+})
+
 describe('canRunModel', () => {
   const platform = [{ id: 'org:openai/gpt-5' }]
   const claude = [{ id: 'claude-code/sonnet' }]
+  const neon = 'acp/antigravity/gemini-4-neon'
+  const agy = [{ id: neon }]
 
   it('keeps a model while its list loads or failed to load', () => {
-    expect(canRunModel('org:gone/model', true, undefined, claude)).toBe(true)
-    expect(canRunModel('claude-code/opus', true, platform, undefined)).toBe(
+    expect(canRunModel('org:gone/model', true, true, undefined, claude)).toBe(
       true
     )
+    expect(
+      canRunModel('claude-code/opus', true, true, platform, undefined)
+    ).toBe(true)
   })
 
   it('keeps a model its list offers, and drops one it does not', () => {
-    expect(canRunModel('org:openai/gpt-5', true, platform, claude)).toBe(true)
-    expect(canRunModel('org:gone/model', true, platform, claude)).toBe(false)
-    expect(canRunModel('claude-code/sonnet', true, platform, claude)).toBe(true)
-    expect(canRunModel('claude-code/opus', true, platform, claude)).toBe(false)
+    expect(canRunModel('org:openai/gpt-5', true, true, platform, claude)).toBe(
+      true
+    )
+    expect(canRunModel('org:gone/model', true, true, platform, claude)).toBe(
+      false
+    )
+    expect(
+      canRunModel('claude-code/sonnet', true, true, platform, claude)
+    ).toBe(true)
+    expect(canRunModel('claude-code/opus', true, true, platform, claude)).toBe(
+      false
+    )
   })
 
   it('keeps Claude Code’s default, which the Claude list leaves out', () => {
-    expect(canRunModel('claude-code/default', true, platform, claude)).toBe(
-      true
-    )
+    expect(
+      canRunModel('claude-code/default', true, true, platform, claude)
+    ).toBe(true)
   })
 
   it('drops a Claude model where Claude Code cannot run', () => {
-    expect(canRunModel('claude-code/sonnet', false, platform, undefined)).toBe(
-      false
-    )
-    expect(canRunModel('claude-code/default', false, platform, claude)).toBe(
-      false
-    )
+    expect(
+      canRunModel('claude-code/sonnet', false, true, platform, undefined)
+    ).toBe(false)
+    expect(
+      canRunModel('claude-code/default', false, true, platform, claude)
+    ).toBe(false)
   })
 
   it("checks an Antigravity model against the machine's Antigravity list", () => {
-    const agy = [{ id: 'acp/antigravity/gemini-4-neon' }]
+    expect(canRunModel(neon, true, true, platform, claude)).toBe(true)
+    expect(canRunModel(neon, true, true, platform, claude, agy)).toBe(true)
     expect(
-      canRunModel('acp/antigravity/gemini-4-neon', true, platform, claude)
-    ).toBe(true)
-    expect(
-      canRunModel('acp/antigravity/gemini-4-neon', true, platform, claude, agy)
-    ).toBe(true)
-    expect(
-      canRunModel('acp/antigravity/gone', true, platform, claude, agy)
+      canRunModel('acp/antigravity/gone', true, true, platform, claude, agy)
     ).toBe(false)
+  })
+
+  it('drops an Antigravity model where Antigravity cannot run, even one listed', () => {
+    expect(canRunModel(neon, true, false, platform, claude)).toBe(false)
+    expect(canRunModel(neon, true, false, platform, claude, agy)).toBe(false)
+    expect(canRunModel('org:openai/gpt-5', true, false, platform, claude)).toBe(
+      true
+    )
   })
 })
 
@@ -210,5 +239,70 @@ describe('useModelCatalog', () => {
       'true',
       'true',
     ])
+  })
+})
+
+describe('useAntigravityCatalog', () => {
+  const neon = { id: 'acp/antigravity/gemini-4-neon', name: 'Gemini Neon' }
+
+  function renderCatalog(
+    props: Partial<Parameters<typeof useAntigravityCatalog>[1]> = {}
+  ) {
+    const fake = fakeApi(() => ({ body: [neon] }))
+    const api = createPwCodeApi(fake.client)
+    const hook = renderHook(
+      (over: Partial<Parameters<typeof useAntigravityCatalog>[1]>) =>
+        useAntigravityCatalog(api, {
+          machine,
+          antigravityReady: true,
+          canStart: true,
+          model: neon.id,
+          open: true,
+          ...props,
+          ...over,
+        }),
+      { wrapper, initialProps: {} }
+    )
+    return { ...fake, ...hook }
+  }
+
+  it("reads the machine's list where Antigravity runs", async () => {
+    const { calls, result } = renderCatalog()
+    await waitFor(() => expect(result.current.models).toEqual([neon]))
+    expect(calls.map(c => c.path)).toEqual([antigravityModels])
+  })
+
+  it('reads nothing where Antigravity cannot run', async () => {
+    const other = 'fedcba9876543210fedcba98'
+    const fake = fakeApi(() => ({ body: [neon] }))
+    const api = createPwCodeApi(fake.client)
+    const options = { canStart: true, model: neon.id, open: true }
+    const { result } = renderHook(
+      () => ({
+        off: useAntigravityCatalog(api, {
+          ...options,
+          machine,
+          antigravityReady: false,
+        }),
+        on: useAntigravityCatalog(api, {
+          ...options,
+          machine: other,
+          antigravityReady: true,
+        }),
+      }),
+      { wrapper }
+    )
+    await waitFor(() => expect(result.current.on.models).toEqual([neon]))
+    expect(result.current.off.models).toEqual([])
+    expect(fake.calls.map(c => c.path)).toEqual([
+      `/api/code/machines/${other}/antigravity/models`,
+    ])
+  })
+
+  it('drops the list it kept once Antigravity can no longer run', async () => {
+    const { result, rerender } = renderCatalog()
+    await waitFor(() => expect(result.current.models).toEqual([neon]))
+    rerender({ antigravityReady: false })
+    expect(result.current.models).toEqual([])
   })
 })

@@ -11,6 +11,7 @@ import (
 	"image/png"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1039,6 +1040,13 @@ func TestAntigravityModelsRouteListsNoneWithoutAgy(t *testing.T) {
 	}
 }
 
+// newAntigravityRouteServer serves the daemon's routes with a platform that allows Antigravity.
+func newAntigravityRouteServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	setTestHome(t)
+	return startTestServer(t, newAppServer(t.Context(), orgSettingsServer(t, http.StatusOK, `{"settings":{}}`), "test"))
+}
+
 func TestAntigravitySessionWithoutAgyAsksToInstallIt(t *testing.T) {
 	resetAntigravityModels(t)
 	for name, request := range map[string]serverapi.CreateSessionRequest{
@@ -1046,7 +1054,7 @@ func TestAntigravitySessionWithoutAgyAsksToInstallIt(t *testing.T) {
 		"agy's default": {Backend: backendACP},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, srv := newTestServer(t)
+			srv := newAntigravityRouteServer(t)
 			t.Setenv("PATH", t.TempDir())
 			t.Setenv("HOME", t.TempDir())
 			request.Workspace = t.TempDir()
@@ -1076,7 +1084,7 @@ func TestAntigravitySessionWithoutAgyAsksToInstallIt(t *testing.T) {
 }
 
 func TestAntigravityModelsRouteAsksToSignIn(t *testing.T) {
-	_, srv := newTestServer(t)
+	srv := newAntigravityRouteServer(t)
 	installAgyTestBinary(t, fakeagy.Script{})
 	t.Setenv(fakeagy.SignedOutEnv, "1")
 	status, body := do(t, http.MethodGet, srv.URL+"/v1/antigravity/models?refresh=true", nil)
@@ -1086,7 +1094,7 @@ func TestAntigravityModelsRouteAsksToSignIn(t *testing.T) {
 }
 
 func TestAntigravityModelsRouteListsTheAccountsModels(t *testing.T) {
-	_, srv := newTestServer(t)
+	srv := newAntigravityRouteServer(t)
 	installAgyTestBinary(t, fakeagy.Script{})
 	models := getJSON[[]parallelworks.ModelEntry](t, srv.URL+"/v1/antigravity/models?refresh=true")
 	ids := make([]string, 0, len(models))
@@ -1467,7 +1475,7 @@ func TestAntigravityToolResultsLeaveOutDamagedImages(t *testing.T) {
 func TestAntigravityPromptHookTakesABareModelName(t *testing.T) {
 	log := installAgyTestBinary(t, fakeagy.Script{Default: []fakeagy.Step{{Say: "verdict"}}})
 	setTestHome(t)
-	agent := NewAgent(AgentConfig{Model: antigravityTestModel, Workspace: t.TempDir()})
+	agent := NewAgent(AgentConfig{Client: orgSettingsServer(t, http.StatusOK, `{"settings":{}}`), Model: antigravityTestModel, Workspace: t.TempDir()})
 	defer agent.Close(t.Context())
 	reply, err := promptCompleter{agent}.Complete(t.Context(), "fake-flash", "is it done?")
 	if err != nil || reply != "verdict" {

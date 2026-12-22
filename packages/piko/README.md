@@ -391,15 +391,16 @@ showing a toast, wording an error. Types are exported beside each.
   session's changes for `/diff`. Each page says which panels it offers, and
   how each renders is the host's to decide.
 - The models a session can run (`isClaudeModel`, `runsClaude`,
-  `canRunModel`, `modelLabel`), and the model picker: the platform's models
-  by provider and the machine's Claude and Antigravity ones (`useModelPicker`, `modelGroups`,
-  `platformModelStatus`, `providerIssueOf`, `useModelCatalog`). For `/model`
-  alone, `picker.completeCommand(draft)` gives the same `matches`, `loading`
-  and `submitTyped` (Enter sends the draft unless the reader moved to a
-  match). Pass `toolsDisabled` for chat-only sessions so their
-  suggestions can include models that don't support tools. For a host
-  with no chat of its own to take them from, `usePlatformDefaults` gives the
-  platform model and allocation a chat would select.
+  `runsAntigravity`, `canRunModel`, `modelLabel`), and the model picker: the
+  platform's models by provider and the machine's Claude and Antigravity ones
+  (`useModelPicker`, `modelGroups`, `platformModelStatus`, `providerIssueOf`,
+  `useModelCatalog`). For `/model` alone, `picker.completeCommand(draft)`
+  gives the same `matches`, `loading` and `submitTyped` (Enter sends the
+  draft unless the reader moved to a match). Pass `toolsDisabled` for
+  chat-only sessions so their suggestions can include models that don't
+  support tools. For a host with no chat of its own to take them from,
+  `usePlatformDefaults` gives the platform model and allocation a chat would
+  select.
 - The allocations a model bills (`useModelAllocations`, `billsAllocation`),
   and the rules behind them (`aiAllocations`, `allocationsForType`,
   `allocationProblem`, `allocationChoice`, `allocationUsage`).

@@ -234,6 +234,7 @@ function renderPicker(
       useModelPicker(api, {
         machine,
         claudeReady: true,
+        antigravityReady: true,
         canStart: true,
         account: undefined,
         open: false,
@@ -573,6 +574,26 @@ describe('useModelPicker', () => {
       ).toHaveLength(1)
     )
     await waitFor(() => expect(group()?.description).toBeUndefined())
+  })
+
+  it('leaves out the Antigravity group, reading none, where Antigravity cannot run', async () => {
+    const neon = { id: 'acp/antigravity/gemini-4-neon', name: 'Gemini Neon' }
+    const { result, calls } = renderPicker(
+      { antigravityReady: false, open: true },
+      [neon]
+    )
+    await waitFor(() =>
+      expect(result.current.entries[2]).toMatchObject({
+        items: [{ label: 'Sonnet' }, {}],
+      })
+    )
+    expect(result.current.entries.map(e => e.label)).toEqual([
+      'OpenAI',
+      'Lab',
+      'Claude subscription',
+      'Refresh models',
+    ])
+    expect(calls.filter(c => c.path === antigravityModels)).toEqual([])
   })
 
   it('leaves out the Antigravity group where the machine lists none', async () => {

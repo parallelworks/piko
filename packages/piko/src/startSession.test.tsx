@@ -840,9 +840,11 @@ describe('useStartModel', () => {
 
   describe('an Antigravity model', () => {
     const last = { model: 'acp/antigravity/gemini-4-neon' }
+    const agy = machine({ antigravityAllowed: true })
 
     it('applies while the machine lists it', async () => {
       const { result, calls } = renderModel({
+        machine: agy,
         last,
         antigravityModels: [{ id: last.model }],
       })
@@ -852,8 +854,27 @@ describe('useStartModel', () => {
     })
 
     it('gives way on a machine whose Antigravity CLI lists it not', async () => {
-      const { result } = renderModel({ last, antigravityModels: [] })
+      const { result } = renderModel({
+        machine: agy,
+        last,
+        antigravityModels: [],
+      })
       await waitFor(() => expect(result.current.model).toBe(glm.id))
+    })
+
+    // The account list, read alongside, answering shows the model list was never asked for.
+    it('gives way where Antigravity cannot run, asking the machine nothing of it', async () => {
+      const { result, calls } = renderModel({
+        machine: claude,
+        last,
+        antigravityModels: [{ id: last.model }],
+        accounts: [{ name: 'default' }],
+        account: { saved: 'work', remember: vi.fn() },
+      })
+      expect(result.current.model).toBe(glm.id)
+      await waitFor(() => expect(result.current.account).toBeUndefined())
+      expect(calls.map(c => c.path)).not.toContain(agyModels)
+      expect(result.current.model).toBe(glm.id)
     })
 
     it('gives way for a new sandbox, which has no Antigravity CLI', () => {
