@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"image/gif"
 	"image/png"
+	"slices"
 	"strings"
 	"testing"
 
@@ -26,23 +27,24 @@ func TestPromptKeepsToAgysMediaLimitByLeavingOutTheOldestImages(t *testing.T) {
 	require.Equal(t, prompt[2:], withinMediaLimit(prompt[2:]))
 }
 
-func TestPromptShowsAGIFAsAPNG(t *testing.T) {
-	frame := func(c color.Color) *image.Paletted {
-		return image.NewPaletted(image.Rect(0, 0, 3, 2), color.Palette{c})
+func TestPromptLeavesOutImagesAgyWouldRefuse(t *testing.T) {
+	picture := image.NewPaletted(image.Rect(0, 0, 40, 40), color.Palette{color.Black, color.White})
+	var pngData, gifData bytes.Buffer
+	require.NoError(t, png.Encode(&pngData, picture))
+	require.NoError(t, gif.Encode(&gifData, picture, nil))
+	block := func(data []byte, mime string) acp.ContentBlock {
+		return acp.ImageBlock(base64.StdEncoding.EncodeToString(data), mime)
 	}
-	red := color.RGBA{R: 255, A: 255}
-	var data bytes.Buffer
-	require.NoError(t, gif.EncodeAll(&data, &gif.GIF{Image: []*image.Paletted{frame(red), frame(color.Black)}, Delay: []int{1, 1}}))
-	broken := acp.ImageBlock("AAAA", "image/gif")
-	prompt := []acp.ContentBlock{acp.TextBlock("look"), acp.ImageBlock(base64.StdEncoding.EncodeToString(data.Bytes()), "image/gif"), broken}
-	shown := withoutGIFs(prompt)
-	require.Len(t, shown, 3)
-	require.Equal(t, "image/png", shown[1].Image.MimeType)
-	first, err := png.Decode(base64.NewDecoder(base64.StdEncoding, strings.NewReader(shown[1].Image.Data)))
-	require.NoError(t, err)
-	require.Equal(t, image.Rect(0, 0, 3, 2), first.Bounds())
-	require.Equal(t, red, color.RGBAModel.Convert(first.At(1, 1)))
-	require.Equal(t, acp.TextBlock(GIFLeftOut), shown[2])
-	require.Equal(t, "image/gif", prompt[1].Image.MimeType, "the caller's blocks changed")
-	require.Equal(t, broken, prompt[2], "the caller's blocks changed")
+	whole, animation := block(pngData.Bytes(), "image/png"), block(gifData.Bytes(), "image/gif")
+	note := acp.TextBlock(ImageUnreadable)
+	prompt := []acp.ContentBlock{
+		acp.TextBlock("look"), whole, animation,
+		block(pngData.Bytes(), "image/jpeg"),
+		block(pngData.Bytes()[:pngData.Len()/2], "image/png"),
+		block(gifData.Bytes()[:gifData.Len()/2], "image/gif"),
+		acp.ImageBlock("not base64", "image/png"),
+	}
+	before := slices.Clone(prompt)
+	require.Equal(t, []acp.ContentBlock{acp.TextBlock("look"), whole, animation, whole, note, note, note}, readableImages(prompt))
+	require.Equal(t, before, prompt, "the caller's blocks changed")
 }

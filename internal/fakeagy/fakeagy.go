@@ -3,10 +3,12 @@ package fakeagy
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"image"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -126,8 +128,11 @@ func ReadLog(path string) ([]Entry, error) {
 // Models are the models the fake offers, each with two thinking levels.
 var Models = []string{"fake-pro", "fake-flash"}
 
-// ContextUsed is how many tokens the fake reports a conversation takes of its context, which no turn's usage adds up to.
-const ContextUsed = 4321
+// ContextUsed is how many tokens the fake reports the first request of a turn took of the context, and ContextGrowth how many more each request after it did. No turn's usage adds up to them, unlike agy's.
+const (
+	ContextUsed   = 4321
+	ContextGrowth = 100
+)
 
 // Main runs `agy acp --gemini-dir <dir> --agent <name>` on stdio.
 func Main(ctx context.Context) {
@@ -359,11 +364,15 @@ func (f *fake) Cancel(_ context.Context, req acp.CancelNotification) error {
 func (f *fake) Prompt(ctx context.Context, req acp.PromptRequest) (acp.PromptResponse, error) {
 	id := string(req.SessionId)
 	var text, images []string
-	for _, block := range req.Prompt {
+	for i, block := range req.Prompt {
 		if block.Text != nil {
 			text = append(text, block.Text.Text)
 		}
 		if block.Image != nil {
+			_, format, err := image.Decode(base64.NewDecoder(base64.StdEncoding, strings.NewReader(block.Image.Data)))
+			if err != nil || "image/"+format != block.Image.MimeType {
+				return acp.PromptResponse{}, acp.NewRequestError(-32602, fmt.Sprintf("Invalid prompt: prompt[%d]: image: invalid %s payload", i, block.Image.MimeType), nil)
+			}
 			images = append(images, block.Image.MimeType)
 		}
 	}
@@ -452,11 +461,27 @@ func (f *fake) play(ctx context.Context, sessionID acp.SessionId, s *session, t 
 	update := func(u acp.SessionUpdate) {
 		_ = f.conn.SessionUpdate(sendCtx, acp.SessionNotification{SessionId: sessionID, Update: u})
 	}
-	update(acp.SessionUpdate{UsageUpdate: &acp.SessionUsageUpdate{SessionUpdate: "usage_update", Size: 500000, Used: ContextUsed}})
+	// As agy does, each request reports the context it took once it ends: after its text and before its calls, or where the turn stops.
+	requests, open := int64(0), false
+	report := func() {
+		update(acp.SessionUpdate{UsageUpdate: &acp.SessionUsageUpdate{SessionUpdate: "usage_update", Size: 500000, Used: ContextUsed + ContextGrowth*requests}})
+		requests, open = requests+1, false
+	}
+	defer func() {
+		if open {
+			report()
+		}
+	}()
 	n := 0
 	for {
 		steered := false
 		for _, step := range steps {
+			switch {
+			case step.Say != "" || step.Think != "":
+				open = true
+			case step.Call != "" || step.Own != "" || len(step.Batch) > 0:
+				report()
+			}
 			if err := f.step(ctx, id, n, step, update); err != nil {
 				return outcome{err: err}
 			}

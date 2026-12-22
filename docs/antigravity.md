@@ -31,8 +31,8 @@ among them. A model's thinking levels are its reasoning efforts. Switching betwe
 keeps the conversation, and so does switching to another backend's model and back.
 
 Antigravity models bill no ACTIVATE allocation; they draw on your Google AI plan's quota. `/status`
-names the plan. `/cost` counts the tokens Antigravity reports for each turn, or piko's estimate for one
-that ended early. For the plan's remaining quota, run `/usage` in `agy`.
+names the plan. `/cost` counts the tokens Antigravity reports for each turn. For the plan's remaining
+quota, run `/usage` in `agy`.
 
 ## What runs where
 
@@ -42,8 +42,8 @@ piko runs on loopback for the session.
 Each call goes through piko's permission mode, rules, auto review and hooks, and commands run under
 piko's sandbox, as they do on any other backend. Antigravity shows its model only the smallest images
 in a tool's result, so piko sends the images its tools return, such as a picture ReadFile opens or the
-frames ReadVideo takes, in a message to the running turn instead. Gemini models take no GIFs, so a GIF
-reaches Antigravity as a picture of its first frame, or as a note when piko can't read it.
+frames ReadVideo takes, in a message to the running turn instead. Antigravity refuses a whole message
+over one damaged image, so piko sends a note in place of an image it can't read.
 
 A message you send while Antigravity works reaches it after its current tool calls, as on other
 backends, and Antigravity reads it before its next step in the same turn. A message sent while it
@@ -80,9 +80,8 @@ folder's `antigravity-cli/log`.
 
 - The subagent model picker doesn't list Antigravity models. Subagents an Antigravity session starts
   run on its model.
-- Antigravity reports a turn's tokens only when the turn ends, so piko estimates them for a per-turn
-  token budget (`maxTurnTokens`) from the context each reply reads, and checks the budget once a
-  reply's tool calls finish.
+- A per-turn token budget (`maxTurnTokens`) is checked once a reply's tool calls finish, so a turn can
+  go past it by a reply.
 - piko needs an Antigravity CLI that can fork, resume and close sessions over ACP. Run `agy update`
   if piko says yours can't.
 

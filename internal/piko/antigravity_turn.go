@@ -393,8 +393,8 @@ type antigravityTurn struct {
 	window int64
 	// live reports agy telling how much of the context the conversation takes.
 	live bool
-	// spent and context estimate the turn's tokens for its budget, which agy reports only at its end: each reply is a request that reads the context, which took spent over the replies before the last, and context at the last.
-	spent, context int64
+	// spent is the turn's tokens so far, for its budget: agy totals them only at the turn's end, but reports the context each request took, its reply included, once the request ends, a stopped one's too.
+	spent int64
 	// unseen is what PostToolBatch hooks added once agy already had every result of their reply, and a note of images it refused by then, which it reads with its next prompt.
 	unseen []string
 	// over marks a turn whose prompt returned. An agy that exited can leave updates the connection still hands over, which no longer count.
@@ -548,10 +548,6 @@ func (t *antigravityTurn) openReplyLocked() *antigravityReply {
 	if n := len(t.replies); n > 0 && !t.replies[n-1].appended {
 		return t.replies[n-1]
 	}
-	if len(t.replies) > 0 {
-		t.spent += t.context
-		t.estimateLocked()
-	}
 	reply := &antigravityReply{}
 	t.replies = append(t.replies, reply)
 	if _, over := t.work.nextStep(); over {
@@ -560,24 +556,15 @@ func (t *antigravityTurn) openReplyLocked() *antigravityReply {
 	return reply
 }
 
-// estimateLocked counts the turn's estimated tokens toward its budget until it ends, when the usage agy reports takes their place.
-func (t *antigravityTurn) estimateLocked() {
-	if !t.over {
-		t.work.updateInflight(t.spent+t.context, 0)
-	}
-}
-
-// usage is what agy reported the turn took, or the estimate for a turn that ended unfinished when agy reported less, as it does for a prompt it was stopped in.
+// usage is what agy reported the turn took, or what its requests add up to for a turn that ended unfinished when agy reported less, as one that exited does.
 func (t *antigravityTurn) usage(reported *acp.Usage, unfinished bool) (usage *parallelworks.Usage, estimated bool) {
 	usage = antigravityUsage(reported)
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	estimate := t.spent + t.context
-	// With no reply, agy may only have told how much the conversation took before the turn.
-	if !unfinished || len(t.replies) == 0 || estimate == 0 || usage != nil && usage.TotalTokens >= estimate {
+	if !unfinished || t.spent == 0 || usage != nil && usage.TotalTokens >= t.spent {
 		return usage, false
 	}
-	return &parallelworks.Usage{PromptTokens: estimate, TotalTokens: estimate}, true
+	return &parallelworks.Usage{PromptTokens: t.spent, TotalTokens: t.spent}, true
 }
 
 func (t *antigravityTurn) update(u acp.SessionUpdate) {
@@ -631,8 +618,10 @@ func (t *antigravityTurn) update(u acp.SessionUpdate) {
 		}
 		t.mu.Lock()
 		t.window, t.live = cmp.Or(window, t.window), t.live || used > 0
-		t.context = cmp.Or(used, t.context)
-		t.estimateLocked()
+		t.spent += used
+		if !t.over {
+			t.work.updateInflight(t.spent, 0)
+		}
 		t.mu.Unlock()
 	}
 }
@@ -823,16 +812,16 @@ func (t *antigravityTurn) execute(name string, input json.RawMessage) bridgetool
 	}
 	room := antigravityResultImageBytes
 	for i, image := range images {
-		data, mime, ok := antigravity.StillImage(image.Data, image.Mime)
+		mime, ok := antigravity.ImageType(image.Data)
 		if !ok {
-			result.Text += "\n\n" + antigravity.GIFLeftOut
+			result.Text += "\n\n" + antigravity.ImageUnreadable
 			continue
 		}
-		if room -= len(data); room < 0 {
+		if room -= len(image.Data); room < 0 {
 			result.Text += fmt.Sprintf("\n\n[Images left out, as Antigravity takes no more in one result: %d]", len(images)-i)
 			break
 		}
-		result.Images = append(result.Images, bridgetool.Image{Data: data, MIME: mime})
+		result.Images = append(result.Images, bridgetool.Image{Data: image.Data, MIME: mime})
 	}
 	return result
 }

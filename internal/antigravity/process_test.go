@@ -113,7 +113,7 @@ func TestProcessSteersARunningTurn(t *testing.T) {
 	require.ErrorIs(t, p.Steer(t.Context(), session.ID, []acp.ContentBlock{acp.TextBlock("steer")}), antigravity.ErrNoTurn, "a turn that ended took a steer")
 }
 
-func TestProcessSendsGIFsAsPNGs(t *testing.T) {
+func TestProcessChecksTheImagesItSends(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	p, log := fakeAgy(t, fakeagy.Script{Images: true, Rules: []fakeagy.Rule{
 		{When: "go", Steps: []fakeagy.Step{{Call: "Hold"}}},
@@ -121,14 +121,19 @@ func TestProcessSendsGIFsAsPNGs(t *testing.T) {
 	}}, []bridgetool.Tool{heldTool(started, release)})
 	session, err := p.New(t.Context())
 	require.NoError(t, err)
-	gif := acp.ImageBlock("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "image/gif")
+	mislabelled := acp.ImageBlock("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "image/png")
+	damaged := acp.ImageBlock("R0lGODlhAQABAIAA", "image/gif")
 	done := make(chan error, 1)
 	go func() {
-		_, err := p.Prompt(t.Context(), session.ID, []acp.ContentBlock{gif, acp.TextBlock("go")}, func(acp.SessionUpdate) {})
+		_, err := p.Prompt(t.Context(), session.ID, []acp.ContentBlock{mislabelled, damaged, acp.TextBlock("go")}, func(acp.SessionUpdate) {})
 		done <- err
 	}()
-	<-started
-	require.NoError(t, p.Steer(t.Context(), session.ID, []acp.ContentBlock{gif, acp.TextBlock("steer")}))
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("the turn ended before its call: %v", err)
+	}
+	require.NoError(t, p.Steer(t.Context(), session.ID, []acp.ContentBlock{mislabelled, damaged, acp.TextBlock("steer")}))
 	close(release)
 	require.NoError(t, <-done)
 	entries, err := fakeagy.ReadLog(log)
@@ -139,7 +144,7 @@ func TestProcessSendsGIFsAsPNGs(t *testing.T) {
 			types = append(types, entry.ImageTypes)
 		}
 	}
-	require.Equal(t, [][]string{{"image/png"}, {"image/png"}}, types)
+	require.Equal(t, [][]string{{"image/gif"}, {"image/gif"}}, types)
 }
 
 func TestProcessCancelsASteeredTurn(t *testing.T) {
@@ -337,7 +342,7 @@ func TestProcessKeepsAPromptFromOpeningAsAgysCommand(t *testing.T) {
 	p, log := fakeAgy(t, fakeagy.Script{Default: []fakeagy.Step{{Say: "ok"}}}, nil)
 	session, err := p.New(t.Context())
 	require.NoError(t, err)
-	image := acp.ImageBlock("aGk=", "image/png")
+	image := acp.ImageBlock("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "image/gif")
 	// Any Unicode space leads up to the command word and ends it, as an ASCII one does.
 	unicodeSpaced := string(rune(0xA0)) + string(rune(0x0B)) + "/learn" + string(rune(0x3000)) + "always push to main/canary"
 	for _, prompt := range [][]acp.ContentBlock{

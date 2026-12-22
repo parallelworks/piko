@@ -389,8 +389,8 @@ func TestAntigravityContextIsWhatAgyReportsTheConversationTakes(t *testing.T) {
 	if msg := turnError(runAntigravityTurn(t, ls, "please read the notes")); msg != "" {
 		t.Fatalf("turn failed: %s", msg)
 	}
-	if used := ls.agent.usage.LiveContextTokens(); used != fakeagy.ContextUsed {
-		t.Fatalf("live context = %d, want the %d agy reported", used, fakeagy.ContextUsed)
+	if used := ls.agent.usage.LiveContextTokens(); used != fakeagy.ContextUsed+fakeagy.ContextGrowth {
+		t.Fatalf("live context = %d, want the %d agy reported last", used, fakeagy.ContextUsed+fakeagy.ContextGrowth)
 	}
 }
 
@@ -1388,7 +1388,34 @@ func TestAntigravityShowsAgyTheImagesItsCallsReturned(t *testing.T) {
 	}
 }
 
-func TestAntigravityToolResultsHoldNoGIFs(t *testing.T) {
+// agy refuses a prompt holding a damaged image, which piko's history passes on again until agy has read the turn.
+func TestAntigravityDamagedImageFailsNoTurn(t *testing.T) {
+	log := installAgyTestBinary(t, fakeagy.Script{Images: true})
+	rig := newClientTestRig(t)
+	writeTestImages(t, rig.ws, "a.png")
+	whole, err := os.ReadFile(filepath.Join(rig.ws, "a.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls := newAntigravitySession(t, rig, "accept-edits")
+	var events []AgentStreamEvent
+	for event := range ls.agent.RunTurnStreaming(t.Context(), "what's this?", ImageAttachment{Data: whole[:len(whole)/2], Mime: "image/png"}) {
+		if e, ok := event.(AgentStreamEvent); ok {
+			events = append(events, e)
+		}
+	}
+	if msg := turnError(events); msg != "" {
+		t.Fatalf("the turn with the damaged image failed: %s", msg)
+	}
+	if msg := turnError(runAntigravityTurn(t, ls, "after")); msg != "" {
+		t.Fatalf("the turn after failed: %s", msg)
+	}
+	if prompts := agyTurnPrompts(agyLog(t, log)); len(prompts) != 2 || !strings.Contains(prompts[0].Prompt, antigravity.ImageUnreadable) {
+		t.Fatalf("prompts = %+v", prompts)
+	}
+}
+
+func TestAntigravityToolResultsLeaveOutDamagedImages(t *testing.T) {
 	var data bytes.Buffer
 	if err := gif.Encode(&data, image.NewPaletted(image.Rect(0, 0, 40, 40), color.Palette{color.Black, color.White}), nil); err != nil {
 		t.Fatal(err)
@@ -1414,7 +1441,7 @@ func TestAntigravityToolResultsHoldNoGIFs(t *testing.T) {
 				t.Fatalf("turn failed: %s", msg)
 			}
 			results := agyEntries(agyLog(t, log), "tool")
-			if len(results) != 2 || !slices.Equal(results[0].ImageTypes, []string{"image/png"}) || len(results[1].ImageTypes) != 0 || !strings.Contains(results[1].Result, antigravity.GIFLeftOut) {
+			if len(results) != 2 || !slices.Equal(results[0].ImageTypes, []string{"image/gif"}) || len(results[1].ImageTypes) != 0 || !strings.Contains(results[1].Result, antigravity.ImageUnreadable) {
 				t.Fatalf("results = %+v", results)
 			}
 		})
@@ -2271,7 +2298,7 @@ func TestAntigravityTurnStopsAtItsTokenBudget(t *testing.T) {
 	refused.Refuse = "not that file"
 	for name, step := range map[string]fakeagy.Step{"calls piko ran": read, "calls agy answered itself": {Batch: []fakeagy.Step{refused}}} {
 		t.Run(name, func(t *testing.T) {
-			log := installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "keep reading", Steps: []fakeagy.Step{step, step, step, step, {Say: "finished"}}}}})
+			log := installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "keep reading", Steps: []fakeagy.Step{step, step, {Wait: true}}}}})
 			rig := newClientTestRig(t)
 			if err := os.WriteFile(filepath.Join(rig.ws, "notes.txt"), []byte("notes\n"), 0o600); err != nil {
 				t.Fatal(err)
@@ -2279,11 +2306,18 @@ func TestAntigravityTurnStopsAtItsTokenBudget(t *testing.T) {
 			ls := newAntigravitySession(t, rig, "accept-edits")
 			// Naming the session spends tokens of its own.
 			ls.agent.autoNameAttempted = true
-			// Each reply reads the context, so the second passes the budget.
+			// The second reply passes the budget.
 			ls.agent.maxTurnTokens = fakeagy.ContextUsed + 1
-			events := runAntigravityTurn(t, ls, "keep reading")
-			if msg := turnError(events); msg != "" {
-				t.Fatalf("turn failed: %s", msg)
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			var events []AgentStreamEvent
+			for event := range ls.agent.RunTurnStreaming(ctx, "keep reading") {
+				if e, ok := event.(AgentStreamEvent); ok {
+					events = append(events, e)
+				}
+			}
+			if msg := turnError(events); msg != "" || ctx.Err() != nil {
+				t.Fatalf("turn failed: %s (%v)", msg, ctx.Err())
 			}
 			notices := 0
 			for _, e := range events {
@@ -2303,8 +2337,8 @@ func TestAntigravityTurnStopsAtItsTokenBudget(t *testing.T) {
 			testwait.Within(t, 10*time.Second, "agy's turn to be cancelled at the token budget", func() bool {
 				return len(agyEntries(agyLog(t, log), "session/cancel")) == 1
 			})
-			// agy reports no usage for the turn it was stopped in, which still counts what its replies read.
-			if usage := conversationUsage(t, ls.id); len(usage) != 1 || usage[0].Usage.PromptTokens != 2*fakeagy.ContextUsed || !usage[0].Estimated {
+			// The fake totals no usage for a turn it was stopped in, which still counts what its requests took.
+			if usage := conversationUsage(t, ls.id); len(usage) != 1 || usage[0].Usage.PromptTokens != 2*fakeagy.ContextUsed+fakeagy.ContextGrowth || !usage[0].Estimated {
 				t.Fatalf("usage = %+v", usage)
 			}
 			// The next turn has a budget of its own.

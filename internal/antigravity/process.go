@@ -7,8 +7,10 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"image/gif"
-	"image/png"
+	"image"
+	_ "image/gif" // register the decoders of the formats agy takes
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"log/slog"
 	"os"
@@ -20,6 +22,7 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+	_ "golang.org/x/image/webp"
 
 	"github.com/parallelworks/piko/internal/bridgetool"
 	"github.com/parallelworks/piko/procgroup"
@@ -253,8 +256,8 @@ const cancelGrace = 5 * time.Second
 
 // Prompt runs one turn, handing each of the session's updates to update until it ends. When ctx ends, it asks agy to stop the turn and returns ctx's cause; an agy that hasn't stopped after cancelGrace is shut down, so the turn's tool calls can't reach a later one. A turn Steer added prompts to ends when agy answers the last of them, and its usage is that of every prompt.
 func (p *Process) Prompt(ctx context.Context, id string, prompt []acp.ContentBlock, update func(acp.SessionUpdate)) (acp.PromptResponse, error) {
-	// Before the check below, since a replay's GIFs take long enough to convert for the turn to be stopped meanwhile.
-	prompt = withoutGIFs(prompt)
+	// Before the check below, since a replay's images take long enough to decode for the turn to be stopped meanwhile.
+	prompt = readableImages(prompt)
 	// A cancel sent before the prompt reaches no turn, so agy would run it to the end.
 	if ctx.Err() != nil {
 		return acp.PromptResponse{StopReason: acp.StopReasonCancelled}, context.Cause(ctx)
@@ -307,7 +310,7 @@ const steerAckWait = 2 * time.Second
 
 // Steer sends prompt to the turn Prompt runs in session id, which agy reads before its next step as the user's message in the same turn. agy takes it by answering the prompt it ran until then, which Steer waits for, so a tool result sent after Steer returns reaches agy after the steer.
 func (p *Process) Steer(ctx context.Context, id string, prompt []acp.ContentBlock) error {
-	prompt = withoutGIFs(prompt)
+	prompt = readableImages(prompt)
 	if ctx.Err() != nil {
 		return context.Cause(ctx)
 	}
@@ -383,50 +386,30 @@ func (p *Process) send(id string, t *turn, prompt []acp.ContentBlock) *sentPromp
 	return sent
 }
 
-const mimeGIF = "image/gif"
+// ImageUnreadable stands in for an image agy wouldn't take.
+const ImageUnreadable = "[An image was left out here: it's damaged, or isn't a PNG, JPEG, GIF or WebP.]"
 
-// GIFLeftOut stands in for a GIF StillImage can't read.
-const GIFLeftOut = "[A GIF was left out here: piko couldn't read it.]"
-
-// StillImage is an image in a format every model agy offers takes: a GIF's first frame as a PNG, as Gemini models take no GIF, and any other image as it is; false for a GIF that can't be read.
-func StillImage(data []byte, mime string) ([]byte, string, bool) {
-	if mime != mimeGIF {
-		return data, mime, true
-	}
-	frame, err := gif.Decode(bytes.NewReader(data))
-	if err != nil {
-		return nil, "", false
-	}
-	var still bytes.Buffer
-	if png.Encode(&still, frame) != nil {
-		return nil, "", false
-	}
-	return still.Bytes(), "image/png", true
+// ImageType is the MIME type an image's data has, or false when it can't be decoded, as agy decodes each image of a prompt and refuses the whole prompt over a damaged or mislabelled one.
+func ImageType(data []byte) (string, bool) {
+	_, format, err := image.Decode(bytes.NewReader(data))
+	return "image/" + format, err == nil
 }
 
-// withoutGIFs is prompt with each GIF as its StillImage, or a note in place of one that has none: a GIF in the history piko replays would fail every later turn too.
-func withoutGIFs(prompt []acp.ContentBlock) []acp.ContentBlock {
-	var converted []acp.ContentBlock
+// readableImages is prompt with each image under the type its data has, or a note in place of one agy wouldn't take, which would fail every later turn too once piko replays it from history.
+func readableImages(prompt []acp.ContentBlock) []acp.ContentBlock {
+	readable := slices.Clone(prompt)
 	for i, block := range prompt {
-		if block.Image == nil || block.Image.MimeType != mimeGIF {
+		if block.Image == nil {
 			continue
 		}
-		if converted == nil {
-			converted = slices.Clone(prompt)
-		}
-		converted[i] = acp.TextBlock(GIFLeftOut)
-		data, err := base64.StdEncoding.DecodeString(block.Image.Data)
-		if err != nil {
-			continue
-		}
-		if still, mime, ok := StillImage(data, mimeGIF); ok {
-			converted[i] = acp.ImageBlock(base64.StdEncoding.EncodeToString(still), mime)
+		readable[i] = acp.TextBlock(ImageUnreadable)
+		if data, err := base64.StdEncoding.DecodeString(block.Image.Data); err == nil {
+			if mime, ok := ImageType(data); ok {
+				readable[i] = acp.ImageBlock(block.Image.Data, mime)
+			}
 		}
 	}
-	if converted == nil {
-		return prompt
-	}
-	return converted
+	return readable
 }
 
 // promptMediaLimit is how many bytes of images agy takes in one prompt, past which it refuses the whole prompt.

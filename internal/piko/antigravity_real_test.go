@@ -83,6 +83,25 @@ func TestRealAntigravitySeesAnImageAToolReturned(t *testing.T) {
 	}
 }
 
+func TestRealAntigravityDamagedImageFailsNoTurn(t *testing.T) {
+	_, ls := realAntigravitySession(t)
+	var data bytes.Buffer
+	if err := png.Encode(&data, image.NewRGBA(image.Rect(0, 0, 300, 300))); err != nil {
+		t.Fatal(err)
+	}
+	for event := range ls.agent.RunTurnStreaming(t.Context(), "Reply with exactly SEEN.", ImageAttachment{Data: data.Bytes()[:data.Len()/2], Mime: "image/png"}) {
+		if e, ok := event.(AgentStreamEvent); ok && e.Type == "error" {
+			t.Fatalf("turn failed: %s", e.Content)
+		}
+	}
+	if msg := turnError(runAntigravityTurn(t, ls, "Reply with exactly AFTER.")); msg != "" {
+		t.Fatalf("the turn after failed: %s", msg)
+	}
+	if reply := lastReply(t, ls); !strings.Contains(reply, "AFTER") {
+		t.Fatalf("reply = %q", reply)
+	}
+}
+
 func TestRealAntigravityPikoSession(t *testing.T) {
 	rig, ls := realAntigravitySession(t)
 

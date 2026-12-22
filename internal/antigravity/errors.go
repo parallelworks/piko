@@ -1,6 +1,7 @@
 package antigravity
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 
@@ -55,10 +56,13 @@ func classify(err error) error {
 	var data struct {
 		Error string `json:"error"`
 	}
-	if json.Unmarshal(request.Data, &data) != nil || data.Error == "" {
+	// agy's own refusals say why in the message; a failure inside it has a message naming only its kind, and the reason in the data.
+	_ = json.Unmarshal(request.Data, &data)
+	detail := cmp.Or(data.Error, request.Message)
+	if detail == "" {
 		return err
 	}
-	return &requestError{request: request, detail: data.Error}
+	return &requestError{request: request, detail: detail}
 }
 
 // requestError is a request agy failed, in the words it gave.
