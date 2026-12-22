@@ -2493,6 +2493,74 @@
         "x-internal": true
       }
     },
+    "/api/code/machines/{machine}/sessions/{id}/checkpoints/{checkpointId}/files": {
+      "get": {
+        "description": "> This is a user-centric route, so the response will always be in the context of the currently authenticated user.\n\nShows what rewinding to a checkpoint would do to the session's files as they are now, and which files it would leave alone and why. Changes nothing. Pass the revision to the rewind to restore only the files listed here.",
+        "operationId": "preview-agent-session-rewind",
+        "parameters": [
+          {
+            "description": "Machine id from the machines list.",
+            "in": "path",
+            "name": "machine",
+            "required": true,
+            "schema": {
+              "description": "Machine id from the machines list.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Session id as the daemon reports it.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Session id as the daemon reports it.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Id from the session's list of checkpoints.",
+            "in": "path",
+            "name": "checkpointId",
+            "required": true,
+            "schema": {
+              "description": "Id from the session's list of checkpoints.",
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentRewindFiles"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Preview the files a rewind restores",
+        "tags": [
+          "Agents"
+        ],
+        "x-internal": true
+      }
+    },
     "/api/code/machines/{machine}/sessions/{id}/claude-code/accounts": {
       "get": {
         "description": "> This is a user-centric route, so the response will always be in the context of the currently authenticated user.\n\nList Claude Code accounts on a session's machine. Uses the machine's existing Claude Code login. The daemon enforces its remote start or session control policy.",
@@ -7632,6 +7700,12 @@
               "code"
             ],
             "type": "string"
+          },
+          "revision": {
+            "description": "Revision of the file preview to accept. Only the files it lists are restored, and nothing is if they changed since. Without one, every file is restored or the rewind is refused.",
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9_-]*$",
+            "type": "string"
           }
         },
         "required": [
@@ -7644,6 +7718,11 @@
         "additionalProperties": false,
         "properties": {
           "filesRestored": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "filesSkipped": {
+            "description": "Files the accepted preview said the rewind would leave alone.",
             "format": "int64",
             "type": "integer"
           },
@@ -7661,6 +7740,14 @@
           },
           "undoId": {
             "description": "Saved timeline to switch back to.",
+            "type": "string"
+          },
+          "undoMode": {
+            "description": "Mode that switches back to the saved timeline. Absent from a machine whose pw is too old to say.",
+            "enum": [
+              "code_and_conversation",
+              "conversation"
+            ],
             "type": "string"
           }
         },
@@ -12113,6 +12200,56 @@
         },
         "required": [
           "id"
+        ],
+        "type": "object"
+      },
+      "AgentRewindFiles": {
+        "additionalProperties": false,
+        "properties": {
+          "changes": {
+            "$ref": "#/components/schemas/AgentDiffSource",
+            "description": "What the rewind would do to the files as they are now. A file already as it was is not listed."
+          },
+          "revision": {
+            "description": "Names this preview for a rewind to accept.",
+            "type": "string"
+          },
+          "skipped": {
+            "description": "Files the rewind would leave as they are.",
+            "items": {
+              "$ref": "#/components/schemas/AgentRewindSkippedFile"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "revision",
+          "changes",
+          "skipped"
+        ],
+        "type": "object"
+      },
+      "AgentRewindSkippedFile": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why the file can't be restored from here: it is outside the session's workspace, in another worktree or repository, one of piko's or git's own files, one the session's rules don't let it write unasked, or reached through a link.",
+            "enum": [
+              "outside_workspace",
+              "other_checkout",
+              "protected",
+              "denied",
+              "not_regular"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "reason"
         ],
         "type": "object"
       }

@@ -66,6 +66,8 @@ var (
 		"The session is archived. Open it from the resume picker to restore it.")
 	RewindReadOnly = define("rewind_read_only", http.StatusForbidden, "File restore refused",
 		"This session can't restore those files remotely. Rewind only the conversation, or restore the files on the computer.")
+	RewindFilesChanged = define("rewind_files_changed", http.StatusConflict, "Files changed since the preview",
+		"The files this rewind would restore changed after they were previewed, so nothing was restored. Preview them again.")
 	WorktreeChanged = define("worktree_changed", http.StatusConflict, "Worktree changed",
 		"The session is not working in the worktree you asked to remove: it is in a different one, or in none. Nothing was deleted. Check the session's worktree and choose again.")
 	WorktreeInUse = define("worktree_in_use", http.StatusConflict, "Worktree in use",

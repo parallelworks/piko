@@ -842,7 +842,17 @@
     "code_and_conversationBody": "파일을 복원하고 이 프롬프트와 그 이후의 모든 메시지를 삭제합니다.",
     "warning": "파일을 복원하면 이 프롬프트를 보낸 후 직접 수정한 내용이 덮어써질 수 있습니다.",
     "restored": "{count, plural, other {파일 #개를 복원했습니다.}}",
-    "untitled": "제목 없는 프롬프트"
+    "untitled": "제목 없는 프롬프트",
+    "previewLoading": "복원할 수 있는 파일을 확인하는 중…",
+    "filesToRestore": "{count, plural, other {파일 #개를 복원합니다}}",
+    "fileAction": "{status, select, added {다시 생성} modified {복원} deleted {삭제} other {변경}}",
+    "filesToSkip": "{count, plural, other {파일 #개는 여기에서 복원할 수 없습니다}}",
+    "filesToSkipBody": "{count, plural, other {이 파일은 지금 상태로 유지됩니다. 세션을 실행 중인 컴퓨터에서 /rewind를 실행하면 복원할 수도 있습니다.}}",
+    "filesRefused": "여기에서 복원할 수 있는 파일이 없습니다. 세션을 실행 중인 컴퓨터에서 /rewind를 실행해 보세요.",
+    "filesUnchanged": "파일이 이미 이전 상태와 같아 복원할 내용이 없습니다.",
+    "skipReason": "{reason, select, outside_workspace {세션 폴더 외부} other_checkout {다른 워크트리 또는 저장소에 있음} protected {보호된 설정 또는 자격 증명} denied {세션의 권한 규칙으로 차단됨} not_regular {링크 또는 특수 파일} other {여기에서 복원할 수 없음}}",
+    "restoredSome": "{count, plural, other {파일 #개를 복원했습니다.}} {skipped, plural, other {파일 #개는 그대로 두었습니다.}}",
+    "switchedSome": "타임라인을 전환했습니다. {skipped, plural, other {파일 #개는 그대로 두었습니다.}}"
   },
   "changes": {
     "open": "변경 사항",

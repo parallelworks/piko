@@ -267,6 +267,23 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		return &struct{ Body []serverapi.RewindCheckpoint }{Body: ls.agent.rewindCheckpoints(input.Timelines)}, nil
 	})
 
+	type rewindFilesInput struct {
+		Id           string `path:"id"`
+		CheckpointId string `path:"checkpointId"`
+		RemoteUser   string `header:"X-PW-User"`
+	}
+	huma.Get(api, "/v1/sessions/{id}/checkpoints/{checkpointId}/files", func(ctx context.Context, input *rewindFilesInput) (*struct{ Body serverapi.RewindFiles }, error) {
+		ls, err := s.steeredSession(input.Id, input.RemoteUser != "")
+		if err != nil {
+			return nil, err
+		}
+		files, err := ls.agent.rewindFiles(ctx, input.CheckpointId)
+		if err != nil {
+			return nil, mapSessionErr(err)
+		}
+		return &struct{ Body serverapi.RewindFiles }{Body: files}, nil
+	})
+
 	huma.Get(api, "/v1/sessions/{id}/diff", func(ctx context.Context, input *clearInput) (*struct{ Body serverapi.WorkspaceDiff }, error) {
 		ls, err := s.liveOnly(input.Id)
 		if err != nil {
@@ -369,7 +386,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 			return nil, problems.SessionBusy.New("session is mid-turn; retry once it settles")
 		}
 		defer ls.endFork()
-		result, err := ls.agent.rewindForOrigin(ctx, input.Body.CheckpointId, input.Body.Mode, remote)
+		result, err := ls.agent.rewindForOrigin(ctx, input.Body, remote)
 		if err != nil {
 			return nil, mapSessionErr(err)
 		}

@@ -6480,17 +6480,19 @@ func (a *Agent) rewindCheckpoints(timelines bool) []serverapi.RewindCheckpoint {
 }
 
 func (a *Agent) Rewind(ctx context.Context, checkpointID string, mode serverapi.RewindMode) (serverapi.RewindResponse, error) {
-	return a.rewindForOrigin(ctx, checkpointID, mode, false)
+	return a.rewindForOrigin(ctx, serverapi.RewindRequest{CheckpointId: checkpointID, Mode: mode}, false)
 }
 
-func (a *Agent) rewindForOrigin(ctx context.Context, checkpointID string, mode serverapi.RewindMode, remote bool) (serverapi.RewindResponse, error) {
+func (a *Agent) rewindForOrigin(ctx context.Context, request serverapi.RewindRequest, remote bool) (serverapi.RewindResponse, error) {
+	checkpointID, mode := request.CheckpointId, request.Mode
+	remoteRules := remote || request.Revision != ""
 	a.messagesMu.Lock()
 	a.wakeLocked()
 	messages := slices.Clone(a.messages)
 	display := slices.Clone(a.displayHistory)
 	a.messagesMu.Unlock()
-	if remote && mode != serverapi.RewindConversation && remoteCantEdit(a.engine.Mode()) {
-		return serverapi.RewindResponse{}, problems.RewindReadOnly.New("this session can't change files remotely")
+	if remoteRules && mode != serverapi.RewindConversation && remoteCantEdit(a.engine.Mode()) {
+		return serverapi.RewindResponse{}, errRewindReadOnly()
 	}
 	transcript, err := readFullTranscript(a.sessionId)
 	if err != nil {
@@ -6511,17 +6513,18 @@ func (a *Agent) rewindForOrigin(ctx context.Context, checkpointID string, mode s
 		_ = file.Close()
 	}
 	result := serverapi.RewindResponse{Mode: mode}
-	restore := a.preserveRewind(ctx, remote, outgoing, &result.UndoID)
+	restore := a.preserveRewind(ctx, request, remoteRules, outgoing, &result)
+	var restored restoredFiles
 	var newMessages []parallelworks.ChatMessage
 	var activations []SessionSkillActivation
 	original := outgoing
 	resetHistory := false
 	if strings.HasPrefix(checkpointID, timelinePrefix) {
-		incoming, restored, err := a.checkpoints.switchTimeline(checkpointID, mode, restore)
+		var incoming *savedTimeline
+		incoming, restored, err = a.checkpoints.switchTimeline(checkpointID, mode, restore)
 		if err != nil {
 			return serverapi.RewindResponse{}, err
 		}
-		result.FilesRestored = restored
 		newMessages, display = incoming.conversationAfterSystem(messages)
 		activations, original, resetHistory = incoming.Activations, incoming, true
 		a.replayRetained(incoming.Retained)
@@ -6534,7 +6537,7 @@ func (a *Agent) rewindForOrigin(ctx context.Context, checkpointID string, mode s
 				original, resetHistory = compacted, true
 			}
 		}
-		newMessages, activations, result.Prompt, result.FilesRestored, err = a.checkpoints.rewindWith(checkpointID, mode, conversation, restore)
+		newMessages, activations, result.Prompt, restored, err = a.checkpoints.rewindWith(checkpointID, mode, conversation, restore)
 		if err != nil {
 			return serverapi.RewindResponse{}, err
 		}
@@ -6553,6 +6556,7 @@ func (a *Agent) rewindForOrigin(ctx context.Context, checkpointID string, mode s
 			}
 		}
 	}
+	result.FilesRestored, result.FilesSkipped = restored.count, len(restored.skipped)
 	if mode != serverapi.RewindCode {
 		a.replaceMessages(newMessages, activations)
 		a.messagesMu.Lock()

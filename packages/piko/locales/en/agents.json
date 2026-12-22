@@ -842,7 +842,17 @@
     "code_and_conversationBody": "Restore files and remove this prompt and all later messages.",
     "warning": "Restoring files can overwrite edits you made since this prompt.",
     "restored": "{count, plural, one {Restored # file.} other {Restored # files.}}",
-    "untitled": "Untitled prompt"
+    "untitled": "Untitled prompt",
+    "previewLoading": "Checking which files can be restored…",
+    "filesToRestore": "{count, plural, one {# file will be restored} other {# files will be restored}}",
+    "fileAction": "{status, select, added {Re-create} modified {Restore} deleted {Delete} other {Change}}",
+    "filesToSkip": "{count, plural, one {# file can't be restored from here} other {# files can't be restored from here}}",
+    "filesToSkipBody": "{count, plural, one {It stays as it is. You may be able to restore it with /rewind on the computer running the session.} other {They stay as they are. You may be able to restore them with /rewind on the computer running the session.}}",
+    "filesRefused": "None of the files can be restored from here. Try /rewind on the computer running the session.",
+    "filesUnchanged": "The files are already as they were, so there is nothing to restore.",
+    "skipReason": "{reason, select, outside_workspace {Outside the session's folder} other_checkout {In another worktree or repository} protected {Protected settings or credentials} denied {Blocked by the session's permission rules} not_regular {A link or special file} other {Can't be restored from here}}",
+    "restoredSome": "{count, plural, one {Restored # file.} other {Restored # files.}} {skipped, plural, one {# file was left as it is.} other {# files were left as they are.}}",
+    "switchedSome": "Switched timelines. {skipped, plural, one {# file was left as it is.} other {# files were left as they are.}}"
   },
   "changes": {
     "open": "Changes",

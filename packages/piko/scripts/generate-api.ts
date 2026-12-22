@@ -51,6 +51,7 @@ export const ROUTES = [
     'background',
     'branch',
     'checkpoints',
+    'checkpoints/{checkpointId}/files',
     'claude-code/accounts',
     'clear',
     'commands',

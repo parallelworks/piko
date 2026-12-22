@@ -842,7 +842,17 @@
     "code_and_conversationBody": "恢复文件，并删除这条提示词及之后的所有消息。",
     "warning": "恢复文件可能会覆盖你在发送这条提示词后所做的修改。",
     "restored": "{count, plural, other {已恢复 # 个文件。}}",
-    "untitled": "无标题提示词"
+    "untitled": "无标题提示词",
+    "previewLoading": "正在检查可以恢复哪些文件…",
+    "filesToRestore": "{count, plural, other {将恢复 # 个文件}}",
+    "fileAction": "{status, select, added {重新创建} modified {恢复} deleted {删除} other {更改}}",
+    "filesToSkip": "{count, plural, other {有 # 个文件无法从这里恢复}}",
+    "filesToSkipBody": "{count, plural, other {这些文件将保持现状。在运行该会话的电脑上执行 /rewind 或许可以恢复它们。}}",
+    "filesRefused": "所有文件都无法从这里恢复。请尝试在运行该会话的电脑上执行 /rewind。",
+    "filesUnchanged": "文件已经是之前的状态，无需恢复。",
+    "skipReason": "{reason, select, outside_workspace {在会话文件夹之外} other_checkout {在其他工作树或仓库中} protected {受保护的设置或凭据} denied {被会话的权限规则阻止} not_regular {链接或特殊文件} other {无法从这里恢复}}",
+    "restoredSome": "{count, plural, other {已恢复 # 个文件。}}{skipped, plural, other {# 个文件保持现状。}}",
+    "switchedSome": "已切换时间线。{skipped, plural, other {# 个文件保持现状。}}"
   },
   "changes": {
     "open": "更改",

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -482,7 +483,13 @@ func checkpointStates(checkpoints []sessionCheckpoint, start int) map[string]che
 	return states
 }
 
-type checkpointRestore func(dir string, current []sessionCheckpoint, states map[string]checkpointFile) (int, error)
+// restoredFiles is what a restore did; the files it skipped stay as they are.
+type restoredFiles struct {
+	count   int
+	skipped map[string]bool
+}
+
+type checkpointRestore func(dir string, current []sessionCheckpoint, states map[string]checkpointFile) (restoredFiles, error)
 
 func restoreCheckpointFiles(dir string, states map[string]checkpointFile) (int, error) {
 	restored := 0
@@ -541,31 +548,33 @@ func (s *checkpointStore) lastRetainedOrder() int {
 }
 
 func (s *checkpointStore) rewind(id string, mode serverapi.RewindMode, messages []parallelworks.ChatMessage) ([]parallelworks.ChatMessage, []SessionSkillActivation, string, int, error) {
-	return s.rewindWith(id, mode, messages, func(dir string, _ []sessionCheckpoint, states map[string]checkpointFile) (int, error) {
-		return restoreCheckpointFiles(dir, states)
+	messages, activations, prompt, restored, err := s.rewindWith(id, mode, messages, func(dir string, _ []sessionCheckpoint, states map[string]checkpointFile) (restoredFiles, error) {
+		count, err := restoreCheckpointFiles(dir, states)
+		return restoredFiles{count: count}, err
 	})
+	return messages, activations, prompt, restored.count, err
 }
 
-func (s *checkpointStore) rewindWith(id string, mode serverapi.RewindMode, messages []parallelworks.ChatMessage, restore checkpointRestore) ([]parallelworks.ChatMessage, []SessionSkillActivation, string, int, error) {
+func (s *checkpointStore) rewindWith(id string, mode serverapi.RewindMode, messages []parallelworks.ChatMessage, restore checkpointRestore) ([]parallelworks.ChatMessage, []SessionSkillActivation, string, restoredFiles, error) {
 	if s == nil {
-		return nil, nil, "", 0, errors.New("this session has no checkpoints")
+		return nil, nil, "", restoredFiles{}, errors.New("this session has no checkpoints")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// A rewind acts on the index and blobs, so only in a tree a writer would accept.
 	dir, err := s.dir()
 	if err != nil {
-		return nil, nil, "", 0, err
+		return nil, nil, "", restoredFiles{}, err
 	}
 	checkpoints, idx, err := s.selected(id)
 	if err != nil {
-		return nil, nil, "", 0, err
+		return nil, nil, "", restoredFiles{}, err
 	}
 	cp := checkpoints[idx]
 	conversation := mode == serverapi.RewindConversation || mode == serverapi.RewindCodeAndConversation
 	start := cp.turnStart(messages)
 	if conversation && start < 0 {
-		return nil, nil, "", 0, errors.New("checkpoint conversation is no longer available")
+		return nil, nil, "", restoredFiles{}, errors.New("checkpoint conversation is no longer available")
 	}
 	var targets map[string]checkpointFile
 	if mode == serverapi.RewindCode || mode == serverapi.RewindCodeAndConversation {
@@ -580,14 +589,50 @@ func (s *checkpointStore) rewindWith(id string, mode serverapi.RewindMode, messa
 		checkpoints = checkpoints[:idx]
 	} else {
 		for i := idx; i < len(checkpoints); i++ {
-			checkpoints[i].Files = map[string]checkpointFile{}
-			checkpoints[i].After = nil
+			checkpoints[i].Files = onlySkipped(checkpoints[i].Files, restored.skipped)
+			checkpoints[i].After = onlySkipped(checkpoints[i].After, restored.skipped)
 		}
 	}
 	if err := saveCheckpointsIn(dir, checkpoints); err != nil {
 		return nil, nil, "", restored, err
 	}
 	return messages, append([]SessionSkillActivation(nil), cp.Activations...), cp.Prompt, restored, nil
+}
+
+// onlySkipped keeps the record of the files a restore left alone, which can still be restored from it.
+func onlySkipped(files map[string]checkpointFile, skipped map[string]bool) map[string]checkpointFile {
+	kept := map[string]checkpointFile{}
+	for path, state := range files {
+		if skipped[path] {
+			kept[path] = state
+		}
+	}
+	return kept
+}
+
+// restoreStates is how each file a rewind to id would restore was, and the folder holding their blobs.
+func (s *checkpointStore) restoreStates(id string) (map[string]checkpointFile, string, error) {
+	if s == nil {
+		return nil, "", errors.New("this session has no checkpoints")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dir, err := s.dirPath()
+	if err != nil {
+		return nil, "", err
+	}
+	if strings.HasPrefix(id, timelinePrefix) {
+		t, src, err := readTimeline(dir, id)
+		if err != nil {
+			return nil, "", err
+		}
+		return t.Files, filepath.Join(src, "blobs"), nil
+	}
+	checkpoints, idx, err := s.selected(id)
+	if err != nil {
+		return nil, "", err
+	}
+	return checkpointStates(checkpoints, idx), filepath.Join(dir, "blobs"), nil
 }
 
 // keepCheckpointsBefore drops a session's checkpoints of turns begun at or after asOf, for a copy that ends before them.
