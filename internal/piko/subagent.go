@@ -321,6 +321,20 @@ func (a *Agent) takePendingSubagentResults() []subagentOutcome {
 // moment a child's words reached the main conversation.
 func (a *Agent) deliverPendingSubagentResults() int {
 	pending := a.takePendingSubagentResults()
+	a.handOver(a.subagentHandovers(pending))
+	return len(pending)
+}
+
+// subagentHandovers are the notices of queued background completions, each with the event that shows it on the transcript once it joins the conversation.
+func (a *Agent) subagentHandovers(pending []subagentOutcome) []handover {
+	handovers := make([]handover, 0, len(pending))
+	notice := func(content string, event *AgentStreamEvent) {
+		h := handover{message: parallelworks.ChatMessage{Role: "user", Content: content}}
+		if event != nil {
+			h.joined = func() { a.emitSubagent(*event) }
+		}
+		handovers = append(handovers, h)
+	}
 	for _, r := range pending {
 		// The description is spawner-chosen; a nested (depth >= 2) spawner is a
 		// subagent, so it is untrusted — neutralize it before it lands inside a
@@ -328,13 +342,12 @@ func (a *Agent) deliverPendingSubagentResults() int {
 		// another completion block in the root conversation.
 		desc := sanitizeNoticeField(r.description)
 		if r.shellStopped {
-			a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: fmt.Sprintf("[Background command %s (%s) was stopped by the user]\n(use BashOutput with bash_id %s to read its output)", r.id, desc, r.id)})
+			notice(fmt.Sprintf("[Background command %s (%s) was stopped by the user]\n(use BashOutput with bash_id %s to read its output)", r.id, desc, r.id), nil)
 			continue
 		}
 		if r.monitorBatch != nil || r.monitorEnd != "" {
 			content := monitorNotice(r, desc)
-			a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: content})
-			a.emitSubagent(AgentStreamEvent{Type: "subagent_delivered", ID: r.id, Notice: content})
+			notice(content, &AgentStreamEvent{Type: "subagent_delivered", ID: r.id, Notice: content})
 			continue
 		}
 		if r.shellExit != nil {
@@ -342,19 +355,18 @@ func (a *Agent) deliverPendingSubagentResults() int {
 			if r.sandboxHint != "" {
 				content += "\n(" + r.sandboxHint + ")"
 			}
-			a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: content})
-			a.emitSubagent(AgentStreamEvent{Type: "subagent_delivered", ID: r.id, Result: fmt.Sprintf("exited with code %d", *r.shellExit), Notice: content})
+			notice(content, &AgentStreamEvent{Type: "subagent_delivered", ID: r.id, Result: fmt.Sprintf("exited with code %d", *r.shellExit), Notice: content})
 			continue
 		}
 		if r.detached {
 			// Untrusted tool output in a user-role message: escape its notice and tag imitations as a child's report's are.
-			a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: fmt.Sprintf(detachedResultPrefix+"%s (%s), which kept running after the user's message]\n%s", r.id, desc, scanSubagentReport(r.content))})
+			notice(fmt.Sprintf(detachedResultPrefix+"%s (%s), which kept running after the user's message]\n%s", r.id, desc, scanSubagentReport(r.content)), nil)
 			continue
 		}
 		if errors.Is(r.err, context.Canceled) {
 			// The user stopped this child and the TUI drew the stop then; tell only
 			// the model, so it doesn't wait for a result that never comes.
-			a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: fmt.Sprintf("[Background subagent %s (%s) was interrupted by the user and returned no result]\n(pass %s as task_id to resume it)", r.id, desc, r.id)})
+			notice(fmt.Sprintf("[Background subagent %s (%s) was interrupted by the user and returned no result]\n(pass %s as task_id to resume it)", r.id, desc, r.id), nil)
 			continue
 		}
 		body := r.content
@@ -377,10 +389,9 @@ func (a *Agent) deliverPendingSubagentResults() int {
 		if r.interim {
 			content = fmt.Sprintf("[Message from subagent %s (%s) — it is still working]\n%s\n(pass %s as task_id to send it direction)", r.id, desc, body, r.id)
 		}
-		a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: content})
-		a.emitSubagent(AgentStreamEvent{Type: "subagent_delivered", ID: r.id, Result: previewLine(body), Content: body, Notice: content})
+		notice(content, &AgentStreamEvent{Type: "subagent_delivered", ID: r.id, Result: previewLine(body), Content: body, Notice: content})
 	}
-	return len(pending)
+	return handovers
 }
 
 // sanitizeNoticeField neutralizes a subagent-authored label before it is
@@ -1502,16 +1513,18 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 	if req.Model != "" {
 		model = req.Model
 	}
+	model, err := replaceAntigravityOldDefault(ctx, a.currentClient(), model)
+	if err != nil {
+		return "", err
+	}
 	effort := serverapi.ModelEffort(req.Effort, a.effortsFor(model))
 	childOnly, childDeny, err := childToolScope(a.onlyTools, a.denyTools, def.Tools, def.Disallowed)
 	if err != nil {
 		return "", fmt.Errorf("subagent_type %q is unusable from this agent: %w", req.Type, err)
 	}
 	inlineMCP, mcpSkipNote := resolveAgentMCPServers(root.hasMCPServer, def.MCPServers)
-	if runsOnClaudeCode(model) {
-		if err := requireClaudeCode(ctx, a.currentClient()); err != nil {
-			return "", err
-		}
+	if err := requireOfferedModel(ctx, a.currentClient(), model); err != nil {
+		return "", err
 	}
 
 	// Nested (inline) spawns ride the parent's slot: the parent blocks for the
@@ -1631,6 +1644,11 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 		if childSessionId != "" {
 			child.ensureSessionHeader()
 			_ = AppendMessagesBulk(childSessionId, history)
+			spawner := req.rootSessionId
+			if a.parentRoot != nil {
+				spawner = a.SessionId()
+			}
+			copyRefusedImages(spawner, childSessionId)
 		}
 	}
 
@@ -1792,6 +1810,9 @@ func (a *Agent) rehydrateSubagents(ctx context.Context, waits ...handedOffTaskWa
 			if m := a.SubagentModel(); m != "" && hdr.AgentType != "fork" {
 				model = m
 			}
+		}
+		if started, err := replaceAntigravityOldDefault(ctx, a.currentClient(), model); err == nil {
+			model = started
 		}
 		revivedOnly, revivedDeny, scopeErr := childToolScope(a.onlyTools, a.denyTools, def.Tools, def.Disallowed)
 		if scopeErr != nil {
@@ -2029,7 +2050,8 @@ func (a *Agent) shareModelMetadata(child *Agent) {
 	// Metadata for a local provider cannot resolve another provider's model.
 	parentModel, childModel := a.Model(), child.Model()
 	if inference.IsModel(parentModel) && !inference.IsModel(childModel) ||
-		runsOnClaudeCode(parentModel) && !runsOnClaudeCode(childModel) {
+		runsOnClaudeCode(parentModel) && !runsOnClaudeCode(childModel) ||
+		runsOnAntigravity(parentModel) && !runsOnAntigravity(childModel) {
 		return
 	}
 	a.modelMetadataMu.RLock()
@@ -2447,6 +2469,7 @@ func (a *Agent) ClearSubagents(ctx context.Context) {
 		for _, child := range children {
 			child.WaitForTurnTimeout(subagentReapWait)
 			_ = child.closeOwnMCP()
+			child.closeAntigravity()
 		}
 		for _, wt := range worktrees {
 			removeSubagentWorktreeIfClean(cleanupCtx, workspace, wt, a.unacceptedRepositoryChange)

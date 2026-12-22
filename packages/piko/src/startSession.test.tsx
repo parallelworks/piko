@@ -692,6 +692,7 @@ describe('startControls', () => {
 const claude = machine({ claudeInstalled: true, claudeCodeAllowed: true })
 const hostModels = '/api/code/machines/m1/claude-code/models'
 const hostAccounts = '/api/code/machines/m1/claude-code/accounts'
+const agyModels = '/api/code/machines/m1/antigravity/models'
 
 describe('useStartModel', () => {
   const gpt = { id: 'org:openai/gpt-5', name: 'GPT 5' }
@@ -701,18 +702,22 @@ describe('useStartModel', () => {
     props: Partial<Parameters<typeof useStartModel>[1]> & {
       claudeModels?: { id: string }[]
       accounts?: { name: string }[] | null
+      antigravityModels?: { id: string }[]
     } = {}
   ) {
-    const { claudeModels, accounts, ...rest } = props
+    const { claudeModels, accounts, antigravityModels, ...rest } = props
     const remember = vi.fn()
+    const lists: Record<string, unknown[] | null | undefined> = {
+      [hostModels]: claudeModels,
+      [hostAccounts]: accounts,
+      [agyModels]: antigravityModels,
+    }
     const fake = fakeApi(call => {
-      if (call.path === hostModels) {
-        return claudeModels ? { body: claudeModels } : new Promise(() => {})
+      if (!(call.path in lists)) {
+        return { status: 404 }
       }
-      if (call.path === hostAccounts) {
-        return accounts ? { body: accounts } : new Promise(() => {})
-      }
-      return { status: 404 }
+      const list = lists[call.path]
+      return list ? { body: list } : new Promise(() => {})
     })
     const api = createPwCodeApi(fake.client)
     const hook = renderHook(
@@ -746,6 +751,29 @@ describe('useStartModel', () => {
     })
     expect(result.current.model).toBe(gpt.id)
     expect(result.current.allocation).toBe('research')
+  })
+
+  it('picks a model and account together and keeps the allocation for the next org model', () => {
+    const { result, remember } = renderModel({
+      machine: claude,
+      last: { model: gpt.id, allocation: 'research' },
+    })
+    act(() => result.current.switchAccount('claude-code/opus', 'work'))
+    expect(result.current).toMatchObject({
+      model: 'claude-code/opus',
+      account: 'work',
+      pickedAccount: 'work',
+      allocation: null,
+    })
+    act(() => result.current.switchAccount('carol:openai/gpt'))
+    expect(result.current).toMatchObject({
+      model: 'carol:openai/gpt',
+      account: 'work',
+      allocation: null,
+    })
+    act(() => result.current.switchAccount(gpt.id))
+    expect(result.current.allocation).toBe('research')
+    expect(remember).toHaveBeenCalledExactlyOnceWith('work')
   })
 
   it('gives way when the platform no longer offers it', () => {
@@ -805,6 +833,35 @@ describe('useStartModel', () => {
 
     it('gives way where Claude Code cannot run', () => {
       const { result, calls } = renderModel({ last })
+      expect(result.current.model).toBe(glm.id)
+      expect(calls).toEqual([])
+    })
+  })
+
+  describe('an Antigravity model', () => {
+    const last = { model: 'acp/antigravity/gemini-4-neon' }
+
+    it('applies while the machine lists it', async () => {
+      const { result, calls } = renderModel({
+        last,
+        antigravityModels: [{ id: last.model }],
+      })
+      expect(result.current.model).toBe(last.model)
+      await waitFor(() => expect(calls.map(c => c.path)).toEqual([agyModels]))
+      expect(result.current.model).toBe(last.model)
+    })
+
+    it('gives way on a machine whose Antigravity CLI lists it not', async () => {
+      const { result } = renderModel({ last, antigravityModels: [] })
+      await waitFor(() => expect(result.current.model).toBe(glm.id))
+    })
+
+    it('gives way for a new sandbox, which has no Antigravity CLI', () => {
+      const { result, calls } = renderModel({
+        machine: undefined,
+        target: startTarget({}, { cluster: 'kind-dev', namespace: 'ml' }),
+        last,
+      })
       expect(result.current.model).toBe(glm.id)
       expect(calls).toEqual([])
     })
@@ -892,6 +949,7 @@ describe('useStartModel', () => {
     const { result, rerender } = renderModel({
       machine: undefined,
       target: startTarget({ pending: workspace }),
+      platform: { models: [gpt], model: gpt.id, allocation: null },
     })
     act(() => result.current.pickAllocation('research'))
     rerender({
@@ -1138,6 +1196,19 @@ describe('useStartSession', () => {
     const { result, posts } = renderStart({ mode: 'plan' })
     await act(() => result.current.start('review the changes'))
     expect(posts()[0]?.body).toMatchObject({ permissionMode: 'read-only' })
+  })
+
+  it('omits an org allocation when starting on a personal provider', async () => {
+    const { result, posts } = renderStart({
+      model: 'carol:openai/gpt',
+      allocation: 'research',
+    })
+    await act(() => result.current.start(''))
+    expect(posts()[0]?.body).toEqual({
+      workspace: '/home/carol/core',
+      model: 'carol:openai/gpt',
+      permissionMode: 'accept-edits',
+    })
   })
 
   it('bills no allocation to a Claude model, and names the account only where Claude Code is allowed', async () => {

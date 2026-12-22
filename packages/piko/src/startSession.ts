@@ -23,7 +23,12 @@ import {
   splitMachines,
 } from './machine'
 import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
-import { canRunModel, isClaudeModel, runsClaude } from './models'
+import {
+  canRunModel,
+  isAntigravityModel,
+  isClaudeModel,
+  runsClaude,
+} from './models'
 import { startWireMode, wirePermissionModes } from './permissions'
 import { type PwCodeSandboxTarget, sandboxTargetKey } from './sandboxes'
 import {
@@ -341,6 +346,7 @@ type StartApi = Pick<
   PwCodeApi,
   | 'useClaudeModels'
   | 'useClaudeAccountNames'
+  | 'useAntigravityModels'
   | 'createSession'
   | 'sendMessage'
   | 'runSlashAction'
@@ -379,7 +385,7 @@ function useRememberedAccount(
 
 // A chat handed off carries on with the model it was talking to.
 function useRememberedModel(
-  api: Pick<StartApi, 'useClaudeModels'>,
+  api: Pick<StartApi, 'useClaudeModels' | 'useAntigravityModels'>,
   machine: ClaudeMachine | undefined,
   account: string | undefined,
   last: PwCodeLastModel,
@@ -394,13 +400,28 @@ function useRememberedModel(
     account,
     claudeReady && !handedOff && isClaudeModel(last.model)
   )
+  const antigravity = api.useAntigravityModels(
+    machine?.id ?? '',
+    !handedOff && isAntigravityModel(last.model)
+  )
+  // A platform that predates the route answers not_found; the machine runs none it can check. A new sandbox, which has no machine yet, runs none.
+  const antigravityModels =
+    !machine || antigravity.error?.code === 'not_found'
+      ? []
+      : (antigravity.data ?? undefined)
   const runs = canRunModel(
     last.model,
     claudeReady,
     platformModels,
-    claudeModels.data ?? undefined
+    claudeModels.data ?? undefined,
+    antigravityModels
   )
   return runs && !handedOff ? last : null
+}
+
+// Without an explicit model, an allocation can select the machine's platform default.
+function takesAllocation(model: string | null | undefined) {
+  return !model || billsAllocation(model)
 }
 
 /** The model, allocation and Claude Code account a session starts on. */
@@ -410,6 +431,7 @@ export interface PwCodeStartModel {
   account: string | undefined
   /** The account picked on this visit, rather than one remembered. */
   pickedAccount: string | undefined
+  switchAccount: (model: string, claudeAccount?: string) => void
   pickModel: (model: string) => void
   pickAllocation: (allocation: string) => void
   /** Picks the account and remembers it for the machine. */
@@ -436,7 +458,10 @@ export function startTarget(
  *  it, else on the host's selected one, and on the account saved for the
  *  machine where the machine still lists it. */
 export function useStartModel(
-  api: Pick<StartApi, 'useClaudeModels' | 'useClaudeAccountNames'>,
+  api: Pick<
+    StartApi,
+    'useClaudeModels' | 'useClaudeAccountNames' | 'useAntigravityModels'
+  >,
   {
     machine,
     target = machine?.id,
@@ -488,19 +513,25 @@ export function useStartModel(
     model?: string
     allocation?: string
     account?: string
-  }) => setPicked({ ...choice, ...change, target })
+  }) => {
+    setPicked({ ...choice, ...change, target })
+    if (change.account !== undefined) {
+      accountPreference.remember(change.account)
+    }
+  }
+  const model = choice?.model ?? lastModel?.model ?? platform.model
   return {
-    model: choice?.model ?? lastModel?.model ?? platform.model,
-    allocation:
-      choice?.allocation ?? lastModel?.allocation ?? platform.allocation,
+    model,
+    allocation: takesAllocation(model)
+      ? (choice?.allocation ?? lastModel?.allocation ?? platform.allocation)
+      : null,
     account,
     pickedAccount: choice?.account,
+    switchAccount: (model, account) =>
+      pick(account === undefined ? { model } : { model, account }),
     pickModel: model => pick({ model }),
     pickAllocation: allocation => pick({ allocation }),
-    pickAccount: next => {
-      pick({ account: next })
-      accountPreference.remember(next)
-    },
+    pickAccount: account => pick({ account }),
   }
 }
 

@@ -15,6 +15,7 @@ import (
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/atomicfile"
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/gitrepo"
 	"github.com/parallelworks/piko/owngit"
 	"github.com/rs/zerolog"
 )
@@ -173,11 +174,11 @@ func gitProgramDefaults() string {
 }
 
 // userProgramSetting reports a setting gitProgramDefaults sets back, which the user's own config gets to set again.
-func userProgramSetting(s gitConfigSetting) bool {
-	sub := strings.ToLower(s.subsection)
-	switch s.section + "." + s.name {
+func userProgramSetting(s gitrepo.ConfigSetting) bool {
+	sub := strings.ToLower(s.Subsection)
+	switch s.Section + "." + s.Name {
 	case "core.editor", "core.sshcommand", "core.askpass", "sequence.editor":
-		return !s.hasSubsection
+		return !s.HasSubsection
 	case "gpg.program":
 		return true
 	case "gpg.defaultkeycommand":
@@ -217,23 +218,23 @@ func (w gitSwitchOffWriter) write(prefix, content string) (string, error) {
 
 // userPrograms copies the program settings of the user's config file at path, as gitProgramDefaults lists them, in order, with what its includes give: an include read in place, and a conditional one kept around a copy of its own, so git still decides it for each repository.
 func (w gitSwitchOffWriter) userPrograms(path string, depth int) (string, error) {
-	text, ok := readFileCapped(path, maxGitConfigBytes)
+	text, ok := readFileCapped(path, gitrepo.MaxConfigBytes)
 	if !ok || depth > maxGitIncludeDepth {
 		return "", nil
 	}
 	var b strings.Builder
-	for _, s := range parseGitConfigSettings(text) {
+	for _, s := range gitrepo.ConfigSettings(text) {
 		switch {
 		case userProgramSetting(s):
-			writeGitSetting(&b, s.section, s.subsection, s.name, s.value)
-		case s.section == "include" && s.name == "path" && !s.hasSubsection:
-			included, err := w.userPrograms(IncludePath(s.value, path), depth+1)
+			writeGitSetting(&b, s.Section, s.Subsection, s.Name, s.Value)
+		case s.Section == "include" && s.Name == "path" && !s.HasSubsection:
+			included, err := w.userPrograms(IncludePath(s.Value, path), depth+1)
 			if err != nil {
 				return "", err
 			}
 			b.WriteString(included)
-		case s.section == "includeif" && s.name == "path" && s.hasSubsection:
-			included, err := w.userPrograms(IncludePath(s.value, path), depth+1)
+		case s.Section == "includeif" && s.Name == "path" && s.HasSubsection:
+			included, err := w.userPrograms(IncludePath(s.Value, path), depth+1)
 			if err != nil {
 				return "", err
 			}
@@ -244,7 +245,7 @@ func (w gitSwitchOffWriter) userPrograms(path string, depth int) (string, error)
 			if err != nil {
 				return "", err
 			}
-			writeGitSetting(&b, "includeIf", gitIncludeCondition(s.subsection, path), "path", copied)
+			writeGitSetting(&b, "includeIf", gitIncludeCondition(s.Subsection, path), "path", copied)
 		}
 	}
 	return b.String(), nil

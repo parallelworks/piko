@@ -67,6 +67,8 @@ describe('usePwCodeChatStrings', () => {
     expect(s.find.count(2, 1200)).toBe('2 de 1200')
     expect(s.input.stopGenerating).toBe('Detener generación (Escape)')
     expect(s.sidebar.manageProviders).toBe('Gestionar proveedores')
+    expect(s.queue.sendNow).toBe('Enviar ahora')
+    expect(s.queue.sendingNow).toBe('Enviando…')
   })
 
   it("fills the chat config's sections, leaving the rest to its defaults", () => {

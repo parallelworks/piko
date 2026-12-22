@@ -315,6 +315,8 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 
 	huma.Get(api, "/v1/sessions/{id}/workspace-file", s.workspaceFilePreview)
 
+	huma.Get(api, "/v1/sessions/{id}/file", s.sessionFile)
+
 	huma.Get(api, "/v1/sessions/{id}/subagents", func(ctx context.Context, input *sessionIdPath) (*subagentsOutput, error) {
 		ls, err := s.liveOnly(input.Id)
 		if err != nil {
@@ -417,18 +419,25 @@ func (ls *liveSession) applySettings(ctx context.Context, p serverapi.SessionSet
 			return err
 		}
 	}
-	model := agent.nextModel()
+	current := agent.nextModel()
+	model := current
 	if p.Model != nil {
 		model = *p.Model
 	}
-	if runsOnClaudeCode(model) || p.SubagentModel != nil && runsOnClaudeCode(*p.SubagentModel) {
-		if err := requireClaudeCode(ctx, agent.currentClient()); err != nil {
+	if err := requireModelChange(ctx, agent.currentClient(), current, model); err != nil {
+		return err
+	}
+	if p.SubagentModel != nil {
+		if err := requireModelChange(ctx, agent.currentClient(), agent.SubagentModel(), *p.SubagentModel); err != nil {
 			return err
 		}
 	}
-	if runsOnClaudeCode(model) {
-		if p.Allocation != nil && *p.Allocation != "" {
+	if p.Allocation != nil && *p.Allocation != "" {
+		if runsOnClaudeCode(model) {
 			return claudeUnsupported("allocations")
+		}
+		if runsOnAntigravity(model) {
+			return antigravityUnsupported("allocations")
 		}
 	}
 	if remote && p.RemoteControl != nil {

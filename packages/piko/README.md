@@ -15,7 +15,7 @@ reader's language, with its own components.
 
 <!-- x-release-please-start-version -->
 ```bash
-pnpm add @parallelworks/piko@0.12.0 @parallelworks/ui @parallelworks/problem react openapi-fetch swr use-intl
+pnpm add @parallelworks/piko@0.13.0 @parallelworks/ui @parallelworks/problem react openapi-fetch swr use-intl
 ```
 <!-- x-release-please-end -->
 
@@ -250,6 +250,19 @@ showing a toast, wording an error. Types are exported beside each.
   (`steerMayHaveLanded`), and which running tool calls carry the offer to
   move a turn's commands to the background (`offersBackground`,
   `BACKGROUND_TOOL`).
+- For inline `/model`, `/effort`, `/allocation` and `/skills` arguments, call
+  `completeCommand(draft, { commands, picker, settings, allocations, skills })`
+  with the caret at the end. Pass the screen's `commands`, `useModelPicker`,
+  `useSessionSettings`, `useModelAllocations` and the skills API's
+  `useSessionSkills` results as available. Only a local host that can change
+  standing grants sets `skills.allowTrust` to offer `trust` and `untrust`.
+  `undefined` leaves the palette alone. Otherwise show `matches` (including
+  `current` and `description`) and `loading`; call `picker.opened()` when
+  `command` is `model`. Pass `accept('Tab' | 'Enter', movedTo)` a match's
+  `name` only after navigation. Replace the draft with its `text` for `fill`
+  (including a skill verb awaiting a name), send it for `submit`, or do
+  nothing for `undefined`. Reset navigation on edits; Escape hides choices
+  until the draft changes.
 - What a session's header offers: picking the session up in a terminal
   (`terminalHandoffPanel`, `handoffCommandParts`), the line a turn shows while
   it waits for a usage limit (`useUsageLimitWait`), the worktree the session
@@ -379,8 +392,12 @@ showing a toast, wording an error. Types are exported beside each.
   how each renders is the host's to decide.
 - The models a session can run (`isClaudeModel`, `runsClaude`,
   `canRunModel`, `modelLabel`), and the model picker: the platform's models
-  by provider and the machine's Claude ones (`useModelPicker`, `modelGroups`,
-  `platformModelStatus`, `providerIssueOf`, `useModelCatalog`). For a host
+  by provider and the machine's Claude and Antigravity ones (`useModelPicker`, `modelGroups`,
+  `platformModelStatus`, `providerIssueOf`, `useModelCatalog`). For `/model`
+  alone, `picker.completeCommand(draft)` gives the same `matches`, `loading`
+  and `submitTyped` (Enter sends the draft unless the reader moved to a
+  match). Pass `toolsDisabled` for chat-only sessions so their
+  suggestions can include models that don't support tools. For a host
   with no chat of its own to take them from, `usePlatformDefaults` gives the
   platform model and allocation a chat would select.
 - The allocations a model bills (`useModelAllocations`, `billsAllocation`),

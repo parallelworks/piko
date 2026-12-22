@@ -87,7 +87,8 @@ const (
 	// maxQueuedMessages caps steering messages waiting on a busy session. Far
 	// past anything a person types; it exists so a looping client cannot grow
 	// the queue, and the session's own memory, without bound.
-	maxQueuedMessages = 64
+	maxQueuedMessages   = 64
+	maxWithdrawnNoteIds = 64
 )
 
 // appServer hosts live agent sessions and serves them to any number of
@@ -136,7 +137,8 @@ type appServer struct {
 	handingOver atomic.Bool
 	// handoffRefused is the binary a successor failed to start from; the
 	// handoff waits for the next update rather than retrying it.
-	handoffRefused refusedBuild
+	handoffRefused    refusedBuild
+	successorRequests chan *successorRequest
 	// peerRows caches each other daemon's listing, so a burst of list
 	// refreshes reads it once.
 	peerRows peerRowCache
@@ -289,6 +291,8 @@ func newAppServerWithPullRequestLookup(ctx context.Context, client *parallelwork
 		clearedTo: map[string]*liveSession{},
 		creating:  map[string]chan struct{}{},
 		unloaded:  map[string]unloadedSession{},
+
+		successorRequests: make(chan *successorRequest),
 	}
 	s.lastActivity = time.Now().UnixNano()
 	s.refreshRemotePolicy()
@@ -315,6 +319,14 @@ func newAppServerWithPullRequestLookup(ctx context.Context, client *parallelwork
 // Security.framework call (all TLS dies), and a replaced executable means it
 // runs stale code. Clients read it from /v1/status and replace the daemon.
 func (s *appServer) daemonHealth() string {
+	health := s.executableHealth()
+	if health != serverapi.HealthExecutableDeleted && !s.handingOver.Load() && loginSessionEnded() {
+		return serverapi.HealthLoginSessionEnded
+	}
+	return health
+}
+
+func (s *appServer) executableHealth() string {
 	if s.execPath == "" || s.execInfo == nil {
 		return ""
 	}
@@ -385,6 +397,8 @@ type liveSession struct {
 	// the owner has not trusted, left unloaded under the daemon's non-TTY
 	// stance; clients print the notice from it.
 	untrustedDefs bool
+
+	loginSessionWarned atomic.Bool
 
 	taskControls  sync.RWMutex // Acknowledged stops and direction must precede the handoff snapshot.
 	mu            sync.Mutex
@@ -475,7 +489,8 @@ type liveSession struct {
 	// clients prompting one child get a conflict instead of interleaved turns.
 	childTurns map[string]bool
 	// childReplies is reply for each subagent answering a turn the user prompted on it.
-	childReplies map[string]streamedReply
+	childReplies     map[string]streamedReply
+	withdrawnNoteIds map[string][]string
 	// lastUserMessageAt is when the newest user_message was numbered; the subagents started since belong to its turn.
 	lastUserMessageAt time.Time
 }
@@ -692,22 +707,29 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		model = mainDef.Model
 	}
 	if model == "" {
-		if req.Backend == backendClaudeCode {
-			model = claudeModelPreference(cfgSettings)
-		} else {
-			model = nativeModelPreference(cfgSettings)
-		}
+		model = modelPreference(req.Backend, cfgSettings)
 	}
 	// A session saved on Claude Code's default keeps it until its next turn names the model; anything else starting on it starts on the model it recommends.
 	recommend := model == claudeCodeDefaultModel && (resumeSession == nil || resumeSession.Model != claudeCodeDefaultModel)
 	if model == "" && req.Backend == backendClaudeCode {
 		model, recommend = claudeCodeDefaultModel, true
 	}
-	if req.Backend == backendNative && runsOnClaudeCode(model) {
+	if req.Backend == backendACP && model == "" {
+		model, err = antigravityStartModel(s.ctx, s.sdkClient())
+	} else {
+		model, err = replaceAntigravityOldDefault(s.ctx, s.sdkClient(), model)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if req.Backend == backendNative && runsExternally(model) {
 		return nil, invalid(problems.ModelInvalid, "select a platform model for the native backend")
 	}
 	if req.Backend == backendClaudeCode && !runsOnClaudeCode(model) {
 		return nil, invalid(problems.ModelInvalid, "select a Claude Code model for the Claude Code backend")
+	}
+	if req.Backend == backendACP && !runsOnAntigravity(model) {
+		return nil, invalid(problems.ModelInvalid, "select an Antigravity model for the acp backend")
 	}
 	if model == "" {
 		return nil, invalid(problems.ModelInvalid, "model is required: pass one or set a default with the interactive TUI")
@@ -737,7 +759,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 			}
 		}
 		if resumeSession == nil {
-			if _, err := claudecode.AccountConfig(req.ClaudeAccount, false); err != nil {
+			if _, err := claudecode.AccountConfig(req.ClaudeAccount); err != nil {
 				return nil, err
 			}
 		}
@@ -749,6 +771,14 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 			if recommended := s.claudeModels.recommendedFor(s.ctx, s.sdkClient(), account); recommended != "" {
 				model = recommended
 			}
+		}
+	} else {
+		recordedModel := ""
+		if resumeSession != nil {
+			recordedModel = resumeSession.Model
+		}
+		if err := requireModelChange(s.ctx, s.sdkClient(), recordedModel, model); err != nil {
+			return nil, err
 		}
 	}
 
@@ -806,7 +836,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	default:
 		allocation = cfgSettings.Allocation
 	}
-	if runsOnClaudeCode(model) && req.Allocation == "" {
+	if runsExternally(model) && req.Allocation == "" {
 		allocation = ""
 	}
 
@@ -867,6 +897,9 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	}
 	if runsOnClaudeCode(model) && allocation != "" {
 		return nil, claudeUnsupported("allocations")
+	}
+	if runsOnAntigravity(model) && allocation != "" {
+		return nil, antigravityUnsupported("allocations")
 	}
 	rules := LoadPermissionRules(ws)
 	if remote {
@@ -1992,6 +2025,7 @@ func (ls *liveSession) clear(ctx context.Context, client string, fresh func() er
 	ls.lastError = ""
 	ls.signedOut = nil
 	ls.timing = turnTiming{}
+	ls.withdrawnNoteIds = nil
 	s.sessions[newId] = ls
 	ls.mu.Unlock()
 	s.mu.Unlock()
@@ -2319,6 +2353,7 @@ func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelCauseF
 		ls.armGoalCheck()
 		return
 	}
+	ls.warnLoginSessionEnded()
 	// Emitted before expansion (which can run skill shell) so watchers show the
 	// message as it was typed, at the moment the turn starts. Auto-wake
 	// continuations have no message and echo nothing.
@@ -3153,8 +3188,9 @@ func (ls *liveSession) subagentDetail(subId string) (serverapi.SubagentDetail, b
 	// duplicate rather than vanishing from both. The approvals and the streaming reply are read with it.
 	ls.mu.Lock()
 	detail := serverapi.SubagentDetail{
-		LastSeq:   ls.seq,
-		Approvals: ls.pendingApprovalsLocked(func(req serverapi.ApprovalRequest) bool { return req.SubagentId == subId }),
+		LastSeq:          ls.seq,
+		WithdrawnNoteIds: slices.Clone(ls.withdrawnNoteIds[subId]),
+		Approvals:        ls.pendingApprovalsLocked(func(req serverapi.ApprovalRequest) bool { return req.SubagentId == subId }),
 	}
 	reply := ls.childReplies[subId]
 	ls.mu.Unlock()
@@ -3245,6 +3281,16 @@ func (ls *liveSession) emitEventLocked(ev serverapi.StreamEvent, touch bool) {
 	}
 	if ev.Type == serverapi.EventUserMessage {
 		ls.lastUserMessageAt = time.Now()
+	}
+	if ev.Type == serverapi.EventUserNoteWithdrawn {
+		if ls.withdrawnNoteIds == nil {
+			ls.withdrawnNoteIds = make(map[string][]string)
+		}
+		ids := ls.withdrawnNoteIds[ev.Id]
+		if len(ids) == maxWithdrawnNoteIds {
+			ids = slices.Delete(ids, 0, 1)
+		}
+		ls.withdrawnNoteIds[ev.Id] = append(ids, ev.NoteId)
 	}
 	if listChangingEvent(ev.Type) {
 		ls.notifyList()

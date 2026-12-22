@@ -22,7 +22,7 @@ func TestAccountProfilesIsolateCredentialsWithoutChangingTheProcess(t *testing.T
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "existing-subscription-token")
 	t.Setenv("ANTHROPIC_API_KEY", "explicit-api-key")
 	for _, name := range []string{"work", "personal", "giraffesyo@pw", "giraffesyo@pw.example", "personal.backup"} {
-		cfg, err := AccountConfig(name, true)
+		cfg, err := CreateAccountConfig(t.Context(), name)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -38,7 +38,7 @@ func TestAccountProfilesIsolateCredentialsWithoutChangingTheProcess(t *testing.T
 	if os.Getenv("CLAUDE_CODE_OAUTH_TOKEN") != "existing-subscription-token" {
 		t.Fatal("profile selection modified the daemon environment")
 	}
-	cfg, err := AccountConfig("default", false)
+	cfg, err := AccountConfig("default")
 	if err != nil || cfg.Env != nil {
 		t.Fatal("default did not preserve the existing login")
 	}
@@ -47,11 +47,11 @@ func TestAccountProfilesIsolateCredentialsWithoutChangingTheProcess(t *testing.T
 		t.Fatalf("accounts=%v %v", names, err)
 	}
 	for _, name := range []string{"../work", "/tmp/work", "a/b", `a\b`, "a/../work", "a b", ".", "..", "work.lock", "a\x00b", "a\nb", strings.Repeat("a", 65)} {
-		if _, err := AccountConfig(name, true); err == nil {
+		if _, err := CreateAccountConfig(t.Context(), name); err == nil {
 			t.Fatalf("accepted account name %q", name)
 		}
 	}
-	if _, err := AccountConfig("missing", false); err == nil {
+	if _, err := AccountConfig("missing"); err == nil {
 		t.Fatal("missing profile silently fell back")
 	}
 }
@@ -66,10 +66,10 @@ func TestAccountsExcludesLockDirectories(t *testing.T) {
 	}
 	require.NoError(t, os.WriteFile(filepath.Join(root, "work.lock", ".claude.json"), nil, 0600))
 	require.NoError(t, os.WriteFile(filepath.Join(root, "file"), nil, 0600))
-	_, err := AccountConfig("new.lock", true)
+	_, err := CreateAccountConfig(t.Context(), "new.lock")
 	require.ErrorIs(t, err, ErrInvalidAccountName)
 	require.NoDirExists(t, filepath.Join(root, "new.lock"))
-	_, err = AccountConfig("work.lock", false)
+	_, err = AccountConfig("work.lock")
 	require.ErrorIs(t, err, ErrInvalidAccountName)
 
 	names, err := Accounts()
@@ -166,7 +166,7 @@ func TestRemoveAccountSignsOutBeforeDeletingTheProfile(t *testing.T) {
 			t.Setenv("PW_CLAUDE_REMOVAL_SCENARIO", scenario)
 			binary := fakeClaudeBinary(t, "^TestAccountRemovalSubprocess$")
 			t.Setenv("PATH", filepath.Dir(binary)+string(os.PathListSeparator)+os.Getenv("PATH"))
-			cfg, err := AccountConfig("work", true)
+			cfg, err := CreateAccountConfig(t.Context(), "work")
 			require.NoError(t, err)
 			dir := strings.TrimPrefix(cfg.Env[len(cfg.Env)-1], "CLAUDE_CONFIG_DIR=")
 

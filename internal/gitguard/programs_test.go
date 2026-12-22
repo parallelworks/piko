@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/gitrepo"
 )
 
 // Reading a nested repository's config asks only about a setting git runs a program from, not the ordinary ones a write is still asked about.
@@ -87,38 +88,6 @@ func TestNamesGitProgram(t *testing.T) {
 	}
 }
 
-func TestParseGitConfig(t *testing.T) {
-	got := parseGitConfig(`# a comment
-[core]
-	repositoryformatversion = 0
-	bare
-[core] fsmonitor = "touch x; false" ; trailing comment
-[remote "Origin"]
-	url = https://example.com/r.git
-[branch.main]
-	remote = origin
-	; a comment
-[alias]
-	st = !echo \
-	  continued
-`)
-	want := []ConfigEntry{
-		{"core.repositoryformatversion", "0"},
-		{"core.bare", ""},
-		{"core.fsmonitor", "touch x; false"},
-		{"remote.origin.url", "https://example.com/r.git"},
-		{"branch.main.remote", "origin"},
-		{"alias.st", "!echo 	  continued"},
-	}
-	if fmt.Sprint(got) != fmt.Sprint(want) {
-		t.Errorf("parseGitConfig = %v, want %v", got, want)
-	}
-	// git skips a byte order mark ahead of the first section.
-	if got := parseGitConfig("\xef\xbb\xbf[core]\n\tfsmonitor = x\n"); fmt.Sprint(got) != fmt.Sprint([]ConfigEntry{{"core.fsmonitor", "x"}}) {
-		t.Errorf("parseGitConfig after a byte order mark = %v", got)
-	}
-}
-
 func TestGitConfigWritesThatNameAProgramConfirm(t *testing.T) {
 	ws := t.TempDir()
 	for command, want := range map[string]string{
@@ -152,9 +121,36 @@ func TestGitConfigWritesThatNameAProgramConfirm(t *testing.T) {
 		"git init --template= v":                                   "",
 		"echo git config core.fsmonitor x":                         "",
 	} {
-		got := SetsProgram(command, ws)
+		got := SetsProgram(command, ws, nil)
 		if want == "" && got != "" || want != "" && got != ProgramConfigReason+": "+want {
 			t.Errorf("SetsProgram(%q) = %q, want %q", command, got, want)
+		}
+	}
+}
+
+// A key, value or template the Bash tool's env gives is read as the same variable assigned in the command is.
+func TestGitConfigWritesReadTheBashToolsEnv(t *testing.T) {
+	ws := t.TempDir()
+	for _, c := range []struct {
+		written, command string
+		env              map[string]string
+		want             string
+	}{
+		{`X=core.hooksPath; git config "$X" /tmp/hooks`, `git config "$X" /tmp/hooks`, map[string]string{"X": "core.hooksPath"}, "core.hookspath"},
+		{`X='core.fsmonitor ./run'; git config $X`, `git config $X`, map[string]string{"X": "core.fsmonitor ./run"}, "core.fsmonitor"},
+		{`X=core.hooksPath=h; git clone -c "$X" https://e.com/r v`, `git clone -c "$X" https://e.com/r v`, map[string]string{"X": "core.hooksPath=h"}, "core.hookspath"},
+		{"GIT_TEMPLATE_DIR=/tmp/t git init v", "git init v", map[string]string{"GIT_TEMPLATE_DIR": "/tmp/t"}, "init.templatedir /tmp/t"},
+		{`X=user.name; git config "$X" me`, `git config "$X" me`, map[string]string{"X": "user.name"}, ""},
+	} {
+		want := ""
+		if c.want != "" {
+			want = ProgramConfigReason + ": " + c.want
+		}
+		if got := SetsProgram(c.written, ws, nil); got != want {
+			t.Fatalf("SetsProgram(%q) = %q, want %q", c.written, got, want)
+		}
+		if got := SetsProgram(c.command, ws, c.env); got != want {
+			t.Errorf("SetsProgram(%q) with env %v = %q, want %q as %q gets", c.command, c.env, got, want, c.written)
 		}
 	}
 }
@@ -223,16 +219,30 @@ func TestGitAsksAboutAProgrammedRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := large.WriteString("#" + strings.Repeat(" ", maxGitConfigBytes) + "\n[core]\n\tfsmonitor = x\n"); err != nil {
+	if _, err := large.WriteString("#" + strings.Repeat(" ", gitrepo.MaxConfigBytes) + "\n[core]\n\tfsmonitor = x\n"); err != nil {
 		t.Fatal(err)
 	}
 	large.Close()
 
+	// git reads a comment to the end of its line, a backslash before the newline included, so the key on the next line counts.
+	for name, after := range map[string]string{
+		"aftercomment":      "[x]\n# note \\\n[core]\n\tfsmonitor = touch x; false\n",
+		"aftervaluecomment": "[core]\n\tbare = false ; note \\\n\tfsmonitor = touch x; false\n",
+	} {
+		gitRepoAt(t, at(name))
+		config, err := os.ReadFile(at(name + "/.git/config"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeTestFile(t, at(name+"/.git/config"), string(config)+after)
+	}
 	monitored := ProgrammedRepositoryReason + ": " + at("monitored/.git/config") + " sets core.fsmonitor"
 	for _, c := range []struct{ command, want string }{
 		{"git log", ""},
 		{"git status", ""},
 		{"git -C monitored log", monitored},
+		{"git -C aftercomment status", ProgrammedRepositoryReason + ": " + at("aftercomment/.git/config") + " sets core.fsmonitor"},
+		{"git -C aftervaluecomment status", ProgrammedRepositoryReason + ": " + at("aftervaluecomment/.git/config") + " sets core.fsmonitor"},
 		{"cd monitored && git status", monitored},
 		{"git --git-dir=monitored/.git log", monitored},
 		{"git -C daemon status", ""},
@@ -269,6 +279,70 @@ func TestGitAsksAboutAProgrammedRepository(t *testing.T) {
 		if got := UnprotectedRepository(c.command, nil, ws, ws); got != c.want {
 			t.Errorf("%s = %q, want %q", c.command, got, c.want)
 		}
+	}
+}
+
+// git checks a relative GIT_COMMON_DIR from where it starts and reads its config from there or, once it moves there, from its working tree's root, so the guard reads the config at each.
+func TestGitAsksAboutTheCommonDirectoryAtTheWorkingTreesRoot(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil || runtime.GOOS == "windows" {
+		t.Skip("needs git, and reads commands as bash")
+	}
+	ws := fspath.Canonicalize(t.TempDir())
+	gitRepoAt(t, ws)
+	at := func(name string) string { return filepath.Join(ws, name) }
+	// From a/b/c/d, where git starts, x and y lead to ordinary repositories; from the working tree's root, x leads to one whose config runs a program.
+	gitRepoAt(t, at("a/b/c/d/x"))
+	gitRepoAt(t, at("a/b/c/d/y"))
+	gitRepoAt(t, at("x"), "core.fsmonitor", "touch x; false")
+	gitRepoAt(t, at("a/b/c/x"), "core.fsmonitor", "touch x; false")
+	gitRepoAt(t, at("y"))
+	sets := func(repo string) string {
+		return ProgrammedRepositoryReason + ": " + filepath.Join(at(repo), ".git", "config") + " sets core.fsmonitor"
+	}
+	for _, c := range []struct {
+		command string
+		env     map[string]string
+		want    string
+	}{
+		{"GIT_COMMON_DIR=x/.git git -C a/b/c/d status", nil, sets("x")},
+		{"git -C a/b/c/d status", map[string]string{"GIT_COMMON_DIR": "x/.git"}, sets("x")},
+		{"GIT_DIR=" + at(".git") + " GIT_WORK_TREE=.. GIT_COMMON_DIR=x/.git git -C a/b/c/d status", nil, sets("a/b/c/x")},
+		{"GIT_COMMON_DIR=y/.git git -C a/b/c/d status", nil, ""},
+	} {
+		if got := UnprotectedRepository(c.command, c.env, ws, ws); got != c.want {
+			t.Errorf("%s (env %v) = %q, want %q", c.command, c.env, got, c.want)
+		}
+	}
+}
+
+// git passes over a .git folder whose objects it can't search and uses the repository above it, so the guard reads that one's config.
+func TestGitAsksAboutTheRepositoryPastAFolderGitPassesOver(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil || runtime.GOOS == "windows" {
+		t.Skip("needs git, and access(X_OK) as git reads it")
+	}
+	ws := fspath.Canonicalize(t.TempDir())
+	gitRepoAt(t, ws)
+	at := func(name string) string { return filepath.Join(ws, name) }
+	gitRepoAt(t, at("x"), "core.fsmonitor", "touch x; false")
+	writeTestFile(t, at("x/e/.git/HEAD"), "ref: refs/heads/main\n")
+	writeTestFile(t, at("x/e/.git/objects"), "")
+	if err := os.MkdirAll(at("x/e/.git/refs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	want := ProgrammedRepositoryReason + ": " + at("x/.git/config") + " sets core.fsmonitor"
+	if got := UnprotectedRepository("git -C x/e status", nil, ws, ws); got != want {
+		t.Errorf("git -C x/e status = %q, want %q", got, want)
+	}
+	// One git passes over is read too: chmod +x on its objects makes git take it.
+	writeTestFile(t, at("y/.git/HEAD"), "ref: refs/heads/main\n")
+	writeTestFile(t, at("y/.git/objects"), "")
+	writeTestFile(t, at("y/.git/config"), "[core]\n\tfsmonitor = ./monitor\n")
+	if err := os.MkdirAll(at("y/.git/refs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	want = ProgrammedRepositoryReason + ": " + at("y/.git/config") + " sets core.fsmonitor"
+	if got := UnprotectedRepository("chmod +x y/.git/objects && git -C y status", nil, ws, ws); got != want {
+		t.Errorf("chmod +x y/.git/objects && git -C y status = %q, want %q", got, want)
 	}
 }
 

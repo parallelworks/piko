@@ -131,7 +131,7 @@ func TestForkPreservesIndependentConversationState(t *testing.T) {
 		t.Run(model, func(t *testing.T) {
 			rig := newClientTestRig(t)
 			installClaudeTestBinary(t)
-			_, err := claudecode.AccountConfig("work", true)
+			_, err := claudecode.CreateAccountConfig(t.Context(), "work")
 			require.NoError(t, err)
 			ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: model, ClaudeAccount: "work", PermissionMode: "plan", Effort: "high", RemoteControl: new(true)}, false, false)
 			require.NoError(t, err)

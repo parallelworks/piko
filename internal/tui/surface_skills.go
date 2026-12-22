@@ -214,7 +214,7 @@ func (s *skillsSurface) matching() []SkillInfo {
 // reload reads the skills again and keeps the cursor on the skill it was on, wherever that now sorts.
 func (s *skillsSurface) reload() {
 	selected, had := s.current()
-	status, err := s.svc.SkillsStatus()
+	status, err := s.svc.SkillsStatus(s.ctx)
 	s.loadErr = err
 	if err == nil {
 		s.status = status

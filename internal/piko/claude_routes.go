@@ -18,6 +18,7 @@ func (claudeCodeBackend) reportStatus(status *serverapi.Status) {
 	status.ClaudeAccounts = true
 	status.ClaudeLogin = claudecode.LoginTerminalSupported()
 	status.ClaudeAccountRemove = true
+	status.ClaudeAccountRename = true
 	status.ClaudeInstalled = claudecode.Installed()
 	status.ClaudeCodeAllowed = !claudeCodeLocallyDisabled()
 }

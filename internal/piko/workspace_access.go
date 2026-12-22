@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"iter"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -253,7 +254,7 @@ func runsPwSession(words []string) bool {
 		switch {
 		case pwWord(word):
 		// With pw as the program, piko is one of pw's arguments, which pw's case reads (a pw elsewhere, as in env -u pw, may be an option's value).
-		// A folder or package git, make, go or pnpm only reads runs nothing either, when that program comes first by name; any other piko counts.
+		// A folder or package the program only reads runs nothing either; any other piko counts.
 		case namesPiko(word) && !pwWord(words[0]) && !pikoOperand(words, i):
 			// The piko link beside pw runs pw piko, or pw itself when its arguments start with piko or code, which open a session too.
 			args = append([]string{"piko"}, args...)
@@ -295,7 +296,7 @@ func runsShellLine(value string) bool {
 	return ok && opensLocalSession(line) != ""
 }
 
-// pikoOperand reports words[i] as a folder or package its program only reads: git's or make's -C, a package go builds, tests, vets, lists or installs, or the packages pnpm's --filter selects and the folder its --dir names, before its command. The program must be words[0] by bare name, as the read-only check trusts only such a name.
+// pikoOperand reports words[i] as a folder or package its program only reads. The program must be words[0] by bare name, as the read-only check trusts only such a name.
 func pikoOperand(words []string, i int) bool {
 	switch words[0] {
 	case "git":
@@ -308,6 +309,9 @@ func pikoOperand(words []string, i int) bool {
 		return dirOption(words, i, []string{"-C", "--directory"}, []string{"-C", "--directory="}, makeSwitch, true)
 	case "go":
 		return goPackage(words, i)
+	case "npm":
+		return (i == 2 || i == 3 && words[2] == "--json") &&
+			slices.Contains([]string{"view", "info", "show", "v"}, words[1]) && npmPackageName.MatchString(words[i])
 	case "pnpm":
 		// After its command, pnpm runs a word it doesn't know as a program and hands the rest to the script it runs.
 		return dirOption(words, i, []string{"-F", "--filter", "--filter-prod", "-C", "--dir"}, []string{"--filter=", "--filter-prod=", "--dir="}, func(w string) bool { return slices.Contains(pnpmSwitches, w) }, false)
@@ -322,6 +326,8 @@ var (
 	makeSwitches = []string{"-B", "-d", "-e", "-i", "-k", "-n", "-p", "-q", "-r", "-R", "-s", "-S", "-t", "-v", "-w", "-L", "--always-make", "--environment-overrides", "--ignore-errors", "--keep-going", "--just-print", "--dry-run", "--recon", "--print-data-base", "--question", "--no-builtin-rules", "--no-builtin-variables", "--silent", "--quiet", "--no-silent", "--stop", "--no-keep-going", "--touch", "--trace", "--print-directory", "--no-print-directory", "--warn-undefined-variables", "--check-symlink-times"}
 	// goSwitches are the flags of go build, test, vet, list and install that take no value, without their dash.
 	goSwitches = []string{"a", "n", "x", "v", "race", "msan", "asan", "cover", "work", "trimpath", "linkshared", "modcacherw", "json", "c", "failfast", "fullpath", "short", "benchmem", "m", "u", "e", "deps", "test", "find", "export", "compiled", "retracted", "versions"}
+	// Only a registry name, not a path or an option such as --git=piko, is a package operand here.
+	npmPackageName = regexp.MustCompile(`^(?:@[a-zA-Z0-9][a-zA-Z0-9._-]*/)?[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
 	// pnpmSwitches are pnpm's options before its command that take no value; -s stands for --reporter=silent.
 	pnpmSwitches = []string{"-r", "--recursive", "-w", "--workspace-root", "-s", "--silent", "--aggregate-output", "--include-workspace-root"}
 )
@@ -521,7 +527,7 @@ func userSettingsPaths() []string {
 	return append(user, userStatePaths()...)
 }
 
-// userStatePaths are the daemon's sockets, whose API changes the user's settings, the hooks the user trusted, the git config that keeps nested repositories' programs switched off, and the session store, whose transcripts and records the reviewer trusts.
+// userStatePaths are the daemon's sockets, whose API changes the user's settings, the hooks the user trusted, the git config that keeps nested repositories' programs switched off, the session store, whose transcripts and records the reviewer trusts, and Antigravity's folders, whose agent, rules, hooks and conversations agy runs outside the sandbox and reads as the session's own.
 func userStatePaths() []string {
 	out := stateDirSockets()
 	// Only the active product has worktrees or tool output this turn needs.
@@ -535,6 +541,9 @@ func userStatePaths() []string {
 		out = append(out, p)
 	}
 	if p, err := sessionDirPath(); err == nil {
+		out = append(out, p)
+	}
+	if p, err := appdirs.StatePath(antigravityStateDir); err == nil {
 		out = append(out, p)
 	}
 	return out
@@ -609,37 +618,55 @@ func rootsAroundWorkspace(workspace string, user []string) []string {
 }
 
 // Inspections keep the ordinary shell confirm; other commands naming piko's config confirm ahead of any rule, except in bypass, which a remote turn has only under a bypass ceiling.
-func protectedConfigWrite(engine *permissions.Engine, v permissions.BashValidationResult, command, workspace, workdir string) string {
+func protectedConfigWrite(engine *permissions.Engine, v permissions.BashValidationResult, command, workspace, workdir string, overrides map[string]string) string {
 	if engine.TurnMode() == permissions.ModeBypass {
 		return ""
 	}
-	return changesProtectedConfig(v, command, workspace, workdir)
+	return changesProtectedConfig(v, command, workspace, workdir, overrides)
 }
 
-func changesProtectedConfig(v permissions.BashValidationResult, command, workspace, workdir string) string {
-	if onlyInspects(v, command) {
+func changesProtectedConfig(v permissions.BashValidationResult, command, workspace, workdir string, overrides map[string]string) string {
+	if onlyInspects(v, command, overrides) {
 		return ""
 	}
-	if reason := namesProtectedConfig(command, workspace, workdir); reason != "" {
+	if reason := namesProtectedConfig(command, workspace, workdir, overrides); reason != "" {
 		return reason
 	}
 	// git writes a repository's config or hooks without naming a .git path.
-	return gitguard.SetsProgram(command, workdir)
+	return withoutOverridesToo(overrides, func(env map[string]string) string { return gitguard.SetsProgram(command, workdir, env) })
+}
+
+// withoutOverridesToo answers check for the command run with its environment overrides and, when that finds nothing, without them: an override takes away no question the command's text raises alone, as ${X:?} or $XDG_CONFIG_HOME/pw/code.json does.
+func withoutOverridesToo(overrides map[string]string, check func(env map[string]string) string) string {
+	if reason := check(overrides); reason != "" || len(overrides) == 0 {
+		return reason
+	}
+	return check(nil)
 }
 
 // changesUserSettings reports a command, read with its environment overrides, that names the user's settings for more than inspecting them.
 func changesUserSettings(v permissions.BashValidationResult, command, workspace, workdir string, overrides map[string]string) bool {
-	if onlyInspects(v, command) {
+	if onlyInspects(v, command, overrides) {
 		return false
 	}
-	read := shellscan.Read(command, workdir, overrides)
+	read := readWithOverrides(command, workdir, overrides)
 	words := read.Without(read.Programs)
 	return namesRoot(words, workdir, userSettingsRoots(workspace), userSettingsExempt()...) || namesDir(words, workdir, userSettingsHolders(workspace))
 }
 
-func onlyInspects(v permissions.BashValidationResult, command string) bool {
+// readWithOverrides reads command as bash does, run with these environment overrides, and names each override's value as the same assignment written in the command does.
+func readWithOverrides(command, workdir string, overrides map[string]string) shellscan.Reading {
+	read := shellscan.Read(command, workdir, overrides)
+	for _, name := range slices.Sorted(maps.Keys(overrides)) {
+		read.Named = append(read.Named, overrides[name])
+	}
+	return read
+}
+
+// onlyInspects reports a command that only inspects, its environment overrides read as the same assignments written ahead of it.
+func onlyInspects(v permissions.BashValidationResult, command string, overrides map[string]string) bool {
 	_, inspects := permissions.InspectsOnly(command)
-	return inspects && v.Risk == permissions.BashRiskReadOnly
+	return inspects && permissions.InspectionOverrides(overrides) && v.Risk == permissions.BashRiskReadOnly
 }
 
 // uncheckedPathsReason confirms a command whose paths the guard can't all read.
@@ -650,9 +677,15 @@ const (
 	maxOptionCluster = 8
 )
 
-// namesProtectedConfig reads command as bash does and answers why it may touch piko's configuration; "" when it doesn't.
-func namesProtectedConfig(command, workspace, workdir string) string {
-	read := shellscan.Read(command, workdir, nil)
+// namesProtectedConfig reads command as bash does, run with these environment overrides and without them, and answers why it may touch piko's configuration; "" when it doesn't.
+func namesProtectedConfig(command, workspace, workdir string, overrides map[string]string) string {
+	return withoutOverridesToo(overrides, func(env map[string]string) string {
+		return protectedConfigNamed(readWithOverrides(command, workdir, env), workspace, workdir)
+	})
+}
+
+// protectedConfigNamed answers why a command's reading may touch piko's configuration; "" when it doesn't.
+func protectedConfigNamed(read shellscan.Reading, workspace, workdir string) string {
 	protections := []struct {
 		roots, exempt []string
 		// anyGitDir counts a path in any repository's .git too, not only the workspace's.

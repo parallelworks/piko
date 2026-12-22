@@ -180,7 +180,7 @@ func TestASessionCantSwitchToClaudeCodesDefault(t *testing.T) {
 func TestAClaudeSessionOnDefaultNamesItsModelOnceClaudeCodeCanSay(t *testing.T) {
 	rig := newClientTestRig(t)
 	installClaudeTestBinary(t)
-	_, err := claudecode.AccountConfig("lapsed", true)
+	_, err := claudecode.CreateAccountConfig(t.Context(), "lapsed")
 	require.NoError(t, err)
 	account, err := appdirs.ConfigPath("claude-code", "accounts", "lapsed")
 	require.NoError(t, err)
@@ -204,7 +204,7 @@ func TestAClaudeSessionOnDefaultNamesItsModelOnceClaudeCodeCanSay(t *testing.T) 
 func TestAClaudeSessionSavedOnDefaultKeepsItUntilItsNextTurn(t *testing.T) {
 	rig := newClientTestRig(t)
 	installClaudeTestBinary(t)
-	_, err := claudecode.AccountConfig("lapsed", true)
+	_, err := claudecode.CreateAccountConfig(t.Context(), "lapsed")
 	require.NoError(t, err)
 	account, err := appdirs.ConfigPath("claude-code", "accounts", "lapsed")
 	require.NoError(t, err)

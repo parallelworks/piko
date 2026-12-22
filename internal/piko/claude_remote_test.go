@@ -17,7 +17,7 @@ func TestRemoteClaudeAccountsAndModelsRespectSessionPolicy(t *testing.T) {
 	rig := newClientTestRig(t)
 	installClaudeTestBinary(t)
 	t.Setenv("PW_CLAUDE_USAGE_JSON", claudeUsageFixture)
-	if _, err := claudecode.AccountConfig("work@pw", true); err != nil {
+	if _, err := claudecode.CreateAccountConfig(t.Context(), "work@pw"); err != nil {
 		t.Fatal(err)
 	}
 	noSaveErr(t, settings.SaveCodeClaudeAccount("default"))

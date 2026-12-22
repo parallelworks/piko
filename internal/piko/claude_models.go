@@ -76,6 +76,12 @@ func (c *claudeModelCache) load(ctx context.Context, refresh bool, cfg claudecod
 		case <-ctx.Done():
 			return nil, "", ctx.Err()
 		case <-fetch.done:
+			if err := ctx.Err(); err != nil {
+				return nil, "", err
+			}
+			if errors.Is(fetch.err, context.Canceled) || errors.Is(fetch.err, context.DeadlineExceeded) {
+				return c.load(ctx, refresh, cfg)
+			}
 			return slices.Clone(fetch.models), fetch.recommended, fetch.err
 		}
 	}
@@ -83,6 +89,9 @@ func (c *claudeModelCache) load(ctx context.Context, refresh bool, cfg claudecod
 	c.fetch = fetch
 	c.mu.Unlock()
 	catalog, err := claudecode.DiscoverModels(ctx, cfg)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		err = ctxErr
+	}
 	var names map[string]string
 	if err == nil {
 		catalog = listRecommendedModel(catalog)

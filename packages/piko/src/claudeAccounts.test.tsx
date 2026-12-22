@@ -13,9 +13,9 @@ import {
   useClaudeAccountPanel,
   useClaudeAccountRemoval,
   useClaudeAccountStartRow,
-  useClaudeAccountUsage,
 } from './claudeAccounts'
 import { createPwCodeApi } from './createPwCodeApi'
+import { useClaudeAccountUsage } from './usageLimits'
 
 const machine = '0123456789abcdef01234567'
 const accountsPath = `/api/code/machines/${machine}/claude-code/accounts`
@@ -42,9 +42,26 @@ afterEach(cleanup)
 function accountsMachine(initial: ClaudeAccount[]) {
   const state = {
     accounts: initial,
+    rename: (name: string, displayName: string): Reply | Promise<Reply> => {
+      state.accounts = state.accounts.map(a =>
+        a.name === name ? { ...a, displayName } : a
+      )
+      return { status: 204 }
+    },
     remove: (): Reply => ({ status: 204 }),
   }
   const fake = fakeApi((call: Call) => {
+    if (
+      call.method === 'POST' &&
+      call.path.startsWith(`${accountsPath}/`) &&
+      call.path.endsWith('/rename')
+    ) {
+      const name = call.path.slice(accountsPath.length + 1, -'/rename'.length)
+      return state.rename(
+        name,
+        (call.body as { displayName: string }).displayName
+      )
+    }
     if (call.method === 'DELETE') {
       return state.remove()
     }
@@ -52,7 +69,10 @@ function accountsMachine(initial: ClaudeAccount[]) {
       return {
         body:
           call.query['namesOnly'] === 'true'
-            ? state.accounts.map(({ name }) => ({ name }))
+            ? state.accounts.map(({ name, displayName }) => ({
+                name,
+                displayName,
+              }))
             : state.accounts,
       }
     }
@@ -74,6 +94,8 @@ type PanelOptions = {
   disabled?: boolean
   login?: boolean
   remove?: boolean
+  rename?: boolean
+  legacyAdapter?: boolean
   allowed?: boolean
   installed?: boolean
 }
@@ -82,22 +104,26 @@ function renderPanel(initial: ClaudeAccount[], options: PanelOptions = {}) {
   const machineApi = accountsMachine(initial)
   const onChange = vi.fn()
   const onClose = vi.fn()
+  const { useRenameClaudeAccount: _renameHook, ...legacyApi } = machineApi.api
   const hook = renderHook(
     ({
       selected,
       disabled,
       login = true,
       remove,
+      rename,
+      legacyAdapter,
       allowed = true,
       installed = true,
     }) =>
-      useClaudeAccountPanel(machineApi.api, {
+      useClaudeAccountPanel(legacyAdapter ? legacyApi : machineApi.api, {
         machine,
         machineName: 'My computer',
         claudeInstalled: installed,
         claudeAllowed: allowed,
         claudeLogin: login,
         claudeAccountRemove: remove,
+        claudeAccountRename: rename,
         account: { value: selected, onChange, disabled },
         onClose,
       }),
@@ -536,6 +562,228 @@ it('moves the highlight to the start row, and back to the selection each time th
   expect(setActive).toHaveBeenCalledTimes(3)
 })
 
+describe('renaming an account', () => {
+  const accounts: ClaudeAccount[] = [
+    { name: 'default', displayName: '' },
+    { name: 'work', displayName: 'Office', sessions: ['session'] },
+    { name: 'lab', signInRequired: true },
+  ]
+  const mutations = (calls: Call[]) => calls.filter(c => c.method === 'POST')
+  const renameAction = (
+    panel: ReturnType<typeof useClaudeAccountPanel>,
+    index = 1
+  ) => panel.actions(panel.accounts[index]!).find(a => a.kind === 'rename')
+
+  it('offers a non-destructive Rename only on non-default accounts with the capability', async () => {
+    const { result, rerender } = renderPanel(accounts)
+    await waitFor(() => expect(result.current.loadedUsage).toBe(true))
+    expect(renameAction(result.current)).toBeUndefined()
+    rerender({ rename: true, login: false })
+    expect(renameAction(result.current, 0)).toBeUndefined()
+    expect(renameAction(result.current)).toMatchObject({
+      label: en.claude.rename,
+      destructive: false,
+    })
+    expect(renameAction(result.current, 2)).toBeDefined()
+    const stale = renameAction(result.current)!
+    rerender({ rename: true, disabled: true })
+    act(stale.run)
+    expect(renameAction(result.current)).toBeUndefined()
+    expect(result.current.view.kind).toBe('list')
+  })
+
+  it('keeps rename unavailable to an older adapter, even when the machine supports it', async () => {
+    const { result, rerender } = renderPanel(accounts, {
+      rename: true,
+      legacyAdapter: true,
+    })
+    await waitFor(() => expect(result.current.loadedUsage).toBe(true))
+    expect(renameAction(result.current)).toBeUndefined()
+    rerender({ rename: true })
+    expect(renameAction(result.current)).toBeUndefined()
+
+    const modern = renderPanel(accounts, { rename: true })
+    await waitFor(() => expect(modern.result.current.loadedUsage).toBe(true))
+    const stale = renameAction(modern.result.current)!
+    modern.rerender({ rename: true, legacyAdapter: true })
+    act(stale.run)
+    expect(renameAction(modern.result.current)).toBeUndefined()
+    expect(modern.result.current.view.kind).toBe('list')
+  })
+
+  it('keeps a signed-out account unavailable for choosing but offers Rename', async () => {
+    const { result, onChange, onClose } = renderPanel(accounts, {
+      login: false,
+      rename: true,
+    })
+    await waitFor(() => expect(result.current.loadedUsage).toBe(true))
+    const lab = result.current.accounts[2]!
+    expect(result.current.isDisabled(lab)).toBe(true)
+    expect(result.current.actions(lab).map(a => a.kind)).toEqual(['rename'])
+    act(() => result.current.choose(lab))
+    expect(result.current.view.kind).toBe('list')
+    expect(onChange).not.toHaveBeenCalled()
+    expect(onClose).not.toHaveBeenCalled()
+    act(renameAction(result.current, 2)!.run)
+    expect(result.current.view).toEqual({ kind: 'rename', account: 'lab' })
+  })
+
+  it('reads the current label both when an old menu action opens and when the form submits', async () => {
+    const { result, state, calls } = renderPanel(accounts, { rename: true })
+    await waitFor(() => expect(result.current.loadedUsage).toBe(true))
+    const action = renameAction(result.current)!
+    state.accounts = accounts.map(a =>
+      a.name === 'work' ? { ...a, displayName: 'Studio' } : a
+    )
+    await act(() => result.current.refresh())
+    act(action.run)
+    expect(result.current.rename?.value).toBe('Studio')
+
+    state.accounts = accounts.map(a =>
+      a.name === 'work' ? { ...a, displayName: 'Lab-2' } : a
+    )
+    await act(() => result.current.refresh())
+    await act(() => result.current.rename!.submit())
+    expect(mutations(calls).map(c => c.body)).toEqual([
+      { displayName: 'Studio' },
+    ])
+    expect(result.current.view.kind).toBe('list')
+
+    state.accounts = accounts.filter(a => a.name !== 'work')
+    await act(() => result.current.refresh())
+    act(action.run)
+    expect(result.current.view.kind).toBe('list')
+  })
+
+  it('prefills the label, validates it, and lets Back discard edits or Save skip an unchanged name', async () => {
+    const { result, calls, onChange, onClose } = renderPanel(accounts, {
+      rename: true,
+    })
+    await waitFor(() => expect(result.current.loadedUsage).toBe(true))
+    expect(result.current.accounts.map(result.current.label)).toEqual([
+      'default',
+      'Office',
+      'lab',
+    ])
+    act(renameAction(result.current)!.run)
+    expect(result.current.view).toEqual({ kind: 'rename', account: 'work' })
+    expect(result.current.title).toBe(en.claude.renameAccount)
+    expect(result.current.description).toBe('Office on My computer')
+    expect(result.current.rename).toMatchObject({
+      label: en.claude.displayName,
+      submitLabel: en.claude.saveDisplayName,
+      value: 'Office',
+      maxLength: 64,
+    })
+    for (const [value, message] of [
+      ['bad name', en.claude.invalidAccountName],
+      ['DEFAULT', en.claude.reservedDisplayName],
+    ] as const) {
+      act(() => result.current.rename!.change(value))
+      expect(result.current.rename?.invalidMessage).toBeNull()
+      await act(() => result.current.rename!.submit())
+      expect(result.current.rename?.invalidMessage).toBe(message)
+    }
+    act(() => result.current.back())
+    expect(result.current.rename).toBeNull()
+    expect(result.current.renameReturnAccount).toBe('work')
+    act(renameAction(result.current)!.run)
+    expect(result.current.renameReturnAccount).toBeNull()
+    expect(result.current.rename?.value).toBe('Office')
+    act(() => result.current.rename!.change(' Office '))
+    await act(() => result.current.rename!.submit())
+    expect(result.current.view.kind).toBe('list')
+    expect(mutations(calls)).toEqual([])
+    expect(onChange).not.toHaveBeenCalled()
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('holds the draft through pending and refusal, then saves to the stable account without selecting or closing', async () => {
+    const { result, state, calls, onChange, onClose } = renderPanel(accounts, {
+      rename: true,
+      selected: 'work',
+    })
+    await waitFor(() => expect(result.current.loadedUsage).toBe(true))
+    const request = Promise.withResolvers<Reply>()
+    const save = state.rename
+    state.rename = () => request.promise
+    act(renameAction(result.current)!.run)
+    act(() => result.current.rename!.change(' Studio '))
+    const submit = result.current.rename!.submit
+    act(() => {
+      void submit()
+      void submit()
+    })
+    expect(result.current.rename).toMatchObject({
+      pending: true,
+      disabled: true,
+    })
+    act(() => result.current.back())
+    expect(result.current.view.kind).toBe('rename')
+    await waitFor(() => expect(mutations(calls)).toHaveLength(1))
+
+    const code = 'agents_claude_account_name_taken'
+    await act(async () => request.resolve({ status: 409, body: { code } }))
+    expect(result.current.rename).toMatchObject({
+      value: ' Studio ',
+      pending: false,
+      error: { code },
+    })
+    state.rename = save
+    await act(() => result.current.rename!.submit())
+    expect(mutations(calls).map(({ path, body }) => ({ path, body }))).toEqual([
+      { path: `${accountsPath}/work/rename`, body: { displayName: 'Studio' } },
+      { path: `${accountsPath}/work/rename`, body: { displayName: 'Studio' } },
+    ])
+    expect(result.current.view.kind).toBe('list')
+    expect(result.current.rename).toBeNull()
+    expect(result.current.selectedIndex).toBe(1)
+    expect(result.current.accounts[1]).toMatchObject({
+      name: 'work',
+      displayName: 'Studio',
+    })
+
+    act(renameAction(result.current)!.run)
+    act(() => result.current.rename!.change('work'))
+    await act(() => result.current.rename!.submit())
+    expect(mutations(calls).at(-1)?.body).toEqual({ displayName: 'work' })
+    expect(result.current.selectedIndex).toBe(1)
+    expect(result.current.label(result.current.accounts[1]!)).toBe('work')
+    expect(onChange).not.toHaveBeenCalled()
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('drops the draft if the capability goes away', async () => {
+    const { result, rerender } = renderPanel(accounts, { rename: true })
+    await waitFor(() => expect(result.current.loadedUsage).toBe(true))
+    act(renameAction(result.current)!.run)
+    act(() => result.current.rename!.change('Unsaved'))
+    rerender({ rename: false })
+    expect(result.current.rename).toBeNull()
+    rerender({ rename: true })
+    expect(result.current.view.kind).toBe('list')
+    act(renameAction(result.current)!.run)
+    expect(result.current.rename?.value).toBe('Office')
+  })
+
+  it('uses the label in sign-in and removal copy but keeps the stable target', async () => {
+    const { result } = renderPanel(accounts, { remove: true })
+    await waitFor(() => expect(result.current.loadedUsage).toBe(true))
+    const actions = result.current.actions(result.current.accounts[1]!)
+    act(actions.find(a => a.kind === 'signInAgain')!.run)
+    expect(result.current.view).toEqual({ kind: 'signIn', account: 'work' })
+    expect(result.current.description).toBe('Office on My computer')
+    await act(async () => result.current.back())
+    await waitFor(() => expect(result.current.refreshing).toBe(false))
+    act(actions.find(a => a.kind === 'remove')!.run)
+    expect(result.current.view).toEqual({ kind: 'remove', account: 'work' })
+    expect(result.current.description).toBe('Office on My computer')
+    expect(result.current.removeBody).toBe(
+      'Sign Office out and remove it from My computer?'
+    )
+  })
+})
+
 it('drops a removal when removing goes away', async () => {
   const { result, rerender } = renderPanel(signedIn, { remove: true })
   await waitFor(() => expect(result.current.loadedUsage).toBe(true))
@@ -612,9 +860,13 @@ describe('a pick while the session waits at its usage limit', () => {
   const sessionAccountsPath = `/api/code/machines/${machine}/sessions/${sessionId}/claude-code/accounts`
   const movePath = `/api/code/machines/${machine}/claude-code/accounts/work/move`
   const accounts: ClaudeAccount[] = [
-    { name: 'work', sessions: ['other', 'self', 'third'] },
+    {
+      name: 'work',
+      displayName: 'Office',
+      sessions: ['other', 'self', 'third'],
+    },
     { name: 'default', sessions: ['self', 'fourth'] },
-    { name: 'spare' },
+    { name: 'spare', displayName: 'Studio' },
   ]
 
   function renderHandoff(
@@ -670,7 +922,7 @@ describe('a pick while the session waits at its usage limit', () => {
     expect(onClose).toHaveBeenCalled()
     await waitFor(() =>
       expect(onMovedOthers).toHaveBeenCalledWith(
-        'Moved 2 other sessions to spare',
+        'Moved 2 other sessions to Studio',
         2,
         'spare'
       )
@@ -688,7 +940,7 @@ describe('a pick while the session waits at its usage limit', () => {
     act(() => result.current.select('spare'))
     await waitFor(() =>
       expect(onMovedOthers).toHaveBeenCalledWith(
-        'No other session moved to spare',
+        'No other session moved to Studio',
         0,
         'spare'
       )
@@ -699,7 +951,7 @@ describe('a pick while the session waits at its usage limit', () => {
     const { result, rerender } = renderHandoff()
     await waitFor(() => expect(result.current.others).toBe(2))
     expect(result.current.moveOthersLabel).toBe(
-      'Also move 2 other sessions on work'
+      'Also move 2 other sessions on Office'
     )
 
     rerender({ waitingAtLimit: true, value: '' })
@@ -725,7 +977,7 @@ describe('a pick while the session waits at its usage limit', () => {
     act(() => result.current.back())
     await waitFor(() => expect(result.current.refreshing).toBe(false))
     expect(result.current.moveOthersLabel).toBe(
-      'Also move 2 other sessions on work'
+      'Also move 2 other sessions on Office'
     )
   })
 

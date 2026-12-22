@@ -1,7 +1,5 @@
 import type { BoundSetting } from '@parallelworks/ui/ai/headless'
-import { DateTime } from 'luxon'
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { useFormatter } from 'use-intl'
+import { useEffect, useRef, useState } from 'react'
 import type { Schemas } from './apiClient'
 import type { claudeApi } from './claudeApi'
 import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
@@ -15,7 +13,13 @@ export type ClaudeAccountCalls = Pick<
   | 'useRefreshClaudeModels'
   | 'useRemoveClaudeAccount'
   | 'useMoveClaudeAccountSessions'
->
+> & {
+  useRenameClaudeAccount?:
+    | ReturnType<typeof claudeApi>['useRenameClaudeAccount']
+    | undefined
+}
+
+const useUnavailableClaudeAccountRename = () => undefined
 
 /** What the account panel shows: the list, or one step taken from it. */
 export type ClaudeAccountView =
@@ -23,9 +27,10 @@ export type ClaudeAccountView =
   | { kind: 'add' }
   | { kind: 'signIn'; account: string }
   | { kind: 'remove'; account: string }
+  | { kind: 'rename'; account: string }
 
 export interface ClaudeAccountAction {
-  kind: 'use' | 'signIn' | 'signInAgain' | 'remove'
+  kind: 'use' | 'signIn' | 'signInAgain' | 'remove' | 'rename'
   label: string
   destructive: boolean
   run: () => void
@@ -36,6 +41,19 @@ export interface ClaudeAccountAction {
 export interface ClaudeAccountDetail {
   kind: 'email' | 'signInHint'
   text: string
+}
+
+interface ClaudeAccountRenameForm {
+  value: string
+  label: string
+  invalidMessage: string | null
+  maxLength: number
+  pending: boolean
+  error: unknown
+  disabled: boolean
+  submitLabel: string
+  change: (value: string) => void
+  submit: () => Promise<void>
 }
 
 export interface ClaudeAccountPanelState {
@@ -53,6 +71,8 @@ export interface ClaudeAccountPanelState {
   signInNote: string | null
   /** The question a removal is confirmed with; null on the other views. */
   removeBody: string | null
+  rename: ClaudeAccountRenameForm | null
+  renameReturnAccount: string | null
   /** Said under an empty list when the machine can't sign in from here. */
   emptyHint: string | null
   /** The accounts listed; a signed-out `default` is left out unless it is
@@ -79,6 +99,7 @@ export interface ClaudeAccountPanelState {
    *  not the setting can change now; -1 when there is none. */
   firstEnabledIndex: number
   isDisabled: (account: ClaudeAccount) => boolean
+  label: (account: ClaudeAccount) => string
   detail: (account: ClaudeAccount) => ClaudeAccountDetail | null
   /** Picks a row: an account that needs signing in opens its sign-in. */
   choose: (account: ClaudeAccount) => void
@@ -134,6 +155,15 @@ export function claudeAccountName(input: string): string | null {
   return name
 }
 
+function claudeAccountLabel(account: ClaudeAccount): string {
+  return account.displayName || account.name
+}
+
+function labelForName(accounts: ClaudeAccount[], name: string): string {
+  const account = accounts.find(a => a.name === name)
+  return account ? claudeAccountLabel(account) : name
+}
+
 function unavailableNotice(
   allowed: boolean,
   installed: boolean,
@@ -150,6 +180,7 @@ function viewWords(
   host: string,
   hint: string | null,
   handoff: boolean,
+  accounts: ClaudeAccount[],
   t: PwCodeTranslator<'agents'>
 ): Pick<
   ClaudeAccountPanelState,
@@ -157,19 +188,24 @@ function viewWords(
 > {
   switch (view.kind) {
     case 'signIn':
-      return {
-        title: t('claude.signInTitle'),
-        description: t('claude.profileOnHost', { account: view.account, host }),
-        signInNote: null,
-        removeBody: null,
-      }
     case 'remove':
+    case 'rename': {
+      const account = labelForName(accounts, view.account)
+      const title = {
+        signIn: 'claude.signInTitle',
+        remove: 'claude.removeAccount',
+        rename: 'claude.renameAccount',
+      } as const
       return {
-        title: t('claude.removeAccount'),
-        description: t('claude.profileOnHost', { account: view.account, host }),
+        title: t(title[view.kind]),
+        description: t('claude.profileOnHost', { account, host }),
         signInNote: null,
-        removeBody: t('claude.removeBody', { account: view.account, host }),
+        removeBody:
+          view.kind === 'remove'
+            ? t('claude.removeBody', { account, host })
+            : null,
       }
+    }
     case 'add':
       return {
         title: t('claude.addAccount'),
@@ -184,6 +220,162 @@ function viewWords(
         signInNote: hint ?? t('claude.loginStaysOnHost', { host }),
         removeBody: null,
       }
+  }
+}
+
+interface RenameTarget {
+  name: string
+  scope: string
+}
+
+interface RenameDraft {
+  target: RenameTarget
+  value: string
+  invalidMessage:
+    | 'claude.invalidAccountName'
+    | 'claude.reservedDisplayName'
+    | null
+  pending: boolean
+  error: unknown
+}
+
+function useAccountRename(
+  rename: ((name: string, displayName: string) => Promise<void>) | undefined,
+  scope: string,
+  enabled: boolean,
+  disabled: boolean,
+  accounts: ClaudeAccount[],
+  t: PwCodeTranslator<'agents'>
+) {
+  const [draft, setDraft] = useState<RenameDraft | null>(null)
+  const [returnAccount, setReturnAccount] = useState<RenameTarget | null>(null)
+  const current = useRef(draft)
+  const permission = useRef({ enabled, disabled, scope, accounts })
+  permission.current = { enabled, disabled, scope, accounts }
+  const findAccount = (name: string) =>
+    permission.current.accounts.find(a => a.name === name)
+  const update = (next: RenameDraft | null) => {
+    current.current = next
+    setDraft(next)
+  }
+  useEffect(() => {
+    const editing = current.current
+    if (!enabled || (editing && editing.target.scope !== scope)) {
+      current.current = null
+      setDraft(null)
+    }
+    setReturnAccount(target =>
+      enabled && target?.scope === scope ? target : null
+    )
+  }, [enabled, scope])
+  const finish = (target: RenameTarget) => {
+    update(null)
+    setReturnAccount(target)
+  }
+  const canEdit = () =>
+    permission.current.enabled &&
+    !permission.current.disabled &&
+    permission.current.scope === scope &&
+    !current.current?.pending
+  const activeDraft = enabled && draft?.target.scope === scope ? draft : null
+  const editingDraft = () => {
+    const editing = current.current
+    return editing && editing.target === activeDraft?.target && canEdit()
+      ? editing
+      : null
+  }
+  const save = async (
+    renameAccount: NonNullable<typeof rename>,
+    editing: RenameDraft,
+    value: string
+  ) => {
+    const { target } = editing
+    const saving = { ...editing, pending: true, error: null }
+    update(saving)
+    try {
+      await renameAccount(target.name, value)
+      if (current.current === saving) {
+        finish(target)
+      }
+    } catch (error) {
+      if (current.current === saving) {
+        update({ ...saving, pending: false, error })
+      }
+    }
+  }
+  const submit = async () => {
+    const editing = editingDraft()
+    if (!editing || !rename) {
+      return
+    }
+    const { target } = editing
+    const value = claudeAccountName(editing.value)
+    if (value === null) {
+      update({ ...editing, invalidMessage: 'claude.invalidAccountName' })
+      return
+    }
+    const account = findAccount(target.name)
+    if (account && value === claudeAccountLabel(account)) {
+      finish(target)
+      return
+    }
+    if (value !== target.name && value.toLowerCase() === 'default') {
+      update({ ...editing, invalidMessage: 'claude.reservedDisplayName' })
+      return
+    }
+    await save(rename, editing, value)
+  }
+  const form: ClaudeAccountRenameForm | null = activeDraft
+    ? {
+        value: activeDraft.value,
+        label: t('claude.displayName'),
+        invalidMessage:
+          activeDraft.invalidMessage && t(activeDraft.invalidMessage),
+        maxLength: ACCOUNT_NAME_MAX,
+        pending: activeDraft.pending,
+        error: activeDraft.error,
+        disabled: disabled || activeDraft.pending,
+        submitLabel: t('claude.saveDisplayName'),
+        change: value => {
+          const editing = editingDraft()
+          if (editing) {
+            update({ ...editing, value, invalidMessage: null, error: null })
+          }
+        },
+        submit,
+      }
+    : null
+  return {
+    form,
+    account: activeDraft?.target.name,
+    returnAccount:
+      enabled && returnAccount?.scope === scope ? returnAccount.name : null,
+    start: (name: string) => {
+      if (current.current || !canEdit() || name === 'default') {
+        return
+      }
+      const account = findAccount(name)
+      if (account) {
+        setReturnAccount(null)
+        update({
+          target: { name, scope },
+          value: claudeAccountLabel(account),
+          invalidMessage: null,
+          pending: false,
+          error: null,
+        })
+      }
+    },
+    back: () => {
+      const editing = current.current
+      if (
+        editing &&
+        editing.target === activeDraft?.target &&
+        !editing.pending
+      ) {
+        finish(editing.target)
+      }
+    },
   }
 }
 
@@ -274,9 +466,11 @@ export function useClaudeAccountPanel(
     claudeAllowed,
     claudeLogin = false,
     claudeAccountRemove = false,
+    claudeAccountRename = false,
     waitingAtLimit,
     account,
     onClose,
+    onSelect,
     onMovedOthers,
     onMoveError,
   }: {
@@ -289,11 +483,14 @@ export function useClaudeAccountPanel(
     claudeLogin?: boolean | undefined
     /** The machine can remove accounts from here. */
     claudeAccountRemove?: boolean | undefined
+    claudeAccountRename?: boolean | undefined
     /** The session's turn waits at its account's usage limit, as
      *  `usePwCodeSessionScreen`'s `waitingAtLimit` says. */
     waitingAtLimit?: boolean | undefined
     account: BoundSetting
     onClose: () => void
+    /** Crossing from another provider must also choose a Claude model before closing. */
+    onSelect?: ((name: string) => void) | undefined
     /** Called once a pick has taken other sessions along, with the words to
      *  tell the reader, how many moved and the account they moved to. */
     onMovedOthers?:
@@ -317,6 +514,23 @@ export function useClaudeAccountPanel(
   )
   const refreshModels = calls.useRefreshClaudeModels(machine, sessionId)
   const deleteAccount = calls.useRemoveClaudeAccount(machine, sessionId)
+  const [mountedRenameHook] = useState(() => calls.useRenameClaudeAccount)
+  const useRenameClaudeAccount =
+    mountedRenameHook ?? useUnavailableClaudeAccountRename
+  const renameAccount = useRenameClaudeAccount(machine, sessionId)
+  const canRename =
+    available &&
+    claudeAccountRename &&
+    mountedRenameHook === calls.useRenameClaudeAccount &&
+    renameAccount !== undefined
+  const rename = useAccountRename(
+    renameAccount,
+    JSON.stringify([machine, sessionId]),
+    canRename,
+    !!account.disabled,
+    catalog.accounts,
+    t
+  )
   const selected = account.value || undefined
   const takeAlong = useTakeAlong(calls, {
     machine,
@@ -328,8 +542,10 @@ export function useClaudeAccountPanel(
     onMoveError,
   })
   // A menu keeps the actions it opened with; the session may start saving while it is open.
-  const disabled = useRef(account.disabled)
-  disabled.current = account.disabled
+  const chooser = useRef({ login: claudeLogin, disabled: account.disabled })
+  chooser.current = { login: claudeLogin, disabled: account.disabled }
+  const isDisabled = (a: ClaudeAccount) =>
+    !!chooser.current.disabled || (!!a.signInRequired && !chooser.current.login)
 
   // A revoked capability cancels sign-in; regaining it must not restart one.
   useEffect(() => {
@@ -370,12 +586,16 @@ export function useClaudeAccountPanel(
     }
   }
   const select = (name: string) => {
+    if (onSelect) {
+      onSelect(name)
+      return
+    }
     account.onChange(name)
     takeAlong.to(name)
     onClose()
   }
   const unlessDisabled = (run: () => void) => () => {
-    if (!disabled.current) {
+    if (!chooser.current.disabled) {
       run()
     }
   }
@@ -400,6 +620,14 @@ export function useClaudeAccountPanel(
         run: unlessDisabled(() => setSignIn(a.name)),
       })
     }
+    if (canRename && a.name !== 'default') {
+      entries.push({
+        kind: 'rename',
+        label: t('claude.rename'),
+        destructive: false,
+        run: () => rename.start(a.name),
+      })
+    }
     if (claudeAccountRemove && a.name !== 'default') {
       entries.push({
         kind: 'remove',
@@ -417,7 +645,9 @@ export function useClaudeAccountPanel(
         ? { kind: 'add' }
         : removing !== null
           ? { kind: 'remove', account: removing }
-          : { kind: 'list' }
+          : rename.account !== undefined
+            ? { kind: 'rename', account: rename.account }
+            : { kind: 'list' }
   const hint = signInHint(claudeLogin, t)
   const canAdd = claudeLogin && !account.disabled
   const controls = listControls(view, available, canAdd)
@@ -427,7 +657,16 @@ export function useClaudeAccountPanel(
     available,
     notice: unavailableNotice(claudeAllowed, claudeInstalled, t),
     view,
-    ...viewWords(view, machineName, hint, takeAlong.handoff, t),
+    ...viewWords(
+      view,
+      machineName,
+      hint,
+      takeAlong.handoff,
+      catalog.accounts,
+      t
+    ),
+    rename: view.kind === 'rename' ? rename.form : null,
+    renameReturnAccount: view.kind === 'list' ? rename.returnAccount : null,
     emptyHint: hint,
     accounts: listed,
     loading: catalog.loading,
@@ -438,10 +677,14 @@ export function useClaudeAccountPanel(
     canAdd,
     ...controls,
     ...startRows(listed, account.value, claudeLogin),
-    isDisabled: a => !!account.disabled || (!!a.signInRequired && !claudeLogin),
+    isDisabled,
+    label: claudeAccountLabel,
     detail: a => accountDetail(a, hint),
     choose: a => {
-      if (a.signInRequired && claudeLogin) {
+      if (isDisabled(a)) {
+        return
+      }
+      if (a.signInRequired) {
         setSignIn(a.name)
         return
       }
@@ -469,6 +712,8 @@ export function useClaudeAccountPanel(
         void refresh()
       } else if (view.kind === 'remove') {
         setRemoving(null)
+      } else if (view.kind === 'rename') {
+        rename.back()
       } else {
         setAdding(false)
       }
@@ -487,7 +732,7 @@ export function useClaudeAccountPanel(
       controls.showRefresh && takeAlong.others > 0 && !account.disabled
         ? t('claude.moveOthers', {
             count: takeAlong.others,
-            account: takeAlong.from,
+            account: labelForName(catalog.accounts, takeAlong.from),
           })
         : null,
     moveOthers: takeAlong.moveOthers,
@@ -540,7 +785,10 @@ function useTakeAlong(
         moveSessions(from, name).then(
           moved =>
             onMovedOthers?.(
-              t('claude.movedOthers', { count: moved.length, account: name }),
+              t('claude.movedOthers', {
+                count: moved.length,
+                account: labelForName(accounts, name),
+              }),
               moved.length,
               name
             ),
@@ -602,100 +850,5 @@ export function useClaudeAccountName(onContinue: (name: string) => void): {
       setInvalid(false)
       onContinue(valid)
     },
-  }
-}
-
-export interface ClaudeUsageReset {
-  /** When, as "resets Fri, Oct 30, 5:00 PM". */
-  at: string
-  countdown: string
-  /** The countdown for a narrow row. */
-  shortCountdown: string
-}
-
-export interface ClaudeUsageLimit {
-  window: 'fiveHour' | 'week'
-  label: string
-  /** Percent of the window used; undefined when not reported. */
-  used: number | undefined
-  reset: ClaudeUsageReset | null
-}
-
-export interface ClaudeAccountUsage {
-  /** Shown in place of the limits, which are then empty. */
-  status: string | null
-  limits: ClaudeUsageLimit[]
-}
-
-/** When a usage limit resets, worded as the Claude accounts panel words it. */
-export function useUsageReset(): (
-  resetsAt: string | undefined
-) => ClaudeUsageReset | null {
-  const t = usePwCodeTranslations('agents')
-  const format = useFormatter()
-  return useCallback(
-    (resetsAt: string | undefined) => {
-      const at = resetsAt ? DateTime.fromISO(resetsAt) : null
-      if (!at?.isValid) {
-        return null
-      }
-      const minutes = Math.max(0, Math.ceil(at.diffNow('minutes').minutes))
-      const unit = minutes >= 1440 ? 'day' : minutes >= 60 ? 'hour' : 'minute'
-      const duration = format.number(
-        Math.ceil(minutes / (unit === 'day' ? 1440 : unit === 'hour' ? 60 : 1)),
-        { style: 'unit', unit, unitDisplay: 'narrow' }
-      )
-      return {
-        at: t('claude.resets', {
-          time: format.dateTime(at.toJSDate(), {
-            weekday: 'short',
-            month: 'short',
-            day: 'numeric',
-            hour: 'numeric',
-            minute: '2-digit',
-            timeZoneName: 'short',
-          }),
-        }),
-        countdown: t('claude.resetsIn', { time: duration }),
-        shortCountdown: t('claude.resetsInShort', { time: duration }),
-      }
-    },
-    [t, format]
-  )
-}
-
-/** An account's usage limits as its row words them. */
-export function useClaudeAccountUsage(
-  account: ClaudeAccount,
-  loaded: boolean
-): ClaudeAccountUsage {
-  const t = usePwCodeTranslations('agents')
-  const reset = useUsageReset()
-  const status = account.signInRequired
-    ? t('claude.signedOut')
-    : account.error
-      ? t('claude.usageUnavailable')
-      : !loaded || (account.refreshing && !account.fetchedAt)
-        ? t('claude.loadingUsage')
-        : null
-  if (status) {
-    return { status, limits: [] }
-  }
-  return {
-    status: null,
-    limits: [
-      {
-        window: 'fiveHour',
-        label: t('claude.fiveHourColumn'),
-        used: account.fiveHourUsedPercent,
-        reset: reset(account.fiveHourResetsAt),
-      },
-      {
-        window: 'week',
-        label: t('claude.weekColumn'),
-        used: account.weeklyUsedPercent,
-        reset: reset(account.weeklyResetsAt),
-      },
-    ],
   }
 }

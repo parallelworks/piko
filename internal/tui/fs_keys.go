@@ -80,30 +80,22 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	_, accountCompletion := claudeAccountQuery(m.composer.value())
-	accountCompletion = accountCompletion && !m.composer.shell && !m.composer.browsingHistory() && m.composer.value() != m.composer.paletteDismissedFor
-	if m.paletteActive() || (accountCompletion && msg.String() == "esc") {
+	dismissArgument := msg.String() == "esc" && m.composer.completingArgument() && m.composer.paletteEnabled()
+	if m.paletteActive() || dismissArgument {
 		cmds := m.composer.filteredCommands()
 		measurePalette(&m.composer.palettePicker, cmds, m.width)
 		if m.composer.palettePicker.navKey(msg.String(), len(cmds), maxPaletteRows) {
 			return m, nil
 		}
 		switch msg.String() {
-		case "tab":
-			if m.composer.palettePicker.cursor < len(cmds) {
-				m.composer.insertPaletteSelection(cmds[m.composer.palettePicker.cursor].Name, " ")
-				m.composer.palettePicker.cursor = 0
-			}
-			return m, nil
-		case "enter":
-			if m.composer.palettePicker.cursor < len(cmds) {
-				m.composer.insertPaletteSelection(cmds[m.composer.palettePicker.cursor].Name, "")
-				m.composer.palettePicker.cursor = 0
+		case "tab", "enter":
+			if m.composer.chooseCommand(cmds[m.composer.palettePicker.cursor].Name, msg.String() == "tab") {
+				return m, nil
 			}
 		case "esc":
 			// Keeps the draft (the palette reopens when it changes) and skips the clear arming.
 			m.composer.paletteDismissedFor = m.composer.textarea.Value()
-			m.composer.palettePicker.cursor = 0
+			m.composer.palettePicker.resetTop()
 			return m, nil
 		}
 	}

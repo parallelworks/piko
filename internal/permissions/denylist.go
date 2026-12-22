@@ -199,7 +199,7 @@ type PathRule struct {
 }
 
 var (
-	readingTools = []string{"ReadFile", "NotebookRead", "GlobSearch", "GrepSearch"}
+	readingTools = []string{"ReadFile", "ReadVideo", "NotebookRead", "GlobSearch", "GrepSearch"}
 	writingTools = []string{"WriteFile", "EditFile", "NotebookEdit"}
 )
 
@@ -851,7 +851,7 @@ func unescapeLit(s string, quoted bool) string {
 var toolNames = []string{
 	"ArchiveSession", "AskUserQuestion", "Bash", "BashOutput", "CronCreate", "CronDelete", "CronList", "EditFile",
 	"ExitPlanMode", "GlobSearch", "GrepSearch", "KillShell", "Monitor", "NotebookEdit", "NotebookRead",
-	"NotebookRun", "ReadFile", "ScheduleWakeup", "SendMessage", "Skill", "Task", "TaskStop", "TodoWrite",
+	"NotebookRun", "ReadFile", "ReadVideo", "ScheduleWakeup", "SendMessage", "Skill", "Task", "TaskStop", "TodoWrite",
 	"WebFetch", "WriteFile", "create_goal", "get_goal", "update_goal",
 }
 

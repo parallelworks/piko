@@ -3,14 +3,10 @@ package claudecode
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"crypto/subtle"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -19,13 +15,14 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/parallelworks/piko/internal/bridgetool"
 	"github.com/parallelworks/piko/internal/env"
 )
 
 type permissionHost struct {
 	url         string
 	token       string
-	server      *http.Server
+	host        *bridgetool.Host
 	ready       atomic.Bool
 	ctx         context.Context
 	cancel      context.CancelFunc
@@ -58,23 +55,13 @@ func newSessionPermissionHost(ctx context.Context, authorize func(context.Contex
 			return nil, fmt.Errorf("deferred PW tool %q requires a batch boundary", tool.Name)
 		}
 	}
-	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
-	if err != nil {
-		return nil, err
-	}
-	key := make([]byte, 32)
-	if _, err = rand.Read(key); err != nil {
-		_ = listener.Close()
-		return nil, err
-	}
 	hostCtx, cancel := context.WithCancel(ctx)
-	h := &permissionHost{url: "http://" + listener.Addr().String(), token: hex.EncodeToString(key), ctx: hostCtx, cancel: cancel, receipts: map[string]*toolReceipt{}}
+	h := &permissionHost{ctx: hostCtx, cancel: cancel, receipts: map[string]*toolReceipt{}}
 	registered := make(map[string]Tool, len(tools))
 	for _, tool := range tools {
 		wire := ToolName(tool.Name)
 		if _, duplicate := registered[wire]; duplicate {
 			cancel()
-			_ = listener.Close()
 			return nil, fmt.Errorf("PW tool %q has a duplicate Claude tool name", tool.Name)
 		}
 		registered[wire] = tool
@@ -215,42 +202,16 @@ func newSessionPermissionHost(ctx context.Context, authorize func(context.Contex
 		writeHookResponse(w, response)
 	})
 	srv := mcp.NewServer(&mcp.Implementation{Name: "pw-code-permissions", Version: "1"}, nil)
-	for _, tool := range tools {
-		parameters, err := toolParameters(tool)
-		if err != nil {
-			cancel()
-			_ = listener.Close()
-			return nil, err
+	wire := func(tool Tool) string { return strings.TrimPrefix(ToolName(tool.Name), ToolPrefix) }
+	if err := bridgetool.Register(srv, tools, wire, func(_ context.Context, tool Tool, request *mcp.CallToolRequest) (ToolResult, error) {
+		if !h.ready.Load() {
+			return ToolResult{}, errors.New("permission host is not ready")
 		}
-		name := strings.TrimPrefix(ToolName(tool.Name), ToolPrefix)
-		description := tool.Description
-		if name != tool.Name {
-			description += fmt.Sprintf("\nPW tool name: %q", tool.Name)
-		}
-		var annotations *mcp.ToolAnnotations
-		if tool.ReadOnly {
-			annotations = &mcp.ToolAnnotations{ReadOnlyHint: true}
-		}
-		err = addBridgeTool(srv, &mcp.Tool{Name: name, Description: description, InputSchema: parameters, Annotations: annotations}, func(_ context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			if !h.ready.Load() {
-				return nil, errors.New("permission host is not ready")
-			}
-			id, _ := request.Params.Meta["claudecode/toolUseId"].(string)
-			result, err := h.executeTool(tool, id, request.Params.Arguments)
-			if err != nil {
-				return nil, err
-			}
-			content := []mcp.Content{&mcp.TextContent{Text: result.Text}}
-			for _, image := range result.Images {
-				content = append(content, &mcp.ImageContent{Data: image.Data, MIMEType: image.MIME})
-			}
-			return &mcp.CallToolResult{Content: content, IsError: result.IsError}, nil
-		})
-		if err != nil {
-			cancel()
-			_ = listener.Close()
-			return nil, fmt.Errorf("register PW tool %q with Claude: %w", tool.Name, err)
-		}
+		id, _ := request.Params.Meta["claudecode/toolUseId"].(string)
+		return h.executeTool(tool, id, request.Params.Arguments)
+	}); err != nil {
+		cancel()
+		return nil, err
 	}
 	mcp.AddTool(srv, &mcp.Tool{Name: "approve", Description: "Ask the session owner to approve a Claude Code tool call"}, func(_ context.Context, _ *mcp.CallToolRequest, input ToolRequest) (*mcp.CallToolResult, any, error) {
 		decision, err := authorize(hostCtx, canonicalRequest(input))
@@ -266,15 +227,13 @@ func newSessionPermissionHost(ctx context.Context, authorize func(context.Contex
 		}
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(data)}}}, nil, nil
 	})
-	mux.Handle("/mcp", mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{Stateless: true}))
-	h.server = &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+h.token)) != 1 {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-		mux.ServeHTTP(w, r)
-	})}
-	go func() { _ = h.server.Serve(listener) }()
+	mux.Handle("/mcp", bridgetool.Handler(srv))
+	host, err := bridgetool.Listen(ctx, mux)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	h.host, h.url, h.token = host, host.URL, host.Token
 	return h, nil
 }
 
@@ -289,16 +248,6 @@ func writeHookResponse(w http.ResponseWriter, response any) {
 	_, _ = w.Write(data)
 }
 
-func addBridgeTool(server *mcp.Server, tool *mcp.Tool, handler mcp.ToolHandler) (err error) {
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			err = fmt.Errorf("%v", recovered)
-		}
-	}()
-	server.AddTool(tool, handler)
-	return nil
-}
-
 func invokeBoundary(ctx context.Context, boundary func(context.Context, BoundaryRequest) (Decision, error), request BoundaryRequest) (decision Decision, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -306,23 +255,6 @@ func invokeBoundary(ctx context.Context, boundary func(context.Context, Boundary
 		}
 	}()
 	return boundary(ctx, request)
-}
-
-func canonicalInput(input json.RawMessage) ([]byte, error) {
-	decoder := json.NewDecoder(bytes.NewReader(input))
-	decoder.UseNumber()
-	var value any
-	if err := decoder.Decode(&value); err != nil {
-		return nil, err
-	}
-	if _, err := decoder.Token(); err != io.EOF {
-		return nil, errors.New("tool input must contain one JSON value")
-	}
-	value, err := normalizeInputNumbers(value)
-	if err != nil {
-		return nil, err
-	}
-	return json.Marshal(value)
 }
 
 func (h *permissionHost) recordTool(request ToolRequest) error {
@@ -333,17 +265,17 @@ func (h *permissionHost) recordToolInput(request ToolRequest, execution json.Raw
 	if request.ID == "" {
 		return errors.New("Claude Code omitted the tool call ID; update Claude Code")
 	}
-	input, err := canonicalInput(request.Input)
+	input, err := bridgetool.CanonicalInput(request.Input)
 	if err != nil {
 		return err
 	}
-	if _, err := canonicalInput(execution); err != nil {
+	if _, err := bridgetool.CanonicalInput(execution); err != nil {
 		return err
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if previous := h.receipts[request.ID]; previous != nil {
-		if previous.request.Name != request.Name || !bytes.Equal(previous.input, input) || !ToolInputsEqual(previous.execution, execution) {
+		if previous.request.Name != request.Name || !bytes.Equal(previous.input, input) || !bridgetool.InputsEqual(previous.execution, execution) {
 			return errors.New("Claude Code reused a tool call ID with different inputs")
 		}
 		return nil
@@ -362,7 +294,7 @@ func (h *permissionHost) executeTool(tool Tool, id string, args json.RawMessage)
 	if receipt == nil || receipt.request.Name != ToolName(tool.Name) {
 		return ToolResult{}, errors.New("Claude tool call has no matching permission hook")
 	}
-	input, err := canonicalInput(args)
+	input, err := bridgetool.CanonicalInput(args)
 	if err != nil || !bytes.Equal(receipt.input, input) {
 		return ToolResult{}, errors.New("Claude tool input differs from its permission hook")
 	}
@@ -422,9 +354,7 @@ func (h *permissionHost) close() {
 	h.cancel()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(h.ctx), 5*time.Second)
 	defer cancel()
-	if err := h.server.Shutdown(ctx); err != nil {
-		_ = h.server.Close()
-	}
+	h.host.Shutdown(ctx)
 	// A run can end before its batch boundary, and deferred work still reports its outcome to the caller.
 	h.deferred.Wait()
 }

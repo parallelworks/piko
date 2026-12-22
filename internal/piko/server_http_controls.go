@@ -822,7 +822,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
-		return withdrawnOutput(ls.agent.withdrawUserNotes(input.Body.Ids)), nil
+		return ls.withdrawDirection(input.Id, ls.agent, input.Body.Ids), nil
 	})
 
 	huma.Post(api, "/v1/sessions/{id}/direction/now", func(ctx context.Context, input *clearInput) (*struct{}, error) {
@@ -869,7 +869,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if child == nil {
 			return nil, problem.Status(http.StatusNotFound, "no such subagent")
 		}
-		return withdrawnOutput(child.withdrawUserNotes(input.Body.Ids)), nil
+		return ls.withdrawDirection(input.Id, child, input.Body.Ids), nil
 	})
 
 	huma.Post(api, "/v1/sessions/{id}/subagents/{subId}/direction/now", func(ctx context.Context, input *childStopInput) (*struct{}, error) {
@@ -1055,8 +1055,10 @@ func (ls *liveSession) compact(ctx context.Context, focus, client string) (strin
 
 // announceSkillsChange tells every window a /skills change may have moved its palette and skills list.
 func (ls *liveSession) announceSkillsChange(name, args string) {
-	verb, _, _ := strings.Cut(strings.TrimSpace(args), " ")
-	if name == "skills" && slices.Contains(skillsStateVerbs, verb) {
+	if name != "skills" {
+		return
+	}
+	if verb, _ := splitSkillsArgs(args); slices.Contains(skillsStateVerbs, verb) {
 		ls.emit(serverapi.StreamEvent{Type: serverapi.EventSkillsChanged})
 	}
 }
@@ -1084,15 +1086,23 @@ func (ls *liveSession) emitMCPStatus(name string) {
 	}
 }
 
+func (ls *liveSession) withdrawDirection(sessionId string, agent *Agent, ids []string) *directionWithdrawOutput {
+	withdrawn := agent.withdrawUserNotes(ids)
+	ls.mu.Lock()
+	if ls.id == sessionId {
+		for _, noteId := range withdrawn {
+			ls.emitEventLocked(serverapi.StreamEvent{Type: serverapi.EventUserNoteWithdrawn, Id: agent.taskId, NoteId: noteId}, true)
+		}
+	}
+	ls.mu.Unlock()
+	return &directionWithdrawOutput{Body: serverapi.DirectionWithdrawResponse{Withdrawn: append([]string{}, withdrawn...)}}
+}
+
 // steeredSession resolves the live session a steering route acts on, refusing a
 // remote origin above the ceiling and a foreign owner exactly as /compact does.
 // A remote origin at or below the ceiling is accepted; the turns those commands
 // lead to carry that origin (see goalRemote), so authority is clamped per turn
 // rather than at the route.
-func withdrawnOutput(withdrawn []string) *directionWithdrawOutput {
-	return &directionWithdrawOutput{Body: serverapi.DirectionWithdrawResponse{Withdrawn: append([]string{}, withdrawn...)}}
-}
-
 func (s *appServer) steeredSession(id string, remote bool) (*liveSession, error) {
 	ls, err := s.liveOnly(id)
 	if err != nil {

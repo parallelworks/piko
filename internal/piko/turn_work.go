@@ -60,8 +60,8 @@ func (a *Agent) taskBudgetInUse() bool {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	// The platform counts the request still waiting for a reply; Claude counts replies only.
-	if w.maxSteps > 0 && (w.steps > 1 || w.steps == 1 && runsOnClaudeCode(a.Model())) {
+	// The platform counts the request still waiting for a reply; Claude Code and Antigravity count replies only.
+	if w.maxSteps > 0 && (w.steps > 1 || w.steps == 1 && runsExternally(a.Model())) {
 		return true
 	}
 	return w.maxTokens > 0 && w.tokensSpentLocked() > 0

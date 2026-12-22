@@ -1,7 +1,7 @@
 {
   "name": "piko-repo",
   "private": true,
-  "packageManager": "pnpm@12.29.0",
+  "packageManager": "pnpm@12.30.1",
   "scripts": {
     "lint": "biome lint . --diagnostic-level=error",
     "format:check": "biome format .",

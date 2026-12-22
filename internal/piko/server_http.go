@@ -29,6 +29,7 @@ import (
 	"github.com/parallelworks/foundation/problem"
 	"github.com/parallelworks/foundation/problem/humaproblem"
 	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/antigravity"
 	"github.com/parallelworks/piko/internal/backend"
 	"github.com/parallelworks/piko/internal/env"
 	"github.com/parallelworks/piko/internal/hostkey"
@@ -296,6 +297,7 @@ func (s *appServer) handler() http.Handler {
 	router.Get("/v1/events", s.handleListEventsWS)
 	router.Post("/v1/sessions/{id}/handoff", s.handleHandoffRecord)
 	router.Post("/v1/sessions/{id}/adopt", s.handleHandoffAdopt)
+	router.Post("/v1/daemon/successor", s.handleSuccessor)
 	return router
 }
 
@@ -1327,6 +1329,10 @@ func mapSessionErr(err error) error {
 		return problems.LiveElsewhere.New(msgLeaseHeld).WithCause(err)
 	case errors.Is(err, errSessionClosed):
 		return problem.Status(http.StatusConflict, msgSessionClosed).WithCause(err)
+	case errors.Is(err, antigravity.ErrNotInstalled):
+		return errAntigravityNotInstalled(err)
+	case errors.Is(err, antigravity.ErrSignInRequired):
+		return antigravitySignInErr(err)
 	case backend.IsSignInRequired(err):
 		return claudeSignInErr(err)
 	case errors.Is(err, errSessionArchived):
@@ -1525,6 +1531,7 @@ func (s *appServer) sessionReadAll(id string, withHistory bool) (*serverapi.Sess
 		// replays past the cursor as a duplicate rather than vanishing from both.
 		ls.mu.Lock()
 		detail.LastSeq = ls.seq
+		detail.WithdrawnNoteIds = slices.Clone(ls.withdrawnNoteIds[""])
 		detail.TurnId = ls.turnId
 		detail.ReplyId = ls.feedReply
 		detail.WaitingForUsageLimit = ls.waitingForUsageLimit

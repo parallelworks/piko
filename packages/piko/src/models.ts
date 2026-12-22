@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import type { PwCodeApiError, Schemas } from './apiClient'
 import type { PwCodeApi } from './createPwCodeApi'
 import type { PwCodeTranslator } from './messages'
@@ -10,6 +10,21 @@ export const isClaudeModel = (model: string | null | undefined): boolean =>
 /** Claude Code's own default. The Claude list leaves it out, but a session
  *  can still start on it, and runs on the model Claude Code recommends. */
 export const claudeCodeDefault = 'claude-code/default'
+
+/** A model the machine's Antigravity CLI runs on its Google AI plan, which bills no allocation. */
+export const isAntigravityModel = (model: string | null | undefined): boolean =>
+  !!model?.startsWith('acp/antigravity/')
+
+/** What a bare model name, such as `sonnet` or `gemini-4-neon`, goes after in a
+ *  session on `model`; undefined where a name has to be a full id. */
+export function shorthandPrefix(
+  model: string | null | undefined
+): string | undefined {
+  if (isClaudeModel(model)) {
+    return 'claude-code/'
+  }
+  return isAntigravityModel(model) ? 'acp/antigravity/' : undefined
+}
 
 /** Claude Code runs only where it is installed and its owner allows it. */
 export function runsClaude(
@@ -29,15 +44,79 @@ export function canRunModel(
   model: string | undefined,
   claudeReady: boolean,
   platformModels: readonly { id: string }[] | undefined,
-  claudeModels: readonly { id: string }[] | undefined
+  claudeModels: readonly { id: string }[] | undefined,
+  antigravityModels?: readonly { id: string }[] | undefined
 ): boolean {
   if (isClaudeModel(model) && !claudeReady) {
     return false
   }
-  const offered = isClaudeModel(model) ? claudeModels : platformModels
+  const offered = isClaudeModel(model)
+    ? claudeModels
+    : isAntigravityModel(model)
+      ? antigravityModels
+      : platformModels
   return (
     !offered || model === claudeCodeDefault || offered.some(m => m.id === model)
   )
+}
+
+/** The Antigravity models a model picker offers on a machine, and how their list stands. */
+export interface PwCodeAntigravityCatalog {
+  models: Schemas['AgentAntigravityModel'][]
+  error: PwCodeApiError | undefined
+  isLoading: boolean
+  request: () => void
+  refresh: () => void
+}
+
+/** The machine's Antigravity models for a model picker, read once the picker
+ *  opens or a session could start on one. While a refresh reads them again,
+ *  the machine's last list stays, so the group doesn't vanish meanwhile. */
+export function useAntigravityCatalog(
+  api: Pick<PwCodeApi, 'useAntigravityModels'>,
+  {
+    machine,
+    canStart,
+    model,
+    open,
+  }: {
+    machine: string
+    canStart: boolean
+    model: string | null | undefined
+    open: boolean
+  }
+): PwCodeAntigravityCatalog {
+  const [requested, setRequested] = useState(false)
+  const [forceRefresh, setForceRefresh] = useState(false)
+  const list = api.useAntigravityModels(
+    machine,
+    canStart && (requested || open || isAntigravityModel(model)),
+    forceRefresh
+  )
+  const kept = useRef<{
+    machine: string
+    models: Schemas['AgentAntigravityModel'][]
+  }>(undefined)
+  if (list.data) {
+    kept.current = { machine, models: list.data }
+  }
+  // A platform that predates the route answers not_found, which means no Antigravity models rather than a failure.
+  const error = list.error?.code === 'not_found' ? undefined : list.error
+  return {
+    models:
+      list.data ??
+      (kept.current?.machine === machine ? kept.current.models : []),
+    error,
+    isLoading: list.isLoading,
+    request: () => setRequested(true),
+    refresh: () => {
+      if (forceRefresh) {
+        void list.mutate()
+      } else {
+        setForceRefresh(true)
+      }
+    },
+  }
 }
 
 /** A model's name, or its id without the provider when it has none. */

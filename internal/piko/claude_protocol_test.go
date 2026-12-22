@@ -33,6 +33,7 @@ import (
 func TestMain(m *testing.M) {
 	ossandbox.DispatchHelper()
 	host.Set(hosttest.DevelopmentBuild)
+	loginSessionEnded = func() bool { return false }
 	if os.Getenv("PW_CLAUDE_PROTOCOL_HOOK") == "1" && slices.Equal(os.Args[1:], host.Current().Args("claude-hook")) {
 		ctx, cancel := context.WithTimeout(context.TODO(), 30*time.Second)
 		defer cancel()
@@ -73,9 +74,9 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	_ = os.Setenv("XDG_STATE_HOME", state) //nolint:forbidigo // TestMain has no t; set once before any test runs, so every order sees it, and t.Setenv restores to it
-	removeFakeClaude := prepareFakeClaude()
+	removeFakeBinaries := prepareFakeBinaries()
 	code := m.Run()
-	removeFakeClaude()
+	removeFakeBinaries()
 	_ = os.RemoveAll(state)
 	os.Exit(code)
 }

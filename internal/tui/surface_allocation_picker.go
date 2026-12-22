@@ -129,6 +129,23 @@ func (p *allocationPickerSurface) rowBudget() int {
 
 const allocationHint = "type to filter · ↑/↓ move · enter select · esc close"
 
+func allocationUsage(alloc parallelworks.Allocation) string {
+	if alloc.Used == nil && alloc.EstimatedUsed == nil {
+		return ""
+	}
+	var used float64
+	if alloc.Used != nil {
+		used = *alloc.Used
+	}
+	if alloc.EstimatedUsed != nil {
+		used = max(used, *alloc.EstimatedUsed)
+	}
+	if alloc.Unit == "" || alloc.Unit == "USD" {
+		return fmt.Sprintf("$%.2f / $%.2f used", used, alloc.Total)
+	}
+	return fmt.Sprintf("%.2f / %.2f %s used", used, alloc.Total, sanitizeLabel(alloc.Unit))
+}
+
 func (p *allocationPickerSurface) view(width, maxHeight int) string {
 	p.maxHeight = maxHeight
 	if p.fetch.pending {
@@ -146,8 +163,8 @@ func (p *allocationPickerSurface) view(width, maxHeight int) string {
 	return strings.TrimSuffix(searchPickerView(width, &p.picker, chrome, p.rowBudget(), empty, func(itemIdx int, selected bool) string {
 		alloc := p.allocations[itemIdx]
 		usage := ""
-		if alloc.Used != nil {
-			usage = dimStyle.Render(fmt.Sprintf(" ($%.2f / $%.2f used)", *alloc.Used, alloc.Total))
+		if text := allocationUsage(alloc); text != "" {
+			usage = dimStyle.Render(" (" + text + ")")
 		}
 		return listRow(alloc.Name, selected && !p.onSearch()) + usage
 	}, nil), "\n")

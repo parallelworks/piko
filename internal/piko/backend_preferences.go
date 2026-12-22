@@ -27,16 +27,48 @@ func claudeModelPreference(c settings.CodeSettings) string {
 	return model
 }
 
-// rememberedBackend falls back to native when Claude Code can no longer run here.
-func rememberedBackend(ctx context.Context, client *parallelworks.Client, c settings.CodeSettings) string {
-	if c.Backend != backendClaudeCode || runtime.GOOS == "windows" || requireClaudeCode(ctx, client) != nil {
-		return backendNative
+func antigravityModelPreference(c settings.CodeSettings) string {
+	if runsOnAntigravity(c.AntigravityModel) {
+		return c.AntigravityModel
 	}
-	return backendClaudeCode
+	if runsOnAntigravity(c.Model) {
+		return c.Model
+	}
+	return ""
+}
+
+// launchBackend is the backend a session launched without --backend starts on: its model's, or the remembered one when the launch names neither a model nor an allocation.
+func launchBackend(ctx context.Context, client *parallelworks.Client, model, allocation string, c settings.CodeSettings) string {
+	if model != "" || allocation != "" {
+		return backends.ForModel(model).Name()
+	}
+	return rememberedBackend(ctx, client, c)
+}
+
+// rememberedBackend falls back to native when the remembered backend can no longer run here.
+func rememberedBackend(ctx context.Context, client *parallelworks.Client, c settings.CodeSettings) string {
+	switch {
+	case c.Backend == backendClaudeCode && runtime.GOOS != "windows" && requireClaudeCode(ctx, client) == nil:
+		return backendClaudeCode
+	case c.Backend == backendACP && antigravityBackend{}.require(ctx, client) == nil:
+		return backendACP
+	}
+	return backendNative
+}
+
+// modelPreference is the model a new session on backend starts on.
+func modelPreference(backend string, c settings.CodeSettings) string {
+	switch backend {
+	case backendClaudeCode:
+		return claudeModelPreference(c)
+	case backendACP:
+		return antigravityModelPreference(c)
+	}
+	return nativeModelPreference(c)
 }
 
 func (spec sessionSpec) needsModelAtLaunch(c settings.CodeSettings) bool {
-	if spec.resumeId != "" || spec.create.Model != "" || spec.create.Backend == backendClaudeCode {
+	if spec.resumeId != "" || spec.create.Model != "" || spec.create.Backend == backendClaudeCode || spec.create.Backend == backendACP {
 		return false
 	}
 	if mainAgentDef != nil && mainAgentDef.Model != "" {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitindex"
+	"github.com/parallelworks/piko/internal/gitrepo"
 	"github.com/parallelworks/piko/internal/shellscan"
 )
 
@@ -103,9 +104,9 @@ func ConfigRunsProgram(key, value string) bool {
 	return slices.ContainsFunc(gitProgramSettings, func(re *regexp.Regexp) bool { return re.MatchString(key) })
 }
 
-// SetsProgram says why a git call in command, run from workdir, writes config that names a program, as ProgramConfigReason and the key or template it writes; "" when none does.
-func SetsProgram(command, workdir string) string {
-	if writes := gitProgramWrites(command, workdir); len(writes) > 0 {
+// SetsProgram says why a git call in command, run from workdir with these environment overrides, writes config that names a program, as ProgramConfigReason and the key or template it writes; "" when none does.
+func SetsProgram(command, workdir string, overrides map[string]string) string {
+	if writes := gitProgramWrites(command, workdir, overrides); len(writes) > 0 {
 		return ProgramConfigReason + ": " + writes[0].what
 	}
 	return ""
@@ -114,7 +115,7 @@ func SetsProgram(command, workdir string) string {
 // ConfigPrograms are the key, lowercased, and value of each setting a git call in command writes that names a program; a template directory, which has neither, is left out.
 func ConfigPrograms(command, workdir string) [][2]string {
 	var out [][2]string
-	for _, w := range gitProgramWrites(command, workdir) {
+	for _, w := range gitProgramWrites(command, workdir, nil) {
 		if w.key != "" {
 			out = append(out, [2]string{w.key, w.value})
 		}
@@ -127,9 +128,9 @@ type gitProgramWrite struct {
 	key, value, what string
 }
 
-func gitProgramWrites(command, workdir string) []gitProgramWrite {
+func gitProgramWrites(command, workdir string, overrides map[string]string) []gitProgramWrite {
 	var out []gitProgramWrite
-	for _, call := range shellscan.Read(command, workdir, nil).GitCalls {
+	for _, call := range shellscan.Read(command, workdir, overrides).GitCalls {
 		switch call.Sub {
 		case "config":
 			out = append(out, configWrites(call)...)
@@ -382,7 +383,7 @@ func programmedRepository(repo Repository, use hookUse, set commandGit) string {
 // submodules are the repositories of repo's submodules: those in its modules folder, where git keeps them, and those its index or .gitmodules places in its working tree. The index is what git status and git diff go by; .gitmodules need not list a submodule it records. Says why when piko can't read them all.
 func submodules(repo Repository, set commandGit) ([]Repository, string) {
 	tooMany := repo.GitDir + " has more submodules than piko reads"
-	out, ok := ModuleRepositories(CommonDir(repo.GitDir))
+	out, ok := ModuleRepositories(gitrepo.CommonDir(repo.GitDir))
 	if !ok {
 		return nil, tooMany
 	}
@@ -391,10 +392,10 @@ func submodules(repo Repository, set commandGit) ([]Repository, string) {
 	if repo.WorkTree != "" {
 		roots = append(roots, repo.WorkTree)
 	}
-	common := filepath.Join(CommonDir(repo.GitDir), "config")
+	common := filepath.Join(gitrepo.CommonDir(repo.GitDir), "config")
 	// With extensions.worktreeConfig, git reads core.worktree from config.worktree too.
 	for _, config := range []string{common, filepath.Join(repo.GitDir, "config.worktree")} {
-		entries, complete := ConfigEntries(config)
+		entries, complete := gitrepo.ConfigEntries(config)
 		if !complete {
 			return nil, config + " is larger than piko reads"
 		}
@@ -429,7 +430,7 @@ func submodules(repo Repository, set commandGit) ([]Repository, string) {
 	}
 	for _, root := range roots {
 		modules := filepath.Join(root, ".gitmodules")
-		entries, complete := ConfigEntries(modules)
+		entries, complete := gitrepo.ConfigEntries(modules)
 		if !complete {
 			return nil, modules + " is larger than piko reads"
 		}
@@ -451,11 +452,11 @@ func submodules(repo Repository, set commandGit) ([]Repository, string) {
 			switch {
 			case err != nil:
 			case info.IsDir():
-				if gitDirectory(dotGit) {
+				if gitrepo.ShapedLikeGitDir(dotGit) {
 					out = append(out, Repository{GitDir: dotGit, WorkTree: dir})
 				}
 			default:
-				if target, ok := gitLinkTarget(dotGit); ok {
+				if target, ok := gitrepo.LinkTarget(dotGit); ok {
 					out = append(out, Repository{GitDir: target, WorkTree: dir})
 				}
 			}
@@ -480,10 +481,11 @@ func ModuleRepositories(common string) ([]Repository, bool) {
 			if visited++; visited > maxModuleDirs {
 				return nil, false
 			}
-			if gitDirectory(dir) {
+			if gitrepo.ShapedLikeGitDir(dir) {
 				out = append(out, Repository{GitDir: dir})
-			} else {
-				// A submodule named a/b is kept in modules/a/b.
+			}
+			// A submodule named a/b is kept in modules/a/b, below a folder git doesn't take for a repository.
+			if !gitrepo.IsGitDir(dir) {
 				dirs = append(dirs, dir)
 			}
 		}
@@ -493,10 +495,10 @@ func ModuleRepositories(common string) ([]Repository, bool) {
 
 // programmedGitDir says what in one repository's config or hooks names a program git could run for these calls; "" when nothing does.
 func programmedGitDir(repo Repository, use hookUse) string {
-	common := CommonDir(repo.GitDir)
+	common := gitrepo.CommonDir(repo.GitDir)
 	hooks := filepath.Join(common, "hooks")
 	for _, file := range []string{filepath.Join(common, "config"), filepath.Join(repo.GitDir, "config.worktree")} {
-		entries, complete := ConfigEntries(file)
+		entries, complete := gitrepo.ConfigEntries(file)
 		if !complete {
 			return file + " is larger than piko reads"
 		}
@@ -556,140 +558,4 @@ func runnableHook(dir string, use hookUse) string {
 		return path
 	}
 	return ""
-}
-
-// ConfigEntry is a key a git config file sets, lowercased, and its value.
-type ConfigEntry struct {
-	Key, Value string
-}
-
-// maxGitConfigBytes caps what is read of one git config file.
-const maxGitConfigBytes = 1 << 20
-
-// ConfigEntries reads the keys a git config file sets, as git parses it; nothing for a file that doesn't exist or isn't a regular file, and false for one larger than maxGitConfigBytes, whose rest git reads too.
-func ConfigEntries(path string) ([]ConfigEntry, bool) {
-	text, ok := readFileCapped(path, maxGitConfigBytes+1)
-	if !ok {
-		return nil, true
-	}
-	if len(text) > maxGitConfigBytes {
-		return nil, false
-	}
-	return parseGitConfig(text), true
-}
-
-func parseGitConfig(text string) []ConfigEntry {
-	settings := parseGitConfigSettings(text)
-	out := make([]ConfigEntry, 0, len(settings))
-	for _, s := range settings {
-		out = append(out, ConfigEntry{Key: s.key(), Value: s.value})
-	}
-	return out
-}
-
-// gitConfigSetting is a key a config file sets as written there: its section and name lowercased, as git reads them, and its subsection as written, which git compares case-sensitively.
-type gitConfigSetting struct {
-	section, subsection, name, value string
-	hasSubsection                    bool
-}
-
-func (s gitConfigSetting) key() string {
-	if s.hasSubsection {
-		return s.section + "." + strings.ToLower(s.subsection) + "." + s.name
-	}
-	return s.section + "." + s.name
-}
-
-func parseGitConfigSettings(text string) []gitConfigSetting {
-	// git skips a UTF-8 byte order mark at the start.
-	text = strings.TrimPrefix(text, "\xef\xbb\xbf")
-	// A backslash before a newline continues the line.
-	text = strings.NewReplacer("\\\r\n", "", "\\\n", "").Replace(text)
-	var out []gitConfigSetting
-	var current gitConfigSetting
-	for line := range strings.SplitSeq(text, "\n") {
-		line = strings.TrimSpace(line)
-		// A key may follow its section's header on the same line.
-		for strings.HasPrefix(line, "[") {
-			end := sectionEnd(line)
-			if end < 0 {
-				line = ""
-				break
-			}
-			current = sectionParts(line[1:end])
-			line = strings.TrimSpace(line[end+1:])
-		}
-		if line == "" || line[0] == '#' || line[0] == ';' || current.section == "" {
-			continue
-		}
-		name, value, _ := strings.Cut(line, "=")
-		if i := strings.IndexAny(name, " \t#;"); i >= 0 {
-			name = name[:i]
-		}
-		if name != "" {
-			s := current
-			s.name, s.value = strings.ToLower(name), configValue(value)
-			out = append(out, s)
-		}
-	}
-	return out
-}
-
-// sectionEnd is the index of the ] closing a section header, past a quoted subsection; -1 when there is none.
-func sectionEnd(line string) int {
-	quoted := false
-	for i := 1; i < len(line); i++ {
-		switch line[i] {
-		case '\\':
-			i++
-		case '"':
-			quoted = !quoted
-		case ']':
-			if !quoted {
-				return i
-			}
-		}
-	}
-	return -1
-}
-
-// sectionParts reads a header's section, lowercased, and its subsection: [remote "origin"], or the older [branch.main], which git lowercases whole.
-func sectionParts(header string) gitConfigSetting {
-	name, sub, quoted := strings.Cut(strings.TrimSpace(header), "\"")
-	if !quoted {
-		return gitConfigSetting{section: strings.ToLower(name)}
-	}
-	sub = strings.TrimSuffix(strings.TrimSpace(sub), "\"")
-	sub = strings.NewReplacer(`\"`, `"`, `\\`, `\`).Replace(sub)
-	return gitConfigSetting{section: strings.ToLower(strings.TrimSpace(name)), subsection: sub, hasSubsection: true}
-}
-
-// configValue is a value as git reads it: quotes removed, escapes read, and a comment outside quotes dropped.
-func configValue(raw string) string {
-	var b strings.Builder
-	quoted := false
-	for i := 0; i < len(raw); i++ {
-		c := raw[i]
-		switch {
-		case c == '\\' && i+1 < len(raw):
-			i++
-			switch raw[i] {
-			case 'n':
-				b.WriteByte('\n')
-			case 't':
-				b.WriteByte('\t')
-			case 'b':
-				b.WriteByte('\b')
-			default:
-				b.WriteByte(raw[i])
-			}
-		case c == '"':
-			quoted = !quoted
-		case !quoted && (c == '#' || c == ';'):
-			return strings.TrimSpace(b.String())
-		default:
-			b.WriteByte(c)
-		}
-	}
-	return strings.TrimSpace(b.String())
 }

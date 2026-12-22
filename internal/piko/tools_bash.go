@@ -223,16 +223,19 @@ func likelySandboxDenied(out string) bool {
 	return slices.ContainsFunc(sandboxDeniedKeywords, func(k string) bool { return strings.Contains(lower, k) })
 }
 
+func (args bashArgs) timeout() time.Duration {
+	if args.Timeout != nil && *args.Timeout > 0 {
+		return min(time.Duration(*args.Timeout)*time.Millisecond, 10*time.Minute)
+	}
+	return 120 * time.Second
+}
+
 func (t *BashTool) run(ctx context.Context, args bashArgs, call shellCall) (string, error) {
 	if args.RunInBackground != nil && *args.RunInBackground {
 		return t.runBackground(ctx, args, call)
 	}
 
-	timeout := 120 * time.Second
-	if args.Timeout != nil && *args.Timeout > 0 {
-		timeout = min(time.Duration(*args.Timeout)*time.Millisecond, 10*time.Minute)
-	}
-
+	timeout := args.timeout()
 	if t.canMoveToBackground() {
 		return t.runMovable(ctx, args, call, timeout, moveSignal(ctx))
 	}
@@ -321,7 +324,7 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 		repositoryReason := ""
 		// Skip these guards only when the chosen sandbox enforces them for new paths too.
 		if !destructive && !autoContained {
-			configReason = protectedConfigWrite(t.engine, validation, args.Command, t.workspace, workdir)
+			configReason = protectedConfigWrite(t.engine, validation, args.Command, t.workspace, workdir, args.Env)
 		}
 		if !destructive && configReason == "" && !autoContained {
 			// Inspections included: git log runs what its repository's config names.
@@ -441,6 +444,7 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 		baseline.adopt(baselineCurrent)
 	}
 	if strings.HasPrefix(configReason, gitguard.ProgramConfigReason) {
+		// Read without the Bash tool's env: the prompt shows env names, never values, so a value from env wasn't seen by whoever answered, and the next command's repository check asks about it.
 		baseline.expect(gitguard.ConfigPrograms(args.Command, workdir))
 	}
 

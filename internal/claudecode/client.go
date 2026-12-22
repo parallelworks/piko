@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/bridgetool"
 	"github.com/parallelworks/piko/procgroup"
 	"golang.org/x/sync/singleflight"
 )
@@ -37,40 +38,16 @@ type Decision struct {
 	Context        string          `json:"-"`
 }
 
-type Tool struct {
-	Name        string
-	Description string
-	Parameters  map[string]any
-	// Deferred lets PW join concurrent work at the mandatory batch boundary.
-	Deferred bool
-	// ReadOnly marks the tool readOnlyHint, which is what lets Claude Code run its calls alongside other read-only calls.
-	ReadOnly bool
-	Execute  func(context.Context, ToolRequest) (ToolResult, error)
-}
+type (
+	Tool        = bridgetool.Tool
+	ToolImage   = bridgetool.Image
+	ToolResult  = bridgetool.Result
+	ToolRequest = bridgetool.Request
+)
 
 const ToolPrefix = "mcp__pw__"
 
 const DeferredToolResult = "PW is joining this task at the batch boundary."
-
-type ToolImage struct {
-	Data []byte
-	MIME string
-}
-
-type ToolResult struct {
-	Text      string
-	Images    []ToolImage
-	IsError   bool
-	EndTurn   bool
-	EndReason string
-}
-
-type ToolRequest struct {
-	Name         string          `json:"tool_name"`
-	Input        json.RawMessage `json:"input"`
-	ID           string          `json:"tool_use_id"`
-	RuntimeInput json.RawMessage `json:"-"`
-}
 
 type BoundaryRequest struct {
 	Event                string
@@ -649,7 +626,7 @@ func runCLI(ctx context.Context, cfg Config, content any, emit func(Event) error
 	for _, dir := range cfg.AddDirs {
 		args = append(args, "--add-dir", dir)
 	}
-	cfg.Env = bypassProxy(append(environment(cfg), "PW_CODE_CLAUDE_HOOK_URL="+endpoint, "PW_CODE_CLAUDE_HOOK_TOKEN_FILE="+tokenPath, "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1", "ENABLE_TOOL_SEARCH=false", "MCP_TOOL_TIMEOUT="+strconv.Itoa(toolCallTimeoutMs)), "127.0.0.1")
+	cfg.Env = bridgetool.BypassProxy(append(environment(cfg), "PW_CODE_CLAUDE_HOOK_URL="+endpoint, "PW_CODE_CLAUDE_HOOK_TOKEN_FILE="+tokenPath, "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1", "ENABLE_TOOL_SEARCH=false", "MCP_TOOL_TIMEOUT="+strconv.Itoa(toolCallTimeoutMs)), "127.0.0.1")
 	err = streamCLI(host.ctx, cfg, args, stdin, live, func(event Event) error {
 		if event.Type == "system" && event.Subtype == "init" {
 			if !host.ready.Load() {

@@ -637,7 +637,7 @@ func removeSessionAttachments(id string) error {
 			return err
 		}
 	}
-	return nil
+	return removeAntigravityHome(id)
 }
 
 func reclaimUnsavedAttachments() {

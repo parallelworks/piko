@@ -102,16 +102,21 @@ func (u *claudeExchangeUsage) finish(ctx context.Context, a *Agent, model string
 		recorder.record(model, StreamResult{Usage: usage}, nil, nil)
 	}
 	if !u.live {
-		estimate := estimateMessagesTokens(dropLeadingSystem(a.snapshotMessages())) + estimateTextTokens(cfg.SystemPrompt+cfg.Instructions)
-		if definitions, err := json.Marshal(a.currentTools().Definitions()); err == nil {
-			estimate += estimateTextTokens(string(definitions))
-		}
-		a.usage.SetLiveContextEstimate(estimate)
+		a.usage.SetLiveContextEstimate(a.liveContextEstimate(cfg.SystemPrompt + cfg.Instructions))
 	}
 	if u.window > 0 {
 		_ = claudecode.RecordContextWindow(u.account, strings.TrimPrefix(model, serverapi.ClaudeModelPrefix), u.window)
 		a.setClaudeContextWindow(u.account, model, u.window)
 	}
+}
+
+// liveContextEstimate is the context an external agent's conversation takes, for one that doesn't report it: pw's history, its system text and the session's tool definitions.
+func (a *Agent) liveContextEstimate(system string) int64 {
+	estimate := estimateMessagesTokens(dropLeadingSystem(a.snapshotMessages())) + estimateTextTokens(system)
+	if definitions, err := json.Marshal(a.currentTools().Definitions()); err == nil {
+		estimate += estimateTextTokens(string(definitions))
+	}
+	return estimate
 }
 
 func claudeTokenUsage(tokens claudecode.TokenUsage) *parallelworks.Usage {

@@ -82,6 +82,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/organizations/{organization}/users/{user}/ai-providers/{name}/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get AI provider usage
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Returns current usage information reported by an AI provider.
+         */
+        get: operations["get-ai-provider-usage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/previews": {
         parameters: {
             query?: never;
@@ -540,6 +562,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/code/machines/{machine}/claude-code/accounts/{name}/rename": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rename a Claude Code account on a machine
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Rename a Claude Code account on a machine. Changes the account's display name without changing its login or the sessions that use it. The daemon enforces its remote start policy.
+         */
+        post: operations["rename-agent-machine-claude-account"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/code/machines/{machine}/claude-code/logins": {
         parameters: {
             query?: never;
@@ -606,6 +650,28 @@ export interface paths {
          *     Send input to Claude Code sign-in. Runs the official Claude Code sign-in on the chosen host. Authentication stays with Claude Code and does not change the conversation or selected model.
          */
         post: operations["write-agent-claude-login"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/code/machines/{machine}/antigravity/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Antigravity models on a machine
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     List Antigravity models on a machine. Uses the machine's existing Antigravity CLI login, so the models are those of the Google AI plan signed in there. A machine without the Antigravity CLI, or whose pw predates Antigravity sessions, lists none. The daemon enforces its remote start policy.
+         */
+        get: operations["get-agent-machine-antigravity-models"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1915,6 +1981,55 @@ export interface webhooks {
 }
 export interface components {
     schemas: {
+        AIProviderUsage: {
+            /** @description Usage limits reported by the provider */
+            limits: components["schemas"]["AIProviderUsageLimit"][] | null;
+            /**
+             * Format: date-time
+             * @description When the provider last reported these limits, for providers that report them only on responses
+             */
+            observedAt?: string;
+            /** @description Provider plan or service tier */
+            plan?: string;
+        };
+        AIProviderUsageLimit: {
+            /** @description Stable identifier for this usage limit */
+            id: string;
+            /** @description Type of limit reported by the provider */
+            kind: string;
+            /**
+             * Format: double
+             * @description Maximum amount allowed by the limit
+             */
+            limit?: number;
+            /**
+             * Format: double
+             * @description Amount remaining before the limit is reached
+             */
+            remaining?: number;
+            /**
+             * Format: date-time
+             * @description When the usage limit resets
+             */
+            resetsAt?: string;
+            /** @description Unit for used, limit, and remaining values */
+            unit?: string;
+            /**
+             * Format: double
+             * @description Amount of the limit used
+             */
+            used?: number;
+            /**
+             * Format: double
+             * @description Percentage of the limit used
+             */
+            usedPercent?: number;
+            /**
+             * Format: int64
+             * @description Length of the usage window in minutes
+             */
+            windowMinutes?: number;
+        };
         AddSourcesInputBody: {
             sources: components["schemas"]["SandboxSourceBody"][] | null;
         };
@@ -1962,6 +2077,8 @@ export interface components {
             kind: "user" | "assistant";
         };
         AgentClaudeAccount: {
+            /** @description Local account label when it differs from the stable name used for requests. */
+            displayName?: string;
             email?: string;
             error?: string;
             errorCode?: string;
@@ -2282,6 +2399,8 @@ export interface components {
             branchMessages?: boolean;
             /** @description The daemon supports removing Claude Code accounts from the web. */
             claudeAccountRemove?: boolean;
+            /** @description The daemon supports changing Claude Code account display names from the web. */
+            claudeAccountRename?: boolean;
             /** @description Organization and host policy allow the Claude Code integration. */
             claudeCodeAllowed: boolean;
             /** @description Claude Code is installed on the daemon host and available on its PATH. */
@@ -2674,6 +2793,7 @@ export interface components {
             /** Format: date-time */
             usageLimitResumeAt?: string;
             waitingForUsageLimit?: boolean;
+            withdrawnNoteIds?: string[] | null;
             workspace: string;
             workspaceUntrusted?: boolean;
             worktree?: string;
@@ -3115,6 +3235,9 @@ export interface components {
             status: "approved" | "denied" | "expired";
             /** @description The user who answered */
             username?: string;
+        };
+        ClaudeAccountRenameRequest: {
+            displayName: string;
         };
         ClaudeLogin: {
             account: string;
@@ -3860,6 +3983,7 @@ export interface components {
             /** @enum {string} */
             status: "running" | "done" | "failed" | "stopped";
             usage?: components["schemas"]["SubagentUsage"];
+            withdrawnNoteIds?: string[] | null;
         };
         SubagentUsage: {
             /** Format: int64 */
@@ -3979,6 +4103,10 @@ export interface components {
             preferences: {
                 [key: string]: unknown;
             };
+        };
+        AgentAntigravityModel: {
+            id: string;
+            name?: string;
         };
     };
     responses: never;
@@ -4146,6 +4274,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ModelsResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "get-ai-provider-usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The name of the organization. */
+                organization: string;
+                /** @description Username of the target user. */
+                user: string;
+                /** @description AI provider name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIProviderUsage"];
                 };
             };
             /** @description Error */
@@ -4940,6 +5104,40 @@ export interface operations {
             };
         };
     };
+    "rename-agent-machine-claude-account": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                machine: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClaudeAccountRenameRequest"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     "start-agent-claude-login": {
         parameters: {
             query?: never;
@@ -5065,6 +5263,40 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "get-agent-machine-antigravity-models": {
+        parameters: {
+            query?: {
+                /** @description Ask the Antigravity CLI again rather than return the list the machine keeps. */
+                refresh?: boolean;
+            };
+            header?: never;
+            path: {
+                machine: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentAntigravityModel"][] | null;
+                };
             };
             /** @description Error */
             default: {

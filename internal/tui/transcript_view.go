@@ -119,7 +119,7 @@ func (t *transcriptView) wheel(button tea.MouseButton) {
 		t.follow = t.vp.AtBottom()
 	}
 	if t.sel.dragging {
-		t.sel.drag(t.dragCell())
+		t.sel.drag(t.dragCell(), t.plainFull)
 		t.applyOverlays()
 	}
 }
@@ -173,7 +173,7 @@ func (t *transcriptView) press(x, y int) bool {
 		return false
 	}
 	t.dragX, t.dragY = x, y
-	t.sel.press(t.screenToCell(x, y))
+	t.sel.press(t.screenToCell(x, y), t.plainFull)
 	t.applyOverlays()
 	return true
 }
@@ -181,7 +181,7 @@ func (t *transcriptView) press(x, y int) bool {
 // drag returns a tick that keeps scrolling while the pointer holds past the view's top or bottom.
 func (t *transcriptView) drag(x, y int) tea.Cmd {
 	t.dragX, t.dragY = x, y
-	t.sel.drag(t.dragCell())
+	t.sel.drag(t.dragCell(), t.plainFull)
 	t.applyOverlays()
 	return t.armEdgeScroll()
 }
@@ -221,7 +221,7 @@ func (t *transcriptView) edgeScroll() tea.Cmd {
 	default:
 		return nil
 	}
-	t.sel.drag(t.dragCell())
+	t.sel.drag(t.dragCell(), t.plainFull)
 	t.applyOverlays()
 	return t.armEdgeScroll()
 }

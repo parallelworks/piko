@@ -324,6 +324,7 @@ export interface PwCodeSessionDetail {
   queued?: PwCodePendingMessage[] | null
   /** Direction waiting for the running turn's next step. */
   steered?: PwCodePendingMessage[] | null
+  withdrawnNoteIds?: string[] | null
 }
 
 /** A message the session holds that the model has not been handed yet, as its echo will show it. */
@@ -346,6 +347,7 @@ export interface PwCodeSubagentDetail {
   /** When its latest run began: the task it was given, or a turn someone prompted on it. */
   startedAt?: string
   history?: PwCodeHistoryItem[] | null
+  withdrawnNoteIds?: string[] | null
   /** The approvals it is waiting on. */
   approvals?: PwCodeApprovalRequest[] | null
   lastSeq?: number

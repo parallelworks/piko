@@ -129,7 +129,11 @@
     "handedOver": "実行中のターンに送信済み",
     "edit": "編集",
     "editLabel": "キュー内のメッセージを編集",
-    "editHint": "↑ キーでキュー内のメッセージを編集"
+    "editHint": "↑ キーでキュー内のメッセージを編集",
+    "sendNow": "今すぐ送信",
+    "sendingNow": "送信中…",
+    "sendNowLabel": "キュー内のメッセージを今すぐ送信",
+    "sendNowHint": "エージェントがすぐに読み取ります"
   },
   "paste": {
     "title": "貼り付けたテキスト",

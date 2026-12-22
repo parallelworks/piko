@@ -281,8 +281,8 @@ func (c *childRunner) ReconnectMCPServer(ctx context.Context, name string) {
 func (c *childRunner) SetMCPServerEnabled(ctx context.Context, name string, enabled bool) {
 	c.root.SetMCPServerEnabled(ctx, name, enabled)
 }
-func (c *childRunner) SkillsStatus() (serverapi.SkillsStatus, error) {
-	return c.root.SkillsStatus()
+func (c *childRunner) SkillsStatus(ctx context.Context) (serverapi.SkillsStatus, error) {
+	return c.root.SkillsStatus(ctx)
 }
 func (c *childRunner) MCPPromptCommands() []serverapi.SlashCommand { return c.root.MCPPromptCommands() }
 func (c *childRunner) ResolveMCPPrompt(ctx context.Context, name, args string) (string, error) {

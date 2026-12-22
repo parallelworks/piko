@@ -117,6 +117,9 @@ var Cmd = &cobra.Command{
 		# Use a specific Claude subscription model
 		pw piko --backend claude-code -m sonnet
 
+		# Use a Google AI plan through the Antigravity CLI on this machine
+		pw piko --backend acp -m gemini-4-neon
+
 		# Start with a specific model (see 'pw ai models ls')
 		pw piko alice:openai/gpt-5.2
 
@@ -171,7 +174,7 @@ func init() {
 	Cmd.AddCommand(newSandboxNpmCiCmd(newSandboxCmd))
 	Cmd.Flags().StringVarP(&flagModel, "model", "m", "", "Model ID, e.g. alice:openai/gpt-5.2 or org:openai/gpt-5.2 (run 'pw ai models ls' to list)")
 	Cmd.Flags().StringVar(&flagAccount, "account", "", "Local Claude Code account profile for a new session")
-	Cmd.Flags().StringVar(&flagBackend, "backend", "", "Session backend: native (default; ACTIVATE or locally configured inference servers) or claude-code (uses a local Claude subscription login)")
+	Cmd.Flags().StringVar(&flagBackend, "backend", "", "Session backend: native (default; ACTIVATE or locally configured inference servers), claude-code (uses a local Claude subscription login) or acp (uses a local Antigravity CLI login)")
 	Cmd.Flags().StringVar(&flagEffort, "effort", "", "Reasoning effort: low, medium, high, xhigh, or max; a model runs it at the nearest level it takes (default high)")
 	Cmd.Flags().StringVar(&flagAllocation, "allocation", "", "Budget allocation name (required for org provider models)")
 	Cmd.Flags().StringVarP(&flagPrompt, "prompt", "p", "", "Run one prompt non-interactively and exit; approvals are denied (in auto mode, the auto-reviewer answers them), and the saved model and allocation apply when none is given")
@@ -446,16 +449,12 @@ func run(cmd *cobra.Command, args []string) error {
 	effectiveBackend := flagBackend
 	if flagResume == "" {
 		if effectiveBackend == "" {
-			effectiveBackend = backendNative
-			if flagModel == "" && flagAllocation == "" && (mainAgentDef == nil || mainAgentDef.Model == "") {
-				effectiveBackend = rememberedBackend(cmd.Context(), sdkClient, settings)
-			}
+			effectiveBackend = launchBackend(cmd.Context(), sdkClient, flagModel, flagAllocation, settings)
 		}
-		switch effectiveBackend {
-		case backendNative:
+		if effectiveBackend == backendNative {
 			settings.Model = nativeModelPreference(settings)
-		case backendClaudeCode:
-			settings.Model = claudeModelPreference(settings)
+		} else {
+			settings.Model = modelPreference(effectiveBackend, settings)
 			flagModel = cmp.Or(flagModel, settings.Model)
 		}
 	}

@@ -29,7 +29,7 @@ func usageLimitSwitchAgent(t *testing.T, model string) (*Agent, func() []string)
 	t.Helper()
 	setTestHome(t)
 	installClaudeTestBinary(t)
-	_, err := claudecode.AccountConfig("work", true)
+	_, err := claudecode.CreateAccountConfig(t.Context(), "work")
 	require.NoError(t, err)
 	var mu sync.Mutex
 	var requested []string

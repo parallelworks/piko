@@ -16,9 +16,11 @@ jobs:
       created: ${{ steps.release.outputs.release_created }}
       tag: ${{ steps.release.outputs.tag_name }}
       sha: ${{ steps.release.outputs.sha }}
+    # The repository's Actions settings allow create-github-app-token and release-please-action only at
+    # listed SHAs. Add a new SHA there before changing its pin, or every run fails before it starts.
     steps:
       # PRs opened by GITHUB_TOKEN would not trigger canary's required checks.
-      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         id: token
         with:
           client-id: Iv23liIFcMGZGQbm7GzF
@@ -26,7 +28,7 @@ jobs:
           permission-contents: write
           permission-issues: write
           permission-pull-requests: write
-      - uses: googleapis/release-please-action@551209b7dd10cb61b2fbcdce28aa097d1e689759 # v5.0.3
+      - uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
         id: release
         with:
           token: ${{ steps.token.outputs.token }}
@@ -52,10 +54,10 @@ jobs:
         run: test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          version: 12.29.0
+          version: 12.30.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 26.15.0
+          node-version: 26.15.1
       - run: pnpm i --frozen-lockfile
       - run: pnpm -F @parallelworks/piko verify:pack
         env:
@@ -80,7 +82,7 @@ jobs:
     steps:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 26.15.0
+          node-version: 26.15.1
       - name: Download the verified tarball
         env:
           GH_TOKEN: ${{ github.token }}
@@ -97,3 +99,68 @@ jobs:
           tag=latest
           if [[ "$RELEASE_TAG" == *-* ]]; then tag=next; fi
           npm publish ./piko.tgz --access public --provenance --tag "$tag"
+
+  build-cli:
+    needs: release
+    if: needs.release.outputs.created == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    env:
+      RELEASE_TAG: ${{ needs.release.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ needs.release.outputs.tag }}
+          persist-credentials: false
+      - name: Check the Go tag points to the release commit
+        env:
+          RELEASE_SHA: ${{ needs.release.outputs.sha }}
+        run: test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build the archives and checksums
+        env:
+          GORELEASER_CURRENT_TAG: ${{ needs.release.outputs.tag }}
+        run: go run github.com/goreleaser/goreleaser/v2@v2.20.6 release --clean --skip=publish
+      - name: Check the binary reports the release version
+        run: |
+          tar -xzf "dist/piko_${RELEASE_TAG#v}_linux_amd64.tar.gz" -C "$RUNNER_TEMP" piko
+          test "$("$RUNNER_TEMP/piko" --version)" = "piko version $RELEASE_TAG"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: piko-cli-${{ github.run_attempt }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/checksums.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  upload-cli:
+    needs: [release, build-cli]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Attach the archives to the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ARTIFACT: ${{ needs.build-cli.outputs.artifact }}
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT/zip" > "$RUNNER_TEMP/cli.zip"
+          unzip "$RUNNER_TEMP/cli.zip" -d cli
+          cd cli
+          sha256sum --check --strict checksums.txt
+          # A re-run after a partial upload replaces what the first attempt attached.
+          gh release upload --clobber -- "$RELEASE_TAG" *

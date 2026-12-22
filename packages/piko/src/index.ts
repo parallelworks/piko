@@ -152,6 +152,7 @@ export {
 } from './preferences'
 export {
   canRunModel,
+  isAntigravityModel,
   isClaudeModel,
   modelLabel,
   type PwCodeModelCatalog,
@@ -293,18 +294,20 @@ export {
   type ClaudeAccountCalls,
   type ClaudeAccountDetail,
   type ClaudeAccountPanelState,
-  type ClaudeAccountUsage,
   type ClaudeAccountView,
-  type ClaudeUsageLimit,
-  type ClaudeUsageReset,
   claudeAccountName,
   claudeSignInRequired,
   useClaudeAccountName,
   useClaudeAccountPanel,
   useClaudeAccountRemoval,
   useClaudeAccountStartRow,
-  useClaudeAccountUsage,
 } from './claudeAccounts'
+export {
+  type ClaudeAccountUsage,
+  type ClaudeUsageLimit,
+  type ClaudeUsageReset,
+  useClaudeAccountUsage,
+} from './usageLimits'
 export {
   changesSubagents,
   reachedByFeed,
@@ -326,6 +329,10 @@ export {
   slashAction,
   steerMayHaveLanded,
 } from './command'
+export {
+  completeCommand,
+  type PwCodeCommandCompletion,
+} from './commandCompletion'
 export {
   canStartHere,
   isComputer,
@@ -657,6 +664,22 @@ export {
   useComposerPastes,
   usePasteCards,
 } from './useComposerPastes'
+export {
+  type AiConnection,
+  type PwCodeAiAccountChip,
+  type PwCodeAiAccountLimit,
+  type PwCodeAiAccountUsage,
+  aiConnections,
+  useClaudeAccountLimits,
+  useAiAccountChip,
+  useAiConnectionLimits,
+} from './aiAccounts'
+export {
+  type PwCodeAiAccountChoice,
+  type PwCodeAiAccountSelection,
+  type PwCodeAiAccountsPanel,
+  useAiAccountsPanel,
+} from './aiAccountsPanel'
 export {
   claudeAccountChip,
   claudeOnMachine,

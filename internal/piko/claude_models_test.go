@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/parallelworks/piko/internal/claudecode"
@@ -134,6 +135,39 @@ func TestClaudeSessionNamesItsModelFromTheDaemonCatalog(t *testing.T) {
 	if count, err := os.ReadFile(countFile); err != nil || strings.Count(string(count), "fetch") != 1 {
 		t.Fatalf("discoveries=%q %v; the session must reuse the daemon's catalog", count, err)
 	}
+}
+
+func TestClaudeModelCacheRetriesAfterOwnerCancellation(t *testing.T) {
+	setTestHome(t)
+	installClaudeTestBinary(t)
+	synctest.Test(t, func(t *testing.T) {
+		cfg := claudecode.Config{Policy: func(context.Context) error { return nil }}
+		// Warm the shared subscription check so the inline request blocks in discovery itself.
+		if err := claudecode.CheckSubscription(t.Context(), cfg); err != nil {
+			t.Fatal(err)
+		}
+		var cache claudeModelCache
+		inline, cancel := context.WithCancel(t.Context())
+		go func() {
+			_, err := cache.loadConfig(inline, false, claudecode.Config{Policy: func(ctx context.Context) error {
+				<-ctx.Done()
+				return errors.New("discovery interrupted")
+			}})
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("inline discovery error = %v, want cancellation", err)
+			}
+		}()
+		synctest.Wait()
+		go func() {
+			models, err := cache.loadConfig(t.Context(), false, cfg)
+			if err != nil || len(models) != 2 {
+				t.Errorf("picker models = %+v, error = %v", models, err)
+			}
+		}()
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+	})
 }
 
 func TestClaudeModelCacheConcurrentLoads(t *testing.T) {

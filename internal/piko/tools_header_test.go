@@ -49,6 +49,7 @@ func TestToolHeadersMatchTUITestStub(t *testing.T) {
 		"EditFile":    {Label: "Update", Arg: "path"},
 		"WriteFile":   {Label: "Write", Arg: "path"},
 		"ReadFile":    {Label: "Read", Arg: "path"},
+		"ReadVideo":   {Label: "Read video", Arg: "path"},
 		"GlobSearch":  {Label: "Glob", Arg: "pattern"},
 		"GrepSearch":  {Label: "Grep", Arg: "pattern"},
 		"Bash":        {Label: "Bash", Arg: "command"},
@@ -67,8 +68,8 @@ func TestToolHeadersMatchTUITestStub(t *testing.T) {
 			t.Errorf("%s header = %+v, want %+v", name, g, w)
 		}
 	}
-	// Skill and SendMessage register conditionally (skills configured, child
-	// agents), so only the always-registered tools are required here.
+	// Skill, SendMessage and ReadVideo register conditionally (skills configured,
+	// child agents, ffmpeg installed), so only the always-registered tools are required here.
 	for _, name := range []string{"EditFile", "WriteFile", "ReadFile", "GlobSearch", "GrepSearch", "Bash", "WebFetch"} {
 		if _, ok := got[name]; !ok {
 			t.Errorf("%s declares no header", name)
