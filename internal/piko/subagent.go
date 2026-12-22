@@ -1636,6 +1636,11 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 		if childSessionId != "" {
 			child.ensureSessionHeader()
 			_ = AppendMessagesBulk(childSessionId, history)
+			spawner := req.rootSessionId
+			if a.parentRoot != nil {
+				spawner = a.SessionId()
+			}
+			copyRefusedImages(spawner, childSessionId)
 		}
 	}
 

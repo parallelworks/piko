@@ -177,6 +177,9 @@ type session struct {
 	cancel        context.CancelFunc
 	// turn is the turn the conversation runs, which a prompt arriving meanwhile steers.
 	turn *turn
+	// context is what the conversation's last request took, which its next turn opens by reporting again once an option is set, as agy's can.
+	context int64
+	set     bool
 }
 
 // turn is a turn the fake runs: the request it answers when it ends, the steer it hasn't taken up yet, and how many of its prompts it answered.
@@ -233,8 +236,12 @@ func (f *fake) start(id string) (acp.SessionId, error) {
 	if err := os.MkdirAll(filepath.Dir(f.conversationPath(id)), 0o700); err != nil {
 		return "", err
 	}
+	s := &session{model: Models[0], effort: "high"}
+	if data, err := os.ReadFile(f.conversationPath(id)); err == nil {
+		_ = json.Unmarshal(data, &s.context)
+	}
 	f.mu.Lock()
-	f.sessions[id] = &session{model: Models[0], effort: "high"}
+	f.sessions[id] = s
 	f.mu.Unlock()
 	return acp.SessionId(id), nil
 }
@@ -285,7 +292,7 @@ func (f *fake) NewSession(context.Context, acp.NewSessionRequest) (acp.NewSessio
 	if err != nil {
 		return acp.NewSessionResponse{}, err
 	}
-	if err := os.WriteFile(f.conversationPath(string(id)), []byte("{}"), 0o600); err != nil {
+	if err := os.WriteFile(f.conversationPath(string(id)), []byte("0"), 0o600); err != nil {
 		return acp.NewSessionResponse{}, err
 	}
 	f.log(Entry{Method: "session/new", Session: string(id), System: f.system()})
@@ -297,11 +304,12 @@ func (f *fake) UnstableForkSession(_ context.Context, req acp.UnstableForkSessio
 	if err != nil {
 		return acp.UnstableForkSessionResponse{}, acp.NewInternalError(map[string]string{"error": "Failed to read session"})
 	}
-	id, err := f.start(f.newID())
-	if err != nil {
+	copied := f.newID()
+	if err := os.WriteFile(f.conversationPath(copied), data, 0o600); err != nil {
 		return acp.UnstableForkSessionResponse{}, err
 	}
-	if err := os.WriteFile(f.conversationPath(string(id)), data, 0o600); err != nil {
+	id, err := f.start(copied)
+	if err != nil {
 		return acp.UnstableForkSessionResponse{}, err
 	}
 	f.log(Entry{Method: "session/fork", Session: string(id), From: string(req.SessionId), System: f.system()})
@@ -341,6 +349,7 @@ func (f *fake) SetSessionConfigOption(_ context.Context, req acp.SetSessionConfi
 		case "thought_level":
 			s.effort = string(set.Value)
 		}
+		s.set = true
 	}
 	f.mu.Unlock()
 	if s == nil {
@@ -467,9 +476,24 @@ func (f *fake) play(ctx context.Context, sessionID acp.SessionId, s *session, t 
 	}
 	// As agy does, each request reports the context it took once it ends: after its text and before its calls, or where the turn stops.
 	requests, open := int64(0), false
+	usage := func(used int64) {
+		update(acp.SessionUpdate{UsageUpdate: &acp.SessionUsageUpdate{SessionUpdate: "usage_update", Size: 500000, Used: used}})
+	}
 	report := func() {
-		update(acp.SessionUpdate{UsageUpdate: &acp.SessionUsageUpdate{SessionUpdate: "usage_update", Size: 500000, Used: ContextUsed + ContextGrowth*requests}})
+		used := ContextUsed + ContextGrowth*requests
+		f.mu.Lock()
+		s.context = used
+		f.mu.Unlock()
+		_ = os.WriteFile(f.conversationPath(id), []byte(strconv.FormatInt(used, 10)), 0o600)
+		usage(used)
 		requests, open = requests+1, false
+	}
+	f.mu.Lock()
+	held, set := s.context, s.set
+	s.set = false
+	f.mu.Unlock()
+	if set {
+		usage(held)
 	}
 	defer func() {
 		if open {

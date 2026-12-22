@@ -1469,6 +1469,7 @@ func isContextLengthError(err error) bool {
 		"exceeds the context window",
 		"exceeds the maximum context length",
 		"input token count exceeds",
+		"exceeds the maximum number of tokens allowed",
 		"input is too long",
 		"prompt is too long",
 		"request_too_large",

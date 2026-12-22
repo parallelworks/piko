@@ -2384,6 +2384,27 @@ func TestAntigravityTurnStopsAtItsTokenBudgetAfterABatchHook(t *testing.T) {
 	})
 }
 
+// Setting the session's model on a conversation agy reopened has agy report the context it already holds, which the turn never spent.
+func TestAntigravityReopenedConversationDoesntSpendTheTokenBudget(t *testing.T) {
+	installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "read", Steps: []fakeagy.Step{
+		{Call: "ReadFile", Args: json.RawMessage(`{"path":"notes.txt"}`)}, {Say: "read it"},
+	}}}})
+	rig := newClientTestRig(t)
+	if err := os.WriteFile(filepath.Join(rig.ws, "notes.txt"), []byte("notes\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ls := newAntigravitySession(t, rig, "accept-edits")
+	// Naming the session spends tokens of its own.
+	ls.agent.autoNameAttempted = true
+	runAntigravityTurn(t, ls, "first")
+	ls.agent.closeAntigravity()
+	// The reply that reads the file fits; it wouldn't with the context held before it.
+	ls.agent.maxTurnTokens = fakeagy.ContextUsed + 1
+	if msg := turnError(runAntigravityTurn(t, ls, "read")); msg != "" || !strings.Contains(lastReply(t, ls), "read it") {
+		t.Fatalf("the turn ended with %q, reply = %q", msg, lastReply(t, ls))
+	}
+}
+
 func TestAntigravitySendNowDoesntRestartTheTokenBudget(t *testing.T) {
 	log := installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{
 		{When: "also this", Steps: []fakeagy.Step{{Say: "answered"}}},
@@ -2478,16 +2499,19 @@ func TestAntigravityLeavesOutTheImagesOfARefusedRequest(t *testing.T) {
 		script fakeagy.Script
 		// images is how many the turn after passes on.
 		images int
+		// reopened has agy reopen the conversation for the refused turn.
+		reopened bool
 	}{
-		"from the user": {fakeagy.Script{Images: true, Rules: []fakeagy.Rule{{When: "look", Steps: refused}}}, 0},
+		"from the user": {fakeagy.Script{Images: true, Rules: []fakeagy.Rule{{When: "look", Steps: refused}}}, 0, false},
+		"from the user, in a reopened conversation": {fakeagy.Script{Images: true, Rules: []fakeagy.Rule{{When: "look", Steps: refused}}}, 0, true},
 		// The request that made the call took the user's image.
 		"from a call": {fakeagy.Script{Images: true, Rules: []fakeagy.Rule{
 			{When: "look", Steps: []fakeagy.Step{{Call: "ReadFile", Args: json.RawMessage(`{"path":"a.png"}`)}}},
 			{When: "mcp_pw_ReadFile returned", Steps: refused},
-		}}, 1},
+		}}, 1, false},
 		"from a call's result": {fakeagy.Script{Images: true, RefuseSteers: true, Rules: []fakeagy.Rule{
 			{When: "look", Steps: []fakeagy.Step{{Call: "ReadFile", Args: json.RawMessage(`{"path":"a.png"}`)}, refused[0]}},
-		}}, 1},
+		}}, 1, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			log := installAgyTestBinary(t, tc.script)
@@ -2502,6 +2526,10 @@ func TestAntigravityLeavesOutTheImagesOfARefusedRequest(t *testing.T) {
 					}
 				}
 				return turnError(events)
+			}
+			if tc.reopened {
+				runAntigravityTurn(t, ls, "first")
+				ls.agent.closeAntigravity()
 			}
 			if msg := look(); msg != "Antigravity: "+failure {
 				t.Fatalf("the refused turn ended with %q", msg)
@@ -2523,6 +2551,82 @@ func TestAntigravityLeavesOutTheImagesOfARefusedRequest(t *testing.T) {
 			prompts = agyTurnPrompts(agyLog(t, log))
 			if last := prompts[len(prompts)-1]; last.Images != 1 {
 				t.Fatalf("the image the user sent again didn't reach agy: %+v", last)
+			}
+			if refused := ls.agent.antigravity.state.Refused; len(refused) != 1 {
+				t.Fatalf("the image refused twice is recorded as %q", refused)
+			}
+		})
+	}
+}
+
+// Something else can fail the request an image went with, which the model taking the image shows.
+func TestAntigravityPassesOnAnImageTheModelTookSince(t *testing.T) {
+	log := installAgyTestBinary(t, fakeagy.Script{Images: true, Rules: []fakeagy.Rule{
+		{When: "look", Steps: []fakeagy.Step{{FailRequest: "agent executor error: the response was blocked"}}},
+		{When: "again", Steps: []fakeagy.Step{{Say: "seen"}, {Wait: true}}},
+	}})
+	var pasted bytes.Buffer
+	if err := png.Encode(&pasted, image.NewRGBA(image.Rect(0, 0, 4, 4))); err != nil {
+		t.Fatal(err)
+	}
+	ls := newAntigravitySession(t, newClientTestRig(t), "accept-edits")
+	for _, prompt := range []string{"look", "again"} {
+		ctx, cancel := context.WithCancel(t.Context())
+		for event := range ls.agent.RunTurnStreaming(ctx, prompt, ImageAttachment{Data: pasted.Bytes(), Mime: "image/png"}) {
+			if e, ok := event.(AgentStreamEvent); ok && e.Type == "chunk" && e.Content == "seen" {
+				cancel()
+			}
+		}
+		cancel()
+	}
+	if msg := turnError(runAntigravityTurn(t, ls, "after")); msg != "" {
+		t.Fatalf("the turn after failed: %s", msg)
+	}
+	prompts := agyTurnPrompts(agyLog(t, log))
+	if last := prompts[len(prompts)-1]; last.Images != 2 || strings.Contains(last.Prompt, antigravityImageRefused) {
+		t.Fatalf("the turn after passed on %d images: %s", last.Images, last.Prompt)
+	}
+}
+
+// A copy of the conversation holds the image too, and starts a conversation of its own in agy.
+func TestAntigravityCopiesLeaveOutTheImagesTheModelRefused(t *testing.T) {
+	log := installAgyTestBinary(t, fakeagy.Script{Images: true, Rules: []fakeagy.Rule{
+		{When: "look", Steps: []fakeagy.Step{{FailRequest: "INVALID_ARGUMENT (code 400): Unable to process input image."}}},
+	}})
+	var pasted bytes.Buffer
+	if err := png.Encode(&pasted, image.NewRGBA(image.Rect(0, 0, 4, 4))); err != nil {
+		t.Fatal(err)
+	}
+	rig := newClientTestRig(t)
+	ls := newAntigravitySession(t, rig, "accept-edits")
+	for range ls.agent.RunTurnStreaming(t.Context(), "look", ImageAttachment{Data: pasted.Bytes(), Mime: "image/png"}) {
+	}
+	runAntigravityTurn(t, ls, "after")
+	for name, start := range map[string]func(t *testing.T){
+		"fork subagent": func(t *testing.T) {
+			if _, _, err := ls.agent.runSubagent(t.Context(), SubagentRequest{ID: "task-1", Description: "fork", Type: "fork", Prompt: "go on"}); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"branch": func(t *testing.T) {
+			branch, _, err := rig.server.copyBranch(ls.id, nil, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			copied, err := rig.server.createSession(branch.Id, serverapi.CreateSessionRequest{Workspace: rig.ws}, true, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if msg := turnError(runAntigravityTurn(t, copied, "go on")); msg != "" {
+				t.Fatal(msg)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			start(t)
+			prompts := agyTurnPrompts(agyLog(t, log))
+			if last := prompts[len(prompts)-1]; last.Images != 0 || !strings.Contains(last.Prompt, antigravityImageRefused) || !strings.Contains(last.Prompt, "go on") {
+				t.Fatalf("the copy passed on %d images: %s", last.Images, last.Prompt)
 			}
 		})
 	}

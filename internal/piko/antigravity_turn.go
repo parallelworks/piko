@@ -231,9 +231,7 @@ func (a *Agent) runAntigravityExchange(ctx context.Context, work *turnWork, user
 		a.usage.SetLiveContextEstimate(a.liveContextEstimate(systemPrompt))
 	}
 	_ = antigravity.RecordContextWindow(antigravityModelID(turn.model), window)
-	if _, refused := errors.AsType[*antigravity.RefusedError](err); refused && !isContextLengthError(err) {
-		rt.state.Refused = append(rt.state.Refused, turn.takeUnread()...)
-	}
+	rt.state.Refused = turn.refusedImages(rt.state.Refused, err)
 	clean := err == nil && !cut && resp.StopReason == acp.StopReasonEndTurn
 	history := nonSystemMessages(a.snapshotMessages())
 	digests := antigravityDigests(history)
@@ -399,8 +397,8 @@ type antigravityTurn struct {
 	live bool
 	// spent is the turn's tokens so far, for its budget: agy totals them only at the turn's end, but reports the context each request took, its reply included, once the request ends, a stopped one's too.
 	spent int64
-	// unread names the images sent since the last request the model took, any of which it may refuse the next one over.
-	unread []string
+	// unread names the images sent since the last request the model took, any of which it may refuse the next one over, and read those of the requests it took.
+	unread, read []string
 	// unseen is what PostToolBatch hooks added once agy already had every result of their reply, and a note of images it refused by then, which it reads with its next prompt.
 	unseen []string
 	// over marks a turn whose prompt returned. An agy that exited can leave updates the connection still hands over, which no longer count.
@@ -626,7 +624,7 @@ func (t *antigravityTurn) update(u acp.SessionUpdate) {
 		t.window, t.live = cmp.Or(window, t.window), t.live || used > 0
 		t.spent += used
 		if used > 0 {
-			t.unread = nil
+			t.read, t.unread = append(t.read, t.unread...), nil
 		}
 		if !t.over {
 			t.work.updateInflight(t.spent, 0)
@@ -985,12 +983,20 @@ func (t *antigravityTurn) sending(images ...string) {
 	t.unread = append(t.unread, images...)
 }
 
-func (t *antigravityTurn) takeUnread() []string {
+// refusedImages is refused, the images of requests the model refused, without those it took in this turn, and with those it hadn't when it refused the turn's request, as err says.
+func (t *antigravityTurn) refusedImages(refused []string, err error) []string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	unread := t.unread
-	t.unread = nil
-	return unread
+	refused = slices.DeleteFunc(refused, func(image string) bool { return slices.Contains(t.read, image) })
+	if _, ok := errors.AsType[*antigravity.RefusedError](err); !ok || isContextLengthError(err) {
+		return refused
+	}
+	for _, image := range t.unread {
+		if !slices.Contains(refused, image) {
+			refused = append(refused, image)
+		}
+	}
+	return refused
 }
 
 func (t *antigravityTurn) takeUnseen() []string {

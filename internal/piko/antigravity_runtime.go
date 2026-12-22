@@ -90,6 +90,30 @@ func removeAntigravityHome(sessionID string) error {
 	return os.RemoveAll(dir)
 }
 
+// copyRefusedImages carries the images from's model refused over to the session to, which starts on a copy of the conversation that holds them.
+func copyRefusedImages(from, to string) {
+	if !filepath.IsLocal(from) || !filepath.IsLocal(to) {
+		return
+	}
+	dir, err := appdirs.StatePath(antigravityStateDir, "sessions", from)
+	if err != nil {
+		return
+	}
+	data, err := os.ReadFile((&antigravityRuntime{home: antigravity.Home(dir)}).statePath())
+	if err != nil {
+		return
+	}
+	var state antigravityState
+	if json.Unmarshal(data, &state) != nil || len(state.Refused) == 0 {
+		return
+	}
+	home, _, err := antigravityHome(to)
+	if err != nil {
+		return
+	}
+	_ = (&antigravityRuntime{home: home, state: antigravityState{Refused: state.Refused}}).save()
+}
+
 // antigravityRuntime is the session's runtime, made on its first turn; it outlives ctx, keeping only its values. An agent that moved to another session, as /clear and resuming one do, closes the runtime of the session it left.
 func (a *Agent) antigravityRuntime(ctx context.Context) (*antigravityRuntime, error) {
 	session := a.SessionId()
