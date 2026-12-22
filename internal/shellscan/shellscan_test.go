@@ -170,6 +170,8 @@ func TestReadCapsWords(t *testing.T) {
 		{"GIT_CONFIG_VALUE_0=$U sh -c 'mkdir -p {1..60}/{1..40}'; GIT_CONFIG_VALUE_1=$U sh -c 'mkdir -p {1..60}/{1..40}'; env -S 'true 1'", false, ""},
 		// A command env -S splits that a cap leaves unread is read nowhere else.
 		{splits.String() + "env -S 'true'", false, ""},
+		// The same for one a context gives first, which on its own leaves nothing of the command unread.
+		{"C='true 0'; " + splits.String() + `env C='true x' sh -c 'env -S "$C"'; sh -c 'C="true x"; env -S "$C"'`, false, ""},
 		{`env A=1 sh -c 'sh -c "true $A"'; ` + splits.String(), false, ""},
 		// A cap on what piko reads a command further for doesn't hide the reason its own reading gives.
 		{strings.ReplaceAll(splits.String(), "true", "git log") + "env -S 'git log'; " + own, false, ownReason},
