@@ -81,6 +81,21 @@ func TestNewClaudeSessionsStartOnTheRecommendedModel(t *testing.T) {
 	}
 }
 
+// A switch to a Claude account from another provider takes the first model listed.
+func TestTheRecommendedClaudeModelIsListedFirst(t *testing.T) {
+	rig := newClientTestRig(t)
+	installClaudeTestBinary(t)
+	t.Setenv("PW_CLAUDE_MODELS_JSON", `[{"value":"default","displayName":"Default (recommended)","resolvedModel":"claude-sonnet-test"},{"value":"opus","displayName":"Opus test","resolvedModel":"claude-opus-test"},{"value":"sonnet","displayName":"Sonnet test","resolvedModel":"claude-sonnet-test"},{"value":"haiku","displayName":"Haiku test","resolvedModel":"claude-haiku-test"}]`)
+
+	var listed []parallelworks.ModelEntry
+	require.NoError(t, json.Unmarshal(serveLocal(t, rig.server.handler(), http.MethodGet, "/v1/claude-code/models").Body.Bytes(), &listed))
+	ids := make([]string, len(listed))
+	for i, model := range listed {
+		ids[i] = model.ID
+	}
+	require.Equal(t, []string{"claude-code/sonnet", "claude-code/opus", "claude-code/haiku"}, ids)
+}
+
 func TestASubagentOnClaudeCodesDefaultNamesItsModelFromTheSessionsCatalog(t *testing.T) {
 	rig := newClientTestRig(t)
 	installClaudeTestBinary(t)
