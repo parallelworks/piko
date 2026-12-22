@@ -520,8 +520,8 @@ func TestCheckpointReadsLeaveTheTreeAlone(t *testing.T) {
 	if got := store.list(checkpointTestHistory); len(got) != 0 {
 		t.Errorf("list of a new store = %v", got)
 	}
-	if got := store.retainedOrder("1"); got != nil {
-		t.Errorf("retainedOrder of a new store = %v", *got)
+	if got := store.find("1"); got.ID != "" {
+		t.Errorf("a new store found %+v", got)
 	}
 	if _, err := os.Stat(filepath.Dir(dir)); !os.IsNotExist(err) {
 		t.Fatalf("reading a new store made its session dir (stat: %v)", err)
@@ -536,14 +536,14 @@ func TestCheckpointReadsLeaveTheTreeAlone(t *testing.T) {
 	if err := os.Chmod(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if got := store.retainedOrder("1"); got == nil || *got != 3 {
+	if got := store.find("1").RetainedOrder; got == nil || *got != 3 {
 		t.Errorf("retainedOrder = %v, want 3", got)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "blobs")); !os.IsNotExist(err) {
-		t.Errorf("retainedOrder made the blobs dir (stat: %v)", err)
+		t.Errorf("find made the blobs dir (stat: %v)", err)
 	}
 	if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o755 {
-		t.Errorf("retainedOrder changed the store dir: %v, %v", info, err)
+		t.Errorf("find changed the store dir: %v, %v", info, err)
 	}
 
 	if _, _, _, _, err := store.rewind("1", serverapi.RewindCode, nil); err != nil {
