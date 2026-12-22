@@ -26,7 +26,7 @@ piko
 ```
 
 The script puts `pw` in `~/.local/bin`, links `piko` beside it and tells you if that directory is not
-on your `PATH`. If another program there is already named `piko`, run `pw piko` instead.
+on your `PATH`.
 
 Or, with Go 1.27.5 or newer, install the standalone command:
 
