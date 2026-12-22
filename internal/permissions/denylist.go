@@ -369,6 +369,8 @@ func readCommand(command string, env map[string]string) commandReading {
 	if len(code) > 0 {
 		sources = append(sources, readSource{text: strings.Join(code, "\n"), maybe: true})
 	}
+	// later are the lines envSplitLine gives, read once the sources are, so they take no source's place.
+	var later []readSource
 	for i := 0; i < len(sources); i++ {
 		if i == maxCommandSources {
 			return read
@@ -400,7 +402,7 @@ func readCommand(command string, env map[string]string) commandReading {
 			held, unknown := heldSources(c, src.maybe)
 			line, _, readable := envSplitLine(c)
 			if line != "" {
-				held = append(held, readSource{text: line, maybe: src.maybe})
+				later = append(later, readSource{text: line, maybe: src.maybe})
 			}
 			for _, h := range held {
 				// A line with nothing left to unquote reads back as itself.
@@ -450,6 +452,9 @@ func readCommand(command string, env map[string]string) commandReading {
 					return read
 				}
 			}
+		}
+		if i == len(sources)-1 {
+			sources, later = append(sources, later...), nil
 		}
 	}
 	read.complete = true

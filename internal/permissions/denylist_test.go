@@ -2,6 +2,7 @@ package permissions
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -95,6 +96,17 @@ func TestDeniesBashReadsEverySimpleCommand(t *testing.T) {
 		if _, ok := d.Denies("Bash", bashArgs(command)); !ok {
 			t.Errorf("%q was not denied", command)
 		}
+	}
+}
+
+// The commands env -S splits are read after the scripts a command hands a shell, and take none of their places among the texts piko reads.
+func TestReadingsPutEnvSplitCommandsLast(t *testing.T) {
+	var splits strings.Builder
+	for i := range maxCommandSources {
+		fmt.Fprintf(&splits, "env -S 'true %d'; ", i)
+	}
+	if readings, _ := CommandReadings(splits.String() + "sh -c 'x && rm y'"); !slices.Contains(readings, "rm y") {
+		t.Errorf("a script after %d env -S strings: readings %q, want rm y among them", maxCommandSources, readings)
 	}
 }
 
