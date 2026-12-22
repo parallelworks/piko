@@ -22,23 +22,21 @@ import (
 func TestClaudeBackendModels(t *testing.T) {
 	for _, tt := range []struct {
 		backend, model string
-		resume         bool
 		want           string
 		fails          bool
 	}{
-		{"claude-code", "", false, "claude-code/default", false},
-		{"claude-code", "sonnet", false, "claude-code/sonnet", false},
-		{"claude-code", "claude-code/opus", false, "claude-code/opus", false},
-		{"claude-code", "", true, "", false},
-		{"native", "owner:provider/model", false, "owner:provider/model", false},
-		{"native", "", true, "", false},
-		{"unknown", "", false, "", true},
-		{"native", "claude-code/opus", false, "", true},
-		{"claude-code", "org:provider/model", false, "", true},
-		{"claude-code", "claude-code/", false, "", true},
+		{"claude-code", "", "", false},
+		{"claude-code", "sonnet", "claude-code/sonnet", false},
+		{"claude-code", "claude-code/opus", "claude-code/opus", false},
+		{"native", "owner:provider/model", "owner:provider/model", false},
+		{"native", "", "", false},
+		{"unknown", "", "", true},
+		{"native", "claude-code/opus", "", true},
+		{"claude-code", "org:provider/model", "", true},
+		{"claude-code", "claude-code/", "", true},
 	} {
 		t.Run(tt.backend+tt.model, func(t *testing.T) {
-			got, err := backendModel(tt.backend, tt.model, tt.resume)
+			got, err := backendModel(tt.backend, tt.model)
 			if (err != nil) != tt.fails || got != tt.want {
 				t.Fatalf("model=%q error=%v", got, err)
 			}

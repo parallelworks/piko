@@ -1,10 +1,15 @@
 import { useRef, useState } from 'react'
 import type { PwCodeApiError, Schemas } from './apiClient'
 import type { PwCodeApi } from './createPwCodeApi'
+import type { PwCodeTranslator } from './messages'
 
 /** A Claude Code subscription model, which bills no allocation. */
 export const isClaudeModel = (model: string | null | undefined): boolean =>
   !!model?.startsWith('claude-code/')
+
+/** Claude Code's own default. The Claude list leaves it out, but a session
+ *  can still start on it, and runs on the model Claude Code recommends. */
+export const claudeCodeDefault = 'claude-code/default'
 
 /** A model the machine's Antigravity CLI runs on its Google AI plan, which bills no allocation. */
 export const isAntigravityModel = (model: string | null | undefined): boolean =>
@@ -50,7 +55,9 @@ export function canRunModel(
     : isAntigravityModel(model)
       ? antigravityModels
       : platformModels
-  return !offered || offered.some(m => m.id === model)
+  return (
+    !offered || model === claudeCodeDefault || offered.some(m => m.id === model)
+  )
 }
 
 /** The Antigravity models a model picker offers on a machine, and how their list stands. */
@@ -116,6 +123,13 @@ export function useAntigravityCatalog(
 export function modelLabel(id: string, name?: string, fallback = ''): string {
   return name || id.slice(id.indexOf('/') + 1) || fallback
 }
+
+/** The name of Claude Code's default, which no list of models gives it. */
+export const unlistedModelName = (
+  id: string,
+  t: PwCodeTranslator<'agents'>
+): string | undefined =>
+  id === claudeCodeDefault ? t('claude.defaultModel') : undefined
 
 /** The Claude models a model picker offers on a machine, and how their list stands. */
 export interface PwCodeModelCatalog {

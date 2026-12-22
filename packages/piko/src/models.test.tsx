@@ -73,8 +73,17 @@ describe('canRunModel', () => {
     expect(canRunModel('claude-code/opus', true, platform, claude)).toBe(false)
   })
 
+  it('keeps Claude Code’s default, which the Claude list leaves out', () => {
+    expect(canRunModel('claude-code/default', true, platform, claude)).toBe(
+      true
+    )
+  })
+
   it('drops a Claude model where Claude Code cannot run', () => {
     expect(canRunModel('claude-code/sonnet', false, platform, undefined)).toBe(
+      false
+    )
+    expect(canRunModel('claude-code/default', false, platform, claude)).toBe(
       false
     )
   })

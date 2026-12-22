@@ -268,7 +268,7 @@ func TestBackendSwitchKeepsConversationAndWaitsForTurn(t *testing.T) {
 	ls.agent.appendMessage(parallelworks.ChatMessage{Role: "tool", ToolCallID: new("platform_call"), Content: "platform-tool-result-marker"})
 	before := len(ls.agent.snapshotMessages())
 	startTestTurn(ls)
-	runner.SetModel("claude-code/default")
+	runner.SetModel("claude-code/opus")
 	if serverapi.IsClaudeModel(ls.agent.Model()) {
 		t.Fatal("changed runtime under a running turn")
 	}
@@ -304,7 +304,7 @@ func TestBackendSwitchKeepsConversationAndWaitsForTurn(t *testing.T) {
 		t.Fatal("platform request lost Claude's tool result role or identity")
 	}
 	t.Setenv("PW_CLAUDE_TOOL_HISTORY_TEST", "")
-	runner.SetModel("claude-code/default")
+	runner.SetModel("claude-code/opus")
 	if _, err := ls.agent.RunTurn(t.Context(), "back to Claude"); err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +314,7 @@ func TestBackendSwitchKeepsConversationAndWaitsForTurn(t *testing.T) {
 		t.Fatalf("repeated switching resumed stale history: %v", err)
 	}
 	header, messages, _, err := LoadSession(id)
-	if err != nil || header.Model != "claude-code/default" || len(messages) != 12 {
+	if err != nil || header.Model != "claude-code/opus" || len(messages) != 12 {
 		t.Fatalf("saved conversation changed: %d messages, %v", len(messages), err)
 	}
 	runner.Close()
@@ -354,11 +354,11 @@ func TestClaudeCatalogWorksBeforeTheFirstSessionAndUsesProfileCaches(t *testing.
 	if deferred.ClaudeAccount() != account {
 		t.Fatal("initial account selection was lost")
 	}
-	deferred.SetModel("claude-code/default")
-	if deferred.Model() != "claude-code/default" || deferred.ClaudeAccount() != account {
+	deferred.SetModel("claude-code/opus")
+	if deferred.Model() != "claude-code/opus" || deferred.ClaudeAccount() != account {
 		t.Fatal("initial picker lost the selected Claude profile")
 	}
-	if got := announced(rig.server.get(deferred.SessionId()).agent); !slices.Equal(got, []string{"Claude Code account: " + account, "Model: Default (recommended)"}) {
+	if got := announced(rig.server.get(deferred.SessionId()).agent); !slices.Equal(got, []string{"Claude Code account: " + account, "Model: Opus test"}) {
 		t.Fatalf("the session announced %q, want the account and the model picked before it existed", got)
 	}
 	ctx, cancel := context.WithCancel(t.Context())

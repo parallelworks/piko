@@ -4,7 +4,6 @@ import (
 	"context"
 	"runtime"
 
-	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
@@ -15,14 +14,17 @@ func nativeModelPreference(c settings.CodeSettings) string {
 	}
 	return ""
 }
+
+// claudeModelPreference is the Claude model the user last chose, or empty for the one Claude Code recommends.
 func claudeModelPreference(c settings.CodeSettings) string {
-	if runsOnClaudeCode(c.ClaudeModel) {
-		return c.ClaudeModel
+	model := c.ClaudeModel
+	if !runsOnClaudeCode(model) {
+		model = c.Model
 	}
-	if runsOnClaudeCode(c.Model) {
-		return c.Model
+	if !runsOnClaudeCode(model) || model == claudeCodeDefaultModel {
+		return ""
 	}
-	return serverapi.ClaudeModelPrefix + "default"
+	return model
 }
 
 func antigravityModelPreference(c settings.CodeSettings) string {

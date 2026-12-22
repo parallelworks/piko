@@ -11,6 +11,7 @@ import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
 import {
   modelLabel,
   shorthandPrefix,
+  unlistedModelName,
   useAntigravityCatalog,
   useModelCatalog,
 } from './models'
@@ -321,7 +322,7 @@ export function useModelPicker(
             toolsDisabled
           ),
     label:
-      modelLabel(id, names?.[id] ?? listed?.name) ||
+      modelLabel(id, names?.[id] ?? listed?.name ?? unlistedModelName(id, t)) ||
       words('modelPicker.select'),
     opened: () => {
       catalog.request()

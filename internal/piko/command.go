@@ -458,7 +458,7 @@ func run(cmd *cobra.Command, args []string) error {
 			flagModel = cmp.Or(flagModel, settings.Model)
 		}
 	}
-	if flagModel, err = backendModel(effectiveBackend, flagModel, flagResume != ""); err != nil {
+	if flagModel, err = backendModel(effectiveBackend, flagModel); err != nil {
 		return err
 	}
 
