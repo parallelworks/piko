@@ -269,7 +269,7 @@ func (a *Agent) runAntigravityExchange(ctx context.Context, work *turnWork, user
 	// Past the step limit, the next exchange is the one that reports it.
 	again := stepLimit
 	// After settling, as the reminders below, so agy reads what a steer didn't reach it with in its next prompt.
-	if unsteered := append(turn.takeUnread(), turn.takeUnsteered()...); len(unsteered) > 0 {
+	if unsteered := append(turn.takeUnread(clean), turn.takeUnsteered()...); len(unsteered) > 0 {
 		a.handOver(unsteered)
 		again = again || !toolEnded
 	}
@@ -433,17 +433,23 @@ type antigravityTurn struct {
 // antigravityQueuedSteer is a steer agy holds until the reply it's making ends, which it reads only then.
 type antigravityQueuedSteer struct {
 	handovers []handover
-	read      bool
+	// images marks a steer with images the reply's calls returned.
+	images bool
+	read   bool
 }
 
-// takeUnread is what agy never read of the steers it queued, as in a turn stopped before agy went on to them.
-func (t *antigravityTurn) takeUnread() []handover {
+// takeUnread is what agy never read of the steers it queued, as in a turn stopped before agy went on to them. A turn that ended cleanly passes none of its messages on again, so agy hears of the images it never got.
+func (t *antigravityTurn) takeUnread(clean bool) []handover {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	var unread []handover
 	for _, steer := range t.queued {
-		if !steer.read {
-			unread = append(unread, steer.handovers...)
+		if steer.read {
+			continue
+		}
+		unread = append(unread, steer.handovers...)
+		if clean && steer.images {
+			t.unseen = append(t.unseen, antigravityImagesUnseen)
 		}
 	}
 	t.queued = nil
@@ -958,13 +964,13 @@ func (t *antigravityTurn) batchImages(batch []antigravityFinished) ([]acp.Conten
 const antigravityImagesUnseen = "The images your last tool calls returned couldn't be shown to you. Make the calls again if you still need to see them."
 
 // antigravityImagesLater tells agy, with its calls' last result, that it queued the images they returned.
-const antigravityImagesLater = "The images your last tool calls returned follow in a message of their own, which you may only get once you finish this reply."
+const antigravityImagesLater = "The images your last tool calls returned come in a message of their own. If you don't see it yet, you may only get it once you finish this reply."
 
-// sendSteer steers agy with blocks. When agy only queues them, the conversation records handovers once agy goes on to them, after the reply it finished without them.
-func (t *antigravityTurn) sendSteer(blocks []acp.ContentBlock, handovers []handover) (queued bool, err error) {
+// sendSteer steers agy with blocks, which toolImages says hold images its calls returned. When agy only queues them, the conversation records handovers once agy goes on to them, after the reply it finished without them.
+func (t *antigravityTurn) sendSteer(blocks []acp.ContentBlock, handovers []handover, toolImages bool) (queued bool, err error) {
 	images := antigravityPromptImages(blocks)
 	t.sending(images...)
-	steer := &antigravityQueuedSteer{handovers: handovers}
+	steer := &antigravityQueuedSteer{handovers: handovers, images: toolImages}
 	queued, err = t.process.Steer(t.ctx, t.conversation, blocks, func() {
 		// Again, as the requests agy made since didn't hold them.
 		t.sending(images...)
@@ -1026,7 +1032,7 @@ func (t *antigravityTurn) steer(batch []antigravityFinished) (handed []handover,
 		blocks = append(blocks, direction...)
 	}
 	if err == nil {
-		queued, err = t.sendSteer(blocks, handovers)
+		queued, err = t.sendSteer(blocks, handovers, len(images) > 0)
 	}
 	if err != nil {
 		t.mu.Lock()
@@ -1183,7 +1189,7 @@ func (t *antigravityTurn) result(id string, failed bool, reported string) {
 			var unseen []string
 			// A cut turn's images reach agy with its next prompt, which passes on the messages of the turn.
 			if blocks, _ := t.batchImages(batch); len(blocks) > 0 {
-				if _, err := t.sendSteer(blocks, nil); err != nil && t.ctx.Err() == nil {
+				if _, err := t.sendSteer(blocks, nil, true); err != nil && t.ctx.Err() == nil {
 					unseen = append(unseen, antigravityImagesUnseen)
 				}
 			}

@@ -343,18 +343,19 @@ func steer(ctx context.Context, p *antigravity.Process, id string, prompt []acp.
 	return err
 }
 
-// queueingAgy holds a call for "go", then says rest; it answers "steer", which it queues until then, once gate exists.
+// queueingAgy holds a call for "go", then says rest; it answers "steer", which it queues until then, once gate exists, and "another" once gate-another does.
 func queueingAgy(t *testing.T, after ...fakeagy.Step) (p *antigravity.Process, started, release chan struct{}, gate string) {
 	t.Helper()
 	started, release, gate = make(chan struct{}), make(chan struct{}), filepath.Join(t.TempDir(), "gate")
 	p, _ = fakeAgy(t, fakeagy.Script{QueueSteers: true, Rules: []fakeagy.Rule{
 		{When: "go", Steps: append([]fakeagy.Step{{Call: "Hold"}, {Say: "rest"}}, after...)},
 		{When: "steer", Steps: []fakeagy.Step{{Gate: gate}, {Say: "steered"}}},
+		{When: "another", Steps: []fakeagy.Step{{Gate: gate + "-another"}, {Say: "steered again"}}},
 	}}, []bridgetool.Tool{heldTool(started, release)})
 	return p, started, release, gate
 }
 
-func TestProcessSaysWhenAgyGoesOnToASteerItQueued(t *testing.T) {
+func TestProcessSaysWhenAgyGoesOnToEachSteerItQueued(t *testing.T) {
 	p, started, release, gate := queueingAgy(t)
 	session, err := p.New(t.Context())
 	require.NoError(t, err)
@@ -375,12 +376,14 @@ func TestProcessSaysWhenAgyGoesOnToASteerItQueued(t *testing.T) {
 		done <- err
 	}()
 	<-started
-	queued, err := p.Steer(t.Context(), session.ID, []acp.ContentBlock{acp.TextBlock("steer")}, func() {
-		saw("moved on")
-		assert.NoError(t, os.WriteFile(gate, nil, 0o600))
-	})
-	require.NoError(t, err)
-	require.True(t, queued)
+	for _, s := range []struct{ prompt, gate string }{{"steer", gate}, {"another", gate + "-another"}} {
+		queued, err := p.Steer(t.Context(), session.ID, []acp.ContentBlock{acp.TextBlock(s.prompt)}, func() {
+			saw("on to " + s.prompt)
+			assert.NoError(t, os.WriteFile(s.gate, nil, 0o600))
+		})
+		require.NoError(t, err)
+		require.True(t, queued)
+	}
 	saw("queued")
 	close(release)
 	select {
@@ -389,7 +392,7 @@ func TestProcessSaysWhenAgyGoesOnToASteerItQueued(t *testing.T) {
 	case <-time.After(15 * time.Second):
 		t.Fatal("agy went on to the steer unnoticed")
 	}
-	require.Equal(t, []string{"queued", "rest", "moved on", "steered"}, seen)
+	require.Equal(t, []string{"queued", "rest", "on to steer", "steered", "on to another", "steered again"}, seen)
 }
 
 func TestProcessNeverGoesOnToAQueuedSteerOfATurnThatEndedFirst(t *testing.T) {

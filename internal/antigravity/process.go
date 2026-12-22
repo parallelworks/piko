@@ -351,29 +351,30 @@ func (p *Process) Steer(ctx context.Context, id string, prompt []acp.ContentBloc
 		p.mu.Unlock()
 		return false, ErrNoTurn
 	}
+	before := t.prompts
 	next := p.send(id, t, prompt)
 	p.mu.Unlock()
 	timer := time.NewTimer(steerAckWait)
 	defer timer.Stop()
 	select {
 	case <-previous.done:
-		return false, nil
+	case <-timer.C:
 	case <-next.done:
 		// agy answered the steer while the prompt before it still ran, so it refused it.
 		return false, p.failure("steer the Antigravity turn", cmp.Or(next.err, errSteerRefused))
-	case <-timer.C:
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		if !previous.waits() {
-			return false, nil
-		}
-		next.moved = moved
-		return true, nil
 	case <-ctx.Done():
 		return false, context.Cause(ctx)
 	case <-p.exited:
 		return false, p.failure("steer the Antigravity turn", ErrExited)
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	// The prompt just before can be a queued steer agy refused while an earlier prompt still runs.
+	if !slices.ContainsFunc(before, (*sentPrompt).waits) {
+		return false, nil
+	}
+	next.moved = moved
+	return true, nil
 }
 
 // moveOn runs moved for each queued steer agy has gone on to, in the order they were sent.
@@ -387,8 +388,12 @@ func (p *Process) moveOn(t *turn) {
 	p.mu.Lock()
 	var moved []func()
 	for i, sent := range t.prompts[1:] {
+		// agy can refuse a steer it queued while an earlier prompt still runs, which brings those after it no closer.
+		if t.prompts[i].waits() {
+			break
+		}
 		refused := !sent.waits() && sent.err != nil
-		if sent.moved != nil && !t.prompts[i].waits() && !refused && t.ctx.Err() == nil {
+		if sent.moved != nil && !refused && t.ctx.Err() == nil {
 			moved = append(moved, sent.moved)
 			sent.moved = nil
 		}
