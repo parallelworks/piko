@@ -395,7 +395,7 @@ type antigravityTurn struct {
 	window int64
 	// live reports agy telling how much of the context the conversation takes.
 	live bool
-	// spent is the turn's tokens so far, for its budget: agy totals them only at the turn's end, but reports the context each request took, its reply included, once the request ends, a stopped one's too.
+	// spent is the turn's tokens so far, for its budget: agy totals them only at the turn's end, but reports the context each request took, its reply included, once the request ends, a stopped one's too unless the model hadn't written anything.
 	spent int64
 	// unread names the images sent since the last request the model took, any of which it may refuse the next one over, and read those of the requests it took.
 	unread, read []string

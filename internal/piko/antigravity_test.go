@@ -2405,6 +2405,37 @@ func TestAntigravityReopenedConversationDoesntSpendTheTokenBudget(t *testing.T) 
 	}
 }
 
+// agy reports nothing for a request stopped before the model wrote anything, so the context it reports holding is all it said of the turn.
+func TestAntigravityReplyCutBeforeItBeganCostsNothing(t *testing.T) {
+	log := installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{
+		{When: "also this", Steps: []fakeagy.Step{{Say: "answered"}}},
+		{When: "hold on", Steps: []fakeagy.Step{{Wait: true}}},
+	}})
+	ls := newAntigravitySession(t, newClientTestRig(t), "accept-edits")
+	a := ls.agent
+	// Naming the session spends tokens of its own.
+	a.autoNameAttempted = true
+	runAntigravityTurn(t, ls, "first")
+	a.closeAntigravity()
+	a.maxTurnTokens = fakeagy.ContextUsed - 1
+	events := a.RunTurnStreaming(t.Context(), "hold on")
+	testwait.Within(t, 10*time.Second, "agy to take the prompt", func() bool { return len(agyTurnPrompts(agyLog(t, log))) == 2 })
+	if _, delivered := a.Steer("also this"); !delivered {
+		t.Fatal("the running turn didn't take the message")
+	}
+	a.SendNow()
+	for range events {
+	}
+	if a.turnHitLimit || lastReply(t, ls) != "answered" {
+		t.Fatalf("hit the limit = %t, reply = %q", a.turnHitLimit, lastReply(t, ls))
+	}
+	for _, usage := range conversationUsage(t, ls.id) {
+		if usage.Usage.PromptTokens >= fakeagy.ContextUsed {
+			t.Fatalf("the cut reply was charged the context held before it: %+v", usage)
+		}
+	}
+}
+
 func TestAntigravitySendNowDoesntRestartTheTokenBudget(t *testing.T) {
 	log := installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{
 		{When: "also this", Steps: []fakeagy.Step{{Say: "answered"}}},

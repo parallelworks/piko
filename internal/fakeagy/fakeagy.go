@@ -475,9 +475,9 @@ func (f *fake) play(ctx context.Context, sessionID acp.SessionId, s *session, t 
 		_ = f.conn.SessionUpdate(sendCtx, acp.SessionNotification{SessionId: sessionID, Update: u})
 	}
 	// As agy does, each request reports the context it took once it ends: after its text and before its calls, or where the turn stops.
-	requests, open := int64(0), false
-	usage := func(used int64) {
-		update(acp.SessionUpdate{UsageUpdate: &acp.SessionUsageUpdate{SessionUpdate: "usage_update", Size: 500000, Used: used}})
+	requests, took, open := int64(0), int64(0), false
+	usage := func(used int64, meta acp.Meta) {
+		update(acp.SessionUpdate{UsageUpdate: &acp.SessionUsageUpdate{Meta: meta, SessionUpdate: "usage_update", Size: 500000, Used: used}})
 	}
 	report := func() {
 		used := ContextUsed + ContextGrowth*requests
@@ -485,7 +485,8 @@ func (f *fake) play(ctx context.Context, sessionID acp.SessionId, s *session, t 
 		s.context = used
 		f.mu.Unlock()
 		_ = os.WriteFile(f.conversationPath(id), []byte(strconv.FormatInt(used, 10)), 0o600)
-		usage(used)
+		took += used
+		usage(used, acp.Meta{"antigravity": json.RawMessage(fmt.Sprintf(`{"turnUsage":{"totalTokens":%d}}`, took))})
 		requests, open = requests+1, false
 	}
 	f.mu.Lock()
@@ -493,7 +494,7 @@ func (f *fake) play(ctx context.Context, sessionID acp.SessionId, s *session, t 
 	s.set = false
 	f.mu.Unlock()
 	if set {
-		usage(held)
+		usage(held, nil)
 	}
 	defer func() {
 		if open {

@@ -449,10 +449,7 @@ func run(cmd *cobra.Command, args []string) error {
 	effectiveBackend := flagBackend
 	if flagResume == "" {
 		if effectiveBackend == "" {
-			effectiveBackend = backendNative
-			if flagModel == "" && flagAllocation == "" && (mainAgentDef == nil || mainAgentDef.Model == "") {
-				effectiveBackend = rememberedBackend(cmd.Context(), sdkClient, settings)
-			}
+			effectiveBackend = launchBackend(cmd.Context(), sdkClient, flagModel, flagAllocation, settings)
 		}
 		if effectiveBackend == backendNative {
 			settings.Model = nativeModelPreference(settings)

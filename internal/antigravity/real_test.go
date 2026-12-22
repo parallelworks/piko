@@ -140,8 +140,11 @@ func TestRealAntigravityRunsPikoTools(t *testing.T) {
 	}
 	var reply strings.Builder
 	var functions []string
+	var took int64
 	resp, err := p.Prompt(t.Context(), session.ID, []acp.ContentBlock{acp.TextBlock("Call the Echo tool with the text hello. Then reply with exactly what it returned and nothing else.")}, func(u acp.SessionUpdate) {
 		switch {
+		case u.UsageUpdate != nil:
+			took += u.UsageUpdate.Used
 		case u.AgentMessageChunk != nil && u.AgentMessageChunk.Content.Text != nil:
 			reply.WriteString(u.AgentMessageChunk.Content.Text.Text)
 		case u.ToolCall != nil && u.ToolCall.Name != nil:
@@ -151,6 +154,8 @@ func TestRealAntigravityRunsPikoTools(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, acp.StopReasonEndTurn, resp.StopReason)
 	require.Contains(t, functions, FunctionName("Echo"))
+	require.NotNil(t, resp.Usage)
+	require.Equal(t, resp.Usage.TotalTokens, took, "the turn's requests don't add up to its total")
 	name, ok := host.Tool(FunctionName("Echo"))
 	require.True(t, ok)
 	require.Equal(t, "Echo", name)
