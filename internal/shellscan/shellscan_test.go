@@ -72,6 +72,26 @@ func TestReadCapsWords(t *testing.T) {
 	for i := range maxSourceContexts {
 		fmt.Fprintf(&contexts, "A%d=1 sh -c 'git status'; ", i)
 	}
+	var splits, computed strings.Builder
+	for i := range maxShellSources {
+		fmt.Fprintf(&splits, "env -S 'true %d'; ", i)
+	}
+	for i := range maxSourceContexts + 1 {
+		fmt.Fprintf(&computed, "GIT_CONFIG_KEY_%d=''; ", i)
+	}
+	for i := range maxSourceContexts + 1 {
+		fmt.Fprintf(&computed, "GIT_CONFIG_KEY_%d=$U sh -c 'git status'; ", i)
+	}
+	const own, ownReason = `git -C "$(pwd)" log`, "an option git reads before its subcommand is only known when the command runs"
+	// Reading many in four contexts takes more than MaxGlobEntries, and as a command's own array and words less.
+	if err := os.Mkdir(filepath.Join(wd, "many"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := range MaxGlobEntries / 6 {
+		if err := os.WriteFile(filepath.Join(wd, "many", fmt.Sprintf("f%d", i)), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	x := "x=" + strings.Repeat("a", maxVarBytes) + "; "
 	word := strings.Repeat("$x", MaxWordParams)
 	// padded spends the command's own budget on prefix assignments of calls that aren't git.
@@ -126,6 +146,15 @@ func TestReadCapsWords(t *testing.T) {
 		{strings.ReplaceAll(contexts.String(), "git status", "cd ../.. && make") + "B=1 sh -c 'cd ../.. && make'", true, "it runs one script in more places than piko reads"},
 		{strings.ReplaceAll(contexts.String(), "git status", "ls") + "B=1 sh -c 'ls'", true, ""},
 		{"mkdir -p a b c d e && cd a && sh -c 'make'; cd ../b && sh -c 'make'; cd ../c && sh -c 'make'; cd ../d && sh -c 'make'; cd ../e && sh -c 'make'; cd .. && git status", true, ""},
+		// The same for scripts found only reading another in a context: one that runs itself in one directory after another, and one run in five contexts.
+		{`D=.; X='git -C "$D" status; D="$D/a" sh -c "$X"'; D=a sh -c "$X"`, true, "it hands shells more scripts than the 16 piko reads"},
+		{`env A=1 sh -c 'B=1 sh -c "${A:+git status}"; B=2 sh -c "${A:+git status}"; B=3 sh -c "${A:+git status}"; B=4 sh -c "${A:+git status}"; B=5 sh -c "${A:+git status}"'`, true, "it runs one script in more places than piko reads"},
+		// What contexts expand to counts against no reading of the command's own.
+		{"env A=1 sh -c 'true {1..1500}'; env A=2 sh -c 'true {1..1500}'; sh -c 'echo {1..1500}'", true, ""},
+		{"env A=1 sh -c 'a=(many/z*)'; env A=2 sh -c 'a=(many/z*)'; env A=3 sh -c 'a=(many/z*)'; env A=4 sh -c 'a=(many/z*)'; sh -c 'ls many/z*'", true, ""},
+		{x + "s=': " + strings.Repeat(word+" ", 5) + `'; env A=1 sh -c "$s"; env A=2 sh -c "$s"; env A=3 sh -c "$s"; sh -c ': ` + strings.Repeat(word+" ", 26) + "'", true, ""},
+		// Nor do the words of one env -S command against another's.
+		{strings.Repeat("env -S 'true >$n"+strings.Repeat("{,}", 11)+"'; ", 2) + strings.Repeat("env -S 'nice true >$n"+strings.Repeat("{,}", 11)+"'; ", 2), true, ""},
 		// Contexts past what their readings may expand to, all together.
 		{spending("git status"), false, "its scripts expand to more than piko reads where they run"},
 		{spending("true"), false, ""},
@@ -134,6 +163,19 @@ func TestReadCapsWords(t *testing.T) {
 		// A script read again to say which of its variables are only known as it runs spends a budget of its own the second time.
 		{fmt.Sprintf("GIT_CONFIG_VALUE_0=$U sh -c 'git add {1..%d}'", maxPathFields/2+100), true, ""},
 		{fmt.Sprintf("GIT_CONFIG_VALUE_0=$U sh -c 'git add {1..%d}'", maxPathFields+100), false, "piko can't expand all of its words"},
+		{x + "GIT_CONFIG_VALUE_0=$U sh -c ': " + strings.Repeat(word+" ", maxContextBytes/2/(MaxWordParams*maxVarBytes)+1) + "; git status'", true, ""},
+		{"env A=1 sh -c 'a=(many/z*)'; env A=2 sh -c 'a=(many/z*)'; env A=3 sh -c 'a=(many/z*)'; env A=4 sh -c 'a=(many/z*)'; env -S 'ls many/z*'", true, ""},
+		// That budget is one for all of them, however many env -S strings are inside one another.
+		{`B='mkdir -p {1..60}/{1..40}; git status'; Y='A=2 sh -c "$B"'; Z='sh -c "$Y"'; X='A=1 sh -c "$B"; env -S "$Z"'; env -S 'sh -c "$X"'`, true, "its scripts expand to more than piko reads where they run"},
+		{"GIT_CONFIG_VALUE_0=$U sh -c 'mkdir -p {1..60}/{1..40}'; GIT_CONFIG_VALUE_1=$U sh -c 'mkdir -p {1..60}/{1..40}'; env -S 'true 1'", false, ""},
+		// A command env -S splits that a cap leaves unread is read nowhere else.
+		{splits.String() + "env -S 'true'", false, ""},
+		{`env A=1 sh -c 'sh -c "true $A"'; ` + splits.String(), false, ""},
+		// A cap on what piko reads a command further for doesn't hide the reason its own reading gives.
+		{strings.ReplaceAll(splits.String(), "true", "git log") + "env -S 'git log'; " + own, false, ownReason},
+		{"env GIT_DIR=a env GIT_DIR=b env GIT_DIR=c env GIT_DIR=d env GIT_DIR=e env GIT_DIR=f nice git status; " + own, true, ownReason},
+		{"env A=1 env A=2 env A=3 env A=4 env A=5 env A=6 nice sh -c 'echo $A; git status'; " + own, true, ownReason},
+		{computed.String() + own, true, ownReason},
 	} {
 		got := Read(c.command, wd, nil)
 		if got.Complete != c.complete || got.Opaque != c.opaque {
@@ -340,6 +382,10 @@ func TestReadCapsGitPaths(t *testing.T) {
 		{calls(0, within) + calls(0, within), ""},
 		// Each other value a call may give GIT_DIR counts apart.
 		{others.String() + calls(0, within), ""},
+		{strings.ReplaceAll(others.String(), "o", "") + calls(0, within+1), "the paths it points git at are longer than piko reads"},
+		// So does git run by watch, or past an option's value named git.
+		{strings.ReplaceAll(calls(0, within), " git", " watch git") + calls(within, 2*within), ""},
+		{strings.ReplaceAll(strings.ReplaceAll(calls(0, within), "GIT_INDEX_FILE", "sudo -u git env GIT_INDEX_FILE"), "nice ", "") + calls(within, 2*within), ""},
 		{others.String() + "env GIT_DIR=" + climb + "x env GIT_DIR=. nice git status", "the paths it points git at are longer than piko reads"},
 	} {
 		if got := Read(c.command, wd, nil); got.Opaque != c.opaque {
@@ -415,6 +461,9 @@ func TestReadLongConfigs(t *testing.T) {
 	}
 	if got := Read(`env -S 'x\_y'; git -C h status`, wd, nil); got.Opaque != huge+" is longer than piko reads" || !got.UnreadConfig {
 		t.Errorf("a long config after an env -S string piko can't read: opaque %q, unread config %v", got.Opaque, got.UnreadConfig)
+	}
+	if got := Read(`env GIT_DIR=h/.git env GIT_DIR=. nice git status; git -C "$(pwd)" log`, wd, nil); got.Opaque != "an option git reads before its subcommand is only known when the command runs" || got.UnreadConfig {
+		t.Errorf("a long config another value of GIT_DIR names, before an option only known as the command runs: opaque %q, unread config %v", got.Opaque, got.UnreadConfig)
 	}
 }
 
@@ -602,6 +651,8 @@ func TestReadWrappersMoveGit(t *testing.T) {
 		{"ls | xargs -I{} sh -c 'git -C {} status'", 2, "xargs -I puts what it reads in place of {} in a script it runs, or in that script's variables"},
 		{"xargs -I{} env GIT_DIR={} sh -c 'git status'", 3, "xargs -I puts what it reads in place of {} in a script it runs, or in that script's variables"},
 		{"ls | xargs sh -c 'git add \"$@\"' _", 1, ""},
+		{"export GIT_CONFIG_VALUE_0=$U; sh -c 'git status'; env -C sub sh -c 'git status'", 3, "env -C runs sh in another directory"},
+		{`env -S 'sh -c "git status"'; env -C sub -S 'true'`, 1, ""},
 	} {
 		read := Read(c.command, wd, nil)
 		movedBy := ""
@@ -772,6 +823,9 @@ func TestReadShellAliases(t *testing.T) {
 		{"GIT_CONFIG_KEY_0=$(printf x); env GIT_CONFIG_KEY_0=user.name sh -c 'git z'; GIT_CONFIG_KEY_0=user.name", nil, false},
 		{"GIT_CONFIG_KEY_0=alias.$(printf z); sh -c 'git z'; GIT_CONFIG_KEY_0=$(printf x); GIT_CONFIG_KEY_0=user.name", nil, true},
 		{"A=1 sh -c 'GIT_CONFIG_KEY_0=$X; git z'", nil, true},
+		{"X=user.name; GIT_CONFIG_KEY_0=user.name; GIT_CONFIG_VALUE_0=$X; GIT_CONFIG_KEY_0=user.name sh -c 'git z'; GIT_CONFIG_KEY_0=$X sh -c 'git z'; GIT_CONFIG_KEY_0=user.name", nil, true},
+		// What is only known in one env -S command says nothing of a script another one runs.
+		{`env -S 'sh -c "git z"'; GIT_CONFIG_KEY_0=$X env -S 'true'; GIT_CONFIG_KEY_0=user.name`, nil, false},
 		{"GIT_CONFIG_KEY_0=${y:=user.name} git z", nil, true},
 		{"GIT_CONFIG_KEY_0=${y:=user.name} sh -c 'git z'", nil, true},
 		{"git -c alias.st=status st", nil, false},
@@ -861,6 +915,10 @@ func TestReadScriptsTakeTheirCallsVariables(t *testing.T) {
 		{"export GIT_INDEX_FILE=i; exec -a GIT_INDEX_FILE=k nice git status", []string{at("i"), at("k")}},
 		{"env GIT_INDEX_FILE=i sh -c 'xargs -n 1 sudo -p GIT_INDEX_FILE=k git status'", []string{at("i"), at("k")}},
 		{"env GIT_INDEX_FILE=i sh -c 'nice env GIT_INDEX_FILE=k git status'", []string{at("k")}},
+		// A script that runs itself with other variables, which only the context it is read in gives them.
+		{`D=.; E=.; X='git -C "$D" status; D="$E" sh -c "$X"'; D=a E=b sh -c "$X"; D=.; E=.`, []string{wd, at("a"), at("b")}},
+		// A script runs where its own call does, not where a context read before it did.
+		{"cd a; A=1 sh -c 'true'; cd ../b; sh -c 'git -C x status'", []string{at("b", "x")}},
 		// The string env -S splits into the command it runs, attached or in the next word.
 		{"env -S'git -C sub status'", []string{at("sub")}},
 		{"env -S 'git -C sub status'", []string{at("sub")}},
@@ -960,11 +1018,13 @@ func TestReadFurtherTakesNothing(t *testing.T) {
 		{"X=" + script + `; A=1 sh -c 'env -C a sh -c "$X"; env -C a bash -c "$X"; env -C a zsh -c "$X"; env -C a dash -c "$X"; env D=sub sh -c "$X"'`, "-C", "-u"},
 		{unset.String() + spending.String() + "true" + last, "GIT_CONFIG", "OTHER"},
 		{unset.String() + slots.String() + "true" + last, "GIT_CONFIG", "OTHER"},
+		{"GIT_CONFIG_VALUE_0=$U; sh -c " + block + "; env A=1 sh -c " + block + last, "GIT_CONFIG", "OTHER"},
 		{x + "A=1 sh -c '" + strings.Repeat("GIT_CONFIG_VALUE_0=$x git status; ", 600) + "'" + last, "GIT_CONFIG", "OTHER"},
 		{x + "A=1 sh -c '" + strings.Repeat("GIT_DIR=$x watch git status; ", 600) + "'" + last, "watch", "other"},
 		{"n=0; GIT_CONFIG_VALUE_0=$((n+=1)) git status; rm $n", "GIT_CONFIG", "OTHER"},
 		{"n=0; GIT_DIR=$((n+=1)) watch git status; rm $n", "watch", "other"},
 		{x + strings.Repeat("A=$x env -S true; ", 300) + "D=sub sh -c " + script + "; D=.", "-S", "-u"},
+		{x + strings.Repeat("GIT_CONFIG_VALUE_0=$x git status; ", 300) + "D=sub sh -c " + script + "; D=.", "GIT_CONFIG", "OTHER"},
 		{"env D=sub sh -c " + script + "; env -S 'sh -c \"cd /d0; cd /d1; cd /d2; cd /d3; cd /d4; cd /d5; cd /d6\"'", "-S", "-u"},
 	} {
 		other := strings.NewReplacer(c.further, c.other)
@@ -1222,7 +1282,9 @@ func TestReadCapsConfigBytes(t *testing.T) {
 	}
 	past := within + "; git -C r3 status"
 	want := "reading " + filepath.Join(wd, "r3", ".git", "config") + " takes piko past the config it reads for one command"
-	if got := Read(past, wd, nil); got.Opaque != want || !got.UnreadConfig {
-		t.Errorf("a fourth config: opaque %q, unread config %v; want %q", got.Opaque, got.UnreadConfig, want)
+	for _, command := range []string{past, "env GIT_DIR=r0/.git env GIT_DIR=r1/.git env GIT_DIR=r2/.git env GIT_DIR=. nice git status; " + past} {
+		if got := Read(command, wd, nil); got.Opaque != want || !got.UnreadConfig {
+			t.Errorf("Read(%.80q), with a fourth config: opaque %q, unread config %v; want %q", command, got.Opaque, got.UnreadConfig, want)
+		}
 	}
 }
