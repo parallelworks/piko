@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.12.1](https://github.com/parallelworks/piko/compare/v0.12.0...v0.12.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **daemon:** sessions no longer fail every git, gh and ssh command after the macOS login session the daemon started in ends ([#124](https://github.com/parallelworks/piko/issues/124)) ([fac8b75](https://github.com/parallelworks/piko/commit/fac8b75a968f92eea1df8598f7c7479ab03e6f50))
+* values the Bash tool's env gives are checked like the same values written in the command ([#126](https://github.com/parallelworks/piko/issues/126)) ([71c7c3c](https://github.com/parallelworks/piko/commit/71c7c3ccda3a6653b146f3f5c2ea58bf3a7255eb))
+
 ## [0.12.0](https://github.com/parallelworks/piko/compare/v0.11.0...v0.12.0) (2026-12-20)
 
 
