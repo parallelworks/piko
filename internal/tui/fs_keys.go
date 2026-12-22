@@ -88,19 +88,10 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		switch msg.String() {
-		case "tab":
-			_, model := m.composer.modelQuery()
-			m.composer.insertPaletteSelection(cmds[m.composer.palettePicker.cursor].Name, " ")
-			if model {
-				m.composer.paletteDismissedFor = m.composer.value()
+		case "tab", "enter":
+			if m.composer.chooseCommand(cmds[m.composer.palettePicker.cursor].Name, msg.String() == "tab") {
+				return m, nil
 			}
-			m.composer.palettePicker.resetTop()
-			return m, nil
-		case "enter":
-			if m.composer.palettePicker.moved || !m.submitTypedModel() {
-				m.composer.insertPaletteSelection(cmds[m.composer.palettePicker.cursor].Name, "")
-			}
-			m.composer.palettePicker.resetTop()
 		case "esc":
 			// Keeps the draft (the palette reopens when it changes) and skips the clear arming.
 			m.composer.paletteDismissedFor = m.composer.textarea.Value()

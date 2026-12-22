@@ -330,6 +330,10 @@ export {
   steerMayHaveLanded,
 } from './command'
 export {
+  completeCommand,
+  type PwCodeCommandCompletion,
+} from './commandCompletion'
+export {
   canStartHere,
   isComputer,
   isSandbox,

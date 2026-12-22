@@ -107,7 +107,7 @@ func TestModelCompletionShorthand(t *testing.T) {
 				m := modelCompletionFS(t, agent, 80)
 				m.catalog.models = []parallelworks.ModelEntry{{ID: tc.other}, {ID: tc.exact}}
 				m.composer.setValue("/model " + tc.typed)
-				m.refreshModelCompletions()
+				m.refreshArguments()
 				require.Equal(t, "model "+tc.exact, m.composer.filteredCommands()[0].Name)
 				want := "model " + tc.typed
 				if move {
@@ -121,6 +121,17 @@ func TestModelCompletionShorthand(t *testing.T) {
 	}
 }
 
+func TestModelCompletionToolAvailabilityChanges(t *testing.T) {
+	m := cachedModelCompletion(t, 80, "chat")
+	require.False(t, m.paletteActive())
+	m.agent.(*stubAgent).noTools = true
+	require.Nil(t, m.refreshArguments())
+	require.Equal(t, []string{"model me:lab/chat-only"}, argumentNames(m))
+	m.agent.(*stubAgent).noTools = false
+	require.Nil(t, m.refreshArguments())
+	require.False(t, m.paletteActive())
+}
+
 func TestModelCompletionNoMatchAndDisabledCommand(t *testing.T) {
 	m := cachedModelCompletion(t, 40, "unlisted")
 	require.Contains(t, ansi.Strip(m.View().Content), "No matching models")
@@ -129,12 +140,12 @@ func TestModelCompletionNoMatchAndDisabledCommand(t *testing.T) {
 	require.Equal(t, "/model unlisted", m.composer.value())
 	for _, draft := range []string{"/model", "/models ", "try /model g", "/model g\nmore", "!/model g"} {
 		m.composer.setValue(draft)
-		require.Nil(t, m.refreshModelCompletions())
-		require.Nil(t, m.composer.modelCompletion.picker)
+		require.Nil(t, m.refreshArguments())
+		require.Nil(t, m.composer.arguments)
 	}
 	m.composer.setValue("/model g")
 	m.composer.commands = nil
-	require.Nil(t, m.refreshModelCompletions())
+	require.Nil(t, m.refreshArguments())
 	require.False(t, m.paletteActive())
 }
 
@@ -161,8 +172,8 @@ func TestModelCompletionDiscoveryKeepsSelectionVisible(t *testing.T) {
 	agent := &completionAgent{stubAgent: &stubAgent{}}
 	m := modelCompletionFS(t, agent, 40)
 	m.composer.setValue("/model ")
-	cmd := m.refreshModelCompletions()
-	require.Equal(t, "Loading models…", m.composer.modelCompletionHint())
+	cmd := m.refreshArguments()
+	require.Equal(t, "Loading models…", m.composer.arguments.hint)
 	var platform pickerCatalogMsg
 	for _, msg := range collectCmdMsgs(cmd) {
 		result := msg.(pickerCatalogMsg)
@@ -201,9 +212,9 @@ func TestModelCompletionCancelsStaleDiscovery(t *testing.T) {
 	agent := &completionAgent{stubAgent: &stubAgent{}}
 	m := modelCompletionFS(t, agent, 80)
 	m.composer.setValue("/model ")
-	pending := collectCmdMsgs(m.refreshModelCompletions())
+	pending := collectCmdMsgs(m.refreshArguments())
 	m.composer.setValue("/model son")
-	require.Nil(t, m.refreshModelCompletions(), "typing shouldn't start more discovery")
+	require.Nil(t, m.refreshArguments(), "typing shouldn't start more discovery")
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
 	require.Equal(t, "/model son", m.composer.value())
 	for _, ctx := range agent.requests {
@@ -216,10 +227,10 @@ func TestModelCompletionCancelsStaleDiscovery(t *testing.T) {
 	}
 	require.False(t, m.paletteActive())
 	require.Contains(t, ansi.Strip(m.View().Content), "Loading models…")
-	old := m.composer.modelCompletion.picker
+	old := m.composer.arguments.models
 	agent.sessionID = "new-session"
-	require.NotNil(t, m.refreshModelCompletions())
-	require.NotSame(t, old, m.composer.modelCompletion.picker)
+	require.NotNil(t, m.refreshArguments())
+	require.NotSame(t, old, m.composer.arguments.models)
 	require.Nil(t, old.cancel)
 }
 

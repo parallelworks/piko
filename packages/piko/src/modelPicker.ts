@@ -1,7 +1,11 @@
 import type { BoundSetting } from '@parallelworks/ui/ai/headless'
 import type { Schemas } from './apiClient'
 import { billsAllocation } from './allocations'
-import type { PwCodePaletteOption } from './command'
+import {
+  argumentMatches,
+  commandDraft,
+  type CommandMatches,
+} from './commandCompletion'
 import type { PwCodeApi } from './createPwCodeApi'
 import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
 import {
@@ -138,67 +142,41 @@ export function platformModelStatus(
 const ACCOUNTS_CHOICE = 'claude-code-accounts'
 const REFRESH_CHOICE = 'refresh'
 
-interface ModelCompletion {
-  /** Each name is the full invocation without its slash, for the palette to insert. */
-  matches: PwCodePaletteOption[]
-  loading: boolean
-  /** Enter sends the draft as typed unless the reader moved to a match. */
-  submitTyped: boolean
-}
-
-function matchesModel(
-  { value, label, disabled }: PwCodeModelChoice,
-  query: string
-): boolean {
-  return (
-    !disabled &&
-    value !== ACCOUNTS_CHOICE &&
-    (value.toLowerCase().includes(query) || label.toLowerCase().includes(query))
-  )
-}
-
 function completeModelCommand(
   input: string,
   groups: readonly PwCodeModelGroup[],
   loading: boolean,
   shorthandOf: string | undefined,
   toolsDisabled: boolean
-): ModelCompletion | undefined {
-  const typed = /^\/model[ \t]([^\r\n]*)$/.exec(input)?.[1]?.trim()
-  if (typed === undefined) {
+): CommandMatches | undefined {
+  const draft = commandDraft(input)
+  if (draft?.command !== 'model') {
     return undefined
   }
-  const query = typed.toLowerCase()
-  const matches: PwCodePaletteOption[] = []
+  const typed = draft.args.trim()
   const shorthand = !!shorthandOf && !/[\s/]/.test(typed)
-  const exactID = shorthand ? `${shorthandOf}${typed}` : typed
-  for (const group of groups) {
-    for (const item of group.items) {
-      if ((item.chatOnly && !toolsDisabled) || !matchesModel(item, query)) {
-        continue
-      }
-      // Tab has already filled the ID and left a space after it.
-      if (item.value === typed && /[ \t]$/.test(input)) {
-        return undefined
-      }
-      const match = { name: `model ${item.value}`, description: item.label }
-      if (item.value === exactID) {
-        matches.unshift(match)
-      } else {
-        matches.push(match)
-      }
-    }
-  }
-  // Qualified IDs, and Claude and Antigravity shorthand, can be valid even if unlisted.
-  const submitTyped =
-    !typed || shorthand || typed.includes('/') || !matches.length
-  return { matches, loading, submitTyped }
+  const choices = groups.flatMap(group =>
+    group.items
+      .filter(
+        item =>
+          !item.disabled &&
+          item.value !== ACCOUNTS_CHOICE &&
+          (!item.chatOnly || toolsDisabled)
+      )
+      .map(item => ({ value: item.value, description: item.label }))
+  )
+  return argumentMatches('model', draft.args, choices, {
+    exact: shorthand ? `${shorthandOf}${typed}` : typed,
+    loading,
+    // Qualified IDs, and Claude and Antigravity shorthand, can be valid even if unlisted.
+    preserveTyped: shorthand || typed.includes('/'),
+  })
 }
 
 export interface PwCodeModelPicker {
   entries: PwCodeModelEntry[]
   /** Inline choices for a `/model ` draft; undefined outside an active query. */
-  completeCommand: (input: string) => ModelCompletion | undefined
+  completeCommand: (input: string) => CommandMatches | undefined
   /** The chosen model's name, or what asks for one. */
   label: string
   /** Call as the picker or its inline choices open to request the machine's Claude and Antigravity models. */

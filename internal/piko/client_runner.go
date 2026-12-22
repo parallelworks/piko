@@ -1494,11 +1494,11 @@ func (r *ClientRunner) StopShell(ctx context.Context, id string) error {
 	return r.conn.stopShell(ctx, r.currentSession(), id)
 }
 
-func (r *ClientRunner) SkillsStatus() (serverapi.SkillsStatus, error) {
+func (r *ClientRunner) SkillsStatus(ctx context.Context) (serverapi.SkillsStatus, error) {
 	if r.deferred() {
 		return serverapi.SkillsStatus{}, errors.New("they load once a model is chosen")
 	}
-	status, err := r.conn.skillsStatus(r.ctx, r.currentSession())
+	status, err := r.conn.skillsStatus(ctx, r.currentSession())
 	if err != nil {
 		return serverapi.SkillsStatus{}, err
 	}

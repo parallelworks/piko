@@ -601,7 +601,7 @@ func (s *stubAgent) ShellOutput(context.Context, string) (serverapi.ShellOutput,
 	return s.shellTail, nil
 }
 func (s *stubAgent) StopShell(context.Context, string) error { return nil }
-func (s *stubAgent) SkillsStatus() (SkillsStatus, error) {
+func (s *stubAgent) SkillsStatus(context.Context) (SkillsStatus, error) {
 	return s.skillsStatus, s.skillsErr
 }
 func (s *stubAgent) MCPServers() []MCPServerInfo { return s.mcpServers }
