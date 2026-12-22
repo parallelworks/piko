@@ -2,6 +2,7 @@
 import type { Client } from 'openapi-fetch'
 import { useMemo } from 'react'
 import { accountApi, type PwCodeAccountOptions } from './accountApi'
+import { antigravityApi } from './antigravityApi'
 import type {
   CoversPwCodeRoutes,
   PwCodeApiError,
@@ -92,6 +93,7 @@ export function createPwCodeApi<P extends {}>(
     ...commandsApi(routes),
     ...directoriesApi(routes),
     ...claudeApi(routes),
+    ...antigravityApi(routes),
     ...settingsApi(routes, account),
     ...account,
     ...sandboxesApi(routes),

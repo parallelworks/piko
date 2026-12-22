@@ -152,6 +152,7 @@ export {
 } from './preferences'
 export {
   canRunModel,
+  isAntigravityModel,
   isClaudeModel,
   modelLabel,
   type PwCodeModelCatalog,

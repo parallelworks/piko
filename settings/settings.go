@@ -47,7 +47,8 @@ const privateFilePerm os.FileMode = 0o600
 type CodeSettings struct {
 	DisableClaudeCode *bool  `json:"disableClaudeCode,omitempty"`
 	ClaudeModel       string `json:"claudeModel,omitempty"`
-	// Backend is the backend new sessions start on: "claude-code", or empty for native.
+	AntigravityModel  string `json:"antigravityModel,omitempty"`
+	// Backend is the backend new sessions start on: "claude-code", "acp", or empty for native.
 	Backend       string `json:"backend,omitempty"`
 	ClaudeAccount string `json:"claudeAccount,omitempty"`
 	Model         string `json:"model,omitempty"`
@@ -1020,4 +1021,8 @@ func ForgetCodeClaudeAccount(account string) error {
 // SaveCodeClaudeModel persists the last-used Claude model, and that new sessions start on Claude Code.
 func SaveCodeClaudeModel(model string) error {
 	return updateCode(func(c *CodeSettings) { c.ClaudeModel, c.Backend = model, "claude-code" })
+}
+
+func SaveCodeAntigravityModel(model string) error {
+	return updateCode(func(c *CodeSettings) { c.AntigravityModel, c.Backend = model, "acp" })
 }

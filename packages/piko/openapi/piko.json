@@ -1915,6 +1915,65 @@
         "x-internal": true
       }
     },
+    "/api/code/machines/{machine}/antigravity/models": {
+      "get": {
+        "description": "> This is a user-centric route, so the response will always be in the context of the currently authenticated user.\n\nList Antigravity models on a machine. Uses the machine's existing Antigravity CLI login, so the models are those of the Google AI plan signed in there. A machine without the Antigravity CLI, or whose pw predates Antigravity sessions, lists none. The daemon enforces its remote start policy.",
+        "operationId": "get-agent-machine-antigravity-models",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "machine",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Ask the Antigravity CLI again rather than return the list the machine keeps.",
+            "explode": false,
+            "in": "query",
+            "name": "refresh",
+            "schema": {
+              "description": "Ask the Antigravity CLI again rather than return the list the machine keeps.",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AgentAntigravityModel"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List Antigravity models on a machine",
+        "tags": [
+          "Agents"
+        ],
+        "x-internal": true
+      }
+    },
     "/api/code/machines/{machine}/sessions/{id}": {
       "delete": {
         "description": "> This is a user-centric route, so the response will always be in the context of the currently authenticated user.\n\nRemoves the session and its transcripts from the machine. Destroying a session is wider than sending it a turn, so the machine's daemon holds it to the same limit: a session that refuses remote drive can only be deleted from the machine itself. The worktree the session works in stays on disk unless worktree=remove asks to remove it too, which the machine refuses, deleting nothing, when the session no longer works there, another session does, the session is working, or its permission mode can't edit files.",
@@ -12032,6 +12091,21 @@
         },
         "required": [
           "preferences"
+        ],
+        "type": "object"
+      },
+      "AgentAntigravityModel": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
         ],
         "type": "object"
       }

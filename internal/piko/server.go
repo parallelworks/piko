@@ -707,17 +707,24 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		model = mainDef.Model
 	}
 	if model == "" {
-		if req.Backend == backendClaudeCode {
-			model = claudeModelPreference(cfgSettings)
-		} else {
-			model = nativeModelPreference(cfgSettings)
-		}
+		model = modelPreference(req.Backend, cfgSettings)
 	}
-	if req.Backend == backendNative && runsOnClaudeCode(model) {
+	if req.Backend == backendACP && model == "" {
+		model, err = antigravityStartModel(s.ctx, s.sdkClient())
+	} else {
+		model, err = replaceAntigravityOldDefault(s.ctx, s.sdkClient(), model)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if req.Backend == backendNative && runsExternally(model) {
 		return nil, invalid(problems.ModelInvalid, "select a platform model for the native backend")
 	}
 	if req.Backend == backendClaudeCode && !runsOnClaudeCode(model) {
 		return nil, invalid(problems.ModelInvalid, "select a Claude Code model for the Claude Code backend")
+	}
+	if req.Backend == backendACP && !runsOnAntigravity(model) {
+		return nil, invalid(problems.ModelInvalid, "select an Antigravity model for the acp backend")
 	}
 	if model == "" {
 		return nil, invalid(problems.ModelInvalid, "model is required: pass one or set a default with the interactive TUI")
@@ -753,6 +760,14 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		}
 		if strings.TrimPrefix(model, serverapi.ClaudeModelPrefix) == "" {
 			return nil, invalid(problems.ModelInvalid, "a Claude model or 'default' is required")
+		}
+	} else {
+		recordedModel := ""
+		if resumeSession != nil {
+			recordedModel = resumeSession.Model
+		}
+		if err := requireModelChange(s.ctx, s.sdkClient(), recordedModel, model); err != nil {
+			return nil, err
 		}
 	}
 
@@ -810,7 +825,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	default:
 		allocation = cfgSettings.Allocation
 	}
-	if runsOnClaudeCode(model) && req.Allocation == "" {
+	if runsExternally(model) && req.Allocation == "" {
 		allocation = ""
 	}
 
@@ -871,6 +886,9 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	}
 	if runsOnClaudeCode(model) && allocation != "" {
 		return nil, claudeUnsupported("allocations")
+	}
+	if runsOnAntigravity(model) && allocation != "" {
+		return nil, antigravityUnsupported("allocations")
 	}
 	rules := LoadPermissionRules(ws)
 	if remote {

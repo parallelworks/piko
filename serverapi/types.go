@@ -285,7 +285,7 @@ func SessionLabel(name, autoName, preview string) string {
 }
 
 type CreateSessionRequest struct {
-	Backend       string `json:"backend,omitempty" enum:",native,claude-code"`
+	Backend       string `json:"backend,omitempty" enum:",native,claude-code,acp"`
 	ClaudeAccount string `json:"claudeAccount,omitempty"`
 	// Workspace is required: the daemon's own working directory is never the
 	// caller's, so there is no safe default to fall back to.
@@ -1657,7 +1657,9 @@ type StatusReport struct {
 	RemoteControl bool   `json:"remoteControl"`
 	Model         string `json:"model"`
 	ClaudeAccount string `json:"claudeAccount,omitempty"`
-	Effort        string `json:"effort,omitempty"`
+	// AntigravityPlan is the Google AI plan an Antigravity session's account has, such as Google AI Ultra.
+	AntigravityPlan string `json:"antigravityPlan,omitempty"`
+	Effort          string `json:"effort,omitempty"`
 	// EffortApplied is the level the model runs Effort as, empty when it takes no level.
 	EffortApplied  string          `json:"effortApplied,omitempty"`
 	Allocation     string          `json:"allocation,omitempty"`

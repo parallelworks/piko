@@ -66,6 +66,7 @@ type modelPickerSurface struct {
 	notes                        []string
 	platformModels, claudeModels []parallelworks.ModelEntry
 	endpointModels               []parallelworks.ModelEntry
+	antigravityModels            []parallelworks.ModelEntry
 	issues                       providerIssueSet // connections that cannot serve their models
 	// want is the model the cursor lands on as the catalogs arrive, until the user moves it.
 	want      string

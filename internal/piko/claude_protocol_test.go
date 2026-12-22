@@ -74,9 +74,9 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	_ = os.Setenv("XDG_STATE_HOME", state) //nolint:forbidigo // TestMain has no t; set once before any test runs, so every order sees it, and t.Setenv restores to it
-	removeFakeClaude := prepareFakeClaude()
+	removeFakeBinaries := prepareFakeBinaries()
 	code := m.Run()
-	removeFakeClaude()
+	removeFakeBinaries()
 	_ = os.RemoveAll(state)
 	os.Exit(code)
 }

@@ -343,6 +343,7 @@ func persistFork(id string, session, fork *Session, transcript forkTranscript) (
 			}
 		}
 	}
+	copyRefusedImages(id, fork.Id)
 	// Only children and attachments still present at the cut belong in the copy.
 	if err := copySessionTree(id, fork.Id, transcript, keep); err != nil {
 		discardForkedSession(fork.Id)
@@ -547,6 +548,7 @@ func copySessionTree(from, to string, transcript forkTranscript, keep branchAtta
 				keep.include(msg)
 			}
 		}
+		copyRefusedImages(SubagentSessionId(from, taskID), id)
 		header.Id = id
 		header.UsageVersion = 1
 		header.Worktree = header.Worktree.borrowed()

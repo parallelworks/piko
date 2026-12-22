@@ -105,12 +105,12 @@ const todoReminderProperty = "todo_reminder"
 
 const todoReminderNudge = "TodoWrite has not been called for a while. If the work you are doing would be easier to follow with a tracked list, use TodoWrite to keep track of it, and if the list has gone stale and no longer fits what you are doing, consider tidying it up. Use it only when it fits the work at hand. This is only a nudge; ignore it if it doesn't apply.\n"
 
-// todoReminder is the nudge due before the next request, or "" when none is.
-func (a *Agent) todoReminder() string {
+// todoReminder is the nudge due before the next request, or "" when none is. pending are messages that come after the conversation's but it doesn't hold yet.
+func (a *Agent) todoReminder(pending ...parallelworks.ChatMessage) string {
 	if a.ToolsEffectivelyDisabled() || a.currentTools().tool("TodoWrite") == nil {
 		return ""
 	}
-	return todoReminderFor(a.snapshotMessages())
+	return todoReminderFor(append(a.snapshotMessages(), pending...))
 }
 
 func todoReminderFor(messages []parallelworks.ChatMessage) string {

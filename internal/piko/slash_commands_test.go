@@ -63,7 +63,7 @@ func TestBranchInCommandPalette(t *testing.T) {
 	agent := NewAgent(AgentConfig{})
 	if !slices.ContainsFunc(agent.PaletteCommands(), func(cmd serverapi.SlashCommand) bool {
 		return cmd.Name == "branch" && strings.Contains(cmd.Description, "switch")
-	}) || !claudeCommandSupported("branch") {
+	}) || !externalLoopRunsCommand("branch") {
 		t.Fatal("/branch is missing from the command palette")
 	}
 	out, err := agent.HandleSlashCommand(t.Context(), "branch", "")

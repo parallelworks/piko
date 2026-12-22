@@ -1,0 +1,24 @@
+piko                                                                            
+                                                                                
+> add error handling to the config loader                                       
+                                                                                
+● I'll guard the parse and return the error.                                    
+                                                                                
+● Update(config.go)                                                             
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  Select a model  5 models · 3 providers
+  ╭──────────────────────────────────────────────────────────────────────────╮
+  │ ⌕ Search models…                                                         │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+    Platform
+    GPT-5.2  person:platform/gpt-5.2
+    Claude subscription
+    Sonnet  claude-code/sonnet
+    Antigravity
+  ❯ Gemini Neon  acp/antigravity/gemini-4-neon
+    Gemini Carbon  acp/antigravity/gemini-4-carbon
+    Claude Opus 5.5  acp/antigravity/claude-opus-5-5
+
+  ↑/↓ move · enter select · ctrl+r refresh · esc close
+  me:test/model

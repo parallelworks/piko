@@ -78,6 +78,19 @@ describe('canRunModel', () => {
       false
     )
   })
+
+  it("checks an Antigravity model against the machine's Antigravity list", () => {
+    const agy = [{ id: 'acp/antigravity/gemini-4-neon' }]
+    expect(
+      canRunModel('acp/antigravity/gemini-4-neon', true, platform, claude)
+    ).toBe(true)
+    expect(
+      canRunModel('acp/antigravity/gemini-4-neon', true, platform, claude, agy)
+    ).toBe(true)
+    expect(
+      canRunModel('acp/antigravity/gone', true, platform, claude, agy)
+    ).toBe(false)
+  })
 })
 
 describe('modelLabel', () => {

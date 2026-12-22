@@ -992,13 +992,9 @@ func (nativeBackend) usage(ctx context.Context, agent *Agent, _ bool) (string, e
 }
 
 func handleModel(ctx context.Context, agent *Agent, args string) (string, error) {
-	if runsOnClaudeCode(args) || (args != "" && !strings.Contains(args, "/") && runsOnClaudeCode(agent.Model())) {
-		if err := requireClaudeCode(ctx, agent.currentClient()); err != nil {
-			return "", err
-		}
-	}
-	if runsOnClaudeCode(agent.Model()) && args != "" && !strings.Contains(args, "/") {
-		args = serverapi.ClaudeModelPrefix + args
+	args = serverapi.BesideModel(agent.Model(), args)
+	if err := requireOfferedModel(ctx, agent.currentClient(), args); err != nil {
+		return "", err
 	}
 	if args == "" {
 		return fmt.Sprintf("Current model: %s\nUsage: /model owner:provider/model-name", agent.modelName(agent.Model())), nil

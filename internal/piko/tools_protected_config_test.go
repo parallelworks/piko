@@ -575,7 +575,12 @@ func TestRemoteTurnCantChangeUserSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	session := filepath.Join(sessions, "test.jsonl")
-	files := []string{codeFile, hooksFile, socket, trust, switchOff, session}
+	agyHome, _, err := antigravityHome("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agyRules := filepath.Join(string(agyHome), "config", "AGENTS.md")
+	files := []string{codeFile, hooksFile, socket, trust, switchOff, session, agyRules}
 	for _, f := range files {
 		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
 			t.Fatal(err)
@@ -663,6 +668,7 @@ func TestRemoteTurnCantChangeUserSettings(t *testing.T) {
 		"state's top removed":    {Command: "rm -rf " + filepath.Join(home, ".local")},
 		"config copied into":     {Command: "mkdir -p pw && echo x > pw/code.json && cp -r pw " + filepath.Dir(filepath.Dir(codeFile)) + "/"},
 		"session store":          {Command: "echo x >> " + session},
+		"antigravity rules":      {Command: "echo x >> " + agyRules},
 		"file url":               {Command: "curl -sT code.json file://" + codeFile},
 		"file url with a host":   {Command: "curl -sT code.json file://localhost" + codeFile},
 		"hooks copied into":      {Command: "mkdir -p evil && echo x > evil/settings.json && cp -r evil/. " + filepath.Dir(hooksFile) + "/"},
@@ -689,7 +695,7 @@ func TestRemoteTurnCantChangeUserSettings(t *testing.T) {
 			engine := remoteEngine(mode)
 			access := testAccess(engine, yesPerson)
 			access.review = yesReviewer(engine)
-			for _, target := range []string{codeFile, trust, switchOff} {
+			for _, target := range []string{codeFile, trust, switchOff, agyRules} {
 				out, err := (&WriteFileTool{workspace: ws, access: access}).Execute(t.Context(), outsideWriteArgs(t, target, "x"))
 				if err != nil {
 					t.Fatal(err)
