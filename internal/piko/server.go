@@ -711,6 +711,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	}
 	if req.Backend == backendACP && model == "" {
 		model, err = antigravityStartModel(s.ctx, s.sdkClient())
+		readyBackend = backendACP
 	} else {
 		model, err = replaceAntigravityOldDefault(s.ctx, s.sdkClient(), model)
 	}

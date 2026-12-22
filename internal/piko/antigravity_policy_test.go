@@ -1,16 +1,21 @@
 package piko
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/parallelworks/foundation/problem"
 	"github.com/parallelworks/piko/internal/fakeagy"
+	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -52,6 +57,145 @@ func TestManagedAntigravityRestrictionBlocksUseAndRefreshesBeforeTheNextTurn(t *
 	_, err = session.agent.RunTurn(t.Context(), "may run")
 	require.NoError(t, err)
 	require.Len(t, agyTurnPrompts(agyLog(t, log)), 1)
+}
+
+func TestAntigravityTurnedOffDuringATurnGetsNoMoreRequests(t *testing.T) {
+	for name, test := range map[string]struct{ steer, sendNow, stopHook bool }{
+		"a message sent during a call": {steer: true},
+		"send now":                     {steer: true, sendNow: true},
+		"a Stop hook":                  {stopHook: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			log := installAgyTestBinary(t, steeringScript())
+			rig := newClientTestRig(t)
+			ls := newAntigravitySession(t, rig, "bypass-permissions")
+			if test.stopHook {
+				attachTestHooks(t, ls, rig.ws, map[string][]json.RawMessage{"Stop": {printingHook(t, "", `{"decision":"block","reason":"also this"}`)}})
+			}
+			stream := ls.agent.RunTurnStreaming(t.Context(), "run it")
+			testwait.Within(t, 10*time.Second, "the call to start", func() bool {
+				_, err := os.Stat(filepath.Join(rig.ws, "started"))
+				return err == nil
+			})
+			rig.antigravityDisabled.Store(true)
+			if test.steer {
+				_, delivered := ls.agent.Steer("also this")
+				require.True(t, delivered)
+			}
+			if test.sendNow {
+				ls.agent.SendNow()
+			}
+			require.NoError(t, os.WriteFile(filepath.Join(rig.ws, "gate"), nil, 0o600))
+			var events []AgentStreamEvent
+			for event := range stream {
+				if e, ok := event.(AgentStreamEvent); ok {
+					events = append(events, e)
+				}
+			}
+			require.Len(t, agyTurnPrompts(agyLog(t, log)), 1, "agy was prompted after the organization turned Antigravity off")
+			require.Equal(t, "Antigravity is turned off by your organization.", turnError(events))
+			// Whichever model the session moves to answers it.
+			require.True(t, slices.ContainsFunc(ls.agent.snapshotMessages(), func(m parallelworks.ChatMessage) bool {
+				return m.Role == "user" && strings.Contains(contentText(m.Content), "also this")
+			}), "the conversation lost what the turn was asked meanwhile")
+		})
+	}
+}
+
+func TestNothingReachesAgyWhileAntigravityIsTurnedOff(t *testing.T) {
+	log := installAgyTestBinary(t, fakeagy.Script{})
+	rig := newClientTestRig(t)
+	resetAntigravityModels(t)
+	native := rig.server.get(rig.newSession(t)).agent
+	saved := newAntigravitySession(t, rig, "auto")
+	require.Empty(t, turnError(runAntigravityTurn(t, saved, "first")))
+	id := saved.id
+	rig.server.shutdownAll("other")
+	server := newAppServer(t.Context(), rig.sdk, "test")
+	t.Cleanup(func() { server.shutdownAll("other") })
+	resumed, err := server.createSession(id, serverapi.CreateSessionRequest{Workspace: rig.ws}, true, false)
+	require.NoError(t, err)
+	a := resumed.agent
+	for _, message := range dropLeadingSystem(compactTestMessages(strings.Repeat("history ", 300), 14)) {
+		a.appendMessage(message)
+	}
+	_, _, err = a.runSubagent(t.Context(), SubagentRequest{ID: "task-1", Description: "d", Prompt: "p"})
+	require.NoError(t, err)
+	a.naming.Wait()
+	before := len(agyLog(t, log))
+	rig.antigravityDisabled.Store(true)
+
+	for name, use := range map[string]func() error{
+		"a permission review": func() error {
+			v := a.autoReview(t.Context(), reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"touch made.txt"}`), Reason: "writes"})
+			require.False(t, v.allowed)
+			return errors.New(v.text)
+		},
+		"a prompt hook or goal check": func() error {
+			_, err := promptCompleter{a}.Complete(t.Context(), "fake-flash", "is it done?")
+			return err
+		},
+		"an agent hook": func() error {
+			_, _, err := agentHookRunner{agent: a}.RunHookAgent(t.Context(), "is it done?")
+			return err
+		},
+		"naming the session": func() error {
+			_, err := a.generateName(t.Context(), "a request", a.usageRecorder(t.Context(), "name"))
+			return err
+		},
+		"compaction": func() error {
+			_, _, err := a.compactConversation(t.Context(), "manual", "")
+			return err
+		},
+		"a subagent": func() error {
+			_, _, err := a.runSubagent(t.Context(), SubagentRequest{ID: "task-2", Description: "d", Prompt: "p"})
+			return err
+		},
+		"a fork": func() error {
+			_, _, err := a.runSubagent(t.Context(), SubagentRequest{ID: "task-3", Description: "d", Prompt: "p", Type: "fork"})
+			return err
+		},
+		"a follow-up to a subagent": func() error {
+			_, _, err := a.runSubagent(t.Context(), SubagentRequest{ID: "task-1", Prompt: "more", Resume: true})
+			return err
+		},
+		"a platform session's subagent on an Antigravity model": func() error {
+			_, _, err := native.runSubagent(t.Context(), SubagentRequest{ID: "task-4", Description: "d", Prompt: "p", Model: antigravityTestModel})
+			return err
+		},
+		"a session on agy's own default": func() error {
+			_, err := server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Backend: backendACP}, false, false)
+			return err
+		},
+		"/usage": func() error {
+			_, err := a.HandleSlashCommand(t.Context(), "usage", "")
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.ErrorContains(t, use(), "Antigravity is turned off by your organization.")
+		})
+	}
+	server.shutdownAll("other")
+	_, err = newAppServer(t.Context(), rig.sdk, "test").createSession(id, serverapi.CreateSessionRequest{Workspace: rig.ws}, true, false)
+	requireAntigravityDisabled(t, err)
+	require.Len(t, agyLog(t, log), before, "agy was reached while the organization turned Antigravity off")
+}
+
+func TestAntigravitySessionStillTakesItsOtherSettingsWhileTurnedOff(t *testing.T) {
+	installAgyTestBinary(t, fakeagy.Script{})
+	rig := newClientTestRig(t)
+	ls := newAntigravitySession(t, rig, "bypass-permissions")
+	require.Empty(t, turnError(runAntigravityTurn(t, ls, "hello")))
+	require.True(t, ls.agent.antigravity.running())
+	rig.antigravityDisabled.Store(true)
+
+	require.NoError(t, ls.applySettings(t.Context(), serverapi.SessionSettingsPatch{PermissionMode: new("read-only"), RemoteControl: new(false)}, false))
+	require.Equal(t, "read-only", ls.agent.engine.Mode().String())
+	requireAntigravityDisabled(t, ls.applySettings(t.Context(), serverapi.SessionSettingsPatch{Model: new(antigravityTestModel)}, false))
+	require.Contains(t, turnError(runAntigravityTurn(t, ls, "must not run")), "turned off by your organization")
+	require.False(t, ls.agent.antigravity.running(), "agy went on running after the organization turned Antigravity off")
+	require.NoError(t, ls.applySettings(t.Context(), serverapi.SessionSettingsPatch{Model: new("o:p/m")}, false))
 }
 
 func TestLocalAntigravityOptOutCannotBeOverriddenByWorkspaceSettings(t *testing.T) {

@@ -90,11 +90,13 @@ An organization admin can turn Antigravity off for everyone in the organization 
 On your own computer, set `"disableAntigravity": true` in `~/.config/pw/code.json`. A workspace's
 settings can't turn it back on.
 
-While it is off, piko refuses to start a session on an Antigravity model or switch one to it, lists
-no Antigravity models on the web, and refuses each turn and helper request of a session already on
-one, on the web and in the terminal. Other models stay available. piko asks the platform for the
-organization's setting each time, and runs nothing on Antigravity while it can't get an answer,
-unless it has had one from the platform before.
+While it is off, piko refuses to start or resume a session on an Antigravity model or switch one to
+it, lists no Antigravity models in `/model`, and refuses each turn and helper request of a session
+already open on one, on the web and in the terminal. A reply Antigravity is working on when it is
+turned off runs to its end, and a message sent meanwhile waits for the session's next turn on
+another model. Other models stay available, and an open session can switch to one. piko asks the
+platform for the organization's setting each time, and runs nothing on Antigravity while it can't
+get an answer, unless it has had one from the platform before.
 
 ## Limits
 

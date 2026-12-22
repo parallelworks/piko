@@ -420,9 +420,9 @@ func (ls *liveSession) applySettings(ctx context.Context, p serverapi.SessionSet
 	model := current
 	if p.Model != nil {
 		model = *p.Model
-	}
-	if err := requireModelChange(ctx, agent.currentClient(), current, model); err != nil {
-		return err
+		if err := requireModelChange(ctx, agent.currentClient(), current, model); err != nil {
+			return err
+		}
 	}
 	if p.SubagentModel != nil {
 		if err := requireModelChange(ctx, agent.currentClient(), agent.SubagentModel(), *p.SubagentModel); err != nil {
