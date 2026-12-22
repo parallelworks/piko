@@ -31,6 +31,8 @@ type antigravityRuntime struct {
 	// mu is held through a turn, which is the only time agy runs.
 	mu      sync.Mutex
 	process *antigravity.Process
+	// end releases the context process runs on.
+	end     context.CancelFunc
 	tools   *antigravity.ToolHost
 	catalog [32]byte
 	prompt  string
@@ -177,7 +179,8 @@ func (rt *antigravityRuntime) close() {
 func (rt *antigravityRuntime) stop() {
 	if rt.process != nil {
 		rt.process.Shutdown()
-		rt.process = nil
+		rt.end()
+		rt.process, rt.end = nil, nil
 	}
 	if rt.tools != nil {
 		rt.tools.Close()
@@ -198,8 +201,8 @@ func (rt *antigravityRuntime) running() bool {
 	}
 }
 
-// ensure runs agy with these tools and system prompt. Different tools restart it, as agy reads its MCP servers once; a different prompt only rewrites the agent, which a conversation started or forked after reads.
-func (rt *antigravityRuntime) ensure(tools []bridgetool.Tool, prompt string) error {
+// ensure runs agy with these tools and system prompt, giving up on one still starting when ctx ends. Different tools restart it, as agy reads its MCP servers once; a different prompt only rewrites the agent, which a conversation started or forked after reads.
+func (rt *antigravityRuntime) ensure(ctx context.Context, tools []bridgetool.Tool, prompt string) error {
 	catalog := claudeCatalogDigest(tools)
 	if rt.running() && catalog == rt.catalog {
 		if prompt == rt.prompt {
@@ -226,12 +229,19 @@ func (rt *antigravityRuntime) ensure(tools []bridgetool.Tool, prompt string) err
 	}
 	cfg := antigravityConfig()
 	cfg.Home = rt.home
-	process, err := antigravity.Start(rt.ctx, cfg)
+	life, end := context.WithCancel(rt.ctx)
+	unwatch := context.AfterFunc(ctx, end)
+	process, err := antigravity.Start(life, cfg)
+	if !unwatch() && err == nil {
+		process.Shutdown()
+		err = ctx.Err()
+	}
 	if err != nil {
+		end()
 		rt.stop()
 		return err
 	}
-	rt.process, rt.catalog, rt.prompt, rt.open = process, catalog, prompt, map[string]antigravity.Options{}
+	rt.process, rt.end, rt.catalog, rt.prompt, rt.open = process, end, catalog, prompt, map[string]antigravity.Options{}
 	return nil
 }
 

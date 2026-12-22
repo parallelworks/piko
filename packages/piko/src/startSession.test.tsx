@@ -832,6 +832,16 @@ describe('useStartModel', () => {
       const { result } = renderModel({ last, antigravityModels: [] })
       await waitFor(() => expect(result.current.model).toBe(glm.id))
     })
+
+    it('gives way for a new sandbox, which has no Antigravity CLI', () => {
+      const { result, calls } = renderModel({
+        machine: undefined,
+        target: startTarget({}, { cluster: 'kind-dev', namespace: 'ml' }),
+        last,
+      })
+      expect(result.current.model).toBe(glm.id)
+      expect(calls).toEqual([])
+    })
   })
 
   describe('the Claude Code account', () => {

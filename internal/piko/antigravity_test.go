@@ -2199,6 +2199,109 @@ func TestAntigravityContentNotesAnImageAgyCantTake(t *testing.T) {
 	}
 }
 
+// A message past what the connection reads closes it under an agy that goes on, which nothing reaches any more.
+func TestAntigravityStartsAgyAgainOnceItsConnectionCloses(t *testing.T) {
+	log := installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "say too much", Steps: []fakeagy.Step{{Say: strings.Repeat("x", 11<<20)}}}}})
+	ls := newAntigravitySession(t, newClientTestRig(t), "accept-edits")
+	runAntigravityTurn(t, ls, "first")
+	if msg := turnError(runAntigravityTurn(t, ls, "say too much")); !strings.Contains(msg, antigravity.ErrExited.Error()) {
+		t.Fatalf("the turn whose connection closed ended with %.300q", msg)
+	}
+	if msg := turnError(runAntigravityTurn(t, ls, "after")); msg != "" {
+		t.Fatalf("the turn after the connection closed failed: %s", msg)
+	}
+	if prompts := agyTurnPrompts(agyLog(t, log)); !strings.HasSuffix(prompts[len(prompts)-1].Prompt, "after") {
+		t.Fatalf("prompts = %+v", prompts)
+	}
+}
+
+func TestAntigravityStopEndsATurnWhileAgyStarts(t *testing.T) {
+	log := installAgyTestBinary(t, fakeagy.Script{StartGate: filepath.Join(t.TempDir(), "never")})
+	ls := newAntigravitySession(t, newClientTestRig(t), "accept-edits")
+	// Naming the session starts an agy of its own.
+	ls.agent.autoNameAttempted = true
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := ls.agent.runTurn(ctx, "hello", nil, turnEmitter{}, nil)
+		done <- err
+	}()
+	testwait.Within(t, 10*time.Second, "agy to start", func() bool { return len(agyEntries(agyLog(t, log), "initialize")) == 1 })
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the stopped turn waited for agy to start")
+	}
+}
+
+func TestAntigravitySubagentEndsAsStoppedOrStalled(t *testing.T) {
+	for name, tc := range map[string]struct {
+		stall time.Duration
+		want  error
+	}{
+		"stalled":                       {stall: time.Second, want: errSubagentStalled},
+		"stopped before agy had a turn": {want: context.Canceled},
+	} {
+		t.Run(name, func(t *testing.T) {
+			installAgyTestBinary(t, fakeagy.Script{Default: []fakeagy.Step{{Wait: true}}})
+			root := newAntigravitySession(t, newClientTestRig(t), "accept-edits").agent
+			child := root.newChildAgent(root, childSpec{taskId: "task", sessionId: NewSessionId(), model: root.Model(), workspace: root.workspace, mode: permissions.ModeAcceptEdits, ceiling: permissions.ModeAcceptEdits, stallTimeout: tc.stall})
+			t.Cleanup(func() { child.Close(t.Context()) })
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.stall == 0 {
+				cancel()
+			}
+			if _, err := runChildTurn(root, child, ctx, SubagentRequest{ID: "task", Description: name, Prompt: "inspect", Background: true}, taskFromMainMarker, nil); !errors.Is(err, tc.want) {
+				t.Fatalf("err = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestAntigravityTurnStopsAtItsTokenBudget(t *testing.T) {
+	read := fakeagy.Step{Call: "ReadFile", Args: json.RawMessage(`{"path":"notes.txt"}`)}
+	log := installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "keep reading", Steps: []fakeagy.Step{read, read, read, read, {Say: "finished"}}}}})
+	rig := newClientTestRig(t)
+	if err := os.WriteFile(filepath.Join(rig.ws, "notes.txt"), []byte("notes\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ls := newAntigravitySession(t, rig, "accept-edits")
+	// Each reply reads the context, so the second passes the budget.
+	ls.agent.maxTurnTokens = fakeagy.ContextUsed + 1
+	events := runAntigravityTurn(t, ls, "keep reading")
+	if msg := turnError(events); msg != "" {
+		t.Fatalf("turn failed: %s", msg)
+	}
+	notices := 0
+	for _, e := range events {
+		if e.Type == "notice" && strings.Contains(e.Content, "per-turn token budget") {
+			notices++
+		}
+	}
+	results := 0
+	for _, m := range ls.agent.snapshotMessages() {
+		if m.Role == "tool" {
+			results++
+		}
+	}
+	if !ls.agent.turnHitLimit || notices != 1 || results != 2 {
+		t.Fatalf("hit the limit = %t, notices = %d, calls recorded = %d", ls.agent.turnHitLimit, notices, results)
+	}
+	if len(agyEntries(agyLog(t, log), "session/cancel")) != 1 {
+		t.Fatal("agy's turn was not cancelled at the token budget")
+	}
+	// The next turn has a budget of its own.
+	if msg := turnError(runAntigravityTurn(t, ls, "hello")); msg != "" || ls.agent.turnHitLimit {
+		t.Fatalf("the turn after = %q, hit the limit = %t", msg, ls.agent.turnHitLimit)
+	}
+}
+
 func TestAntigravityTurnCompactsAndStartsAgyOverFromTheSummary(t *testing.T) {
 	log := installAgyTestBinary(t, fakeagy.Script{})
 	ls := newAntigravitySession(t, newClientTestRig(t), "accept-edits")

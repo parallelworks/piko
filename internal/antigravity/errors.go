@@ -1,6 +1,7 @@
 package antigravity
 
 import (
+	"encoding/json"
 	"errors"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -36,14 +37,33 @@ const (
 	codeResourceNotFound = -32002
 )
 
+// classify is err as piko acts on it, or in agy's own words rather than the JSON they came in.
 func classify(err error) error {
-	if request, ok := errors.AsType[*acp.RequestError](err); ok {
-		switch request.Code {
-		case codeAuthRequired:
-			return ErrSignInRequired
-		case codeResourceNotFound:
-			return ErrNotFound
-		}
+	request, ok := errors.AsType[*acp.RequestError](err)
+	if !ok {
+		return err
 	}
-	return err
+	switch request.Code {
+	case codeAuthRequired:
+		return ErrSignInRequired
+	case codeResourceNotFound:
+		return ErrNotFound
+	}
+	var data struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal(request.Data, &data) != nil || data.Error == "" {
+		return err
+	}
+	return &requestError{request: request, detail: data.Error}
 }
+
+// requestError is a request agy failed, in the words it gave.
+type requestError struct {
+	request *acp.RequestError
+	detail  string
+}
+
+func (e *requestError) Error() string { return "Antigravity: " + e.detail }
+
+func (e *requestError) Unwrap() error { return e.request }

@@ -404,9 +404,9 @@ function useRememberedModel(
     machine?.id ?? '',
     !handedOff && isAntigravityModel(last.model)
   )
-  // A platform that predates the route answers not_found; the machine runs none it can check.
+  // A platform that predates the route answers not_found; the machine runs none it can check. A new sandbox, which has no machine yet, runs none.
   const antigravityModels =
-    antigravity.error?.code === 'not_found'
+    !machine || antigravity.error?.code === 'not_found'
       ? []
       : (antigravity.data ?? undefined)
   const runs = canRunModel(

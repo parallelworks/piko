@@ -80,6 +80,9 @@ folder's `antigravity-cli/log`.
 
 - The subagent model picker doesn't list Antigravity models. Subagents an Antigravity session starts
   run on its model.
+- Antigravity reports a turn's tokens only when the turn ends, so piko estimates them for a per-turn
+  token budget (`maxTurnTokens`) from the context each reply reads, and checks the budget once a
+  reply's tool calls finish.
 - piko needs an Antigravity CLI that can fork, resume and close sessions over ACP. Run `agy update`
   if piko says yours can't.
 

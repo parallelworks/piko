@@ -41,6 +41,8 @@ type Script struct {
 	RefuseSteers bool `json:"refuseSteers,omitempty"`
 	// Images reports taking images in a prompt, as agy does.
 	Images bool `json:"images,omitempty"`
+	// StartGate holds the fake as it starts until a file exists at this path.
+	StartGate string `json:"startGate,omitempty"`
 }
 
 type Rule struct {
@@ -237,8 +239,12 @@ func (f *fake) options(id string) []acp.SessionConfigOption {
 
 var meta = acp.Meta{"antigravity": json.RawMessage(`{"tier":{"name":"Fake AI Ultra"}}`)}
 
-func (f *fake) Initialize(context.Context, acp.InitializeRequest) (acp.InitializeResponse, error) {
+func (f *fake) Initialize(ctx context.Context, _ acp.InitializeRequest) (acp.InitializeResponse, error) {
 	script, _ := f.script()
+	f.log(Entry{Method: "initialize"})
+	if script.StartGate != "" {
+		waitForFile(ctx, script.StartGate)
+	}
 	return acp.InitializeResponse{
 		ProtocolVersion: acp.ProtocolVersionNumber,
 		AgentInfo:       &acp.Implementation{Name: "Fake Antigravity", Version: "0.0.1"},
@@ -505,29 +511,36 @@ func (f *fake) step(ctx context.Context, id string, n int, step Step, update fun
 			if err := f.call(ctx, id, ids[i], call, update); err != nil {
 				return err
 			}
-			if ctx.Err() != nil {
-				break
+			select {
+			case <-ctx.Done():
+				return nil
+			default:
 			}
 		}
 	case step.Wait:
 		<-ctx.Done()
 	case step.Gate != "":
-		ticker := time.NewTicker(10 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			if _, err := os.Stat(step.Gate); err == nil {
-				return nil
-			}
-			select {
-			case <-ticker.C:
-			case <-ctx.Done():
-				return nil
-			}
-		}
+		waitForFile(ctx, step.Gate)
 	case step.Fail != "":
 		return acp.NewInternalError(map[string]string{"error": step.Fail})
 	}
 	return nil
+}
+
+// waitForFile waits until a file exists at path or ctx ends.
+func waitForFile(ctx context.Context, path string) {
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			return
+		}
+	}
 }
 
 func (f *fake) script() (Script, error) {

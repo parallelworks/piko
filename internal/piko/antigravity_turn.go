@@ -122,8 +122,17 @@ func (a *Agent) runAntigravityTurn(ctx context.Context, prompt string, pastes []
 		if err != nil {
 			if ctx.Err() == nil {
 				a.fireStopFailure(err)
+			} else {
+				// Not agy's error for the request it cut, nor the cause, which would hide a subagent's stall.
+				err = ctx.Err()
 			}
 			return output.String(), err
+		}
+		if reason := a.stopAtTokenBudget(work, emit); reason != "" {
+			if a.endsOnReply() {
+				return output.String(), nil
+			}
+			return reason, nil
 		}
 		userMessage = nil
 		// A turn a call or hook ended ends there, as the native loop's does, without a Stop hook taking it up again; one at the step limit ends without the todo nudge.
@@ -147,7 +156,7 @@ func (a *Agent) runAntigravityExchange(ctx context.Context, work *turnWork, user
 	if len(tools) > 0 {
 		systemPrompt += "\n\n" + antigravityToolInstructions
 	}
-	if err := rt.ensure(tools, systemPrompt); err != nil {
+	if err := rt.ensure(ctx, tools, systemPrompt); err != nil {
 		return "", false, false, err
 	}
 	id, missing, err := rt.sync(ctx, nonSystemMessages(a.snapshotMessages()), systemPrompt)
@@ -210,6 +219,7 @@ func (a *Agent) runAntigravityExchange(ctx context.Context, work *turnWork, user
 		err = errors.New("Antigravity cancelled the turn on its own")
 	}
 	turn.finish(err != nil && ctx.Err() == nil)
+	work.updateInflight(0, 0)
 	// agy's usage sums every request of its turn, so the context the conversation takes comes from its usage updates.
 	recorder := a.usageRecorder(ctx, "conversation")
 	recorder.preserveLive = true
@@ -252,9 +262,6 @@ func (a *Agent) runAntigravityExchange(ctx context.Context, work *turnWork, user
 			a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: systemReminder(reminder)})
 		}
 		again = again || !toolEnded
-	}
-	if err != nil && ctx.Err() != nil {
-		err = context.Cause(ctx)
 	}
 	return turn.output.String(), again, toolEnded, err
 }
@@ -384,6 +391,8 @@ type antigravityTurn struct {
 	window int64
 	// live reports agy telling how much of the context the conversation takes.
 	live bool
+	// spent and context estimate the turn's tokens for its budget, which agy reports only at its end: each reply is a request that reads the context, which took spent over the replies before the last, and context at the last.
+	spent, context int64
 	// unseen is what PostToolBatch hooks added once agy already had every result of their reply, and a note of images it refused by then, which it reads with its next prompt.
 	unseen []string
 	// over marks a turn whose prompt returned. An agy that exited can leave updates the connection still hands over, which no longer count.
@@ -537,12 +546,23 @@ func (t *antigravityTurn) openReplyLocked() *antigravityReply {
 	if n := len(t.replies); n > 0 && !t.replies[n-1].appended {
 		return t.replies[n-1]
 	}
+	if len(t.replies) > 0 {
+		t.spent += t.context
+		t.estimateLocked()
+	}
 	reply := &antigravityReply{}
 	t.replies = append(t.replies, reply)
 	if _, over := t.work.nextStep(); over {
 		t.cut(errAntigravityStepLimit)
 	}
 	return reply
+}
+
+// estimateLocked counts the turn's estimated tokens toward its budget until it ends, when the usage agy reports takes their place.
+func (t *antigravityTurn) estimateLocked() {
+	if !t.over {
+		t.work.updateInflight(t.spent+t.context, 0)
+	}
 }
 
 func (t *antigravityTurn) update(u acp.SessionUpdate) {
@@ -596,6 +616,8 @@ func (t *antigravityTurn) update(u acp.SessionUpdate) {
 		}
 		t.mu.Lock()
 		t.window, t.live = cmp.Or(window, t.window), t.live || used > 0
+		t.context = cmp.Or(used, t.context)
+		t.estimateLocked()
 		t.mu.Unlock()
 	}
 }
@@ -830,6 +852,9 @@ func (t *antigravityTurn) finishBatch(reply *antigravityReply, batch []antigravi
 		return nil, nil
 	}
 	reminders := t.postToolBatch(batch)
+	if t.work.exhausted(t.emit) != "" {
+		t.stop()
+	}
 	todo := ""
 	if !t.refuses() {
 		// Counting the reply, which agy hasn't reported a result of yet, as the native loop counts the reply it just recorded.

@@ -94,6 +94,11 @@ func Start(ctx context.Context, cfg Config) (*Process, error) {
 	}()
 	p.conn = acp.NewClientSideConnection(p.client, stdin, stdout)
 	p.conn.SetLogger(slog.New(slog.DiscardHandler))
+	// The connection can close under an agy that goes on, as over a message too long to read, which then answers nothing more.
+	go func() {
+		<-p.conn.Done()
+		p.Shutdown()
+	}()
 	startCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	init, err := p.conn.Initialize(startCtx, acp.InitializeRequest{
@@ -168,17 +173,20 @@ func (p *Process) Shutdown() {
 func (p *Process) failure(action string, err error) error {
 	select {
 	case <-p.exited:
-		detail := strings.TrimSpace(p.stderr.String())
-		if detail == "" && p.err != nil {
-			detail = p.err.Error()
-		}
-		if detail == "" {
-			detail = "it exited"
-		}
-		return fmt.Errorf("%s: %w (%s)", action, ErrExited, detail)
+	case <-p.conn.Done():
+		// The connection closes just before agy is seen to exit, or before Start has it shut down.
+		<-p.exited
 	default:
+		return classify(err)
 	}
-	return classify(err)
+	detail := strings.TrimSpace(p.stderr.String())
+	if detail == "" && p.err != nil {
+		detail = p.err.Error()
+	}
+	if detail == "" {
+		detail = "it exited"
+	}
+	return fmt.Errorf("%s: %w (%s)", action, ErrExited, detail)
 }
 
 // Session is a conversation agy holds, and its options at the time.

@@ -36,6 +36,9 @@ func Complete(ctx context.Context, dir string, cfg Config, model, effort, system
 		return Completion{}, err
 	}
 	if model != "" && model != session.Options.Model {
+		if !session.Options.Offers(OptionModel, model) {
+			return Completion{}, fmt.Errorf("Antigravity doesn't offer the model %s", model)
+		}
 		if session.Options, err = p.Set(ctx, session.ID, OptionModel, model); err != nil {
 			return Completion{}, err
 		}

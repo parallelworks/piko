@@ -230,9 +230,34 @@ func TestProcessKeepsTheUsageOfPromptsAnsweredBeforeTheTurnFailed(t *testing.T) 
 	require.NoError(t, p.Steer(t.Context(), session.ID, []acp.ContentBlock{acp.TextBlock("steer")}))
 	close(release)
 	r := <-done
-	require.ErrorContains(t, r.err, "model unavailable")
+	require.EqualError(t, r.err, "Antigravity: model unavailable")
 	// The fake reports 100 input and 10 output tokens for the prompt the steer ended.
 	require.Equal(t, &acp.Usage{InputTokens: 100, OutputTokens: 10, TotalTokens: 110}, r.resp.Usage)
+}
+
+func TestProcessShutsDownAnAgyWhoseConnectionClosed(t *testing.T) {
+	// Longer than the longest message the connection reads.
+	p, _ := fakeAgy(t, fakeagy.Script{Default: []fakeagy.Step{{Say: strings.Repeat("x", 11<<20)}}}, nil)
+	session, err := p.New(t.Context())
+	require.NoError(t, err)
+	_, err = p.Prompt(t.Context(), session.ID, []acp.ContentBlock{acp.TextBlock("go")}, func(acp.SessionUpdate) {})
+	require.ErrorIs(t, err, antigravity.ErrExited)
+	select {
+	case <-p.Exited():
+	default:
+		t.Fatal("agy went on with no connection to answer over")
+	}
+}
+
+func TestCompleteNamesAModelAgyDoesntOffer(t *testing.T) {
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	cfg := antigravity.Config{Binary: executable, Env: append(os.Environ(), fakeAgyEnv+"=1")}
+	_, err = antigravity.Complete(t.Context(), t.TempDir(), cfg, "haiku", "", "", "hi", nil)
+	require.EqualError(t, err, "Antigravity doesn't offer the model haiku")
+	reply, err := antigravity.Complete(t.Context(), t.TempDir(), cfg, "fake-flash", "", "", "hi", nil)
+	require.NoError(t, err)
+	require.Equal(t, "ok", reply.Text)
 }
 
 func TestProcessKeepsAPromptFromOpeningAsAgysCommand(t *testing.T) {
