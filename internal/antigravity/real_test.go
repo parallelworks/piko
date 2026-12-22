@@ -99,7 +99,9 @@ func TestRealAntigravityTakesASteerAfterItsRunningCall(t *testing.T) {
 		done <- result{resp, err}
 	}()
 	<-started
-	require.NoError(t, p.Steer(t.Context(), session.ID, []acp.ContentBlock{acp.TextBlock("Stop calling tools now. Reply with exactly STEERED and nothing else.")}))
+	queued, err := p.Steer(t.Context(), session.ID, []acp.ContentBlock{acp.TextBlock("Stop calling tools now. Reply with exactly STEERED and nothing else.")}, func() {})
+	require.NoError(t, err)
+	require.False(t, queued, "agy only queued the steer")
 	close(release)
 	r := <-done
 	require.NoError(t, r.err)
@@ -218,7 +220,8 @@ func TestRealAntigravityFailsATurnWhoseRequestToTheModelFailed(t *testing.T) {
 					once.Do(func() {
 						steer.Go(func() {
 							time.Sleep(100 * time.Millisecond) //nolint:forbidigo // the delay is the test: agy doesn't say when it sends a request
-							t.Log("steer:", p.Steer(t.Context(), session.ID, []acp.ContentBlock{acp.TextBlock("Use two words instead.")}))
+							queued, err := p.Steer(t.Context(), session.ID, []acp.ContentBlock{acp.TextBlock("Use two words instead.")}, func() {})
+							t.Log("steer queued:", queued, "error:", err)
 						})
 					})
 				}
