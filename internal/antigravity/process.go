@@ -40,7 +40,7 @@ type Config struct {
 // Process is one agy acp process serving one piko session's conversations.
 type Process struct {
 	cmd    *exec.Cmd
-	stdin  io.WriteCloser
+	stdin  *input
 	conn   *acp.ClientSideConnection
 	client *client
 	home   Home
@@ -78,7 +78,7 @@ func Start(ctx context.Context, cfg Config) (*Process, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &Process{cmd: cmd, stdin: stdin, client: newClient(), home: cfg.Home, exited: make(chan struct{}), stderr: &tail{limit: 8 << 10}, turns: map[string]*turn{}}
+	p := &Process{cmd: cmd, stdin: &input{WriteCloser: stdin, broken: make(chan struct{})}, client: newClient(), home: cfg.Home, exited: make(chan struct{}), stderr: &tail{limit: 8 << 10}, turns: map[string]*turn{}}
 	cmd.Stderr = p.stderr
 	if err := cmd.Start(); err != nil {
 		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
@@ -92,22 +92,27 @@ func Start(ctx context.Context, cfg Config) (*Process, error) {
 		p.err = err
 		close(p.exited)
 	}()
-	p.conn = acp.NewClientSideConnection(p.client, stdin, stdout)
+	p.conn = acp.NewClientSideConnection(p.client, p.stdin, stdout)
 	p.conn.SetLogger(slog.New(slog.DiscardHandler))
 	// The connection can close under an agy that goes on, as over a message too long to read, which then answers nothing more.
 	go func() {
-		<-p.conn.Done()
+		select {
+		case <-p.conn.Done():
+		case <-p.stdin.broken:
+		}
 		p.Shutdown()
 	}()
-	startCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	startCtx, cancel := context.WithTimeoutCause(ctx, 30*time.Second, errStartTimeout)
 	defer cancel()
 	init, err := p.conn.Initialize(startCtx, acp.InitializeRequest{
 		ProtocolVersion: acp.ProtocolVersionNumber,
 		ClientInfo:      &acp.Implementation{Name: "piko", Version: cmp.Or(cfg.Version, "dev")},
 	})
 	if err != nil {
+		// Before shutting agy down, which would pass for it stopping on its own.
+		err = p.failure("start Antigravity", err)
 		p.Shutdown()
-		return nil, p.failure("start Antigravity", err)
+		return nil, err
 	}
 	if init.ProtocolVersion != acp.ProtocolVersionNumber {
 		p.Shutdown()
@@ -175,6 +180,8 @@ func (p *Process) failure(action string, err error) error {
 	case <-p.exited:
 	case <-p.conn.Done():
 		// The connection closes just before agy is seen to exit, or before Start has it shut down.
+		<-p.exited
+	case <-p.stdin.broken:
 		<-p.exited
 	default:
 		return classify(err)
@@ -257,7 +264,8 @@ func (p *Process) Prompt(ctx context.Context, id string, prompt []acp.ContentBlo
 	callCtx, cancelCall := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancelCall()
 	stopping := context.AfterFunc(ctx, func() {
-		p.cancel(ctx, id)
+		// Apart, as an agy that stopped reading holds up every write until Shutdown closes its input.
+		go p.cancel(ctx, id)
 		timer := time.NewTimer(cancelGrace)
 		defer timer.Stop()
 		select {
@@ -544,6 +552,22 @@ func addCount(a, b *int64) *int64 {
 		return cmp.Or(a, b)
 	}
 	return new(*a + *b)
+}
+
+// input is agy's stdin. A write to an agy that is gone can fail before the connection closes, with an error that reads as agy's answer.
+type input struct {
+	io.WriteCloser
+	// broken closes at the first write that fails.
+	broken chan struct{}
+	once   sync.Once
+}
+
+func (i *input) Write(b []byte) (int, error) {
+	n, err := i.WriteCloser.Write(b)
+	if err != nil {
+		i.once.Do(func() { close(i.broken) })
+	}
+	return n, err
 }
 
 // tail keeps the end of what a process wrote.

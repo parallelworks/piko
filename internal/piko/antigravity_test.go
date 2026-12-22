@@ -1740,16 +1740,7 @@ func TestAntigravitySteeredTurnCountsTheUsageOfEachPrompt(t *testing.T) {
 	if msg := turnError(steerDuringTheCall(t, ls, rig.ws, "run it", "also this")); msg != "" {
 		t.Fatalf("turn failed: %s", msg)
 	}
-	session, _, _, err := LoadSession(ls.id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var conversation []SessionUsage
-	for _, record := range session.usageRecords {
-		if record.Purpose == "conversation" {
-			conversation = append(conversation, record)
-		}
-	}
+	conversation := conversationUsage(t, ls.id)
 	// The fake reports 100 input and 10 output tokens for the prompt the steer ended, then 200 and 20 for the steer's.
 	if len(conversation) != 1 || conversation[0].Usage.PromptTokens != 300 || conversation[0].Usage.CompletionTokens != 30 {
 		t.Fatalf("conversation usage = %+v", conversation)
@@ -2264,41 +2255,117 @@ func TestAntigravitySubagentEndsAsStoppedOrStalled(t *testing.T) {
 	}
 }
 
+// conversationUsage is the usage a session's file records for its turns, leaving out naming's.
+func conversationUsage(t *testing.T, id string) []SessionUsage {
+	t.Helper()
+	session, _, _, err := LoadSession(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return slices.DeleteFunc(session.usageRecords, func(r SessionUsage) bool { return r.Purpose != "conversation" })
+}
+
 func TestAntigravityTurnStopsAtItsTokenBudget(t *testing.T) {
 	read := fakeagy.Step{Call: "ReadFile", Args: json.RawMessage(`{"path":"notes.txt"}`)}
-	log := installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "keep reading", Steps: []fakeagy.Step{read, read, read, read, {Say: "finished"}}}}})
+	refused := read
+	refused.Refuse = "not that file"
+	for name, step := range map[string]fakeagy.Step{"calls piko ran": read, "calls agy answered itself": {Batch: []fakeagy.Step{refused}}} {
+		t.Run(name, func(t *testing.T) {
+			log := installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "keep reading", Steps: []fakeagy.Step{step, step, step, step, {Say: "finished"}}}}})
+			rig := newClientTestRig(t)
+			if err := os.WriteFile(filepath.Join(rig.ws, "notes.txt"), []byte("notes\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ls := newAntigravitySession(t, rig, "accept-edits")
+			// Naming the session spends tokens of its own.
+			ls.agent.autoNameAttempted = true
+			// Each reply reads the context, so the second passes the budget.
+			ls.agent.maxTurnTokens = fakeagy.ContextUsed + 1
+			events := runAntigravityTurn(t, ls, "keep reading")
+			if msg := turnError(events); msg != "" {
+				t.Fatalf("turn failed: %s", msg)
+			}
+			notices := 0
+			for _, e := range events {
+				if e.Type == "notice" && strings.Contains(e.Content, "per-turn token budget") {
+					notices++
+				}
+			}
+			results := 0
+			for _, m := range ls.agent.snapshotMessages() {
+				if m.Role == "tool" {
+					results++
+				}
+			}
+			if !ls.agent.turnHitLimit || notices != 1 || results != 2 {
+				t.Fatalf("hit the limit = %t, notices = %d, calls recorded = %d", ls.agent.turnHitLimit, notices, results)
+			}
+			testwait.Within(t, 10*time.Second, "agy's turn to be cancelled at the token budget", func() bool {
+				return len(agyEntries(agyLog(t, log), "session/cancel")) == 1
+			})
+			// agy reports no usage for the turn it was stopped in, which still counts what its replies read.
+			if usage := conversationUsage(t, ls.id); len(usage) != 1 || usage[0].Usage.PromptTokens != 2*fakeagy.ContextUsed || !usage[0].Estimated {
+				t.Fatalf("usage = %+v", usage)
+			}
+			// The next turn has a budget of its own.
+			if msg := turnError(runAntigravityTurn(t, ls, "hello")); msg != "" || ls.agent.turnHitLimit {
+				t.Fatalf("the turn after = %q, hit the limit = %t", msg, ls.agent.turnHitLimit)
+			}
+		})
+	}
+}
+
+func TestAntigravityTurnStopsAtItsTokenBudgetAfterABatchHook(t *testing.T) {
+	batch := fakeagy.Step{Batch: []fakeagy.Step{
+		{Call: "ReadFile", Args: json.RawMessage(`{"path":"notes.txt"}`)},
+		{Call: "ReadFile", Args: json.RawMessage(`{"path":"other.txt"}`), Refuse: "not that file"},
+	}}
+	log := installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "keep reading", Steps: []fakeagy.Step{batch, batch, {Wait: true}}}}})
 	rig := newClientTestRig(t)
 	if err := os.WriteFile(filepath.Join(rig.ws, "notes.txt"), []byte("notes\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	ls := newAntigravitySession(t, rig, "accept-edits")
-	// Each reply reads the context, so the second passes the budget.
+	attachTestHooks(t, ls, rig.ws, map[string][]json.RawMessage{"PostToolBatch": {printingHook(t, "", `{}`)}})
+	// Naming the session spends tokens of its own.
+	ls.agent.autoNameAttempted = true
 	ls.agent.maxTurnTokens = fakeagy.ContextUsed + 1
-	events := runAntigravityTurn(t, ls, "keep reading")
-	if msg := turnError(events); msg != "" {
-		t.Fatalf("turn failed: %s", msg)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	for range ls.agent.RunTurnStreaming(ctx, "keep reading") {
 	}
-	notices := 0
-	for _, e := range events {
-		if e.Type == "notice" && strings.Contains(e.Content, "per-turn token budget") {
-			notices++
+	if ctx.Err() != nil || !ls.agent.turnHitLimit {
+		t.Fatalf("the turn ended with %v, hit the limit = %t", ctx.Err(), ls.agent.turnHitLimit)
+	}
+	testwait.Within(t, 10*time.Second, "agy's turn to be cancelled at the token budget", func() bool {
+		return len(agyEntries(agyLog(t, log), "session/cancel")) == 1
+	})
+}
+
+func TestAntigravitySendNowDoesntRestartTheTokenBudget(t *testing.T) {
+	log := installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{
+		{When: "also this", Steps: []fakeagy.Step{{Say: "answered"}}},
+		{When: "hold on", Steps: []fakeagy.Step{{Say: "partial"}, {Wait: true}}},
+	}})
+	ls := newAntigravitySession(t, newClientTestRig(t), "accept-edits")
+	a := ls.agent
+	// Naming the session spends tokens of its own.
+	a.autoNameAttempted = true
+	a.maxTurnTokens = fakeagy.ContextUsed - 1
+	events := a.RunTurnStreaming(t.Context(), "hold on")
+	for event := range events {
+		if e, ok := event.(AgentStreamEvent); ok && e.Type == "chunk" && e.Content == "partial" {
+			break
 		}
 	}
-	results := 0
-	for _, m := range ls.agent.snapshotMessages() {
-		if m.Role == "tool" {
-			results++
-		}
+	if _, delivered := a.Steer("also this"); !delivered {
+		t.Fatal("the running turn didn't take the message")
 	}
-	if !ls.agent.turnHitLimit || notices != 1 || results != 2 {
-		t.Fatalf("hit the limit = %t, notices = %d, calls recorded = %d", ls.agent.turnHitLimit, notices, results)
+	a.SendNow()
+	for range events {
 	}
-	if len(agyEntries(agyLog(t, log), "session/cancel")) != 1 {
-		t.Fatal("agy's turn was not cancelled at the token budget")
-	}
-	// The next turn has a budget of its own.
-	if msg := turnError(runAntigravityTurn(t, ls, "hello")); msg != "" || ls.agent.turnHitLimit {
-		t.Fatalf("the turn after = %q, hit the limit = %t", msg, ls.agent.turnHitLimit)
+	if prompts := agyTurnPrompts(agyLog(t, log)); !a.turnHitLimit || len(prompts) != 1 {
+		t.Fatalf("hit the limit = %t, prompts = %+v", a.turnHitLimit, prompts)
 	}
 }
 

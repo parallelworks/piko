@@ -58,11 +58,11 @@ func Complete(ctx context.Context, dir string, cfg Config, model, effort, system
 		}
 	})
 	if err != nil {
-		return Completion{}, err
+		return Completion{Usage: resp.Usage}, err
 	}
-	// A summary or a name cut short is worse than none.
+	// A summary or a name cut short is worse than none, though it still cost its usage.
 	if resp.StopReason != acp.StopReasonEndTurn {
-		return Completion{}, fmt.Errorf("Antigravity stopped the reply early (%s)", resp.StopReason)
+		return Completion{Usage: resp.Usage}, fmt.Errorf("Antigravity stopped the reply early (%s)", resp.StopReason)
 	}
 	return Completion{Text: text.String(), Usage: resp.Usage}, nil
 }

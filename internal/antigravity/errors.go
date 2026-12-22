@@ -27,6 +27,9 @@ func (signInRequiredError) SignInRequired() bool { return true }
 // ErrNoTurn is a steer for a conversation with no turn running.
 var ErrNoTurn = errors.New("no Antigravity turn is running to take the message")
 
+// errStartTimeout is the cause of a start agy never answered, which classify words as agy's.
+var errStartTimeout = errors.New("the CLI didn't answer within 30 seconds of starting")
+
 var errSteerRefused = errors.New("Antigravity didn't take the message into its running turn")
 
 // ErrNotFound is agy no longer holding a conversation piko asked for.

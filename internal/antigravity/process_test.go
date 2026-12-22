@@ -249,11 +249,84 @@ func TestProcessShutsDownAnAgyWhoseConnectionClosed(t *testing.T) {
 	}
 }
 
-func TestCompleteNamesAModelAgyDoesntOffer(t *testing.T) {
+func TestProcessStopsATurnWhoseAgyStoppedReading(t *testing.T) {
+	t.Parallel()
+	// Longer than the longest message the fake reads, so the end of the prompt waits for a read that never comes.
+	p, log := fakeAgy(t, fakeagy.Script{Linger: true}, nil)
+	session, err := p.New(t.Context())
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := p.Prompt(ctx, session.ID, []acp.ContentBlock{acp.TextBlock(strings.Repeat("x", 11<<20))}, func(acp.SessionUpdate) {})
+		done <- err
+	}()
+	testwait.Within(t, 20*time.Second, "agy to stop reading", func() bool {
+		entries, err := fakeagy.ReadLog(log)
+		require.NoError(t, err)
+		return slices.ContainsFunc(entries, func(e fakeagy.Entry) bool { return e.Method == "linger" })
+	})
+	cancel()
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(30 * time.Second):
+		t.Fatal("the stopped turn waited for an agy that no longer reads")
+	}
+	<-p.Exited()
+}
+
+// fakeAgyConfig runs the fake agy on script for a call that starts an agy of its own.
+func fakeAgyConfig(t *testing.T, script fakeagy.Script) antigravity.Config {
+	t.Helper()
 	executable, err := os.Executable()
 	require.NoError(t, err)
-	cfg := antigravity.Config{Binary: executable, Env: append(os.Environ(), fakeAgyEnv+"=1")}
-	_, err = antigravity.Complete(t.Context(), t.TempDir(), cfg, "haiku", "", "", "hi", nil)
+	data, err := json.Marshal(script)
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "script.json")
+	require.NoError(t, os.WriteFile(path, data, 0o600))
+	return antigravity.Config{Binary: executable, Env: append(os.Environ(), fakeAgyEnv+"=1", fakeagy.ScriptEnv+"="+path)}
+}
+
+func TestStartGivesAgysOwnError(t *testing.T) {
+	_, _, err := antigravity.Discover(t.Context(), t.TempDir(), fakeAgyConfig(t, fakeagy.Script{StartFail: "the settings file is broken"}))
+	require.EqualError(t, err, "Antigravity: the settings file is broken")
+	require.NotErrorIs(t, err, antigravity.ErrExited)
+}
+
+// A write to an agy that is gone can fail before its connection closes, which must not pass for agy's own answer.
+func TestProcessReportsAnAgyThatClosedItsInput(t *testing.T) {
+	t.Parallel()
+	binary := filepath.Join(t.TempDir(), "agy")
+	require.NoError(t, os.WriteFile(binary, []byte(`#!/bin/sh
+read -r line
+exec <&-
+echo 'agy broke' >&2
+echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"fork":{},"resume":{},"close":{}}}}}'
+sleep 1
+exit 2
+`), 0o700))
+	home := antigravity.Home(t.TempDir())
+	require.NoError(t, os.MkdirAll(home.Workspace(), 0o700))
+	p, err := antigravity.Start(t.Context(), antigravity.Config{Binary: binary, Home: home})
+	require.NoError(t, err)
+	t.Cleanup(p.Shutdown)
+	_, err = p.New(t.Context())
+	require.ErrorIs(t, err, antigravity.ErrExited)
+	require.ErrorContains(t, err, "agy broke")
+}
+
+func TestCompleteReportsTheUsageOfAReplyCutShort(t *testing.T) {
+	cfg := fakeAgyConfig(t, fakeagy.Script{Default: []fakeagy.Step{{Say: "half a summ"}, {Stop: acp.StopReasonMaxTokens}}})
+	reply, err := antigravity.Complete(t.Context(), t.TempDir(), cfg, "", "", "", "hi", nil)
+	require.ErrorContains(t, err, "max_tokens")
+	require.Equal(t, antigravity.Completion{Usage: &acp.Usage{InputTokens: 100, OutputTokens: 10, TotalTokens: 110}}, reply)
+}
+
+func TestCompleteNamesAModelAgyDoesntOffer(t *testing.T) {
+	cfg := fakeAgyConfig(t, fakeagy.Script{})
+	_, err := antigravity.Complete(t.Context(), t.TempDir(), cfg, "haiku", "", "", "hi", nil)
 	require.EqualError(t, err, "Antigravity doesn't offer the model haiku")
 	reply, err := antigravity.Complete(t.Context(), t.TempDir(), cfg, "fake-flash", "", "", "hi", nil)
 	require.NoError(t, err)

@@ -123,10 +123,7 @@ func antigravityCompletion(ctx context.Context, model, effort string, messages [
 		return StreamResult{Err: err}
 	}
 	completion, err := antigravity.Complete(ctx, dir, antigravityConfig(), antigravityModelID(model), effort, system, prompt, onProgress)
-	if err != nil {
-		return StreamResult{Err: err}
-	}
-	return StreamResult{Content: completion.Text, Usage: antigravityUsage(completion.Usage)}
+	return StreamResult{Content: completion.Text, Usage: antigravityUsage(completion.Usage), Err: err}
 }
 
 func (antigravityBackend) registerRoutes(s *appServer, api huma.API, _ chi.Router) {

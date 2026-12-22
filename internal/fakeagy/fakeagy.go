@@ -43,6 +43,10 @@ type Script struct {
 	Images bool `json:"images,omitempty"`
 	// StartGate holds the fake as it starts until a file exists at this path.
 	StartGate string `json:"startGate,omitempty"`
+	// StartFail fails the fake's initialize with this message.
+	StartFail string `json:"startFail,omitempty"`
+	// Linger keeps the fake running once it stops reading, as it does at a message longer than the connection takes.
+	Linger bool `json:"linger,omitempty"`
 }
 
 type Rule struct {
@@ -72,6 +76,8 @@ type Step struct {
 	Gate string `json:"gate,omitempty"`
 	// Fail fails the prompt with this message.
 	Fail string `json:"fail,omitempty"`
+	// Stop ends the turn with this stop reason.
+	Stop acp.StopReason `json:"stop,omitempty"`
 }
 
 // Entry is one request the fake received.
@@ -137,6 +143,13 @@ func Main(ctx context.Context) {
 	f.conn = acp.NewAgentSideConnection(f, os.Stdout, os.Stdin)
 	select {
 	case <-f.conn.Done():
+		if script, _ := f.script(); script.Linger {
+			f.log(Entry{Method: "linger"})
+			select {
+			case <-ctx.Done():
+			case <-time.After(time.Minute):
+			}
+		}
 	case <-ctx.Done():
 	}
 }
@@ -244,6 +257,9 @@ func (f *fake) Initialize(ctx context.Context, _ acp.InitializeRequest) (acp.Ini
 	f.log(Entry{Method: "initialize"})
 	if script.StartGate != "" {
 		waitForFile(ctx, script.StartGate)
+	}
+	if script.StartFail != "" {
+		return acp.InitializeResponse{}, acp.NewInternalError(map[string]string{"error": script.StartFail})
 	}
 	return acp.InitializeResponse{
 		ProtocolVersion: acp.ProtocolVersionNumber,
@@ -412,7 +428,7 @@ func (f *fake) runTurn(ctx context.Context, cancel context.CancelFunc, sessionID
 	if s.turn == t {
 		s.turn = nil
 	}
-	if o.err == nil && o.resp.StopReason == acp.StopReasonEndTurn {
+	if o.err == nil && o.resp.StopReason != acp.StopReasonCancelled {
 		t.answered++
 		o.resp.Usage = promptUsage(t.answered)
 	}
@@ -447,6 +463,9 @@ func (f *fake) play(ctx context.Context, sessionID acp.SessionId, s *session, t 
 			n++
 			if ctx.Err() != nil {
 				return outcome{resp: acp.PromptResponse{StopReason: acp.StopReasonCancelled}}
+			}
+			if step.Stop != "" {
+				return outcome{resp: acp.PromptResponse{StopReason: step.Stop}}
 			}
 			if message, steered = f.steered(s, t, false); steered {
 				break

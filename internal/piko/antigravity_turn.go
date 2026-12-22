@@ -223,7 +223,9 @@ func (a *Agent) runAntigravityExchange(ctx context.Context, work *turnWork, user
 	// agy's usage sums every request of its turn, so the context the conversation takes comes from its usage updates.
 	recorder := a.usageRecorder(ctx, "conversation")
 	recorder.preserveLive = true
-	recorder.record(turn.model, StreamResult{Content: turn.output.String(), Usage: antigravityUsage(resp.Usage), Err: err}, nil, nil)
+	usage, estimated := turn.usage(resp.Usage, err != nil || cut)
+	recorder.estimated = estimated
+	recorder.record(turn.model, StreamResult{Content: turn.output.String(), Usage: usage, Err: err}, nil, nil)
 	window, live := turn.reportedContext()
 	if !live {
 		a.usage.SetLiveContextEstimate(a.liveContextEstimate(systemPrompt))
@@ -565,6 +567,19 @@ func (t *antigravityTurn) estimateLocked() {
 	}
 }
 
+// usage is what agy reported the turn took, or the estimate for a turn that ended unfinished when agy reported less, as it does for a prompt it was stopped in.
+func (t *antigravityTurn) usage(reported *acp.Usage, unfinished bool) (usage *parallelworks.Usage, estimated bool) {
+	usage = antigravityUsage(reported)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	estimate := t.spent + t.context
+	// With no reply, agy may only have told how much the conversation took before the turn.
+	if !unfinished || len(t.replies) == 0 || estimate == 0 || usage != nil && usage.TotalTokens >= estimate {
+		return usage, false
+	}
+	return &parallelworks.Usage{PromptTokens: estimate, TotalTokens: estimate}, true
+}
+
 func (t *antigravityTurn) update(u acp.SessionUpdate) {
 	if t.updatesClosed() {
 		return
@@ -825,12 +840,15 @@ func (t *antigravityTurn) execute(name string, input json.RawMessage) bridgetool
 // antigravityResultImageBytes keeps a tool result, whose images MCP carries as base64, under the 16 MiB past which agy fails the whole call.
 const antigravityResultImageBytes = 11 << 20
 
+// runsLocked reports a piko call of the reply still to finish; the turn's mu is held.
+func (r *antigravityReply) runsLocked() bool {
+	return slices.ContainsFunc(r.calls, func(c *antigravityCall) bool { return !c.foreign && c.outcome == nil && !c.recorded })
+}
+
 // finishedBatchLocked is the reply's piko calls PostToolBatch hasn't had, once none of its calls still runs; nil before then.
 func (t *antigravityTurn) finishedBatchLocked(reply *antigravityReply) []antigravityFinished {
-	for _, call := range reply.calls {
-		if !call.foreign && call.outcome == nil && !call.recorded {
-			return nil
-		}
+	if reply.runsLocked() {
+		return nil
 	}
 	var batch []antigravityFinished
 	for _, call := range reply.calls {
@@ -1018,10 +1036,15 @@ func (t *antigravityTurn) result(id string, failed bool, reported string) {
 	call.recorded = true
 	outcome := toolCallOutcome{text: reported, isError: failed}
 	var batch []antigravityFinished
+	// answered reports agy answering the reply's last call itself, which finishBatch never sees.
+	answered := false
 	if call.outcome != nil {
 		outcome = *call.outcome
-	} else if !call.foreign && !call.claimed {
-		batch = t.finishedBatchLocked(call.reply)
+	} else if !call.claimed {
+		answered = !call.reply.runsLocked()
+		if !call.foreign {
+			batch = t.finishedBatchLocked(call.reply)
+		}
 	}
 	t.mu.Unlock()
 	t.appendReply(call.reply)
@@ -1049,7 +1072,12 @@ func (t *antigravityTurn) result(id string, failed bool, reported string) {
 				t.unseen = append(t.unseen, unseen...)
 				t.mu.Unlock()
 			}
+			if t.work.exhausted(t.emit) != "" {
+				t.stop()
+			}
 		})
+	} else if answered && t.work.exhausted(t.emit) != "" {
+		t.stop()
 	}
 }
 

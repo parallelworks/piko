@@ -31,8 +31,8 @@ among them. A model's thinking levels are its reasoning efforts. Switching betwe
 keeps the conversation, and so does switching to another backend's model and back.
 
 Antigravity models bill no ACTIVATE allocation; they draw on your Google AI plan's quota. `/status`
-names the plan. `/cost` counts the tokens Antigravity reports for each turn. For the plan's
-remaining quota, run `/usage` in `agy`.
+names the plan. `/cost` counts the tokens Antigravity reports for each turn, or piko's estimate for one
+that ended early. For the plan's remaining quota, run `/usage` in `agy`.
 
 ## What runs where
 
