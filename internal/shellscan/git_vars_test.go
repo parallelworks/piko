@@ -445,6 +445,135 @@ func TestReadMarksGitVariablesAPrefixOrASubshellHid(t *testing.T) {
 	}
 }
 
+// git's -C, --git-dir and --work-tree take a variable piko holds a value for as it stands, whatever an assignment made that value of. One a call reads into, a loop sets or a declaration sets in a word the parser doesn't read as an assignment, or whose value one piko knows hid in a prefix or a subshell, makes the command opaque, and so does a substitution in the option's own word.
+func TestReadMarksGitOptionsOfUnseenVariables(t *testing.T) {
+	isolate(t)
+	t.Setenv("DIR", "")
+	if err := os.Unsetenv("DIR"); err != nil {
+		t.Fatal(err)
+	}
+	wd := t.TempDir()
+	const why = "an option git reads before its subcommand is only known when the command runs"
+	for _, option := range []string{`-C "%s"`, `--git-dir="%s"`, `--work-tree "%s"`} {
+		git := func(value string) string { return "git " + fmt.Sprintf(option, value) + " status" }
+		for _, c := range []struct{ command, opaque string }{
+			{"x=.; y=/x; export \"x=$y\"; " + git("$x"), why},
+			{git("$(cat f)$HOME"), why},
+			{"d=.; read d < f; " + git("$d"), why},
+			{"d=/x; d=. true; " + git("$d"), why},
+			{"d=/x; (d=.); " + git("$d"), why},
+			{"d=$(cat f); " + git("$d"), ""},
+			{"root=$(git rev-parse --show-toplevel); " + git("$root"), ""},
+			{"f() { local dir=$1; " + git("$dir") + "; }; f sub", ""},
+			{"d=sub; " + git("$d"), ""},
+			{git("$HOME/x"), ""},
+		} {
+			if got := Read(c.command, wd, nil).Opaque; got != c.opaque {
+				t.Errorf("Read(%q) opaque %q, want %q", c.command, got, c.opaque)
+			}
+		}
+	}
+	for _, c := range []struct {
+		command string
+		opaque  bool
+	}{
+		{`d=.; mapfile -t d < f; git -C "$d" status`, true},
+		{`d=.; for d in $(cat f); do git -C "$d" status; done`, true},
+		{`a=(/x); (a=(.)); git -C "${a[0]}" status`, true},
+		{`a=($(pwd)); (a=(.)); git -C "${a[0]}" status`, true},
+		{`d=$(pwd); (d=.); git -C "$d" status`, true},
+		// A call's prefix leaves the variable what it held.
+		{`d=.; read d < f; d=. bash -c true; git -C "$d" status`, true},
+		// Two values piko knows, even where git takes the one that passes.
+		{`dir=sub; (dir=$dir/a; git -C "$dir" status)`, true},
+		// What the variable is given last decides.
+		{`d=$(pwd); read d < f; git -C "$d" status`, true},
+		{`d=$(cat f); d=. true; git -C "$d" status`, true},
+		{`f() { local d=$1; read d < f; git -C "$d" status; }; f sub`, true},
+		{`d=.; read d < f; d=$(pwd); git -C "$d" status`, false},
+		// One an assignment makes of another.
+		{`d=.; read d < f; e=$d; git -C "$e" status`, false},
+		{`d=.; read d < f; e=$(pwd)/$d; git -C "$e" status`, false},
+		{`d=.; read d < f; d+=/x; git -C "$d" status`, false},
+		{`d=.; read d < f; a=(x "$d"); git -C "${a[1]}" status`, false},
+		{`a=($(pwd)); read a < f; a+=(x); git -C "${a[0]}" status`, false},
+		{`a=(.); a[0]=/x; git -C "${a[0]}" status`, false},
+		{`d=.; read d < f; : ${e:=$d/x}; git -C "$e" status`, false},
+		{`d=.; read d < f; : ${d:=$(pwd)}; git -C "$d" status`, false},
+		{`i=0; read i < f; (( i++ )); git -C "r$i" status`, false},
+		{`for d in */; do d=${d%/}; git -C "$d" status; done`, false},
+		{`for d in a b; do p=sub/$d; git -C "$p" status; done`, false},
+		{`while read -r d; do d=${d%/}; git -C "$d" status; done < f`, false},
+		{`for d in a b; do (d=sub/$d; git -C "$d" status); done`, false},
+		// In a script, by what its call gives it.
+		{`export d=.; read d < f; bash -c 'git -C "$d" status'`, true},
+		{`d=.; read d < f; e=. d=$d bash -c 'git -C "$d" status'`, false},
+		{`export e=.; d=.; read d < f; env e=$d nice bash -c 'git -C "$e" status'`, false},
+		{`export d=/x; d=. true; bash -c 'git -C "$d" status'`, true},
+		{`bash -c 'd=.; read d < f; git -C "$d" status'`, true},
+		{`export d=.; read d < f; bash -c 'git -C "$d" status'; d=.`, true},
+		{`export d=.; A=1 bash -c 'git -C "$d" status'; read d < f; A=1 bash -c 'git -C "$d" status'; d=.`, true},
+		{`export d=.; read d < f; env d=sub nice caffeinate bash -c 'git -C "$d" status'`, true},
+		{`export d=.; read d < f; env d=sub bash -c 'git -C "$d" status'; d=.`, false},
+		{`export d=.; read d < f; d=sub bash -c 'git -C "$d" status'; d=.`, false},
+		{`export d=.; read d < f; env d=$d nice caffeinate bash -c 'git -C "$d" status'; d=x`, true},
+		{`export d=.; d=.$(pwd); bash -c 'git -C "$d" status'; read d < f; bash -c 'git -C "$d" status'; d=x`, true},
+		{`export d=.; read d < f; bash -c 'git -C "$d" status'; d=.$(pwd); bash -c 'git -C "$d" status'; d=x`, true},
+		{`export d=.; d=.$(pwd); bash -c 'git -C "$d" status'; d=x`, false},
+		{`export d=.; d=. bash -c 'read d < f'; git -C "$d" status`, false},
+		{`export d=.; read e < f; env d=$e nice bash -c 'echo hi'; bash -c 'GIT_DIR=$d git status'`, false},
+		{`export d=.; bash -c 'git -C "$d" status'; read d < f; A=1 bash -c 'git -C "$d" status'; d=.`, true},
+		// However a substitution's output gets there.
+		{`export root=$(git rev-parse --show-toplevel); git -C "$root" status`, false},
+		{`f() { local root=$(git rev-parse --show-toplevel); git -C "$root" status; }; f`, false},
+		{`readonly root=$(git rev-parse --show-toplevel); declare d=$(pwd); git -C "$root" status; git -C "$d" status`, false},
+		{`root="$(git rev-parse --show-toplevel)"; git -C "$root/sub" log`, false},
+		{`root=$(git rev-parse --show-toplevel); pkg=$root/pkg; git -C "$pkg" status`, false},
+		{`root=$(pwd); root+=/sub; git -C "$root" status`, false},
+		{`d=$(mktemp -d)/repo; git init "$d"; git -C "$d" status`, false},
+		{`(d=$(mktemp -d); d=$d/repo; git init "$d"; git -C "$d" status)`, false},
+		{`dir=$(cd "$(dirname "$0")" && pwd); git -C "$dir" log`, false},
+		{`for f in a b; do d=$(dirname "$f"); git -C "$d" status; done`, false},
+		{`: "${DIR:=$(pwd)}"; git -C "$DIR" status`, false},
+		{`dirs=($(ls)); git -C "${dirs[0]}" status`, false},
+		// In a subshell too, whatever the variable held.
+		{`(dirs=($(ls -d */)); git -C "${dirs[0]}" status)`, false},
+		{`mapfile -t dirs < f; (dirs=($(ls -d */)); git -C "${dirs[0]}" status)`, false},
+		{`root=.; (root=$(git rev-parse --show-toplevel); git -C "$root" status)`, false},
+		{`d=sub; (cd "$d" && d=$(pwd) && git -C "$d" status)`, false},
+		{`read -r d < f; (d=$(realpath "$d"); git -C "$d" status)`, false},
+		{`for d in a b; do (d=$(realpath "$d"); git -C "$d" status); done`, false},
+		{`d=a; (d=$(pwd); (true); A=1 true; git -C "$d" status)`, false},
+		{`d=a; x=$(d=$(pwd); git -C "$d" status)`, false},
+		{`d=a; diff <(d=$(pwd); git -C "$d" status) f`, false},
+		{"d=a; (d=$(pwd); cat <<E; git -C \"$d\" status)\n$(ls)\nE", false},
+		{`export d=a; (d=$(pwd); bash -c 'git -C "$d" status')`, false},
+		{`export root=$(pwd); bash -c 'git -C "$root" status'`, false},
+		{`root=.; R=$(pwd) root=$R; root=. bash -c 'git -C "$root" status'`, false},
+		// Arguments, arithmetic, and what nothing sets.
+		{`i=0; (( i++ )); git -C "r$i" log`, false},
+		{`f() { D="$1/x" bash -c 'git -C "$D" log'; }; f sub`, false},
+		{`bash -c 'dir=$1; git -C "$dir" log' _ sub`, false},
+		{`while getopts C: o; do case $o in C) dir=$OPTARG;; esac; done; git -C "$dir" log`, false},
+		{`d=.; getopts C: d; git -C "$d" status`, false},
+		{`DIR=${DIR:-sub}; git -C "$DIR" status`, false},
+		// Past git's options, and once the variable has a value piko knows.
+		{`d=.; read d < f; git log -1 -- "$d"`, false},
+		{`for d in a b; do echo $d; done; d=sub; git -C "$d" status`, false},
+		{`d=sub bash -c 'git -C "$d" status'; for d in a b; do echo $d; done`, false},
+	} {
+		if got := Read(c.command, wd, nil).Opaque; (got != "") != c.opaque {
+			t.Errorf("Read(%q) opaque %q, want opaque=%v", c.command, got, c.opaque)
+		}
+	}
+	// GIT_DIR takes none of them.
+	for _, command := range []string{`d=$(cat f); GIT_DIR=$d git status`, `f() { local d=$1; GIT_DIR=$d git status; }; f sub`, `GIT_DIR=$1 git status`, `d=.; read d < f; e=$d; GIT_DIR=$e git status`, `d=.; read d < f; d=$d bash -c 'GIT_DIR=$d git status'`} {
+		if Read(command, wd, nil).Opaque == "" {
+			t.Errorf("Read(%q) isn't opaque", command)
+		}
+	}
+}
+
 // What a prefix hides counts when the command or the environment it is given set it, not when the shell inherits it, as every shell piko runs does its GIT_CONFIG_ entries.
 func TestReadCountsOnlyWhatTheCommandSetBeforeAPrefix(t *testing.T) {
 	isolate(t)

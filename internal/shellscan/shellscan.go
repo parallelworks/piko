@@ -370,17 +370,26 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 			case *syntax.CmdSubst, *syntax.ProcSubst:
 				found = true
 			case *syntax.ParamExp:
-				found = n.Param == nil || n.Excl || !vars.Get(n.Param.Value).IsSet()
+				found = found || n.Param == nil || n.Excl || !vars.Get(n.Param.Value).IsSet()
 			}
 			return !found
 		})
 		return found
 	}
-	// late are the variables the command gives a value only known as it runs: what a call reads into one, a loop's words, or a value made of either or of a word unknown reports. One in it as false has only been given values that didn't last.
-	late := map[string]bool{}
+	// late says how late the variables are that the command gives a value only known as it runs, or only values that didn't last.
+	late := map[string]lateness{}
+	// setLate takes a value an assignment gives a variable, and whether it is only known as the command runs.
 	setLate := func(name string, is bool) {
 		if delete(late, name); is {
-			late[name] = true
+			late[name] = lateOutput
+		}
+	}
+	// gives takes what setLate does for an assignment that may pass. A value piko knows that passes hides one it doesn't, and only the run tells which of them the variable has.
+	gives := func(name string, is, passes bool) {
+		if is || !passes {
+			setLate(name, is)
+		} else if late[name] == lateOutput {
+			late[name] = lateUnseen
 		}
 	}
 	// pass takes a value a call's prefix or a subshell gives a variable, which piko still reads once the shell has back what the variable held. If the command, or the environment it is given, set that to another value, only the run tells which it has. One only the shell inherits is the user's own setup.
@@ -392,7 +401,10 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 		if _, ok := late[name]; ok || set && was == v {
 			return
 		}
-		if late[name] = set; definesAlias(name, was) {
+		if late[name] = latePassed; set {
+			late[name] = lateUnseen
+		}
+		if definesAlias(name, was) {
 			setsGitVar(otherValue(name))
 		}
 	}
@@ -406,14 +418,24 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 			case *syntax.CmdSubst, *syntax.ProcSubst:
 				found = true
 			case *syntax.ParamExp:
-				found = found || n.Param == nil || n.Excl || late[n.Param.Value] || n.Param.Value == "_" || !vars.Get(n.Param.Value).IsSet() && !spelledDefault(n)
+				found = found || n.Param == nil || n.Excl || late[n.Param.Value] >= lateOutput || n.Param.Value == "_" || !vars.Get(n.Param.Value).IsSet() && !spelledDefault(n)
 			}
 			return !found
 		})
 		return found
 	}
-	// gitOptionUnknown reports a word the guard can't read where git takes the options that point it somewhere: before its subcommand.
-	gitOptionUnknown := func(words []*syntax.Word, fields [][]string) bool {
+	// unseen reports a word that takes the value of a lateUnseen variable.
+	unseen := func(word *syntax.Word) bool {
+		found := false
+		syntax.Walk(word, func(node syntax.Node) bool {
+			n, ok := node.(*syntax.ParamExp)
+			found = found || ok && n.Param != nil && late[n.Param.Value] == lateUnseen
+			return !found
+		})
+		return found
+	}
+	// gitOptionUnknown reports a word unknown does where git takes the options that point it somewhere: before its subcommand.
+	gitOptionUnknown := func(words []*syntax.Word, fields [][]string, unknown func(*syntax.Word) bool) bool {
 		value := false
 		for i, word := range words {
 			if unknown(word) {
@@ -601,7 +623,7 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 		}
 		slices.Sort(names)
 		for _, name := range slices.Compact(names) {
-			if late[name] && slices.Contains(gitLocationVars, name) && !slices.ContainsFunc(assigned, func(a string) bool { return strings.HasPrefix(a, name+"=") }) {
+			if late[name] >= lateOutput && slices.Contains(gitLocationVars, name) && !slices.ContainsFunc(assigned, func(a string) bool { return strings.HasPrefix(a, name+"=") }) {
 				setsGitVar(otherValue(name))
 			}
 			n, ok := strings.CutPrefix(name, "GIT_CONFIG_KEY_")
@@ -896,16 +918,24 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 				given, unknown, certain := maps.Clone(runTime), maps.Clone(late), valuesOf(sure)
 				for _, a := range assigns {
 					if a.Name != nil && a.Value != nil {
-						unknown[a.Name.Value] = callLate[a.Name.Value]
+						unknown[a.Name.Value] = latePassed
+						if callLate[a.Name.Value] {
+							unknown[a.Name.Value] = lateOutput
+						}
 					}
 				}
 				for _, a := range env {
 					name, _, _ := strings.Cut(a, "=")
 					delete(given, name)
 					if is, ok := callLate[a]; ok {
-						unknown[name] = is || unknown[name] && certain[name] == nil
+						if certain[name] != nil {
+							delete(unknown, name)
+						}
+						if is {
+							unknown[name] = max(unknown[name], lateOutput)
+						}
 					}
-					if !unknown[name] {
+					if unknown[name] < lateOutput {
 						// What the call gives lasts as long as the script.
 						delete(unknown, name)
 					}
@@ -989,7 +1019,9 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 		for _, w := range parsed.words {
 			switch {
 			case w.word == nil && w.assign != nil:
-				setLate(w.assign.Name.Value, true)
+				if setLate(w.assign.Name.Value, true); w.loop {
+					late[w.assign.Name.Value] = lateUnseen
+				}
 				continue
 			case w.call != nil:
 				var args []string
@@ -1022,8 +1054,10 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 						read.UnknownDir = true
 					}
 					switch {
-					case name == "git" && gitOptionUnknown(w.call[1:], perWord[1:]):
-						opaque("an option git reads before its subcommand is only known when the command runs")
+					case name == "git" && gitOptionUnknown(w.call[1:], perWord[1:], unknown):
+						opaque(optionReason)
+					case name == "git" && gitOptionUnknown(w.call[1:], perWord[1:], unseen):
+						setsGitVar(optionReason)
 					case name == "eval" && slices.ContainsFunc(w.call[1:], substitutes):
 						opaque("eval runs text a substitution produces")
 					case len(permissions.ShellScripts(args)) > 0 && slices.ContainsFunc(w.call[1:], substitutes):
@@ -1059,7 +1093,10 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 					sets, why := callSets(w.call, perWord, unread, named)
 					setsGitVar(why)
 					for _, name := range sets {
-						setLate(name, true)
+						// getopts takes what it gives from the arguments.
+						if setLate(name, true); args[0] != "getopts" {
+							late[name] = lateUnseen
+						}
 					}
 					var prefix []string
 					if name == "git" || wrappedGit(args) > 0 {
@@ -1120,9 +1157,8 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 				if slices.Contains(gitLocationVars, w.array.Name.Value) {
 					setsGitVar("it sets " + w.array.Name.Value + " to an array")
 				}
-				if is := w.array.Append && late[w.array.Name.Value] || slices.ContainsFunc(w.array.Array.Elems, func(el *syntax.ArrayElem) bool { return el.Value != nil && unread(el.Value) }); is || !w.passes {
-					setLate(w.array.Name.Value, is)
-				} else {
+				is := w.array.Append && late[w.array.Name.Value] >= lateOutput || slices.ContainsFunc(w.array.Array.Elems, func(el *syntax.ArrayElem) bool { return el.Value != nil && unread(el.Value) })
+				if gives(w.array.Name.Value, is, w.passes); w.passes {
 					// An array's elements aren't compared with what it hides.
 					pass(w.array.Name.Value, "\x00")
 				}
@@ -1177,18 +1213,16 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 					name, why := declares(builtin, arg)
 					setsGitVar(why)
 					if name != "" {
-						setLate(name, true)
+						late[name] = lateUnseen
 					}
 				}
 			}
 			if a := w.assign; a != nil {
-				is := a.Index != nil || a.Append && late[a.Name.Value] || unboundedWord(w.word) || unread(w.word)
+				is := a.Index != nil || a.Append && late[a.Name.Value] >= lateOutput || unboundedWord(w.word) || unread(w.word)
 				if is && slices.Contains(gitLocationVars, a.Name.Value) {
 					setsGitVar("it sets " + a.Name.Value + " to a value only known when it runs")
 				}
-				if is || !w.passes {
-					setLate(a.Name.Value, is)
-				}
+				gives(a.Name.Value, is, w.passes)
 			}
 			if unboundedWord(w.word) {
 				if !scoped {
@@ -1360,6 +1394,7 @@ var (
 	contextsReason      = "it runs one script in more places than piko reads"
 	contextBudgetReason = "its scripts expand to more than piko reads where they run"
 	valuesReason        = "it gives git more values of its variables than piko reads"
+	optionReason        = "an option git reads before its subcommand is only known when the command runs"
 )
 
 // mayRunGitElsewhere reports a script, left unread, whose text may run git, or move what it runs elsewhere, unseen: with its quotes and backslashes dropped, which can spell a word in parts as g""it does, it says git, or a word that moves what runs or where git looks; it runs text it builds as it runs, with eval, source or ., or "$@" or $*; or it doesn't spell out the names of the commands it runs.
@@ -1440,6 +1475,8 @@ type shellWord struct {
 	word *syntax.Word
 	// assign is the assignment word is the value of or, without a word, one of a value only the run decides: each of a loop's words in turn, a default a substitution gives, or what arithmetic assigns.
 	assign *syntax.Assign
+	// loop is set for each of a loop's words in turn.
+	loop bool
 	// declared is the export, declare or the like that word is an argument of. Some shells a script is handed to split an assignment there, and a word the parser doesn't read as one, as "NAME=value", sets a variable too.
 	declared string
 	// passes is set for an assignment in a call's prefix or a subshell, after which the shell has back what its variable held.
@@ -1493,7 +1530,7 @@ type sourceContext struct {
 	env         []string
 	moved       string
 	runTime     map[string]string
-	late        map[string]bool
+	late        map[string]lateness
 	provisional bool
 }
 
@@ -1729,7 +1766,7 @@ func commandWords(command string) parsedCommand {
 			}
 		case *syntax.WordIter:
 			loops[n.Name.Value] = true
-			parsed.words = append(parsed.words, shellWord{assign: &syntax.Assign{Name: n.Name}})
+			parsed.words = append(parsed.words, shellWord{assign: &syntax.Assign{Name: n.Name}, loop: true})
 			if slices.Contains(gitLocationVars, n.Name.Value) {
 				setsGitVar("a loop sets " + n.Name.Value + " to each of its words in turn")
 			}
