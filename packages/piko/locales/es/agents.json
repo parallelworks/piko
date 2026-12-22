@@ -845,6 +845,7 @@
     "untitled": "Prompt sin título",
     "previewLoading": "Comprobando qué archivos se pueden restaurar…",
     "filesToRestore": "{count, plural, one {Se restaurará # archivo} other {Se restaurarán # archivos}}",
+    "fileAction": "{status, select, added {Recrear} modified {Restaurar} deleted {Eliminar} other {Cambiar}}",
     "filesToSkip": "{count, plural, one {# archivo no se puede restaurar desde aquí} other {# archivos no se pueden restaurar desde aquí}}",
     "filesToSkipBody": "{count, plural, one {Se queda como está. Quizá puedas restaurarlo con /rewind en el equipo que ejecuta la sesión.} other {Se quedan como están. Quizá puedas restaurarlos con /rewind en el equipo que ejecuta la sesión.}}",
     "filesRefused": "Ninguno de los archivos se puede restaurar desde aquí. Prueba /rewind en el equipo que ejecuta la sesión.",

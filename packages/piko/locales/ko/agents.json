@@ -845,6 +845,7 @@
     "untitled": "제목 없는 프롬프트",
     "previewLoading": "복원할 수 있는 파일을 확인하는 중…",
     "filesToRestore": "{count, plural, other {파일 #개를 복원합니다}}",
+    "fileAction": "{status, select, added {다시 생성} modified {복원} deleted {삭제} other {변경}}",
     "filesToSkip": "{count, plural, other {파일 #개는 여기에서 복원할 수 없습니다}}",
     "filesToSkipBody": "{count, plural, other {이 파일은 지금 상태로 유지됩니다. 세션을 실행 중인 컴퓨터에서 /rewind를 실행하면 복원할 수도 있습니다.}}",
     "filesRefused": "여기에서 복원할 수 있는 파일이 없습니다. 세션을 실행 중인 컴퓨터에서 /rewind를 실행해 보세요.",

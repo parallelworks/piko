@@ -845,6 +845,7 @@
     "untitled": "無題のプロンプト",
     "previewLoading": "復元できるファイルを確認しています…",
     "filesToRestore": "{count, plural, other {# 件のファイルを復元します}}",
+    "fileAction": "{status, select, added {再作成} modified {復元} deleted {削除} other {変更}}",
     "filesToSkip": "{count, plural, other {# 件のファイルはここから復元できません}}",
     "filesToSkipBody": "{count, plural, other {これらのファイルは今の状態のまま残ります。セッションを実行しているコンピューターで /rewind を実行すると、復元できる場合があります。}}",
     "filesRefused": "ここから復元できるファイルはありません。セッションを実行しているコンピューターで /rewind をお試しください。",

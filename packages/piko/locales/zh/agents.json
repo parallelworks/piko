@@ -845,6 +845,7 @@
     "untitled": "无标题提示词",
     "previewLoading": "正在检查可以恢复哪些文件…",
     "filesToRestore": "{count, plural, other {将恢复 # 个文件}}",
+    "fileAction": "{status, select, added {重新创建} modified {恢复} deleted {删除} other {更改}}",
     "filesToSkip": "{count, plural, other {有 # 个文件无法从这里恢复}}",
     "filesToSkipBody": "{count, plural, other {这些文件将保持现状。在运行该会话的电脑上执行 /rewind 或许可以恢复它们。}}",
     "filesRefused": "所有文件都无法从这里恢复。请尝试在运行该会话的电脑上执行 /rewind。",
