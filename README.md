@@ -18,7 +18,17 @@ you can steer the same session from your phone through Parallel Works ACTIVATE.
 
 ## Install
 
-With Go 1.27.5 or newer, install the standalone command:
+On Linux or macOS, install piko with the Parallel Works CLI, `pw`:
+
+```sh
+curl -fsSL https://activate.parallel.works/cli/install.sh | bash
+piko
+```
+
+The script puts `pw` in `~/.local/bin`, links `piko` beside it and tells you if that directory is not
+on your `PATH`. If another program there is already named `piko`, run `pw piko` instead.
+
+Or, with Go 1.27.5 or newer, install the standalone command:
 
 ```sh
 go install github.com/parallelworks/piko/cmd/piko@latest
@@ -27,9 +37,10 @@ piko
 ```
 
 Make sure Go's binary directory (`GOBIN`, or `$(go env GOPATH)/bin` by default) is on your `PATH`.
-Run `piko agents` to browse sessions or `piko --resume` to resume one.
-Use `--context` to select a saved ACTIVATE sign-in shared with `pw`.
 The standalone command does not require `pw`. For `attach` and `pod`, use `pw piko`.
+
+With either install, run `piko agents` to browse sessions or `piko --resume` to resume one.
+Use `--context` to select a saved ACTIVATE sign-in shared with `pw`.
 
 Besides ACTIVATE's models, a session can run on [inference servers](docs/inference-servers.md) you
 configure, a Claude subscription through Claude Code (`--backend claude-code`), or a
