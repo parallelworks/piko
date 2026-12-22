@@ -293,6 +293,8 @@ type forkTranscript struct {
 	partialTurn bool
 	draftPastes []serverapi.PasteView
 	draftImages []ImageAttachment
+	// draftText is the prompt a branch hands back, whose attached files it keeps for the client to point at.
+	draftText string
 }
 
 func forkHeader(session *Session, prompt string) *Session {
@@ -337,9 +339,15 @@ func persistFork(id string, session, fork *Session, transcript forkTranscript) (
 		for _, paste := range transcript.draftPastes {
 			keep[fmt.Sprintf("paste-%d.txt", paste.Id)] = true
 		}
+		keep.includeFiles(transcript.draftText)
 		for _, segment := range transcript.segments {
 			for _, msg := range segment.messages {
 				keep.include(msg)
+			}
+			// A kept /compact shows its command as typed, which a branch at it hands back.
+			if segment.marker != nil {
+				keep.includePaths(segment.marker.Command)
+				keep.includePaths(segment.marker.Summary)
 			}
 		}
 	}
@@ -350,7 +358,7 @@ func persistFork(id string, session, fork *Session, transcript forkTranscript) (
 		return nil, err
 	}
 	var attachments [][2]string
-	for _, cache := range []string{"code-pastes", "code-images"} {
+	for _, cache := range []string{"code-pastes", "code-images", "code-files"} {
 		fromDir, toDir, err := copySessionAttachments(cache, id, fork.Id, keep)
 		if err != nil {
 			discardForkedSession(fork.Id)
@@ -366,6 +374,9 @@ func persistFork(id string, session, fork *Session, transcript forkTranscript) (
 			}
 			for i, act := range segment.activations {
 				segment.activations[i] = rebaseSkillPrompt(act, fromDir, toDir)
+			}
+			if m := segment.marker; m != nil {
+				m.Command, m.Summary = rebaseDir(m.Command, fromDir, toDir), rebaseDir(m.Summary, fromDir, toDir)
 			}
 		}
 	}

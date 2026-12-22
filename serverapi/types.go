@@ -1848,6 +1848,18 @@ const AttachmentUploadTimeout = 10 * time.Minute
 // MaxImageBodyBytes bounds the base64 image and its JSON envelope.
 const MaxImageBodyBytes = (MaxImageBytes+2)/3*4 + 4096
 
+// MaxFileBytes caps one attached file, such as a video the agent reads with its tools.
+const MaxFileBytes = 512 << 20
+
+// FileUploadTimeout lets the largest file cross a slow agent relay.
+const FileUploadTimeout = 30 * time.Minute
+
+// FileUploadResponse is where the machine saved an attached file, for the message to name.
+type FileUploadResponse struct {
+	Path  string `json:"path"`
+	Bytes int64  `json:"bytes"`
+}
+
 // RecapTimeout bounds the model call a recap makes, and so how long a request asking for one stays open.
 const RecapTimeout = time.Minute
 
