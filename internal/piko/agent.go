@@ -6468,7 +6468,7 @@ func (a *Agent) RewindCheckpoints() []serverapi.RewindCheckpoint {
 }
 
 func (a *Agent) rewindCheckpoints(timelines bool) []serverapi.RewindCheckpoint {
-	checkpoints := a.checkpoints.list(a.snapshotMessages())
+	checkpoints := a.checkpoints.list(a.rewindableMessages())
 	out := make([]serverapi.RewindCheckpoint, len(checkpoints))
 	for i, cp := range checkpoints {
 		out[i] = serverapi.RewindCheckpoint{ID: cp.ID, Prompt: cp.Prompt, CreatedAt: cp.CreatedAt, HasChanges: cp.HasChanges, Summarized: cp.Summarized}
@@ -6492,10 +6492,11 @@ func (a *Agent) rewindForOrigin(ctx context.Context, checkpointID string, mode s
 	if remote && mode != serverapi.RewindConversation && remoteCantEdit(a.engine.Mode()) {
 		return serverapi.RewindResponse{}, problems.RewindReadOnly.New("this session can't change files remotely")
 	}
-	outgoing, err := a.captureTimeline(messages, display)
+	transcript, err := readFullTranscript(a.sessionId)
 	if err != nil {
 		return serverapi.RewindResponse{}, err
 	}
+	outgoing := a.captureTimeline(transcript, messages, display)
 	if mode != serverapi.RewindCode && a.sessionId != "" {
 		// Refuse a read-only transcript before replacing files or pruning checkpoints.
 		a.ensureSessionHeader()
@@ -6514,35 +6515,42 @@ func (a *Agent) rewindForOrigin(ctx context.Context, checkpointID string, mode s
 	var newMessages []parallelworks.ChatMessage
 	var activations []SessionSkillActivation
 	original := outgoing
-	switching := strings.HasPrefix(checkpointID, timelinePrefix)
-	if switching {
+	resetHistory := false
+	if strings.HasPrefix(checkpointID, timelinePrefix) {
 		incoming, restored, err := a.checkpoints.switchTimeline(checkpointID, mode, restore)
 		if err != nil {
 			return serverapi.RewindResponse{}, err
 		}
 		result.FilesRestored = restored
-		newMessages, display = splitDisplayHistory(entriesToTranscriptMessages(incoming.Transcript))
-		if len(messages) > 0 && messages[0].Role == "system" {
-			newMessages = append([]parallelworks.ChatMessage{messages[0]}, newMessages...)
-		}
-		activations, original = incoming.Activations, incoming
-		a.retained.replay(incoming.Retained)
+		newMessages, display = incoming.conversationAfterSystem(messages)
+		activations, original, resetHistory = incoming.Activations, incoming, true
+		a.replayRetained(incoming.Retained)
 	} else {
-		retainedOrder := a.checkpoints.retainedOrder(checkpointID)
-		expanded := a.checkpoints.expanded(checkpointID)
-		newMessages, activations, result.Prompt, result.FilesRestored, err = a.checkpoints.rewindWith(checkpointID, mode, messages, restore)
+		cp := a.checkpoints.find(checkpointID)
+		conversation := messages
+		if mode != serverapi.RewindCode && cp.turnStart(messages) < 0 {
+			if compacted := transcript.compactedTimelineThrough(cp.MessageID); compacted != nil {
+				conversation, display = compacted.conversationAfterSystem(messages)
+				original, resetHistory = compacted, true
+			}
+		}
+		newMessages, activations, result.Prompt, result.FilesRestored, err = a.checkpoints.rewindWith(checkpointID, mode, conversation, restore)
 		if err != nil {
 			return serverapi.RewindResponse{}, err
 		}
 		// A command renamed or removed since its turn would no longer run; what it sent still does.
-		if expanded != "" && !a.slashInvocationResolves(result.Prompt) {
-			result.Prompt = expanded
+		if cp.Expanded != "" && !a.slashInvocationResolves(result.Prompt) {
+			result.Prompt = cp.Expanded
 		}
 		if mode != serverapi.RewindCode {
 			display = slices.DeleteFunc(display, func(message displayHistoryMessage) bool {
 				return message.After > len(dropLeadingSystem(newMessages))
 			})
-			a.rollbackRetained(newMessages, messages[len(newMessages):], retainedOrder)
+			if resetHistory {
+				a.restoreRetainedBefore(newMessages, cp.RetainedOrder)
+			} else {
+				a.rollbackRetained(newMessages, messages[len(newMessages):], cp.RetainedOrder)
+			}
 		}
 	}
 	if mode != serverapi.RewindCode {
@@ -6556,9 +6564,9 @@ func (a *Agent) rewindForOrigin(ctx context.Context, checkpointID string, mode s
 		}
 		var retained []SessionRetained
 		if a.parentRoot == nil {
-			retained = append([]SessionRetained{{Reset: true}}, a.retained.records()...)
+			retained = a.retained.set()
 		}
-		marker := SessionCompaction{Summary: rewindCompaction, OriginalCount: len(messages), ResetHistory: switching}
+		marker := SessionCompaction{Summary: rewindCompaction, OriginalCount: len(messages), ResetHistory: resetHistory}
 		if err := persistHistory(a.sessionId, a.snapshotTranscript(), marker, activations, original, retained); err != nil {
 			return serverapi.RewindResponse{}, err
 		}

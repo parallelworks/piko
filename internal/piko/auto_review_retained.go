@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"uuid"
 
 	"github.com/parallelworks/piko/serverapi"
@@ -162,6 +163,10 @@ func (r *retainedContext) replay(records []SessionRetained) {
 	r.next, r.instructions, r.answers, r.instructionsPruned, r.answersPruned = 0, nil, nil, false, false
 	r.takeBacks++
 	for _, s := range records {
+		if s.Reset {
+			r.next, r.instructionsPruned, r.answersPruned = s.Order, s.InstructionsIncomplete, s.AnswersIncomplete
+			continue
+		}
 		r.keep(s.Answer, retainedRecord{order: s.Order, source: s.Source, text: s.Text, question: s.Question, answer: s.Reply, complete: s.Complete})
 	}
 }
@@ -173,6 +178,12 @@ func (rec retainedRecord) session(answer bool) SessionRetained {
 func (r *retainedContext) markInstructionsIncomplete() {
 	r.mu.Lock()
 	r.instructionsPruned = true
+	r.mu.Unlock()
+}
+
+func (r *retainedContext) markIncomplete() {
+	r.mu.Lock()
+	r.instructionsPruned, r.answersPruned = true, true
 	r.mu.Unlock()
 }
 
@@ -256,6 +267,26 @@ func (a *Agent) rollbackRetained(kept, removed []parallelworks.ChatMessage, boun
 	}
 }
 
+func (a *Agent) restoreRetainedBefore(kept []parallelworks.ChatMessage, boundary *int) {
+	if a.parentRoot != nil {
+		return
+	}
+	set, found, err := loadRetainedSet(a.sessionId, time.Time{})
+	if err != nil || !found || boundary == nil {
+		a.retained.reset(kept)
+		a.retained.markIncomplete()
+		return
+	}
+	opening := set[0]
+	opening.Order = *boundary
+	said := slices.DeleteFunc(set[1:], func(rec SessionRetained) bool { return rec.Order >= *boundary })
+	a.replayRetained(append([]SessionRetained{opening}, said...))
+	// An earlier reset may have kept only the newest records, and older files don't say so.
+	if len(said) < *boundary {
+		a.retained.markIncomplete()
+	}
+}
+
 // forgetRetained drops what the user said in messages they took back before the model read them.
 func (a *Agent) forgetRetained(sources []string) {
 	if a.parentRoot != nil || len(sources) == 0 || !a.retained.forget(sources) {
@@ -270,19 +301,33 @@ func (a *Agent) persistRetainedSet() {
 	if a.parentRoot != nil {
 		return
 	}
-	a.persistRetained(append([]SessionRetained{{Reset: true}}, a.retained.records()...)...)
+	a.persistRetained(a.retained.set()...)
 }
 
-func (r *retainedContext) records() []SessionRetained {
-	instructions, answers, _, _ := r.snapshot()
-	var records []SessionRetained
-	for _, rec := range instructions {
-		records = append(records, rec.session(false))
+func (r *retainedContext) set() []SessionRetained {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	set := []SessionRetained{{Reset: true, Order: r.next, InstructionsIncomplete: r.instructionsPruned, AnswersIncomplete: r.answersPruned}}
+	for _, rec := range r.instructions {
+		set = append(set, rec.session(false))
 	}
-	for _, rec := range answers {
-		records = append(records, rec.session(true))
+	for _, rec := range r.answers {
+		set = append(set, rec.session(true))
 	}
-	return records
+	return set
+}
+
+func (r *retainedContext) startAt(order int) {
+	r.mu.Lock()
+	r.next = max(r.next, order)
+	r.mu.Unlock()
+}
+
+// replayRetained restores a saved set. A reset written before it carried an order would let a later record take one
+// below a remaining checkpoint's, which rewinding to that checkpoint would then keep.
+func (a *Agent) replayRetained(set []SessionRetained) {
+	a.retained.replay(set)
+	a.retained.startAt(a.checkpoints.lastRetainedOrder())
 }
 
 // restoreRetained loads a resumed session's retained set, or rebuilds it for a transcript that predates the records.
@@ -291,8 +336,8 @@ func (a *Agent) restoreRetained(msgs []parallelworks.ChatMessage) {
 		return
 	}
 	if a.sessionId != "" {
-		if records, found, err := LoadRetained(a.sessionId); err == nil && found {
-			a.retained.replay(records)
+		if set, found, err := loadRetainedSet(a.sessionId, time.Time{}); err == nil && found {
+			a.replayRetained(set)
 			return
 		}
 	}

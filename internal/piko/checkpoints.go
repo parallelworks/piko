@@ -516,31 +516,28 @@ func restoreCheckpointFiles(dir string, states map[string]checkpointFile) (int, 
 	return restored, nil
 }
 
-// retainedOrder is where checkpoint id's turn began among the retained records; nil for one that predates them.
-func (s *checkpointStore) retainedOrder(id string) *int {
+func (s *checkpointStore) find(id string) sessionCheckpoint {
 	if s == nil {
-		return nil
+		return sessionCheckpoint{}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	checkpoints, idx, err := s.selected(id)
 	if err != nil {
-		return nil
+		return sessionCheckpoint{}
 	}
-	return checkpoints[idx].RetainedOrder
+	return checkpoints[idx]
 }
 
-func (s *checkpointStore) expanded(id string) string {
-	if s == nil {
-		return ""
+func (s *checkpointStore) lastRetainedOrder() int {
+	checkpoints, _, _ := s.history()
+	last := 0
+	for _, cp := range checkpoints {
+		if cp.RetainedOrder != nil {
+			last = max(last, *cp.RetainedOrder)
+		}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	checkpoints, idx, err := s.selected(id)
-	if err != nil {
-		return ""
-	}
-	return checkpoints[idx].Expanded
+	return last
 }
 
 func (s *checkpointStore) rewind(id string, mode serverapi.RewindMode, messages []parallelworks.ChatMessage) ([]parallelworks.ChatMessage, []SessionSkillActivation, string, int, error) {

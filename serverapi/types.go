@@ -629,7 +629,7 @@ type RewindCheckpoint struct {
 	Prompt     string    `json:"prompt"`
 	CreatedAt  time.Time `json:"createdAt"`
 	HasChanges bool      `json:"hasChanges"`
-	// Summarized is a checkpoint whose turn a compaction replaced; only its code can be restored.
+	// Summarized is a checkpoint whose turn a compaction replaced and the transcript cannot place; only its code can be restored.
 	Summarized bool `json:"summarized,omitempty"`
 }
 
@@ -1847,6 +1847,18 @@ const AttachmentUploadTimeout = 10 * time.Minute
 
 // MaxImageBodyBytes bounds the base64 image and its JSON envelope.
 const MaxImageBodyBytes = (MaxImageBytes+2)/3*4 + 4096
+
+// MaxFileBytes caps one attached file, such as a video the agent reads with its tools.
+const MaxFileBytes = 512 << 20
+
+// FileUploadTimeout lets the largest file cross a slow agent relay.
+const FileUploadTimeout = 30 * time.Minute
+
+// FileUploadResponse is where the machine saved an attached file, for the message to name.
+type FileUploadResponse struct {
+	Path  string `json:"path"`
+	Bytes int64  `json:"bytes"`
+}
 
 // RecapTimeout bounds the model call a recap makes, and so how long a request asking for one stays open.
 const RecapTimeout = time.Minute

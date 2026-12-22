@@ -169,7 +169,12 @@ type SessionMessage struct {
 
 // SessionRetained is one thing the user said or answered, kept for the automatic reviewer past compaction; Reset starts the set over, as after a rewind.
 type SessionRetained struct {
-	Reset    bool   `json:"reset,omitempty"`
+	Reset bool `json:"reset,omitempty"`
+	// On a Reset, Order is the least order a later record takes, so it never falls below the ones checkpoints name,
+	// and these say the set after it lacks something the user said or answered.
+	InstructionsIncomplete bool `json:"instructionsIncomplete,omitempty"`
+	AnswersIncomplete      bool `json:"answersIncomplete,omitempty"`
+
 	Answer   bool   `json:"answer,omitempty"`
 	Order    int    `json:"order"`
 	Source   string `json:"source,omitempty"`
@@ -263,6 +268,14 @@ func LoadRetained(sessionId string) (records []SessionRetained, found bool, err 
 
 // loadRetainedAsOf is LoadRetained for the session as it stood at asOf, when set.
 func loadRetainedAsOf(sessionId string, asOf time.Time) (records []SessionRetained, found bool, err error) {
+	set, found, err := loadRetainedSet(sessionId, asOf)
+	if err != nil {
+		return nil, false, err
+	}
+	return set[1:], found, nil
+}
+
+func loadRetainedSet(sessionId string, asOf time.Time) (set []SessionRetained, found bool, err error) {
 	path, err := sessionFilePath(sessionId)
 	if err != nil {
 		return nil, false, err
@@ -271,6 +284,7 @@ func loadRetainedAsOf(sessionId string, asOf time.Time) (records []SessionRetain
 	if err != nil {
 		return nil, false, err
 	}
+	set = []SessionRetained{{Reset: true}}
 	for line := range strings.SplitSeq(string(data), "\n") {
 		if !strings.Contains(line, `"retained_context"`) {
 			continue
@@ -281,12 +295,11 @@ func loadRetainedAsOf(sessionId string, asOf time.Time) (records []SessionRetain
 		}
 		found = true
 		if entry.Retained.Reset {
-			records = nil
-			continue
+			set = nil
 		}
-		records = append(records, *entry.Retained)
+		set = append(set, *entry.Retained)
 	}
-	return records, found, nil
+	return set, found, nil
 }
 
 // SessionCompaction records when a compaction occurred.
@@ -617,7 +630,7 @@ func leaseHeldNow(dir, id string) bool {
 }
 
 // sessionAttachmentCaches holds per-session cache directories reclaimed with the transcript.
-var sessionAttachmentCaches = []string{"code-images", "code-pastes", "code-claude"}
+var sessionAttachmentCaches = []string{"code-images", "code-pastes", "code-files", "code-claude"}
 
 // unsavedAttachmentsStaleAfter is how long pastes made before a session had an
 // id are kept; nothing resumable refers to them.

@@ -15,6 +15,15 @@ function isBranch(typed: string) {
   return invocationName(typed) === 'branch'
 }
 
+/** The draft with each file attached to the session named in the copy's own folder, where the branch keeps it. */
+function inCopy(text: string, session: string, copy: string) {
+  const id = session.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return text.replace(
+    new RegExp(`(code-files[/\\\\])${id}(?=[/\\\\]file-\\d+-)`, 'g'),
+    (_, folder: string) => folder + copy
+  )
+}
+
 export function useBranch({
   conversation: { session, transcript, showError, warn, refetch },
   forkSession,
@@ -133,7 +142,10 @@ export function useBranch({
           return false
         }
         const { draftImages, ...copy } = forked
-        const draft = point?.draft
+        const draft = point?.draft && {
+          ...point.draft,
+          text: inCopy(point.draft.text, session.id, copy.id),
+        }
         if (draft) {
           holdDraft(
             copy.id,

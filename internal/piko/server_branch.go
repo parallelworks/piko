@@ -200,6 +200,9 @@ func branchTranscript(req *serverapi.BranchRequest, log compactionLog, entries [
 		if len(history) != req.ExpectedTotal || branchUserItem(selected) != (req.Kind == "user") || serverapi.HistoryPrefix(history) != req.HistoryRevision {
 			return forkTranscript{}, problems.HistoryChanged.New("refresh the conversation before branching")
 		}
+		if req.Kind == "user" {
+			out.draftText = branchDraftText(selected)
+		}
 		if req.Kind == "assistant" && selected.Kind != "turn_end" && selected.Kind != "recap" {
 			out.partialTurn = branchCutsTurn(history[req.HistoryIndex+1:])
 		}
@@ -213,6 +216,14 @@ func branchTranscript(req *serverapi.BranchRequest, log compactionLog, entries [
 		segment.activations = latestActivationsPerName(acts)
 	}
 	return out, nil
+}
+
+// branchDraftText is the prompt a client hands back for item: a command's record hands back the command as typed.
+func branchDraftText(item serverapi.HistoryItem) string {
+	if item.Kind == "user" {
+		return item.Text
+	}
+	return item.ToolName
 }
 
 func branchCutsTurn(rest []serverapi.HistoryItem) bool {
@@ -284,15 +295,15 @@ func (t forkTranscript) keepBranchState(id string, session *Session) error {
 		last := &kept[len(kept)-1]
 		last.Files, last.After = nil, nil
 	}
-	records, err := t.branchRetained(session, conversation, calls, kept)
+	set, err := t.branchRetained(session, conversation, calls, kept)
 	if err != nil {
 		return err
 	}
 	maps.DeleteFunc(session.decisions, func(call string, _ serverapi.ToolDecision) bool { return !calls[call] })
 	if len(checkpoints) > 0 {
 		// A wordless turn after a rewind can start beyond the next order a resume will assign.
-		next := 0
-		for _, rec := range records {
+		next := set[0].Order
+		for _, rec := range set[1:] {
 			next = max(next, rec.Order+1)
 		}
 		for i, cp := range kept {
@@ -304,15 +315,15 @@ func (t forkTranscript) keepBranchState(id string, session *Session) error {
 			return err
 		}
 	}
-	return AppendRetained(id, append([]SessionRetained{{Reset: true}}, records...)...)
+	return AppendRetained(id, set...)
 }
 
 // Rewinds and forks can write all records at once. Keep their original orders, which the checkpoints still name.
 func (t forkTranscript) branchRetained(session *Session, conversation []parallelworks.ChatMessage, calls map[string]bool, checkpoints []sessionCheckpoint) ([]SessionRetained, error) {
 	if len(conversation) == 0 {
-		return nil, nil
+		return []SessionRetained{{Reset: true}}, nil
 	}
-	records, found, err := LoadRetained(session.Id)
+	set, found, err := loadRetainedSet(session.Id, time.Time{})
 	if err != nil {
 		return nil, err
 	}
@@ -328,8 +339,9 @@ func (t forkTranscript) branchRetained(session *Session, conversation []parallel
 		for i, cp := range checkpoints {
 			checkpoints[i].RetainedOrder = &starts[cp.turnStart(conversation)]
 		}
-		return retained.records(), nil
+		return retained.set(), nil
 	}
+	opening, records := set[0], set[1:]
 
 	sources := map[string]bool{}
 	legacy := map[string]int{}
@@ -399,7 +411,7 @@ func (t forkTranscript) branchRetained(session *Session, conversation []parallel
 			kept = append(kept, rec)
 		}
 	}
-	return kept, nil
+	return append([]SessionRetained{opening}, kept...), nil
 }
 
 // Answers have no message ID. Count surviving decisions, including zero for a question answered only later.

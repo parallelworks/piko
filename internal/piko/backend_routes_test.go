@@ -106,6 +106,7 @@ var daemonRoutes = []string{
 	"POST /v1/sessions/{id}/approvals/{approvalId} post-v1-sessions-by-id-approvals-by-approval-id",
 	"POST /v1/sessions/{id}/archive post-v1-sessions-by-id-archive",
 	"POST /v1/sessions/{id}/attach post-v1-sessions-by-id-attach",
+	"POST /v1/sessions/{id}/attachments post-v1-sessions-by-id-attachments",
 	"POST /v1/sessions/{id}/branch post-v1-sessions-by-id-branch",
 	"POST /v1/sessions/{id}/clear post-v1-sessions-by-id-clear",
 	"POST /v1/sessions/{id}/command-output post-v1-sessions-by-id-command-output",
