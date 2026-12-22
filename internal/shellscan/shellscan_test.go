@@ -550,6 +550,7 @@ func TestReadWrappersMoveGit(t *testing.T) {
 		{"env -u HOME git status", 1, ""},
 		// The words after env -S's string follow what it splits into: a command's arguments, or env's options.
 		{"env -S 'git log' --oneline", 1, ""},
+		{"env --split-string 'git log' --oneline", 1, ""},
 		{"env -S 'git log' -C x", 1, ""},
 		{"env -S '-u X' -C sub git status", 2, moves("env -C")},
 		{"nice -n 5 git status", 1, ""},
@@ -729,6 +730,7 @@ func TestReadShellAliases(t *testing.T) {
 		{"set -- x GIT_CONFIG_KEY_0=alias.z; env \"GIT_CONFIG_KEY_0=user.$@\" git z", nil, true},
 		{"a=(x GIT_CONFIG_KEY_0=alias.z); env \"GIT_CONFIG_KEY_0=user.${a[@]}\" git z", nil, true},
 		{"env \"GIT_CONFIG_KEY_0=user.${x:-$@}\" git z", nil, true},
+		{"env \"GIT_CONFIG_KEY_0=user.${b[@]}\" git z", nil, true},
 		{"env \"GIT_CONFIG_KEY_0=user.${!GIT_@}\" git z", nil, true},
 		{"sh -c 'export GIT_CONFIG_KEY_0=user.$E GIT_CONFIG_VALUE_0=x; git z'", nil, true},
 		{"export GIT_CONFIG_KEY_0=user.$E GIT_CONFIG_VALUE_0=x; git z", nil, false},
@@ -834,6 +836,7 @@ func TestReadScriptsTakeTheirCallsVariables(t *testing.T) {
 		{"env GIT_DIR=x sh -c 'nice find . GIT_DIR=y -exec sh -c \"git status\" \";\"'", []string{at("x"), at("y")}},
 		{"env GIT_DIR=x sh -c 'env GIT_DIR=y sh -c \"git status\"'", []string{at("y")}},
 		{"env D=sub find . D=x -exec sh -c 'git -C \"$D\" status' \\;", []string{wd, at("sub"), at("x")}},
+		{"export D=sub; env E=z find . D=x -exec sh -c 'git -C \"$D/$E\" status' \\;", []string{at("sub"), at("sub", "z"), at("x", "z")}},
 		{"env D=sub S='git -C $D status' find . D=x -exec sh -c 'eval \"$S\"' \\;", []string{at("sub"), at("x")}},
 		{"env GIT_INDEX_FILE=i find . GIT_INDEX_FILE=k -exec git status \\;", []string{at("i"), at("k")}},
 		{"export GIT_INDEX_FILE=i; exec -a GIT_INDEX_FILE=k nice git status", []string{at("i"), at("k")}},
@@ -890,6 +893,31 @@ func TestReadScriptVariablesLeaveTheCommandAsItWas(t *testing.T) {
 	}
 	if read := Read(padded(within+1), wd, nil); read.Opaque != "the variables it hands its scripts are longer than piko reads" {
 		t.Errorf("%d calls handing their scripts %d bytes each: opaque %q", within+1, maxVarBytes*MaxWordParams, read.Opaque)
+	}
+}
+
+// A script is read with the words before the first that names a shell, and a line an attached env -S string gives with the words after it unquoted, before anything a closer reading of the words adds, which takes nothing from their caps.
+func TestReadKeepsItsOwnReadingFirst(t *testing.T) {
+	isolate(t)
+	wd := fspath.Canonicalize(t.TempDir())
+	for _, c := range []struct {
+		command string
+		first   []string
+	}{
+		{"env GIT_DIR=x env -u sh GIT_DIR=y sh -c 'git status'", []string{"", "x", "y"}},
+		{"env -u sh GIT_DIR=y sh -c 'git status'", []string{"", "y"}},
+		{"env GIT_DIR=x sh -c 'watch env GIT_DIR=y sh -c \"git status\"'", []string{"", "x"}},
+	} {
+		var got []string
+		for _, call := range Read(c.command, wd, nil).GitCalls {
+			if call.Sub == "status" {
+				dir, _ := filepath.Rel(wd, call.GitDir)
+				got = append(got, strings.TrimSuffix(dir, "."))
+			}
+		}
+		if got = slices.Compact(got); len(got) < len(c.first) || !slices.Equal(got[:len(c.first)], c.first) {
+			t.Errorf("Read(%q) reads git status with GIT_DIR %q, want %q first", c.command, got, c.first)
+		}
 	}
 }
 
