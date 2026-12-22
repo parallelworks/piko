@@ -343,6 +343,10 @@ func TestReadMarksGitVariablesInScriptsReadLater(t *testing.T) {
 		{`e=x; env d= bash -c "e=x\$d bash -c 'GIT_DIR=\$e git status'"; e=x bash -c 'GIT_DIR=$e git status'`, sets},
 		{`env d= bash -c "e=x\$d bash -c 'GIT_DIR=\$e git status'"; bash -c "e=x bash -c 'GIT_DIR=\$e git status'"`, sets},
 		{`env d= bash -c "e=x bash -c 'GIT_DIR=\$e git status'"; bash -c "e=x\$(cat f) bash -c 'GIT_DIR=\$e git status'"`, sets},
+		// A script is read once the command is, when a variable may be known again, or no longer be.
+		{`export d=x; read d < f; bash -c 'GIT_DIR=$d git status'; d=x`, sets},
+		{`d=x true; bash -c 'GIT_DIR=$d git status'; export d=x$(cat f)`, sets},
+		{`: ${GIT_DIR:=$(cat f)}; git status`, "it sets GIT_DIR to a default only known when it runs"},
 		// A command opaque for another reason keeps it, whether its own reading gives it or a further one does.
 		{`$(cat f) x; read GIT_DIR < f; git status`, "its command name is only known when it runs"},
 		{`env -S 'git\_status'; read GIT_DIR < f; git status`, "env -S's string holds a backslash or a line break, which env reads otherwise than bash"},
@@ -350,6 +354,121 @@ func TestReadMarksGitVariablesInScriptsReadLater(t *testing.T) {
 	} {
 		if got := Read(c.command, wd, nil).Opaque; got != c.opaque {
 			t.Errorf("Read(%q) opaque %q, want %q", strings.TrimPrefix(c.command, splits.String()), got, c.opaque)
+		}
+	}
+}
+
+// A call's prefix and a subshell give a variable a value for as long as they run, after which the shell has back the one before, which piko no longer reads. A git call that may have it reads as opaque; one after a prefix or a subshell that hid nothing, or a value the command gives since, is read as it stands.
+func TestReadMarksGitVariablesAPrefixOrASubshellHid(t *testing.T) {
+	isolate(t)
+	for _, name := range gitLocationVars {
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wd := t.TempDir()
+	const (
+		sets  = "it sets GIT_DIR to a value only known when it runs"
+		dir   = "a git call may have another value of GIT_DIR than the last it gives"
+		alias = "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.z GIT_CONFIG_VALUE_0='!git -C /x status'; "
+	)
+	for _, c := range []struct{ command, opaque string }{
+		// A variable one of git's takes its value from.
+		{"read d < f; export d; d=.git true; GIT_DIR=$d git status", sets},
+		{"d=/x/.git; d=.git true; GIT_DIR=$d git status", sets},
+		{"d=/x; d+=/.git true; GIT_DIR=$d git status", sets},
+		{"d=/x/.git; (d=.git); GIT_DIR=$d git status", sets},
+		{"d=$(cat f); (d=.git); GIT_DIR=$d git status", sets},
+		{"d=/x/.git; x=$(d=.git; echo $d); GIT_DIR=$d git status", sets},
+		{"d=/x/.git; cat <(d=.git; echo $d); GIT_DIR=$d git status", sets},
+		{`export e="$(cat f)"; (export e=.git); nice bash -c 'GIT_DIR=$e git status'`, sets},
+		{"export d=/x/.git; d=.git true; bash -c 'GIT_DIR=$d git status'", sets},
+		{"export d=/x/.git; bash -c 'd=.git true; GIT_DIR=$d git status'", sets},
+		{"d=/x/.git bash -c 'd=.git true; GIT_DIR=$d git status'", sets},
+		{"env d=/x/.git bash -c 'd=.git true; GIT_DIR=$d git status'", sets},
+		{"d=/x/.git; d=.git true; d=.git true; GIT_DIR=$d git status", sets},
+		// One variable given two values reads so inside the subshell too, where the second is the one it has.
+		{"d=/tmp/a; (d=/tmp/b; GIT_DIR=$d git add -A)", sets},
+		// A prefix before export and the like, an array a subshell gives, and a value given on a heredoc's line, before its text.
+		{"d=/x/.git; d=.git export X=1; GIT_DIR=$d git status", sets},
+		{"d=/x/.git; (d=(.git)); GIT_DIR=$d git status", sets},
+		{"cat <<E; d=/x/.git\n$(true)\nE\nd=.git true; GIT_DIR=$d git status", sets},
+		// A script run where the value lasts, and where it didn't.
+		{"d=/x/.git true; bash -c 'd=.git true; GIT_DIR=$d git status'; export d=/x/.git; bash -c 'd=.git true; GIT_DIR=$d git status'", sets},
+		{"d=/x/.git true; bash -c 'd=.git true; GIT_DIR=$d git status'; export d=/x/.git; bash -c 'd=.git true; GIT_DIR=$d git status'; d=y", sets},
+		{`bash -c "d=/x/.git true; bash -c 'd=.git true; GIT_DIR=\$d git status'"; export d=/x/.git; bash -c 'd=.git true; GIT_DIR=$d git status'`, sets},
+		// The last line doesn't parse, so each is read apart.
+		{"x=$(echo a subshell longer than the lines after it)\nd=/x/.git\nd=.git true; GIT_DIR=$d git status\n)", sets},
+		// One of git's own, for a call that isn't given it.
+		{"export GIT_DIR=/x/.git; GIT_DIR=.git true; git status", dir},
+		{"export GIT_DIR=/x/.git; GIT_DIR=.git git status; git log", dir},
+		{"export GIT_DIR=/x/.git; (export GIT_DIR=.git; git status); git log", dir},
+		{"export GIT_DIR=/x/.git; GIT_DIR=.git true; bash -c 'git status'", dir},
+		{"export GIT_DIR=/x/.git; GIT_DIR=.git true; nice env A=1 git status", dir},
+		{"export GIT_WORK_TREE=/x; GIT_WORK_TREE=. true; git status", "a git call may have another value of GIT_WORK_TREE than the last it gives"},
+		// Config that may define an alias.
+		{alias + "GIT_CONFIG_KEY_0=user.name true; git z", "a git call may have another value of GIT_CONFIG_KEY_0 than the last it gives"},
+		{alias + "GIT_CONFIG_VALUE_0=x true; git z", "a git call may have another value of GIT_CONFIG_VALUE_0 than the last it gives"},
+		{"export GIT_CONFIG_PARAMETERS=\"'alias.z=!git -C /x status'\"; (export GIT_CONFIG_PARAMETERS=); GIT_CONFIG_PARAMETERS=\"'a.b=c'\" true; git z", "a git call may have another value of GIT_CONFIG_PARAMETERS than the last it gives"},
+		// Nothing was there to hide.
+		{"GIT_INDEX_FILE=/tmp/i git read-tree HEAD; git status", ""},
+		{"GIT_INDEX_FILE=/tmp/i git add -A; GIT_INDEX_FILE=/tmp/j git add -A; git status", ""},
+		{"GIT_INDEX_FILE=/tmp/i git add -A; bash -c 'GIT_INDEX_FILE=/tmp/j git add -A; git status'", ""},
+		{"GIT_INDEX_FILE=/tmp/i git add -A; A=1 bash -c 'GIT_INDEX_FILE=/tmp/j git add -A; git status'", ""},
+		{"(export GIT_INDEX_FILE=/tmp/i; git add -A); (export GIT_INDEX_FILE=/tmp/j; git add -A); git status", ""},
+		{"FOO=1 make; git status", ""},
+		{"GIT_PAGER=cat git log; GIT_PAGER=less git diff; git status", ""},
+		{"GIT_EDITOR=true git rebase --continue; git push", ""},
+		{"(cd sub && export X=1 && make); git status", ""},
+		{`GIT_DIR="${GIT_DIR:-.git}" git log -1; GIT_DIR="${GIT_DIR:-.git}" git status`, ""},
+		{"GIT_INDEX_FILE=/tmp/i export X=1; GIT_INDEX_FILE=/tmp/j git add -A; git status", ""},
+		{"cat <<E; GIT_INDEX_FILE=/tmp/i git add -A\n$(date)\nE\nGIT_INDEX_FILE=/tmp/j git add -A; git status", ""},
+		// Nor where the call is given its own, the command has given another since, or it's the same.
+		{"export GIT_DIR=.git; GIT_DIR=a/.git git log; GIT_DIR=.git git status", ""},
+		{"d=a; d=b make; d=.git; GIT_DIR=$d git status", ""},
+		{"export d=.git; d=.git make; GIT_DIR=$d git status", ""},
+		{"d=.git; (cd sub && d=.git make); GIT_DIR=$d git status", ""},
+		{"export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraheader GIT_CONFIG_VALUE_0=a; GIT_CONFIG_VALUE_0=b git fetch; git push", ""},
+		{"tag=v1; tag=v2 make release; git push origin $tag", ""},
+		// An unset, or a variable a function or a script doesn't have, leaves none.
+		{"unset GIT_DIR; git status", ""},
+		{"unset GIT_DIR GIT_WORK_TREE; cd sub && git status", ""},
+		{"export GIT_DIR=.git; git log; unset GIT_DIR; git status", ""},
+		{"env -u GIT_DIR git status", ""},
+		{`f() { local dir=$1; git -C "$dir" log; }; f sub`, ""},
+	} {
+		if got := Read(c.command, wd, nil).Opaque; got != c.opaque {
+			t.Errorf("Read(%q) opaque %q, want %q", c.command, got, c.opaque)
+		}
+	}
+}
+
+// What a prefix hides counts when the command or the environment it is given set it, not when the shell inherits it, as every shell piko runs does its GIT_CONFIG_ entries.
+func TestReadCountsOnlyWhatTheCommandSetBeforeAPrefix(t *testing.T) {
+	isolate(t)
+	wd := t.TempDir()
+	alias := map[string]string{"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "alias.z", "GIT_CONFIG_VALUE_0": "!git -C /x status", "d": "/x/.git", "GIT_INDEX_FILE": "/x/.git/index"}
+	for _, command := range []string{
+		"GIT_CONFIG_KEY_0=user.name true; git z",
+		"GIT_CONFIG_VALUE_0=x git commit -m x; git log",
+		"d=.git true; GIT_DIR=$d git status",
+		"GIT_INDEX_FILE=/tmp/i git add -A; git status",
+	} {
+		if got := Read(command, wd, alias).Opaque; got == "" {
+			t.Errorf("Read(%q) given %v isn't opaque", command, alias)
+		}
+	}
+	for name, v := range alias {
+		t.Setenv(name, v)
+	}
+	for _, command := range []string{
+		"GIT_CONFIG_KEY_0=user.name git commit -m x; git log",
+		"GIT_CONFIG_VALUE_0=x git commit -m x; git log",
+		"d=.git true; GIT_DIR=$d git status",
+		"GIT_INDEX_FILE=/tmp/i git add -A; GIT_INDEX_FILE=/tmp/j git add -A; git status",
+	} {
+		if got := Read(command, wd, nil).Opaque; got != "" {
+			t.Errorf("Read(%q) with the shell's own values opaque %q", command, got)
 		}
 	}
 }

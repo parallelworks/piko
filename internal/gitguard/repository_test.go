@@ -25,6 +25,8 @@ func TestGitAsksWhenTheCommandSetsWhatGitReadsUnseen(t *testing.T) {
 		"(( GIT_DIR = 5 )); git status":                true,
 		"v=GIT_DIR; let \"$v=5\"; git status":          true,
 		"d=$(cat f); GIT_DIR=$d git status":            true,
+		"d=x/.git; d=.git true; GIT_DIR=$d git status": true,
+		"GIT_INDEX_FILE=/tmp/i git add f; git status":  false,
 		"GIT_INDEX_FILE=$(mktemp) git add f":           true,
 		"GIT_DIR=${GIT_DIR:-.git} git status":          false,
 		"export \"V=$(git describe)\"; git tag v1":     false,

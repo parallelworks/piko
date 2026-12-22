@@ -376,11 +376,24 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 		})
 		return found
 	}
-	// late are the variables the command gives a value only known as it runs: what a call reads into one, a loop's words, or a value made of either or of a word unknown reports.
+	// late are the variables the command gives a value only known as it runs: what a call reads into one, a loop's words, or a value made of either or of a word unknown reports. One in it as false has only been given values that didn't last.
 	late := map[string]bool{}
 	setLate := func(name string, is bool) {
 		if delete(late, name); is {
 			late[name] = true
+		}
+	}
+	// pass takes a value a call's prefix or a subshell gives a variable, which piko still reads once the shell has back what the variable held. If the command, or the environment it is given, set that to another value, only the run tells which it has. One only the shell inherits is the user's own setup.
+	pass := func(name, v string) {
+		was, set := overrides[name]
+		if held, ok := vars.set[name]; ok {
+			was, set = held.String(), true
+		}
+		if _, ok := late[name]; ok || set && was == v {
+			return
+		}
+		if late[name] = set; definesAlias(name, was) {
+			setsGitVar(otherValue(name))
 		}
 	}
 	// callLate says whether a value the call being read gives a variable is only known as it runs: one in its prefix by the variable's name, and one in a NAME=value word that may reach what it runs by that word, as it can give one variable several.
@@ -588,6 +601,9 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 		}
 		slices.Sort(names)
 		for _, name := range slices.Compact(names) {
+			if late[name] && slices.Contains(gitLocationVars, name) && !slices.ContainsFunc(assigned, func(a string) bool { return strings.HasPrefix(a, name+"=") }) {
+				setsGitVar(otherValue(name))
+			}
 			n, ok := strings.CutPrefix(name, "GIT_CONFIG_KEY_")
 			if !ok {
 				continue
@@ -889,9 +905,12 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 					if is, ok := callLate[a]; ok {
 						unknown[name] = is || unknown[name] && certain[name] == nil
 					}
+					if !unknown[name] {
+						// What the call gives lasts as long as the script.
+						delete(unknown, name)
+					}
 				}
 				maps.Copy(given, callRunTime)
-				maps.DeleteFunc(unknown, func(_ string, is bool) bool { return !is })
 				return sourceContext{pwd: pwd, vars: set, env: env, moved: cmp.Or(moved, w.scriptMovedBy(text, env)), runTime: given, late: unknown, provisional: provisional}
 			}
 			// queueEach reads text, which is read with plain already, with whatever else words, those before what runs it, may give it.
@@ -1101,7 +1120,12 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 				if slices.Contains(gitLocationVars, w.array.Name.Value) {
 					setsGitVar("it sets " + w.array.Name.Value + " to an array")
 				}
-				setLate(w.array.Name.Value, w.array.Append && late[w.array.Name.Value] || slices.ContainsFunc(w.array.Array.Elems, func(el *syntax.ArrayElem) bool { return el.Value != nil && unread(el.Value) }))
+				if is := w.array.Append && late[w.array.Name.Value] || slices.ContainsFunc(w.array.Array.Elems, func(el *syntax.ArrayElem) bool { return el.Value != nil && unread(el.Value) }); is || !w.passes {
+					setLate(w.array.Name.Value, is)
+				} else {
+					// An array's elements aren't compared with what it hides.
+					pass(w.array.Name.Value, "\x00")
+				}
 				// Elements are split and globbed as arguments are; an index such as [3]= is read as the next element.
 				var list []string
 				for _, el := range w.array.Array.Elems {
@@ -1162,7 +1186,9 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 				if is && slices.Contains(gitLocationVars, a.Name.Value) {
 					setsGitVar("it sets " + a.Name.Value + " to a value only known when it runs")
 				}
-				setLate(a.Name.Value, is)
+				if is || !w.passes {
+					setLate(a.Name.Value, is)
+				}
 			}
 			if unboundedWord(w.word) {
 				if !scoped {
@@ -1217,6 +1243,9 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 				if v, ok := value(w.word); ok {
 					if a.Append {
 						v = vars.Get(a.Name.Value).String() + v
+					}
+					if w.passes {
+						pass(a.Name.Value, v)
 					}
 					setString(a.Name.Value, v)
 				}
@@ -1282,7 +1311,7 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 			for _, ctx := range sources[i].contexts {
 				if ctx.same(before) {
 					provisional = provisional && ctx.provisional
-					maps.Copy(late, ctx.late)
+					addLate(late, ctx.late)
 				}
 			}
 			if !readSource(parsed) {
@@ -1413,7 +1442,9 @@ type shellWord struct {
 	assign *syntax.Assign
 	// declared is the export, declare or the like that word is an argument of. Some shells a script is handed to split an assignment there, and a word the parser doesn't read as one, as "NAME=value", sets a variable too.
 	declared string
-	call     []*syntax.Word
+	// passes is set for an assignment in a call's prefix or a subshell, after which the shell has back what its variable held.
+	passes bool
+	call   []*syntax.Word
 	// prefix are the call's own assignments, as in GIT_DIR=x git log, which are read after it.
 	prefix []*syntax.Assign
 	array  *syntax.Assign
@@ -1475,7 +1506,7 @@ func (c sourceContext) same(o sourceContext) bool {
 
 // merge takes in what a context alike says is only known as the command runs, so the two need one reading.
 func (c *sourceContext) merge(o sourceContext) {
-	maps.Copy(c.late, o.late)
+	addLate(c.late, o.late)
 	c.provisional = c.provisional && o.provisional
 }
 
@@ -1635,6 +1666,8 @@ func commandWords(command string) parsedCommand {
 	whole := map[*syntax.ParamExp]bool{}
 	bound, loops := map[string]bool{}, map[string]bool{}
 	inHeredoc := false
+	// passing is where the assignments visited stop being ones that pass.
+	var passing syntax.Pos
 	setsGitVar := func(why string) {
 		parsed.gitVars = cmp.Or(parsed.gitVars, why)
 	}
@@ -1652,6 +1685,9 @@ func commandWords(command string) parsedCommand {
 	}
 	var visit func(syntax.Node) bool
 	visit = func(node syntax.Node) bool {
+		if end := passesUntil(node); end.After(passing) {
+			passing = end
+		}
 		switch n := node.(type) {
 		case *syntax.ParamExp:
 			transforms = transforms || n.Exp != nil && n.Exp.Op == syntax.OtherParamOps
@@ -1687,7 +1723,7 @@ func commandWords(command string) parsedCommand {
 				parsed.opaque = "a ${ command; } substitution runs a command in the shell itself"
 			}
 		case *syntax.Word:
-			parsed.words = append(parsed.words, shellWord{word: n, assign: assigns[n], declared: declared[n]})
+			parsed.words = append(parsed.words, shellWord{word: n, assign: assigns[n], declared: declared[n], passes: passing.After(n.Pos())})
 			if p := wholeParam(n); p != nil {
 				whole[p] = true
 			}
@@ -1725,7 +1761,7 @@ func commandWords(command string) parsedCommand {
 				assigns[n.Value] = n
 			}
 			if n.Name != nil && n.Array != nil {
-				parsed.words = append(parsed.words, shellWord{array: n})
+				parsed.words = append(parsed.words, shellWord{array: n, passes: passing.After(n.Pos())})
 			}
 		case *syntax.CallExpr:
 			if len(n.Args) > 0 {
@@ -1738,14 +1774,15 @@ func commandWords(command string) parsedCommand {
 			if n.Hdoc == nil {
 				return true
 			}
-			// A heredoc's text is not paths, but an unquoted one runs the substitutions in it.
+			// A heredoc's text is not paths, but an unquoted one runs the substitutions in it. It comes after the rest of its line, so where a subshell in it ends says nothing of that.
+			was := passing
 			inHeredoc = true
 			for _, part := range n.Hdoc.Parts {
 				if _, text := part.(*syntax.Lit); !text {
 					syntax.Walk(part, visit)
 				}
 			}
-			inHeredoc = false
+			inHeredoc, passing = false, was
 			return false
 		}
 		return true
@@ -1755,6 +1792,8 @@ func commandWords(command string) parsedCommand {
 		if err != nil {
 			return false
 		}
+		// Each text parsed counts its positions from its own start.
+		passing = syntax.Pos{}
 		syntax.Walk(file, visit)
 		return true
 	}
