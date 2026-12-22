@@ -1223,19 +1223,19 @@ func TestConfigGuardReadsAScriptPastOtherCalls(t *testing.T) {
 	ws := t.TempDir()
 	const block = "'mkdir -p {1..60}/{1..40}'"
 	x := "x=" + strings.Repeat("a", 4096) + "; "
-	unset, spending, slots := "", "", ""
+	var unset, spending, slots strings.Builder
 	for i := range 4 {
-		unset += fmt.Sprintf("GIT_CONFIG_VALUE_%d=''; ", i)
-		spending += fmt.Sprintf("GIT_CONFIG_VALUE_%d=$U sh -c %s; ", i, block)
-		slots += fmt.Sprintf("GIT_CONFIG_VALUE_%d=$U sh -c SCRIPT; ", i)
+		fmt.Fprintf(&unset, "GIT_CONFIG_VALUE_%d=''; ", i)
+		fmt.Fprintf(&spending, "GIT_CONFIG_VALUE_%d=$U sh -c %s; ", i, block)
+		fmt.Fprintf(&slots, "GIT_CONFIG_VALUE_%d=$U sh -c SCRIPT; ", i)
 	}
 	const last = "; env D=DIR sh -c SCRIPT"
 	for name, command := range map[string]string{
 		"moved scripts that spend the budget": "env -C a sh -c " + block + "; env -C a bash -c " + block + last,
 		"the script moved in four shells":     "env -C a sh -c SCRIPT; env -C a bash -c SCRIPT; env -C a zsh -c SCRIPT; env -C a dash -c SCRIPT" + last,
 		"the same in a script":                `X=SCRIPT; A=1 sh -c 'env -C a sh -c "$X"; env -C a bash -c "$X"; env -C a zsh -c "$X"; env -C a dash -c "$X"; env D=DIR sh -c "$X"'`,
-		"computed config, spending":           unset + spending + "true" + last,
-		"computed config in four contexts":    unset + slots + "true" + last,
+		"computed config, spending":           unset.String() + spending.String() + "true" + last,
+		"computed config in four contexts":    unset.String() + slots.String() + "true" + last,
 		"config prefixes in a context":        x + "A=1 sh -c '" + strings.Repeat("GIT_CONFIG_VALUE_0=$x git status; ", 600) + "'" + last,
 		"git under watch in a context":        x + "A=1 sh -c '" + strings.Repeat("GIT_DIR=$x watch git status; ", 600) + "'" + last,
 		"prefixes of env -S":                  x + strings.Repeat("A=$x env -S true; ", 300) + "D=DIR sh -c SCRIPT; D=.",

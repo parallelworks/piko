@@ -948,18 +948,18 @@ func TestReadFurtherTakesNothing(t *testing.T) {
 	// Two of these run past maxPathFields in contexts.
 	const block = "'mkdir -p {1..60}/{1..40}'"
 	x := "x=" + strings.Repeat("a", maxVarBytes) + "; "
-	unset, spending, slots := "", "", ""
+	var unset, spending, slots strings.Builder
 	for i := range maxSourceContexts {
-		unset += fmt.Sprintf("GIT_CONFIG_VALUE_%d=''; ", i)
-		spending += fmt.Sprintf("GIT_CONFIG_VALUE_%d=$U sh -c %s; ", i, block)
-		slots += fmt.Sprintf("GIT_CONFIG_VALUE_%d=$U sh -c %s; ", i, script)
+		fmt.Fprintf(&unset, "GIT_CONFIG_VALUE_%d=''; ", i)
+		fmt.Fprintf(&spending, "GIT_CONFIG_VALUE_%d=$U sh -c %s; ", i, block)
+		fmt.Fprintf(&slots, "GIT_CONFIG_VALUE_%d=$U sh -c %s; ", i, script)
 	}
 	for _, c := range []struct{ command, further, other string }{
 		{"env -C a sh -c " + block + "; env -C a bash -c " + block + last, "-C", "-u"},
 		{"env -C a sh -c " + script + "; env -C a bash -c " + script + "; env -C a zsh -c " + script + "; env -C a dash -c " + script + last, "-C", "-u"},
 		{"X=" + script + `; A=1 sh -c 'env -C a sh -c "$X"; env -C a bash -c "$X"; env -C a zsh -c "$X"; env -C a dash -c "$X"; env D=sub sh -c "$X"'`, "-C", "-u"},
-		{unset + spending + "true" + last, "GIT_CONFIG", "OTHER"},
-		{unset + slots + "true" + last, "GIT_CONFIG", "OTHER"},
+		{unset.String() + spending.String() + "true" + last, "GIT_CONFIG", "OTHER"},
+		{unset.String() + slots.String() + "true" + last, "GIT_CONFIG", "OTHER"},
 		{x + "A=1 sh -c '" + strings.Repeat("GIT_CONFIG_VALUE_0=$x git status; ", 600) + "'" + last, "GIT_CONFIG", "OTHER"},
 		{x + "A=1 sh -c '" + strings.Repeat("GIT_DIR=$x watch git status; ", 600) + "'" + last, "watch", "other"},
 		{"n=0; GIT_CONFIG_VALUE_0=$((n+=1)) git status; rm $n", "GIT_CONFIG", "OTHER"},
