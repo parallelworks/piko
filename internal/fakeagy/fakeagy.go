@@ -78,6 +78,8 @@ type Step struct {
 	Gate string `json:"gate,omitempty"`
 	// Fail fails the prompt with this message.
 	Fail string `json:"fail,omitempty"`
+	// FailRequest fails the request to the model with this message, once its Gate opens, which agy passes on as the reply's text before it ends the turn as a finished one.
+	FailRequest string `json:"failRequest,omitempty"`
 	// Stop ends the turn with this stop reason.
 	Stop acp.StopReason `json:"stop,omitempty"`
 }
@@ -194,6 +196,8 @@ type queuedPrompt struct {
 type outcome struct {
 	resp acp.PromptResponse
 	err  error
+	// requestFailed marks a turn that ended on a failed request, which has no usage.
+	requestFailed bool
 }
 
 func (f *fake) log(entry Entry) {
@@ -437,7 +441,7 @@ func (f *fake) runTurn(ctx context.Context, cancel context.CancelFunc, sessionID
 	if s.turn == t {
 		s.turn = nil
 	}
-	if o.err == nil && o.resp.StopReason != acp.StopReasonCancelled {
+	if o.err == nil && !o.requestFailed && o.resp.StopReason != acp.StopReasonCancelled {
 		t.answered++
 		o.resp.Usage = promptUsage(t.answered)
 	}
@@ -479,7 +483,7 @@ func (f *fake) play(ctx context.Context, sessionID acp.SessionId, s *session, t 
 			switch {
 			case step.Say != "" || step.Think != "":
 				open = true
-			case step.Call != "" || step.Own != "" || len(step.Batch) > 0:
+			case step.Call != "" || step.Own != "" || len(step.Batch) > 0 || step.FailRequest != "" && open:
 				report()
 			}
 			if err := f.step(ctx, id, n, step, update); err != nil {
@@ -491,6 +495,14 @@ func (f *fake) play(ctx context.Context, sessionID acp.SessionId, s *session, t 
 			}
 			if step.Stop != "" {
 				return outcome{resp: acp.PromptResponse{StopReason: step.Stop}}
+			}
+			if step.FailRequest != "" {
+				// agy never answers a steer it took while the request that failed was under way, until it's cancelled.
+				if _, steered := f.steered(s, t, true); steered {
+					<-ctx.Done()
+					return outcome{resp: acp.PromptResponse{StopReason: acp.StopReasonCancelled}}
+				}
+				return outcome{resp: acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, requestFailed: true}
 			}
 			if message, steered = f.steered(s, t, false); steered {
 				break
@@ -563,6 +575,11 @@ func (f *fake) step(ctx context.Context, id string, n int, step Step, update fun
 		}
 	case step.Wait:
 		<-ctx.Done()
+	case step.FailRequest != "":
+		if step.Gate != "" {
+			waitForFile(ctx, step.Gate)
+		}
+		update(acp.UpdateAgentMessageText("\n⚠ " + step.FailRequest + "\n"))
 	case step.Gate != "":
 		waitForFile(ctx, step.Gate)
 	case step.Fail != "":

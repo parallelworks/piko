@@ -2,12 +2,15 @@ package antigravity
 
 import (
 	"context"
+	"encoding/base64"
 	"os"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/parallelworks/piko/internal/bridgetool"
@@ -170,4 +173,54 @@ func TestRealAntigravityRunsPikoTools(t *testing.T) {
 	require.NoError(t, err)
 	_, err = p.Resume(t.Context(), checkpoint.ID)
 	require.Error(t, err, "a forgotten conversation can't be resumed")
+}
+
+// The model's API refuses a WebP that names itself animated and holds no frame, which agy passes on unchecked.
+func TestRealAntigravityFailsATurnWhoseRequestToTheModelFailed(t *testing.T) {
+	cfg := realAntigravity(t)
+	damaged, err := base64.StdEncoding.DecodeString("UklGRiQAAABXRUJQVlA4WAoAAAASAAAAdwAATwAAQU5JTQYAAAAAbPz/AAA=")
+	require.NoError(t, err)
+	host, err := ServeTools(t.Context(), []bridgetool.Tool{{
+		Name: "Picture", Description: "Return a picture.", Parameters: map[string]any{"properties": map[string]any{}},
+		Execute: func(context.Context, bridgetool.Request) (bridgetool.Result, error) {
+			return bridgetool.Result{Text: "here it is", Images: []bridgetool.Image{{Data: damaged, MIME: "image/webp"}}}, nil
+		},
+	}})
+	require.NoError(t, err)
+	t.Cleanup(host.Close)
+	cfg.Home = Home(t.TempDir())
+	require.NoError(t, cfg.Home.Prepare("You are a test agent. Use the tools you are given when asked to.", host.Server()))
+	p, err := Start(t.Context(), cfg)
+	require.NoError(t, err)
+	t.Cleanup(p.Shutdown)
+	for name, steered := range map[string]bool{
+		"after a call": false,
+		// agy leaves the steer unanswered.
+		"steered while the request is under way": true,
+	} {
+		t.Run(name, func(t *testing.T) {
+			session, err := p.New(t.Context())
+			require.NoError(t, err)
+			if model := cheapestModel(session.Options.Models); model != "" {
+				_, err = p.Set(t.Context(), session.ID, OptionModel, model)
+				require.NoError(t, err)
+			}
+			var steer sync.WaitGroup
+			var once sync.Once
+			resp, err := p.Prompt(t.Context(), session.ID, []acp.ContentBlock{acp.TextBlock("Call the Picture tool once, then say what it shows in three words.")}, func(u acp.SessionUpdate) {
+				assert.Nil(t, u.AgentMessageChunk, "the failure passed for the reply")
+				if u.ToolCallUpdate != nil && steered {
+					once.Do(func() {
+						steer.Go(func() {
+							time.Sleep(100 * time.Millisecond) //nolint:forbidigo // the delay is the test: agy doesn't say when it sends a request
+							t.Log("steer:", p.Steer(t.Context(), session.ID, []acp.ContentBlock{acp.TextBlock("Use two words instead.")}))
+						})
+					})
+				}
+			})
+			steer.Wait()
+			require.ErrorContains(t, err, "(code 400)")
+			require.NotNil(t, resp.Usage, "the request that made the call still cost its usage")
+		})
+	}
 }

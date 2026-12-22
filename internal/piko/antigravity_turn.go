@@ -170,7 +170,7 @@ func (a *Agent) runAntigravityExchange(ctx context.Context, work *turnWork, user
 	if a.fixedSystemPrompt == "" {
 		mode = a.modeInstructions(antigravity.FunctionName("ExitPlanMode"))
 	}
-	blocks, err := antigravityPrompt(missing, userMessage, mode, rt.state.Live.Mode, rt.process.Images)
+	blocks, err := antigravityPrompt(missing, userMessage, mode, rt.state.Live.Mode, rt.process.Images, rt.state.Refused)
 	if err != nil {
 		return "", false, false, err
 	}
@@ -181,7 +181,7 @@ func (a *Agent) runAntigravityExchange(ctx context.Context, work *turnWork, user
 	toolCtx, withdrawTools := context.WithCancelCause(ctx)
 	defer withdrawTools(nil)
 	turn := &antigravityTurn{a: a, rt: rt, process: rt.process, conversation: id, ctx: runCtx, toolCtx: toolCtx, cut: cutRun, withdraw: withdrawTools, work: work, emit: emit, model: a.Model(),
-		showTask: a.parentRoot != nil || !a.hasSubagentEventSurface(), sequence: newClaudeCallOrder(), changed: make(chan struct{}), calls: map[string]*antigravityCall{}}
+		showTask: a.parentRoot != nil || !a.hasSubagentEventSurface(), sequence: newClaudeCallOrder(), changed: make(chan struct{}), calls: map[string]*antigravityCall{}, unread: antigravityPromptImages(blocks)}
 	if userMessage != nil {
 		a.keepPrompt(*userMessage, emit)
 	}
@@ -231,6 +231,9 @@ func (a *Agent) runAntigravityExchange(ctx context.Context, work *turnWork, user
 		a.usage.SetLiveContextEstimate(a.liveContextEstimate(systemPrompt))
 	}
 	_ = antigravity.RecordContextWindow(antigravityModelID(turn.model), window)
+	if _, refused := errors.AsType[*antigravity.RefusedError](err); refused && !isContextLengthError(err) {
+		rt.state.Refused = append(rt.state.Refused, turn.takeUnread()...)
+	}
 	clean := err == nil && !cut && resp.StopReason == acp.StopReasonEndTurn
 	history := nonSystemMessages(a.snapshotMessages())
 	digests := antigravityDigests(history)
@@ -298,8 +301,8 @@ func (a *Agent) applyAntigravityOptions(ctx context.Context, rt *antigravityRunt
 	return nil
 }
 
-// antigravityPrompt is what agy reads next: the mode when it changed, the messages it missed, and the user's message.
-func antigravityPrompt(missing []parallelworks.ChatMessage, userMessage *parallelworks.ChatMessage, mode, read string, images bool) ([]acp.ContentBlock, error) {
+// antigravityPrompt is what agy reads next: the mode when it changed, the messages it missed without the images refused names, and the user's message.
+func antigravityPrompt(missing []parallelworks.ChatMessage, userMessage *parallelworks.ChatMessage, mode, read string, images bool, refused []string) ([]acp.ContentBlock, error) {
 	var blocks []acp.ContentBlock
 	if mode != "" && mode != read {
 		blocks = append(blocks, acp.TextBlock(systemReminder(mode)))
@@ -317,6 +320,7 @@ func antigravityPrompt(missing []parallelworks.ChatMessage, userMessage *paralle
 	} else {
 		blocks = append(blocks, antigravityMissed(missing, images)...)
 	}
+	blocks = withoutRefusedImages(blocks, refused)
 	if userMessage != nil {
 		content, err := antigravityContent(userMessage.Content, images)
 		if err != nil {
@@ -395,6 +399,8 @@ type antigravityTurn struct {
 	live bool
 	// spent is the turn's tokens so far, for its budget: agy totals them only at the turn's end, but reports the context each request took, its reply included, once the request ends, a stopped one's too.
 	spent int64
+	// unread names the images sent since the last request the model took, any of which it may refuse the next one over.
+	unread []string
 	// unseen is what PostToolBatch hooks added once agy already had every result of their reply, and a note of images it refused by then, which it reads with its next prompt.
 	unseen []string
 	// over marks a turn whose prompt returned. An agy that exited can leave updates the connection still hands over, which no longer count.
@@ -619,6 +625,9 @@ func (t *antigravityTurn) update(u acp.SessionUpdate) {
 		t.mu.Lock()
 		t.window, t.live = cmp.Or(window, t.window), t.live || used > 0
 		t.spent += used
+		if used > 0 {
+			t.unread = nil
+		}
 		if !t.over {
 			t.work.updateInflight(t.spent, 0)
 		}
@@ -821,6 +830,7 @@ func (t *antigravityTurn) execute(name string, input json.RawMessage) bridgetool
 			result.Text += fmt.Sprintf("\n\n[Images left out, as Antigravity takes no more in one result: %d]", len(images)-i)
 			break
 		}
+		t.sending(antigravityImageDigest(image.Data))
 		result.Images = append(result.Images, bridgetool.Image{Data: image.Data, MIME: mime})
 	}
 	return result
@@ -919,10 +929,11 @@ func (t *antigravityTurn) steer(batch []antigravityFinished) ([]handover, []Imag
 			messages = append(messages, h.message)
 		}
 		var direction []acp.ContentBlock
-		direction, err = antigravityPrompt(messages, nil, "", "", t.process.Images)
+		direction, err = antigravityPrompt(messages, nil, "", "", t.process.Images, nil)
 		blocks = append(blocks, direction...)
 	}
 	if err == nil {
+		t.sending(antigravityPromptImages(blocks)...)
 		err = t.process.Steer(t.ctx, t.conversation, blocks)
 	}
 	if err != nil {
@@ -965,6 +976,21 @@ func (t *antigravityTurn) postToolBatch(batch []antigravityFinished) []string {
 		return nil
 	}
 	return out.AdditionalContext
+}
+
+// sending notes images about to reach agy.
+func (t *antigravityTurn) sending(images ...string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.unread = append(t.unread, images...)
+}
+
+func (t *antigravityTurn) takeUnread() []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	unread := t.unread
+	t.unread = nil
+	return unread
 }
 
 func (t *antigravityTurn) takeUnseen() []string {
@@ -1053,8 +1079,11 @@ func (t *antigravityTurn) result(id string, failed bool, reported string) {
 		t.late.Go(func() {
 			var unseen []string
 			// A cut turn's images reach agy with its next prompt, which passes on the messages of the turn.
-			if blocks, _ := t.batchImages(batch); len(blocks) > 0 && t.process.Steer(t.ctx, t.conversation, blocks) != nil && t.ctx.Err() == nil {
-				unseen = append(unseen, antigravityImagesUnseen)
+			if blocks, _ := t.batchImages(batch); len(blocks) > 0 {
+				t.sending(antigravityPromptImages(blocks)...)
+				if t.process.Steer(t.ctx, t.conversation, blocks) != nil && t.ctx.Err() == nil {
+					unseen = append(unseen, antigravityImagesUnseen)
+				}
 			}
 			if unseen = append(unseen, t.postToolBatch(batch)...); len(unseen) > 0 {
 				t.mu.Lock()

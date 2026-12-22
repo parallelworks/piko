@@ -262,13 +262,22 @@ func (p *Process) Prompt(ctx context.Context, id string, prompt []acp.ContentBlo
 	if ctx.Err() != nil {
 		return acp.PromptResponse{StopReason: acp.StopReasonCancelled}, context.Cause(ctx)
 	}
-	p.client.listen(id, update)
-	defer p.client.listen(id, nil)
+	turnCtx, giveUp := context.WithCancel(ctx)
+	defer giveUp()
 	callCtx, cancelCall := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancelCall()
-	stopping := context.AfterFunc(ctx, func() {
+	t := &turn{ctx: turnCtx, callCtx: callCtx, answers: make(chan answer), over: make(chan struct{})}
+	defer close(t.over)
+	t.replies = &replyUpdates{next: update, unanswered: func() {
+		if p.steered(t) {
+			giveUp()
+		}
+	}}
+	p.client.listen(id, t.replies.update)
+	defer p.client.listen(id, nil)
+	stopping := context.AfterFunc(turnCtx, func() {
 		// Apart, as an agy that stopped reading holds up every write until Shutdown closes its input.
-		go p.cancel(ctx, id)
+		go p.cancel(callCtx, id)
 		timer := time.NewTimer(cancelGrace)
 		defer timer.Stop()
 		select {
@@ -279,19 +288,21 @@ func (p *Process) Prompt(ctx context.Context, id string, prompt []acp.ContentBlo
 		}
 	})
 	defer stopping()
-	t := &turn{ctx: ctx, callCtx: callCtx, answers: make(chan answer), over: make(chan struct{})}
-	defer close(t.over)
 	p.mu.Lock()
 	p.turns[id] = t
 	p.send(id, t, prompt)
 	p.mu.Unlock()
 	defer p.endTurn(id, t)
 	resp, err := p.await(id, t)
+	failed := t.replies.end()
 	// agy answers a cancelled turn with a cancelled stop and no error, which is still the turn ctx ended.
 	if ctx.Err() != nil {
 		return acp.PromptResponse{StopReason: acp.StopReasonCancelled, Usage: resp.Usage}, context.Cause(ctx)
 	}
 	// The prompts agy answered before the turn failed still cost their usage.
+	if failed != nil && (err == nil || turnCtx.Err() != nil) {
+		return acp.PromptResponse{Usage: resp.Usage}, failed
+	}
 	if err == nil && resp.StopReason == "" {
 		return acp.PromptResponse{Usage: resp.Usage}, p.failure("run the Antigravity turn", ErrExited)
 	}
@@ -301,8 +312,20 @@ func (p *Process) Prompt(ctx context.Context, id string, prompt []acp.ContentBlo
 	return resp, nil
 }
 
-func (p *Process) cancel(ctx context.Context, id string) {
-	_ = p.conn.Cancel(context.WithoutCancel(ctx), acp.CancelNotification{SessionId: acp.SessionId(id)})
+// cancelAgain is how long a cancelled turn has before it's cancelled again.
+const cancelAgain = 250 * time.Millisecond
+
+// cancel asks agy to stop the session's turn until turn, its context, ends. One cancel can reach no turn, as when it overtakes a long prompt still being encoded, or miss one: a steer agy only queued, or read after the cancel, runs as a turn of its own once the cancelled prompt ends.
+func (p *Process) cancel(turn context.Context, id string) {
+	again := time.NewTicker(cancelAgain)
+	defer again.Stop()
+	for turn.Err() == nil {
+		_ = p.conn.Cancel(context.WithoutCancel(turn), acp.CancelNotification{SessionId: acp.SessionId(id)})
+		select {
+		case <-again.C:
+		case <-turn.Done():
+		}
+	}
 }
 
 // steerAckWait bounds how long Steer waits for agy to take a steer. An agy that only queues the prompt still runs it, as a turn of its own once this one ends.
@@ -322,11 +345,9 @@ func (p *Process) Steer(ctx context.Context, id string, prompt []acp.ContentBloc
 		return ErrNoTurn
 	}
 	previous := t.prompts[len(t.prompts)-1]
-	select {
-	case <-previous.done:
+	if !previous.waits() {
 		p.mu.Unlock()
 		return ErrNoTurn
-	default:
 	}
 	next := p.send(id, t, prompt)
 	p.mu.Unlock()
@@ -354,6 +375,7 @@ type turn struct {
 	callCtx context.Context
 	prompts []*sentPrompt
 	answers chan answer
+	replies *replyUpdates
 	// over closes when Prompt returns, so an answer it no longer waits for is let go.
 	over chan struct{}
 }
@@ -362,6 +384,16 @@ type turn struct {
 type sentPrompt struct {
 	done chan struct{}
 	err  error
+}
+
+// waits reports a prompt agy hasn't answered.
+func (s *sentPrompt) waits() bool {
+	select {
+	case <-s.done:
+		return false
+	default:
+		return true
+	}
 }
 
 type answer struct {
@@ -376,8 +408,7 @@ func (p *Process) send(id string, t *turn, prompt []acp.ContentBlock) *sentPromp
 	prompt = literal(withinMediaLimit(prompt))
 	go func() {
 		resp, err := p.conn.Prompt(t.callCtx, acp.PromptRequest{SessionId: acp.SessionId(id), Prompt: prompt})
-		sent.err = err
-		close(sent.done)
+		p.answered(t, sent, err)
 		select {
 		case t.answers <- answer{resp: resp, err: err}:
 		case <-t.over:
@@ -386,11 +417,31 @@ func (p *Process) send(id string, t *turn, prompt []acp.ContentBlock) *sentPromp
 	return sent
 }
 
+// answered records agy's answer to a prompt of the turn, under the lock Steer adds one after it with.
+func (p *Process) answered(t *turn, sent *sentPrompt, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	sent.err = err
+	close(sent.done)
+	if err == nil && slices.ContainsFunc(t.prompts, (*sentPrompt).waits) {
+		t.replies.drop()
+	}
+}
+
+func (p *Process) steered(t *turn) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(t.prompts) > 1
+}
+
 // ImageUnreadable stands in for an image agy wouldn't take.
 const ImageUnreadable = "[An image was left out here: it's damaged, or isn't a PNG, JPEG, GIF or WebP.]"
 
-// ImageType is the MIME type an image's data has, or false when it can't be decoded, as agy decodes each image of a prompt and refuses the whole prompt over a damaged or mislabelled one.
+// ImageType is the MIME type an image's data has, or false when it can't be decoded, as agy decodes each image of a prompt and refuses the whole prompt over a damaged or mislabelled one. agy passes on an animated WebP unchecked, and the model's API refuses a damaged one.
 func ImageType(data []byte) (string, bool) {
+	if frame, animated := webpFrame(data); animated {
+		data = frame
+	}
 	_, format, err := image.Decode(bytes.NewReader(data))
 	return "image/" + format, err == nil
 }
@@ -484,10 +535,6 @@ func (p *Process) await(id string, t *turn) (acp.PromptResponse, error) {
 			if p.answeredAll(id, t, answered) {
 				a.resp.Usage = usage
 				return a.resp, a.err
-			}
-			// A steer agy only queued, or read after the cancel, runs as a turn of its own once the cancelled prompt ends, which that cancel didn't reach.
-			if t.ctx.Err() != nil {
-				p.cancel(t.ctx, id)
 			}
 		case <-p.exited:
 			return acp.PromptResponse{Usage: usage}, nil

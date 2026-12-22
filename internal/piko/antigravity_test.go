@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -1262,21 +1263,28 @@ func TestAntigravityReviewersCloseDuringAReview(t *testing.T) {
 
 // An overloaded model fails one review; the next asks the reviewer again, as nothing on Antigravity waits the outage out between requests.
 func TestAntigravityReviewsAgainAfterTheReviewersOutage(t *testing.T) {
-	installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "ACTION UNDER REVIEW", Steps: []fakeagy.Step{{Fail: "The model is overloaded. Please try again later."}}}}})
-	a := newAntigravitySession(t, newClientTestRig(t), "auto").agent
-	request := reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"touch made.txt"}`), Reason: "writes"}
-	if v := a.autoReview(t.Context(), request); v.allowed || !strings.Contains(v.text, "overloaded") || !strings.Contains(v.text, reviewFailureInstructions) {
-		t.Fatalf("the review the outage failed = %+v", v)
-	}
-	recovered, err := json.Marshal(fakeagy.Script{Rules: []fakeagy.Rule{{When: "ACTION UNDER REVIEW", Steps: []fakeagy.Step{{Say: `{"outcome":"allow"}`}}}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(os.Getenv(fakeagy.ScriptEnv), recovered, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if v := a.autoReview(t.Context(), request); !v.allowed {
-		t.Fatalf("the review after the model recovered = %+v", v)
+	for name, outage := range map[string]fakeagy.Step{
+		"failing the prompt": {Fail: "The model is overloaded. Please try again later."},
+		"failing a request":  {FailRequest: "UNAVAILABLE (code 503): The model is overloaded."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "ACTION UNDER REVIEW", Steps: []fakeagy.Step{outage}}}})
+			a := newAntigravitySession(t, newClientTestRig(t), "auto").agent
+			request := reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"touch made.txt"}`), Reason: "writes"}
+			if v := a.autoReview(t.Context(), request); v.allowed || !strings.Contains(v.text, "Antigravity: ") || !strings.Contains(v.text, "overloaded") || !strings.Contains(v.text, reviewFailureInstructions) {
+				t.Fatalf("the review the outage failed = %+v", v)
+			}
+			recovered, err := json.Marshal(fakeagy.Script{Rules: []fakeagy.Rule{{When: "ACTION UNDER REVIEW", Steps: []fakeagy.Step{{Say: `{"outcome":"allow"}`}}}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(os.Getenv(fakeagy.ScriptEnv), recovered, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if v := a.autoReview(t.Context(), request); !v.allowed {
+				t.Fatalf("the review after the model recovered = %+v", v)
+			}
+		})
 	}
 }
 
@@ -2400,6 +2408,123 @@ func TestAntigravitySendNowDoesntRestartTheTokenBudget(t *testing.T) {
 	}
 	if prompts := agyTurnPrompts(agyLog(t, log)); !a.turnHitLimit || len(prompts) != 1 {
 		t.Fatalf("hit the limit = %t, prompts = %+v", a.turnHitLimit, prompts)
+	}
+}
+
+func TestAntigravityFailedSummaryKeepsTheConversation(t *testing.T) {
+	const failure = "RESOURCE_EXHAUSTED (code 429): You have exhausted your quota."
+	installAgyTestBinary(t, fakeagy.Script{Default: []fakeagy.Step{{FailRequest: failure}}})
+	a := newAntigravitySession(t, newClientTestRig(t), "accept-edits").agent
+	for _, message := range dropLeadingSystem(compactTestMessages(strings.Repeat("accepted-history-marker ", 300), 14)) {
+		a.appendMessage(message)
+	}
+	before := a.snapshotMessages()
+	if _, compacted, err := a.compactConversation(t.Context(), "manual", ""); !outageFailure(err) || compacted || !strings.Contains(err.Error(), failure) {
+		t.Fatalf("compacted = %t, err = %v", compacted, err)
+	}
+	if after := a.snapshotMessages(); !reflect.DeepEqual(after, before) {
+		t.Fatalf("the failed summary replaced the conversation: %+v", after)
+	}
+}
+
+func TestAntigravityFailedRequestFailsTheTurn(t *testing.T) {
+	const failure = "UNAVAILABLE (code 503): The model is overloaded."
+	log := installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "second", Steps: []fakeagy.Step{{FailRequest: failure}}}}})
+	ls := newAntigravitySession(t, newClientTestRig(t), "accept-edits")
+	runAntigravityTurn(t, ls, "first")
+	if msg := turnError(runAntigravityTurn(t, ls, "second")); msg != "Antigravity: "+failure {
+		t.Fatalf("the turn whose request failed ended with %q", msg)
+	}
+	for _, m := range ls.agent.snapshotMessages() {
+		if strings.Contains(contentText(m.Content), failure) {
+			t.Fatalf("the conversation holds the failure as a message: %+v", m)
+		}
+	}
+	// agy keeps the failed prompt, so the next turn goes on from the copy saved before it.
+	if msg := turnError(runAntigravityTurn(t, ls, "third")); msg != "" {
+		t.Fatalf("the turn after failed: %s", msg)
+	}
+	prompts := agyTurnPrompts(agyLog(t, log))
+	if last := prompts[len(prompts)-1]; len(prompts) != 3 || last.Session == prompts[1].Session || !strings.Contains(last.Prompt, "second") || !strings.HasSuffix(last.Prompt, "third") {
+		t.Fatalf("prompts = %+v", prompts)
+	}
+}
+
+func TestAntigravityHelpersNeverUseAFailedRequest(t *testing.T) {
+	const failure = "UNAUTHENTICATED (code 401): Request had invalid authentication credentials."
+	installAgyTestBinary(t, fakeagy.Script{Default: []fakeagy.Step{{FailRequest: failure}}})
+	a := newAntigravitySession(t, newClientTestRig(t), "accept-edits").agent
+	for name, helper := range map[string]func() (string, error){
+		"naming the session": func() (string, error) {
+			return a.generateName(t.Context(), "fix the flaky test", a.usageRecorder(t.Context(), "naming"))
+		},
+		"a prompt hook or goal check": func() (string, error) { return promptCompleter{agent: a}.Complete(t.Context(), "", "is it done?") },
+	} {
+		if text, err := helper(); text != "" || !errors.Is(err, antigravity.ErrSignInRequired) || !strings.Contains(err.Error(), failure) {
+			t.Errorf("%s got %q, err = %v", name, text, err)
+		}
+	}
+}
+
+// The model refuses a request over an image it can't read, which piko's history would otherwise pass on, and have refused, in every later turn.
+func TestAntigravityLeavesOutTheImagesOfARefusedRequest(t *testing.T) {
+	const failure = "INVALID_ARGUMENT (code 400): Unable to process input image."
+	refused := []fakeagy.Step{{FailRequest: failure}}
+	var pasted bytes.Buffer
+	if err := png.Encode(&pasted, image.NewRGBA(image.Rect(0, 0, 4, 4))); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		script fakeagy.Script
+		// images is how many the turn after passes on.
+		images int
+	}{
+		"from the user": {fakeagy.Script{Images: true, Rules: []fakeagy.Rule{{When: "look", Steps: refused}}}, 0},
+		// The request that made the call took the user's image.
+		"from a call": {fakeagy.Script{Images: true, Rules: []fakeagy.Rule{
+			{When: "look", Steps: []fakeagy.Step{{Call: "ReadFile", Args: json.RawMessage(`{"path":"a.png"}`)}}},
+			{When: "mcp_pw_ReadFile returned", Steps: refused},
+		}}, 1},
+		"from a call's result": {fakeagy.Script{Images: true, RefuseSteers: true, Rules: []fakeagy.Rule{
+			{When: "look", Steps: []fakeagy.Step{{Call: "ReadFile", Args: json.RawMessage(`{"path":"a.png"}`)}, refused[0]}},
+		}}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			log := installAgyTestBinary(t, tc.script)
+			rig := newClientTestRig(t)
+			writeTestImages(t, rig.ws, "a.png")
+			ls := newAntigravitySession(t, rig, "accept-edits")
+			look := func() string {
+				var events []AgentStreamEvent
+				for event := range ls.agent.RunTurnStreaming(t.Context(), "look", ImageAttachment{Data: pasted.Bytes(), Mime: "image/png"}) {
+					if e, ok := event.(AgentStreamEvent); ok {
+						events = append(events, e)
+					}
+				}
+				return turnError(events)
+			}
+			if msg := look(); msg != "Antigravity: "+failure {
+				t.Fatalf("the refused turn ended with %q", msg)
+			}
+			// Another agy reads what the session's folder says of its images.
+			ls.agent.closeAntigravity()
+			if msg := turnError(runAntigravityTurn(t, ls, "after")); msg != "" {
+				t.Fatalf("the turn after failed: %s", msg)
+			}
+			prompts := agyTurnPrompts(agyLog(t, log))
+			if last := prompts[len(prompts)-1]; last.Images != tc.images || strings.Count(last.Prompt, antigravityImageRefused) != 1 {
+				t.Fatalf("the turn after passed on %d images, want %d: %s", last.Images, tc.images, last.Prompt)
+			}
+			if tc.images > 0 {
+				return
+			}
+			// The user sending it again asks for another try.
+			look()
+			prompts = agyTurnPrompts(agyLog(t, log))
+			if last := prompts[len(prompts)-1]; last.Images != 1 {
+				t.Fatalf("the image the user sent again didn't reach agy: %+v", last)
+			}
+		})
 	}
 }
 

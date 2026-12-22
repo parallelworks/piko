@@ -48,6 +48,8 @@ type antigravityState struct {
 	Live antigravityConversation `json:"live"`
 	// Checkpoints are copies of the live conversation as each turn ended, oldest first, which rewinding and branching continue from.
 	Checkpoints []antigravityConversation `json:"checkpoints,omitempty"`
+	// Refused names the images of requests the model refused, any of which could be why.
+	Refused []string `json:"refused,omitempty"`
 }
 
 type antigravityConversation struct {

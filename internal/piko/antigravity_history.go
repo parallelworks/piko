@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -41,6 +42,42 @@ func canonicalMessageJSON(message parallelworks.ChatMessage) []byte {
 		return data
 	}
 	return canonical
+}
+
+// antigravityImageRefused stands in for an image a refused request held.
+const antigravityImageRefused = "[An image was left out here: the model refused a request that held it.]"
+
+// antigravityImageDigest names an image as a prompt or a tool result carries it.
+func antigravityImageDigest(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+// antigravityPromptImages names the images of a prompt.
+func antigravityPromptImages(prompt []acp.ContentBlock) []string {
+	var images []string
+	for _, block := range prompt {
+		if block.Image == nil {
+			continue
+		}
+		if data, err := base64.StdEncoding.DecodeString(block.Image.Data); err == nil {
+			images = append(images, antigravityImageDigest(data))
+		}
+	}
+	return images
+}
+
+// withoutRefusedImages puts a note in place of each image of the messages agy missed that a refused request held, which would have every later turn refused too.
+func withoutRefusedImages(blocks []acp.ContentBlock, refused []string) []acp.ContentBlock {
+	if len(refused) == 0 {
+		return blocks
+	}
+	for i := range blocks {
+		if images := antigravityPromptImages(blocks[i : i+1]); len(images) > 0 && slices.Contains(refused, images[0]) {
+			blocks[i] = acp.TextBlock(antigravityImageRefused)
+		}
+	}
+	return blocks
 }
 
 const antigravityImageOmitted = "[An image was attached here, but this Antigravity CLI doesn't take images.]"

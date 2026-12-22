@@ -179,6 +179,32 @@ func TestProcessCancelsASteeredTurn(t *testing.T) {
 	}
 }
 
+// stoppedAtCheck ends as soon as its error is first read, which finds none.
+type stoppedAtCheck struct {
+	context.Context
+	stop func()
+}
+
+func (c stoppedAtCheck) Err() error {
+	err := c.Context.Err()
+	c.stop()
+	return err
+}
+
+func TestProcessCancelReachesAPromptItOvertook(t *testing.T) {
+	p, _ := fakeAgy(t, fakeagy.Script{Default: []fakeagy.Step{{Wait: true}}}, nil)
+	session, err := p.New(t.Context())
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	// Long enough that the first cancel goes out while the prompt is still being encoded.
+	prompt := []acp.ContentBlock{acp.TextBlock(strings.Repeat("x", 2<<20))}
+	_, err = p.Prompt(stoppedAtCheck{ctx, cancel}, session.ID, prompt, func(acp.SessionUpdate) {})
+	require.ErrorIs(t, err, context.Canceled)
+	_, err = p.New(t.Context())
+	require.NoError(t, err, "agy was shut down rather than stopping the turn")
+}
+
 func TestProcessCancelReachesASteerAgyOnlyQueued(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	p, log := fakeAgy(t, fakeagy.Script{QueueSteers: true, Rules: []fakeagy.Rule{
@@ -238,6 +264,121 @@ func TestProcessKeepsTheUsageOfPromptsAnsweredBeforeTheTurnFailed(t *testing.T) 
 	require.EqualError(t, r.err, "Antigravity: model unavailable")
 	// The fake reports 100 input and 10 output tokens for the prompt the steer ended.
 	require.Equal(t, &acp.Usage{InputTokens: 100, OutputTokens: 10, TotalTokens: 110}, r.resp.Usage)
+}
+
+// agy passes on a failed request to the model as the reply's text and ends the turn as a finished one.
+func TestProcessFailsATurnWhoseRequestToTheModelFailed(t *testing.T) {
+	const failure = "RESOURCE_EXHAUSTED (code 429): You have exhausted your quota."
+	p, _ := fakeAgy(t, fakeagy.Script{Rules: []fakeagy.Rule{
+		{When: "go", Steps: []fakeagy.Step{{Say: "Looking."}, {Call: "Echo"}, {Say: " It says"}, {FailRequest: failure}}},
+		{When: "quote", Steps: []fakeagy.Step{{Say: "\n⚠ " + failure + "\n"}}},
+	}}, []bridgetool.Tool{{Name: "Echo", Description: "Echo.", Parameters: map[string]any{"properties": map[string]any{}},
+		Execute: func(context.Context, bridgetool.Request) (bridgetool.Result, error) {
+			return bridgetool.Result{Text: "echoed"}, nil
+		}}})
+	session, err := p.New(t.Context())
+	require.NoError(t, err)
+	run := func(prompt string) (string, error) {
+		var reply strings.Builder
+		_, err := p.Prompt(t.Context(), session.ID, []acp.ContentBlock{acp.TextBlock(prompt)}, func(u acp.SessionUpdate) {
+			if chunk := u.AgentMessageChunk; chunk != nil && chunk.Content.Text != nil {
+				reply.WriteString(chunk.Content.Text.Text)
+			}
+		})
+		return reply.String(), err
+	}
+	reply, err := run("go")
+	require.EqualError(t, err, "Antigravity: "+failure)
+	require.Equal(t, "Looking. It says", reply)
+	// A model that writes the same is quoting it, which the usage agy then reports for its request shows.
+	reply, err = run("quote")
+	require.NoError(t, err)
+	require.Equal(t, "\n⚠ "+failure+"\n", reply)
+}
+
+// agy answers the prompt a steer took over from, and only then is the request that read the steer refused.
+func TestProcessFailsASteeredTurnWhoseRequestToTheModelFailed(t *testing.T) {
+	const failure = "INVALID_ARGUMENT (code 400): Unable to process input image."
+	started, release := make(chan struct{}), make(chan struct{})
+	p, _ := fakeAgy(t, fakeagy.Script{Rules: []fakeagy.Rule{
+		{When: "go", Steps: []fakeagy.Step{{Call: "Hold"}, {Say: "unsteered"}}},
+		{When: "steer", Steps: []fakeagy.Step{{FailRequest: failure}}},
+	}}, []bridgetool.Tool{heldTool(started, release)})
+	r := steeredPrompt(t, p, func() { <-started }, func() { close(release) })
+	require.EqualError(t, r.err, "Antigravity: "+failure)
+	refused, ok := errors.AsType[*antigravity.RefusedError](r.err)
+	require.True(t, ok, "%T", refused)
+	require.Empty(t, r.reply)
+	// The usage of the prompt the steer took over from, which says nothing of the refused one.
+	require.Equal(t, &acp.Usage{InputTokens: 100, OutputTokens: 10, TotalTokens: 110}, r.resp.Usage)
+}
+
+// agy never answers a steer it took while the request that failed was under way.
+func TestProcessEndsASteeredTurnAgyLeavesUnanswered(t *testing.T) {
+	const failure = "UNAVAILABLE (code 503): The model is overloaded."
+	started, release, gate := make(chan struct{}), make(chan struct{}), filepath.Join(t.TempDir(), "gate")
+	close(release)
+	p, _ := fakeAgy(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "go", Steps: []fakeagy.Step{{Call: "Hold"}, {FailRequest: failure, Gate: gate}}}}}, []bridgetool.Tool{heldTool(started, release)})
+	inFlight := make(chan struct{})
+	r := steeredPrompt(t, p, func() { <-inFlight }, func() { require.NoError(t, os.WriteFile(gate, nil, 0o600)) }, func(u acp.SessionUpdate) {
+		if u.ToolCallUpdate != nil {
+			// The call's result is what the request under way reads.
+			time.AfterFunc(200*time.Millisecond, func() { close(inFlight) })
+		}
+	})
+	require.EqualError(t, r.err, "Antigravity: "+failure)
+	require.Empty(t, r.reply)
+	select {
+	case <-p.Exited():
+		t.Fatal("agy was shut down rather than told to stop")
+	default:
+	}
+}
+
+// An agy that queues a steer runs it as a turn of its own after one that failed, whose failure is no part of the reply.
+func TestProcessDropsAFailureAQueuedSteerCameAfter(t *testing.T) {
+	started, release, gate := make(chan struct{}), make(chan struct{}), filepath.Join(t.TempDir(), "gate")
+	p, _ := fakeAgy(t, fakeagy.Script{QueueSteers: true, Rules: []fakeagy.Rule{
+		{When: "go", Steps: []fakeagy.Step{{Call: "Hold"}, {FailRequest: "UNAVAILABLE (code 503): The model is overloaded."}}},
+		{When: "steer", Steps: []fakeagy.Step{{Gate: gate}, {Say: "steered"}}},
+	}}, []bridgetool.Tool{heldTool(started, release)})
+	go func() {
+		<-started
+		time.AfterFunc(200*time.Millisecond, func() { close(release) })
+	}()
+	r := steeredPrompt(t, p, func() { <-started }, func() { require.NoError(t, os.WriteFile(gate, nil, 0o600)) })
+	require.NoError(t, r.err)
+	require.Equal(t, "steered", r.reply)
+}
+
+type steeredResult struct {
+	resp  acp.PromptResponse
+	reply string
+	err   error
+}
+
+// steeredPrompt runs the prompt "go" and steers it with "steer" once ready returns, then runs after.
+func steeredPrompt(t *testing.T, p *antigravity.Process, ready, after func(), watch ...func(acp.SessionUpdate)) steeredResult {
+	t.Helper()
+	session, err := p.New(t.Context())
+	require.NoError(t, err)
+	done := make(chan steeredResult, 1)
+	go func() {
+		var reply strings.Builder
+		resp, err := p.Prompt(t.Context(), session.ID, []acp.ContentBlock{acp.TextBlock("go")}, func(u acp.SessionUpdate) {
+			if chunk := u.AgentMessageChunk; chunk != nil && chunk.Content.Text != nil {
+				reply.WriteString(chunk.Content.Text.Text)
+			}
+			for _, w := range watch {
+				w(u)
+			}
+		})
+		done <- steeredResult{resp, reply.String(), err}
+	}()
+	ready()
+	require.NoError(t, p.Steer(t.Context(), session.ID, []acp.ContentBlock{acp.TextBlock("steer")}))
+	after()
+	return <-done
 }
 
 func TestProcessShutsDownAnAgyWhoseConnectionClosed(t *testing.T) {
@@ -327,6 +468,13 @@ func TestCompleteReportsTheUsageOfAReplyCutShort(t *testing.T) {
 	reply, err := antigravity.Complete(t.Context(), t.TempDir(), cfg, "", "", "", "hi", nil)
 	require.ErrorContains(t, err, "max_tokens")
 	require.Equal(t, antigravity.Completion{Usage: &acp.Usage{InputTokens: 100, OutputTokens: 10, TotalTokens: 110}}, reply)
+}
+
+func TestCompleteFailsWithItsRequestToTheModel(t *testing.T) {
+	cfg := fakeAgyConfig(t, fakeagy.Script{Default: []fakeagy.Step{{FailRequest: "UNAVAILABLE (code 503): The model is overloaded."}}})
+	reply, err := antigravity.Complete(t.Context(), t.TempDir(), cfg, "", "", "", "hi", nil)
+	require.EqualError(t, err, "Antigravity: UNAVAILABLE (code 503): The model is overloaded.")
+	require.Empty(t, reply.Text)
 }
 
 func TestCompleteNamesAModelAgyDoesntOffer(t *testing.T) {

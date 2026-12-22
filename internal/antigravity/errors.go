@@ -4,6 +4,12 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 )
@@ -74,3 +80,39 @@ type requestError struct {
 func (e *requestError) Error() string { return "Antigravity: " + e.detail }
 
 func (e *requestError) Unwrap() error { return e.request }
+
+// failureCode is the status agy names a failure of the model's API by, as in "RESOURCE_EXHAUSTED (code 429): …".
+var failureCode = regexp.MustCompile(`\(code (\d{3})\)`)
+
+// networkFailure is in agy's words for a model it couldn't reach, which name no status.
+const networkFailure = "network issue"
+
+// failedRequestError is a request to the model that failed for reason, in agy's words, as piko acts on it.
+func failedRequestError(reason string) error {
+	code := 0
+	if match := failureCode.FindStringSubmatch(reason); match != nil {
+		code, _ = strconv.Atoi(match[1])
+	}
+	switch {
+	case code == http.StatusUnauthorized:
+		return fmt.Errorf("%w (%s)", ErrSignInRequired, reason)
+	case code == http.StatusTooManyRequests || code >= http.StatusInternalServerError || code == 0 && strings.Contains(reason, networkFailure):
+		return &OutageError{reason: reason}
+	case code == 0 || code == http.StatusBadRequest || code == http.StatusRequestEntityTooLarge:
+		return &RefusedError{reason: reason}
+	}
+	return errors.New("Antigravity: " + reason)
+}
+
+// OutageError is a request to the model that failed while its API was overloaded, out of quota, failing or out of reach.
+type OutageError struct{ reason string }
+
+func (e *OutageError) Error() string { return "Antigravity: " + e.reason }
+
+// OutageResumeAt is unknown, as agy doesn't say.
+func (*OutageError) OutageResumeAt() time.Time { return time.Time{} }
+
+// RefusedError is a request to the model that failed over what it held, so it fails again each time it's sent.
+type RefusedError struct{ reason string }
+
+func (e *RefusedError) Error() string { return "Antigravity: " + e.reason }

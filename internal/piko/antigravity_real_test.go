@@ -2,6 +2,7 @@ package piko
 
 import (
 	"bytes"
+	"encoding/base64"
 	"image"
 	"image/color"
 	"image/png"
@@ -93,6 +94,31 @@ func TestRealAntigravityDamagedImageFailsNoTurn(t *testing.T) {
 		if e, ok := event.(AgentStreamEvent); ok && e.Type == "error" {
 			t.Fatalf("turn failed: %s", e.Content)
 		}
+	}
+	if msg := turnError(runAntigravityTurn(t, ls, "Reply with exactly AFTER.")); msg != "" {
+		t.Fatalf("the turn after failed: %s", msg)
+	}
+	if reply := lastReply(t, ls); !strings.Contains(reply, "AFTER") {
+		t.Fatalf("reply = %q", reply)
+	}
+}
+
+// A WebP damaged past its first frame passes piko's check, and the model's API refuses each request holding it.
+func TestRealAntigravityLeavesOutAnImageTheModelRefused(t *testing.T) {
+	_, ls := realAntigravitySession(t)
+	damaged, err := base64.StdEncoding.DecodeString("UklGRsAAAABXRUJQVlA4WAoAAAACAAAADwAADwAAQU5JTQYAAAD/////AABBTk1GSAAAAAAAAAAAAA8AAA8AAGQAAAJWUDggMAAAANABAJ0BKhAAEAACADQloAJ0ugH4AAOwAP7w6Pf/ILlhdcjX/yA/5Af8gP/48gAAAEFOTUZEAAAAAAAAAAAADwAADwAAZAAAAFZQOCAsAAAAlAEAnQEqEAAQAAAANCWgAnS6AAOYAP75k2//kB//kB//kB//ID/iF3sgMAA=")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(damaged[bytes.LastIndex(damaged, []byte("ANMF"))+32:])
+	var events []AgentStreamEvent
+	for event := range ls.agent.RunTurnStreaming(t.Context(), "Reply with exactly SEEN.", ImageAttachment{Data: damaged, Mime: "image/webp"}) {
+		if e, ok := event.(AgentStreamEvent); ok {
+			events = append(events, e)
+		}
+	}
+	if msg := turnError(events); !strings.Contains(msg, "(code 400)") {
+		t.Fatalf("the refused turn ended with %q", msg)
 	}
 	if msg := turnError(runAntigravityTurn(t, ls, "Reply with exactly AFTER.")); msg != "" {
 		t.Fatalf("the turn after failed: %s", msg)
