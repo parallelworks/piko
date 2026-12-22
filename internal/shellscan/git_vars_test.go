@@ -230,6 +230,8 @@ func TestReadMarksGitVariablesSetAsItRuns(t *testing.T) {
 		{"n=$(git rev-list --count HEAD); let \"m=$n+1\"; git tag v$m", false},
 		{"d=$(cat f); d=.g; GIT_DIR=$d git status", false},
 		{`GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraheader GIT_CONFIG_VALUE_0="AUTHORIZATION: bearer $TOKEN" git fetch`, false},
+		// It would be opaque if the shell running the tests had git config of its own, as one piko runs does.
+		{`sudo -u ci env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraheader GIT_CONFIG_VALUE_0="AUTHORIZATION: bearer $TOKEN" sh -c 'git fetch && make'`, false},
 		// Declares another variable, by a name its text spells out.
 		{`export "VERSION=$(git describe --always)"; git tag v1`, false},
 		{`export "PATH=$PWD/bin:$PATH"; git status`, false},
