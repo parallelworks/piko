@@ -913,7 +913,7 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 						for _, f := range perWord[i+1] {
 							if name, _, ok := strings.Cut(f, "="); ok && gitConfigVariable(name) {
 								start, ok := strings.CutPrefix(literalStart(word), name+"=")
-								if !ok {
+								if !ok || maySplit(word) {
 									start = ""
 								}
 								give(name, start, computedWord(word))
@@ -949,6 +949,9 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 			if a := w.assign; a != nil && gitConfigVariable(a.Name.Value) {
 				switch _, was := runTime[a.Name.Value]; {
 				case a.Append && was:
+				case w.declared && (scoped || current > 0) && maySplit(w.word):
+					// Bash, which runs the command itself, doesn't split it.
+					runTime[a.Name.Value] = ""
 				case computedWord(w.word):
 					runTime[a.Name.Value] = assignedStart(a)
 				case !a.Append && a.Index == nil:
@@ -1189,7 +1192,9 @@ func unboundedWord(word *syntax.Word) bool {
 type shellWord struct {
 	word   *syntax.Word
 	assign *syntax.Assign
-	call   []*syntax.Word
+	// declared is set when the assignment is an argument of export, declare or the like, which some shells a script is handed to split.
+	declared bool
+	call     []*syntax.Word
 	// prefix are the call's own assignments, as in GIT_DIR=x git log, which are read after it.
 	prefix []*syntax.Assign
 	array  *syntax.Assign
@@ -1355,6 +1360,28 @@ func literalStart(word *syntax.Word) string {
 	return b.String()
 }
 
+// maySplit reports a word that the shell may split into more than one as it runs, each a word of its own to what it calls: one with an expansion outside double quotes, or with "$@", "${a[@]}" or "${!a@}", which give a word for each value inside them too.
+func maySplit(word *syntax.Word) bool {
+	split := false
+	for _, part := range word.Parts {
+		if _, quoted := part.(*syntax.DblQuoted); !quoted {
+			split = split || computedWord(&syntax.Word{Parts: []syntax.WordPart{part}})
+			continue
+		}
+		syntax.Walk(part, func(node syntax.Node) bool {
+			switch n := node.(type) {
+			case *syntax.CmdSubst, *syntax.ProcSubst:
+				return false
+			case *syntax.ParamExp:
+				index, _ := n.Index.(*syntax.Word)
+				split = split || n.Param != nil && n.Param.Value == "@" || index != nil && index.Lit() == "@" || n.Names == syntax.NamesPrefixWords
+			}
+			return !split
+		})
+	}
+	return split
+}
+
 // assignedStart is literalStart of the value an assignment gives, "" for one that adds to what the variable holds.
 func assignedStart(a *syntax.Assign) string {
 	if a.Append {
@@ -1367,7 +1394,7 @@ func assignedStart(a *syntax.Assign) string {
 func commandWords(command string) parsedCommand {
 	parser := syntax.NewParser(syntax.Variant(syntax.LangBash))
 	var parsed parsedCommand
-	assigns := map[*syntax.Word]*syntax.Assign{}
+	assigns, declared := map[*syntax.Word]*syntax.Assign{}, map[*syntax.Assign]bool{}
 	// mvdan skips ${x@P}, @K and @k and differs from bash on @Q and @E, so a command using any of them is unchecked.
 	transforms := false
 	// refs are the variables read outside heredoc text; a whole one is a word to itself, as "$f" is.
@@ -1391,7 +1418,7 @@ func commandWords(command string) parsedCommand {
 				parsed.opaque = "a ${ command; } substitution runs a command in the shell itself"
 			}
 		case *syntax.Word:
-			parsed.words = append(parsed.words, shellWord{word: n, assign: assigns[n]})
+			parsed.words = append(parsed.words, shellWord{word: n, assign: assigns[n], declared: declared[assigns[n]]})
 			if p := wholeParam(n); p != nil {
 				whole[p] = true
 			}
@@ -1404,6 +1431,10 @@ func commandWords(command string) parsedCommand {
 		case *syntax.UnaryArithm:
 			if w, ok := n.X.(*syntax.Word); ok && (n.Op == syntax.Inc || n.Op == syntax.Dec) {
 				bound[w.Lit()] = true
+			}
+		case *syntax.DeclClause:
+			for _, a := range n.Args {
+				declared[a] = true
 			}
 		case *syntax.Assign:
 			if n.Name != nil {
