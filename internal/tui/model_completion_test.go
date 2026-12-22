@@ -96,21 +96,28 @@ func TestModelCompletionEnter(t *testing.T) {
 	}
 }
 
-func TestModelCompletionClaudeShorthand(t *testing.T) {
-	for _, move := range []bool{false, true} {
-		agent := &stubAgent{model: "claude-code/opus"}
-		m := modelCompletionFS(t, agent, 80)
-		m.catalog.models = []parallelworks.ModelEntry{{ID: "org:lab/sonnet-5"}, {ID: "claude-code/sonnet"}}
-		m.composer.setValue("/model sonnet")
-		m.refreshArguments()
-		require.Equal(t, "model claude-code/sonnet", m.composer.filteredCommands()[0].Name)
-		want := "model sonnet"
-		if move {
-			m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
-			want = "model org:lab/sonnet-5"
+func TestModelCompletionShorthand(t *testing.T) {
+	for _, tc := range []struct{ session, typed, exact, other string }{
+		{"claude-code/opus", "sonnet", "claude-code/sonnet", "org:lab/sonnet-5"},
+		{"acp/antigravity/gemini-4-carbon", "gemini-4-neon", "acp/antigravity/gemini-4-neon", "org:lab/gemini-4-neon-lite"},
+	} {
+		for _, move := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/move=%t", tc.typed, move), func(t *testing.T) {
+				agent := &stubAgent{model: tc.session}
+				m := modelCompletionFS(t, agent, 80)
+				m.catalog.models = []parallelworks.ModelEntry{{ID: tc.other}, {ID: tc.exact}}
+				m.composer.setValue("/model " + tc.typed)
+				m.refreshArguments()
+				require.Equal(t, "model "+tc.exact, m.composer.filteredCommands()[0].Name)
+				want := "model " + tc.typed
+				if move {
+					m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
+					want = "model " + tc.other
+				}
+				m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+				require.Equal(t, []string{want}, agent.slashCalls)
+			})
 		}
-		m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
-		require.Equal(t, []string{want}, agent.slashCalls)
 	}
 }
 

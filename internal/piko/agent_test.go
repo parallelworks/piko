@@ -2643,6 +2643,7 @@ func TestIsContextLengthErrorRecognizesProviderVariants(t *testing.T) {
 		"request_too_large",
 		"context length exceeded",
 		"input token count exceeds the maximum number of input tokens",
+		"The input token count (1190817) exceeds the maximum number of tokens allowed (1048576).",
 		"prompt is too long",
 	} {
 		assert.True(t, isContextLengthError(errors.New(message)), message)

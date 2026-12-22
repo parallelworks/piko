@@ -232,7 +232,7 @@ func (c *daemonConn) createSession(ctx context.Context, req serverapi.CreateSess
 	if err := c.requireInferenceModel(ctx, req.Model); err != nil {
 		return nil, err
 	}
-	if req.Backend != "" || req.ClaudeAccount != "" || runsOnClaudeCode(req.Model) {
+	if req.Backend != "" || req.ClaudeAccount != "" || runsExternally(req.Model) {
 		status, err := c.status(ctx)
 		if err != nil {
 			return nil, err
@@ -249,6 +249,9 @@ func (c *daemonConn) createSession(ctx context.Context, req serverapi.CreateSess
 		}
 		if (req.Backend == backendClaudeCode || runsOnClaudeCode(req.Model)) && !status.HasBackend(backendClaudeCode) {
 			return nil, errors.New("restart the piko daemon before starting a Claude Code session")
+		}
+		if (req.Backend == backendACP || runsOnAntigravity(req.Model)) && !status.HasBackend(backendACP) {
+			return nil, errors.New("restart the piko daemon before starting an Antigravity session")
 		}
 	}
 

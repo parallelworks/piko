@@ -392,7 +392,7 @@ showing a toast, wording an error. Types are exported beside each.
   how each renders is the host's to decide.
 - The models a session can run (`isClaudeModel`, `runsClaude`,
   `canRunModel`, `modelLabel`), and the model picker: the platform's models
-  by provider and the machine's Claude ones (`useModelPicker`, `modelGroups`,
+  by provider and the machine's Claude and Antigravity ones (`useModelPicker`, `modelGroups`,
   `platformModelStatus`, `providerIssueOf`, `useModelCatalog`). For `/model`
   alone, `picker.completeCommand(draft)` gives the same `matches`, `loading`
   and `submitTyped` (Enter sends the draft unless the reader moved to a

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/parallelworks/piko/internal/bridgetool"
 	"github.com/parallelworks/piko/internal/claudecode"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
@@ -84,22 +85,29 @@ func (s *Session) hasClaudeRuntime() bool {
 	return s.ClaudeSessionID != "" || s.ClaudeTranscriptPath != "" || s.ClaudeHistoryDigest != ""
 }
 
+// portableMessage is message as an external agent's history holds it, leaving out what only pw keeps; a system message has none.
+func portableMessage(message parallelworks.ChatMessage) (parallelworks.ChatMessage, bool) {
+	if message.Role == "system" {
+		return message, false
+	}
+	message.ResponsesOutput, message.ReasoningContent = nil, nil
+	// A turn's end line and recap land on its last message after the digest is recorded; the reply a message is drawn in is pw's alone.
+	if message.AdditionalProperties != nil {
+		message.AdditionalProperties = maps.Clone(message.AdditionalProperties)
+		delete(message.AdditionalProperties, turnEndProperty)
+		delete(message.AdditionalProperties, recapProperty)
+		delete(message.AdditionalProperties, reasoningMsProperty)
+		delete(message.AdditionalProperties, replyIdProperty)
+	}
+	return message, true
+}
+
 func claudeHistoryDigest(messages []parallelworks.ChatMessage) string {
 	portable := make([]parallelworks.ChatMessage, 0, len(messages))
 	for _, message := range messages {
-		if message.Role == "system" {
-			continue
+		if message, ok := portableMessage(message); ok {
+			portable = append(portable, message)
 		}
-		message.ResponsesOutput, message.ReasoningContent = nil, nil
-		// A turn's end line and recap land on its last message after the digest is recorded; the reply a message is drawn in is pw's alone.
-		if message.AdditionalProperties != nil {
-			message.AdditionalProperties = maps.Clone(message.AdditionalProperties)
-			delete(message.AdditionalProperties, turnEndProperty)
-			delete(message.AdditionalProperties, recapProperty)
-			delete(message.AdditionalProperties, reasoningMsProperty)
-			delete(message.AdditionalProperties, replyIdProperty)
-		}
-		portable = append(portable, message)
 	}
 	data, err := json.Marshal(portable)
 	if err != nil {
@@ -138,7 +146,7 @@ func claudeHistory(messages []parallelworks.ChatMessage) ([]claudecode.HistoryMe
 			}
 			name := claudecode.ToolName(call.Function.Name)
 			blocks = append(blocks, map[string]any{"type": "tool_use", "id": *call.ID, "name": name, "input": input})
-			if exact := claudecode.ToolInputNumberContext(json.RawMessage(call.Function.Arguments)); exact != "" {
+			if exact := bridgetool.InputNumberContext(json.RawMessage(call.Function.Arguments)); exact != "" {
 				blocks = append(blocks, map[string]any{"type": "text", "text": "Tool " + call.Function.Name + " (" + *call.ID + "): " + exact})
 			}
 		}

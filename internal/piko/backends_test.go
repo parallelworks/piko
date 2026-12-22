@@ -10,38 +10,52 @@ import (
 	"testing"
 
 	"github.com/parallelworks/piko/serverapi"
+	"github.com/parallelworks/piko/settings"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func TestBackends(t *testing.T) {
 	require.NoError(t, errBackends)
-	assert.Equal(t, []string{backendNative, backendClaudeCode}, backends.Names())
+	assert.Equal(t, []string{backendNative, backendClaudeCode, backendACP}, backends.Names())
 	assert.Equal(t, backendClaudeCode, backends.ForModel(serverapi.ClaudeModelPrefix+"sonnet").Name())
+	assert.Equal(t, backendACP, backends.ForModel(serverapi.AntigravityModelPrefix+"gemini-4-neon").Name())
 	assert.Equal(t, backendNative, backends.ForModel("owner:provider/model").Name())
 	assert.Equal(t, backendNative, backends.ForModel("").Name())
+}
+
+func TestLaunchWithoutABackendStartsOnTheModelsOwn(t *testing.T) {
+	for model, want := range map[string]string{
+		serverapi.AntigravityModelPrefix + "gemini-4-carbon": backendACP,
+		serverapi.ClaudeModelPrefix + "opus":                 backendClaudeCode,
+		"owner:provider/model":                               backendNative,
+	} {
+		assert.Equal(t, want, launchBackend(t.Context(), nil, model, "", settings.CodeSettings{Backend: backendACP}), model)
+	}
+	assert.Equal(t, backendNative, launchBackend(t.Context(), nil, "", "research", settings.CodeSettings{Backend: backendACP}))
 }
 
 func TestStatusListsBackends(t *testing.T) {
 	_, srv := newTestServer(t)
 	status := getJSON[serverapi.Status](t, srv.URL+"/v1/status")
-	assert.Equal(t, []string{backendNative, backendClaudeCode}, status.Backends)
+	assert.Equal(t, []string{backendNative, backendClaudeCode, backendACP}, status.Backends)
 }
 
 // Declarations whose "claude-code" or "native" string is not a backend name, keyed by file and declaration name.
 var backendLiteralAllowlist = map[string]string{
-	"workspace_access.go userSettingsExempt": "the directory Claude Code accounts keep their data in",
-	"backends.go backendNative":              "the native backend's name",
+	"workspace_access.go userSettingsExempt":          "the directory Claude Code accounts keep their data in",
+	"backends.go backendNative":                       "the native backend's name",
+	"antigravity_models.go discoverAntigravityModels": "the models' tool-calling mode",
+	"backend_commands.go externalLoopRunsCommand":     "the /claude-code command's name",
 }
 
 // The Claude Code backend's own functions, which host code reaches through a backend instead.
 var claudeCodeOnly = map[string]string{
-	"claudeCompletion":       "ask the model's backend instead (helperBackendFor)",
-	"claudeCommandSupported": "ask the model's backend instead (commandBackendFor, backendRunsCommand)",
-	"handleClaudeUsage":      "ask the model's backend instead (commandBackendFor)",
-	"claudeCodeCommands":     "filter through every backend instead (backendPalette)",
-	"handleClaudeCode":       "run the command from SlashCommands instead",
-	"claudeAccountCommand":   "run the command from SlashCommands instead",
+	"claudeCompletion":     "ask the model's backend instead (helperBackendFor)",
+	"handleClaudeUsage":    "ask the model's backend instead (commandBackendFor)",
+	"claudeCodeCommands":   "filter through every backend instead (backendPalette)",
+	"handleClaudeCode":     "run the command from SlashCommands instead",
+	"claudeAccountCommand": "run the command from SlashCommands instead",
 
 	"registerClaudeModelRoutes":         "let every backend register its routes instead (routeBackend)",
 	"registerClaudeAccountRoutes":       "let every backend register its routes instead (routeBackend)",

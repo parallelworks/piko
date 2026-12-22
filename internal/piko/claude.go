@@ -20,6 +20,7 @@ import (
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/host"
 	"github.com/parallelworks/piko/internal/backend"
+	"github.com/parallelworks/piko/internal/bridgetool"
 	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/problems"
@@ -33,10 +34,7 @@ const claudePlanTool = claudecode.ToolPrefix + "ExitPlanMode"
 const claudeToolInstructions = "PW tools are exposed with the " + claudecode.ToolPrefix + " prefix. When PW instructions refer to a tool by its short name, call the corresponding " + claudecode.ToolPrefix + " tool using its advertised input schema."
 
 func checkSessionBackend(requested, model string) error {
-	actual := "native"
-	if serverapi.IsClaudeModel(model) {
-		actual = "claude-code"
-	}
+	actual := backends.ForModel(model).Name()
 	if requested != "" && requested != actual {
 		return fmt.Errorf("this session uses the %s backend, but --backend=%s was requested", actual, requested)
 	}
@@ -49,7 +47,25 @@ func backendModel(backend, model string, resume bool) (string, error) {
 		if backend == "native" && serverapi.IsClaudeModel(model) {
 			return "", errors.New("a Claude model requires the claude-code backend")
 		}
+		if backend == "native" && serverapi.IsAntigravityModel(model) {
+			return "", errors.New("an Antigravity model requires the acp backend")
+		}
 		return model, nil
+	case backendACP:
+		// Without one, the daemon starts the session on the model agy starts on.
+		if model == "" {
+			return "", nil
+		}
+		if serverapi.IsAntigravityModel(model) {
+			if antigravityModelID(model) == "" {
+				return "", errors.New("an Antigravity model such as gemini-4-neon is required")
+			}
+			return model, nil
+		}
+		if strings.Contains(model, "/") {
+			return "", errors.New("use an Antigravity model name such as gemini-4-neon with --backend acp")
+		}
+		return serverapi.AntigravityModelPrefix + model, nil
 	case "claude-code":
 		if runtime.GOOS == "windows" {
 			return "", claudeUnsupported("Windows")
@@ -71,7 +87,7 @@ func backendModel(backend, model string, resume bool) (string, error) {
 		}
 		return serverapi.ClaudeModelPrefix + model, nil
 	default:
-		return "", fmt.Errorf("unknown backend %q; expected native or claude-code", backend)
+		return "", fmt.Errorf("unknown backend %q; expected native, claude-code or acp", backend)
 	}
 }
 
@@ -186,12 +202,14 @@ func (a *Agent) claudePermission(ctx context.Context, request claudecode.ToolReq
 	return claudecode.Decision{Behavior: "allow", UpdatedInput: request.Input}, nil
 }
 
-func (a *Agent) claudeModeInstructions() string {
+func (a *Agent) claudeModeInstructions() string { return a.modeInstructions(claudePlanTool) }
+
+// modeInstructions tell an external agent the permission mode, with planTool as its name for ExitPlanMode.
+func (a *Agent) modeInstructions(planTool string) string {
 	text := modeNoticeText(a.engine.Mode())
 	if a.engine.Mode() == permissions.ModePlan {
-		planTool := ""
-		if a.currentTools().tool("ExitPlanMode") != nil {
-			planTool = claudePlanTool
+		if a.currentTools().tool("ExitPlanMode") == nil {
+			planTool = ""
 		}
 		text += "\n\n" + planInstructions(a.planPathForPrompt(), planTool)
 	}
@@ -202,8 +220,8 @@ func (a *Agent) claudeConfig(ctx context.Context) claudecode.Config {
 	return a.claudeConfigWithTools(ctx, nil, nil)
 }
 
-// claudeConfigWithTools builds the config whose bridged tools run pw's; a nil order learns the calls' order as they arrive.
-func (a *Agent) claudeConfigWithTools(ctx context.Context, observed func(claudecode.ToolRequest, toolCallOutcome), order *claudeCallOrder) claudecode.Config {
+// externalSystemPrompt is the system prompt an external agent runs the session with in place of its own.
+func (a *Agent) externalSystemPrompt(ctx context.Context) string {
 	systemPrompt := a.fixedSystemPrompt
 	if systemPrompt == "" {
 		a.messagesMu.Lock()
@@ -216,6 +234,12 @@ func (a *Agent) claudeConfigWithTools(ctx context.Context, observed func(claudec
 			systemPrompt = a.systemPrompt(ctx)
 		}
 	}
+	return systemPrompt
+}
+
+// claudeConfigWithTools builds the config whose bridged tools run pw's; a nil order learns the calls' order as they arrive.
+func (a *Agent) claudeConfigWithTools(ctx context.Context, observed func(claudecode.ToolRequest, toolCallOutcome), order *claudeCallOrder) claudecode.Config {
+	systemPrompt := a.externalSystemPrompt(ctx)
 	cfg := claudecode.Config{Binary: "claude", Workspace: a.cwd(), Model: strings.TrimPrefix(a.Model(), serverapi.ClaudeModelPrefix), Effort: a.turnEffort(), AddDirs: a.AddedDirs(),
 		SystemPrompt: systemPrompt, MaxTurns: a.maxTurns, Tools: []string{}}
 	cfg.MaxRetries = new(max(0, cmp.Or(a.maxRetries, maxStreamRetries)))
@@ -278,8 +302,8 @@ func (a *Agent) claudeConfigWithTools(ctx context.Context, observed func(claudec
 				default:
 					outcome = a.executeToolCall(withSendNowSlot(ctx, a), call)
 				}
-				if len(request.RuntimeInput) > 0 && !claudecode.ToolInputsEqual(request.Input, request.RuntimeInput) {
-					if exact := claudecode.ToolInputNumberContext(request.Input); exact != "" {
+				if len(request.RuntimeInput) > 0 && !bridgetool.InputsEqual(request.Input, request.RuntimeInput) {
+					if exact := bridgetool.InputNumberContext(request.Input); exact != "" {
 						capped := registry.limitToolResult(name, ToolResult{Text: outcome.text + "\n\n" + exact, Images: outcome.images})
 						outcome.text, outcome.images = capped.Text, capped.Images
 					}
@@ -708,7 +732,7 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 			if err != nil && ctx.Err() == nil {
 				// Kept, so the next turn answers it on whichever account or model it runs.
 				if a.maxRetries == 0 && a.promptDropped && userMessage != nil && refusedAtUsageLimit(err) {
-					a.keepClaudePrompt(*userMessage, emit)
+					a.keepPrompt(*userMessage, emit)
 				}
 				a.fireStopFailure(err)
 			}
@@ -809,7 +833,7 @@ func (w *claudeWaitWatch) ended() bool { return w.switched || w.handedOff }
 func (a *Agent) goOnAfterClaudeWait(w *claudeWaitWatch, handoff waitHandoff, waited string, userMessage **parallelworks.ChatMessage, emit turnEmitter) error {
 	keepPrompt := func() {
 		if a.promptDropped && *userMessage != nil {
-			a.keepClaudePrompt(**userMessage, emit)
+			a.keepPrompt(**userMessage, emit)
 		}
 	}
 	if w.handedOff {
@@ -846,8 +870,8 @@ func (a *Agent) waitOutClaudeOutage(ctx context.Context, emit turnEmitter, accou
 	return a.goOnAfterClaudeWait(watch, waitHandoff{resumeAt: resumeAt, outage: true}, waited, userMessage, emit)
 }
 
-// keepClaudePrompt adds a prompt Claude refused unread to the conversation, so the turn that takes over, or the next one, answers it.
-func (a *Agent) keepClaudePrompt(message parallelworks.ChatMessage, emit turnEmitter) {
+// keepPrompt adds a prompt to the conversation, as when an external agent accepts it, or refused it unread and the turn that takes over, or the next one, answers it.
+func (a *Agent) keepPrompt(message parallelworks.ChatMessage, emit turnEmitter) {
 	a.promptDropped = false
 	a.messagesMu.Lock()
 	a.joinReplyLocked(&message)
@@ -1277,10 +1301,10 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 		bound := boundInput[request.ID]
 		mu.Unlock()
 		original := json.RawMessage(call.Function.Arguments)
-		matches := claudecode.ToolInputsEqual(original, request.Input)
+		matches := bridgetool.InputsEqual(original, request.Input)
 		if !matches {
-			runtimeInput, err := claudecode.RuntimeToolInput(original)
-			matches = err == nil && claudecode.ToolInputsEqual(runtimeInput, request.Input)
+			runtimeInput, err := bridgetool.RuntimeInput(original)
+			matches = err == nil && bridgetool.InputsEqual(runtimeInput, request.Input)
 		}
 		var err error
 		if !bound || call.Function.Name != nativeToolName(request.Name) || !matches {

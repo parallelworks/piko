@@ -656,6 +656,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/code/machines/{machine}/antigravity/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Antigravity models on a machine
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     List Antigravity models on a machine. Uses the machine's existing Antigravity CLI login, so the models are those of the Google AI plan signed in there. A machine without the Antigravity CLI, or whose pw predates Antigravity sessions, lists none. The daemon enforces its remote start policy.
+         */
+        get: operations["get-agent-machine-antigravity-models"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/code/machines/{machine}/sessions/{id}": {
         parameters: {
             query?: never;
@@ -4082,6 +4104,10 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        AgentAntigravityModel: {
+            id: string;
+            name?: string;
+        };
     };
     responses: never;
     parameters: never;
@@ -5237,6 +5263,40 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "get-agent-machine-antigravity-models": {
+        parameters: {
+            query?: {
+                /** @description Ask the Antigravity CLI again rather than return the list the machine keeps. */
+                refresh?: boolean;
+            };
+            header?: never;
+            path: {
+                machine: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentAntigravityModel"][] | null;
+                };
             };
             /** @description Error */
             default: {

@@ -29,11 +29,15 @@ var (
 	ClaudeNotInstalled     = define("claude_not_installed", http.StatusConflict, "Claude Code not installed", "Claude Code is not installed on this computer. Install it with the official installer, or add claude to the PATH piko runs with.")
 	ClaudeTimedOut         = define("claude_timed_out", http.StatusGatewayTimeout, "Claude Code did not answer", "Claude Code did not answer in time on this computer. Try again.")
 	ClaudeUpdateRequired   = define("claude_update_required", http.StatusConflict, "Claude Code update required", "This Claude Code version cannot report subscription usage. Update Claude Code on this computer.")
-	ClaudeUsageUnavailable = define("claude_usage_unavailable", http.StatusBadGateway, "Claude Code usage unavailable", "Claude Code could not report this account's usage. Try again later, or run claude auth status on this computer.")
-	ClaudeAccountRemoving  = define("claude_account_removing", http.StatusConflict, "Claude Code account being removed", "This Claude Code account is being removed from this computer. Use another account, or add it again once the removal finishes.")
-	ClaudeDisabled         = define("claude_disabled", http.StatusForbidden, "Claude Code disabled", "The organization disabled Claude Code through managed settings. Use an approved platform or inference endpoint model.")
-	OrgManaged             = define("org_managed", http.StatusForbidden, "Set by your organization", "Your organization sets this for its members, so it can't be changed here. An organization admin changes it on the organization's piko page.")
-	AboveRemoteCeiling     = define("above_remote_ceiling", http.StatusForbidden, "Above the remote permission ceiling",
+	// AntigravityNotInstalled is a session asking for an Antigravity model where its CLI can't be found.
+	AntigravityNotInstalled = define("antigravity_not_installed", http.StatusConflict, "Antigravity not installed", "The Antigravity CLI (agy) is not installed on this computer. Install it from https://antigravity.google/download, or add agy to the PATH piko runs with.")
+	// AntigravitySignInRequired is the Antigravity CLI refusing to list or run models until its user signs in.
+	AntigravitySignInRequired = define("antigravity_sign_in_required", http.StatusConflict, "Antigravity not signed in", "The Antigravity CLI is not signed in on this computer. Run agy login in a terminal there, then try again.")
+	ClaudeUsageUnavailable    = define("claude_usage_unavailable", http.StatusBadGateway, "Claude Code usage unavailable", "Claude Code could not report this account's usage. Try again later, or run claude auth status on this computer.")
+	ClaudeAccountRemoving     = define("claude_account_removing", http.StatusConflict, "Claude Code account being removed", "This Claude Code account is being removed from this computer. Use another account, or add it again once the removal finishes.")
+	ClaudeDisabled            = define("claude_disabled", http.StatusForbidden, "Claude Code disabled", "The organization disabled Claude Code through managed settings. Use an approved platform or inference endpoint model.")
+	OrgManaged                = define("org_managed", http.StatusForbidden, "Set by your organization", "Your organization sets this for its members, so it can't be changed here. An organization admin changes it on the organization's piko page.")
+	AboveRemoteCeiling        = define("above_remote_ceiling", http.StatusForbidden, "Above the remote permission ceiling",
 		"The session runs, or would run, with permissions above the remote permission ceiling. Continue it on the machine hosting it.")
 	RemoteControlOff = define("remote_control_off", http.StatusForbidden, "Remote control off",
 		"The session's owner has not turned remote control on for it. Run /rc on the machine hosting it.")

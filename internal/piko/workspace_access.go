@@ -527,7 +527,7 @@ func userSettingsPaths() []string {
 	return append(user, userStatePaths()...)
 }
 
-// userStatePaths are the daemon's sockets, whose API changes the user's settings, the hooks the user trusted, the git config that keeps nested repositories' programs switched off, and the session store, whose transcripts and records the reviewer trusts.
+// userStatePaths are the daemon's sockets, whose API changes the user's settings, the hooks the user trusted, the git config that keeps nested repositories' programs switched off, the session store, whose transcripts and records the reviewer trusts, and Antigravity's folders, whose agent, rules, hooks and conversations agy runs outside the sandbox and reads as the session's own.
 func userStatePaths() []string {
 	out := stateDirSockets()
 	// Only the active product has worktrees or tool output this turn needs.
@@ -541,6 +541,9 @@ func userStatePaths() []string {
 		out = append(out, p)
 	}
 	if p, err := sessionDirPath(); err == nil {
+		out = append(out, p)
+	}
+	if p, err := appdirs.StatePath(antigravityStateDir); err == nil {
 		out = append(out, p)
 	}
 	return out

@@ -47,6 +47,24 @@ const ClaudeModelPrefix = "claude-code/"
 
 func IsClaudeModel(model string) bool { return strings.HasPrefix(model, ClaudeModelPrefix) }
 
+// AntigravityModelPrefix marks a model that runs through Google's Antigravity CLI over the Agent Client Protocol.
+const AntigravityModelPrefix = "acp/antigravity/"
+
+func IsAntigravityModel(model string) bool { return strings.HasPrefix(model, AntigravityModelPrefix) }
+
+// BesideModel is name as a model of the program current runs in when it's a bare one, such as sonnet or gemini-4-neon.
+func BesideModel(current, name string) string {
+	switch {
+	case name == "" || strings.Contains(name, "/"):
+		return name
+	case IsClaudeModel(current):
+		return ClaudeModelPrefix + name
+	case IsAntigravityModel(current):
+		return AntigravityModelPrefix + name
+	}
+	return name
+}
+
 // ClaudeUsageLimitsUnavailable stands in for the usage of an account Claude Code has reported no subscription limits for yet.
 const ClaudeUsageLimitsUnavailable = "Subscription limits aren't available from Claude Code right now"
 

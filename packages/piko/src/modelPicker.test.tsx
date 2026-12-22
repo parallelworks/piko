@@ -27,6 +27,7 @@ const words = createTranslator({
 
 const machine = '0123456789abcdef01234567'
 const hostModels = `/api/code/machines/${machine}/claude-code/models`
+const antigravityModels = `/api/code/machines/${machine}/antigravity/models`
 
 const gpt = {
   id: 'org:openai/gpt-5',
@@ -188,20 +189,27 @@ function wrapper({ children }: { children: ReactNode }) {
 
 type PickerOptions = Parameters<typeof useModelPicker>[1]
 
-function renderPicker(over: Partial<PickerOptions> = {}) {
+/** `agy` is what the machine's Antigravity route answers: its models, or not_found as a platform that predates it does. */
+function renderPicker(
+  over: Partial<PickerOptions> = {},
+  agy: { id: string; name: string }[] | 'missing' = 'missing'
+) {
   const fake = fakeApi((call: Call) =>
     call.query['account'] === 'signed-out'
       ? { status: 403, body: { code: 'agents_claude_sign_in_required' } }
-      : call.path === hostModels
-        ? {
-            body: [
-              {
-                id: 'claude-code/sonnet',
-                name: call.query['refresh'] === 'true' ? 'Sonnet 5' : 'Sonnet',
-              },
-            ],
-          }
-        : { status: 404, body: { code: 'not_found' } }
+      : call.path === antigravityModels && agy !== 'missing'
+        ? { body: agy }
+        : call.path === hostModels
+          ? {
+              body: [
+                {
+                  id: 'claude-code/sonnet',
+                  name:
+                    call.query['refresh'] === 'true' ? 'Sonnet 5' : 'Sonnet',
+                },
+              ],
+            }
+          : { status: 404, body: { code: 'not_found' } }
   )
   const api = createPwCodeApi(fake.client)
   const remember = vi.fn()
@@ -273,6 +281,7 @@ describe('useModelPicker inline /model choices', () => {
   it('offers the platform immediately and adds Claude models on request, without picking one', async () => {
     const { result, calls, pickModel } = renderPicker()
     const complete = (input: string) => result.current.completeCommand(input)
+    const claudeCalls = () => calls.filter(c => c.path === hostModels)
     expect(complete('/model ')?.submitTyped).toBe(true)
     expect(calls).toHaveLength(0)
     act(() => result.current.opened())
@@ -289,7 +298,7 @@ describe('useModelPicker inline /model choices', () => {
       submitTyped: false,
     })
     expect(complete('/model CODE/s')?.matches).toEqual([sonnet])
-    expect(calls).toHaveLength(1)
+    expect(claudeCalls()).toHaveLength(1)
     expect(pickModel).not.toHaveBeenCalled()
   })
 
@@ -348,6 +357,34 @@ describe('useModelPicker inline /model choices', () => {
     act(() => result.current.opened())
     await waitFor(() => expect(complete()?.matches).toHaveLength(2))
     expect(complete()?.matches[0]?.name).toBe('model claude-code/sonnet')
+    expect(complete()?.submitTyped).toBe(true)
+  })
+
+  it('keeps Antigravity shorthand on Enter and suggests its models once they load', async () => {
+    const neon = { id: 'acp/antigravity/gemini-4-neon', name: 'Gemini Neon' }
+    const lite = { ...gpt, id: 'org:lab/gemini-4-neon-lite', name: 'Neon Lite' }
+    const { result } = renderPicker(
+      {
+        model: {
+          value: 'acp/antigravity/gemini-4-carbon',
+          onChange: vi.fn(),
+        },
+        platform: {
+          models: [lite],
+          providerIssues: [],
+          isLoading: false,
+          error: undefined,
+          refresh: vi.fn(),
+        },
+      },
+      [neon]
+    )
+    const complete = () =>
+      result.current.completeCommand('/model gemini-4-neon')
+    expect(complete()?.submitTyped).toBe(true)
+    act(() => result.current.opened())
+    await waitFor(() => expect(complete()?.matches).toHaveLength(2))
+    expect(complete()?.matches[0]?.name).toBe(`model ${neon.id}`)
     expect(complete()?.submitTyped).toBe(true)
   })
 
@@ -457,12 +494,13 @@ describe('useModelPicker', () => {
 
   it('leaves out the Claude models where Claude Code cannot run', () => {
     const { result, calls } = renderPicker({ claudeReady: false, open: true })
+    const claudeCalls = () => calls.filter(c => c.path === hostModels)
     expect(result.current.entries.map(e => e.label)).toEqual([
       'OpenAI',
       'Lab',
       'Refresh models',
     ])
-    expect(calls).toEqual([])
+    expect(claudeCalls()).toEqual([])
   })
 
   it('remembers a model picked with the allocation it bills, then picks it', () => {
@@ -484,7 +522,8 @@ describe('useModelPicker', () => {
     const { result, refreshPlatform, calls, pickModel } = renderPicker({
       open: true,
     })
-    await waitFor(() => expect(calls).toHaveLength(1))
+    const claudeCalls = () => calls.filter(c => c.path === hostModels)
+    await waitFor(() => expect(claudeCalls()).toHaveLength(1))
     act(() => result.current.pick('refresh'))
     expect(refreshPlatform).toHaveBeenCalledOnce()
     expect(pickModel).not.toHaveBeenCalled()
@@ -493,7 +532,67 @@ describe('useModelPicker', () => {
         items: [{ label: 'Sonnet 5' }, {}],
       })
     )
-    expect(calls.map(c => c.query['refresh'])).toEqual(['false', 'true'])
+    expect(claudeCalls().map(c => c.query['refresh'])).toEqual([
+      'false',
+      'true',
+    ])
+  })
+
+  it("offers the machine's Antigravity models in a group of their own", async () => {
+    const neon = { id: 'acp/antigravity/gemini-4-neon', name: 'Gemini Neon' }
+    const { result, pickModel, remember } = renderPicker({ open: true }, [neon])
+    await waitFor(() =>
+      expect(result.current.entries).toContainEqual({
+        label: 'Antigravity (Google AI plan)',
+        items: [{ value: neon.id, label: 'Gemini Neon' }],
+      })
+    )
+    act(() => result.current.pick(neon.id))
+    expect(remember).toHaveBeenCalledExactlyOnceWith(neon.id, 'research')
+    expect(pickModel).toHaveBeenCalledExactlyOnceWith(neon.id)
+  })
+
+  it('keeps the Antigravity models while a refresh reads them again', async () => {
+    const neon = { id: 'acp/antigravity/gemini-4-neon', name: 'Gemini Neon' }
+    const { result, calls } = renderPicker({ open: true }, [neon])
+    const group = () =>
+      result.current.entries.find(
+        e => e.label === 'Antigravity (Google AI plan)'
+      )
+    await waitFor(() => expect(group()).toBeDefined())
+    act(() => result.current.pick('refresh'))
+    expect(group()).toMatchObject({
+      description: 'Loading Antigravity models…',
+      items: [{ value: neon.id }],
+    })
+    await waitFor(() =>
+      expect(
+        calls.filter(
+          c => c.path === antigravityModels && c.query['refresh'] === 'true'
+        )
+      ).toHaveLength(1)
+    )
+    await waitFor(() => expect(group()?.description).toBeUndefined())
+  })
+
+  it('leaves out the Antigravity group where the machine lists none', async () => {
+    const { result, calls } = renderPicker({ open: true }, [])
+    await waitFor(() =>
+      expect(calls.some(c => c.path === antigravityModels)).toBe(true)
+    )
+    expect(
+      result.current.entries.some(
+        e => e.label === 'Antigravity (Google AI plan)'
+      )
+    ).toBe(false)
+  })
+
+  it('shows no allocation for an Antigravity model, which bills none', () => {
+    const { result } = renderPicker({
+      canStart: false,
+      model: { value: 'acp/antigravity/gemini-4-neon', onChange: () => {} },
+    })
+    expect(result.current.allocation).toBeNull()
   })
 
   it('remembers an allocation picked with its model, then picks it', () => {

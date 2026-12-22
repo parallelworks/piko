@@ -7,16 +7,8 @@ import (
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
-func claudeCommandSupported(name string) bool {
-	switch name {
-	case "claude-code", "help", "status", "recap", "diff", "version", "upgrade", "settings", "agents", "hooks", "mcp", "tasks", "skills", "cost", "usage", "retry", "context", "model", "effort", "permissions", "add-dir", "plan", "approve", "clear", "compact", "autocompact", "goal", "loop", "resume", "archive", "rename", "rewind", "branch", "fork", "subtask", "rc", "remote-control", "web", "auth", "quit", "exit":
-		return true
-	}
-	return false
-}
-
 func (claudeCodeBackend) refuseCommand(name string) error {
-	if claudeCommandSupported(name) {
+	if externalLoopRunsCommand(name) {
 		return nil
 	}
 	return claudeUnsupported("/" + name)

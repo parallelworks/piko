@@ -13,14 +13,20 @@ type unifiedModelPicker interface{ UsesUnifiedModelPicker() bool }
 type endpointModelProvider interface {
 	EndpointModels(context.Context, bool) ([]parallelworks.ModelEntry, error)
 }
+
+// antigravityModelProvider lists the models the Google AI plan signed in to the session host's Antigravity CLI offers, none where it isn't installed.
+type antigravityModelProvider interface {
+	AntigravityModels(context.Context, bool) ([]parallelworks.ModelEntry, error)
+}
 type pickerCatalogMsg struct {
-	from     *modelPickerSurface
-	gen      int
-	claude   bool
-	endpoint bool
-	models   []parallelworks.ModelEntry
-	issues   []parallelworks.ProviderIssue
-	err      error
+	from        *modelPickerSurface
+	gen         int
+	claude      bool
+	endpoint    bool
+	antigravity bool
+	models      []parallelworks.ModelEntry
+	issues      []parallelworks.ProviderIssue
+	err         error
 }
 
 func (p *modelPickerSurface) unified() bool {
@@ -38,7 +44,7 @@ func (p *modelPickerSurface) fetchCombined(refresh bool) tea.Cmd {
 }
 
 // Inline suggestions use cached discovery and don't start a panel spinner.
-func (p *modelPickerSurface) loadCatalog(refreshClaude, refreshEndpoints bool) tea.Cmd {
+func (p *modelPickerSurface) loadCatalog(refreshClaude, refresh bool) tea.Cmd {
 	p.closed()
 	ctx, cancel := context.WithCancel(p.ctx)
 	p.cancel = cancel
@@ -47,6 +53,7 @@ func (p *modelPickerSurface) loadCatalog(refreshClaude, refreshEndpoints bool) t
 	p.platformModels = nil
 	p.claudeModels = nil
 	p.endpointModels = nil
+	p.antigravityModels = nil
 	p.issues = nil
 	p.notes = nil
 	p.all = nil
@@ -78,8 +85,14 @@ func (p *modelPickerSurface) loadCatalog(refreshClaude, refreshEndpoints bool) t
 	}
 	if svc, ok := p.svc.(endpointModelProvider); ok && p.unified() {
 		commands = append(commands, func() tea.Msg {
-			models, err := svc.EndpointModels(ctx, refreshEndpoints)
+			models, err := svc.EndpointModels(ctx, refresh)
 			return pickerCatalogMsg{from: p, gen: gen, endpoint: true, models: models, err: err}
+		})
+	}
+	if svc, ok := p.svc.(antigravityModelProvider); ok && p.target == sessionModel {
+		commands = append(commands, func() tea.Msg {
+			models, err := svc.AntigravityModels(ctx, refresh)
+			return pickerCatalogMsg{from: p, gen: gen, antigravity: true, models: models, err: err}
 		})
 	}
 	p.sources = len(commands)
@@ -102,9 +115,14 @@ func (p *modelPickerSurface) landCatalog(msg pickerCatalogMsg) {
 		if msg.endpoint {
 			label = "Inference servers — configurations are saved locally on the session host; configure there with pw piko inference-servers"
 		}
+		if msg.antigravity {
+			label = "Antigravity models"
+		}
 		p.notes = append(p.notes, label+": "+sanitizeLabel(msg.err.Error()))
 	}
-	if msg.endpoint {
+	if msg.antigravity {
+		p.antigravityModels = msg.models
+	} else if msg.endpoint {
 		p.endpointModels = msg.models
 	} else if msg.claude {
 		p.claudeModels = msg.models
@@ -112,7 +130,7 @@ func (p *modelPickerSurface) landCatalog(msg pickerCatalogMsg) {
 		p.platformModels = msg.models
 		p.issues = newProviderIssueSet(msg.issues)
 	}
-	p.all = sortModelsByProvider(slices.Concat(p.platformModels, p.claudeModels, p.endpointModels))
+	p.all = sortModelsByProvider(slices.Concat(p.platformModels, p.claudeModels, p.endpointModels, p.antigravityModels))
 	p.refilter()
 	p.selectModel(selected)
 	p.fetch.pending = len(p.all) == 0 && p.sources > 0

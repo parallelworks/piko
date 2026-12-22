@@ -183,8 +183,8 @@ func (m *FSModel) refilterArguments() {
 
 func (a *argumentCompletion) filter() {
 	query, exact := strings.ToLower(a.text), a.text
-	if a.prefix == "model" && serverapi.IsClaudeModel(a.agent.Model()) && !strings.Contains(exact, "/") {
-		exact = serverapi.ClaudeModelPrefix + exact
+	if a.prefix == "model" {
+		exact = serverapi.BesideModel(a.agent.Model(), exact)
 	}
 	a.choices = nil
 	for _, option := range a.all {
@@ -216,7 +216,8 @@ func (a *argumentCompletion) submitTyped() bool {
 	}
 	switch a.prefix {
 	case "model":
-		return strings.Contains(a.text, "/") || (serverapi.IsClaudeModel(a.agent.Model()) && !strings.ContainsAny(a.text, " \t"))
+		return strings.Contains(a.text, "/") ||
+			(serverapi.BesideModel(a.agent.Model(), a.text) != a.text && !strings.ContainsAny(a.text, " \t"))
 	case "effort", "skills":
 		return false
 	default:

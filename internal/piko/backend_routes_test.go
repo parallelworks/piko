@@ -47,6 +47,7 @@ var daemonRoutes = []string{
 	"GET /openapi.json",
 	"GET /openapi.yaml",
 	"GET /schemas/{schema}",
+	"GET /v1/antigravity/models list-v1-antigravity-models",
 	"GET /v1/claude-code/account-names list-v1-claude-code-account-names",
 	"GET /v1/claude-code/accounts list-v1-claude-code-accounts",
 	"GET /v1/claude-code/logins/{loginId} get-v1-claude-code-logins-by-login-id",

@@ -1,24 +1,43 @@
-package claudecode
+package bridgetool
 
 import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"math/big"
 	"strconv"
 	"strings"
 )
 
-func ToolInputsEqual(left, right json.RawMessage) bool {
-	a, err := canonicalInput(left)
+// CanonicalInput is input with object keys sorted and numbers in one notation, so two spellings of the same call compare equal.
+func CanonicalInput(input json.RawMessage) ([]byte, error) {
+	decoder := json.NewDecoder(bytes.NewReader(input))
+	decoder.UseNumber()
+	var value any
+	if err := decoder.Decode(&value); err != nil {
+		return nil, err
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return nil, errors.New("tool input must contain one JSON value")
+	}
+	value, err := normalizeInputNumbers(value)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(value)
+}
+
+func InputsEqual(left, right json.RawMessage) bool {
+	a, err := CanonicalInput(left)
 	if err != nil {
 		return false
 	}
-	b, err := canonicalInput(right)
+	b, err := CanonicalInput(right)
 	return err == nil && bytes.Equal(a, b)
 }
 
-func RuntimeToolInput(input json.RawMessage) (json.RawMessage, error) {
+func RuntimeInput(input json.RawMessage) (json.RawMessage, error) {
 	var value any
 	if err := json.Unmarshal(input, &value); err != nil {
 		return nil, err
@@ -26,7 +45,7 @@ func RuntimeToolInput(input json.RawMessage) (json.RawMessage, error) {
 	return json.Marshal(value)
 }
 
-func ToolInputNumberContext(input json.RawMessage) string {
+func InputNumberContext(input json.RawMessage) string {
 	decoder := json.NewDecoder(bytes.NewReader(input))
 	decoder.UseNumber()
 	var value any
@@ -38,8 +57,8 @@ func ToolInputNumberContext(input json.RawMessage) string {
 	visit = func(value any, path string) {
 		switch typed := value.(type) {
 		case json.Number:
-			runtime, err := RuntimeToolInput(json.RawMessage(typed))
-			if err != nil || !ToolInputsEqual(json.RawMessage(typed), runtime) {
+			runtime, err := RuntimeInput(json.RawMessage(typed))
+			if err != nil || !InputsEqual(json.RawMessage(typed), runtime) {
 				numbers[path] = string(typed)
 			}
 		case map[string]any:

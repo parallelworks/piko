@@ -55,11 +55,7 @@ type completionSettings struct {
 
 func (a *Agent) completionSettings(model string) completionSettings {
 	a.modelMu.Lock()
-	if model == "" {
-		model = a.model
-	} else if serverapi.IsClaudeModel(a.model) && !strings.Contains(model, "/") {
-		model = serverapi.ClaudeModelPrefix + model
-	}
+	model = cmp.Or(serverapi.BesideModel(a.model, model), a.model)
 	settings := completionSettings{model: model, account: a.claudeAccount, allocation: a.allocation, workspace: a.cwd()}
 	a.modelMu.Unlock()
 	settings.client = a.currentClient()
@@ -69,25 +65,34 @@ func (a *Agent) completionSettings(model string) completionSettings {
 	return settings
 }
 
+// helperText is a helper request's system and user text, which is all a helper request may hold.
+func helperText(messages []parallelworks.ChatMessage) (system, prompt string, err error) {
+	var systems, prompts []string
+	for _, message := range messages {
+		text, ok := message.Content.(string)
+		if !ok || len(message.ToolCalls) > 0 {
+			return "", "", errors.New("helper inference requires text-only messages")
+		}
+		switch message.Role {
+		case "system":
+			systems = append(systems, text)
+		case "user":
+			prompts = append(prompts, text)
+		default:
+			return "", "", errors.New("helper inference requires system and user messages")
+		}
+	}
+	return strings.Join(systems, "\n\n"), strings.Join(prompts, "\n\n"), nil
+}
+
 // connectionRetries matches parallelworks.WithStreamRetry, which never retries an HTTP error.
 func claudeCompletion(ctx context.Context, settings completionSettings, effort string, messages []parallelworks.ChatMessage, onProgress func(), connectionRetries int) StreamResult {
 	if err := checkTurnInference(ctx); err != nil {
 		return StreamResult{Err: err}
 	}
-	var system, prompt []string
-	for _, message := range messages {
-		text, ok := message.Content.(string)
-		if !ok || len(message.ToolCalls) > 0 {
-			return StreamResult{Err: errors.New("helper inference requires text-only messages")}
-		}
-		switch message.Role {
-		case "system":
-			system = append(system, text)
-		case "user":
-			prompt = append(prompt, text)
-		default:
-			return StreamResult{Err: errors.New("helper inference requires system and user messages")}
-		}
+	system, prompt, err := helperText(messages)
+	if err != nil {
+		return StreamResult{Err: err}
 	}
 	if err := requireClaudeCode(ctx, settings.client); err != nil {
 		return StreamResult{Err: err}
@@ -99,7 +104,7 @@ func claudeCompletion(ctx context.Context, settings completionSettings, effort s
 	cfg.Model, cfg.Effort = strings.TrimPrefix(settings.model, serverapi.ClaudeModelPrefix), effort
 	cfg.Workspace = settings.workspace
 	cfg.MaxRetries = new(connectionRetries)
-	cfg.SystemPrompt = strings.Join(system, "\n\n")
+	cfg.SystemPrompt = system
 	var text strings.Builder
 	var result StreamResult
 	// Claude Code used up its retries of a lost connection.
@@ -107,7 +112,7 @@ func claudeCompletion(ctx context.Context, settings completionSettings, effort s
 	// failure is the class Claude Code gave a failed request, which names an outage more reliably than its message.
 	var failure string
 	var limit claudecode.RateLimitInfo
-	result.Err = claudecode.Complete(ctx, cfg, strings.Join(prompt, "\n\n"), func(event claudecode.Event) error {
+	result.Err = claudecode.Complete(ctx, cfg, prompt, func(event claudecode.Event) error {
 		if onProgress != nil {
 			onProgress()
 		}

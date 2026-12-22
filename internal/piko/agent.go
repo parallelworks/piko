@@ -25,6 +25,7 @@ import (
 
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/internal/antigravity"
 	"github.com/parallelworks/piko/internal/backend"
 	"github.com/parallelworks/piko/internal/env"
 	"github.com/parallelworks/piko/internal/fspath"
@@ -43,6 +44,8 @@ import (
 // Agent orchestrates the agentic coding loop.
 type Agent struct {
 	claudeModels  *claudeModelCache
+	antigravityMu sync.Mutex
+	antigravity   *antigravityRuntime
 	claudeUsage   *claudeUsageCache
 	client        *parallelworks.Client
 	username      string     // authenticated platform username, resolved lazily by FetchUsername
@@ -277,7 +280,7 @@ type Agent struct {
 	// settledCalls holds the running batch's finished results by call id, which history reads show before the batch appends them.
 	settledCalls map[string]parallelworks.ChatMessage
 	// inFlight is the reply streaming now whose calls may already run, until the reply joins the conversation.
-	inFlight  *replyCalls
+	inFlight  streamingReply
 	announced *announcedPrompt
 	// replies counts the assistant messages appended to the conversation, raised under messagesMu, so a read of the
 	// history can tell whether the reply a chunk streamed is in it yet.
@@ -568,6 +571,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 	a.usage.SetContextLimit(defaultContextWindow, true)
 	a.usage.SetContextCap(a.autoCompactWindow)
 	a.seedClaudeContextWindow()
+	a.seedAntigravityContextWindow()
 	if cfg.SubagentDepth == 0 {
 		a.shellTasks = newShellTaskRegistry(a.currentSubagentEpoch, a.queueShellExit, a.shellsChanged)
 		a.shellTasks.remote = a.engine.RemoteTurn
@@ -1081,8 +1085,10 @@ func (a *Agent) Close(ctx context.Context) error {
 	var errs []error
 	for _, child := range a.liveSubagents() {
 		errs = append(errs, child.closeOwnMCP())
+		child.closeAntigravity()
 	}
 	errs = append(errs, a.closeOwnMCP())
+	a.closeAntigravity()
 	return errors.Join(errs...)
 }
 
@@ -1247,17 +1253,29 @@ func (a *Agent) snapshotThrough(callID string) []parallelworks.ChatMessage {
 	a.messagesMu.Lock()
 	defer a.messagesMu.Unlock()
 	a.wakeLocked()
-	return append(slices.Clone(a.messages), a.inFlight.soFar(callID)...)
+	return append(slices.Clone(a.messages), a.inFlightLocked(callID)...)
 }
 
 // replySoFar is the reply still streaming as far as it reached before callID, or nothing once it joined the conversation.
 func (a *Agent) replySoFar(callID string) []parallelworks.ChatMessage {
 	a.messagesMu.Lock()
 	defer a.messagesMu.Unlock()
+	return a.inFlightLocked(callID)
+}
+
+// streamingReply is a reply whose calls may run before the conversation holds it.
+type streamingReply interface {
+	soFar(before string) []parallelworks.ChatMessage
+}
+
+func (a *Agent) inFlightLocked(callID string) []parallelworks.ChatMessage {
+	if a.inFlight == nil {
+		return nil
+	}
 	return a.inFlight.soFar(callID)
 }
 
-func (a *Agent) setInFlight(r *replyCalls) {
+func (a *Agent) setInFlight(r streamingReply) {
 	a.messagesMu.Lock()
 	a.inFlight = r
 	a.messagesMu.Unlock()
@@ -1451,6 +1469,7 @@ func isContextLengthError(err error) bool {
 		"exceeds the context window",
 		"exceeds the maximum context length",
 		"input token count exceeds",
+		"exceeds the maximum number of tokens allowed",
 		"input is too long",
 		"prompt is too long",
 		"request_too_large",
@@ -2571,8 +2590,11 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRe
 	}
 	for {
 		run := a.runPlatformTurn
-		if runsOnClaudeCode(a.Model()) {
+		switch {
+		case runsOnClaudeCode(a.Model()):
 			run = a.runClaudeTurn
+		case runsOnAntigravity(a.Model()):
+			run = a.runAntigravityTurn
 		}
 		text, err := run(ctx, userPrompt, pastes, emit, images)
 		if handoff, ok := errors.AsType[*waitHandoff](err); ok {
@@ -2967,7 +2989,7 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 			}
 			if errors.Is(result.Err, errMovedDuringWait) {
 				a.iterations = work.retryStep()
-				if runsOnClaudeCode(a.Model()) {
+				if runsExternally(a.Model()) {
 					acceptUserMessage()
 					a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: systemReminder(switchedModelReminder)})
 					return "", errSwitchedRuntime
@@ -3724,6 +3746,7 @@ func (a *Agent) SetModel(model string) {
 		a.usage.SetContextLimit(ContextWindowFor(seeded), seeded == 0)
 		a.modelMetadataMu.Unlock()
 		a.seedClaudeContextWindow()
+		a.seedAntigravityContextWindow()
 		a.refreshLiveContextEstimate()
 	}
 	a.notifyConfigChange("model", "model", old, model)
@@ -3878,6 +3901,9 @@ func (a *Agent) effortsFor(model string) []string {
 			}
 		}
 		return nil
+	}
+	if runsOnAntigravity(model) {
+		return antigravityModels.effortsOf(model)
 	}
 	a.modelMetadataMu.RLock()
 	defer a.modelMetadataMu.RUnlock()
@@ -4939,7 +4965,7 @@ func (a *Agent) UsageTokens() (input, output int64) {
 // ensureModelMetadata resolves per-model pricing and capabilities once per
 // session; non-fatal — models without a rate contribute no cost.
 func (a *Agent) ensureModelMetadata(ctx context.Context) {
-	if runsOnClaudeCode(a.Model()) {
+	if runsExternally(a.Model()) {
 		return
 	}
 	a.modelMetadataMu.RLock()
@@ -5043,9 +5069,9 @@ func (a *Agent) SetModelCatalog(models []parallelworks.ModelEntry) {
 	// between an outside read and the writes below would pin the old model's
 	// window durably, since modelMetadataLoaded=true suppresses the re-resolve.
 	model := a.Model()
-	// The platform catalog never lists Claude subscription models; their windows come from Claude Code.
+	// The platform catalog never lists Claude Code or Antigravity models; their windows come from those programs.
 	for id, window := range a.contextWindows {
-		if runsOnClaudeCode(id) {
+		if runsExternally(id) {
 			contextWindows[id] = window
 		}
 	}
@@ -5459,9 +5485,27 @@ func (a *Agent) skipCall(stop *toolCallOutcome) (toolCallOutcome, bool) {
 
 // deliverBetweenRequests hands over what arrived during a request or batch, after its tool results so their pairing holds.
 func (a *Agent) deliverBetweenRequests(notes []userNote, emit turnEmitter) {
-	a.deliverPendingSubagentResults()
-	a.deliverUserNotes(notes, emit)
-	a.deliverPendingCommandRecords()
+	a.handOver(a.betweenRequests(notes, emit))
+}
+
+// betweenRequests takes what arrived during a request or batch, in the order the model reads it, for handOver to record.
+func (a *Agent) betweenRequests(notes []userNote, emit turnEmitter) []handover {
+	return slices.Concat(a.subagentHandovers(a.takePendingSubagentResults()), a.noteHandovers(notes, emit), a.takeCommandRecords())
+}
+
+// handover is a message the model reads between requests, and what shows it once it joins the conversation.
+type handover struct {
+	message parallelworks.ChatMessage
+	joined  func()
+}
+
+func (a *Agent) handOver(handovers []handover) {
+	for _, h := range handovers {
+		a.appendMessage(h.message)
+		if h.joined != nil {
+			h.joined()
+		}
+	}
 }
 
 // takePendingNotes claims the notes waiting for the model, so none can be taken back while they're handed over.
@@ -5485,18 +5529,26 @@ func (a *Agent) deliverPendingUserNotes(emit turnEmitter) int {
 }
 
 func (a *Agent) deliverUserNotes(notes []userNote, emit turnEmitter) {
+	a.handOver(a.noteHandovers(notes, emit))
+}
+
+// noteHandovers are the user's notes, each reported as it joins the conversation, which takes it off the queue a window shows.
+func (a *Agent) noteHandovers(notes []userNote, emit turnEmitter) []handover {
+	handovers := make([]handover, 0, len(notes))
 	for _, n := range notes {
+		h := handover{message: n.message()}
+		switch {
 		// The main session's model marks its own direction to a child; a person's reads (and replays) as their message.
-		if a.parentRoot != nil {
-			a.appendMessage(n.message())
-			a.parentRoot.emitSubagent(AgentStreamEvent{Type: "subagent_user_note", ID: a.taskId, Content: n.text, NoteID: n.id})
-			continue
+		case a.parentRoot != nil:
+			h.joined = func() {
+				a.parentRoot.emitSubagent(AgentStreamEvent{Type: "subagent_user_note", ID: a.taskId, Content: n.text, NoteID: n.id})
+			}
+		case emit.onUserNote != nil:
+			h.joined = func() { emit.onUserNote(n) }
 		}
-		a.appendMessage(n.message())
-		if emit.onUserNote != nil {
-			emit.onUserNote(n)
-		}
+		handovers = append(handovers, h)
 	}
+	return handovers
 }
 
 // queueCommandRecord holds a slash-command record until the turn's next clean
@@ -5512,16 +5564,27 @@ func (a *Agent) queueCommandRecord(msg parallelworks.ChatMessage) {
 type commandRecordsDeliveredMsg struct{}
 
 func (a *Agent) deliverPendingCommandRecords() {
+	a.handOver(a.takeCommandRecords())
+}
+
+// takeCommandRecords takes the slash-command records taken mid-turn; windows reseed once the last joins the conversation.
+func (a *Agent) takeCommandRecords() []handover {
 	a.notesMu.Lock()
 	records := a.pendingCommandRecords
 	a.pendingCommandRecords = nil
 	a.notesMu.Unlock()
+	handovers := make([]handover, 0, len(records))
 	for _, msg := range records {
-		a.appendMessage(msg)
+		handovers = append(handovers, handover{message: msg})
 	}
-	if len(records) > 0 && a.uiSend != nil {
-		a.uiSend(commandRecordsDeliveredMsg{})
+	if n := len(handovers); n > 0 {
+		handovers[n-1].joined = func() {
+			if a.uiSend != nil {
+				a.uiSend(commandRecordsDeliveredMsg{})
+			}
+		}
 	}
+	return handovers
 }
 
 func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images ...ImageAttachment) <-chan any {
@@ -5754,7 +5817,7 @@ func (a *Agent) runTurnStreamingForOrigin(ctx context.Context, userPrompt string
 				a.recordTurnError(ctx, userPrompt, invocation, pastes, images, err)
 			}
 			a.releaseNotices(!a.promptDropped)
-			signedOut := !interrupted && a.promptDropped && backend.IsSignInRequired(err)
+			signedOut := !interrupted && a.promptDropped && backend.IsSignInRequired(err) && !errors.Is(err, antigravity.ErrSignInRequired)
 			closing := a.withTurnEnd(AgentStreamEvent{Type: "error", Content: turnErrorText(err), Interrupted: interrupted, SignedOut: signedOut})
 			// A prompt handed back takes its turn's stop with it, which a reader removes along with the prompt.
 			if a.promptDropped {
