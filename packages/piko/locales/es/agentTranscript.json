@@ -129,7 +129,11 @@
     "handedOver": "Enviado al turno en curso",
     "edit": "Editar",
     "editLabel": "Editar mensajes en cola",
-    "editHint": "Pulsa ↑ para editar los mensajes en cola"
+    "editHint": "Pulsa ↑ para editar los mensajes en cola",
+    "sendNow": "Enviar ahora",
+    "sendingNow": "Enviando…",
+    "sendNowLabel": "Enviar ahora los mensajes en cola",
+    "sendNowHint": "El agente los lee de inmediato"
   },
   "paste": {
     "title": "Texto pegado",

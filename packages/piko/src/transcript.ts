@@ -1317,6 +1317,7 @@ export function subagentSessionDetail(
         ? 'running'
         : 'idle',
     history: sub.history ?? [],
+    ...(sub.withdrawnNoteIds && { withdrawnNoteIds: sub.withdrawnNoteIds }),
     // They name the main conversation's reply, which this view doesn't draw.
     approvals: (sub.approvals ?? []).map(({ replyId: _main, ...own }) => own),
     lastSeq: sub.lastSeq ?? 0,
@@ -2607,7 +2608,10 @@ function noteHandedOver(
   imageUrl: ImageUrl | undefined
 ): TranscriptState {
   const text = ev.content ?? ''
-  const [note, steered] = takeOwn(state.steered, id, text)
+  const [note, steered] =
+    ev.noteId && !id
+      ? [undefined, state.steered]
+      : takeOwn(state.steered, id, text)
   if (note) {
     const handed = {
       ...state,

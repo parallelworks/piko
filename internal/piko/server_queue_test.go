@@ -176,3 +176,71 @@ func TestSessionDetailListsSteeredMessages(t *testing.T) {
 	require.Equal(t, []string{steered.Id}, ls.agent.withdrawUserNotes([]string{steered.Id}))
 	require.Empty(t, getJSON[serverapi.SessionDetail](t, session).Steered)
 }
+
+func TestWithdrawDirectionAnnouncesOnlyWithdrawnNotes(t *testing.T) {
+	s, srv := newTestServer(t)
+	id := NewSessionId()
+	ls, err := s.createSession(id, serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}, false, false)
+	require.NoError(t, err)
+	root := ls.agent
+	child := root.newChildAgent(root, childSpec{taskId: "task-1", model: root.Model(), workspace: root.workspace, mode: root.engine.Mode()})
+	require.True(t, root.registerSubagent(t.Context(), child.taskId, child, func() {}, root.currentSubagentEpoch()))
+
+	first := root.queueUserNote(userNote{text: "first"})
+	second := root.queueUserNote(userNote{text: "second"})
+	sub := child.queueUserNote(userNote{text: "child"})
+	withdraw := func(path string, ids ...string) []string {
+		t.Helper()
+		url := srv.URL + "/v1/sessions/" + id + path + "/direction/withdraw"
+		return postFor[serverapi.DirectionWithdrawResponse](t, url, serverapi.DirectionWithdrawRequest{Ids: ids}).Withdrawn
+	}
+	require.Equal(t, []string{first.id, second.id}, withdraw("", first.id, "missing", second.id))
+	require.Empty(t, withdraw("", first.id))
+	require.Equal(t, []string{sub.id}, withdraw("/subagents/"+child.taskId, sub.id))
+
+	events := feedEvents(ls, serverapi.EventUserNoteWithdrawn)
+	require.Len(t, events, 3)
+	require.Positive(t, events[0].Seq)
+	require.Greater(t, events[1].Seq, events[0].Seq)
+	require.Greater(t, events[2].Seq, events[1].Seq)
+	require.Equal(t, []string{first.id, second.id, sub.id}, []string{events[0].NoteId, events[1].NoteId, events[2].NoteId})
+	require.Equal(t, []string{"", "", child.taskId}, []string{events[0].Id, events[1].Id, events[2].Id})
+
+	for range eventBufferCap {
+		ls.emit(serverapi.StreamEvent{Type: "chunk"})
+	}
+	require.Empty(t, feedEvents(ls, serverapi.EventUserNoteWithdrawn))
+	session := srv.URL + "/v1/sessions/" + id
+	detail := getJSON[serverapi.SessionDetail](t, session)
+	require.Greater(t, detail.LastSeq, events[2].Seq)
+	require.Equal(t, []string{first.id, second.id}, detail.WithdrawnNoteIds)
+	subDetail := getJSON[serverapi.SubagentDetail](t, session+"/subagents/"+child.taskId)
+	require.Greater(t, subDetail.LastSeq, events[2].Seq)
+	require.Equal(t, []string{sub.id}, subDetail.WithdrawnNoteIds)
+}
+
+func TestWithdrawnNoteSnapshotsKeepOnlyRecentIds(t *testing.T) {
+	s, _ := newTestServer(t)
+	id := NewSessionId()
+	ls, err := s.createSession(id, serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}, false, false)
+	require.NoError(t, err)
+	var ids []string
+	for range maxWithdrawnNoteIds + 1 {
+		ids = append(ids, ls.agent.queueUserNote(userNote{text: "note"}).id)
+	}
+	ls.withdrawDirection(id, ls.agent, ids[:maxWithdrawnNoteIds])
+	before, err := s.sessionDetail(id)
+	require.NoError(t, err)
+	ls.withdrawDirection(id, ls.agent, ids[maxWithdrawnNoteIds:])
+	after, err := s.sessionDetail(id)
+	require.NoError(t, err)
+	require.Greater(t, after.LastSeq, before.LastSeq)
+	require.Equal(t, ids[:maxWithdrawnNoteIds], before.WithdrawnNoteIds)
+	require.Equal(t, ids[1:], after.WithdrawnNoteIds)
+
+	freshId, _, err := s.clearSession(t.Context(), id, false, "")
+	require.NoError(t, err)
+	fresh, err := s.sessionDetail(freshId)
+	require.NoError(t, err)
+	require.Empty(t, fresh.WithdrawnNoteIds)
+}

@@ -1526,6 +1526,7 @@ func (s *appServer) sessionReadAll(id string, withHistory bool) (*serverapi.Sess
 		// replays past the cursor as a duplicate rather than vanishing from both.
 		ls.mu.Lock()
 		detail.LastSeq = ls.seq
+		detail.WithdrawnNoteIds = slices.Clone(ls.withdrawnNoteIds[""])
 		detail.TurnId = ls.turnId
 		detail.ReplyId = ls.feedReply
 		detail.WaitingForUsageLimit = ls.waitingForUsageLimit
