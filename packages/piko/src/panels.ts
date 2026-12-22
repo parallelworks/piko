@@ -6,7 +6,10 @@ export type PwCodePanelTab = 'status' | 'usage'
 
 const panels = {
   models: { commands: ['/model'] },
-  claude: { commands: accountsCommands.map(name => `/${name}`) },
+  claude: {
+    commands: accountsCommands.map(name => `/${name}`),
+    startCommands: ['/usage'],
+  },
   status: {
     commands: ['/status', '/usage', '/cost'],
     tabs: { '/usage': 'usage', '/cost': 'usage' },
@@ -23,6 +26,8 @@ const panels = {
 /** The commands that open a panel, and the tab any of them opens it on in place of its first. */
 interface PanelDefinition {
   commands: readonly string[]
+  /** Commands that open it too on a page that starts a session, which has none yet to run them. */
+  startCommands?: readonly string[]
   tabs?: Record<string, PwCodePanelTab>
 }
 
@@ -37,10 +42,16 @@ interface Shown {
 /** The panel among `offered` that a prompt typed as its bare command opens, and on which tab. */
 function panelCommand(
   text: string,
-  offered: readonly PwCodePanel[]
+  offered: readonly PwCodePanel[],
+  starting: boolean
 ): Shown | null {
   const typed = text.replace(/^[\s\u0085]+|[\s\u0085]+$/g, '')
-  const panel = offered.find(id => panels[id].commands.includes(typed))
+  const panel = offered.find(id => {
+    const { commands, startCommands }: PanelDefinition = panels[id]
+    return (
+      commands.includes(typed) || (starting && startCommands?.includes(typed))
+    )
+  })
   if (!panel) {
     return null
   }
@@ -62,8 +73,11 @@ export interface PwCodePanelHost {
   addsToTranscript: (typed: string) => boolean
 }
 
-/** The panel host for a page offering `offered`. */
-export function usePanelHost(offered: readonly PwCodePanel[]): PwCodePanelHost {
+/** The panel host for a page offering `offered`. On a page `starting` a session, `/usage` opens the accounts. */
+export function usePanelHost(
+  offered: readonly PwCodePanel[],
+  { starting = false }: { starting?: boolean } = {}
+): PwCodePanelHost {
   const [shown, setShown] = useState<Shown | null>(null)
   const open = useCallback(
     (panel: PwCodePanel, tab?: PwCodePanelTab) => setShown({ panel, tab }),
@@ -76,17 +90,17 @@ export function usePanelHost(offered: readonly PwCodePanel[]): PwCodePanelHost {
   )
   const handleLocally = useCallback(
     (typed: string) => {
-      const match = panelCommand(typed, offered)
+      const match = panelCommand(typed, offered, starting)
       if (match) {
         setShown(match)
       }
       return !!match
     },
-    [offered]
+    [offered, starting]
   )
   const addsToTranscript = useCallback(
-    (typed: string) => !panelCommand(typed, offered),
-    [offered]
+    (typed: string) => !panelCommand(typed, offered, starting),
+    [offered, starting]
   )
   return useMemo(
     () => ({

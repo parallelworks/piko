@@ -53,10 +53,12 @@ describe('usePanelHost', () => {
     expect(result.current.current).toBe(panel)
   })
 
-  it.each(['/accounts', '/claude-code', '/claude-code use'])(
+  it.each(['/accounts', '/claude-code', '/claude-code use', ' /usage '])(
     'opens AI accounts locally on the start page for %s',
     typed => {
-      const { result } = renderHook(() => usePanelHost(start))
+      const { result } = renderHook(() =>
+        usePanelHost(start, { starting: true })
+      )
       act(() => {
         expect(result.current.handleLocally(typed)).toBe(true)
       })
@@ -64,6 +66,15 @@ describe('usePanelHost', () => {
       expect(result.current.addsToTranscript(typed)).toBe(false)
     }
   )
+
+  it('sends /usage from a session whose page has no status panel', () => {
+    const { result } = renderHook(() => usePanelHost(['models', 'claude']))
+    act(() => {
+      expect(result.current.handleLocally('/usage')).toBe(false)
+    })
+    expect(result.current.current).toBeNull()
+    expect(result.current.addsToTranscript('/usage')).toBe(true)
+  })
 
   it.each(['/usage', '/cost', '\u0085/usage\u0085'])(
     '%s switches to Usage and /status returns to the first tab',
