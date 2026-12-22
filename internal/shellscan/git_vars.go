@@ -45,6 +45,36 @@ func givingWords(args []string) int {
 	return max(next, at)
 }
 
+// passesUntil is where a subshell or a call's prefix ends, the zero Pos for any other node.
+func passesUntil(node syntax.Node) syntax.Pos {
+	switch n := node.(type) {
+	case *syntax.Subshell, *syntax.CmdSubst, *syntax.ProcSubst:
+		return n.End()
+	case *syntax.CallExpr:
+		if len(n.Args) > 0 {
+			return n.Args[0].Pos()
+		}
+	}
+	return syntax.Pos{}
+}
+
+// addLate adds from's late variables to into's, where one only known as the command runs stays so.
+func addLate(into, from map[string]bool) {
+	for name, is := range from {
+		into[name] = into[name] || is
+	}
+}
+
+// definesAlias reports a value of a variable git reads config from that may name an alias, or be a shell command one runs.
+func definesAlias(name, value string) bool {
+	return gitConfigVariable(name) && (strings.HasPrefix(strings.TrimSpace(value), "!") || strings.Contains(strings.ToLower(value), "alias."))
+}
+
+// otherValue is why a git call that may have a value a prefix or a subshell hid marks the command.
+func otherValue(name string) string {
+	return "a git call may have another value of " + name + " than the last it gives"
+}
+
 // setters are the commands callSets reads, and builtin and command, which run them.
 var setters = map[string]bool{
 	"builtin": true, "command": true, "export": true, "readonly": true, "declare": true, "typeset": true, "local": true,
