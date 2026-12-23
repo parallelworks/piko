@@ -172,12 +172,19 @@ func (r Reading) Without(indexes ...[]int) Reading {
 
 // Under is path as each directory the command may run from reads it.
 func (r Reading) Under(path string) []string {
-	if filepath.IsAbs(fspath.Native(path)) || len(r.Dirs) < 2 {
-		return []string{path}
-	}
 	out := []string{path}
+	if runtime.GOOS == "windows" && len(r.Dirs) > 0 {
+		// The shell climbs above a drive where the program it hands the path to may stop at its root, so both count.
+		out = append(out, fspath.Join(r.Dirs[0], path))
+	}
+	if filepath.IsAbs(fspath.Native(path)) || len(r.Dirs) < 2 {
+		return out
+	}
 	for _, dir := range r.Dirs[1:] {
 		out = append(out, fspath.Join(dir, path))
+		if stopped := fspath.Abs(dir, path); stopped != out[len(out)-1] {
+			out = append(out, stopped)
+		}
 	}
 	return out
 }
@@ -1311,13 +1318,15 @@ func readCommand(command, workdir string, overrides map[string]string, returns b
 				}
 				if p, err := expand.Pattern(cfg, alt); err == nil && pattern.HasMeta(p, 0) {
 					read.Globs = append(read.Globs, p)
-					// On Windows mvdan reads bash's /c/* as relative.
-					if drive, rest, ok := fspath.CutDrive(p); ok && runtime.GOOS == "windows" {
-						out, err := fields(cfg, &syntax.Word{Parts: []syntax.WordPart{&syntax.Lit{Value: drive + rest}}})
-						if read.Named = append(read.Named, out...); err != nil || len(read.Named) > maxPathFields {
+					// On Windows mvdan reads bash's /c/* as relative. The pattern's braces are ones the word quotes.
+					if drive, rest, ok := fspath.CutDrive(p); runtime.GOOS == "windows" && ok && p[0] == '/' {
+						rooted := strings.NewReplacer("{", `\{`, "}", `\}`).Replace(drive + rest)
+						out, err := fields(cfg, &syntax.Word{Parts: []syntax.WordPart{&syntax.Lit{Value: rooted}}})
+						if err != nil || len(read.Named)+len(out) > maxPathFields {
 							read.Complete = false
-							return false
+							continue
 						}
+						read.Named = append(read.Named, out...)
 					}
 				}
 			}
@@ -2022,9 +2031,9 @@ func cdPathTarget(dir, pwd, cdpath string) string {
 	return dir
 }
 
-// dirFrom is where a shell in pwd finds dir. On Windows / holds the drives, as in cd / && cat c/notes, but is on none itself.
+// dirFrom is where a shell in pwd finds dir.
 func dirFrom(pwd, dir string) string {
-	if dir = fspath.Native(dir); filepath.IsAbs(dir) || strings.HasPrefix(dir, "/") {
+	if runtime.GOOS != "windows" && filepath.IsAbs(dir) {
 		return dir
 	}
 	return fspath.Join(pwd, dir)

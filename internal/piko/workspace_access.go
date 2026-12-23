@@ -833,17 +833,20 @@ func globWithin(workdir, glob string, roots []string) bool {
 
 // absoluteGlob is glob read from dir, slash-separated from /, where a Windows drive is its first part, as in /C:/Users/*.
 func absoluteGlob(dir, glob string) string {
-	windows := runtime.GOOS == "windows"
-	if windows {
+	onDrive := false
+	if runtime.GOOS == "windows" {
 		// No file name there holds a backslash, so a quoted one separates folders.
 		glob = strings.ReplaceAll(glob, `\\`, "/")
+		_, _, onDrive = fspath.CutDrive(glob)
 	}
-	if _, _, onDrive := fspath.CutDrive(glob); !strings.HasPrefix(glob, "/") && !(windows && onDrive) {
+	if !strings.HasPrefix(glob, "/") && !onDrive {
 		dir = strings.TrimPrefix(filepath.ToSlash(dir), "/")
 		glob = strings.TrimSuffix("/"+pattern.QuoteMeta(dir, 0), "/") + "/" + glob
 	}
-	if drive, rest, ok := fspath.CutDrive(glob); ok && windows {
-		return "/" + drive + rest
+	if runtime.GOOS == "windows" {
+		if drive, rest, ok := fspath.CutDrive(fspath.Climb(glob)); ok {
+			return "/" + drive + rest
+		}
 	}
 	return glob
 }

@@ -57,21 +57,13 @@ func Walk(dir, p string) string {
 	if p = Native(p); filepath.IsAbs(p) {
 		vol := filepath.VolumeName(p)
 		cur, p = vol+string(filepath.Separator), p[len(vol):]
-	} else if q, ok := fromRoot(p); ok && cur == string(filepath.Separator) {
-		return Walk(cur, q)
 	}
 	// missing counts the parts at the end of cur that don't resolve, under which nothing else can.
 	missing := 0
-	parts := strings.Split(filepath.ToSlash(p), "/")
-	for i, part := range parts {
+	for part := range strings.SplitSeq(filepath.ToSlash(p), "/") {
 		switch part {
 		case "", ".":
 		case "..":
-			if filepath.Dir(cur) == cur {
-				if q, ok := fromRoot(strings.Join(parts[i+1:], "/")); ok {
-					return Walk(cur, q)
-				}
-			}
 			cur, missing = filepath.Dir(cur), max(missing-1, 0)
 		default:
 			next := filepath.Join(cur, part)
@@ -108,14 +100,9 @@ func CutDrive(p string) (drive, rest string, ok bool) {
 	}
 	// Two slashes start a server's name, as in //c/share.
 	server := strings.HasPrefix(p, "//") && !strings.HasPrefix(p, "///")
-	var m []string
-	if strings.HasPrefix(p, "/") && !server {
-		if rest, ok := climbed(driveMounts.ReplaceAllString(p, "/")); ok {
-			m = driveSpelling.FindStringSubmatch("/" + rest)
-		}
-	}
-	if m == nil {
-		m = driveSpelling.FindStringSubmatch(p)
+	m := driveSpelling.FindStringSubmatch(p)
+	if m == nil && !server {
+		m = driveSpelling.FindStringSubmatch(Climb(p))
 	}
 	if m == nil || server && m[1] == "" {
 		return "", "", false
@@ -123,23 +110,26 @@ func CutDrive(p string) (drive, rest string, ok bool) {
 	return strings.ToUpper(m[1]+m[2]) + ":", cmp.Or(m[3], "/"), true
 }
 
-// climbed is what follows the last .. that takes a slash-separated absolute path back to /, as c/Users does in /usr/../c/Users.
-func climbed(p string) (after string, ok bool) {
-	depth := 0
-	for rest := p; rest != ""; {
+// Climb is a slash-separated absolute path from its last .. that leads back to bash's /, as /d/x is of /c/Users/../../d/x, reading no links; one that never climbs there is p.
+func Climb(p string) string {
+	if !strings.HasPrefix(p, "/") {
+		return p
+	}
+	climbed, depth := p, 0
+	for rest := driveMounts.ReplaceAllString(p, "/"); rest != ""; {
 		var part string
 		part, rest, _ = strings.Cut(rest, "/")
 		switch part {
 		case "", ".":
 		case "..":
 			if depth = max(depth-1, 0); depth == 0 {
-				after, ok = rest, true
+				climbed = "/" + strings.TrimLeft(rest, "/")
 			}
 		default:
 			depth++
 		}
 	}
-	return after, ok
+	return climbed
 }
 
 // Native is p as this system spells it: on Windows, bash's /c/Users is C:\Users. Elsewhere it is p.
@@ -153,37 +143,39 @@ func Native(p string) string {
 	return p
 }
 
-// fromRoot is p read from bash's / on Windows, when that leads to a drive.
-func fromRoot(p string) (string, bool) {
+// Join is where a shell in dir finds p, cleaned; it doesn't look at the filesystem. On Windows bash's / holds the drives, so ../../d from C:\Users is D:\, where Abs and programs other than the shell stop at C:\. A path on no drive, such as / itself, stays as bash spells it.
+func Join(dir, p string) string {
+	joined := Abs(dir, p)
 	if runtime.GOOS != "windows" {
-		return "", false
+		return joined
 	}
-	q := Native("/" + filepath.ToSlash(p))
-	return q, filepath.IsAbs(q)
+	from, ok := bashPath(p)
+	if !ok {
+		base, ok := bashPath(dir)
+		if !ok || filepath.VolumeName(p) != "" {
+			return joined
+		}
+		from = base + "/" + filepath.ToSlash(p)
+	}
+	return Native(path.Clean(from))
 }
 
-// Join is the relative p read from dir, cleaned; it doesn't look at the filesystem. On Windows a .. above a drive leaves it for bash's /, which holds the drives, so ../../d from C:\Users is D:\, and .. from C:\ is / itself.
-func Join(dir, p string) string {
-	joined := filepath.Join(dir, p)
-	if runtime.GOOS != "windows" {
-		return joined
+// bashPath is an absolute path as bash on Windows spells it, false for a relative one or one on a server or device.
+func bashPath(p string) (string, bool) {
+	p = filepath.ToSlash(p)
+	if strings.HasPrefix(p, "//") && !strings.HasPrefix(p, "///") {
+		return "", false
 	}
-	from := filepath.ToSlash(dir)
-	if drive, rest, ok := CutDrive(from); ok {
-		from = "/" + drive[:1] + rest
-	} else if filepath.VolumeName(dir) != "" {
-		return joined
+	if drive, rest, ok := CutDrive(p); ok {
+		return "/" + drive[:1] + rest, true
 	}
-	if p := Native(path.Join(from, filepath.ToSlash(p))); p == "/" || filepath.IsAbs(p) {
-		return p
-	}
-	return joined
+	return p, strings.HasPrefix(p, "/")
 }
 
 // Abs is p, read from dir when relative, cleaned; it doesn't look at the filesystem.
 func Abs(dir, p string) string {
 	if p = Native(p); !filepath.IsAbs(p) {
-		p = Join(dir, p)
+		p = filepath.Join(dir, p)
 	}
 	return filepath.Clean(p)
 }

@@ -38,6 +38,24 @@ func TestResolveSandboxed(t *testing.T) {
 	}
 }
 
+func TestClimb(t *testing.T) {
+	for p, want := range map[string]string{
+		"/c/Users/../../d/x":       "/d/x",
+		"/C:/Users/../../d/x":      "/d/x",
+		"/mnt/c/Users/../../d/x":   "/d/x",
+		"/c/..//d/../../e/link/..": "/e/link/..",
+		"/c/..":                    "/",
+		"/c/Users/../me":           "/c/Users/../me",
+		"/usr/bin":                 "/usr/bin",
+		"../c/x":                   "../c/x",
+		"":                         "",
+	} {
+		if got := Climb(p); got != want {
+			t.Errorf("Climb(%q) = %q, want %q", p, got, want)
+		}
+	}
+}
+
 func TestCutDrive(t *testing.T) {
 	for p, want := range map[string][2]string{
 		"C:/Users/me":               {"C:", "/Users/me"},
@@ -56,8 +74,6 @@ func TestCutDrive(t *testing.T) {
 		"//./C:/Users/me":           {"C:", "/Users/me"},
 		"/../c/Users/me":            {"C:", "/Users/me"},
 		"/usr/../c/Users/me":        {"C:", "/Users/me"},
-		"/c/../d/x":                 {"D:", "/x"},
-		"/mnt/c/Users/../../d/x":    {"D:", "/x"},
 		// A .. after the drive stays, for Walk to follow through links.
 		"/c/link/../me":        {"C:", "/link/../me"},
 		"/usr/../c/link/../me": {"C:", "/link/../me"},

@@ -32,8 +32,8 @@ func TestWindowsBashPathsNameUserSettings(t *testing.T) {
 	dir, config := bashPath(filepath.Dir(codeFile)), bashPath(filepath.Join(home, ".config"))
 	onDrive := strings.TrimPrefix(file, "/")
 	up := strings.Repeat("../", strings.Count(ws, `\`)+1)
-	// newFile is one no glob matches yet, so only the glob's own text names the folder.
-	anyFolder, newFile := "/*/code.json", "/"+filepath.Base(filepath.Dir(codeFile))[:1]+"*/new.json"
+	// Nothing matches newFile, so only the glob's own text names the folder.
+	anyFolder, newFile := "/*/code.json", "/"+filepath.Base(filepath.Dir(codeFile))[:1]+"*/new*.json"
 	for _, command := range []string{
 		"echo x > " + file,
 		"echo x > /" + strings.ToUpper(onDrive[:1]) + onDrive[1:],
@@ -56,6 +56,9 @@ func TestWindowsBashPathsNameUserSettings(t *testing.T) {
 		"cd / && touch " + strings.TrimPrefix(config, "/") + newFile,
 		"cd " + bashPath(home) + " && touch .config" + newFile,
 		"touch ~/.config" + newFile,
+		"touch " + up + strings.TrimPrefix(config, "/") + newFile,
+		`: "/c/{1..5000}"*; echo x > ` + file,
+		"echo x > /c/Users/.." + strings.Repeat("/..", 2) + file,
 		"echo x > " + up + onDrive,
 		"cd " + up + " && echo x > " + onDrive,
 		"CDPATH=.; cd / && echo x > " + onDrive,
@@ -79,6 +82,10 @@ func TestWindowsBashPathsNameUserSettings(t *testing.T) {
 	engine := permissions.NewEngine(permissions.ModeBypass, nil)
 	engine.SetRemoteCeiling(permissions.ModeBypass)
 	engine.SetRemoteTurn(true)
+	raw, _ := json.Marshal(bashArgs{Command: "echo x > " + onDrive[2:], Workdir: up})
+	if out, err := (&BashTool{workspace: ws, engine: engine}).Execute(t.Context(), raw); err != nil || !strings.Contains(out, remoteSettingsRefusal) {
+		t.Errorf("run from %s: out %.120q, err %v; want it refused", up, out, err)
+	}
 	write := &WriteFileTool{workspace: ws, access: testAccess(engine, func(context.Context, string, string, string) ConfirmResult { return ConfirmResult{Allowed: true} })}
 	if out, err := write.Execute(t.Context(), outsideWriteArgs(t, file, "x")); err != nil || !strings.Contains(out, remoteSettingsRefusal) {
 		t.Errorf("WriteFile %s: out %.120q, err %v; want it refused", file, out, err)
