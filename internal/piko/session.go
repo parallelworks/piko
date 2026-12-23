@@ -92,6 +92,8 @@ type Session struct {
 	// while it is active or paused; an achieved or cleared one is history.
 	Goal  *SessionGoal  `json:"goal,omitempty"`
 	Crons []SessionCron `json:"crons,omitempty"`
+	// Context is how full the context was, whose window only a loaded session knows.
+	Context SessionContext `json:"context,omitzero"`
 	// unknown is what the header holds that this binary has no field for, such as another backend's; every save keeps it.
 	unknown map[string]json.RawMessage
 }
@@ -110,6 +112,21 @@ func (s *Session) UnmarshalJSON(data []byte) error {
 
 func (s Session) MarshalJSON() ([]byte, error) {
 	return jsonkeep.Marshal(sessionFields(s), s.unknown)
+}
+
+// SessionContext is the context as of the header updated At. An older binary carries it along
+// unchanged while its turns move UpdatedAt, which is how a stale one is told.
+type SessionContext struct {
+	serverapi.ContextUsage
+	At time.Time `json:"at"`
+}
+
+// contextUsage is the saved context, zero when the session has run since without recording it.
+func (s *Session) contextUsage() serverapi.ContextUsage {
+	if !s.Context.At.Equal(s.UpdatedAt) {
+		return serverapi.ContextUsage{}
+	}
+	return s.Context.ContextUsage
 }
 
 // SessionGoal preserves a goal's condition, state and permission origin across runs.

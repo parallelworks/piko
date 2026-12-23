@@ -6243,7 +6243,7 @@ func (a *Agent) saveHeaderPreservingUpdatedAtLocked() error {
 	}
 	header := a.sessionHeaderLocked()
 	if !prev.IsZero() {
-		header.UpdatedAt = prev
+		header.UpdatedAt, header.Context.At = prev, prev
 	}
 	if err := SaveSession(header); err != nil {
 		return err
@@ -6287,6 +6287,9 @@ func (a *Agent) sessionHeaderLocked() *Session {
 		a.session.CreatedAt = time.Now()
 	}
 	a.session.UpdatedAt = time.Now()
+	if a.usage != nil {
+		a.session.Context = SessionContext{ContextUsage: a.contextUsage(a.usage.Report()), At: a.session.UpdatedAt}
+	}
 	return a.session
 }
 

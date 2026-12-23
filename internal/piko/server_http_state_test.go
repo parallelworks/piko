@@ -212,10 +212,39 @@ func TestSessionDetailCarriesTheContext(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, want, detail.Context, "unloaded")
 
+	next := newAppServer(t.Context(), s.client, "next")
+	detail, err = next.sessionDetail(id)
+	require.NoError(t, err)
+	assert.Equal(t, want, detail.Context, "unloaded before the daemon was replaced")
+
+	// A binary that predates the field keeps it as it was while its own turns move the session on.
+	header, err := lastSessionHeader(id)
+	require.NoError(t, err)
+	header.UpdatedAt = time.Now()
+	require.NoError(t, SaveSession(header))
+	detail, err = next.sessionDetail(id)
+	require.NoError(t, err)
+	assert.Zero(t, detail.Context, "run by an older binary since it was unloaded")
+
 	require.NoError(t, SaveSession(&Session{Id: id, Model: "o:p/m", Workspace: detail.Workspace, CreatedAt: detail.CreatedAt, UpdatedAt: time.Now()}))
 	detail, err = s.sessionDetail(id)
 	require.NoError(t, err)
 	assert.Zero(t, detail.Context, "run by another process since it was unloaded")
+}
+
+// A daemon that dies, as in a reboot, unloads nothing, so its successor has only what the last turn saved.
+func TestSessionDetailCarriesTheContextAfterTheDaemonDies(t *testing.T) {
+	ls := newSettingsTestSession(t)
+	setContextWindow(ls.agent, 200_000)
+	ls.agent.usage.SetContextLimit(200_000, false)
+	ls.agent.usage.SetLiveContext(90_000, false)
+	require.NoError(t, AppendMessageAs(ls.id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, ""))
+	require.NoError(t, ls.agent.saveHeader())
+
+	next := newAppServer(t.Context(), ls.server.client, "next")
+	detail, err := next.sessionDetail(ls.id)
+	require.NoError(t, err)
+	assert.Equal(t, serverapi.ContextUsage{Tokens: 90_000, Limit: 200_000, CompactAt: 160_000}, detail.Context)
 }
 
 func TestHeldTurnSettingsApplyBeforeTheNextTurnRuns(t *testing.T) {

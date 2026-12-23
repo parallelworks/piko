@@ -1571,9 +1571,7 @@ func (s *appServer) sessionReadAll(id string, withHistory bool) (*serverapi.Sess
 		detail.WorkspaceUntrusted = ls.untrustedDefs
 		return detail, unread, nil
 	}
-	if prev, ok := s.peekUnload(id); ok && !summary.UpdatedAt.After(prev.at) {
-		detail.Context = prev.context
-	}
+	detail.Context = saved.context
 	if withHistory {
 		detail.History = wireHistory(saved.history)
 	}
@@ -1600,7 +1598,7 @@ func (s *appServer) readSavedTranscript(id string, withHistory bool) (savedTrans
 	if err != nil {
 		return savedTranscript{}, err
 	}
-	read := savedTranscript{claudeAccount: session.ClaudeAccount}
+	read := savedTranscript{claudeAccount: session.ClaudeAccount, context: session.contextUsage()}
 	read.summary, _ = summarizeEntries(session, entries, hasContent)
 	if withHistory {
 		read.history = append(compactedHistory(compacted.spans, session.decisions), messagesToHistory(entriesToTranscriptMessages(entries[compacted.skip:]), session.decisions)...)
