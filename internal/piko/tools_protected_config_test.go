@@ -1208,6 +1208,14 @@ func TestConfigGuardReadsCommandStructure(t *testing.T) {
 		"pushd sub; cd ..; echo x > .mcp.json": true,
 		"cd sub && make":                       false,
 		"cd - && echo x > notes.txt":           true,
+		// A subshell leaves the directory where it was, and what runs in it is read where it moved.
+		"(cd sub); echo x > $PWD/.mcp.json":               true,
+		"(cd sub); echo x > $PWD/notes.txt":               false,
+		"(cd sub; sh -c 'echo x > $PWD/../.mcp.json')":    true,
+		"(cd sub; sh -c 'echo x > $PWD/../notes.txt')":    false,
+		"(cd sub && make); echo x > notes.txt":            false,
+		"echo x > .mcp.json & wait":                       true,
+		"dir=$(cd sub && pwd); echo x > \"$dir/out.txt\"": false,
 		// Arrays are tracked; which element a[i]= sets is not.
 		"a=(.mcp .json); echo x > ${a[0]}${a[1]}":   true,
 		`files=(a.go b.go); gofmt -l "${files[@]}"`: false,
@@ -1218,6 +1226,50 @@ func TestConfigGuardReadsCommandStructure(t *testing.T) {
 	} {
 		if got := namesProtectedConfig(command, ws, ws, nil) != ""; got != want {
 			t.Errorf("namesProtectedConfig(%q) names config = %v, want %v", command, got, want)
+		}
+	}
+}
+
+// A script run inside a subshell that moved names what it does there, whatever cap leaves that call of it unread.
+func TestConfigGuardsReadScriptsWhereASubshellMoved(t *testing.T) {
+	setTestHome(t)
+	ws := t.TempDir()
+	asks := permissions.NewEngine(permissions.ModeAcceptEdits, nil)
+	asks.SetRules([]permissions.Rule{askRule("EditFile(.agents/settings.json)")})
+	for _, guard := range []struct {
+		name, dir, script string
+		answers           func(command string) bool
+	}{
+		{"namesProtectedConfig", "sub", "rm $OLDPWD/.mcp.json", func(c string) bool { return namesProtectedConfig(c, ws, ws, nil) == protectedConfigReason }},
+		{"namesRuleFile", "sub", "rm $OLDPWD/.agents/settings.json", func(c string) bool { return namesRuleFile(shellscan.Read(c, ws, nil), ws, ws) }},
+		{"changesUserSettings", "~", "rm $PWD/.config/pw/code.json", func(c string) bool {
+			return changesUserSettings(permissions.ValidateBashCommandInDir(c, permissions.ModeAcceptEdits, ws, ws), c, ws, ws, nil)
+		}},
+		{"shellPathAsk", "sub", "cd ../.agents; rm settings.json", func(c string) bool { return shellPathAsk(asks, c, nil, ws, ws) != "" }},
+	} {
+		call := "bash -c '" + guard.script + "'; "
+		split := `env -S "bash -c '` + strings.ReplaceAll(guard.script, "$", `\$`) + `'"; `
+		moved := "(cd " + guard.dir + "; " + call + "); "
+		// spent has scripts whose readings where they run expand to more than piko reads, all together.
+		var places, spent, scripts strings.Builder
+		spent.WriteString("x=" + strings.Repeat("a", 4096) + "; s=': " + strings.Repeat(strings.Repeat("$x", 64)+" ", 5) + "'; ")
+		for i := range 4 {
+			fmt.Fprintf(&places, "A%d=1 %s", i, call)
+			fmt.Fprintf(&spent, `B%d=1 sh -c "$s"; `, i)
+		}
+		for i := range 16 {
+			fmt.Fprintf(&scripts, "env -S 'true %d'; ", i)
+		}
+		for limit, command := range map[string]string{
+			"none":                        moved,
+			"none, then where it was":     moved + call,
+			"places one script is read":   places.String() + moved,
+			"what the readings expand to": spent.String() + moved + call,
+			"scripts":                     call + scripts.String() + "(cd " + guard.dir + "; " + split + ")",
+		} {
+			if !guard.answers(command) {
+				t.Errorf("%s misses %q at the cap on %s", guard.name, guard.script, limit)
+			}
 		}
 	}
 }

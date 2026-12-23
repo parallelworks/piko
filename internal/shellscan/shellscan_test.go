@@ -270,6 +270,9 @@ func TestReadContextsAreBounded(t *testing.T) {
 		// One context runs past the budget all of them share, so the rest add little: reading them all allocates 2 to 4 times what one does, against about 60 times when each is read against a budget of its own.
 		boundAllocated(t, c.name, 15, 512<<20, func() { Read(c.one, wd, nil) }, func() { Read(c.all, wd, nil) })
 	}
+	// A command is read once more after subshells that moved, however many.
+	all := short(15, maxSourceContexts)
+	boundAllocated(t, "a 9 KB command after 50 subshells that moved", 3, 512<<20, func() { Read(all, wd, nil) }, func() { Read(strings.Repeat("(cd a; (cd b)); ", 25)+all, wd, nil) })
 }
 
 // A repository's config is read once for all the git calls that find it, and a path git is pointed at is followed through links one part at a time, from the real path the parts before it led to.
