@@ -1427,3 +1427,105 @@ func TestSecurityReviewGrantDoesNotLetGitWriteAFile(t *testing.T) {
 		}
 	}
 }
+
+func skillShellCommands(t *testing.T, skill Skill, placeholders ...string) []string {
+	t.Helper()
+	var commands []string
+	inBlock := false
+	for line := range strings.Lines(skill.Body) {
+		line = strings.TrimSpace(line)
+		switch {
+		case line == "```sh":
+			inBlock = true
+		case line == "```":
+			inBlock = false
+		case inBlock:
+			command := strings.NewReplacer(placeholders...).Replace(line)
+			if strings.ContainsAny(command, "<>") {
+				t.Fatalf("/%s has a command with an unknown placeholder: %q", skill.Name, command)
+			}
+			commands = append(commands, command)
+		}
+	}
+	return commands
+}
+
+func pullRequestPlaceholders(head string) []string {
+	return []string{
+		"<n>", "7", "<baseRefName>", "canary", "<headRefOid>", head, "<commit>", head, "<name>", "fixes-7",
+		"<path>", "handler.go", "<pattern>", "package",
+	}
+}
+
+func TestReviewSkillsReachAPullRequestThatIsNotCheckedOut(t *testing.T) {
+	setTestHome(t)
+	for _, name := range []string{"code-review", "security-review"} {
+		t.Run(name, func(t *testing.T) {
+			origin := t.TempDir()
+			gitInit(t, origin)
+			runGit(t, origin, "branch", "-M", "canary")
+			ws := filepath.Join(t.TempDir(), "clone")
+			runGit(t, origin, "clone", "-q", origin, ws)
+			before := runGit(t, ws, "rev-parse", "HEAD")
+
+			runGit(t, origin, "checkout", "-q", "--detach")
+			writeTestFile(t, filepath.Join(origin, "handler.go"), "package main\n")
+			hook := filepath.Join(origin, ".husky", "post-index-change")
+			writeTestFile(t, hook, "#!/bin/sh\ntouch hook-ran\n")
+			if err := os.Chmod(hook, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			runGit(t, origin, "add", "handler.go", ".husky")
+			head := commitEmpty(t, origin, "add the handler")
+			runGit(t, ws, "config", "core.hooksPath", ".husky")
+			runGit(t, origin, "update-ref", "refs/pull/7/head", head)
+			runGit(t, origin, "checkout", "-q", "canary")
+			commitEmpty(t, origin, "canary moves on")
+
+			var output strings.Builder
+			for _, command := range skillShellCommands(t, loadSkills(ws)[name], pullRequestPlaceholders(head)...) {
+				if args, ok := strings.CutPrefix(command, "git "); ok {
+					output.WriteString(runGit(t, ws, strings.Fields(strings.ReplaceAll(args, "'", ""))...))
+				}
+			}
+
+			if name == "security-review" && !strings.Contains(output.String(), "+package main") {
+				t.Errorf("the skill's commands did not show the pull request's change:\n%s", output.String())
+			}
+			fixes := filepath.Join(ws, ".agents", "worktrees", "fixes-7")
+			if got := runGit(t, fixes, "rev-parse", "HEAD"); got != head {
+				t.Errorf("the worktree for fixes is at %s, want the pull request's head %s", got, head)
+			}
+			if _, err := os.Stat(filepath.Join(fixes, "hook-ran")); err == nil {
+				t.Error("making the worktree ran a hook the pull request added")
+			}
+			if got := runGit(t, ws, "rev-parse", "HEAD"); got != before {
+				t.Errorf("the user's checkout moved to %s", got)
+			}
+			if _, err := os.Stat(filepath.Join(ws, "handler.go")); err == nil {
+				t.Error("the pull request's file landed in the user's checkout")
+			}
+		})
+	}
+}
+
+func TestSecurityReviewReadsAPullRequestWithoutAsking(t *testing.T) {
+	setTestHome(t)
+	ws := t.TempDir()
+	gitInit(t, ws)
+	commands := skillShellCommands(t, loadSkills(ws)["security-review"], pullRequestPlaceholders("0123abc")...)
+	engine := permissions.NewEngine(permissions.ModeReadOnly, nil)
+	var reads int
+	for _, command := range commands {
+		if strings.HasPrefix(command, "git fetch ") || strings.Contains(command, " worktree add ") {
+			continue
+		}
+		reads++
+		if d := engine.Decide("Bash", bashInput(command)); !d.Allow || d.NeedsConfirm {
+			t.Errorf("%q needs approval: %+v", command, d)
+		}
+	}
+	if reads == 0 {
+		t.Error("the skill has no commands that read a pull request")
+	}
+}
