@@ -40,6 +40,8 @@ async function send(open: Open, text: string) {
 }
 
 describe('usePwCodeSubagent', () => {
+  afterEach(() => vi.useRealTimers())
+
   it('shows the task it was given, and offers to message it by name', async () => {
     const open = await shown(hostApi())
     expect(view(open).messages.map(m => m.content)).toEqual(['Map the routes'])
@@ -306,9 +308,11 @@ describe('usePwCodeSubagent', () => {
     const open = await shown(host)
     expect(await send(open, text)).toBe(true)
     await act(() => view(open).sendNow.send())
+    vi.useFakeTimers()
     host.state.subagent = { ...host.state.subagent, lastSeq: 8 }
     frames({ seq: 7, type: 'replay_truncated' })
-    await waitFor(() => expect(view(open).transcript?.cursor).toBe(8))
+    await act(() => vi.advanceTimersByTimeAsync(100))
+    expect(view(open).transcript?.cursor).toBe(8)
     expect(view(open).sendNow.sending).toBe(true)
     host.state.subagent = {
       ...host.state.subagent,
@@ -316,7 +320,9 @@ describe('usePwCodeSubagent', () => {
       lastSeq: 11,
     }
     frames({ seq: 10, type: 'replay_truncated' })
-    await waitFor(() => expect(view(open).transcript?.cursor).toBe(11))
+    // The subagent is read at most once a second.
+    await act(() => vi.advanceTimersByTimeAsync(1000))
+    expect(view(open).transcript?.cursor).toBe(11)
     expect(view(open).sendNow.sending).toBe(false)
     expect(view(open).transcript?.steered).toEqual([])
     expect(view(open).messages.map(m => m.content)).toEqual([text, text])
