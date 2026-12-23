@@ -3037,6 +3037,7 @@ func (ls *liveSession) awaitApproval(ctx context.Context, req serverapi.Approval
 	req.CreatedAt = time.Now()
 	if ls.agent != nil {
 		req.ReplyId = ls.agent.frameReply()
+		defer ls.agent.workClock().beginApproval(req.SubagentId)()
 	}
 	pending := &pendingApproval{
 		req:         req,

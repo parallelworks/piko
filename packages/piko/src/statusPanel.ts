@@ -12,6 +12,7 @@ import { useFormatter } from 'use-intl'
 import type { Schemas } from './apiClient'
 import type { PwCodeApi } from './createPwCodeApi'
 import { usePwCodeTranslations } from './messages'
+import { turnDuration } from './notices'
 import type { PwCodePanelTab } from './panels'
 import { isoMillis } from './session'
 import {
@@ -57,7 +58,7 @@ export interface PwCodeStatusItem {
 }
 
 export interface PwCodeStatusSection {
-  id: 'session' | 'model' | 'activity' | 'cost' | 'claude' | 'provider'
+  id: 'session' | 'model' | 'activity' | 'cost' | 'time' | 'claude' | 'provider'
   title: string
   items: PwCodeStatusItem[]
   /** Under the list, such as why its totals are partial. */
@@ -384,6 +385,52 @@ function costSection(u: SessionUsage, w: Words): PwCodeStatusSection {
   }
 }
 
+function timeSection(
+  {
+    aiMs,
+    toolsMs,
+    waitingMs,
+    slowestTools,
+    incomplete,
+  }: Schemas['SessionTime'],
+  w: Words
+): PwCodeStatusSection {
+  const { t, format } = w
+  const total = aiMs + toolsMs + waitingMs
+  const share = (name: string, ms: number) =>
+    fact(
+      w,
+      name,
+      t('statusPanel.timeShare', {
+        duration: turnDuration(t, ms),
+        share: format.number(ms / total, { style: 'percent' }),
+      })
+    )
+  const slowest = (slowestTools ?? []).map(tool =>
+    t('statusPanel.toolTime', {
+      name: sanitizeLabel(tool.name),
+      duration: turnDuration(t, tool.durationMs),
+      calls: tool.calls,
+    })
+  )
+  return {
+    id: 'time',
+    title: t('statusPanel.section', { section: 'time' }),
+    items:
+      total > 0
+        ? present([
+            share('ai', aiMs),
+            share('toolTime', toolsMs),
+            share('waiting', waitingMs),
+            slowest.length > 0
+              ? fact(w, 'slowestTools', slowest.join(' · '))
+              : null,
+          ])
+        : [],
+    notes: incomplete ? [t('statusPanel.timeIncomplete')] : [],
+  }
+}
+
 /** A provider's limits as status rows. */
 function limitRows(
   limits: Schemas['UsageLimit'][],
@@ -440,7 +487,10 @@ function blockOf(a: Answer, w: Words): PwCodeStatusBlock {
         activitySection(answer.status, w),
       ]
     : answer.cost
-      ? [costSection(answer.cost, w)]
+      ? [
+          costSection(answer.cost, w),
+          ...(answer.cost.time ? [timeSection(answer.cost.time, w)] : []),
+        ]
       : answer.usage
         ? [usageSection(answer.usage, w)]
         : null

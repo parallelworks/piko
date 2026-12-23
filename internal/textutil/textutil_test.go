@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestTruncateUTF8(t *testing.T) {
@@ -19,5 +20,22 @@ func TestTruncateUTF8(t *testing.T) {
 	data := append([]byte("ab\xffcd"), bytes.Repeat([]byte("x"), 100)...)
 	if got := TruncateUTF8(data, 50); len(got) < 40 {
 		t.Errorf("early invalid byte must not truncate to %d bytes", len(got))
+	}
+}
+
+func TestFormatDuration(t *testing.T) {
+	tests := []struct {
+		in   time.Duration
+		want string
+	}{
+		{400 * time.Millisecond, "0s"},
+		{42 * time.Second, "42s"},
+		{179 * time.Second, "2m 59s"},
+		{time.Hour + 4*time.Minute + 30*time.Second, "1h 4m"},
+	}
+	for _, tt := range tests {
+		if got := FormatDuration(tt.in); got != tt.want {
+			t.Errorf("FormatDuration(%v) = %q, want %q", tt.in, got, tt.want)
+		}
 	}
 }

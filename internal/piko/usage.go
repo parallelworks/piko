@@ -7,7 +7,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
+	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
@@ -314,7 +316,46 @@ func usageSummary(r serverapi.SessionUsage) string {
 	if r.Cost > 0 {
 		fmt.Fprintf(&b, "  Estimated cost: $%.4f\n", r.Cost)
 	}
+	if r.Time != nil {
+		writeTimeSummary(&b, *r.Time)
+	}
 	return b.String()
+}
+
+func writeTimeSummary(b *strings.Builder, t serverapi.SessionTime) {
+	b.WriteString("Time:\n")
+	if t.Incomplete {
+		b.WriteString("  Part of this session was not timed; totals cover recorded time only.\n")
+	}
+	total := t.AiMs + t.ToolsMs + t.WaitingMs
+	if total == 0 {
+		return
+	}
+	for _, row := range []struct {
+		label string
+		ms    int64
+	}{{"AI", t.AiMs}, {"Tools", t.ToolsMs}, {"Waiting for you", t.WaitingMs}} {
+		fmt.Fprintf(b, "  %s: %s (%.0f%%)\n", row.label, textutil.FormatDuration(time.Duration(row.ms)*time.Millisecond), 100*float64(row.ms)/float64(total))
+	}
+	if len(t.SlowestTools) == 0 {
+		return
+	}
+	b.WriteString("  Slowest tools:\n")
+	for _, tool := range t.SlowestTools {
+		calls := "calls"
+		if tool.Calls == 1 {
+			calls = "call"
+		}
+		fmt.Fprintf(b, "    %s: %s (%d %s)\n", tool.Name, textutil.FormatDuration(time.Duration(tool.DurationMs)*time.Millisecond), tool.Calls, calls)
+	}
+}
+
+func (a *Agent) usageReport() serverapi.SessionUsage {
+	report := a.usage.Report()
+	if a.parentRoot == nil {
+		report.Time = a.sessionClock.report()
+	}
+	return report
 }
 
 // tokensLine is the cumulative count for /status: input, its cached share,

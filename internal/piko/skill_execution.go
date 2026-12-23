@@ -192,6 +192,8 @@ func (a *Agent) runStagedFork(ctx context.Context, prompt string) (string, bool)
 	if args, ok = strings.CutSuffix(args, forkedSkillClose); !ok {
 		return "", false
 	}
+	ctx, end := a.timeAsTools(ctx)
+	defer end()
 	out, err := a.runForkedSkill(ctx, staged.skill, args, staged.fromUser)
 	return forkedSkillTurnPrompt(staged.skill.Name, out, err), true
 }

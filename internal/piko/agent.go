@@ -88,12 +88,13 @@ type Agent struct {
 	// stagedFork is a forked skill a prompt invoked, held for that prompt's turn.
 	stagedFork atomic.Pointer[stagedForkedSkill]
 	// remoteLink is the hosting daemon's platform tunnel; nil outside a daemon.
-	remoteLink  *agentdTunnel
-	usage       *UsageTracker
-	usageParent *usageRecorder
-	currentWork atomic.Pointer[turnWork]
-	sessionId   string
-	checkpoints *checkpointStore
+	remoteLink   *agentdTunnel
+	usage        *UsageTracker
+	usageParent  *usageRecorder
+	sessionClock workClock
+	currentWork  atomic.Pointer[turnWork]
+	sessionId    string
+	checkpoints  *checkpointStore
 	// headerMu guards the session header: turns write it from the turn goroutine
 	// while /goal changes it from the UI and its checker.
 	headerMu sync.Mutex
@@ -503,6 +504,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		claudeModels:           cmp.Or(cfg.ClaudeModels, &claudeModelCache{}),
 		claudeUsage:            cfg.ClaudeUsage,
 		usage:                  &UsageTracker{sessionID: cfg.SessionId},
+		sessionClock:           workClock{sessionID: cfg.SessionId},
 		sessionId:              cfg.SessionId,
 		checkpoints:            newCheckpointStore(cfg.SessionId, cfg.Workspace),
 		compactAt:              cfg.CompactAt,
@@ -2566,7 +2568,8 @@ const switchedModelReminder = "PW switched models while the turn waited. Continu
 // pastes locates the saved pastes expanded into userPrompt, so the transcript
 // can show the message as typed.
 func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRecord, emit turnEmitter, images []ImageAttachment) (string, error) {
-	ctx, _ = a.withTurnWork(ctx)
+	defer a.workClock().beginTurn(a.taskId)(ctx)
+	ctx, _ = a.withTurnWork(withWorkCall(ctx, nil))
 	if a.parentRoot != nil {
 		// A handoff flag set as an earlier wait ended on its own would end this turn's first wait.
 		a.limitWaitHandoff.Store(false)
@@ -3220,7 +3223,9 @@ func (a *Agent) executeToolCall(ctx context.Context, tc parallelworks.ToolCall) 
 	if a.ToolsEffectivelyDisabled() {
 		return toolCallOutcome{text: "Error: tools are disabled in this session", isError: true}
 	}
-	toolResult, err := a.currentTools().Execute(ctx, tc)
+	call, end := a.workClock().beginCall(a.taskId, tc.Function.Name)
+	defer end()
+	toolResult, err := a.currentTools().Execute(withWorkCall(ctx, call), tc)
 	if err != nil {
 		return toolCallOutcome{text: fmt.Sprintf("Error: %s", err.Error()), isError: true}
 	}
@@ -3572,6 +3577,7 @@ func (a *Agent) CompactConversation(ctx context.Context, args string) (string, b
 		return "This agent is still working; wait for its turn to finish before compacting.", false, nil
 	}
 	defer release()
+	defer a.workClock().beginTurn(a.taskId)(ctx)
 
 	summary, compacted, err := a.compactConversation(ctx, "manual", strings.TrimSpace(args))
 	if err != nil {
@@ -6444,6 +6450,8 @@ func (a *Agent) resumeLoadedSession(ctx context.Context, session *Session, messa
 	// baseline is a snapshot of these counters.
 	a.usage.resetForSession(session.Id)
 	a.usage.restoreUsage(session, true)
+	a.sessionClock.reset(session.Id)
+	a.sessionClock.restore(session)
 	a.setClaudeAccount(session.ClaudeAccount)
 	if session.Model != "" {
 		a.SetModel(session.Model)

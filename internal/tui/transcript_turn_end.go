@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/serverapi"
 )
 
@@ -67,7 +68,7 @@ func noteRunningShells(items []transcriptItem, shells, monitors int) {
 }
 
 func (t *turnEndItem) render(width int) []string {
-	text := t.verb + " for " + formatAgentDuration(t.duration) + " · done " + t.done
+	text := t.verb + " for " + textutil.FormatDuration(t.duration) + " · done " + t.done
 	if t.shells > 0 {
 		text += " · " + backgroundTasks(t.shells, t.monitors) + " still running"
 	}

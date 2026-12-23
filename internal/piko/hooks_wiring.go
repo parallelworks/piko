@@ -253,6 +253,8 @@ func (a *Agent) Hooks() *hooks.Engine { return a.hooks }
 // A nil engine yields a pass-through outcome. A dispatch error means the
 // event's guards didn't run, so it is queued as a notice rather than dropped.
 func (a *Agent) dispatchHook(ctx context.Context, ev hooks.Event, in hooks.Input) hooks.Outcome {
+	ctx, end := a.timeAsTools(ctx)
+	defer end()
 	out, err := a.hooks.Dispatch(ctx, ev, in)
 	if err != nil {
 		a.queueHookNotices("hook error: " + string(ev) + " dispatch failed: " + err.Error())

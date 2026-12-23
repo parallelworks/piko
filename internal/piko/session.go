@@ -30,6 +30,7 @@ import (
 type Session struct {
 	UsageVersion int            `json:"usage_version,omitempty"`
 	usageRecords []SessionUsage `json:"-"`
+	workTime     *SessionWorkTime
 	// decisions and instructions are what the file's decision and instructions lines recorded.
 	decisions    map[string]serverapi.ToolDecision
 	instructions map[string]string
@@ -121,7 +122,8 @@ type SessionGoal struct {
 // SessionMessage is a single message entry in the session JSONL file.
 type SessionMessage struct {
 	Usage           *SessionUsage              `json:"usage,omitempty"`
-	Type            string                     `json:"type"` // "session", "message", "compaction", "skill_activation", "retained_context", "decision", "instructions", "repository_baseline", "usage", "turn", "recap"
+	WorkTime        *SessionWorkTime           `json:"workTime,omitempty"`
+	Type            string                     `json:"type"` // "session", "message", "compaction", "skill_activation", "retained_context", "decision", "instructions", "repository_baseline", "usage", "work_time", "turn", "recap"
 	Session         *Session                   `json:"session,omitempty"`
 	Message         *parallelworks.ChatMessage `json:"message,omitempty"`
 	Compaction      *SessionCompaction         `json:"compaction,omitempty"`
@@ -1021,6 +1023,7 @@ func readSessionEntriesAsOf(sessionId string, compacted *compactionLog, asOf tim
 	}
 
 	session.usageRecords = p.usageRecords
+	session.workTime = p.workTime
 	session.decisions, session.instructions, session.repositoryBaseline = p.decisions, p.instructions, p.repositoryBaseline
 	session.displayHistory = displayHistoryFromEntries(p.messages)
 	return session, p.messages, activations, p.hasContent, nil
@@ -1033,6 +1036,7 @@ type sessionParse struct {
 	compacted          *compactionLog
 	session            *Session
 	usageRecords       []SessionUsage
+	workTime           *SessionWorkTime
 	seenUsage          map[string]bool
 	messages           []SessionMessage
 	activations        []SessionSkillActivation
@@ -1118,6 +1122,13 @@ func (p *sessionParse) add(line []byte) {
 			p.seenUsage[entry.Usage.RequestID] = true
 			p.usageRecords = append(p.usageRecords, *entry.Usage)
 			p.hasContent = true
+			if p.workTime != nil && entry.Usage.Purpose == "conversation" {
+				p.workTime.Incomplete = true
+			}
+		}
+	case "work_time":
+		if entry.WorkTime != nil && entry.WorkTime.SessionID == p.sessionId {
+			p.workTime = entry.WorkTime
 		}
 	case "session":
 		p.session = entry.Session

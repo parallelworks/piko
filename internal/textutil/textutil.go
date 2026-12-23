@@ -2,7 +2,11 @@
 // subpackages.
 package textutil
 
-import "unicode/utf8"
+import (
+	"fmt"
+	"time"
+	"unicode/utf8"
+)
 
 // TruncateUTF8 truncates b to at most n bytes, dropping at most one trailing
 // rune cut in half by the boundary. Invalid bytes elsewhere in the data were
@@ -46,4 +50,17 @@ func Clip(s string, max int) string {
 		return string(r[:max])
 	}
 	return string(r[:max-3]) + "..."
+}
+
+// FormatDuration renders 42s, 2m 59s or 1h 4m.
+func FormatDuration(d time.Duration) string {
+	d = d.Round(time.Second)
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	case d < time.Hour:
+		return fmt.Sprintf("%dm %ds", int(d.Minutes()), int(d.Seconds())%60)
+	default:
+		return fmt.Sprintf("%dh %dm", int(d.Hours()), int(d.Minutes())%60)
+	}
 }

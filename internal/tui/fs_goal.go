@@ -8,6 +8,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/parallelworks/piko/internal/textutil"
 )
 
 type goalCommandResultMsg struct {
@@ -86,7 +87,7 @@ func (g *goalProgressItem) line() string {
 	if g.msg.Waited > 0 {
 		// Whole minutes, as the web draws it: check-ins come on the minute, so seconds would only ever read 0s.
 		waited := g.msg.Waited.Truncate(time.Minute)
-		label := formatAgentDuration(waited)
+		label := textutil.FormatDuration(waited)
 		if waited < time.Hour {
 			label = strconv.Itoa(int(waited.Minutes())) + "m"
 		}

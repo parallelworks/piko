@@ -3790,6 +3790,16 @@ export interface components {
             usageStatusLine?: string;
             worktree?: string;
         };
+        SessionTime: {
+            /** Format: int64 */
+            aiMs: number;
+            incomplete?: boolean;
+            slowestTools?: components["schemas"]["ToolTime"][];
+            /** Format: int64 */
+            toolsMs: number;
+            /** Format: int64 */
+            waitingMs: number;
+        };
         SessionUsage: {
             /** Format: int64 */
             cachedTokens?: number;
@@ -3807,6 +3817,7 @@ export interface components {
             inputTokens: number;
             /** Format: int64 */
             outputTokens: number;
+            time?: components["schemas"]["SessionTime"];
             /** Format: int64 */
             turns: number;
         };
@@ -4062,6 +4073,13 @@ export interface components {
             /** @enum {string} */
             userAuthorization?: "" | "unknown" | "low" | "medium" | "high";
             username?: string;
+        };
+        ToolTime: {
+            /** Format: int64 */
+            calls: number;
+            /** Format: int64 */
+            durationMs: number;
+            name: string;
         };
         TurnEnd: {
             /** Format: int64 */
