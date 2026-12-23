@@ -43,7 +43,7 @@ piko
 
 `pw upgrade` adds `piko` beside `pw`. piko runs commands with `bash`, so install
 [Git for Windows](https://gitforwindows.org) and put its `bin` directory, usually
-`C:\Program Files\Git\bin`, on your `PATH`.
+`C:\Program Files\Git\bin`, on your system `PATH` ahead of `C:\Windows\System32`, where `bash` is WSL's.
 
 Or, with Go 1.27.5 or newer, install the standalone command:
 
