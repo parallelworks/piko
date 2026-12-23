@@ -48,7 +48,8 @@ func TestAMessageSentAgainIsTakenOnce(t *testing.T) {
 	require.Len(t, getJSON[serverapi.SessionDetail](t, session).Queued, 1)
 
 	require.NotEqual(t, first.TurnId, send("two").TurnId, "the same words sent on purpose are another message")
-	require.NotEqual(t, send("").TurnId, send("").TurnId, "a client that names no send repeats none")
+	unnamed := send("")
+	require.NotEqual(t, unnamed.TurnId, send("").TurnId, "a client that names no send repeats none")
 	require.Len(t, getJSON[serverapi.SessionDetail](t, session).Queued, 4)
 
 	require.True(t, ls.withdrawQueued(first.TurnId))
@@ -187,30 +188,36 @@ func TestOnlyAnAnsweredSendIsRemembered(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var receipts sendReceipts
 		key := sendKey{"s1", "messages", "one"}
-		sent := 0
-		send := func(err error) (int, error) {
+		send := func(answer int, err error, until <-chan struct{}) (int, error) {
 			return answerOnce(t.Context(), &receipts, key, func() (int, error) {
-				sent++
-				time.Sleep(time.Second)
-				return sent, err
+				<-until
+				return answer, err
 			})
 		}
 		refused := errors.New("refused")
-		waiting := make(chan int, 1)
+		refuse, now := make(chan struct{}), make(chan struct{})
+		close(now)
+		failed, repeated := make(chan error, 1), make(chan int, 1)
 		go func() {
-			time.Sleep(time.Millisecond)
-			answer, _ := send(nil)
-			waiting <- answer
+			_, err := send(1, refused, refuse)
+			failed <- err
 		}()
-		_, err := send(refused)
-		require.ErrorIs(t, err, refused)
-		require.Equal(t, 2, <-waiting, "a repeat that waited on a send that failed is a send of its own")
+		synctest.Wait()
+		go func() {
+			answer, _ := send(2, nil, now)
+			repeated <- answer
+		}()
+		synctest.Wait()
+		require.Empty(t, repeated, "a repeat did not wait for the send under way")
+		close(refuse)
+		require.ErrorIs(t, <-failed, refused)
+		require.Equal(t, 2, <-repeated, "a repeat that waited on a send that failed is a send of its own")
 
-		answer, err := send(refused)
+		answer, err := send(3, refused, now)
 		require.NoError(t, err)
 		require.Equal(t, 2, answer)
 
-		time.Sleep(sendReceiptLife + time.Second)
+		time.Sleep(sendReceiptLife + time.Second) //nolint:forbidigo // synctest's fake clock: outlasting a receipt is the test
 		_, err = answerOnce(t.Context(), &receipts, sendKey{"s1", "messages", "two"}, func() (int, error) { return 0, nil })
 		require.NoError(t, err)
 		require.Len(t, receipts.kept, 1, "an old receipt outlived its use")
