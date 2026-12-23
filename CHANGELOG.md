@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.15.0](https://github.com/parallelworks/piko/compare/v0.14.0...v0.15.0) (2026-12-23)
+
+
+### ⚠ BREAKING CHANGES
+
+* **client:** other sessions stay at a Claude Code limit when you switch to a connected account ([#178](https://github.com/parallelworks/piko/issues/178))
+
+### Features
+
+* /cost shows how much of a session went to AI, tools and waiting for you ([#168](https://github.com/parallelworks/piko/issues/168)) ([21fce75](https://github.com/parallelworks/piko/commit/21fce752ca48a4b8d803b39278cdf158aadf381d))
+
+
+### Bug Fixes
+
+* /security-review can't review a pull request that isn't checked out, and ignores --fix ([#169](https://github.com/parallelworks/piko/issues/169)) ([7545f09](https://github.com/parallelworks/piko/commit/7545f09e7fccb6a0c413cfff91aa0cedf46f369f))
+* a remote turn refuses gh and git clone commands that only name a repository called piko ([#165](https://github.com/parallelworks/piko/issues/165)) ([1cb2cdf](https://github.com/parallelworks/piko/commit/1cb2cdfdecf4cd6974d31c544aecc1863d1eddb4))
+* a renamed Claude Code account still shows its old name in sessions that saved it in different capitals ([#163](https://github.com/parallelworks/piko/issues/163)) ([19c0d4e](https://github.com/parallelworks/piko/commit/19c0d4e9b6aab2129a42215f077f1a645f27ea5a))
+* a session links only the last PR when one command opens several ([#175](https://github.com/parallelworks/piko/issues/175)) ([24cf36c](https://github.com/parallelworks/piko/commit/24cf36c1d085b655d82e337926e0437d493b2ed9))
+* a worktree session reads git where a subshell leaves it, not where its cd went ([#167](https://github.com/parallelworks/piko/issues/167)) ([5d86192](https://github.com/parallelworks/piko/commit/5d861929ac02cf5753b1a5da778f52439eba96c7))
+* a worktree session refuses git -C with a variable read, looped over or hidden as the command runs ([#161](https://github.com/parallelworks/piko/issues/161)) ([a740e81](https://github.com/parallelworks/piko/commit/a740e8165c30b4cfc7d07ab4e1b6c4f0080a5404))
+* an idle session stops showing how full its context is after an update or restart ([#177](https://github.com/parallelworks/piko/issues/177)) ([1bca810](https://github.com/parallelworks/piko/commit/1bca810c8a16f99041b75a9d09675c2bbc6a66fc))
+* **client:** /rename on the web generates a name instead of asking for one ([#171](https://github.com/parallelworks/piko/issues/171)) ([93b0955](https://github.com/parallelworks/piko/commit/93b0955d052e211245024a0bec3081717a9c6375))
+* **client:** a message already sent stays in the queue and can't be removed ([#173](https://github.com/parallelworks/piko/issues/173)) ([9f5afc6](https://github.com/parallelworks/piko/commit/9f5afc6f768a79268da2afb6bffa45b83f5307ef))
+* **client:** a new session's missing directory is found only on sending, and the error doesn't name it ([#166](https://github.com/parallelworks/piko/issues/166)) ([bb716bf](https://github.com/parallelworks/piko/commit/bb716bf15eded4a941a772e980e3f28edb8e5399))
+* **client:** other sessions stay at a Claude Code limit when you switch to a connected account ([#178](https://github.com/parallelworks/piko/issues/178)) ([aced405](https://github.com/parallelworks/piko/commit/aced40524e79cd5a88d13cbbac458241711eb0d0))
+* no prompt is pinned while scrolling above the oldest prompt loaded in a long session ([#172](https://github.com/parallelworks/piko/issues/172)) ([3aea8db](https://github.com/parallelworks/piko/commit/3aea8db0d8a2635ec3b296e3cae24afa1ce1a88e))
+
 ## [0.14.0](https://github.com/parallelworks/piko/compare/v0.13.0...v0.14.0) (2026-12-22)
 
 
