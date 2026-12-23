@@ -50,8 +50,7 @@ export interface PwCodeAiAccountsPanel {
   notice: string | null
   /** Neither a connection nor a Claude Code account is there to offer. */
   empty: boolean
-  /** Changes whenever the reader refreshes, so each connection's usage reads again. */
-  refreshVersion: number
+  /** The accounts or a connection's usage read again. */
   refreshing: boolean
   refresh: () => void
 }
@@ -139,7 +138,13 @@ const listTitle = (waitingAtLimit: boolean, t: PwCodeTranslator<'agents'>) =>
  *  Picking a Claude Code account from another provider also picks one of its
  *  models, read for that account. */
 export function useAiAccountsPanel(
-  api: ClaudeAccountCalls & Pick<PwCodeApi, 'useClaudeModels'>,
+  api: ClaudeAccountCalls &
+    Pick<
+      PwCodeApi,
+      | 'useClaudeModels'
+      | 'useMoveClaudeSessionsToModel'
+      | 'useRefreshAiConnectionUsage'
+    >,
   options: Parameters<typeof useClaudeAccountPanel>[1],
   {
     connections,
@@ -151,7 +156,12 @@ export function useAiAccountsPanel(
 ): PwCodeAiAccountsPanel {
   const t = usePwCodeTranslations('agents')
   const claude = isClaudeModel(model)
-  const [refreshVersion, setRefreshVersion] = useState(0)
+  const refreshUsage = api.useRefreshAiConnectionUsage()
+  const [usageReads, setUsageReads] = useState(0)
+  const moveToModel = api.useMoveClaudeSessionsToModel(
+    options.machine,
+    options.sessionId
+  )
   const { onClose } = options
   const showsClaude =
     options.claudeAllowed && options.claudeInstalled && !!options.machine
@@ -201,9 +211,11 @@ export function useAiAccountsPanel(
       accounts.choose(choice.account)
       return
     }
-    if (!choice.connection.selected) {
-      switchAccount(choice.connection.model)
-      remember(choice.connection.model, null)
+    const { selected, model: next, displayName } = choice.connection
+    if (!selected) {
+      switchAccount(next)
+      remember(next, null)
+      accounts.takeOthers(displayName, from => moveToModel(from, next))
     }
     onClose()
   }
@@ -228,10 +240,10 @@ export function useAiAccountsPanel(
     empty:
       connections.length === 0 &&
       (!showsClaude || (!accounts.loading && accounts.accounts.length === 0)),
-    refreshVersion,
-    refreshing: accounts.refreshing,
+    refreshing: accounts.refreshing || usageReads > 0,
     refresh: () => {
-      setRefreshVersion(version => version + 1)
+      setUsageReads(reads => reads + 1)
+      void refreshUsage().finally(() => setUsageReads(reads => reads - 1))
       claudeSwitch.forget()
       if (showsClaude) {
         void accounts.refresh()

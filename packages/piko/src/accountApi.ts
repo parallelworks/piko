@@ -8,12 +8,13 @@ import {
   useSyncExternalStore,
 } from 'react'
 import { DateTime } from 'luxon'
-import useSWR, { type KeyedMutator } from 'swr'
-import type {
-  PwCodeApiError,
-  PwCodeClient,
-  PwCodeQuery,
-  Schemas,
+import useSWR, { type KeyedMutator, useSWRConfig } from 'swr'
+import {
+  type PwCodeApiError,
+  type PwCodeClient,
+  type PwCodeQuery,
+  QUERY_KEY_PREFIX,
+  type Schemas,
 } from './apiClient'
 import { preferenceKey } from './preferences'
 import { createQuery } from './query'
@@ -61,6 +62,9 @@ const PREFERENCES_INIT = {}
 
 const USAGE_POLL_MS = 60_000
 
+const connectionUsagePath =
+  '/api/organizations/{organization}/users/{user}/ai-providers/{name}/usage'
+
 /** How long until a connection's usage is read again. A provider that reports it only
  *  on responses says when it last did: the platform repeats that for five
  *  minutes, then spends one of its requests, for one token, to ask again, so one
@@ -103,7 +107,7 @@ export function accountApi(
   ): PwCodeQuery<Schemas['AIProviderUsage']> {
     const read = enabled && !!owner && !!name && !!organization
     return useQuery(
-      '/api/organizations/{organization}/users/{user}/ai-providers/{name}/usage',
+      connectionUsagePath,
       read ? { params: { path: { organization, user: owner, name } } } : null,
       {
         dedupingInterval: 0,
@@ -113,6 +117,20 @@ export function accountApi(
         refreshInterval: read ? usagePollMs : 0,
       }
     )
+  }
+
+  /** Reads the usage of every connection shown again, until each has answered
+   *  or failed to. */
+  function useRefreshAiConnectionUsage(): () => Promise<void> {
+    const { mutate } = useSWRConfig()
+    return useCallback(async () => {
+      await mutate(
+        key =>
+          Array.isArray(key) &&
+          key[0] === QUERY_KEY_PREFIX &&
+          key[1] === connectionUsagePath
+      )
+    }, [mutate])
   }
 
   /** The reader's allocations, every kind, once `read`. */
@@ -350,6 +368,7 @@ export function accountApi(
   return {
     usePlatformModels,
     useAiConnectionUsage,
+    useRefreshAiConnectionUsage,
     useAllocations,
     usePwCodeEnabled,
     usePreference,

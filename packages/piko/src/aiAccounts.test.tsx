@@ -6,7 +6,7 @@ import { SWRConfig } from 'swr'
 import { IntlProvider } from 'use-intl'
 import agents from '../locales/en/agents.json'
 import agentTranscript from '../locales/en/agentTranscript.json'
-import { type Call, fakeApi, type Reply } from '../test/fakeApi'
+import { type Call, fakeApi, heldAnswers, type Reply } from '../test/fakeApi'
 import type { ClaudeAccount } from './claudeAccounts'
 import { createPwCodeApi } from './createPwCodeApi'
 import {
@@ -23,6 +23,8 @@ const hostAccounts = `/api/code/machines/${machine}/claude-code/accounts`
 const sessionAccounts = `/api/code/machines/${machine}/sessions/${sessionId}/claude-code/accounts`
 const hostModels = `/api/code/machines/${machine}/claude-code/models`
 const sessionModels = `/api/code/machines/${machine}/sessions/${sessionId}/models`
+const settingsPath = (id: string) =>
+  `/api/code/machines/${machine}/sessions/${id}/settings`
 const usagePath = (name: string) =>
   `/api/organizations/lab/users/alice/ai-providers/${name}/usage`
 
@@ -385,18 +387,6 @@ describe('useAiConnectionLimits', () => {
     })
     expect(calls).toEqual([])
   })
-
-  it('reads the usage again when the reader refreshes', async () => {
-    const { api, calls } = platform()
-    const { result, rerender } = renderHook(
-      refresh => useAiConnectionLimits(api, codex, 'lab', refresh),
-      { wrapper: wrapperIn(), initialProps: 0 }
-    )
-    await waitFor(() => expect(result.current.status).toBeNull())
-    expect(calls).toHaveLength(1)
-    rerender(1)
-    await waitFor(() => expect(calls).toHaveLength(2))
-  })
 })
 
 describe('useAiAccountChip', () => {
@@ -520,14 +510,16 @@ type PanelProps = {
   installed?: boolean
   waitingAtLimit?: boolean
   session?: string
+  accountDisabled?: boolean
 }
 
-function renderPanel(props: PanelProps) {
-  const machineApi = platform()
+function renderPanel(props: PanelProps, machineApi = platform()) {
   const switchAccount = vi.fn()
   const remember = vi.fn()
   const onChange = vi.fn()
   const onClose = vi.fn()
+  const onMovedOthers = vi.fn()
+  const onMoveError = vi.fn()
   const hook = renderHook(
     ({
       model,
@@ -536,6 +528,7 @@ function renderPanel(props: PanelProps) {
       installed = true,
       waitingAtLimit,
       session,
+      accountDisabled = false,
     }: PanelProps) =>
       useAiAccountsPanel(
         machineApi.api,
@@ -547,14 +540,64 @@ function renderPanel(props: PanelProps) {
           claudeAllowed: true,
           claudeLogin: true,
           waitingAtLimit,
-          account: { value: account, onChange },
+          account: { value: account, disabled: accountDisabled, onChange },
           onClose,
+          onMovedOthers,
+          onMoveError,
         },
         { connections, model, disabled: false, switchAccount, remember }
       ),
     { wrapper: wrapperIn(), initialProps: props }
   )
-  return { ...machineApi, ...hook, switchAccount, remember, onChange, onClose }
+  return {
+    ...machineApi,
+    ...hook,
+    switchAccount,
+    remember,
+    onChange,
+    onClose,
+    onMovedOthers,
+    onMoveError,
+  }
+}
+
+/** A session waiting at the limit of `work`, which runs `sessions` when they are read for the move, on a machine that lets no session start from here. */
+async function atWorkLimit(
+  sessions: string[],
+  settle: (id: string) => Reply = () => ({ body: {} }),
+  props: Partial<PanelProps> = {}
+) {
+  const machineApi = platform({ home: codexUsage }, [
+    claudeAccounts[0]!,
+    { ...claudeAccounts[1]!, sessions: [sessionId, 'sess-2', 'sess-3'] },
+  ])
+  const panel = renderPanel(
+    {
+      model: 'claude-code/sonnet',
+      account: 'work',
+      waitingAtLimit: true,
+      session: sessionId,
+      ...props,
+    },
+    machineApi
+  )
+  await waitFor(() => expect(panel.result.current.accounts.others).toBe(2))
+  machineApi.answer(call => {
+    if (call.method === 'PATCH') {
+      return settle(call.path.split('/').at(-2)!)
+    }
+    if (call.path === hostAccounts) {
+      return { status: 403, body: { code: 'agents_remote_start_off' } }
+    }
+    if (call.path === sessionAccounts) {
+      return { body: [{ name: 'default' }, { name: 'work', sessions }] }
+    }
+    throw new Error(`unexpected ${call.method} ${call.path}`)
+  })
+  const before = machineApi.calls.length
+  const since = () => machineApi.calls.slice(before)
+  const patches = () => since().filter(c => c.method === 'PATCH')
+  return { ...panel, since, patches }
 }
 
 describe('useAiAccountsPanel', () => {
@@ -663,5 +706,143 @@ describe('useAiAccountsPanel', () => {
     )
     expect(codexAtLimit.result.current.title).toBe('Switch account')
     expect(codexAtLimit.result.current.accounts.moveOthersLabel).toBeNull()
+  })
+
+  it('takes the other sessions at the limit along to a connection', async () => {
+    const panel = await atWorkLimit([sessionId, 'sess-2', 'sess-3'])
+    act(() => panel.result.current.choose(panel.result.current.choices[0]!))
+    expect(panel.switchAccount).toHaveBeenCalledExactlyOnceWith(codex.model)
+    expect(panel.onClose).toHaveBeenCalledOnce()
+    await waitFor(() =>
+      expect(panel.onMovedOthers).toHaveBeenCalledExactlyOnceWith(
+        'Moved 2 other sessions to home',
+        2,
+        'home'
+      )
+    )
+    const body = { model: codex.model, allocation: '' }
+    expect(panel.patches()).toMatchObject([
+      { path: settingsPath('sess-2'), body },
+      { path: settingsPath('sess-3'), body },
+    ])
+    expect(panel.onMoveError).not.toHaveBeenCalled()
+  })
+
+  it('leaves the other sessions where they are once the reader unticks them, or while the account cannot change', async () => {
+    const unticked = await atWorkLimit([sessionId, 'sess-2', 'sess-3'])
+    act(() => unticked.result.current.accounts.setMoveOthers(false))
+    act(() =>
+      unticked.result.current.choose(unticked.result.current.choices[0]!)
+    )
+    expect(unticked.switchAccount).toHaveBeenCalledOnce()
+    cleanup()
+    const fixed = await atWorkLimit(
+      [sessionId, 'sess-2', 'sess-3'],
+      undefined,
+      { accountDisabled: true }
+    )
+    expect(fixed.result.current.accounts.moveOthersLabel).toBeNull()
+    act(() => fixed.result.current.choose(fixed.result.current.choices[0]!))
+    expect(fixed.switchAccount).toHaveBeenCalledOnce()
+    await act(() => new Promise(resolve => setTimeout(resolve)))
+    for (const panel of [unticked, fixed]) {
+      expect(panel.since()).toEqual([])
+      expect(panel.onMovedOthers).not.toHaveBeenCalled()
+    }
+  })
+
+  it('moves only the sessions still on the account, and says how many the machine let move', async () => {
+    const left = await atWorkLimit([sessionId, 'sess-3'])
+    act(() => left.result.current.choose(left.result.current.choices[0]!))
+    await waitFor(() =>
+      expect(left.onMovedOthers).toHaveBeenCalledWith(
+        'Moved 1 other session to home',
+        1,
+        'home'
+      )
+    )
+    expect(left.patches().map(c => c.path)).toEqual([settingsPath('sess-3')])
+    cleanup()
+    const refusal = { status: 409, body: { code: 'agents_session_busy' } }
+    const partly = await atWorkLimit([sessionId, 'sess-2', 'sess-3'], id =>
+      id === 'sess-2' ? refusal : { body: {} }
+    )
+    act(() => partly.result.current.choose(partly.result.current.choices[0]!))
+    await waitFor(() =>
+      expect(partly.onMovedOthers).toHaveBeenCalledWith(
+        'Moved 1 other session to home',
+        1,
+        'home'
+      )
+    )
+    expect(partly.onMoveError).not.toHaveBeenCalled()
+    cleanup()
+    const refused = await atWorkLimit(
+      [sessionId, 'sess-2', 'sess-3'],
+      () => refusal
+    )
+    act(() => refused.result.current.choose(refused.result.current.choices[0]!))
+    await waitFor(() =>
+      expect(refused.onMoveError).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ code: 'agents_session_busy' })
+      )
+    )
+    expect(refused.onMovedOthers).not.toHaveBeenCalled()
+  })
+
+  it('reports a move the machine never answered, rather than counting it', async () => {
+    const lost = await atWorkLimit([sessionId, 'sess-2'], () => ({
+      status: 502,
+    }))
+    act(() => lost.result.current.choose(lost.result.current.choices[0]!))
+    await waitFor(() =>
+      expect(lost.onMoveError).toHaveBeenCalledExactlyOnceWith(
+        new Error('HTTP 502')
+      )
+    )
+    expect(lost.onMovedOthers).not.toHaveBeenCalled()
+  })
+
+  it("shows Refresh working until each connection's usage has answered, where Claude Code doesn't run", async () => {
+    const machineApi = platform()
+    const { result } = renderHook(
+      () => ({
+        usage: useAiConnectionLimits(machineApi.api, codex, 'lab'),
+        panel: useAiAccountsPanel(
+          machineApi.api,
+          {
+            machine,
+            machineName: 'My computer',
+            claudeInstalled: false,
+            claudeAllowed: true,
+            account: { value: undefined, onChange: vi.fn() },
+            onClose: vi.fn(),
+          },
+          {
+            connections: [codex],
+            model: codex.model,
+            disabled: false,
+            switchAccount: vi.fn(),
+            remember: vi.fn(),
+          }
+        ),
+      }),
+      { wrapper: wrapperIn() }
+    )
+    await waitFor(() => expect(result.current.usage.status).toBeNull())
+    expect(result.current.panel.refreshing).toBe(false)
+    const { held, answer, release } = heldAnswers()
+    machineApi.answer(answer)
+    act(() => result.current.panel.refresh())
+    expect(result.current.panel.refreshing).toBe(true)
+    await waitFor(() => expect(held).toHaveLength(1))
+    expect(result.current.panel.refreshing).toBe(true)
+    expect(machineApi.calls.map(c => c.path)).toEqual([
+      usagePath('home'),
+      usagePath('home'),
+    ])
+    expect(result.current.usage.highest?.reading).toBe('87.5%')
+    await act(async () => release({ status: 502, body: {} }))
+    await waitFor(() => expect(result.current.panel.refreshing).toBe(false))
   })
 })

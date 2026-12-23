@@ -1,6 +1,6 @@
 // biome-ignore-all lint/correctness/noComponentHookFactories: a host builds these hooks once per API client, at module level
 import { useEffect, useRef, useState } from 'react'
-import { useSWRConfig } from 'swr'
+import { type ScopedMutator, useSWRConfig } from 'swr'
 import {
   type PwCodeApiError,
   type PwCodeClient,
@@ -140,6 +140,34 @@ function deadline(ms: number, signal?: AbortSignal): AbortSignal {
     signal?.addEventListener('abort', abort, { once: true })
   }
   return controller.signal
+}
+
+/** Why a request failed; an empty answer gives the client no error to report. */
+function failure(error: unknown, response: Response): unknown {
+  return (
+    error || (response.ok ? undefined : new Error(`HTTP ${response.status}`))
+  )
+}
+
+/** Reads the cheap name lists again, for the sessions each account has now. */
+async function readNamesAgain(
+  mutate: ScopedMutator,
+  machine: string,
+  sessionId: string | undefined
+): Promise<void> {
+  await Promise.all([
+    mutate([
+      QUERY_KEY_PREFIX,
+      hostAccountsPath,
+      hostAccountOptions(machine, true),
+    ]),
+    sessionId &&
+      mutate([
+        QUERY_KEY_PREFIX,
+        sessionAccountsPath,
+        sessionAccountOptions(machine, sessionId, true),
+      ]),
+  ])
 }
 
 export function claudeApi(client: PwCodeClient) {
@@ -395,8 +423,9 @@ export function claudeApi(client: PwCodeClient) {
           signal: deadline(60_000),
         }
       )
-      if (error || !response.ok) {
-        throw error || new Error(`HTTP ${response.status}`)
+      const failed = failure(error, response)
+      if (failed) {
+        throw failed
       }
       const matches = (key: unknown) => {
         if (!Array.isArray(key)) {
@@ -495,20 +524,66 @@ export function claudeApi(client: PwCodeClient) {
       if (error) {
         throw error
       }
-      await Promise.all([
-        mutate([
-          QUERY_KEY_PREFIX,
-          hostAccountsPath,
-          hostAccountOptions(machine, true),
-        ]),
-        sessionId &&
-          mutate([
-            QUERY_KEY_PREFIX,
-            sessionAccountsPath,
-            sessionAccountOptions(machine, sessionId, true),
-          ]),
-      ])
+      await readNamesAgain(mutate, machine, sessionId)
       return data?.moved ?? []
+    }
+  }
+
+  /** Switches the live sessions on an account but this one to a model that
+   *  bills no allocation, such as one of the reader's own connection. Like the
+   *  move between accounts, it answers with those switched and fails only when
+   *  none did. */
+  function useMoveClaudeSessionsToModel(
+    machine: string,
+    sessionId: string | undefined
+  ): (from: string, model: string) => Promise<string[]> {
+    const { mutate } = useSWRConfig()
+    return async (from: string, model: string) => {
+      const signal = deadline(60_000)
+      // The list shown can be old: a session that has left the account since stays where it went.
+      // A machine that lets no session start from here still lists the accounts to one it runs.
+      const { data, error, response } = sessionId
+        ? await client.GET(sessionAccountsPath, {
+            ...sessionAccountOptions(machine, sessionId, true),
+            signal,
+          })
+        : await client.GET(hostAccountsPath, {
+            ...hostAccountOptions(machine, true),
+            signal,
+          })
+      const unread = failure(error, response)
+      if (unread) {
+        throw unread
+      }
+      const others = (data?.find(a => a.name === from)?.sessions ?? []).filter(
+        id => id !== sessionId
+      )
+      const switches = await Promise.allSettled(
+        others.map(async id => {
+          const answer = await client.PATCH(
+            '/api/code/machines/{machine}/sessions/{id}/settings',
+            {
+              params: { path: { machine, id } },
+              body: { model, allocation: '' },
+              signal,
+            }
+          )
+          const refused = failure(answer.error, answer.response)
+          if (refused) {
+            throw refused
+          }
+          return id
+        })
+      )
+      const moved = switches.flatMap(s =>
+        s.status === 'fulfilled' ? [s.value] : []
+      )
+      const failed = switches.find(s => s.status === 'rejected')
+      if (moved.length === 0 && failed) {
+        throw failed.reason
+      }
+      await readNamesAgain(mutate, machine, sessionId)
+      return moved
     }
   }
 
@@ -624,6 +699,7 @@ export function claudeApi(client: PwCodeClient) {
     useRenameClaudeAccount,
     useRemoveClaudeAccount,
     useMoveClaudeAccountSessions,
+    useMoveClaudeSessionsToModel,
     startClaudeLogin,
     writeClaudeLogin,
     cancelClaudeLogin,
