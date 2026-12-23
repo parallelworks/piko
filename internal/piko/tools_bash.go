@@ -277,14 +277,15 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 	if origin.remote && changesUserSettings(permissions.ValidateBashCommandInDir(args.Command, mode, workspace, workdir), args.Command, t.workspace, workdir, args.Env) {
 		return shellCall{}, remoteSettingsRefused(t.hooks, tool, rawArgs), nil
 	}
-	if origin.remote {
+
+	leave := args.DangerouslyDisableSandbox != nil && *args.DangerouslyDisableSandbox
+	sb, unsandboxed := shellSandboxFor(ctx, t.workspace, t.writable.roots(), origin, leave)
+	// A piko the sandbox confines can't reach the daemon to open a session. Ahead of a sandbox that failed to build, whose refusal suggests leaving it.
+	if origin.remote && !sb.confines() {
 		if refusal := opensLocalSession(args.Command); refusal != "" {
 			return shellCall{}, remoteRefused(t.hooks, tool, rawArgs, refusal), nil
 		}
 	}
-
-	leave := args.DangerouslyDisableSandbox != nil && *args.DangerouslyDisableSandbox
-	sb, unsandboxed := shellSandboxFor(ctx, t.workspace, t.writable.roots(), origin, leave)
 	if sb != nil && sb.err != nil {
 		//nolint:nilerr // A command the sandbox can't hold is refused in the tool result, for the model to leave the sandbox.
 		return shellCall{}, sandboxBuildRefusal(sb), nil

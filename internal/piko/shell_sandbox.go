@@ -435,7 +435,12 @@ func (sb *shellSandbox) buildPolicy(ctx context.Context, workspace string, writa
 }
 
 func (sb *shellSandbox) allowsApproval() bool {
-	return sb != nil && sb.err == nil && sb.ownerAllowsApproval && sb.policy.AllowsApproval(sb.method)
+	return sb.confines() && sb.ownerAllowsApproval
+}
+
+// confines reports full protection with no network or socket open, whoever asked for the sandbox: a command in it reaches neither piko's daemon nor the platform.
+func (sb *shellSandbox) confines() bool {
+	return sb != nil && sb.err == nil && sb.policy.AllowsApproval(sb.method)
 }
 
 func (sb *shellSandbox) withOverrides(overrides map[string]string) map[string]string {

@@ -93,6 +93,56 @@ func TestSandboxModeBuildApproval(t *testing.T) {
 	}
 }
 
+// A remote turn may name piko only in a sandbox that keeps the command from the daemon, whoever turned that sandbox on.
+func TestSandboxModeRemotePiko(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		method           ossandbox.Method
+		mode             permissions.Mode
+		owner            string
+		workspace, leave bool
+		probeErr         error
+		refused          bool
+	}{
+		{"auto default", ossandbox.MethodSeatbelt, permissions.ModeAuto, `{}`, false, false, nil, false},
+		{"accept-edits enabled", ossandbox.MethodSeatbelt, permissions.ModeAcceptEdits, `{"enabled":true}`, false, false, nil, false},
+		{"workspace-only", ossandbox.MethodSeatbelt, permissions.ModeAcceptEdits, `{}`, true, false, nil, false},
+		{"leaves sandbox", ossandbox.MethodSeatbelt, permissions.ModeAuto, `{}`, false, true, nil, true},
+		{"sandbox off", ossandbox.MethodSeatbelt, permissions.ModeAuto, `{"enabled":false}`, false, false, nil, true},
+		{"host loopback", ossandbox.MethodSeatbelt, permissions.ModeAuto, `{"allowLocalhost":true}`, false, false, nil, true},
+		{"bypass", ossandbox.MethodSeatbelt, permissions.ModeBypass, `{"enabled":true}`, false, false, nil, true},
+		{"partial sandbox", ossandbox.MethodBwrap, permissions.ModeAuto, `{}`, false, false, nil, true},
+		{"sandbox failed", "", permissions.ModeAuto, `{}`, false, false, errors.New("unexpected probe failure"), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setTestHome(t)
+			ws := fspath.Canonicalize(t.TempDir())
+			stubSandboxProbe(t, tc.method, tc.probeErr)
+			writeUserCode(t, `{"sandbox":`+tc.owner+`}`)
+			if tc.workspace {
+				writeTestFile(t, filepath.Join(ws, ".agents", "settings.json"), `{"sandbox":{"enabled":true}}`)
+				noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
+			}
+			engine := permissions.NewEngine(tc.mode, nil)
+			engine.SetRemoteCeiling(tc.mode)
+			engine.SetRemoteTurn(true)
+			bash := &BashTool{workspace: ws, engine: engine, review: &autoReviewer{engine: engine, review: func(context.Context, reviewRequest) reviewVerdict {
+				return reviewVerdict{allowed: true}
+			}}, ConfirmDangerous: func(context.Context, string, string, string) ConfirmResult {
+				return ConfirmResult{Allowed: true}
+			}}
+			args := bashArgs{Command: "piko -p x", DangerouslyDisableSandbox: &tc.leave}
+			raw, _ := json.Marshal(args)
+			for _, name := range []string{"Bash", "Monitor"} {
+				call, refused, err := bash.authorize(t.Context(), name, raw, args)
+				if err != nil || strings.Contains(refused, remoteSessionRefusal) != tc.refused || !tc.refused && (refused != "" || !call.sandbox.confines()) {
+					t.Errorf("%s: refused=%q sandbox=%+v err=%v, want refused %t", name, refused, call.sandbox, err, tc.refused)
+				}
+			}
+		})
+	}
+}
+
 func TestSandboxModeUnavailableBuildReview(t *testing.T) {
 	setTestHome(t)
 	writeUserCode(t, `{"sandbox":{"enabled":true}}`)
