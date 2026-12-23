@@ -21,6 +21,7 @@ const maxKeptReadBytes = 32 << 20
 type savedTranscript struct {
 	summary       SessionSummary
 	claudeAccount string
+	context       serverapi.ContextUsage
 	history       []serverapi.HistoryItem
 }
 
