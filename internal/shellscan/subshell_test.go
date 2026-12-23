@@ -54,6 +54,7 @@ func TestReadGoesBackWhereASubshellEnds(t *testing.T) {
 		{`cd a && make & git status`, []string{"."}},
 		{`cd a && git status & git log`, []string{".", "a"}},
 		{`cd a; make & git status`, []string{"a"}},
+		{"cat <<E &\n$(cd a; git status)\nE\ngit log", []string{".", "a"}},
 		// What follows the directory goes back with it.
 		{`(pushd a); git status`, []string{"."}},
 		{`pushd a; pushd ../b; (popd; popd); popd; git status`, []string{"a"}},

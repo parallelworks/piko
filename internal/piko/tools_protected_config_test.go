@@ -1214,6 +1214,7 @@ func TestConfigGuardReadsCommandStructure(t *testing.T) {
 		"(cd sub; sh -c 'echo x > $PWD/../.mcp.json')":    true,
 		"(cd sub; sh -c 'echo x > $PWD/../notes.txt')":    false,
 		"(cd sub && make); echo x > notes.txt":            false,
+		"echo x > .mcp.json & wait":                       true,
 		"dir=$(cd sub && pwd); echo x > \"$dir/out.txt\"": false,
 		// Arrays are tracked; which element a[i]= sets is not.
 		"a=(.mcp .json); echo x > ${a[0]}${a[1]}":   true,

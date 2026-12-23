@@ -1832,7 +1832,7 @@ func commandWords(command string) parsedCommand {
 			}
 		case *syntax.Stmt:
 			if n.Background {
-				// zsh runs all but the end of an && or || list in the shell itself, which Read's second reading follows.
+				// zsh runs all but the end of an && or || list in the shell itself, which Read's second reading follows unless a subshell moved before it.
 				front := *n
 				front.Background = false
 				return inSubshell(&front)
@@ -1848,7 +1848,7 @@ func commandWords(command string) parsedCommand {
 			parsed.opaque = cmp.Or(parsed.opaque, "a ${ command; } substitution runs a command in the shell itself")
 		case *syntax.BinaryCmd:
 			if n.Op == syntax.Pipe || n.Op == syntax.PipeAll {
-				// zsh, ksh and bash with lastpipe run the last stage in the shell itself, which Read's second reading follows.
+				// zsh, ksh and bash with lastpipe run the last stage in the shell itself, which Read's second reading follows unless a subshell moved before it.
 				inSubshell(n.X)
 				return inSubshell(n.Y)
 			}
