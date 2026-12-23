@@ -224,7 +224,7 @@ func allocated(f func()) uint64 {
 	return after.TotalAlloc - before.TotalAlloc
 }
 
-// boundAllocated fails t when all allocates more than times what one does, or more than most. What a reading allocates grows with what it reads and, unlike the time it takes, not with how busy the machine is.
+// boundAllocated fails t when all allocates more than times what one does, or more than most. What a reading allocates grows with what it reads and, unlike the time it takes, not with how busy the machine is. Work that keeps nothing, such as searching a text again, doesn't show in it.
 func boundAllocated(t *testing.T, name string, times, most uint64, one, all func()) {
 	t.Helper()
 	base, alloc := allocated(one), allocated(all)
