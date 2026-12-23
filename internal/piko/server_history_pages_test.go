@@ -67,10 +67,22 @@ func TestAPageOfHistoryIsReadWhileWhatCameBeforeItHolds(t *testing.T) {
 	assert.Equal(t, at-7, page.Start)
 	assert.Equal(t, whole.History[at-7:at], page.Items)
 	assert.Equal(t, serverapi.HistoryPrefix(whole.History[:at-7]), page.Prefix)
+	for _, limit := range []int{6, 7} {
+		status, paged, _ := readPage(t, remote.URL, id, at, prefix, url.Values{"limit": {strconv.Itoa(limit)}})
+		require.Equal(t, http.StatusOK, status)
+		require.Equal(t, at-limit, paged.Start)
+		if paged.Items[0].Kind == "user" {
+			assert.Empty(t, paged.Prompt, "a page that begins with a prompt pins none before it")
+			continue
+		}
+		require.Equal(t, "user", whole.History[paged.Start-1].Kind)
+		assert.Equal(t, whole.History[paged.Start-1].Text, paged.Prompt, "a page that begins partway through a turn names the turn's prompt, though it holds later ones")
+	}
 	status, page, _ = readPage(t, remote.URL, id, page.Start, page.Prefix, nil)
 	require.Equal(t, http.StatusOK, status)
 	assert.Zero(t, page.Start, "a page reaches as far back as its caps allow")
 	assert.Equal(t, whole.History[:at-7], page.Items)
+	assert.Empty(t, page.Prompt, "no prompt comes before the first item")
 
 	status, found, _ := search(t, remote.URL, id, "ANSWER 7", at, prefix)
 	require.Equal(t, http.StatusOK, status)

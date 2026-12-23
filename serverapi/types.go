@@ -501,6 +501,8 @@ type HistoryPage struct {
 	Start int `json:"start"`
 	// Prefix is the HistoryPrefix of the history before Start, which asks for the page before this one.
 	Prefix string `json:"prefix"`
+	// Prompt is the last prompt before Start, which a reader pins over the page's first items, when the page does not begin with one.
+	Prompt string `json:"prompt,omitempty"`
 }
 
 // HistorySearch is where in a session's history its search matched.

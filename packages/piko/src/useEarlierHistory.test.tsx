@@ -322,6 +322,64 @@ describe('a long session read from its end', () => {
     expect(conversation(open).earlier.earlierPrompt).toBeUndefined()
   })
 
+  describe('once a page read holds a prompt partway down', () => {
+    const history: PwCodeHistoryItem[] = [
+      { kind: 'user', text: 'first' },
+      ...Array.from({ length: 6 }, (_, i) => ({
+        kind: 'assistant' as const,
+        text: `first step ${i}`,
+      })),
+      { kind: 'user', text: 'second' },
+      ...Array.from({ length: 4 }, (_, i) => ({
+        kind: 'assistant' as const,
+        text: `second step ${i}`,
+      })),
+    ]
+    const openedAt = async (tail: number, paged?: Partial<PagedHistory>) => {
+      const { host } = pagedHost(history, { tail, page: 4, ...paged })
+      const start = history.length - tail
+      host.state.detail = detail({
+        history,
+        earlier: history[start]?.kind === 'user' ? {} : { prompt: 'second' },
+      })
+      const open = await opened(openSession(host))
+      expect(conversation(open).transcript?.start).toBe(start)
+      return open
+    }
+    const readTo = async (open: Open, start: number) => {
+      act(() => conversation(open).earlier.onReachStart?.())
+      await waitFor(() =>
+        expect(conversation(open).transcript?.start).toBe(start)
+      )
+    }
+
+    it('gives the prompt before that page, for the messages above the one it holds', async () => {
+      const open = await openedAt(2)
+      expect(conversation(open).earlier.earlierPrompt).toBe('second')
+
+      await readTo(open, 6)
+      expect(conversation(open).earlier.earlierPrompt).toBe('first')
+      await readTo(open, 2)
+      expect(conversation(open).earlier.earlierPrompt).toBe('first')
+      await readTo(open, 0)
+      expect(conversation(open).earlier.earlierPrompt).toBeUndefined()
+    })
+
+    it('gives it when the end read opens on a prompt of its own', async () => {
+      const open = await openedAt(5)
+      expect(conversation(open).earlier.earlierPrompt).toBeUndefined()
+
+      await readTo(open, 3)
+      expect(conversation(open).earlier.earlierPrompt).toBe('first')
+    })
+
+    it('gives none from a machine whose pages do not say, rather than the wrong one', async () => {
+      const open = await openedAt(2, { withoutPrompts: true })
+      await readTo(open, 6)
+      expect(conversation(open).earlier.earlierPrompt).toBeUndefined()
+    })
+  })
+
   it('reads back to the start of a reply that began above what it holds, for copying it whole', async () => {
     const calls = Array.from({ length: 5 }, (_, i) => [
       { kind: 'assistant' as const, text: `step ${i}` },

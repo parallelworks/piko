@@ -2301,7 +2301,7 @@ export interface components {
              * @description The highest N of an [Image #N] placeholder a user message before the tail names. Number a new image past it and past any the tail names, or it replaces that image on the machine.
              */
             imageSeq?: number;
-            /** @description The prompt the turn the tail begins in answers, when it comes before the tail: the last prompt before historyStart, unless a turn ended after it. A subagent's turn answers what the main session sent it. */
+            /** @description The last prompt before historyStart, for a reader to pin over the tail's first items. Absent when the tail begins with a prompt. A subagent's prompt is what the main session sent it. */
             prompt?: string;
             /** @description The last prompts typed before the tail, oldest first, for the composer to recall: at most 100 of them, and 100,000 characters as JavaScript counts them. Neither what the main session sent a subagent nor a scheduled task's prompt. */
             prompts?: string[] | null;
@@ -2313,6 +2313,8 @@ export interface components {
             items: components["schemas"]["HistoryItem"][] | null;
             /** @description The name of the history before start. Send it as prefix, with start as before, for the page before this one. */
             prefix: string;
+            /** @description The last prompt before start, for a reader to pin over the page's first items. Absent when the page begins with a prompt, when none comes before it, and from a machine whose pw predates it. */
+            prompt?: string;
             /**
              * Format: int64
              * @description Where items begin in the session's whole history; 0 once the page reaches its start.

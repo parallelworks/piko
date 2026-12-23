@@ -602,7 +602,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 		if byRef {
 			s.addPreviewsToRefs(input.Id, page)
 		}
-		return &historyPageOutput{Body: serverapi.HistoryPage{Items: page, Start: at, Prefix: prefixes[0]}}, nil
+		return &historyPageOutput{Body: serverapi.HistoryPage{Items: page, Start: at, Prefix: prefixes[0], Prompt: serverapi.PromptBefore(history, at)}}, nil
 	})
 
 	// A search tells a reader of part of a transcript where in the rest it matched.
