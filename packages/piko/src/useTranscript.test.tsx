@@ -2795,6 +2795,100 @@ describe('usePwCodeTranscript opened while messages wait on the machine', () => 
     expect(users(hook)).toEqual(['first', 'third'])
   })
 
+  it.each([
+    [
+      'in its history',
+      {
+        history: [
+          { kind: 'user', text: 'first' },
+          { kind: 'assistant', text: 'done' },
+          { kind: 'user', text },
+          { kind: 'assistant', text: 'reading' },
+        ],
+      },
+    ],
+    [
+      'above where its history starts',
+      {
+        historyStart: 3,
+        history: [{ kind: 'assistant', text: 'reading' }],
+        earlier: { prompts: ['first', text] },
+      },
+    ],
+  ] satisfies [string, Partial<PwCodeSessionDetail>][])(
+    'lets go of one whose turn a read shows running with the prompt %s, as after its echo was missed',
+    (_where, read) => {
+      const { hook } = opened()
+      hook.rerender({
+        detail: {
+          status: 'running',
+          turnId: 'tn-2',
+          turnStartedAt: '2026-12-11T17:05:00Z',
+          lastSeq: 9,
+          ...read,
+        },
+      })
+      expect(waiting(hook)).toEqual({ queued: [], steered: [] })
+      expect(users(hook)?.filter(content => content === text)).toHaveLength(
+        read.history.filter(item => item.kind === 'user' && item.text === text)
+          .length
+      )
+    }
+  )
+
+  it('keeps one that repeats an earlier prompt until its own is placed', () => {
+    const repeated: PwCodeSessionDetail = {
+      ...running,
+      history: [{ kind: 'user', text: 'continue', turnId: 'tn-1' }],
+      queued: [{ text: 'continue', turnId: 'tn-2' }],
+      steered: [{ text: 'continue', noteId: 'note-1' }],
+    }
+    const { hook } = opened(repeated)
+    const started: PwCodeSessionDetail = {
+      status: 'running',
+      turnId: 'tn-2',
+      turnStartedAt: '2026-12-11T17:05:00Z',
+      lastSeq: 7,
+      history: [
+        { kind: 'user', text: 'continue' },
+        { kind: 'user', text: 'continue' },
+      ],
+    }
+    hook.rerender({ detail: started })
+    expect(waiting(hook)).toEqual({ queued: ['continue'], steered: [] })
+    hook.rerender({
+      detail: {
+        ...started,
+        lastSeq: 9,
+        history: [
+          ...(started.history ?? []),
+          { kind: 'user', text: 'continue' },
+        ],
+      },
+    })
+    expect(waiting(hook)).toEqual({ queued: [], steered: [] })
+    expect(users(hook)).toEqual(['continue', 'continue', 'continue'])
+  })
+
+  it('reads the session again when the machine refuses to give one back', async () => {
+    const effects: StreamEffect[] = []
+    const hook = renderHook(() =>
+      usePwCodeTranscript({
+        detail: running,
+        send: async () => ({}),
+        withdraw: async () => ({ error: 'its turn has started' }),
+        onEffect: e => effects.push(e),
+      })
+    )
+    const id = hook.result.current.transcript?.queued[0]?.id ?? ''
+    await act(async () => {
+      expect(await hook.result.current.removeQueued(id)).toBe(
+        'its turn has started'
+      )
+    })
+    expect(effects).toEqual([{ type: 'refetch' }])
+  })
+
   it('lets go of what a later read no longer lists', () => {
     const { hook } = opened()
     hook.rerender({ detail: { ...running, queued: [], steered: [] } })

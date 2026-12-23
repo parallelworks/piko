@@ -671,12 +671,11 @@ function adoptPending(
       continue
     }
     const sent = adoptedSend(pending, steered)
-    if (steered) {
-      sent.previous = occurrences(sent.text, next, detail)
-      for (const earlier of unechoed.values()) {
-        if (earlier.steered && earlier.text === sent.text) {
-          sent.previous++
-        }
+    sent.previous = occurrences(sent.text, next, detail)
+    for (const earlier of unechoed.values()) {
+      // Steered text is read before any queued turn starts.
+      if (earlier.text === sent.text && (earlier.steered || !steered)) {
+        sent.previous++
       }
     }
     unechoed.set(`own-${++box.seq}`, sent)
@@ -1376,6 +1375,14 @@ export function usePwCodeTranscript({
     [apply, box, handBack]
   )
 
+  const refetch = useCallback(() => {
+    if (commands.current.size > 0) {
+      heldRefetch.current = true
+    } else {
+      onEffectRef.current({ type: 'refetch' })
+    }
+  }, [])
+
   const onEvent = useCallback(
     (frame: PwCodeStreamEvent) => {
       if (frame.type === 'prompt_read') {
@@ -1480,8 +1487,8 @@ export function usePwCodeTranscript({
         )
       }
       for (const effect of effects) {
-        if (effect.type === 'refetch' && commands.current.size > 0) {
-          heldRefetch.current = true
+        if (effect.type === 'refetch') {
+          refetch()
         } else {
           onEffectRef.current(effect)
         }
@@ -1491,7 +1498,7 @@ export function usePwCodeTranscript({
         onEffectRef.current({ type: 'refetch' })
       }
     },
-    [apply, sessionId, subagent, settleTurn, box, openingPrompt]
+    [apply, sessionId, subagent, settleTurn, box, openingPrompt, refetch]
   )
 
   // Commands and shell escapes wait for their own turn, as does anything sent after them.
@@ -1743,13 +1750,15 @@ export function usePwCodeTranscript({
       }
       const result = await withdrawIt()
       if (result.error) {
-        // Its turn started first, or the model read it; the echo brings it into the transcript.
+        // Its turn started first, or the model read it. The echo brings it into the
+        // transcript, or this read does when the echo was missed.
+        refetch()
         return { refusal: result.error }
       }
       publish(box, { type: 'withdrawn', localId: id, sent })
       return { sent }
     },
-    [box, withdrawal]
+    [box, refetch, withdrawal]
   )
 
   const removeQueued = useCallback(
