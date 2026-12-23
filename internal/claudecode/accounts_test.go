@@ -77,6 +77,36 @@ func TestAccountsExcludesLockDirectories(t *testing.T) {
 	require.Equal(t, []string{"default", "personal.backup", "work"}, names)
 }
 
+func TestSameProfileFollowsTheFilesystem(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", home)
+	for _, name := range []string{"work", "personal"} {
+		_, err := CreateAccountConfig(t.Context(), name)
+		require.NoError(t, err)
+	}
+	work, err := accountDirectory("work")
+	require.NoError(t, err)
+	upper := filepath.Join(filepath.Dir(work), "WORK")
+	_, err = os.Stat(upper)
+	ignoresCase := err == nil
+
+	require.True(t, SameProfile("work", "work"))
+	require.True(t, SameProfile("", "default"))
+	require.Equal(t, ignoresCase, SameProfile("work", "WORK"))
+	for _, other := range []string{"personal", "missing", "default", "", "../accounts/work"} {
+		require.False(t, SameProfile("work", other), other)
+		require.False(t, SameProfile(other, "work"), other)
+	}
+	if !ignoresCase {
+		require.NoError(t, os.Mkdir(upper, 0700))
+		require.False(t, SameProfile("work", "WORK"), "two profiles that differ in case")
+	}
+	if os.Symlink(work, filepath.Join(filepath.Dir(work), "link")) == nil {
+		require.False(t, SameProfile("work", "link"), "a link is no profile")
+	}
+}
+
 func TestExplicitTranscriptResumeKeepsItsSourceAcrossProfiles(t *testing.T) {
 	dir := t.TempDir()
 	cfg := Config{Policy: allowClaude, Env: []string{"CLAUDE_CONFIG_DIR=" + dir}, SessionID: "native-session"}
