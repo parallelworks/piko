@@ -517,6 +517,8 @@ func TestReadMarksGitOptionsOfUnseenVariables(t *testing.T) {
 		{`export d=.; read d < f; env d=sub bash -c 'git -C "$d" status'; d=.`, false},
 		{`export d=.; read d < f; d=sub bash -c 'git -C "$d" status'; d=.`, false},
 		{`export d=.; read d < f; env d=$d nice caffeinate bash -c 'git -C "$d" status'; d=x`, true},
+		// Past a word that sets a variable nothing holds, only the reading with the words says so.
+		{`export d=.; read d < f; env x=1 d=$d nice bash -c 'git -C "$d" status'`, true},
 		{`export d=.; d=.$(pwd); bash -c 'git -C "$d" status'; read d < f; bash -c 'git -C "$d" status'; d=x`, true},
 		{`export d=.; read d < f; bash -c 'git -C "$d" status'; d=.$(pwd); bash -c 'git -C "$d" status'; d=x`, true},
 		{`export d=.; d=.$(pwd); bash -c 'git -C "$d" status'; d=x`, false},
