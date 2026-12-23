@@ -56,7 +56,8 @@ showing a toast, wording an error. Types are exported beside each.
   `useBackgroundCommands`, `requestRecap`, `runGoal`), its subagents, pull
   requests, worktree, images and pastes, and the Claude Code models, accounts
   and sign-in of its machine, and the machine's directories
-  (`useDirectories`, `usePathCompletion`, `useDirectoryTree`). It also reads
+  (`useDirectories`, `usePathCompletion`, `useDirectoryTree`,
+  `useStartDirectories`). It also reads
   the platform's models (`usePlatformModels`), the reader's allocations
   (`useAllocations`) and the AI chat a new session is to carry on
   (`useChatHandoff(chatId)`), and keeps the reader's choices in their account
@@ -364,6 +365,12 @@ showing a toast, wording an error. Types are exported beside each.
   its folders (`canBrowse`), and where browsing opens (`browseFrom`, from
   `browseStart`). `pickedOnClose` is the directory a field closed with an
   edited path picks, and `directoryChip` words the chip naming the directory.
+- Checking what was chosen, before the start and again once it is refused
+  (the API's `useStartDirectories`): `problems` names each directory the
+  machine cannot list (`PwCodeDirectoryProblem`), and `error` is that of the
+  `start` given in, from `useStartSession`, unless the problems said it.
+  A host shows both, and still lets the reader start, since the directory may
+  exist by then.
 - Browsing for it: a folder tree of the machine, where it opens, its title
   and the way up (the API's `useDirectoryTree`), and the folders it shows,
   hidden ones only when asked for (`visibleFolders`).

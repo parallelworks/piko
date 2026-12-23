@@ -1322,6 +1322,48 @@ describe('useStartSession', () => {
     expect(onStarted).not.toHaveBeenCalled()
   })
 
+  it('drops a refusal of its directory once another is chosen, but not any other refusal', async () => {
+    const refusal = { code: 'agents_workspace_invalid' }
+    const { result, rerender } = renderStart({}, call =>
+      call.path === created ? { status: 422, body: refusal } : {}
+    )
+    await act(async () => {
+      await result.current.start('go')
+    })
+    expect(result.current.error).toMatchObject(refusal)
+    rerender({ directory: '/home/carol/docs' })
+    expect(result.current.error).toBeNull()
+
+    rerender({ directory: '/home/carol/core' })
+    expect(result.current.error).toBeNull()
+
+    refusal.code = 'agents_model_invalid'
+    await act(async () => {
+      await result.current.start('go')
+    })
+    rerender({ directory: '/home/carol/docs' })
+    expect(result.current.error).toMatchObject(refusal)
+  })
+
+  it('keeps a refusal that arrives after the default directory moved on, with the directories it was of', async () => {
+    const refusal = { code: 'agents_workspace_invalid' }
+    const { held, answer: hold, release } = heldAnswers()
+    const { result, rerender, answer } = renderStart({ addDirs: ['/docs'] })
+    answer(call => (call.path === created ? hold() : { body: {} }))
+    let begun: Promise<boolean> | undefined
+    act(() => {
+      begun = result.current.start('go')
+    })
+    await waitFor(() => expect(held).toHaveLength(1))
+    rerender({ directory: '/home/carol/newer' })
+    await act(async () => {
+      release({ status: 422, body: refusal })
+      expect(await begun).toBe(false)
+    })
+    expect(result.current.error).toMatchObject(refusal)
+    expect(result.current.startedIn).toEqual(['/home/carol/core', '/docs'])
+  })
+
   it('leaves the reader where they went once they have left before the session started', async () => {
     const held = heldAnswers()
     const { result, leave, onStarted, answer, listings } = renderStart()

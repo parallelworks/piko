@@ -755,6 +755,220 @@ describe('usePathCompletion', () => {
   })
 })
 
+describe('useStartDirectories', () => {
+  const listings = '/api/code/machines/m1/directories'
+  const invalid = { code: 'agents_workspace_invalid', message: 'invalid' }
+  type Options = Parameters<
+    ReturnType<typeof createPwCodeApi>['useStartDirectories']
+  >[0]
+  const unlisted = (path: string) => ({
+    path,
+    text: `No directory at ${path}, or this account cannot read it.`,
+  })
+
+  const refusedIn = (...startedIn: string[]) => ({
+    start: { error: invalid, startedIn },
+  })
+
+  function renderChecks(
+    options: Partial<Options>,
+    /** The directories the machine has, which a test adds to and removes from. */
+    has: Set<string> = new Set()
+  ) {
+    const fake = fakeApi(({ query }) =>
+      has.has(query['path'] ?? '')
+        ? { body: { path: query['path'], entries: [] } }
+        : { status: 422, body: invalid }
+    )
+    const api = createPwCodeApi(fake.client)
+    const hook = renderHook(
+      (over: Partial<Options>) =>
+        api.useStartDirectories({
+          machine: { id: 'm1', directories: true },
+          directory: '/work',
+          start: { error: null, startedIn: [] },
+          ...options,
+          ...over,
+        }),
+      { wrapper, initialProps: {} }
+    )
+    return { ...fake, ...hook }
+  }
+
+  it('names each directory the machine has none at before anything is sent', async () => {
+    const { result, calls } = renderChecks(
+      { directory: '/gone', addDirs: ['/docs', '/lost'] },
+      new Set(['/docs'])
+    )
+    expect(result.current.problems).toEqual([])
+    await waitFor(() =>
+      expect(result.current.problems).toEqual([
+        unlisted('/gone'),
+        unlisted('/lost'),
+      ])
+    )
+    expect(calls.map(call => [call.path, call.query])).toEqual([
+      [listings, { path: '/gone' }],
+      [listings, { path: '/docs' }],
+      [listings, { path: '/lost' }],
+    ])
+  })
+
+  it('keeps a known problem while a folder added is checked, and drops it once another directory is chosen', async () => {
+    const { result, rerender } = renderChecks(
+      { directory: '/gone' },
+      new Set(['/docs', '/work'])
+    )
+    await waitFor(() =>
+      expect(result.current.problems).toEqual([unlisted('/gone')])
+    )
+    rerender({ addDirs: ['/docs'] })
+    expect(result.current.problems).toEqual([unlisted('/gone')])
+    rerender({ directory: '/work' })
+    expect(result.current.problems).toEqual([])
+  })
+
+  it('does not hold what one machine lacks against another', async () => {
+    const { result, rerender } = renderChecks({ directory: '/gone' })
+    await waitFor(() => expect(result.current.problems).toHaveLength(1))
+    rerender({ machine: { id: 'm2', directories: false } })
+    expect(result.current.problems).toEqual([])
+  })
+
+  it('finds the directory at fault when a start is refused over one that has gone since', async () => {
+    const has = new Set(['/work', '/docs'])
+    const { result, rerender, calls } = renderChecks(
+      { addDirs: ['/docs'] },
+      has
+    )
+    await waitFor(() => expect(calls).toHaveLength(2))
+    expect(result.current.problems).toEqual([])
+    has.delete('/docs')
+    rerender(refusedIn('/work', '/docs'))
+    expect(result.current.error).toBe(invalid)
+    await waitFor(() =>
+      expect(result.current.problems).toEqual([unlisted('/docs')])
+    )
+    expect(result.current.error).toBeNull()
+  })
+
+  it('names the only directory of a refused start on a machine that cannot list its folders', () => {
+    const { result, calls } = renderChecks({
+      machine: { id: 'm1' },
+      directory: '/gone',
+      ...refusedIn('/gone'),
+    })
+    expect(result.current).toEqual({
+      problems: [unlisted('/gone')],
+      error: null,
+    })
+    expect(calls).toHaveLength(0)
+  })
+
+  it('leaves any other failure of the start to be shown, and finds no fault when the machine does not answer', async () => {
+    const offline = { code: 'agents_unreachable' }
+    const { result, answer, rerender, calls } = renderChecks({
+      start: { error: offline, startedIn: ['/work'] },
+    })
+    answer(() => ({ status: 502, body: offline }))
+    rerender({ directory: '/other' })
+    await waitFor(() => expect(calls).toHaveLength(2))
+    await waitFor(() => expect(result.current.problems).toEqual([]))
+    expect(result.current.error).toBe(offline)
+  })
+
+  it('names the directory a start was refused over though another is chosen by then', async () => {
+    const { result } = renderChecks(
+      { directory: '/newer', ...refusedIn('/gone') },
+      new Set(['/newer'])
+    )
+    await waitFor(() =>
+      expect(result.current).toEqual({
+        problems: [unlisted('/gone')],
+        error: null,
+      })
+    )
+    const older = renderChecks({
+      machine: { id: 'm1' },
+      directory: '/newer',
+      ...refusedIn('/gone'),
+    })
+    expect(older.result.current.problems).toEqual([unlisted('/gone')])
+  })
+
+  it('takes back what it said of a refused start once the directory is made', async () => {
+    const has = new Set<string>()
+    const { result, rerender } = renderChecks(
+      { directory: '/gone', ...refusedIn('/gone') },
+      has
+    )
+    await waitFor(() =>
+      expect(result.current.problems).toEqual([unlisted('/gone')])
+    )
+    has.add('/gone')
+    act(() => {
+      window.dispatchEvent(new Event('online'))
+    })
+    await waitFor(() => expect(result.current.problems).toEqual([]))
+    expect(result.current.error).toBeNull()
+
+    rerender(refusedIn('/gone'))
+    expect(result.current.error).toBeNull()
+  })
+
+  it('still shows a refusal that no directory explains', async () => {
+    const { result, calls } = renderChecks(
+      refusedIn('/work'),
+      new Set(['/work'])
+    )
+    await waitFor(() => expect(calls.length).toBeGreaterThan(0))
+    await waitFor(() => expect(result.current.problems).toEqual([]))
+    expect(result.current.error).toBe(invalid)
+  })
+
+  it('names a missing directory though another never answers', async () => {
+    const { result, answer, rerender } = renderChecks({ directory: '' })
+    answer(({ query }) =>
+      query['path'] === '/gone'
+        ? { status: 422, body: invalid }
+        : { status: 502, body: { code: 'agents_unreachable' } }
+    )
+    rerender({ directory: '/gone', addDirs: ['/hung'] })
+    await waitFor(() =>
+      expect(result.current.problems).toEqual([unlisted('/gone')])
+    )
+  })
+
+  it('keeps naming a missing directory that does not answer when checked again', async () => {
+    const { result, answer, rerender, calls } = renderChecks(
+      { directory: '/gone', addDirs: ['/docs'] },
+      new Set(['/docs'])
+    )
+    await waitFor(() =>
+      expect(result.current.problems).toEqual([unlisted('/gone')])
+    )
+    const before = calls.length
+    answer(({ query }) =>
+      query['path'] === '/gone'
+        ? { status: 502, body: { code: 'agents_unreachable' } }
+        : { body: { path: query['path'], entries: [] } }
+    )
+    rerender(refusedIn('/gone', '/docs'))
+    await waitFor(() => expect(calls).toHaveLength(before + 2))
+    await act(() => new Promise(resolve => setTimeout(resolve, 0)))
+    expect(result.current).toEqual({
+      problems: [unlisted('/gone')],
+      error: null,
+    })
+  })
+
+  it('asks nothing until a machine and directory are chosen', () => {
+    const { calls } = renderChecks({ machine: undefined })
+    const none = renderChecks({ directory: '' })
+    expect([...calls, ...none.calls]).toHaveLength(0)
+  })
+})
+
 describe('useDirectoryTree', () => {
   const machine = { id: 'm1', name: 'Workstation' }
   const home = { path: '/home/carol', home: '/home/carol', entries: [] }
