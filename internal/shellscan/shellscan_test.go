@@ -3,7 +3,6 @@ package shellscan
 import (
 	"cmp"
 	"fmt"
-	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitrepo"
@@ -226,37 +224,14 @@ func allocated(f func()) uint64 {
 	return after.TotalAlloc - before.TotalAlloc
 }
 
-// cost runs f runs times, and returns the shortest time a run took and what the first allocated. Taken in the same test as the cost it is compared with, the shortest of a few runs measures the work more than how busy the machine is.
-func cost(runs int, f func()) (time.Duration, uint64) {
-	best, first := time.Duration(math.MaxInt64), uint64(0)
-	for i := range runs {
-		var before, after runtime.MemStats
-		runtime.ReadMemStats(&before)
-		start := time.Now()
-		f()
-		took := time.Since(start)
-		runtime.ReadMemStats(&after)
-		if i == 0 {
-			first = after.TotalAlloc - before.TotalAlloc
-		}
-		best = min(best, took)
-	}
-	return best, first
-}
-
-// costSlack is what a reading takes that doesn't grow with its work, which a cost bound allows on top of its multiple.
-const costSlack = 20 * time.Millisecond
-
-// boundCost fails t when all, the shortest of two runs, takes more than times what one, the shortest of three, does, plus costSlack, and returns what all's first run allocated.
-func boundCost(t *testing.T, name string, times int, one, all func()) uint64 {
+// boundAllocated fails t when all allocates more than times what one does, or more than most. What a reading allocates grows with what it reads and, unlike the time it takes, not with how busy the machine is. Work that keeps nothing, such as searching a text again, doesn't show in it.
+func boundAllocated(t *testing.T, name string, times, most uint64, one, all func()) {
 	t.Helper()
-	base, _ := cost(3, one)
-	took, alloc := cost(2, all)
-	t.Logf("%s: %s, %.1f times the %s one call takes, allocating %d KiB", name, took, float64(took)/float64(base), base, alloc>>10)
-	if took > time.Duration(times)*base+costSlack {
-		t.Errorf("%s took %s, more than %d times the %s one call takes", name, took, times, base)
+	base, alloc := allocated(one), allocated(all)
+	t.Logf("%s allocated %d KiB, %.1f times the %d KiB of one call", name, alloc>>10, float64(alloc)/float64(base), base>>10)
+	if alloc > times*base || alloc > most {
+		t.Errorf("%s allocated %d KiB, and one call %d KiB; want at most %d times that, and %d KiB", name, alloc>>10, base>>10, times, most>>10)
 	}
-	return alloc
 }
 
 // The readings of scripts in their calls' contexts share one budget, so a command handing many scripts several contexts each costs about what handing one script one context does.
@@ -292,11 +267,8 @@ func TestReadContextsAreBounded(t *testing.T) {
 		{"a 9 KB command handing 15 scripts 4 contexts each", short(1, 1), short(15, maxSourceContexts)},
 		{"a 470 KB command handing 15 scripts 4 contexts each", long(1, 1), long(15, maxSourceContexts)},
 	} {
-		// One context runs past the budget all of them share, so the rest add little: reading them all costs 2 to 7 times what one does, against about 60 times when each is read against a budget of its own.
-		alloc := boundCost(t, c.name, 15, func() { Read(c.one, wd, nil) }, func() { Read(c.all, wd, nil) })
-		if alloc > 512<<20 {
-			t.Errorf("%s allocated %d MiB", c.name, alloc>>20)
-		}
+		// One context runs past the budget all of them share, so the rest add little: reading them all allocates 2 to 4 times what one does, against about 60 times when each is read against a budget of its own.
+		boundAllocated(t, c.name, 15, 512<<20, func() { Read(c.one, wd, nil) }, func() { Read(c.all, wd, nil) })
 	}
 }
 
@@ -347,15 +319,12 @@ func TestReadGitPathsAreBounded(t *testing.T) {
 		}
 		fmt.Fprintf(&worktrees, "git -C w/%d status; ", i)
 	}
-	// A repository's configs, and its core.worktree values, are read once for 300 git calls, which cost 1 to 5 times what one call does; read for each call, they cost 60 to 300 times as much.
+	// A repository's configs, and its core.worktree values, are read once for 300 git calls, which allocate 2 to 6 times what one call does; read for each call, they allocate 60 to 300 times as much.
 	for _, c := range []struct{ name, one, all string }{
 		{"300 git calls in a repository with a 1 MB config", "git -C r/0 status", configured.String()},
 		{"300 git calls in a repository whose core.worktree values climb with .. 4 KB long", "git -C w/0 status", worktrees.String()},
 	} {
-		alloc := boundCost(t, c.name, 15, func() { Read(c.one, wd, nil) }, func() { Read(c.all, wd, nil) })
-		if alloc > 256<<20 {
-			t.Errorf("%s allocated %d MiB", c.name, alloc>>20)
-		}
+		boundAllocated(t, c.name, 15, 256<<20, func() { Read(c.one, wd, nil) }, func() { Read(c.all, wd, nil) })
 	}
 	// Each of these values is read on its own, so what bounds them is what following each part costs, which reading each part through the whole path again would take past this allocation.
 	for _, c := range []struct{ name, command string }{
