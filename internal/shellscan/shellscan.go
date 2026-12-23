@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -146,6 +147,8 @@ type Reading struct {
 	// UnboundVars is set when the command reads a variable neither it nor its environment sets, as a for loop's, read's or printf -v's, which holds a value only known when it runs.
 	UnboundVars bool
 	Complete    bool
+	// returned is set once a subshell that moved has ended, which takes the command back to where it was.
+	returned bool
 	// resolved holds the paths resolved so far, by workdir and path; the copies Without makes share it, so a guard resolves each path once.
 	resolved map[[2]string]string
 }
@@ -179,7 +182,35 @@ func (r Reading) Under(path string) []string {
 }
 
 // Read expands command's words as bash would, run with these environment overrides: the paths they name, the globs among them, where the command moves, and whether every word was read.
-func Read(command, workdir string, overrides map[string]string) (read Reading) {
+func Read(command, workdir string, overrides map[string]string) Reading {
+	read := readCommand(command, workdir, overrides, true)
+	if !read.returned {
+		return read
+	}
+	// A script's paths are read only where its last call runs it, and a cap can leave its other calls unread. So what the command does where each subshell moves it for good counts too.
+	stays, n := readCommand(command, workdir, overrides, false), len(read.Named)
+	read.Named, read.Globs = append(read.Named, stays.Named...), append(read.Globs, stays.Globs...)
+	for to, from := range map[*[]int][]int{&read.Programs: stays.Programs, &read.Scripts: stays.Scripts, &read.InlineCode: stays.InlineCode} {
+		for _, at := range from {
+			*to = append(*to, n+at)
+		}
+	}
+	for _, dir := range stays.Dirs {
+		if !slices.Contains(read.Dirs, dir) {
+			read.Dirs = append(read.Dirs, dir)
+		}
+	}
+	read.GitDirs, read.GitCalls = append(read.GitDirs, stays.GitDirs...), append(read.GitCalls, stays.GitCalls...)
+	if read.Opaque == "" {
+		read.Opaque, read.UnreadConfig = stays.Opaque, stays.UnreadConfig
+	}
+	read.UnknownDir, read.DotGlob, read.UnboundVars = read.UnknownDir || stays.UnknownDir, read.DotGlob || stays.DotGlob, read.UnboundVars || stays.UnboundVars
+	read.Complete = read.Complete && stays.Complete
+	return read
+}
+
+// readCommand is Read, with a subshell's end taking the command back to where it was only when returns is set.
+func readCommand(command, workdir string, overrides map[string]string, returns bool) (read Reading) {
 	home, _ := os.UserHomeDir()
 	pairs := os.Environ()
 	for _, name := range slices.Sorted(maps.Keys(overrides)) {
@@ -1016,8 +1047,24 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 		for _, name := range parsed.unbound {
 			read.UnboundVars = read.UnboundVars || !vars.Environ.Get(name).IsSet()
 		}
+		// ends take the command back to where each subshell the word being read stands in began.
+		var ends []func()
 		for _, w := range parsed.words {
 			switch {
+			case w.subshell != 0 && !returns:
+				continue
+			case w.subshell > 0:
+				dir, stack, set := pwd, slices.Clone(pushed), copyDirVars(map[string]expand.Variable{}, vars.set)
+				ends = append(ends, func() {
+					read.returned = read.returned || !slices.Equal(pushed, stack) || !reflect.DeepEqual(copyDirVars(map[string]expand.Variable{}, vars.set), set)
+					pwd, pushed = dir, stack
+					copyDirVars(vars.set, set)
+				})
+				continue
+			case w.subshell < 0:
+				ends[len(ends)-1]()
+				ends = ends[:len(ends)-1]
+				continue
 			case w.word == nil && w.assign != nil:
 				if setLate(w.assign.Name.Value, true); w.loop {
 					late[w.assign.Name.Value] = lateUnseen
@@ -1336,6 +1383,11 @@ func Read(command, workdir string, overrides map[string]string) (read Reading) {
 			}
 			current = i
 			parsed := commandWords(sources[i].text)
+			if n := len(sources[i].contexts); read.returned && n > 0 {
+				// The command may have left the directory its last call runs it in, whose variables are the likeliest to be those it is read with.
+				pwd, pushed = sources[i].contexts[n-1].pwd, nil
+				copyDirVars(vars.set, sources[i].contexts[n-1].vars)
+			}
 			// A context alike to the one the script is first read in needs no reading of its own.
 			var before sourceContext
 			if len(sources[i].contexts) > 0 {
@@ -1485,6 +1537,18 @@ type shellWord struct {
 	// prefix are the call's own assignments, as in GIT_DIR=x git log, which are read after it.
 	prefix []*syntax.Assign
 	array  *syntax.Assign
+	// subshell is 1 where a subshell begins and -1 where it ends, without a word.
+	subshell int
+}
+
+// copyDirVars gives to the variables that follow the directory a command is in, as from has them.
+func copyDirVars(to, from map[string]expand.Variable) map[string]expand.Variable {
+	for _, name := range []string{"PWD", "OLDPWD", "HOME +", "HOME -"} {
+		if delete(to, name); from[name].Set {
+			to[name] = from[name]
+		}
+	}
+	return to
 }
 
 // parsedCommand is a command's words in the order bash reads them, and any lines the parser couldn't read, split as typed.
@@ -1721,6 +1785,15 @@ func commandWords(command string) parsedCommand {
 		}
 	}
 	var visit func(syntax.Node) bool
+	// inSubshell visits what a subshell runs, between where it begins and where it ends.
+	inSubshell := func(stmts ...*syntax.Stmt) bool {
+		parsed.words = append(parsed.words, shellWord{subshell: 1})
+		for _, s := range stmts {
+			syntax.Walk(s, visit)
+		}
+		parsed.words = append(parsed.words, shellWord{subshell: -1})
+		return false
+	}
 	visit = func(node syntax.Node) bool {
 		if end := passesUntil(node); end.After(passing) {
 			passing = end
@@ -1755,9 +1828,21 @@ func commandWords(command string) parsedCommand {
 					}
 				}
 			}
+		case *syntax.Subshell:
+			return inSubshell(n.Stmts...)
+		case *syntax.ProcSubst:
+			return inSubshell(n.Stmts...)
 		case *syntax.CmdSubst:
-			if (n.TempFile || n.ReplyVar) && parsed.opaque == "" {
-				parsed.opaque = "a ${ command; } substitution runs a command in the shell itself"
+			if !n.TempFile && !n.ReplyVar {
+				return inSubshell(n.Stmts...)
+			}
+			parsed.opaque = cmp.Or(parsed.opaque, "a ${ command; } substitution runs a command in the shell itself")
+		case *syntax.BinaryCmd:
+			if n.Op == syntax.Pipe || n.Op == syntax.PipeAll {
+				// zsh, and bash with lastpipe, run the last stage in the shell itself, so what that changes is taken to last.
+				inSubshell(n.X)
+				syntax.Walk(n.Y, visit)
+				return false
 			}
 		case *syntax.Word:
 			parsed.words = append(parsed.words, shellWord{word: n, assign: assigns[n], declared: declared[n], passes: passing.After(n.Pos())})
