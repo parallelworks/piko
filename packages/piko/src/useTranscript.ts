@@ -105,7 +105,7 @@ interface Outbox {
   seq: number
   sendNowQueue: ReturnType<typeof createSendNowQueue>
   delivering: { current: Promise<Delivery> | null }
-  /** Ends the repeats of every send under way. */
+  /** Ends the repeats of what was sent since the last stop. */
   resends: AbortController
   waiting: Map<string, Unechoed>
   unechoed: Map<string, Unechoed>
@@ -229,19 +229,23 @@ function noteWithdrawn(box: Outbox, noteId: string) {
 type CheckDelivery = () => Promise<PwCodeSessionDetail>
 
 // The feed may have closed before the machine accepted a send whose reply was lost.
-async function confirmLost(sent: Unechoed, check: CheckDelivery | undefined) {
+// Resolves to whether it turned up in the session, or undefined when the session can't be read.
+async function confirmLost(
+  sent: Unechoed,
+  check: CheckDelivery | undefined
+): Promise<boolean | undefined> {
   if (sent.confirmed || !check || sent.previous === undefined) {
-    return
+    return !!sent.confirmed
   }
   const read = await check().catch(() => undefined)
   if (!read || sent.confirmed) {
-    return
+    return sent.confirmed ? true : undefined
   }
   const waiting = sent.steered ? read.steered : read.queued
   const matching = waiting?.filter(p => p.text === sent.text) ?? []
   const placed = occurrences(sent.text, initialTranscript(read), read)
   if (placed + matching.length <= sent.previous) {
-    return
+    return false
   }
   sent.confirmed = true
   const pending = matching.at(-1)
@@ -251,20 +255,7 @@ async function confirmLost(sent: Unechoed, check: CheckDelivery | undefined) {
     sent.turnId = pending.turnId
     sent.queued = true
   }
-}
-
-function resending(
-  box: Outbox,
-  sent: Unechoed,
-  check: CheckDelivery | undefined
-): Resending {
-  return {
-    signal: box.resends.signal,
-    arrived: async () => {
-      await confirmLost(sent, check)
-      return !!sent.confirmed
-    },
-  }
+  return true
 }
 
 function receivedWithoutId(sent: Unechoed, lost: boolean) {
@@ -313,15 +304,14 @@ async function trySteer(
   localId: string,
   sent: Unechoed,
   steer: NonNullable<Parameters<typeof usePwCodeTranscript>[0]['steer']>,
-  check: CheckDelivery | undefined
+  check: CheckDelivery | undefined,
+  signal: AbortSignal
 ): Promise<Delivery | false> {
   publish(box, { type: 'started', localId, sent })
-  const result = await steer(
-    sent.text,
-    sent.pastes,
-    sent.images,
-    resending(box, sent, check)
-  )
+  const result = await steer(sent.text, sent.pastes, sent.images, {
+    signal,
+    arrived: () => confirmLost(sent, check),
+  })
   const delivered = 'delivered' in result && result.delivered
   if (delivered && result.id) {
     sent.noteId = result.id
@@ -1600,7 +1590,12 @@ export function usePwCodeTranscript({
   }, [apply, box, subagent, trackUnread])
 
   const dispatch = useCallback(
-    async (localId: string, text: string, options: SendOptions) => {
+    async (
+      localId: string,
+      text: string,
+      options: SendOptions,
+      signal: AbortSignal
+    ) => {
       const { typed, pastes, images, previews } = options
       const previous = occurrences(
         text,
@@ -1625,19 +1620,18 @@ export function usePwCodeTranscript({
           localId,
           { ...sent, steered: true },
           steerTo,
-          checkDelivery
+          checkDelivery,
+          signal
         )
         if (direction !== false) {
           return direction
         }
       }
       publish(box, { type: 'started', localId, sent })
-      const result = await sendRef.current(
-        text,
-        pastes,
-        images,
-        resending(box, sent, checkDelivery)
-      )
+      const result = await sendRef.current(text, pastes, images, {
+        signal,
+        arrived: () => confirmLost(sent, checkDelivery),
+      })
       if ('error' in result) {
         if (result.lost) {
           await confirmLost(sent, checkDelivery)
@@ -1667,6 +1661,7 @@ export function usePwCodeTranscript({
     (text: string, { onQueued, ...options }: SendOptions = {}) => {
       const localId = `own-${++box.seq}`
       const previous = box.delivering.current
+      const { signal } = box.resends
       if (previous) {
         box.waiting.set(localId, {
           text,
@@ -1682,15 +1677,12 @@ export function usePwCodeTranscript({
           publish(box, { type: 'changed' })
         }
         // The earlier send may have failed, or its turn ended, while this one waited.
-        return dispatch(localId, text, options)
+        return dispatch(localId, text, options, signal)
       }
       const next = (previous ? previous.then(run, run) : run()).finally(() => {
         box.active = null
         if (box.delivering.current === next) {
           box.delivering.current = null
-          if (box.resends.signal.aborted) {
-            box.resends = new AbortController()
-          }
           publish(box, { type: 'changed' })
         }
       })
@@ -1703,9 +1695,8 @@ export function usePwCodeTranscript({
   )
 
   const stopResending = useCallback(() => {
-    if (box.delivering.current) {
-      box.resends.abort()
-    }
+    box.resends.abort()
+    box.resends = new AbortController()
   }, [box])
 
   const sendMessage = useCallback(

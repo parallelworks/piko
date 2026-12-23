@@ -24,7 +24,7 @@ import {
   useRecapNotice,
   useTranscriptWords,
 } from './notices'
-import { type Resending, type SentResult, sendOnce } from './sendOnce'
+import { type Resending, sendOnce } from './sendOnce'
 import { isSession, sharedStoreCopy } from './session'
 import { changesSubagents } from './sessionEvents'
 import { pasteRefs, patchSessionNames } from './sessionsApi'
@@ -132,16 +132,16 @@ export function transcriptMessages(transcript: TranscriptState | null): {
 
 /** A direction that got no answer may have landed, so it reads as lost, never as refused. */
 export async function directionOutcome(
-  request: () => Promise<SentResult<Schemas['AgentDirectionDelivered']>>,
+  request: () => Promise<PwCodeResult<Schemas['AgentDirectionDelivered']>>,
   lost: string,
   describeError: (error: unknown) => string
 ): Promise<PwCodeSteerResult> {
   try {
-    const { data, error, lost: inDoubt } = await request()
+    const { data, error } = await request()
     if (!error) {
       return { delivered: !!data?.delivered, id: data?.id }
     }
-    return inDoubt || steerMayHaveLanded(error)
+    return steerMayHaveLanded(error)
       ? { lost }
       : { error: describeError(error) }
   } catch {
@@ -422,7 +422,7 @@ export function usePwCodeConversation({
       resending?: Resending
     ) => {
       try {
-        const { data, error, lost } = await sendOnce(
+        const { data, error } = await sendOnce(
           name =>
             api.sendMessage(machine, sessionId, {
               text,
@@ -437,7 +437,7 @@ export function usePwCodeConversation({
           return {
             error: describeError(error),
             unreachable: isUnreachableError(error),
-            lost: lost || steerMayHaveLanded(error),
+            lost: steerMayHaveLanded(error),
           }
         }
         return { turnId: data?.turnId, queued: data?.queued }

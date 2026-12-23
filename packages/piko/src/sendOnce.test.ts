@@ -106,7 +106,28 @@ describe('sendOnce', () => {
   it('leaves open whether the first landed when its repeat is refused', async () => {
     const { names, sent } = send(true, [noAnswer, forbidden])
     await vi.runAllTimersAsync()
-    expect(await sent).toEqual({ ...forbidden, lost: true })
+    expect(await sent).toBe(noAnswer)
+    expect(names).toHaveLength(2)
+  })
+
+  it('takes no answer at once, three times over, as the machine failing it', async () => {
+    const { names, sent } = send(true, [noAnswer])
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(await sent).toBe(noAnswer)
+    expect(names).toHaveLength(3)
+  })
+
+  it('holds a repeat back while the session cannot be read', async () => {
+    const arrived = vi
+      .fn<Resending['arrived']>()
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValue(false)
+    const { names, sent } = send(true, [noAnswer, accepted], { arrived })
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(arrived).toHaveBeenCalledTimes(1)
+    expect(names).toHaveLength(1)
+    await vi.runAllTimersAsync()
+    expect(await sent).toBe(accepted)
     expect(names).toHaveLength(2)
   })
 
@@ -121,9 +142,12 @@ describe('sendOnce', () => {
 
   it('ends at once when told to stop, though it waits to repeat', async () => {
     const stop = new AbortController()
-    const { names, sent } = send(true, [noAnswer], { signal: stop.signal })
+    const { names, sent } = send(true, [noAnswer, unreachable], {
+      signal: stop.signal,
+    })
     await vi.advanceTimersByTimeAsync(4000)
     const tries = names.length
+    expect(tries).toBe(3)
     stop.abort()
     expect(await sent).toBe(noAnswer)
     expect(names).toHaveLength(tries)

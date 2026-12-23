@@ -685,6 +685,39 @@ describe('usePwCodeTranscript showing a command the machine runs', () => {
   })
 })
 
+describe('usePwCodeTranscript told to stop resending', () => {
+  it('ends the repeats of what was sent before it, not of what is sent after', async () => {
+    const signals = new Map<string, AbortSignal | undefined>()
+    const held = Promise.withResolvers<PwCodeSendResult>()
+    const hook = renderHook(() =>
+      usePwCodeTranscript({
+        detail: idle,
+        send: (text, _pastes, _images, resending) => {
+          signals.set(text, resending?.signal)
+          return text === 'first' ? held.promise : Promise.resolve({})
+        },
+        onEffect: () => {},
+      })
+    )
+    const sent: Promise<unknown>[] = []
+    act(() => {
+      sent.push(
+        hook.result.current.deliver('first'),
+        hook.result.current.deliver('waiting')
+      )
+      hook.result.current.stopResending()
+      sent.push(hook.result.current.deliver('after'))
+    })
+    await act(async () => {
+      held.resolve({})
+      await Promise.all(sent)
+    })
+    expect(signals.get('first')?.aborted).toBe(true)
+    expect(signals.get('waiting')?.aborted).toBe(true)
+    expect(signals.get('after')?.aborted).toBe(false)
+  })
+})
+
 describe('usePwCodeTranscript while a turn runs', () => {
   function running(steer: (text: string) => Promise<PwCodeSteerResult>) {
     const send = vi.fn(
