@@ -871,6 +871,11 @@ func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
 		{command: "(cd a); git -C .. add new", refused: pointed},
 		{command: "dir=$(cd a && pwd); git -C .. add new", refused: pointed},
 		{command: "cd a | cat; git -C .. add new", refused: pointed},
+		{command: "ls | cd a; git -C .. add new", refused: pointed},
+		{command: "cd a && make & git -C .. add new", refused: pointed},
+		// zsh runs these in the shell itself.
+		{command: "zsh -c 'ls | cd a/b/c; git -C ../../../../../.. add new'", refused: pointed},
+		{command: "cd a && make & (cd p && git status)"},
 		{command: "(cd a; cat <<E); git -C .. add new\n$(cd b; pwd)\nE", refused: pointed},
 		{command: "(cd a); bash -c 'git -C .. add new'", refused: pointed},
 		{command: "GIT_INDEX_FILE=$(mktemp) git read-tree HEAD", refused: unseen},

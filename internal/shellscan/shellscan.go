@@ -191,6 +191,8 @@ func Read(command, workdir string, overrides map[string]string) Reading {
 	stays, n := readCommand(command, workdir, overrides, false), len(read.Named)
 	read.Named, read.Globs = append(read.Named, stays.Named...), append(read.Globs, stays.Globs...)
 	for to, from := range map[*[]int][]int{&read.Programs: stays.Programs, &read.Scripts: stays.Scripts, &read.InlineCode: stays.InlineCode} {
+		// A cap may have cut Named short of what an index marks, which would then mark one of stays'.
+		*to = slices.DeleteFunc(*to, func(at int) bool { return at >= n })
 		for _, at := range from {
 			*to = append(*to, n+at)
 		}
@@ -1056,7 +1058,7 @@ func readCommand(command, workdir string, overrides map[string]string, returns b
 			case w.subshell > 0:
 				dir, stack, set := pwd, slices.Clone(pushed), copyDirVars(map[string]expand.Variable{}, vars.set)
 				ends = append(ends, func() {
-					read.returned = read.returned || !slices.Equal(pushed, stack) || !reflect.DeepEqual(copyDirVars(map[string]expand.Variable{}, vars.set), set)
+					read.returned = read.returned || pwd != dir || !slices.Equal(pushed, stack) || !reflect.DeepEqual(copyDirVars(map[string]expand.Variable{}, vars.set), set)
 					pwd, pushed = dir, stack
 					copyDirVars(vars.set, set)
 				})
@@ -1828,6 +1830,13 @@ func commandWords(command string) parsedCommand {
 					}
 				}
 			}
+		case *syntax.Stmt:
+			if n.Background {
+				// zsh runs all but the end of an && or || list in the shell itself, which Read's second reading follows.
+				front := *n
+				front.Background = false
+				return inSubshell(&front)
+			}
 		case *syntax.Subshell:
 			return inSubshell(n.Stmts...)
 		case *syntax.ProcSubst:
@@ -1839,10 +1848,9 @@ func commandWords(command string) parsedCommand {
 			parsed.opaque = cmp.Or(parsed.opaque, "a ${ command; } substitution runs a command in the shell itself")
 		case *syntax.BinaryCmd:
 			if n.Op == syntax.Pipe || n.Op == syntax.PipeAll {
-				// zsh, and bash with lastpipe, run the last stage in the shell itself, so what that changes is taken to last.
+				// zsh, ksh and bash with lastpipe run the last stage in the shell itself, which Read's second reading follows.
 				inSubshell(n.X)
-				syntax.Walk(n.Y, visit)
-				return false
+				return inSubshell(n.Y)
 			}
 		case *syntax.Word:
 			parsed.words = append(parsed.words, shellWord{word: n, assign: assigns[n], declared: declared[n], passes: passing.After(n.Pos())})

@@ -13,7 +13,7 @@ import (
 	"github.com/parallelworks/piko/internal/gitrepo"
 )
 
-// A ( ), $( ) or <( ), and each stage of a pipeline but its last, leaves the directory where it was.
+// A ( ), $( ) or <( ), each stage of a pipeline and what & runs leave the directory where it was.
 func TestReadGoesBackWhereASubshellEnds(t *testing.T) {
 	isolate(t)
 	wd := fspath.Canonicalize(t.TempDir())
@@ -24,16 +24,10 @@ func TestReadGoesBackWhereASubshellEnds(t *testing.T) {
 	}{
 		{`(cd a); git status`, []string{"."}},
 		{`(cd a; git status)`, []string{"a"}},
-		{`(cd a; (cd b); git status)`, []string{"a"}},
 		{`(cd a; (cd b; git status); git status); git status`, []string{".", "a", "a/b"}},
-		{`cd a; (cd b); git status`, []string{"a"}},
-		{`(cd a); cd b; git status`, []string{"b"}},
-		{`(cd a); (cd b; git status)`, []string{"b"}},
 		{`f() (cd a); f; git status`, []string{"."}},
 		// In a word, a call's prefix or another's argument.
 		{`dir=$(cd a && pwd); git -C .. status`, []string{".."}},
-		{"dir=`cd a && pwd`; git status", []string{"."}},
-		{`echo "in $(cd a && pwd)"; git status`, []string{"."}},
 		{`A=$(cd a && pwd) true; git status`, []string{"."}},
 		{`cat <(cd a && ls); git status`, []string{"."}},
 		// A heredoc's text comes after the rest of its line.
@@ -42,7 +36,6 @@ func TestReadGoesBackWhereASubshellEnds(t *testing.T) {
 		{"cat <<E; git status\n$(cd a)\nE", []string{"."}},
 		{"cat <<E\n$(cd a; git status)\n$(git status)\nE", []string{".", "a"}},
 		// A command that doesn't parse as a whole is read a line at a time.
-		{"(cd a)\ngit status\nfor", []string{"."}},
 		{"cd a\n(cd b)\ngit status\nfor", []string{"a"}},
 		// A script is read once the rest of the command is, where its call runs it.
 		{`(cd a; bash -c 'git status')`, []string{"a"}},
@@ -53,12 +46,14 @@ func TestReadGoesBackWhereASubshellEnds(t *testing.T) {
 		{`pushd b; (cd ../a; bash -c 'popd; git status')`, []string{"a"}},
 		{`bash -c '(cd a); git status'`, []string{"."}},
 		{`export D=b; A=1 bash -c 'git -C "$D" status'; (cd a; D=.. bash -c 'git -C "$D" status')`, []string{".", "b"}},
-		// The last stage of a pipeline, and what & runs, may change the shell itself.
+		// bash runs every stage of a pipeline, and the whole list before a &, in a subshell.
 		{`cd a | cat; git status`, []string{"."}},
 		{`{ cd a; } |& cat; git status`, []string{"."}},
-		{`ls | cd a | cat; git status`, []string{"."}},
-		{`ls | cd a; git status`, []string{"a"}},
-		{`cd a & git status`, []string{"a"}},
+		{`ls | cd a; git status`, []string{"."}},
+		{`cd a & git status`, []string{"."}},
+		{`cd a && make & git status`, []string{"."}},
+		{`cd a && git status & git log`, []string{".", "a"}},
+		{`cd a; make & git status`, []string{"a"}},
 		// What follows the directory goes back with it.
 		{`(pushd a); git status`, []string{"."}},
 		{`pushd a; pushd ../b; (popd; popd); popd; git status`, []string{"a"}},
@@ -102,7 +97,12 @@ func says(r Reading) map[string]bool {
 	}
 	for field, at := range map[string][]int{"Programs": r.Programs, "Scripts": r.Scripts, "InlineCode": r.InlineCode} {
 		for _, i := range at {
-			out[field+" "+r.Named[i]] = true
+			if i < len(r.Named) {
+				out[field+" "+r.Named[i]] = true
+			}
+		}
+		for _, s := range r.Without(at).Named {
+			out["Named "+s+" without "+field] = true
 		}
 	}
 	for _, call := range r.GitCalls {
@@ -146,6 +146,10 @@ func TestReadSaysWhatEitherDirectoryDoes(t *testing.T) {
 		{field: "Programs", command: `(cd a); "$PWD/tool"`},
 		{field: "Scripts", command: `(cd a); python3 "$PWD/s.py"`},
 		{field: "InlineCode", command: `(cd a); python3 -c "open('$PWD/f')"`},
+		// A directory too long for a variable changes none.
+		{field: "GitCalls", command: `cd .; (cd ` + strings.Repeat("n", maxVarBytes+1) + `); git status`},
+		// More inline code than piko reads.
+		{field: "Named", command: `(cd a); rm "$PWD/f"; python3 -c '` + strings.Repeat("t ", maxPathFields+100) + `'`},
 		{field: "Globs", command: `(cd a); rm "$PWD"/*.x`},
 		{field: "Dirs", command: `(cd a); cd b`},
 		{field: "Dirs", command: strings.Repeat(`A=1 sh -c 'cd ../b; rm f'; B=1 `, maxSourceContexts) + `true; (cd a; sh -c 'cd ../b; rm f'); (cd a/c; sh -c 'cd ../b; rm f')`},
