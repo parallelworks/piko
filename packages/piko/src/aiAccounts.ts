@@ -1,6 +1,5 @@
 import { sanitizeLabel } from '@parallelworks/ui/ai/headless'
 import { DateTime } from 'luxon'
-import { useEffect, useRef } from 'react'
 import { useFormatter } from 'use-intl'
 import type { Schemas } from './apiClient'
 import type { ClaudeAccount } from './claudeAccounts'
@@ -226,17 +225,6 @@ function limitName(id: string): string {
   return name.charAt(0).toUpperCase() + name.slice(1)
 }
 
-/** Reads a connection's usage again each time `version` changes. */
-function useRevalidate(version: number, revalidate: () => unknown) {
-  const last = useRef(version)
-  useEffect(() => {
-    if (last.current !== version) {
-      last.current = version
-      void revalidate()
-    }
-  }, [version, revalidate])
-}
-
 type Formatter = ReturnType<typeof useFormatter>
 type Reset = { reset: string | null; resetTitle: string | null }
 
@@ -261,25 +249,22 @@ function calendarReset(
 const isLasting = (limit: { windowMinutes?: number } | undefined) =>
   !limit?.windowMinutes || limit.windowMinutes >= 60
 
-/** A connection's usage, read again while shown and whenever `refresh`
- *  changes. */
+/** A connection's usage, read again while shown. */
 export function useAiConnectionLimits(
   api: Pick<PwCodeApi, 'useAiConnectionUsage'>,
   connection: AiConnection | undefined,
-  organization: string,
-  refresh = 0
+  organization: string
 ): PwCodeAiAccountUsage {
   const t = usePwCodeTranslations('agents')
   const words = usePwCodeTranslations('agentTranscript')
   const format = useFormatter()
   const reset = useUsageReset()
-  const { data, error, isLoading, mutate } = api.useAiConnectionUsage(
+  const { data, error, isLoading } = api.useAiConnectionUsage(
     connection?.owner ?? '',
     connection?.name ?? '',
     !!connection && !connection.issue,
     organization
   )
-  useRevalidate(refresh, mutate)
   if (!connection) {
     return accountUsage(null, [])
   }

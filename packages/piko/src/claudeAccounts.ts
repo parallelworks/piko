@@ -128,6 +128,10 @@ export interface ClaudeAccountPanelState {
   moveOthersLabel: string | null
   moveOthers: boolean
   setMoveOthers: (move: boolean) => void
+  /** Takes the others along, while offered and ticked, to an account this panel
+   *  doesn't list: `move` is given the account they leave, and `to` names
+   *  the one they go to. */
+  takeOthers: (to: string, move: (from: string) => Promise<string[]>) => void
 }
 
 const signInRequiredCode = 'agents_claude_sign_in_required'
@@ -737,6 +741,11 @@ export function useClaudeAccountPanel(
         : null,
     moveOthers: takeAlong.moveOthers,
     setMoveOthers: takeAlong.setMoveOthers,
+    takeOthers: (to, move) => {
+      if (!account.disabled) {
+        takeAlong.take(to, to, move)
+      }
+    },
   }
 }
 
@@ -774,26 +783,33 @@ function useTakeAlong(
         .find(a => a.name === from)
         ?.sessions?.filter(id => id !== sessionId).length ?? 0)
     : 0
+  const take = (
+    name: string,
+    label: string,
+    move: (from: string) => Promise<string[]>
+  ) => {
+    if (moveOthers && others > 0) {
+      move(from).then(
+        moved =>
+          onMovedOthers?.(
+            t('claude.movedOthers', { count: moved.length, account: label }),
+            moved.length,
+            name
+          ),
+        cause => onMoveError?.(cause)
+      )
+    }
+  }
   return {
     handoff,
     from,
     others,
     moveOthers,
     setMoveOthers,
+    take,
     to: (name: string) => {
-      if (moveOthers && others > 0 && name !== from) {
-        moveSessions(from, name).then(
-          moved =>
-            onMovedOthers?.(
-              t('claude.movedOthers', {
-                count: moved.length,
-                account: labelForName(accounts, name),
-              }),
-              moved.length,
-              name
-            ),
-          cause => onMoveError?.(cause)
-        )
+      if (name !== from) {
+        take(name, labelForName(accounts, name), () => moveSessions(from, name))
       }
     },
   }
