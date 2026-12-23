@@ -390,6 +390,7 @@ func (a *Agent) EvaluateGoal(ctx context.Context, onProgress func()) (goalVerdic
 	condition, turns, elapsed := goal.condition, goal.turns+1, goal.elapsed()
 	a.goalMu.Unlock()
 
+	defer a.workClock().beginTurn(a.taskId)(ctx)
 	reply, err := promptCompleter{agent: a}.complete(ctx, "", a.goalEvaluatorPrompt(condition, turns, elapsed), onProgress)
 	if err != nil {
 		return goalVerdict{}, err

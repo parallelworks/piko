@@ -1122,6 +1122,9 @@ func (p *sessionParse) add(line []byte) {
 			p.seenUsage[entry.Usage.RequestID] = true
 			p.usageRecords = append(p.usageRecords, *entry.Usage)
 			p.hasContent = true
+			if p.workTime != nil && entry.Usage.Purpose == "conversation" {
+				p.workTime.Incomplete = true
+			}
 		}
 	case "work_time":
 		if entry.WorkTime != nil && entry.WorkTime.SessionID == p.sessionId {

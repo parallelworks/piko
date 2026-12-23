@@ -48,9 +48,9 @@ cumulative totals and is recomputed when a session resumes.
 
 `/cost` also splits the session's working time into three groups:
 
-- **AI**: waiting for the model, including retries, rate-limit waits, automatic approval
-  reviews and the checks hooks ask a model to make.
-- **Tools**: running at least one tool.
+- **AI**: waiting for the model, including retries, rate-limit waits, `/compact`, goal checks,
+  automatic approval reviews and the checks hooks ask a model to make.
+- **Tools**: running at least one tool or a hook's command.
 - **Waiting for you**: an approval or a question is open and no other agent is working.
 
 A subagent's time is split the same way, not counted as the `Task` call that started it.
@@ -65,5 +65,5 @@ overlap share their time in the same way.
 The totals are saved as `type: "work_time"` entries in the main session's file each time an
 agent's turn ends; the last entry whose `session_id` matches the session holds them all.
 They survive restarts and resumes, and `/clear` and forks start fresh. Time since the last
-entry is lost if the daemon stops unexpectedly. Sessions with work from before time was
-recorded show a notice that part of it was not timed.
+entry is lost if the daemon stops unexpectedly. Sessions missing time, from that or from
+work before time was recorded, show a notice that part of it was not timed.

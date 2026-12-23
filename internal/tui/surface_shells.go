@@ -3,7 +3,6 @@ package tui
 import (
 	"context"
 	"fmt"
-	"github.com/parallelworks/piko/internal/textutil"
 	"slices"
 	"strings"
 	"time"
@@ -13,6 +12,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/serverapi"
 )
 

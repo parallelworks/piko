@@ -3577,6 +3577,7 @@ func (a *Agent) CompactConversation(ctx context.Context, args string) (string, b
 		return "This agent is still working; wait for its turn to finish before compacting.", false, nil
 	}
 	defer release()
+	defer a.workClock().beginTurn(a.taskId)(ctx)
 
 	summary, compacted, err := a.compactConversation(ctx, "manual", strings.TrimSpace(args))
 	if err != nil {

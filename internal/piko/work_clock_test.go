@@ -1,14 +1,18 @@
 package piko
 
 import (
+	"encoding/json"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -193,4 +197,101 @@ func TestSessionTimeIsIncompleteForWorkBeforeItWasRecorded(t *testing.T) {
 	require.NotNil(t, report)
 	require.True(t, report.Incomplete)
 	require.Contains(t, usageSummary(serverapi.SessionUsage{Time: report}), "was not timed")
+}
+
+func TestSessionTimeSplitsAForkedSkillItsTurnWaitsOn(t *testing.T) {
+	var children atomic.Int32
+	rig, ls := workflowRig(t, "native", func(request workflowRequest) workflowReply {
+		if strings.Contains(request.Body, "You are a subagent handling one delegated task.") && children.Add(1) == 1 {
+			return workflowReply{Tool: "Bash", Arguments: `{"command":"touch from-the-skill"}`}
+		}
+		return workflowReply{Text: "done"}
+	}, func(_ *clientTestRig, request *serverapi.CreateSessionRequest) {
+		request.PermissionMode = "accept-edits"
+	})
+	skill := Skill{Name: "touch-file", UserInvocable: true, Description: "d", Body: "Touch the file.", Fork: true, ForegroundFork: true, Source: SkillSourceUser}
+	ls.agent.replaceSkillState(map[string]Skill{skill.Name: skill}, nil, nil, ls.agent.workspace)
+	prompt, ok := ls.agent.ResolveSkill(t.Context(), skill.Name, "")
+	require.True(t, ok)
+	clock := useFakeWorkTime(&ls.agent.sessionClock)
+	stream := rig.runner(t, ls.id).RunTurnStreaming(t.Context(), prompt, nil)
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		for range stream {
+		}
+	}()
+	var approvals []serverapi.ApprovalRequest
+	testwait.Within(t, 15*time.Second, "the skill's subagent to ask for approval", func() bool {
+		approvals = ls.pendingApprovals()
+		return len(approvals) > 0
+	})
+	clock.pass(30)
+	_, err := ls.answerApproval(approvals[0].Id, serverapi.ApprovalAnswer{Allowed: true})
+	require.NoError(t, err)
+	<-finished
+	requireSplit(t, &ls.agent.sessionClock, 0, 0, 30)
+}
+
+func TestSessionTimeCountsAHooksCommandAsTools(t *testing.T) {
+	agent, _ := newRecordingAgent(t, nil)
+	clock := useFakeWorkTime(&agent.sessionClock)
+	cfg, warnings := hooks.ParseConfig([]hooks.Layer{{Source: "test", UserLevel: true, Hooks: map[string][]json.RawMessage{"Stop": {commandHook(t, "true")}}}})
+	require.Empty(t, warnings)
+	engine := hooks.NewEngine(t.Context(), cfg, hooks.Deps{Workspace: agent.workspace, OnHookStart: func(string, []string) func() {
+		return func() { clock.pass(20) }
+	}})
+	t.Cleanup(func() { engine.Shutdown(10 * time.Second) })
+	agent.AttachHooks(engine)
+	_, err := agent.RunTurn(t.Context(), "hello")
+	require.NoError(t, err)
+	require.Empty(t, requireSplit(t, &agent.sessionClock, 0, 20, 0).SlowestTools)
+}
+
+func TestSessionTimeCountsModelCallsBetweenTurns(t *testing.T) {
+	var clock *fakeWorkTime
+	agent, _ := newScriptedAgent(t, nil, func(n int) string {
+		clock.pass(10)
+		if n == 1 {
+			return `{"choices":[{"delta":{"content":"{\"ok\":true,\"reason\":\"done\"}"}}]}`
+		}
+		return recordedDoneChunk
+	})
+	clock = useFakeWorkTime(&agent.sessionClock)
+	_, _, err := agent.setGoal("the tests pass")
+	require.NoError(t, err)
+	verdict, err := agent.EvaluateGoal(t.Context(), nil)
+	require.NoError(t, err)
+	require.True(t, verdict.Met)
+	requireSplit(t, &agent.sessionClock, 10, 0, 0)
+
+	for range 6 {
+		agent.appendMessage(parallelworks.ChatMessage{Role: "user", Content: strings.Repeat("old conversation ", 50)})
+		agent.appendMessage(parallelworks.ChatMessage{Role: "assistant", Content: "some work"})
+	}
+	_, compacted, err := agent.CompactConversation(t.Context(), "")
+	require.NoError(t, err)
+	require.True(t, compacted)
+	requireSplit(t, &agent.sessionClock, 20, 0, 0)
+}
+
+func TestSessionTimeIsIncompleteAfterATurnThatNeverSavedIt(t *testing.T) {
+	setTestHome(t)
+	a := usageTestAgent(t, NewSessionId(), http.HandlerFunc(usageTestResponse))
+	clock := useFakeWorkTime(&a.sessionClock)
+	end := a.sessionClock.beginTurn("")
+	clock.pass(5)
+	_, err := a.RunTurn(t.Context(), "hello")
+	require.NoError(t, err)
+	end(t.Context())
+	resumeUsageTestAgent(t, a, a.sessionId)
+	require.False(t, requireSplit(t, &a.sessionClock, 5, 0, 0).Incomplete)
+
+	a.usageRecorder(t.Context(), "conversation").record(a.Model(), StreamResult{Usage: &parallelworks.Usage{PromptTokens: 10}}, nil, nil)
+	resumeUsageTestAgent(t, a, a.sessionId)
+	require.True(t, requireSplit(t, &a.sessionClock, 5, 0, 0).Incomplete)
+	_, err = a.RunTurn(t.Context(), "hello")
+	require.NoError(t, err)
+	resumeUsageTestAgent(t, a, a.sessionId)
+	require.True(t, a.sessionClock.report().Incomplete)
 }

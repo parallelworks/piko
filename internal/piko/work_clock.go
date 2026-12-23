@@ -146,6 +146,9 @@ func (c *workClock) beginCall(id, name string) (call *workCall, end func()) {
 	c.change(func() {
 		agent = c.agentLocked(id)
 		agent.calls[call] = struct{}{}
+		if name == "" {
+			return
+		}
 		if c.byTool == nil {
 			c.byTool = map[string]toolWork{}
 		}
@@ -160,6 +163,14 @@ type workCallKey struct{}
 
 func withWorkCall(ctx context.Context, call *workCall) context.Context {
 	return context.WithValue(ctx, workCallKey{}, call)
+}
+
+func (a *Agent) timeAsTools(ctx context.Context) (context.Context, func()) {
+	if call, _ := ctx.Value(workCallKey{}).(*workCall); call != nil {
+		return ctx, func() {}
+	}
+	call, end := a.workClock().beginCall(a.taskId, "")
+	return withWorkCall(ctx, call), end
 }
 
 func timeAsInference(ctx context.Context) (end func()) {
@@ -187,7 +198,7 @@ func (w *agentWork) state() (workState, []string) {
 		return workWaiting, nil
 	}
 	var running []string
-	inference, delegated := false, false
+	tools, inference, delegated := false, false, false
 	for call := range w.calls {
 		switch {
 		case call.inference > 0:
@@ -195,11 +206,14 @@ func (w *agentWork) state() (workState, []string) {
 		case call.delegated > 0:
 			delegated = true
 		default:
-			running = append(running, call.name)
+			tools = true
+			if call.name != "" {
+				running = append(running, call.name)
+			}
 		}
 	}
 	switch {
-	case len(running) > 0:
+	case tools:
 		return workTools, running
 	case delegated && !inference:
 		return workDelegated, nil
@@ -239,10 +253,9 @@ func (c *workClock) advanceLocked() {
 		c.tools += tools
 		c.ai += elapsed - tools
 		for _, running := range usingTools {
-			share := elapsed / time.Duration(working*len(running))
 			for _, name := range running {
 				tool := c.byTool[name]
-				tool.time += share
+				tool.time += elapsed / time.Duration(working*len(running))
 				c.byTool[name] = tool
 			}
 		}
