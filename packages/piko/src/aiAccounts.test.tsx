@@ -561,7 +561,7 @@ function renderPanel(props: PanelProps, machineApi = platform()) {
   }
 }
 
-/** A session waiting at the limit of `work`, which runs `sessions` when they are read for the move. */
+/** A session waiting at the limit of `work`, which runs `sessions` when they are read for the move, on a machine that lets no session start from here. */
 async function atWorkLimit(
   sessions: string[],
   settle: (id: string) => Reply = () => ({ body: {} }),
@@ -586,13 +586,18 @@ async function atWorkLimit(
     if (call.method === 'PATCH') {
       return settle(call.path.split('/').at(-2)!)
     }
-    if (call.path === hostAccounts || call.path === sessionAccounts) {
+    if (call.path === hostAccounts) {
+      return { status: 403, body: { code: 'agents_remote_start_off' } }
+    }
+    if (call.path === sessionAccounts) {
       return { body: [{ name: 'default' }, { name: 'work', sessions }] }
     }
     throw new Error(`unexpected ${call.method} ${call.path}`)
   })
-  const patches = () => machineApi.calls.filter(c => c.method === 'PATCH')
-  return { ...panel, patches }
+  const before = machineApi.calls.length
+  const since = () => machineApi.calls.slice(before)
+  const patches = () => since().filter(c => c.method === 'PATCH')
+  return { ...panel, since, patches }
 }
 
 describe('useAiAccountsPanel', () => {
@@ -741,7 +746,7 @@ describe('useAiAccountsPanel', () => {
     expect(fixed.switchAccount).toHaveBeenCalledOnce()
     await act(() => new Promise(resolve => setTimeout(resolve)))
     for (const panel of [unticked, fixed]) {
-      expect(panel.patches()).toEqual([])
+      expect(panel.since()).toEqual([])
       expect(panel.onMovedOthers).not.toHaveBeenCalled()
     }
   })
@@ -785,6 +790,19 @@ describe('useAiAccountsPanel', () => {
     expect(refused.onMovedOthers).not.toHaveBeenCalled()
   })
 
+  it('reports a move the machine never answered, rather than counting it', async () => {
+    const lost = await atWorkLimit([sessionId, 'sess-2'], () => ({
+      status: 502,
+    }))
+    act(() => lost.result.current.choose(lost.result.current.choices[0]!))
+    await waitFor(() =>
+      expect(lost.onMoveError).toHaveBeenCalledExactlyOnceWith(
+        new Error('HTTP 502')
+      )
+    )
+    expect(lost.onMovedOthers).not.toHaveBeenCalled()
+  })
+
   it("shows Refresh working until each connection's usage has answered, where Claude Code doesn't run", async () => {
     const machineApi = platform()
     const { result } = renderHook(
@@ -818,6 +836,7 @@ describe('useAiAccountsPanel', () => {
     act(() => result.current.panel.refresh())
     expect(result.current.panel.refreshing).toBe(true)
     await waitFor(() => expect(held).toHaveLength(1))
+    expect(result.current.panel.refreshing).toBe(true)
     expect(machineApi.calls.map(c => c.path)).toEqual([
       usagePath('home'),
       usagePath('home'),

@@ -142,6 +142,13 @@ function deadline(ms: number, signal?: AbortSignal): AbortSignal {
   return controller.signal
 }
 
+/** Why a request failed; an empty answer gives the client no error to report. */
+function failure(error: unknown, response: Response): unknown {
+  return (
+    error || (response.ok ? undefined : new Error(`HTTP ${response.status}`))
+  )
+}
+
 /** Reads the cheap name lists again, for the sessions each account has now. */
 async function readNamesAgain(
   mutate: ScopedMutator,
@@ -416,8 +423,9 @@ export function claudeApi(client: PwCodeClient) {
           signal: deadline(60_000),
         }
       )
-      if (error || !response.ok) {
-        throw error || new Error(`HTTP ${response.status}`)
+      const failed = failure(error, response)
+      if (failed) {
+        throw failed
       }
       const matches = (key: unknown) => {
         if (!Array.isArray(key)) {
@@ -533,19 +541,26 @@ export function claudeApi(client: PwCodeClient) {
     return async (from: string, model: string) => {
       const signal = deadline(60_000)
       // The list shown can be old: a session that has left the account since stays where it went.
-      const { data, error } = await client.GET(hostAccountsPath, {
-        ...hostAccountOptions(machine, true),
-        signal,
-      })
-      if (error) {
-        throw error
+      // A machine that lets no session start from here still lists the accounts to one it runs.
+      const { data, error, response } = sessionId
+        ? await client.GET(sessionAccountsPath, {
+            ...sessionAccountOptions(machine, sessionId, true),
+            signal,
+          })
+        : await client.GET(hostAccountsPath, {
+            ...hostAccountOptions(machine, true),
+            signal,
+          })
+      const unread = failure(error, response)
+      if (unread) {
+        throw unread
       }
       const others = (data?.find(a => a.name === from)?.sessions ?? []).filter(
         id => id !== sessionId
       )
       const switches = await Promise.allSettled(
         others.map(async id => {
-          const { error: refused } = await client.PATCH(
+          const answer = await client.PATCH(
             '/api/code/machines/{machine}/sessions/{id}/settings',
             {
               params: { path: { machine, id } },
@@ -553,6 +568,7 @@ export function claudeApi(client: PwCodeClient) {
               signal,
             }
           )
+          const refused = failure(answer.error, answer.response)
           if (refused) {
             throw refused
           }
