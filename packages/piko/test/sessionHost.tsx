@@ -196,7 +196,8 @@ function useHostSession(
   handleLocally: ((typed: string) => boolean) | undefined,
   numbering?: { current: number },
   replyApart?: boolean,
-  onBranched?: OnBranched
+  onBranched?: OnBranched,
+  showsUnsent?: boolean
 ) {
   const { notify, onCleared, onArchived, onMoved } = callbacks
   const sessions = api.useSessions()
@@ -247,6 +248,7 @@ function useHostSession(
     onCleared,
     onArchived,
     onBranched,
+    showsUnsent,
   })
   return { conversation, composer, images, feed }
 }
@@ -259,6 +261,7 @@ export function openSession(
     onRender?: (view: ReturnType<typeof useHostSession>) => void
     replyApart?: boolean
     onBranched?: OnBranched
+    showsUnsent?: boolean
   } = {}
 ) {
   FakeSocket.all = []
@@ -273,7 +276,8 @@ export function openSession(
         options.handleLocally,
         undefined,
         options.replyApart,
-        options.onBranched
+        options.onBranched,
+        options.showsUnsent
       )
       options.onRender?.(view)
       return view
@@ -301,9 +305,12 @@ export function openSubagent(
     onRender?: () => void
     /** Draws the reply apart in both conversations, as the session page does. */
     replyApart?: boolean
+    showsUnsent?: boolean
   } = {}
 ) {
   FakeSocket.all = []
+  let shown = true
+  const Provided = intlWrapper()
   const callbacks = hostCallbacks()
   const { api } = host
   // One counter for both composers, as the session page shares it.
@@ -347,12 +354,22 @@ export function openSubagent(
         images: subagentImages,
         onSent: callbacks.onSent,
         replyApart: options.replyApart,
+        showsUnsent: options.showsUnsent,
       })
       return { ...main, subagent, subagentImages }
     },
-    { wrapper: intlWrapper() }
+    {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <Provided>{shown ? children : null}</Provided>
+      ),
+    }
   )
-  return { hook, ...callbacks }
+  /** Closes the subagent's view, and the session's with it. */
+  const leave = () => {
+    shown = false
+    hook.rerender()
+  }
+  return { hook, leave, ...callbacks }
 }
 
 /** Waits for the session's transcript, then opens its feed. */

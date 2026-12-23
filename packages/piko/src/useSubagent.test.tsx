@@ -25,8 +25,11 @@ type Open = ReturnType<typeof openSubagent>
 const sub = '/api/code/machines/m1/sessions/s1/subagents/task-1'
 const view = (open: Open) => open.hook.result.current.subagent
 
-async function shown(host: ReturnType<typeof hostApi>) {
-  const open = await opened(openSubagent(host))
+async function shown(
+  host: ReturnType<typeof hostApi>,
+  options?: Parameters<typeof openSubagent>[2]
+) {
+  const open = await opened(openSubagent(host, undefined, options))
   await waitFor(() => expect(view(open).composer.disabled).toBe(false))
   return open
 }
@@ -627,7 +630,79 @@ describe('usePwCodeSubagent', () => {
       ])
     })
 
-    it('waits for its images to save before it can send', async () => {
+    it.each([
+      ['fails after', false],
+      ['failed before', true],
+    ])(
+      'keeps a message whose image %s its view closed for the next, telling the session',
+      async (_, before) => {
+        const host = hostApi()
+        const held = heldAnswers()
+        host.state.routes[`POST ${uploads}`] = held.answer
+        const main = await opened(openSession(host))
+        const open = await shown(host, { showsUnsent: true })
+        act(() => images(open).add([png()]))
+        await waitFor(() => expect(held.held).toHaveLength(1))
+        await act(async () => {
+          void view(open).send('compare these')
+        })
+        const fail = () =>
+          act(async () =>
+            held.release({ status: 409, body: { code: 'agents_session_busy' } })
+          )
+        if (before) {
+          await fail()
+        }
+        open.leave()
+        if (!before) {
+          await fail()
+        }
+        expect(host.posts(`${sub}/messages`)).toEqual([])
+        expect(main.hook.result.current.conversation.notice?.text).toBe(
+          en.detail.subagentMessageUnsent
+        )
+
+        const again = await shown(host)
+        await waitFor(() => expect(view(again).handedBack).toBe(1))
+        expect(view(again).notice).toContain('agents_session_busy')
+        let taken: { text: string }[] = []
+        await act(async () => {
+          taken = await view(again).recall.take()
+        })
+        expect(taken.map(m => m.text)).toEqual(['compare these'])
+        expect(images(again).images.map(i => i.placeholder)).toEqual([
+          '[Image #1]',
+        ])
+      }
+    )
+
+    it('numbers past the image of a message to it that came back with no view open', async () => {
+      const host = withUploads(hostApi())
+      host.state.routes[`POST ${sub}/messages`] = {
+        status: 409,
+        body: { code: 'agents_subagent_gone' },
+      }
+      const held = heldAnswers()
+      host.state.routes[`POST ${uploads}`] = held.answer
+      const open = await shown(host, { showsUnsent: true })
+      act(() => images(open).add([png()]))
+      await waitFor(() => expect(held.held).toHaveLength(1))
+      await act(async () => {
+        void view(open).send('compare these')
+      })
+      open.leave()
+      await act(async () =>
+        held.release({ body: { path: '/cache/s1/image-1.png' } })
+      )
+      await waitFor(() => expect(host.posts(`${sub}/messages`)).toHaveLength(1))
+      const main = await opened(openSession(host))
+      act(() => main.hook.result.current.images.add([png()]))
+      expect(
+        main.hook.result.current.images.images.map(i => i.placeholder)
+      ).toEqual(['[Image #2]'])
+    })
+
+    it('shows a message while its image goes up, and sends it once saved', async () => {
       const host = hostApi()
       let give: (reply: { body: unknown }) => void = () => {}
       host.state.routes[`POST ${uploads}`] = () =>
@@ -638,14 +713,20 @@ describe('usePwCodeSubagent', () => {
       const open = await shown(host)
       act(() => images(open).add([png()]))
       let sent: Promise<boolean> = Promise.resolve(false)
-      act(() => {
+      await act(async () => {
         sent = view(open).send('compare these')
       })
-      await waitFor(() => expect(view(open).composer.disabled).toBe(true))
+      const shownAs = view(open).messages.at(-1)
+      expect(shownAs?.content).toBe('compare these [Image #1]')
+      expect(shownAs?.attachments).toHaveLength(1)
+      expect(view(open).composer.disabled).toBe(false)
+      expect(view(open).activity?.word).toBe('Uploading the image')
+      expect(host.posts(`${sub}/messages`)).toEqual([])
       await act(async () => {
         give({ body: { path: '/cache/s1/image-1.png' } })
         await sent
       })
+      expect(view(open).messages.at(-1)?.id).toBe(shownAs?.id)
       expect(host.posts(`${sub}/messages`)[0]?.body).toMatchObject({
         images: [imageRef(1)],
       })

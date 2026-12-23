@@ -37,7 +37,12 @@ export interface PwCodeComposerImage {
   previewUrl: string
   /** The type of the image `previewUrl` draws. */
   mime: string
+  /** Nothing is going up for it now: it is saved, or, before there is a
+   *  session or once it failed to go up, it goes with the next message. */
   saved: boolean
+  /** Its size in pixels, once the host has read it, which holds its place in a message. */
+  width?: number | undefined
+  height?: number | undefined
 }
 
 /** Upload percentages (0–100) by image key, only while the image's bytes are going up. */
@@ -61,6 +66,33 @@ export interface PwCodeSavedImage {
 export interface PwCodeTakenImages {
   saved: PwCodeSavedImage[]
   settle: (sent: boolean) => void
+}
+
+type ImageResult = { saved: PwCodeSavedImage } | { error: unknown }
+
+/** An image going up to its session, whichever composer or message holds it meanwhile. */
+interface ImageUpload {
+  image: PwCodeComposerImage
+  /** How the last try went, or is going. */
+  result: Promise<ImageResult>
+  failed: boolean
+  retry: () => void
+  /** Told once its size is read, which holds its place in a message. */
+  onSized?: () => void
+}
+
+/** Images that left the composer with their message, which shows them while they go up. */
+export interface PwCodeOutgoingImages {
+  images: readonly PwCodeComposerImage[]
+  /** Resolves once every image is saved, or to why one was not. */
+  saved: () => Promise<{ saved: PwCodeSavedImage[] } | { error: unknown }>
+  /** Sends up again those that were not saved. */
+  retry: () => void
+  /** Calls back when `images` changes, as when a size is read. */
+  watch: (changed: () => void) => void
+  /** Frees the previews once the message no longer draws from them. */
+  release: () => void
+  uploads: readonly ImageUpload[]
 }
 
 /** Numbers past every placeholder the texts name, as the terminal does. */
@@ -101,7 +133,7 @@ export function withImagePlaceholders(
  *  taken back gives them back as images, so they leave its text. */
 export function withoutAppendedImages(
   text: string,
-  images: readonly PwCodeImageRef[] | undefined
+  images: readonly Pick<PwCodeImageRef, 'placeholder'>[] | undefined
 ): string {
   let rest = text
   for (const { placeholder } of (images ?? []).toReversed()) {
@@ -131,30 +163,49 @@ export function takenBackImages(
 
 /** The part of `useComposerImages` a composer's send and take-back use. */
 export interface PwCodeMessageImages {
-  take: () => Promise<PwCodeTakenImages>
+  send: () => PwCodeOutgoingImages | undefined
+  putBack: (outgoing: PwCodeOutgoingImages) => void
   restore: (saved: readonly PwCodeSavedImage[]) => void
   taking: boolean
 }
 
-/** Takes the images waiting for a message, and its text naming each. */
-export async function takeMessageImages(
-  text: string,
-  take: PwCodeMessageImages['take'] | undefined
-): Promise<{
-  text: string
-  images: PwCodeImageRef[]
-  previews: PwCodeImage[]
-  settle: (sent: boolean) => void
-}> {
-  const { saved, settle } = take
-    ? await take()
-    : { saved: [], settle: () => {} }
-  const images = saved.map(i => i.ref)
+function outgoingImages(
+  uploads: readonly ImageUpload[],
+  release: (url: string) => void
+): PwCodeOutgoingImages {
   return {
-    text: withImagePlaceholders(text, images),
-    images,
-    previews: saved.map(i => i.preview),
-    settle,
+    get images() {
+      return uploads.map(u => u.image)
+    },
+    uploads,
+    watch(changed) {
+      for (const upload of uploads) {
+        upload.onSized = changed
+      }
+    },
+    async saved() {
+      const results = await Promise.all(uploads.map(u => u.result))
+      const saved: PwCodeSavedImage[] = []
+      for (const result of results) {
+        if ('error' in result) {
+          return result
+        }
+        saved.push(result.saved)
+      }
+      return { saved }
+    },
+    retry() {
+      for (const upload of uploads) {
+        if (upload.failed) {
+          upload.retry()
+        }
+      }
+    },
+    release() {
+      for (const { image } of uploads) {
+        release(image.previewUrl)
+      }
+    },
   }
 }
 
@@ -164,19 +215,21 @@ export async function takeMessageImages(
  *  the composer says it placed that message (`placed`), since it can let the
  *  message go for what was typed meanwhile. */
 export function useTakeBackImages(
-  restore: PwCodeMessageImages['restore'] | undefined
+  images: Pick<PwCodeMessageImages, 'putBack' | 'restore'> | undefined
 ): {
   back: (
     taken: readonly PwCodeTakenBack[]
   ) => Pick<PwCodeTakenBack, 'text' | 'pastes' | 'shown'>[]
   placed: (messages: readonly object[]) => void
 } {
+  const restore = images?.restore
+  const putBack = images?.putBack
   const held = useRef(new WeakMap<object, PwCodeSavedImage[]>())
   const back = useCallback(
     (taken: readonly PwCodeTakenBack[]) => {
       const messages = taken.map(m => {
         const message = {
-          text: withoutAppendedImages(m.text, m.images),
+          text: withoutAppendedImages(m.text, m.outgoing?.images ?? m.images),
           pastes: m.pastes,
           shown: m.shown,
         }
@@ -185,10 +238,17 @@ export function useTakeBackImages(
         }
         return message
       })
-      restore?.(takenBackImages(taken.filter(m => !m.shown)))
+      // Each goes in ahead of what is there, so the last goes first.
+      for (const m of taken.toReversed()) {
+        if (m.outgoing) {
+          putBack?.(m.outgoing)
+        } else if (!m.shown) {
+          restore?.(takenBackImages([m]))
+        }
+      }
       return messages
     },
-    [restore]
+    [putBack, restore]
   )
   const placed = useCallback(
     (messages: readonly object[]) =>
@@ -341,12 +401,19 @@ export function useComposerImages<F extends PwCodeImageFile>({
   describeError: (error: unknown) => string
   /** Base64 of the image fitted within `IMAGE_MAX_BYTES` and `IMAGE_MAX_SIDE`,
    *  in the type it was written in, and, where the host can hand it over, the
-   *  image as written, which uploads a third smaller than the base64. Throws
-   *  `PwCodeImageTooLarge` for one that will not fit. */
+   *  image as written, which uploads a third smaller than the base64, and its
+   *  size, which holds its place in a message. Throws `PwCodeImageTooLarge`
+   *  for one that will not fit. */
   encode: (
     file: F,
     type: PwCodeImageType
-  ) => Promise<{ data: string; mime: PwCodeImageType; file?: Blob | undefined }>
+  ) => Promise<{
+    data: string
+    mime: PwCodeImageType
+    file?: Blob | undefined
+    width?: number | undefined
+    height?: number | undefined
+  }>
   /** A URL the host draws the image from until `release` frees it. */
   preview: (file: F) => string
   release?: ((url: string) => void) | undefined
@@ -361,6 +428,11 @@ export function useComposerImages<F extends PwCodeImageFile>({
   remove: (key: string) => void
   /** Empties the composer and resolves to the saved images; settling with false puts them back. */
   take: () => Promise<PwCodeTakenImages>
+  /** Empties the composer into the message that takes its images, going up or
+   *  saved; undefined when it held none. */
+  send: () => PwCodeOutgoingImages | undefined
+  /** Puts back the images of a message that never went, each as far as it had got; one that failed goes up again with the next message. */
+  putBack: (outgoing: PwCodeOutgoingImages) => void
   /** Puts back the images a message taken back was sent with, already saved with the session. */
   restore: (saved: readonly PwCodeSavedImage[]) => void
   /** Saves the images added before there was a session, telling `onSaving`
@@ -393,7 +465,7 @@ export function useComposerImages<F extends PwCodeImageFile>({
       lastSeq.current = after
     }
   }, [after, lastSeq])
-  const saves = useRef(new Map<string, Promise<PwCodeSavedImage | null>>())
+  const uploads = useRef(new Map<string, ImageUpload>())
   const staged = useRef(
     new Map<string, { file: F; seq: number; mime: PwCodeImageType }>()
   )
@@ -497,7 +569,8 @@ export function useComposerImages<F extends PwCodeImageFile>({
       mime: PwCodeImageType,
       onSent?: PwCodeUploadProgress,
       signal?: AbortSignal,
-      ahead?: UploadAhead
+      ahead?: UploadAhead,
+      onSized?: (size: { width: number; height: number }) => void
     ): Promise<PwCodeSavedImage> => {
       signal?.throwIfAborted()
       // A late fallback for the previous machine must not replace the new upload.
@@ -506,6 +579,11 @@ export function useComposerImages<F extends PwCodeImageFile>({
         : progress.track(placeholder, signal, onSent)
       try {
         const encoded = await host.current.encode(file, mime)
+        const { width, height } = encoded
+        const size = width && height ? { width, height } : undefined
+        if (size) {
+          onSized?.(size)
+        }
         // Stopped while it was being written, so none of it goes up.
         signal?.throwIfAborted()
         const { data, error } = await host.current.api.saveImage(
@@ -525,7 +603,7 @@ export function useComposerImages<F extends PwCodeImageFile>({
         }
         return {
           ref: { placeholder, path: data.path, mime: encoded.mime },
-          preview: { mime: encoded.mime, data: encoded.data },
+          preview: { mime: encoded.mime, data: encoded.data, ...size },
         }
       } finally {
         transfer?.finish()
@@ -555,7 +633,7 @@ export function useComposerImages<F extends PwCodeImageFile>({
       staged.current.delete(image.key)
       stopAhead(image.key)
       progress.remove(image.key)
-      return saves.current.delete(image.key)
+      return uploads.current.delete(image.key)
     },
     [progress, releasePreview, stopAhead]
   )
@@ -568,6 +646,40 @@ export function useComposerImages<F extends PwCodeImageFile>({
           : host.current.describeError(error)
       ),
     [onError, t]
+  )
+
+  const changeImage = useCallback(
+    (key: string, change: Partial<PwCodeComposerImage>) => {
+      const changed = (current: PwCodeComposerImage[]) =>
+        current.map(i => (i.key === key ? { ...i, ...change } : i))
+      setImages(changed)
+      setRetained(current => current && changed(current))
+    },
+    []
+  )
+
+  /** Shows how an image's upload goes for as long as this composer holds it. */
+  const follow = useCallback(
+    (going: ImageUpload) => {
+      const { key, saved } = going.image
+      uploads.current.set(key, going)
+      if (saved) {
+        return
+      }
+      void going.result.then(result => {
+        if (uploads.current.get(key) !== going) {
+          return
+        }
+        // One that failed stays, rather than leave its message to go without it.
+        if ('error' in result && result.error instanceof PwCodeImageTooLarge) {
+          discard(going.image)
+          reportError(result.error)
+        } else {
+          changeImage(key, { saved: true })
+        }
+      })
+    },
+    [changeImage, discard, reportError]
   )
 
   const add = useCallback(
@@ -600,39 +712,48 @@ export function useComposerImages<F extends PwCodeImageFile>({
           hold(image.key, { file, seq, mime })
           continue
         }
-        saves.current.set(
-          image.key,
-          upload(machine, sessionId, placeholder, file, seq, mime).then(
+        const start = (): Promise<ImageResult> =>
+          upload(
+            machine,
+            sessionId,
+            placeholder,
+            file,
+            seq,
+            mime,
+            undefined,
+            undefined,
+            undefined,
+            size => {
+              going.image = { ...going.image, ...size }
+              changeImage(image.key, size)
+              going.onSized?.()
+            }
+          ).then(
             saved => {
-              const markSaved = (current: PwCodeComposerImage[]) =>
-                current.map(i =>
-                  i.key === image.key ? { ...i, saved: true } : i
-                )
-              setImages(markSaved)
-              setRetained(current => current && markSaved(current))
-              return saved
+              going.image = { ...going.image, saved: true }
+              return { saved }
             },
             (error: unknown) => {
-              if (discard(image)) {
-                reportError(error)
-              }
-              return null
+              going.failed = true
+              going.image = { ...going.image, saved: true }
+              return { error }
             }
           )
-        )
+        const going: ImageUpload = {
+          image,
+          result: Promise.resolve({ error: null }),
+          failed: false,
+          retry: () => {
+            going.failed = false
+            going.image = { ...going.image, saved: false }
+            going.result = start()
+          },
+        }
+        going.retry()
+        follow(going)
       }
     },
-    [
-      discard,
-      hold,
-      lastSeq,
-      machine,
-      onError,
-      reportError,
-      sessionId,
-      t,
-      upload,
-    ]
+    [changeImage, follow, hold, lastSeq, machine, onError, sessionId, t, upload]
   )
 
   /** Saves an image that went up ahead to `machine` by its token, once it is
@@ -777,14 +898,31 @@ export function useComposerImages<F extends PwCodeImageFile>({
     }
     setImages([])
     setRetained(taken)
-    const jobs = taken.map(i => saves.current.get(i.key))
-    const results = await Promise.all(jobs)
+    const jobs = taken.map(i => uploads.current.get(i.key))
+    for (const job of jobs) {
+      if (job?.failed) {
+        job.retry()
+      }
+    }
+    const results = await Promise.all(
+      jobs.map(async job => {
+        const result = await job?.result
+        if (!job || !result) {
+          return null
+        }
+        if ('saved' in result) {
+          return result.saved
+        }
+        if (uploads.current.get(job.image.key) === job) {
+          discard(job.image)
+          reportError(result.error)
+        }
+        return null
+      })
+    )
     setRetained(null)
     return {
-      saved: results.filter(
-        (image): image is PwCodeSavedImage =>
-          image !== null && image !== undefined
-      ),
+      saved: results.filter(image => image !== null),
       settle: sent => {
         if (!sent && mounted.current) {
           setImages(current => [
@@ -802,38 +940,86 @@ export function useComposerImages<F extends PwCodeImageFile>({
           }
           releasePreview(image.previewUrl)
           // Recall can already have restored the same placeholder under a new job.
-          if (saves.current.get(image.key) === jobs[index]) {
-            saves.current.delete(image.key)
+          if (uploads.current.get(image.key) === jobs[index]) {
+            uploads.current.delete(image.key)
           }
         }
       },
     }
-  }, [mounted, releasePreview])
+  }, [discard, mounted, releasePreview, reportError])
 
-  const restore = useCallback(
-    (saved: readonly PwCodeSavedImage[]) => {
-      if (saved.length === 0) {
+  const send = useCallback((): PwCodeOutgoingImages | undefined => {
+    const going = imagesRef.current.flatMap(
+      image => uploads.current.get(image.key) ?? []
+    )
+    if (going.length === 0) {
+      return undefined
+    }
+    for (const upload of going) {
+      uploads.current.delete(upload.image.key)
+      if (upload.failed) {
+        upload.retry()
+      }
+    }
+    // Read again before the next render, as by a second send, it holds nothing.
+    imagesRef.current = []
+    setImages([])
+    return outgoingImages(going, releasePreview)
+  }, [releasePreview])
+
+  const putBackUploads = useCallback(
+    (going: readonly ImageUpload[]) => {
+      if (going.length === 0) {
         return
       }
+      const back = going.map(u => u.image)
       lastSeq.current =
         nextImageSeq(
-          saved.map(s => s.ref.placeholder),
+          back.map(i => i.placeholder),
           lastSeq.current
         ) - 1
-      const restored = saved.map(image => {
-        const { placeholder } = image.ref
-        saves.current.set(placeholder, Promise.resolve(image))
-        return {
-          key: placeholder,
-          placeholder,
-          previewUrl: `data:${image.preview.mime};base64,${image.preview.data}`,
-          mime: image.preview.mime,
-          saved: true,
-        }
-      })
-      setImages(current => [...restored, ...current])
+      setImages(current => [...back, ...current])
+      for (const upload of going) {
+        follow(upload)
+      }
     },
-    [lastSeq]
+    [follow, lastSeq]
+  )
+
+  const putBack = useCallback(
+    (outgoing: PwCodeOutgoingImages) => {
+      if (!mounted.current) {
+        outgoing.release()
+        return
+      }
+      putBackUploads(outgoing.uploads)
+    },
+    [mounted, putBackUploads]
+  )
+
+  const restore = useCallback(
+    (saved: readonly PwCodeSavedImage[]) =>
+      putBackUploads(
+        saved.map(image => {
+          const { placeholder } = image.ref
+          const { width, height, mime, data } = image.preview
+          return {
+            image: {
+              key: placeholder,
+              placeholder,
+              previewUrl: `data:${mime};base64,${data}`,
+              mime,
+              saved: true,
+              width,
+              height,
+            },
+            result: Promise.resolve({ saved: image }),
+            failed: false,
+            retry: () => {},
+          }
+        })
+      ),
+    [putBackUploads]
   )
 
   return {
@@ -844,6 +1030,8 @@ export function useComposerImages<F extends PwCodeImageFile>({
     add,
     remove,
     take,
+    send,
+    putBack,
     restore,
     saveTo,
   }

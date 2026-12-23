@@ -15,6 +15,7 @@ import {
   nextImageSeq,
   PwCodeImageTooLarge,
   type PwCodeImageType,
+  type PwCodeOutgoingImages,
   type PwCodeTakenImages,
   takenBackImages,
   useComposerImages,
@@ -30,7 +31,15 @@ const messages = [
 const texts = messages.map(m => m.content)
 const saved = { path: '/cache/s1/image-8.png' }
 
-const defaultEncode = async (file: TestImage, mime: PwCodeImageType) => ({
+const defaultEncode = async (
+  file: TestImage,
+  mime: PwCodeImageType
+): Promise<{
+  data: string
+  mime: PwCodeImageType
+  width?: number
+  height?: number
+}> => ({
   data: btoa(file.name),
   mime,
 })
@@ -486,6 +495,94 @@ describe('useComposerImages', () => {
     expect(hook.result.current.taking).toBe(false)
     act(() => taken.settle(true))
     expect(hook.result.current.visibleImages).toEqual([])
+  })
+
+  it('hands images still going up to their message, and says when their size is read', async () => {
+    let encoded: (size: { width: number; height: number }) => void = () => {}
+    const { hook, posts, release } = render({
+      encode: (file, mime) =>
+        new Promise(resolve => {
+          encoded = size => resolve({ data: btoa(file.name), mime, ...size })
+        }),
+    })
+    act(() => hook.result.current.add([png()]))
+    let outgoing: PwCodeOutgoingImages | undefined
+    act(() => {
+      outgoing = hook.result.current.send()
+    })
+    expect(hook.result.current.images).toEqual([])
+    expect(hook.result.current.send()).toBeUndefined()
+    expect(outgoing?.images).toMatchObject([{ placeholder: '[Image #8]' }])
+
+    const changed = vi.fn<() => void>()
+    outgoing?.watch(changed)
+    await act(async () => encoded({ width: 640, height: 480 }))
+    expect(changed).toHaveBeenCalled()
+    expect(outgoing?.images).toMatchObject([{ width: 640, height: 480 }])
+    expect(await outgoing?.saved()).toMatchObject({
+      saved: [{ ref: saved, preview: { width: 640, height: 480 } }],
+    })
+    expect(posts()).toHaveLength(1)
+    expect(release).not.toHaveBeenCalled()
+    outgoing?.release()
+    expect(release).toHaveBeenCalledWith('preview:shot.png')
+  })
+
+  it('keeps an image that failed before its message was sent, and sends it up with it', async () => {
+    const answers: Reply[] = [
+      { status: 502, body: { code: 'agents_unreachable' } },
+      { body: saved },
+    ]
+    const { hook, posts } = render({
+      answer: () => answers.shift() ?? { body: saved },
+    })
+    act(() => hook.result.current.add([png()]))
+    expect(hook.result.current.images[0]?.saved).toBe(false)
+    await waitFor(() =>
+      expect(hook.result.current.images).toMatchObject([{ saved: true }])
+    )
+    let outgoing: PwCodeOutgoingImages | undefined
+    act(() => {
+      outgoing = hook.result.current.send()
+    })
+    expect(outgoing?.images).toMatchObject([{ saved: false }])
+    await act(async () => {
+      expect(await outgoing?.saved()).toMatchObject({ saved: [{ ref: saved }] })
+    })
+    expect(posts()).toHaveLength(2)
+  })
+
+  it('keeps an image that failed with its message when it is put back, and sends it up with the next', async () => {
+    const answers: Reply[] = [
+      { status: 409, body: { code: 'agents_session_busy' } },
+      { body: saved },
+    ]
+    const { hook, posts, onError } = render({
+      answer: () => answers.shift() ?? { body: saved },
+    })
+    act(() => hook.result.current.add([png()]))
+    let outgoing: PwCodeOutgoingImages | undefined
+    act(() => {
+      outgoing = hook.result.current.send()
+    })
+    await act(async () => {
+      expect(await outgoing?.saved()).toHaveProperty('error')
+    })
+    await act(async () => outgoing && hook.result.current.putBack(outgoing))
+    // Nothing is going up for it, so a host has nothing to wait on before the next send.
+    expect(hook.result.current.images).toMatchObject([
+      { placeholder: '[Image #8]', saved: true },
+    ])
+    expect(posts()).toHaveLength(1)
+    expect(onError).not.toHaveBeenCalled()
+
+    act(() => {
+      outgoing = hook.result.current.send()
+    })
+    await act(async () => {
+      expect(await outgoing?.saved()).toMatchObject({ saved: [{ ref: saved }] })
+    })
+    expect(posts()).toHaveLength(2)
   })
 
   it('puts images back for a message that failed, without saving them again', async () => {

@@ -296,7 +296,7 @@ export function sessionActivity(
       PwCodeComposer,
       'reconnecting' | 'working' | 'checkingGoal'
     > &
-      Partial<Pick<PwCodeComposer, 'runningCommands'>>
+      Partial<Pick<PwCodeComposer, 'runningCommands' | 'uploading'>>
     transcript: TranscriptState | null
     liveState: PwCodeSessionState | null
     claudeModel: boolean
@@ -317,7 +317,14 @@ export function sessionActivity(
     )
   }
   if (!composer.working) {
-    return null
+    const { uploading } = composer
+    return uploading
+      ? workingActivity(
+          { turnStartedAt: uploading.startedAt },
+          null,
+          uploading.word
+        )
+      : null
   }
   if (transcript?.waitingForUsageLimit) {
     return {
@@ -579,16 +586,18 @@ export function usePwCodeSessionScreen({
 
   return {
     /** The session's state in a sentence, for a screen reader. */
-    statusText: composer.status
-      ? sessionStatusText(
-          {
-            status: composer.status,
-            liveHost: detail?.liveHost,
-            approvals: composer.approvals,
-          },
-          t
-        )
-      : '',
+    statusText: composer.uploading
+      ? composer.uploading.word
+      : composer.status
+        ? sessionStatusText(
+            {
+              status: composer.status,
+              liveHost: detail?.liveHost,
+              approvals: composer.approvals,
+            },
+            t
+          )
+        : '',
     /** `busy` while its action runs, which takes no second press meanwhile. */
     banner: banner && {
       ...banner,

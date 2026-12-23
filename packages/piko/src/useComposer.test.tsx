@@ -348,10 +348,7 @@ describe('usePwCodeComposer sending what was typed', () => {
     const open = await opened(openSession(host))
     turnRuns()
     expect(await send(open, 'also the docs')).toBe(true)
-    expect(host.posts(direction)[0]?.body).toEqual({
-      text: 'also the docs',
-      images: [],
-    })
+    expect(host.posts(direction)[0]?.body).toEqual({ text: 'also the docs' })
     expect(host.posts(messages)).toHaveLength(0)
   })
 
@@ -1670,6 +1667,439 @@ describe('usePwCodeComposer /archive', () => {
     expect(await send(open, '/archive')).toBe(false)
     expect(host.posts(archive)).toHaveLength(0)
     expect(notice(open)).toBe(en.detail.archiveWhileRunning)
+  })
+})
+
+describe('usePwCodeComposer sending while an image goes up', () => {
+  const upload = '/api/code/machines/m1/sessions/s1/images'
+  const path = '/cache/s1/image-1.png'
+  const refused = { status: 409, body: { code: 'agents_session_busy' } }
+
+  /** The session with a message sent whose image is still going up. */
+  async function sending(
+    { showsUnsent = true, turn = false } = {},
+    host = hostApi()
+  ) {
+    const uploads = heldAnswers()
+    host.state.routes[`POST ${upload}`] = uploads.answer
+    host.state.routes[`POST ${messages}`] = { body: { turnId: 't1' } }
+    host.state.routes[`POST ${direction}`] = {
+      body: { delivered: true, id: 'note-1' },
+    }
+    const open = await opened(openSession(host, { showsUnsent }))
+    if (turn) {
+      turnRuns()
+    }
+    act(() => open.hook.result.current.images.add([png()]))
+    await waitFor(() => expect(uploads.held).toHaveLength(1))
+    let sent: Promise<boolean> = Promise.resolve(false)
+    await act(async () => {
+      sent = composer(open).send('compare these')
+    })
+    const release = (reply: Parameters<typeof uploads.release>[0]) =>
+      act(async () => uploads.release(reply))
+    const conversation = () => open.hook.result.current.conversation
+    const images = () => open.hook.result.current.images
+    return { host, open, uploads, release, sent, conversation, images }
+  }
+
+  const drawn = (m: ChatMessage | undefined) => ({
+    id: m?.id,
+    content: m?.content,
+    images: m?.attachments?.length,
+  })
+
+  it('shows the message with its image at once, and keeps its place once sent', async () => {
+    const { host, open, release, sent, conversation, images } = await sending()
+    const [message] = conversation().messages
+    expect(message?.content).toBe('compare these [Image #1]')
+    expect(message?.attachments).toMatchObject([
+      { id: '[Image #1]', contentType: 'image/png' },
+    ])
+    expect(images().images).toEqual([])
+    expect(composer(open).composer.disabled).toBe(false)
+    expect(composer(open).uploading?.word).toBe('Uploading the image')
+    expect(composer(open).turn.running).toBe(true)
+    expect(composer(open).working).toBe(false)
+    expect(host.posts(messages)).toEqual([])
+
+    await release({ body: { path } })
+    expect(await sent).toBe(true)
+    expect(host.posts(messages)[0]?.body).toMatchObject({
+      text: 'compare these [Image #1]',
+      images: [{ path }],
+    })
+    expect(conversation().messages.map(drawn)).toEqual([drawn(message)])
+    expect(composer(open).uploading).toBeNull()
+    expect(composer(open).working).toBe(true)
+  })
+
+  it('sends what was typed meanwhile after it', async () => {
+    const { host, open, release, sent, conversation } = await sending()
+    let next: Promise<boolean> = Promise.resolve(false)
+    await act(async () => {
+      next = composer(open).send('and the docs')
+    })
+    expect(conversation().queued.map(m => m.content)).toEqual(['and the docs'])
+    expect(host.posts(messages)).toEqual([])
+
+    await release({ body: { path } })
+    await act(async () => {
+      expect(await Promise.all([sent, next])).toEqual([true, true])
+    })
+    expect(host.posts(messages)).toHaveLength(1)
+    expect(host.posts(direction).map(p => p.body)).toMatchObject([
+      { text: 'and the docs' },
+    ])
+  })
+
+  it('keeps a second message with an image behind the first', async () => {
+    const { open, uploads, release, conversation, images } = await sending()
+    const [first] = conversation().messages
+    act(() => images().add([png()]))
+    await waitFor(() => expect(uploads.held).toHaveLength(2))
+    await act(async () => {
+      void composer(open).send('and this one')
+    })
+    const next = () => conversation().queued.map(m => m.content)
+    expect(conversation().messages.map(m => m.id)).toEqual([first?.id])
+    expect(next()).toEqual(['and this one [Image #2]'])
+    await release({ body: { path } })
+    expect(conversation().messages.map(m => m.id)).toEqual([first?.id])
+    expect(next()).toEqual(['and this one [Image #2]'])
+  })
+
+  it('waits under a running turn, saying what for, then steers it', async () => {
+    const { host, open, release, sent, conversation } = await sending({
+      turn: true,
+    })
+    const [queued] = conversation().queued
+    expect(conversation().messages).toEqual([])
+    expect([...composer(open).unsent]).toEqual([
+      [queued?.id, { state: 'uploading', text: 'Uploading the image' }],
+    ])
+    expect(composer(open).uploading).toBeNull()
+
+    await release({ body: { path } })
+    expect(await sent).toBe(true)
+    expect(host.posts(direction)[0]?.body).toMatchObject({ images: [{ path }] })
+    expect(conversation().queued.map(drawn)).toEqual([drawn(queued)])
+    expect(composer(open).unsent.size).toBe(0)
+  })
+
+  it('never sends the text without its image, and sends both once a retry saves it', async () => {
+    const { host, open, uploads, release, sent, conversation } = await sending()
+    const id = conversation().messages[0]?.id ?? ''
+    await release(refused)
+    expect(host.posts(messages)).toEqual([])
+    expect(composer(open).unsent.get(id)).toEqual({
+      state: 'failed',
+      text: "The image didn't upload, so this message wasn't sent. refused: agents_session_busy",
+    })
+    expect(composer(open).turn.running).toBe(false)
+
+    act(() => composer(open).retryUnsent(id))
+    await waitFor(() => expect(uploads.held).toHaveLength(1))
+    expect(composer(open).uploading).not.toBeNull()
+    await release({ body: { path } })
+    expect(await sent).toBe(true)
+    expect(host.posts(messages)).toHaveLength(1)
+    expect(conversation().messages.map(m => m.id)).toEqual([id])
+  })
+
+  it('never sends the text alone when the image failed just before', async () => {
+    const host = hostApi()
+    host.state.routes[`POST ${upload}`] = refused
+    const open = await opened(openSession(host, { showsUnsent: true }))
+    act(() => open.hook.result.current.images.add([png()]))
+    await waitFor(() =>
+      expect(open.hook.result.current.images.images[0]?.saved).toBe(true)
+    )
+    await act(async () => {
+      void composer(open).send('compare these')
+    })
+    await waitFor(() =>
+      expect([...composer(open).unsent.values()]).toMatchObject([
+        { state: 'failed' },
+      ])
+    )
+    expect(host.posts(upload)).toHaveLength(2)
+    expect(host.posts(messages)).toEqual([])
+  })
+
+  it('holds what was sent after a message that failed', async () => {
+    const { host, open, release } = await sending()
+    await act(async () => {
+      void composer(open).send('and the docs')
+    })
+    await release(refused)
+    expect(host.posts(messages)).toEqual([])
+    expect(host.posts(direction)).toEqual([])
+  })
+
+  it.each([
+    ['going up', false],
+    ['failed', true],
+  ])(
+    'takes back a message whose image is %s, with the image',
+    async (_, fails) => {
+      const { host, open, uploads, release, sent, conversation, images } =
+        await sending()
+      if (fails) {
+        await release(refused)
+      }
+      expect(composer(open).recall.available).toBe(true)
+      let taken: { text: string }[] = []
+      await act(async () => {
+        taken = await composer(open).recall.take()
+      })
+      expect(taken).toMatchObject([{ text: 'compare these' }])
+      expect(await sent).toBe(true)
+      expect(conversation().all).toEqual([])
+      expect(images().images).toMatchObject([
+        { placeholder: '[Image #1]', saved: fails },
+      ])
+      // One that failed waits for the next send, rather than fail again and be lost.
+      expect(host.posts(upload)).toHaveLength(1)
+      let again: Promise<boolean> = Promise.resolve(false)
+      await act(async () => {
+        again = composer(open).send('compare these again')
+      })
+      await waitFor(() => expect(uploads.held).toHaveLength(1))
+      expect(host.posts(upload)).toHaveLength(fails ? 2 : 1)
+      await release({ body: { path } })
+      expect(await again).toBe(true)
+      expect(host.posts(messages).map(p => p.body)).toMatchObject([
+        { text: 'compare these again [Image #1]', images: [{ path }] },
+      ])
+    }
+  )
+
+  it('gives it back on a stop, with what waits behind it, and stops no turn', async () => {
+    const { host, open, conversation } = await sending()
+    await act(async () => {
+      void composer(open).send('and the docs')
+    })
+    await act(() => composer(open).turn.stop())
+    expect(host.posts(stop)).toEqual([])
+    expect(composer(open).handedBack).toBe(2)
+    expect(conversation().all).toEqual([])
+    let taken: { text: string }[] = []
+    await act(async () => {
+      taken = await composer(open).recall.take()
+    })
+    expect(taken.map(m => m.text)).toEqual(['compare these', 'and the docs'])
+  })
+
+  it('puts back the images of several messages in the order they were sent', async () => {
+    const { open, uploads, images } = await sending()
+    act(() => images().add([png()]))
+    await waitFor(() => expect(uploads.held).toHaveLength(2))
+    await act(async () => {
+      void composer(open).send('and this one')
+    })
+    await act(async () => {
+      await composer(open).recall.take()
+    })
+    expect(images().images.map(i => i.placeholder)).toEqual([
+      '[Image #1]',
+      '[Image #2]',
+    ])
+  })
+
+  it('says each message whose image failed did, though another waits before it', async () => {
+    const { open, uploads, conversation, images } = await sending()
+    act(() => images().add([png()]))
+    await waitFor(() => expect(uploads.held).toHaveLength(2))
+    await act(async () => {
+      void composer(open).send('and this one')
+    })
+    const second = conversation().queued[0]?.id ?? ''
+    await act(async () => uploads.held[1]?.(refused))
+    expect(composer(open).unsent.get(second)?.state).toBe('failed')
+    expect(composer(open).uploading).not.toBeNull()
+  })
+
+  it('has the turn read now what reached it, whatever failed behind that', async () => {
+    const host = hostApi()
+    const uploads = heldAnswers()
+    host.state.routes[`POST ${upload}`] = uploads.answer
+    host.state.routes[`POST ${direction}`] = {
+      body: { delivered: true, id: 'note-1' },
+    }
+    const open = await opened(openSession(host, { showsUnsent: true }))
+    turnRuns()
+    expect(await send(open, 'first')).toBe(true)
+    act(() => open.hook.result.current.images.add([png()]))
+    await waitFor(() => expect(uploads.held).toHaveLength(1))
+    await act(async () => {
+      void composer(open).send('second')
+    })
+    await act(async () => uploads.release(refused))
+    expect(composer(open).sendNow.available).toBe(true)
+    await act(() => composer(open).sendNow.send())
+    expect(host.posts(`${direction}/now`)).toHaveLength(1)
+  })
+
+  it('offers to have nothing read now when all that waits failed', async () => {
+    const { open, release } = await sending({ turn: true })
+    expect(composer(open).sendNow.available).toBe(true)
+    await release(refused)
+    expect(composer(open).sendNow.available).toBe(false)
+  })
+
+  it('numbers past the image of a message still waiting', async () => {
+    const { host, open } = await sending({ turn: true })
+    open.leave()
+    const again = await opened(openSession(host, { showsUnsent: true }))
+    turnRuns()
+    act(() => again.hook.result.current.images.add([png()]))
+    expect(
+      again.hook.result.current.images.images.map(i => i.placeholder)
+    ).toEqual(['[Image #2]'])
+  })
+
+  it('gives a message refused after its view closed to the one open now, saying why', async () => {
+    const { host, open, uploads, release, sent } = await sending()
+    await release(refused)
+    open.leave()
+    const again = await opened(openSession(host, { showsUnsent: true }))
+    const current = () => again.hook.result.current
+    const id = current().conversation.messages[0]?.id ?? ''
+    expect(current().composer.unsent.get(id)?.state).toBe('failed')
+
+    host.state.routes[`POST ${messages}`] = {
+      status: 403,
+      body: { code: 'forbidden' },
+    }
+    act(() => current().composer.retryUnsent(id))
+    await waitFor(() => expect(uploads.held).toHaveLength(1))
+    await release({ body: { path } })
+    expect(await sent).toBe(true)
+    await waitFor(() => expect(current().composer.handedBack).toBe(1))
+    expect(current().conversation.notice?.text).toBe('refused: forbidden')
+    let taken: { text: string }[] = []
+    await act(async () => {
+      taken = await current().composer.recall.take()
+    })
+    expect(taken.map(m => m.text)).toEqual(['compare these'])
+    expect(current().images.images).toMatchObject([
+      { placeholder: '[Image #1]', saved: true },
+    ])
+  })
+
+  it('stops no turn for a Stop that takes the message back first', async () => {
+    const { host, open } = await sending()
+    let taken: { text: string }[] = []
+    await act(async () => {
+      await stopTurn(composer(open), async () => {
+        taken = await composer(open).recall.take()
+      })
+    })
+    expect(taken.map(m => m.text)).toEqual(['compare these'])
+    expect(host.posts(stop)).toEqual([])
+  })
+
+  it('stops a turn whose message went since it was last drawn', async () => {
+    const { host, open, uploads } = await sending()
+    host.state.routes[`POST ${stop}`] = { body: {} }
+    const stale = composer(open)
+    await act(async () => {
+      uploads.release({ body: { path } })
+      await vi.waitFor(() => expect(host.posts(messages)).toHaveLength(1))
+      await stale.turn.stop()
+    })
+    expect(host.posts(stop)).toHaveLength(1)
+  })
+
+  it('stops the running turn without waiting on an image that failed', async () => {
+    const { host, open, release } = await sending({ turn: true })
+    host.state.routes[`POST ${stop}`] = { body: {} }
+    await release(refused)
+    await act(() => composer(open).turn.stop())
+    expect(host.posts(stop)).toHaveLength(1)
+    expect(composer(open).handedBack).toBe(1)
+    expect(host.posts(direction)).toEqual([])
+  })
+
+  it.each(['/compact', '/status', '!ls'])(
+    'hands back %s, which would run ahead of the message',
+    async typed => {
+      const { host, open } = await sending()
+      expect(await send(open, typed)).toBe(false)
+      expect(notice(open)).toBe(en.detail.commandWhileUploading)
+      expect(host.posts(compact)).toEqual([])
+      expect(host.posts(commands)).toEqual([])
+      expect(host.posts(shell)).toEqual([])
+    }
+  )
+
+  it('gives back what waited behind a message refused after its view closed too', async () => {
+    const { host, open, release } = await sending()
+    await act(async () => {
+      void composer(open).send('and the docs')
+    })
+    host.state.routes[`POST ${messages}`] = {
+      status: 403,
+      body: { code: 'forbidden' },
+    }
+    open.leave()
+    await release({ body: { path } })
+    await waitFor(() => expect(host.posts(messages)).toHaveLength(2))
+    const again = await opened(openSession(host, { showsUnsent: true }))
+    await waitFor(() => expect(composer(again).handedBack).toBe(2))
+    let taken: { text: string }[] = []
+    await act(async () => {
+      taken = await composer(again).recall.take()
+    })
+    expect(taken.map(m => m.text)).toEqual(['compare these', 'and the docs'])
+  })
+
+  it('keeps what came back for the next view when this one closes before its composer takes it', async () => {
+    const { host, open } = await sending()
+    await act(() => composer(open).turn.stop())
+    expect(composer(open).handedBack).toBe(1)
+    open.leave()
+    const again = await opened(openSession(host, { showsUnsent: true }))
+    await waitFor(() => expect(composer(again).handedBack).toBe(1))
+    expect(notice(again)).toBeUndefined()
+    let taken: { text: string }[] = []
+    await act(async () => {
+      taken = await composer(again).recall.take()
+    })
+    expect(taken.map(m => m.text)).toEqual(['compare these'])
+    expect(
+      again.hook.result.current.images.images.map(i => i.placeholder)
+    ).toEqual(['[Image #1]'])
+  })
+
+  it('takes back only what failed where the host cannot show it, and sends the rest', async () => {
+    const { host, open, uploads, images, sent } = await sending({
+      showsUnsent: false,
+    })
+    act(() => images().add([png()]))
+    await waitFor(() => expect(uploads.held).toHaveLength(2))
+    await act(async () => {
+      void composer(open).send('and this one')
+    })
+    await act(async () => uploads.held[1]?.(refused))
+    await waitFor(() => expect(composer(open).handedBack).toBe(1))
+    await act(async () => uploads.held[0]?.({ body: { path } }))
+    expect(await sent).toBe(true)
+    expect(host.posts(messages).map(p => p.body)).toMatchObject([
+      { text: 'compare these [Image #1]' },
+    ])
+  })
+
+  it('gives a failed message back, saying why, where the host cannot show it', async () => {
+    const { host, open, release, conversation } = await sending({
+      showsUnsent: false,
+    })
+    await release(refused)
+    await waitFor(() => expect(composer(open).handedBack).toBe(1))
+    expect(notice(open)).toBe('refused: agents_session_busy')
+    expect(conversation().all).toEqual([])
+    expect(host.posts(messages)).toEqual([])
   })
 })
 

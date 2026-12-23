@@ -19,11 +19,12 @@ import { sandboxComposerLock } from './sandboxes'
 import { canTakeBack } from './useTranscript'
 import {
   type PwCodeMessageImages,
-  takeMessageImages,
   useTakeBackImages,
+  withImagePlaceholders,
 } from './useComposerImages'
 import { useMounted } from './useMounted'
 import { type OnQueued, useSendNow } from './useSendNow'
+import { useUnsentMessages } from './useUnsentMessages'
 import { composerState, sessionLabel } from './wording'
 
 type Session = Schemas['AgentSession']
@@ -154,6 +155,7 @@ export function usePwCodeComposer({
   onCleared,
   onArchived,
   onBranched,
+  showsUnsent = false,
 }: {
   api: PwCodeApi
   machine: string
@@ -178,6 +180,9 @@ export function usePwCodeComposer({
   /** Leaves the session `/archive` archived, while this screen is still open. */
   onArchived: () => void
   onBranched?: OnBranched | undefined
+  /** The host draws `unsent` under its messages, with a way to retry one that
+   *  failed; without it, that message goes back to the composer. */
+  showsUnsent?: boolean | undefined
 }) {
   const t = usePwCodeTranslations('agents')
   const {
@@ -200,7 +205,23 @@ export function usePwCodeComposer({
     handedBack,
     handedBackShown,
     dropShownHandedBack,
+    unsent,
+    stalled,
+    retryUnsent,
+    handBackUnsent,
+    handBackStalled,
+    latest,
+    describeError,
   } = conversation
+  const { statuses: unsentStatuses, uploading } = useUnsentMessages({
+    unsent,
+    queued,
+    showsUnsent,
+    handBack: handBackStalled,
+    describeError,
+    warn,
+  })
+  const holdsUnsent = unsent.length > 0
   const [shellRun, setShellRun] = useState<string | null>(null)
   const [runningCommands, setRunningCommands] = useState<
     PwCodeRunningCommand[]
@@ -310,7 +331,8 @@ export function usePwCodeComposer({
     [archiveAfterTurn, archiveSession, mounted, notify, onArchived, t]
   )
 
-  const takeImages = images?.take
+  const sendImages = images?.send
+  const putBackImages = images?.putBack
   const sendTyped = useCallback(
     async (
       typed: string,
@@ -326,6 +348,19 @@ export function usePwCodeComposer({
       }
       if (handleLocally?.(typed)) {
         return true
+      }
+      // It would run ahead of the message before it, which has yet to go.
+      const slash = holdsUnsent && typed.trimStart().startsWith('/')
+      const known = slash
+        ? (palette ?? (await loadPalette().catch(() => null)))
+        : null
+      if (
+        holdsUnsent &&
+        (command !== null ||
+          (slash && slashAction(typed, known ?? {}).kind !== 'message'))
+      ) {
+        warn(t('detail.commandWhileUploading'))
+        return false
       }
       if (command) {
         setShellRun(command)
@@ -407,29 +442,26 @@ export function usePwCodeComposer({
         return !refused
       }
       commandOutputs.clear()
-      const {
-        text: message,
-        images: refs,
-        previews,
-        settle,
-      } = await takeMessageImages(text, takeImages)
+      const outgoing = sendImages?.()
+      const message = withImagePlaceholders(text, outgoing?.images ?? [])
       // A command that resolved to a prompt (/plan's turn) runs as a turn of
       // its own, as it does when typed into a busy terminal.
       const refusal = await deliver(message, {
         ...resolvedDelivery(text, typed),
         onQueued,
         pastes,
-        images: refs,
-        previews,
+        outgoing,
       })
       if (refusal === 'withdrawn') {
-        settle(true)
         return 'withdrawn'
       }
-      settle(!refusal)
       if (refusal) {
+        if (outgoing) {
+          putBackImages?.(outgoing)
+        }
         warn(refusal.text, refusal.unreachable)
       } else {
+        outgoing?.release()
         reached()
       }
       return !refusal
@@ -441,6 +473,7 @@ export function usePwCodeComposer({
       commandOutputs.clear,
       deliver,
       handleLocally,
+      holdsUnsent,
       loadPalette,
       machine,
       machineInfo?.archiveAfterTurn,
@@ -448,15 +481,16 @@ export function usePwCodeComposer({
       onCleared,
       onShellRun,
       palette,
+      putBackImages,
       reached,
       refetch,
       running,
+      sendImages,
       session,
       sessionId,
       showCommand,
       showError,
       t,
-      takeImages,
       warn,
     ]
   )
@@ -491,6 +525,7 @@ export function usePwCodeComposer({
     transcript,
     queue: conversation.sendNowQueue,
     delivering,
+    stalled,
     sendTyped,
     onRefusal: conversation.setSendNowRefusal,
   })
@@ -543,6 +578,14 @@ export function usePwCodeComposer({
     if (!session) {
       return
     }
+    const tookBack = handBackUnsent()
+    // Read now rather than as last drawn: a message can have gone since.
+    const nothingRuns =
+      !delivering.current && !turnRunning(latest()) && !checkingGoal
+    // A host's Stop can have taken the message back itself first, as `stopTurn` does.
+    if (nothingRuns && (tookBack || uploading)) {
+      return
+    }
     setStopping(true)
     await delivering.current
     const refusal = await stopSession(session)
@@ -550,9 +593,18 @@ export function usePwCodeComposer({
     if (refusal) {
       showError(refusal)
     }
-  }, [delivering, showError, session, stopSession])
+  }, [
+    checkingGoal,
+    delivering,
+    handBackUnsent,
+    latest,
+    session,
+    showError,
+    stopSession,
+    uploading,
+  ])
 
-  const takenBack = useTakeBackImages(images?.restore)
+  const takenBack = useTakeBackImages(images)
   const backWithImages = takenBack.back
   /** Takes back what waits into the composer, as ↑ does in the terminal; one the model read meanwhile stays sent. */
   const takeBack = useCallback(async () => {
@@ -657,7 +709,7 @@ export function usePwCodeComposer({
     send,
     runAddDir,
     turn: {
-      running: (running || checkingGoal) && !unreachable,
+      running: (running || checkingGoal || !!uploading) && !unreachable,
       stop,
       stopping,
     },
@@ -671,7 +723,8 @@ export function usePwCodeComposer({
     restoreArchived,
     /** The composer's `recall`: ↑ in it, or Edit under the queue, takes back what waits. */
     recall: {
-      available: canTakeBack(handedBack, queued, canRemoveQueued),
+      available:
+        holdsUnsent || canTakeBack(handedBack, queued, canRemoveQueued),
       take: takeBack,
       placed,
     },
@@ -717,6 +770,11 @@ export function usePwCodeComposer({
     /** A turn is under way on a machine that answers. */
     working,
     checkingGoal,
+    /** What the messages that have not gone say under them, by id. */
+    unsent: unsentStatuses,
+    retryUnsent,
+    /** The images the newest message in the conversation waits on, for the activity line. */
+    uploading,
     usageLimit: { retry: retryUsageLimit, busy: retrying },
     /** The session rests between turns and can be reached. */
     idle,

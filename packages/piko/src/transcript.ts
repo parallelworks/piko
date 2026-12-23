@@ -52,10 +52,13 @@ import type {
   PwCodeToolDecision,
   PwCodeTurnEnd,
 } from './types'
+import type { PwCodeComposerImage } from './useComposerImages'
 
 type TranscriptMessage = ChatMessage & {
   // Last absolute history item represented here. Live messages get a position on the next read.
   historyIndex?: number
+  // What it was sent as, which its row keeps once the machine names the message.
+  rowId?: string
 }
 
 export interface TranscriptState {
@@ -275,6 +278,24 @@ function previewBox(image: PwCodeImage) {
   return image.width && image.height
     ? { previewWidth: image.width, previewHeight: image.height }
     : {}
+}
+
+/** A composer's images as a message draws them, each under its key there, by which its upload is known. */
+export function composerAttachments(
+  images: readonly Pick<
+    PwCodeComposerImage,
+    'key' | 'previewUrl' | 'mime' | 'width' | 'height'
+  >[]
+): AttachmentRef[] {
+  return images.map(({ key, previewUrl, mime, width, height }) => ({
+    id: key,
+    previewUrl,
+    filename: '',
+    contentType: mime,
+    size: 0,
+    uploadedAt: '',
+    ...(width && height ? { previewWidth: width, previewHeight: height } : {}),
+  }))
 }
 
 function imageAttachments(
@@ -1498,6 +1519,35 @@ export function appendOwnMessage(
   }
 }
 
+/** A message still in this window while its images go up, drawn with the
+ *  composer's own previews: where it will stand once sent, or with what waits
+ *  on the turn. It starts no turn, as the machine has none of it yet. */
+export function appendUnsentMessage(
+  state: TranscriptState,
+  unsent: {
+    text: string
+    pastes?: MessagePaste[] | undefined
+    images: readonly PwCodeComposerImage[]
+    steered?: boolean | undefined
+    /** Another message goes before it. */
+    behind?: boolean | undefined
+  },
+  id: string
+): TranscriptState {
+  const message: ChatMessage = {
+    ...userMessage(unsent.text, undefined, id, unsent.pastes),
+    attachments: composerAttachments(unsent.images),
+  }
+  if (unsent.steered && turnRunning(state)) {
+    return { ...state, steered: [...state.steered, message] }
+  }
+  return unsent.behind ||
+    turnRunning(state) ||
+    pendingMessages(state).length > 0
+    ? { ...state, queued: [...state.queued, message] }
+    : { ...state, messages: [...state.messages, message] }
+}
+
 /** Waits for its own turn, which its echo begins. */
 export function queueOwnMessage(
   state: TranscriptState,
@@ -2414,6 +2464,16 @@ function timeThought(
   }
 }
 
+/** When a turn the machine says is starting began: at the send, for one this
+ *  window already shows running with nothing said since, or now. */
+function turnBegan(state: TranscriptState, now: () => string): string {
+  const waiting =
+    !state.turnEnded &&
+    !state.streaming &&
+    state.messages.at(-1)?.role === 'user'
+  return (waiting && state.turnStartedAt) || now()
+}
+
 function finishTurn(state: TranscriptState): TranscriptState {
   const done = state.streaming
     ? {
@@ -2576,12 +2636,38 @@ function nameOwn(
     return state
   }
   const held = holds(state, name)
+  return withSentRows(
+    {
+      ...state,
+      [list]: held
+        ? state[list].filter(m => m.id !== local)
+        : state[list].map(m => (m.id === local ? { ...m, id: name } : m)),
+    },
+    withEchoed(state, local, name)
+  )
+}
+
+/** Has each message this window sent keep the row it was sent in, under
+ *  whatever name an echo or a read holds it by now. */
+export function withSentRows(
+  state: TranscriptState,
+  echoed: NonNullable<TranscriptState['echoed']>
+): TranscriptState {
+  const sentAs = new Map(
+    Object.entries(echoed).map(([local, name]) => [name, local])
+  )
+  const kept = <M extends TranscriptMessage>(messages: M[]): M[] =>
+    messages.some(m => sentAs.has(m.id) && !m.rowId)
+      ? messages.map(m => {
+          const rowId = sentAs.get(m.id)
+          return rowId && !m.rowId ? { ...m, rowId } : m
+        })
+      : messages
   return {
     ...state,
-    [list]: held
-      ? state[list].filter(m => m.id !== local)
-      : state[list].map(m => (m.id === local ? { ...m, id: name } : m)),
-    echoed: withEchoed(state, local, name),
+    messages: kept(state.messages),
+    notes: kept(state.notes),
+    echoed,
   }
 }
 
@@ -2982,6 +3068,7 @@ export function applyStreamEvent(
         !!options.echoOf ||
         (!!ev.turnId && !!options.ownTurnIds?.has(ev.turnId)) ||
         (!!ev.content && !!options.ownTexts?.has(ev.content))
+      const began = turnBegan(next, now)
       next = finishTurn(next)
       const name = named('u', ev.messageId)
       if (ownEcho) {
@@ -3003,11 +3090,15 @@ export function applyStreamEvent(
           ],
         }
       }
-      next = { ...next, turnEnded: false, turnStartedAt: now() }
+      next = { ...next, turnEnded: false, turnStartedAt: began }
       break
     }
     case 'turn_start':
-      next = { ...finishTurn(next), turnEnded: false, turnStartedAt: now() }
+      next = {
+        ...finishTurn(next),
+        turnEnded: false,
+        turnStartedAt: turnBegan(next, now),
+      }
       break
     case 'user_note': {
       const handed = noteHandedOver(next, options.echoOf, ev, options.imageUrl)
