@@ -72,6 +72,8 @@ export interface PwCodeHistoryPage {
   /** Where its items begin in the session's whole history. */
   start: number
   items: HistoryItem[]
+  /** The last prompt before it, when it does not begin with one. */
+  prompt?: string | undefined
 }
 
 /** What reading history before the end a session was read with told. A
@@ -230,7 +232,11 @@ export function createTranscriptReads(
     if (held.get(key) !== from || data.start >= from.start) {
       return null
     }
-    const page = { start: data.start, items: data.items ?? [] }
+    const page = {
+      start: data.start,
+      items: data.items ?? [],
+      prompt: data.prompt,
+    }
     from.pages.unshift(page)
     from.start = data.start
     from.prefix = data.prefix

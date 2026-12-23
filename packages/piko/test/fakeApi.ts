@@ -24,11 +24,13 @@ const PAGED =
 
 /** How a machine that reads history a page at a time answers: about `tail`
  *  items at the end, `page` at a time before them. Bump `epoch` to rewrite the
- *  history, which changes the name of every part of it. */
+ *  history, which changes the name of every part of it. A machine whose pw is
+ *  older answers `withoutPrompts`: a page doesn't say which prompt came before it. */
 export interface PagedHistory {
   tail: number
   page: number
   epoch?: number
+  withoutPrompts?: boolean
 }
 
 type Item = { kind: string; text?: string }
@@ -97,12 +99,17 @@ function pagedAnswer(
   }
   if (route === 'history') {
     const start = startFrom(history, before - paged.page)
+    const prompt =
+      history[start]?.kind === 'user'
+        ? undefined
+        : history.slice(0, start).findLast(item => item.kind === 'user')?.text
     return {
       status: 200,
       body: {
         items: history.slice(start, before),
         start,
         prefix: prefix(start),
+        ...(prompt && !paged.withoutPrompts ? { prompt } : {}),
       },
     }
   }

@@ -148,15 +148,16 @@ export function useEarlierHistory({
   )
 
   const earlierPrompt = useMemo(() => {
-    const prompt = detail?.earlier?.prompt
-    if (!prompt || !detail || start === 0) {
+    if (!detail || start === 0) {
       return undefined
     }
-    // A page that may hold a prompt leaves which one comes before it unknown.
-    const crossed = history
-      .pagesAbove(detail)
-      .some(page => page.items.some(i => i.kind === 'user'))
-    return crossed ? undefined : prompt
+    const pages = history.pagesAbove(detail)
+    if (pages[0]?.prompt) {
+      return pages[0].prompt
+    }
+    // An older machine's pages don't say, and one that may hold a prompt leaves which comes before it unknown.
+    const crossed = pages.some(page => page.items.some(i => i.kind === 'user'))
+    return crossed ? undefined : detail.earlier?.prompt || undefined
   }, [detail, history, start])
 
   return {
