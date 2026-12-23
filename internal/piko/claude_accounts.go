@@ -210,6 +210,15 @@ func (s *appServer) readClaudeAccounts(ctx context.Context, namesOnly, cached, r
 	return accounts, nil
 }
 
+// onlyClaudeAccount keeps the account whose profile name opens, listed under its name on disk; an empty name keeps all.
+// It takes rows already read, as reading usage for fewer accounts drops the others from its cache.
+func onlyClaudeAccount(accounts []serverapi.ClaudeAccount, name string) []serverapi.ClaudeAccount {
+	if name == "" {
+		return accounts
+	}
+	return slices.DeleteFunc(accounts, func(a serverapi.ClaudeAccount) bool { return !claudecode.SameProfile(a.Name, name) })
+}
+
 // claudeAccountSessions are the live sessions running Claude Code on name, after any switch held for their turn, that a caller may move off it.
 func (s *appServer) claudeAccountSessions(name string, remote bool) []*liveSession {
 	s.mu.Lock()
@@ -426,6 +435,7 @@ func (s *appServer) registerClaudeAccountRoutes(api huma.API) {
 
 	type input struct {
 		RemoteUser string `header:"X-PW-User"`
+		Account    string `query:"account"`
 		NamesOnly  bool   `query:"namesOnly"`
 		Cached     bool   `query:"cached"`
 		Refresh    bool   `query:"refresh"`
@@ -455,11 +465,12 @@ func (s *appServer) registerClaudeAccountRoutes(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
-		return &output{Body: accounts}, nil
+		return &output{Body: onlyClaudeAccount(accounts, in.Account)}, nil
 	})
 	type sessionInput struct {
 		Id         string `path:"id"`
 		RemoteUser string `header:"X-PW-User"`
+		Account    string `query:"account"`
 		NamesOnly  bool   `query:"namesOnly"`
 		Cached     bool   `query:"cached"`
 		Refresh    bool   `query:"refresh"`
@@ -475,7 +486,7 @@ func (s *appServer) registerClaudeAccountRoutes(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
-		return &output{Body: accounts}, nil
+		return &output{Body: onlyClaudeAccount(accounts, in.Account)}, nil
 	})
 }
 

@@ -384,6 +384,78 @@ describe.each([
       { method: 'GET', path, query: { namesOnly: 'true' } },
     ])
   })
+
+  describe('for a saved name that differs from the profile only in case', () => {
+    const catalog: Account[] = [
+      { name: 'default' },
+      { name: 'work', displayName: 'Office' },
+    ]
+    const lookup = { namesOnly: 'true', account: 'WORK' }
+
+    function renderLabel(
+      opened: Account[],
+      { account = 'WORK', names = catalog } = {}
+    ) {
+      const fake = fakeApi(call => ({
+        body: call.query['account'] ? opened : names,
+      }))
+      const api = createPwCodeApi(fake.client)
+      const hook = renderHook(
+        () => ({
+          label: api.useClaudeAccountLabel(machine, sessionId, account, true),
+          rename: api.useRenameClaudeAccount(machine, sessionId),
+        }),
+        { wrapper }
+      )
+      return { ...fake, ...hook }
+    }
+
+    it('shows the label of the profile the machine says it opens, and follows a rename', async () => {
+      const { result, calls, answer } = renderLabel(catalog.slice(1))
+      expect(result.current.label).toBe('WORK')
+      await waitFor(() => expect(result.current.label).toBe('Office'))
+      expect(calls.map(c => c.path)).toEqual([path, path])
+      expect(calls.map(c => c.query)).toEqual([{ namesOnly: 'true' }, lookup])
+
+      answer(({ method }) =>
+        method === 'POST' ? { status: 204 } : { status: 503 }
+      )
+      await act(async () => result.current.rename('work', 'Studio'))
+      expect(result.current.label).toBe('Studio')
+    })
+
+    it.each([
+      ['the machine says is no profile', []],
+      ['a machine that predates the lookup lists in full', catalog],
+      ['the machine answers with another account', [{ name: 'default' }]],
+      [
+        'opens a profile no longer listed',
+        [{ name: 'Work', displayName: 'Earlier' }],
+      ],
+    ] satisfies [string, Account[]][])(
+      'keeps the saved name when it %s',
+      async (_reason, opened) => {
+        const { result, calls } = renderLabel(opened)
+        await waitFor(() => expect(calls).toHaveLength(2))
+        await act(async () => {})
+        expect(calls[1]?.query).toEqual(lookup)
+        expect(result.current.label).toBe('WORK')
+      }
+    )
+
+    it('asks nothing more when the exact name is listed or no name is close', async () => {
+      const names = [...catalog, { name: 'WORK', displayName: 'Other' }]
+      const exact = renderLabel([], { names })
+      await waitFor(() => expect(exact.result.current.label).toBe('Other'))
+      expect(exact.calls).toHaveLength(1)
+
+      const missing = renderLabel([], { account: 'gone' })
+      await waitFor(() => expect(missing.calls).toHaveLength(1))
+      await act(async () => {})
+      expect(missing.result.current.label).toBe('gone')
+      expect(missing.calls).toHaveLength(1)
+    })
+  })
 })
 
 describe('useRenameClaudeAccount', () => {

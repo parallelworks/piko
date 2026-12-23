@@ -90,6 +90,29 @@ func AccountConfig(name string) (Config, error) {
 	return cfg, nil
 }
 
+// SameProfile reports whether two account names open one profile. Only the filesystem knows: work and WORK are one
+// directory where it ignores case and two where it doesn't.
+func SameProfile(a, b string) bool {
+	if AccountName(a) == AccountName(b) {
+		return true
+	}
+	first, ok := profileInfo(a)
+	if !ok {
+		return false
+	}
+	second, ok := profileInfo(b)
+	return ok && os.SameFile(first, second)
+}
+
+func profileInfo(name string) (fs.FileInfo, bool) {
+	dir, err := accountDirectory(name)
+	if err != nil {
+		return nil, false
+	}
+	info, err := os.Lstat(dir)
+	return info, err == nil && info.IsDir()
+}
+
 func Accounts() ([]string, error) {
 	root, err := appdirs.ConfigPath("claude-code", "accounts")
 	if err != nil {

@@ -50,23 +50,25 @@ function sessionModelOptions(
   }
 }
 
-function accountQuery(namesOnly: boolean, refresh: boolean) {
+function accountQuery(namesOnly: boolean, refresh: boolean, account?: string) {
   return {
     namesOnly,
     ...(!namesOnly && { cached: true }),
     ...(refresh && { refresh }),
+    ...(account && { account }),
   }
 }
 
 function hostAccountOptions(
   machine: string,
   namesOnly: boolean,
-  refresh = false
+  refresh = false,
+  account?: string
 ) {
   return {
     params: {
       path: { machine },
-      query: accountQuery(namesOnly, refresh),
+      query: accountQuery(namesOnly, refresh, account),
     },
   }
 }
@@ -75,14 +77,25 @@ function sessionAccountOptions(
   machine: string,
   id: string,
   namesOnly: boolean,
-  refresh = false
+  refresh = false,
+  account?: string
 ) {
   return {
     params: {
       path: { machine, id },
-      query: accountQuery(namesOnly, refresh),
+      query: accountQuery(namesOnly, refresh, account),
     },
   }
+}
+
+/** Whether a name listed could be the profile `account` opens on a machine
+ *  whose disk ignores case. Only the machine knows if it does. */
+function differsInCase(listed: string, account: string): boolean {
+  return (
+    listed !== account &&
+    listed !== 'default' &&
+    listed.toLowerCase() === account.toLowerCase()
+  )
 }
 
 /** An account's usage with the sessions its names read gave, as that read is repeated more often. */
@@ -209,23 +222,26 @@ export function claudeApi(client: PwCodeClient) {
     machine: string,
     enabled: boolean
   ): PwCodeQuery<ClaudeAccounts> {
-    return useQuery(
-      hostAccountsPath,
-      enabled && machine ? hostAccountOptions(machine, true) : null,
-      cache
-    )
+    return useClaudeAccountNamesFor(machine, undefined, enabled)
   }
 
   function useClaudeAccountNamesFor(
     machine: string,
     sessionId: string | undefined,
-    enabled: boolean
+    enabled: boolean,
+    account?: string
   ): PwCodeQuery<ClaudeAccounts> {
-    const host = useClaudeAccountNames(machine, enabled && !sessionId)
+    const host = useQuery(
+      hostAccountsPath,
+      enabled && machine && !sessionId
+        ? hostAccountOptions(machine, true, false, account)
+        : null,
+      cache
+    )
     const session = useQuery(
       sessionAccountsPath,
       enabled && machine && sessionId
-        ? sessionAccountOptions(machine, sessionId, true)
+        ? sessionAccountOptions(machine, sessionId, true, false, account)
         : null,
       cache
     )
@@ -238,11 +254,25 @@ export function claudeApi(client: PwCodeClient) {
     account: string | null | undefined,
     enabled: boolean
   ): string | null | undefined {
-    const lookup = enabled && !!machine && !!account && account !== 'default'
-    const names = useClaudeAccountNamesFor(machine, sessionId, lookup)
-    return lookup
-      ? (names.data?.find(a => a.name === account)?.displayName ?? account)
-      : account
+    const named = enabled && account && account !== 'default' ? account : ''
+    const names = useClaudeAccountNamesFor(machine, sessionId, !!named)
+    const listed = names.data?.find(a => a.name === named)
+    const inDoubt =
+      !listed && !!names.data?.some(a => differsInCase(a.name, named))
+    const opened = useClaudeAccountNamesFor(
+      machine,
+      sessionId,
+      inDoubt,
+      named || undefined
+    )
+    // A machine that predates the lookup answers with every account.
+    const only = opened.data?.length === 1 ? opened.data[0]?.name : undefined
+    const profile =
+      listed ??
+      (inDoubt && only && differsInCase(only, named)
+        ? names.data?.find(a => a.name === only)
+        : undefined)
+    return profile?.displayName ?? account
   }
 
   /** With `fresh`, the names, which say what sessions each account runs, are read again on mount. */
