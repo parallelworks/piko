@@ -1323,7 +1323,7 @@ func readCommand(command, workdir string, overrides map[string]string, returns b
 				}
 				if p, err := expand.Pattern(cfg, alt); err == nil && pattern.HasMeta(p, 0) {
 					read.Globs = append(read.Globs, p)
-					if rooted, ok := otherDriveGlob(p, pwd); ok {
+					if rooted, ok := otherDriveGlob(p, vars.Get("PWD").String()); ok {
 						out, err := fields(cfg, &syntax.Word{Parts: []syntax.WordPart{&syntax.Lit{Value: rooted}}})
 						if err != nil || len(read.Named)+len(out) > maxPathFields {
 							read.Complete = false
@@ -2037,18 +2037,18 @@ func cdPathTarget(dir, pwd, cdpath string) string {
 // braceOrEscape matches an escaped character or a brace that isn't one.
 var braceOrEscape = regexp.MustCompile(`(?s)\\.|[{}]`)
 
-// otherDriveGlob is a glob on a Windows drive that mvdan reads as relative, for it globs from pwd as bash spells it: C:/* from /c/Users, or /c/* from a server. It comes back spelled as mvdan reads it, with the braces the word quotes escaped.
+// otherDriveGlob is a glob on a Windows drive that mvdan reads as relative, for it takes how paths are spelled from $PWD: C:/* from /c/Users, or /c/* from a server or a $PWD the command set to C:/. It comes back spelled as mvdan reads it, with the braces the word quotes escaped.
 func otherDriveGlob(p, pwd string) (string, bool) {
 	if runtime.GOOS != "windows" {
 		return "", false
 	}
-	p = strings.ReplaceAll(p, `\\`, "/")
+	p = fspath.GlobSlashes(p)
 	drive, rest, ok := fspath.CutDrive(p)
-	onServer := strings.HasPrefix(fspath.BashPath(pwd), "//")
-	if !ok || strings.HasPrefix(p, "/") != onServer {
+	fromRoot := strings.HasPrefix(pwd, "/") && filepath.VolumeName(pwd) == ""
+	if !ok || strings.HasPrefix(p, "/") == fromRoot {
 		return "", false
 	}
-	if !onServer {
+	if fromRoot {
 		// C:/.. is C:/, where /c/.. is /.
 		drive, rest = "/"+drive[:1], path.Clean(rest)
 	}

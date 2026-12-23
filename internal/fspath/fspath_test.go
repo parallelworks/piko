@@ -38,6 +38,19 @@ func TestResolveSandboxed(t *testing.T) {
 	}
 }
 
+func TestGlobSlashes(t *testing.T) {
+	for glob, want := range map[string]string{
+		`C:\\Users\\me/.s*`: "C:/Users/me/.s*",
+		`C:\Users\me/.s*`:   "C:/Users/me/.s*",
+		`/c/a\*b/*`:         `/c/a\*b/*`,
+		`C:/a\*b/*`:         `C:/a\*b/*`,
+	} {
+		if got := GlobSlashes(glob); got != want {
+			t.Errorf("GlobSlashes(%q) = %q, want %q", glob, got, want)
+		}
+	}
+}
+
 func TestClimb(t *testing.T) {
 	for p, want := range map[string]string{
 		"/c/Users/../../d/x":       "/d/x",

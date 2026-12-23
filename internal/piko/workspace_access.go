@@ -835,8 +835,7 @@ func globWithin(workdir, glob string, roots []string) bool {
 func absoluteGlob(dir, glob string) string {
 	onDrive := false
 	if runtime.GOOS == "windows" {
-		// No file name there holds a backslash, so a quoted one separates folders.
-		glob = strings.ReplaceAll(glob, `\\`, "/")
+		glob = fspath.GlobSlashes(glob)
 		_, _, onDrive = fspath.CutDrive(glob)
 	}
 	if !strings.HasPrefix(glob, "/") && !onDrive {
