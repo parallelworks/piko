@@ -34,7 +34,7 @@ func Opened(command, output string, ownBranch func() string) []string {
 	}
 	// gh prints a created PR on stdout; the URL on stderr is the PR a failed create found.
 	stdout, _, _ := strings.Cut("\n"+output, "\nSTDERR:\n")
-	// gh and glab print each new PR on a line of its own and last, so a forge's n creates take its last n URLs. n counts the creates the command names, not those that run: one an || or if skips lets an earlier step's URL in, and one a loop repeats links only the last PR.
+	// gh and glab print each new PR on a line of its own and last, so a forge's n creates take its last n URLs. n counts the creates the command names, not those that run: one an || or if skips lets an earlier step's URL in, and a loop over items known only when it runs links only the last PR.
 	left := make(map[string]int)
 	for _, forge := range forges {
 		left[forge]++
@@ -236,8 +236,80 @@ func pushedMergeRequest(output string) string {
 	return url
 }
 
-// pullRequestCreates is the forges a command runs `gh pr create` or `glab mr create` for, and whether it pushes with GitLab's merge_request.create option; a command that only mentions one, as a grep pattern or a script's text does, runs none.
+// pullRequestCreates is the forges a command runs `gh pr create` or `glab mr create` for, one for each run, and whether it pushes with GitLab's merge_request.create option; a command that only mentions one, as a grep pattern or a script's text does, runs none.
 func pullRequestCreates(command string) (forges []string, pushes bool) {
+	forges, pushes = namedCreates(command)
+	if len(forges) == 0 {
+		return nil, pushes
+	}
+	for _, body := range reruns(command) {
+		again, _ := namedCreates(body)
+		forges = append(forges, again...)
+	}
+	return forges, pushes
+}
+
+// maxReruns bounds the bodies reruns lists, since a function can call itself.
+const maxReruns = 64
+
+// reruns are the loop and function bodies a command runs more than once, listed again for each run after the first.
+func reruns(command string) []string {
+	file, err := syntax.NewParser().Parse(strings.NewReader(command), "")
+	if err != nil {
+		return nil
+	}
+	functions := make(map[string]*syntax.Stmt)
+	syntax.Walk(file, func(node syntax.Node) bool {
+		if fn, ok := node.(*syntax.FuncDecl); ok {
+			functions[fn.Name.Value] = fn.Body
+		}
+		return true
+	})
+	var bodies []*syntax.File
+	rerun := func(stmts ...*syntax.Stmt) {
+		if len(bodies) < maxReruns {
+			bodies = append(bodies, &syntax.File{Stmts: stmts})
+		}
+	}
+	called := make(map[string]bool)
+	visit := func(node syntax.Node) bool {
+		switch n := node.(type) {
+		case *syntax.ForClause:
+			if words, ok := n.Loop.(*syntax.WordIter); ok && !n.Select {
+				for range len(words.Items) - 1 {
+					rerun(n.Do...)
+				}
+			}
+		case *syntax.CallExpr:
+			if len(n.Args) == 0 {
+				break
+			}
+			name := n.Args[0].Lit()
+			if body := functions[name]; body != nil {
+				// The definition already names the first call's creates.
+				if called[name] {
+					rerun(body)
+				}
+				called[name] = true
+			}
+		}
+		return true
+	}
+	syntax.Walk(file, visit)
+	var sources []string
+	// A body can hold loops and calls of its own, which add to bodies.
+	for i := 0; i < len(bodies); i++ {
+		syntax.Walk(bodies[i], visit)
+		var source strings.Builder
+		if err := syntax.NewPrinter().Print(&source, bodies[i]); err != nil {
+			continue
+		}
+		sources = append(sources, source.String())
+	}
+	return sources
+}
+
+func namedCreates(command string) (forges []string, pushes bool) {
 	for _, words := range permissions.Commands(command) {
 		switch cli, args := filepath.Base(words[0]), words[1:]; {
 		case cli == "gh" && namesCreate(args, "pr"):
