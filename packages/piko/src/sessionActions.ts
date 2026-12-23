@@ -129,6 +129,8 @@ export interface SessionActionsOptions<R> {
   showStart: () => void
   /** Opens a session, as forking does with the copy if this screen still shows where it was forked. */
   showSession: (session: Pick<Session, 'machineId' | 'id'>) => void
+  /** Given while the `rename` panel is open: the session to rename, and what closes the panel. */
+  renamePanel?: { session: Session; close: () => void } | undefined
 }
 
 export interface SessionActions<R> {
@@ -218,6 +220,7 @@ export function useSessionActions<R = unknown>({
   onWarning,
   showStart,
   showSession,
+  renamePanel,
 }: SessionActionsOptions<R>): SessionActions<R> {
   const t = usePwCodeTranslations('agents')
   const {
@@ -236,17 +239,20 @@ export function useSessionActions<R = unknown>({
   inView.current = open
   const mounted = useMounted()
   const [toRename, setToRename] = useState<Session | null>(null)
-  const [name, setName] = useState('')
+  const [typedName, setTypedName] = useState<string>()
+  const renaming = toRename ?? renamePanel?.session ?? null
+  const name = typedName ?? (renaming?.name || renaming?.autoName || '')
   const closeRename = () => {
     setToRename(null)
-    setName('')
+    setTypedName(undefined)
+    renamePanel?.close()
   }
   const confirmRename = async () => {
     const saved = nameToSave(name)
-    if (toRename === null || !saved) {
+    if (renaming === null || !saved) {
       return
     }
-    const refusal = await renameSession(toRename, saved).catch(
+    const refusal = await renameSession(renaming, saved).catch(
       (thrown: unknown) => thrown
     )
     if (refusal) {
@@ -266,7 +272,7 @@ export function useSessionActions<R = unknown>({
   const settle = (action: Promise<unknown>) => void action.then(report, report)
 
   const requestRename = (s: Session) => {
-    setName(s.name || s.autoName || '')
+    setTypedName(undefined)
     setToRename(s)
   }
   const requestDelete = (s: Session, row?: R, fromKey = false) =>
@@ -463,9 +469,9 @@ export function useSessionActions<R = unknown>({
     menu,
     shortcuts,
     rename: {
-      session: toRename,
+      session: renaming,
       name,
-      setName,
+      setName: setTypedName,
       confirm: confirmRename,
       close: closeRename,
       title: t('sidebar.renameTitle'),

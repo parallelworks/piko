@@ -365,7 +365,8 @@ function openScreen(
   host: ReturnType<typeof hostApi>,
   model?: string,
   resume?: () => Promise<unknown>,
-  hasAiConnections?: boolean
+  hasAiConnections?: boolean,
+  renamePrompt?: boolean
 ) {
   FakeSocket.all = []
   const { api } = host
@@ -426,6 +427,7 @@ function openScreen(
         images: [],
         describeError,
         hasAiConnections,
+        ...(renamePrompt === undefined ? {} : { renamePrompt }),
       })
       return {
         ...screen,
@@ -567,6 +569,44 @@ describe('usePwCodeSessionScreen', () => {
     })
     expect(screen.current.panel).toBe('claude')
   })
+
+  it.each([
+    [undefined, 'Rename it; with no name, one is generated'],
+    [true, en.sidebar.renameTitle],
+  ])(
+    'says what a bare /rename does where renamePrompt is %s',
+    async (renamePrompt, description) => {
+      const host = hostApi()
+      host.state.routes[`GET ${session}/palette`] = () => ({
+        body: {
+          commands: [
+            {
+              name: 'rename',
+              usage: '/rename [name]',
+              description: 'Rename it; with no name, one is generated',
+            },
+          ],
+        },
+      })
+      const screen = openScreen(
+        host,
+        undefined,
+        undefined,
+        undefined,
+        renamePrompt
+      )
+      await waitFor(() => expect(screen.current.statusText).not.toBe(''))
+      act(() => screen.current.openPalette())
+      await waitFor(() =>
+        expect(screen.current.commands).toContainEqual({
+          name: 'rename',
+          usage: '/rename [name]',
+          argumentHint: '[name]',
+          description,
+        })
+      )
+    }
+  )
 
   // Both would attach the session, which restores an archived one before anything is sent.
   it('keeps the permission mode and the session’s commands while it is archived', async () => {

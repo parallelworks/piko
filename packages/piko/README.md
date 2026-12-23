@@ -184,7 +184,8 @@ showing a toast, wording an error. Types are exported beside each.
   goal (`goalLabel`, whose dot, a `PwCodeGoalMark`, has the `info` tone,
   unlit while paused and pulsing while a check runs), what shows when the
   transcript never loaded (`loadErrorMessage`), the command menu and the
-  settings row.
+  settings row. A host that offers the `rename` panel passes `renamePrompt`, so
+  the menu doesn't say that a bare `/rename` generates a name.
   The goal itself is read, edited, paused, resumed and cleared from a panel
   over `useSessionGoal` (a `PwCodeSessionGoal`), which also gives the panel's
   `view` and `note`, the run's `state`, `lastCheck` and `pausedNote`, which
@@ -325,7 +326,9 @@ showing a toast, wording an error. Types are exported beside each.
   flows behind each: renaming, pinning, grouping, forking, leaving its
   worktree, stopping, archiving, restoring and deleting, asking the reader
   first where it should. Its `rename` carries the words of the prompt for the
-  name, and `nameToSave` is the name a prompt saves, or none.
+  name, and `nameToSave` is the name a prompt saves, or none. Pass
+  `renamePanel` while the `rename` panel is open, and the same prompt asks for
+  that session's name.
 - The reader's groups (`useSessionGroups`), and the sessions in each
   (`listGroups`, `inFlightFirst`, `groupOf`).
 
@@ -394,11 +397,12 @@ showing a toast, wording an error. Types are exported beside each.
   (`chatHandoffStart`, `chatHandoffPrompt`).
 - The panel a page shows, one at a time, and the panel a bare command typed
   in the composer opens in place of being sent (`usePanelHost`): the model
-  picker for `/model`, the Claude Code accounts for `/claude-code`, and a
-  session's changes for `/diff`. Each page says which panels it offers, and
-  how each renders is the host's to decide. A page that starts a session
-  passes `{ starting: true }`, so `/status`, `/usage` and `/cost` open the
-  accounts, whose usage needs no session.
+  picker for `/model`, the Claude Code accounts for `/claude-code`, a
+  session's changes for `/diff`, and the prompt for its name for `/rename`.
+  Each page says which panels it offers, and how each renders is the host's to
+  decide. A page that starts a session passes `{ starting: true }`, so
+  `/status`, `/usage` and `/cost` open the accounts, whose usage needs no
+  session.
 - The models a session can run (`isClaudeModel`, `runsClaude`,
   `runsAntigravity`, `canRunModel`, `modelLabel`), and the model picker: the
   platform's models by provider and the machine's Claude and Antigravity ones

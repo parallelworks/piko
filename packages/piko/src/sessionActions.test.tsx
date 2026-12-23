@@ -11,12 +11,14 @@ import { machinesById, type PwCodeMachine } from './machine'
 import {
   nameToSave,
   type OpenSessionRef,
+  type SessionActionsOptions,
   type SessionConfirmation,
   type SessionMenuItem,
   useSessionActions,
 } from './sessionActions'
 
 type Session = Schemas['AgentSession']
+type Shown = Pick<SessionActionsOptions<string>, 'open' | 'renamePanel'>
 
 const session = (over: Partial<Session> = {}): Session => ({
   machineId: 'm1',
@@ -78,17 +80,21 @@ function setup({
       </IntlProvider>
     </SWRConfig>
   )
+  const initialProps: Shown = { open }
   const { result, rerender } = renderHook(
-    (props: { open: OpenSessionRef }) =>
+    (props: Shown) =>
       useSessionActions<string>({
         api: createPwCodeApi(api.client),
         machineById: machinesById(machines),
         open: props.open,
+        renamePanel: props.renamePanel,
         ...host,
       }),
-    { wrapper, initialProps: { open } }
+    { wrapper, initialProps }
   )
   const view = (next: OpenSessionRef) => rerender({ open: next })
+  const showRenamePanel = (renamePanel?: Shown['renamePanel']) =>
+    rerender({ open, renamePanel })
   /** Closes the screen that asked as leaving it does, while the app around it, and its cache, stay. */
   const leave = () => {
     shown = false
@@ -106,6 +112,7 @@ function setup({
     sent,
     answer: api.answer,
     view,
+    showRenamePanel,
     leave,
   }
 }
@@ -500,6 +507,55 @@ describe('useSessionActions flows', () => {
     expect(host.onRefusal).toHaveBeenCalledWith(
       expect.objectContaining({ code: 'agents_live_elsewhere' })
     )
+    expect(result.current.rename.session?.id).toBe('s1')
+  })
+
+  it('asks for the name of the session whose rename panel is open, and closes the panel once saved', async () => {
+    const { result, sent, showRenamePanel } = setup()
+    const close = vi.fn(() => showRenamePanel())
+    expect(result.current.rename.session).toBeNull()
+    showRenamePanel({
+      session: session({ name: '', autoName: 'Cookies' }),
+      close,
+    })
+    expect(result.current.rename.session?.id).toBe('s1')
+    expect(result.current.rename.name).toBe('Cookies')
+    act(() => result.current.rename.setName('Cookie fix'))
+    await act(() => result.current.rename.confirm())
+    expect(sent('POST')[0]).toMatchObject({
+      path: '/api/code/machines/m1/sessions/s1/rename',
+      body: { name: 'Cookie fix' },
+    })
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(result.current.rename.session).toBeNull()
+  })
+
+  it('forgets a name typed in the rename panel once it is dismissed', () => {
+    const { result, sent, showRenamePanel } = setup()
+    const panel = { session: session(), close: () => showRenamePanel() }
+    showRenamePanel(panel)
+    act(() => result.current.rename.setName('Half a na'))
+    act(() => result.current.rename.close())
+    expect(result.current.rename.session).toBeNull()
+    showRenamePanel(panel)
+    expect(result.current.rename.name).toBe('Fix the cookie drop')
+    expect(sent('POST')).toEqual([])
+  })
+
+  it('keeps the rename panel open on a refusal', async () => {
+    const { result, host, showRenamePanel } = setup({
+      reply: () => ({
+        status: 409,
+        body: { code: 'agents_live_elsewhere', message: 'x' },
+      }),
+    })
+    const close = vi.fn()
+    showRenamePanel({ session: session(), close })
+    await act(() => result.current.rename.confirm())
+    expect(host.onRefusal).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'agents_live_elsewhere' })
+    )
+    expect(close).not.toHaveBeenCalled()
     expect(result.current.rename.session?.id).toBe('s1')
   })
 

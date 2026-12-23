@@ -16,6 +16,7 @@ const panels = {
   },
   changes: { commands: ['/diff'] },
   rewind: { commands: ['/rewind'] },
+  rename: { commands: ['/rename'] },
   permissions: { commands: ['/permissions', '/approve'] },
   skills: { commands: ['/skills'] },
   hooks: { commands: ['/hooks'] },

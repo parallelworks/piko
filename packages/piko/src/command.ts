@@ -98,6 +98,14 @@ export function folderCommands(
   return commands
 }
 
+/** `options` for a host where a bare `/rename` asks for the name, in place of having one generated. */
+export function promptedRenameCommand(
+  options: PwCodePaletteOption[],
+  description: string
+): PwCodePaletteOption[] {
+  return options.map(c => (c.name === 'rename' ? { ...c, description } : c))
+}
+
 export function paletteOptions(
   palette: PwCodePalette | null,
   accountsDescription?: string,

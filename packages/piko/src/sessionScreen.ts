@@ -3,7 +3,11 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useFormatter } from 'use-intl'
 import { useCompactAgo } from './ago'
 import type { Schemas } from './apiClient'
-import { folderCommands, paletteOptions } from './command'
+import {
+  folderCommands,
+  paletteOptions,
+  promptedRenameCommand,
+} from './command'
 import { folderCommand, folderProblem, supportsAddDir } from './directories'
 import { goalMark, type PwCodeGoalMark } from './goal'
 import { loadFailure } from './loadError'
@@ -455,9 +459,12 @@ export function usePwCodeSessionScreen({
   images,
   describeError,
   directoryPicker = false,
+  renamePrompt = false,
   hasAiConnections = false,
 }: {
   directoryPicker?: boolean
+  /** The host offers the `rename` panel, which a bare `/rename` opens. */
+  renamePrompt?: boolean
   hasAiConnections?: boolean | undefined
   conversation: PwCodeConversation
   composer: PwCodeComposer
@@ -611,7 +618,9 @@ export function usePwCodeSessionScreen({
     goal: goalLabel(conversation.goal, t),
     ...folders,
     commands: folderCommands(
-      commands,
+      renamePrompt
+        ? promptedRenameCommand(commands, t('sidebar.renameTitle'))
+        : commands,
       t('start.addFolderCommand'),
       directoryPicker ? folders.canAddDirectory : undefined
     ),
