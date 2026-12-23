@@ -28,22 +28,16 @@ piko
 The script puts `pw` in `~/.local/bin`, links `piko` beside it and tells you if that directory is not
 on your `PATH`.
 
-On Windows, install `pw` from PowerShell:
+On Windows, run this in PowerShell:
 
 ```powershell
-$dir = "$env:LOCALAPPDATA\Programs\pw"
-$arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "amd64" }
-New-Item -ItemType Directory -Force $dir | Out-Null
-curl.exe -fL "https://activate.parallel.works/cli/pw-windows-$arch.exe" -o "$dir\pw.exe"
-[Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$dir", "User")
-$env:Path += ";$dir"
-pw upgrade --platform-host activate.parallel.works
+irm https://activate.parallel.works/cli/install.ps1 | iex
 piko
 ```
 
-`pw upgrade` adds `piko` beside `pw`. piko runs commands with `bash`, so install
-[Git for Windows](https://gitforwindows.org) and put its `bin` directory, usually
-`C:\Program Files\Git\bin`, on your system `PATH` ahead of `C:\Windows\System32`, where `bash` is WSL's.
+piko runs commands with `bash`, so on Windows also install [Git for Windows](https://gitforwindows.org) and put
+its `bin` directory, usually `C:\Program Files\Git\bin`, on your system `PATH` ahead of `C:\Windows\System32`,
+where `bash` is WSL's.
 
 Or, with Go 1.27.5 or newer, install the standalone command:
 
