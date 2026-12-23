@@ -370,6 +370,7 @@ func (s *appServer) daemonStatus() serverapi.Status {
 		ArchiveAfterTurn:        true,
 		ForkMidTurn:             true,
 		BranchMessages:          true,
+		SendIds:                 true,
 		SessionGroups:           true,
 		Directories:             true,
 		SubagentDismiss:         true,
@@ -647,7 +648,9 @@ func (s *appServer) registerRoutes(api huma.API) {
 
 	huma.Post(api, "/v1/sessions/{id}/messages", func(ctx context.Context, input *messageInput) (*messageOutput, error) {
 		input.Body.Unattended = input.Unattended && input.RemoteUser == ""
-		out, err := s.sendMessage(ctx, input.Id, input.Body, input.RemoteUser != "")
+		out, err := answerOnce(ctx, &s.sends, sendKey{input.Id, "messages", input.Body.SendId}, func() (serverapi.MessageResponse, error) {
+			return s.sendMessage(ctx, input.Id, input.Body, input.RemoteUser != "")
+		})
 		if err != nil {
 			return nil, mapSessionErr(err)
 		}

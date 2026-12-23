@@ -29,6 +29,7 @@ import {
   type TranscriptState,
   turnRunning,
 } from './transcript'
+import type { Resending } from './sendOnce'
 import type { PwCodeHistoryPage, PwCodeSessionHistory } from './transcriptRead'
 import type {
   PwCodeImage,
@@ -104,6 +105,8 @@ interface Outbox {
   seq: number
   sendNowQueue: ReturnType<typeof createSendNowQueue>
   delivering: { current: Promise<Delivery> | null }
+  /** Ends the repeats of every send under way. */
+  resends: AbortController
   waiting: Map<string, Unechoed>
   unechoed: Map<string, Unechoed>
   active: Unechoed | null
@@ -139,6 +142,7 @@ function sessionOutbox(history: PwCodeSessionHistory | undefined): Outbox {
     seq: 0,
     sendNowQueue: createSendNowQueue(id => !!box.unechoed.get(id)?.steered),
     delivering: { current: null },
+    resends: new AbortController(),
     waiting: new Map(),
     unechoed: new Map(),
     active: null,
@@ -249,6 +253,20 @@ async function confirmLost(sent: Unechoed, check: CheckDelivery | undefined) {
   }
 }
 
+function resending(
+  box: Outbox,
+  sent: Unechoed,
+  check: CheckDelivery | undefined
+): Resending {
+  return {
+    signal: box.resends.signal,
+    arrived: async () => {
+      await confirmLost(sent, check)
+      return !!sent.confirmed
+    },
+  }
+}
+
 function receivedWithoutId(sent: Unechoed, lost: boolean) {
   if (lost && sent.confirmed) {
     return 'read'
@@ -298,7 +316,12 @@ async function trySteer(
   check: CheckDelivery | undefined
 ): Promise<Delivery | false> {
   publish(box, { type: 'started', localId, sent })
-  const result = await steer(sent.text, sent.pastes, sent.images)
+  const result = await steer(
+    sent.text,
+    sent.pastes,
+    sent.images,
+    resending(box, sent, check)
+  )
   const delivered = 'delivered' in result && result.delivered
   if (delivered && result.id) {
     sent.noteId = result.id
@@ -885,13 +908,15 @@ export function usePwCodeTranscript({
   send: (
     text: string,
     pastes?: MessagePaste[],
-    images?: PwCodeImageRef[]
+    images?: PwCodeImageRef[],
+    resending?: Resending
   ) => Promise<PwCodeSendResult>
   /** Hands text to the running turn, as typing into a busy terminal does. */
   steer?: (
     text: string,
     pastes?: MessagePaste[],
-    images?: PwCodeImageRef[]
+    images?: PwCodeImageRef[],
+    resending?: Resending
   ) => Promise<PwCodeSteerResult>
   /** Takes back a queued message, by the turn it was accepted as. */
   withdraw?: (turnId: string) => Promise<PwCodeWithdrawResult>
@@ -923,6 +948,8 @@ export function usePwCodeTranscript({
   deliver: (text: string, options?: SendOptions) => Promise<Delivery>
   /** Stop and Send now must not overtake a send, including one from a previous view. */
   delivering: { readonly current: Promise<Delivery> | null }
+  /** Has what is being sent stop repeating itself, so `delivering` settles with the attempt under way. */
+  stopResending: () => void
   sendNowQueue: Outbox['sendNowQueue']
   resolveApproval: (approvalId: string) => void
   noteShellRun: (command: string, output: string, replyId?: string) => void
@@ -1605,7 +1632,12 @@ export function usePwCodeTranscript({
         }
       }
       publish(box, { type: 'started', localId, sent })
-      const result = await sendRef.current(text, pastes, images)
+      const result = await sendRef.current(
+        text,
+        pastes,
+        images,
+        resending(box, sent, checkDelivery)
+      )
       if ('error' in result) {
         if (result.lost) {
           await confirmLost(sent, checkDelivery)
@@ -1656,6 +1688,9 @@ export function usePwCodeTranscript({
         box.active = null
         if (box.delivering.current === next) {
           box.delivering.current = null
+          if (box.resends.signal.aborted) {
+            box.resends = new AbortController()
+          }
           publish(box, { type: 'changed' })
         }
       })
@@ -1666,6 +1701,12 @@ export function usePwCodeTranscript({
     },
     [box, dispatch, steerTarget]
   )
+
+  const stopResending = useCallback(() => {
+    if (box.delivering.current) {
+      box.resends.abort()
+    }
+  }, [box])
 
   const sendMessage = useCallback(
     async (text: string, options?: SendOptions) => {
@@ -1835,6 +1876,7 @@ export function usePwCodeTranscript({
     sendMessage,
     deliver,
     delivering: box.delivering,
+    stopResending,
     sendNowQueue: box.sendNowQueue,
     resolveApproval,
     noteShellRun,

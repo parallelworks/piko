@@ -2243,6 +2243,8 @@ export interface components {
             images?: components["schemas"]["AgentImageRef"][] | null;
             /** @description Pastes saved with upload-agent-session-paste that the text mentions by placeholder, as a message's pastes are. */
             pastes?: components["schemas"]["PasteRef"][] | null;
+            /** @description A name you make up for this send, as a message's sendId is. */
+            sendId?: string;
             /** @description What to tell the running turn. */
             text: string;
         };
@@ -2477,6 +2479,8 @@ export interface components {
             sandbox?: components["schemas"]["AgentSandbox"];
             /** @description Scheduler of an existing cluster. */
             schedulerType?: string;
+            /** @description The daemon takes a sendId with a message and with direction, so one that got no answer is safe to send again. A daemon without it refuses the field. */
+            sendIds?: boolean;
             /** @description The daemon stores which of the reader's groups a session is in. */
             sessionGroups?: boolean;
             /** @description The daemon takes an image uploaded before a session starts, by upload-agent-machine-image, and a session's image upload names it by its staged token. */
@@ -3736,6 +3740,8 @@ export interface components {
             images?: components["schemas"]["AgentImageRef"][] | null;
             /** @description Pastes saved with upload-agent-session-paste that the text mentions by placeholder. The machine decides when the turn starts whether each goes to the model inline or as its saved file. */
             pastes?: components["schemas"]["PasteRef"][] | null;
+            /** @description A name you make up for this send. Sent again under the same name after no answer came, the message is answered as it was the first time rather than taken twice. Only for a machine with sendIds. */
+            sendId?: string;
             /** @description The message to send. Empty continues the turn, which is how the terminal wakes background work. */
             text: string;
         };

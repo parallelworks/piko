@@ -113,6 +113,9 @@ type Status struct {
 	// ForkMidTurn reports that a fork while a turn runs copies the session up to its last reply; an older daemon refuses it.
 	ForkMidTurn    bool `json:"forkMidTurn,omitempty"`
 	BranchMessages bool `json:"branchMessages,omitempty"`
+	// SendIds reports that a message and direction take a SendId, so one whose answer was lost is safe to send again; an
+	// older daemon refuses the unknown field, as does one still running a session after this one took over.
+	SendIds bool `json:"sendIds,omitempty"`
 	// SessionGroups reports that /v1/sessions/{id}/group stores a session's group.
 	SessionGroups bool `json:"sessionGroups,omitempty"`
 	// Directories reports that /v1/directories lists the machine's folders.
@@ -547,6 +550,8 @@ type PasteView struct {
 const MaxMessageBodyBytes = 2 << 20
 
 type MessageRequest struct {
+	// SendId names this send, the same each time it is sent: a repeat is answered as the first was, not taken again.
+	SendId string `json:"sendId,omitempty" maxLength:"64"`
 	// Text may be empty: a promptless message is a continuation turn, as after a ! command.
 	Text string `json:"text"`
 	// Workspace adopts a session whose transcript records none; when the
@@ -1835,6 +1840,8 @@ func (r CommandResponse) Text() string {
 }
 
 type DirectionRequest struct {
+	// SendId names this send as MessageRequest.SendId does.
+	SendId string     `json:"sendId,omitempty" maxLength:"64"`
 	Text   string     `json:"text" minLength:"1"`
 	Pastes []PasteRef `json:"pastes,omitempty"`
 	Images []ImageRef `json:"images,omitempty"`

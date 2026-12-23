@@ -165,6 +165,8 @@ type appServer struct {
 	pending map[string]map[chan serverapi.StreamEvent]int64
 	// clearedTo maps each id a /clear moved a live session off to that session, so a feed that dials the old id late still reaches it and its cleared event.
 	clearedTo map[string]*liveSession
+	// sends answers a message or direction sent again as it was first answered.
+	sends sendReceipts
 	// creating serializes builds per session id; two concurrent adoptions would
 	// otherwise both acquire the lease, and the one that wrote its token last
 	// would leave the surviving session heartbeating a lease it no longer owns.

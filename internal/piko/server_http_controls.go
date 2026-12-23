@@ -816,65 +816,23 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 	})
 
 	huma.Post(api, "/v1/sessions/{id}/subagents/{subId}/messages", func(ctx context.Context, input *childMessageInput) (*messageOutput, error) {
-		remote := input.RemoteUser != ""
-		ls, err := s.liveOnly(input.Id)
+		out, err := answerOnce(ctx, &s.sends, sendKey{input.Id, "subagents/" + input.SubId + "/messages", input.Body.SendId}, func() (serverapi.MessageResponse, error) {
+			return s.messageSubagent(input)
+		})
 		if err != nil {
 			return nil, err
 		}
-		if err := ls.refuseRemoteDrive(remote); err != nil {
-			return nil, mapSessionErr(err)
-		}
-		if err := ls.refuseForeignOwner(); err != nil {
-			return nil, mapSessionErr(err)
-		}
-		images, err := ls.imageAttachments(input.Body.Images)
-		if err != nil {
-			return nil, mapSessionErr(err)
-		}
-		turnId, err := ls.submitChildTurn(input.SubId, input.Body.Text, input.Body.Pastes, images, remote)
-		if err != nil {
-			if errors.Is(err, ErrTurnBusy) {
-				return nil, problems.SessionBusy.New("subagent is mid-turn; interrupt it or wait")
-			}
-			if errors.Is(err, errSessionNotFound) {
-				return nil, problem.Status(http.StatusNotFound, "no such subagent")
-			}
-			return nil, mapSessionErr(err)
-		}
-		return &messageOutput{Body: serverapi.MessageResponse{TurnId: turnId}}, nil
+		return &messageOutput{Body: out}, nil
 	}, func(op *huma.Operation) { op.MaxBodyBytes = serverapi.MaxMessageBodyBytes })
 
 	huma.Post(api, "/v1/sessions/{id}/direction", func(ctx context.Context, input *sessionDirectionInput) (*directionOutput, error) {
-		remote := input.RemoteUser != ""
-		ls, err := s.liveOnly(input.Id)
+		out, err := answerOnce(ctx, &s.sends, sendKey{input.Id, "direction", input.Body.SendId}, func() (serverapi.DirectionResponse, error) {
+			return s.directSession(input)
+		})
 		if err != nil {
 			return nil, err
 		}
-		if err := ls.refuseRemoteDrive(remote); err != nil {
-			return nil, mapSessionErr(err)
-		}
-		if err := ls.refuseForeignOwner(); err != nil {
-			return nil, mapSessionErr(err)
-		}
-		images, err := ls.imageAttachments(input.Body.Images)
-		if err != nil {
-			return nil, mapSessionErr(err)
-		}
-		note, err := ls.agent.pasteNote(ls.agent, input.Body.Text, input.Body.Pastes, images, remote)
-		if err != nil {
-			return nil, mapSessionErr(err)
-		}
-		// Another window may have queued a message this one has not seen yet.
-		ls.mu.Lock()
-		if slices.ContainsFunc(ls.queued, turnPrompt.isUserMessage) {
-			ls.mu.Unlock()
-			return &directionOutput{}, nil
-		}
-		// A note the turn ends without reading waits for a next turn, which an archive would never start.
-		ls.cancelArchiveLocked(archiveCanceledByMessage)
-		ls.mu.Unlock()
-		id, delivered := ls.agent.steer(note)
-		return &directionOutput{Body: serverapi.DirectionResponse{Delivered: delivered, Id: id}}, nil
+		return &directionOutput{Body: out}, nil
 	}, func(op *huma.Operation) { op.MaxBodyBytes = serverapi.MaxMessageBodyBytes })
 
 	// Outside the remote ceiling like withdrawing a queued message: it only ever keeps a note from the model.
@@ -896,28 +854,13 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 	})
 
 	huma.Post(api, "/v1/sessions/{id}/subagents/{subId}/direction", func(ctx context.Context, input *childDirectionInput) (*directionOutput, error) {
-		remote := input.RemoteUser != ""
-		ls, release, err := claimTaskControl(s.steeredSession(input.Id, remote))
+		out, err := answerOnce(ctx, &s.sends, sendKey{input.Id, "subagents/" + input.SubId + "/direction", input.Body.SendId}, func() (serverapi.DirectionResponse, error) {
+			return s.directSubagent(input)
+		})
 		if err != nil {
 			return nil, err
 		}
-		defer release()
-		child := ls.agent.subagentById(input.SubId)
-		if child == nil {
-			return nil, problem.Status(http.StatusNotFound, "no such subagent")
-		}
-		images, err := ls.imageAttachments(input.Body.Images)
-		if err != nil {
-			return nil, mapSessionErr(err)
-		}
-		note, err := ls.agent.pasteNote(child, input.Body.Text, input.Body.Pastes, images, remote)
-		if err != nil {
-			return nil, mapSessionErr(err)
-		}
-		// Once the note can be sent: the archive would stop the subagent this directs.
-		ls.cancelArchive(archiveCanceledByMessage)
-		id, delivered := ls.agent.directSubagent(child, input.SubId, note)
-		return &directionOutput{Body: serverapi.DirectionResponse{Delivered: delivered, Id: id}}, nil
+		return &directionOutput{Body: out}, nil
 	}, func(op *huma.Operation) { op.MaxBodyBytes = serverapi.MaxMessageBodyBytes })
 
 	huma.Post(api, "/v1/sessions/{id}/subagents/{subId}/direction/withdraw", func(ctx context.Context, input *childDirectionWithdrawInput) (*directionWithdrawOutput, error) {
@@ -1205,4 +1148,91 @@ func (ls *liveSession) tell(text string) {
 	if !ls.closed {
 		ls.emitEventLocked(serverapi.StreamEvent{Type: "notice", Content: text}, false)
 	}
+}
+
+func (s *appServer) messageSubagent(input *childMessageInput) (serverapi.MessageResponse, error) {
+	remote := input.RemoteUser != ""
+	ls, err := s.liveOnly(input.Id)
+	if err != nil {
+		return serverapi.MessageResponse{}, err
+	}
+	if err := ls.refuseRemoteDrive(remote); err != nil {
+		return serverapi.MessageResponse{}, mapSessionErr(err)
+	}
+	if err := ls.refuseForeignOwner(); err != nil {
+		return serverapi.MessageResponse{}, mapSessionErr(err)
+	}
+	images, err := ls.imageAttachments(input.Body.Images)
+	if err != nil {
+		return serverapi.MessageResponse{}, mapSessionErr(err)
+	}
+	turnId, err := ls.submitChildTurn(input.SubId, input.Body.Text, input.Body.Pastes, images, remote)
+	if err != nil {
+		if errors.Is(err, ErrTurnBusy) {
+			return serverapi.MessageResponse{}, problems.SessionBusy.New("subagent is mid-turn; interrupt it or wait")
+		}
+		if errors.Is(err, errSessionNotFound) {
+			return serverapi.MessageResponse{}, problem.Status(http.StatusNotFound, "no such subagent")
+		}
+		return serverapi.MessageResponse{}, mapSessionErr(err)
+	}
+	return serverapi.MessageResponse{TurnId: turnId}, nil
+}
+
+func (s *appServer) directSession(input *sessionDirectionInput) (serverapi.DirectionResponse, error) {
+	remote := input.RemoteUser != ""
+	ls, err := s.liveOnly(input.Id)
+	if err != nil {
+		return serverapi.DirectionResponse{}, err
+	}
+	if err := ls.refuseRemoteDrive(remote); err != nil {
+		return serverapi.DirectionResponse{}, mapSessionErr(err)
+	}
+	if err := ls.refuseForeignOwner(); err != nil {
+		return serverapi.DirectionResponse{}, mapSessionErr(err)
+	}
+	images, err := ls.imageAttachments(input.Body.Images)
+	if err != nil {
+		return serverapi.DirectionResponse{}, mapSessionErr(err)
+	}
+	note, err := ls.agent.pasteNote(ls.agent, input.Body.Text, input.Body.Pastes, images, remote)
+	if err != nil {
+		return serverapi.DirectionResponse{}, mapSessionErr(err)
+	}
+	// Another window may have queued a message this one has not seen yet.
+	ls.mu.Lock()
+	if slices.ContainsFunc(ls.queued, turnPrompt.isUserMessage) {
+		ls.mu.Unlock()
+		return serverapi.DirectionResponse{}, nil
+	}
+	// A note the turn ends without reading waits for a next turn, which an archive would never start.
+	ls.cancelArchiveLocked(archiveCanceledByMessage)
+	ls.mu.Unlock()
+	id, delivered := ls.agent.steer(note)
+	return serverapi.DirectionResponse{Delivered: delivered, Id: id}, nil
+}
+
+func (s *appServer) directSubagent(input *childDirectionInput) (serverapi.DirectionResponse, error) {
+	remote := input.RemoteUser != ""
+	ls, release, err := claimTaskControl(s.steeredSession(input.Id, remote))
+	if err != nil {
+		return serverapi.DirectionResponse{}, err
+	}
+	defer release()
+	child := ls.agent.subagentById(input.SubId)
+	if child == nil {
+		return serverapi.DirectionResponse{}, problem.Status(http.StatusNotFound, "no such subagent")
+	}
+	images, err := ls.imageAttachments(input.Body.Images)
+	if err != nil {
+		return serverapi.DirectionResponse{}, mapSessionErr(err)
+	}
+	note, err := ls.agent.pasteNote(child, input.Body.Text, input.Body.Pastes, images, remote)
+	if err != nil {
+		return serverapi.DirectionResponse{}, mapSessionErr(err)
+	}
+	// Once the note can be sent: the archive would stop the subagent this directs.
+	ls.cancelArchive(archiveCanceledByMessage)
+	id, delivered := ls.agent.directSubagent(child, input.SubId, note)
+	return serverapi.DirectionResponse{Delivered: delivered, Id: id}, nil
 }
