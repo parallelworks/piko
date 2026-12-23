@@ -620,6 +620,7 @@ func (a *Agent) runSubagent(ctx context.Context, req SubagentRequest) (string, b
 			return a.startBackgroundSubagent(ctx, req, run), true, nil
 		}
 	}
+	defer timeAsDelegated(ctx)()
 	if moved := moveSignal(ctx); moved != nil && a.uiSend != nil && a.depth == 0 {
 		return a.runMovableSubagent(ctx, req, run, moved)
 	}

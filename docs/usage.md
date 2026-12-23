@@ -43,3 +43,27 @@ Sessions created before usage persistence show a notice that historical usage is
 unavailable. New requests are recorded, but earlier consumption cannot be recovered
 from the conversation text. The live context-size estimate is separate from these
 cumulative totals and is recomputed when a session resumes.
+
+## Where the time goes
+
+`/cost` also splits the session's working time into three groups:
+
+- **AI**: waiting for the model, including retries, rate-limit waits, automatic approval
+  reviews and the checks hooks ask a model to make.
+- **Tools**: running at least one tool.
+- **Waiting for you**: an approval or a question is open and no other agent is working.
+
+A subagent's time is split the same way, not counted as the `Task` call that started it.
+When several agents work at once they share each moment equally, so the groups add up to
+the time that passed. Setting up a subagent counts as tools when nothing else is running.
+Background subagents count after the turn that started them ends. Idle time between turns
+and background shell commands don't count.
+
+The slowest tools are listed by total time, with how many times each was called. Calls that
+overlap share their time in the same way.
+
+The totals are saved as `type: "work_time"` entries in the main session's file each time an
+agent's turn ends; the last entry whose `session_id` matches the session holds them all.
+They survive restarts and resumes, and `/clear` and forks start fresh. Time since the last
+entry is lost if the daemon stops unexpectedly. Sessions with work from before time was
+recorded show a notice that part of it was not timed.

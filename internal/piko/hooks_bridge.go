@@ -18,6 +18,7 @@ func (p promptCompleter) Complete(ctx context.Context, model, prompt string) (st
 
 // complete is Complete for a caller watching for a stall: onProgress hears every streamed event.
 func (p promptCompleter) complete(ctx context.Context, model, prompt string, onProgress func()) (string, error) {
+	defer timeAsInference(ctx)()
 	a := p.agent
 	a.ensureModelMetadata(ctx)
 	settings := a.completionSettings(model)
@@ -52,6 +53,7 @@ func (r agentHookRunner) RunHookAgent(ctx context.Context, prompt string) (bool,
 	}
 	a := r.agent
 	settings := a.completionSettings("")
+	defer timeAsInference(ctx)()
 	verifier := NewAgent(AgentConfig{
 		Client:         a.currentClient(),
 		LogCtx:         a.logCtx,

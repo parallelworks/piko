@@ -679,7 +679,7 @@ func statusReport(ctx context.Context, agent *Agent) serverapi.StatusReport {
 		MCPServers:         mcpServerCounts(root.MCPServers()),
 		PermissionMode:     agent.PermissionModeString(),
 		Messages:           agent.MessageCount(),
-		Usage:              agent.usage.Report(),
+		Usage:              agent.usageReport(),
 		BackgroundCommands: root.shellTasks.Running(),
 		Sandbox:            agent.shellSandboxDefault(ctx),
 	}
@@ -823,7 +823,7 @@ func handleMCP(_ context.Context, agent *Agent, _ string) (string, error) {
 }
 
 func handleCost(ctx context.Context, agent *Agent, _ string) (string, error) {
-	report := agent.usage.Report()
+	report := agent.usageReport()
 	if answer := commandAnswer(ctx); answer != nil {
 		answer.Cost = &report
 	}
@@ -1687,6 +1687,7 @@ func clearConversation(ctx context.Context, agent *Agent, newId string, beforeSw
 		fresh = append(fresh, msgs[0])
 	}
 	agent.usage.resetForSession(newId)
+	agent.sessionClock.reset(newId)
 	// nil activations resets skill grants and drops every active skill.
 	agent.SetMessages(fresh, nil)
 	// Recorded on the old header before the id swaps: left standing there, a

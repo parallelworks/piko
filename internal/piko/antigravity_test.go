@@ -1125,6 +1125,9 @@ func TestAntigravitySubagentRunsInItsOwnFolderUnderTheSession(t *testing.T) {
 	if len(tools) != 1 || !strings.Contains(tools[0].Result, "subtask finished") {
 		t.Fatalf("Task result = %+v", tools)
 	}
+	if calls := ls.agent.sessionClock.byTool["Task"].calls; calls != 1 {
+		t.Fatalf("timed Task calls = %d, want 1", calls)
+	}
 	if prompts := agyTurnPrompts(agyLog(t, log)); len(prompts) != 2 || prompts[0].Session == prompts[1].Session {
 		t.Fatalf("the subagent did not run its own conversation: %+v", prompts)
 	}

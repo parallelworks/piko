@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -744,19 +743,6 @@ func (m *FSModel) appendBackgroundLaunch(description, color string) {
 		}
 	}
 	m.appendToRoot(&subagentLaunchItem{rows: []subagentLaunchRow{row}})
-}
-
-// formatAgentDuration renders 42s, 2m 59s or 1h 4m.
-func formatAgentDuration(d time.Duration) string {
-	d = d.Round(time.Second)
-	switch {
-	case d < time.Minute:
-		return fmt.Sprintf("%ds", int(d.Seconds()))
-	case d < time.Hour:
-		return fmt.Sprintf("%dm %ds", int(d.Minutes()), int(d.Seconds())%60)
-	default:
-		return fmt.Sprintf("%dh %dm", int(d.Hours()), int(d.Minutes())%60)
-	}
 }
 
 // animateRunningBlocks stamps the spinner onto running task blocks, which render only on the root.

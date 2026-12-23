@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"github.com/parallelworks/piko/internal/textutil"
 	"slices"
 	"strings"
 	"time"
@@ -465,7 +466,7 @@ func agentDot(s *agentSession, viewed bool, row lipgloss.Style) string {
 func agentStats(elapsed time.Duration, usage serverapi.SubagentUsage) string {
 	var parts []string
 	if elapsed >= time.Second {
-		parts = append(parts, formatAgentDuration(elapsed))
+		parts = append(parts, textutil.FormatDuration(elapsed))
 	}
 	if tokens := usage.LatestInputTokens + usage.OutputTokens; tokens > 0 {
 		parts = append(parts, compactCount(tokens)+" tokens")

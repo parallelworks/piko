@@ -1760,6 +1760,26 @@ type SessionUsage struct {
 	// ContextLimit is the window the context fills, the user's compaction cap when lower; 0 until the model's is known.
 	ContextLimit          int64 `json:"contextLimit,omitempty"`
 	ContextLimitEstimated bool  `json:"contextLimitEstimated,omitempty"`
+	// Time is unset for a subagent, whose time counts toward its session's, and before any work.
+	Time *SessionTime `json:"time,omitempty"`
+}
+
+// SessionTime splits a session's working time, its subagents' included, so that the three add up to it.
+type SessionTime struct {
+	AiMs    int64 `json:"aiMs"`
+	ToolsMs int64 `json:"toolsMs"`
+	// WaitingMs is the time only an approval or a question held the session up.
+	WaitingMs    int64      `json:"waitingMs"`
+	SlowestTools []ToolTime `json:"slowestTools,omitempty"`
+	// Incomplete is set when earlier work was not timed.
+	Incomplete bool `json:"incomplete,omitempty"`
+}
+
+// ToolTime is how long a session's calls of one tool took.
+type ToolTime struct {
+	Name       string `json:"name"`
+	DurationMs int64  `json:"durationMs"`
+	Calls      int    `json:"calls"`
 }
 
 // ProviderUsage is the limits of the provider, or Claude Code account, a session's model runs on.

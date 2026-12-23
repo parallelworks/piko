@@ -198,7 +198,7 @@ func (t *taskNoticeItem) line() (mark, text string) {
 	}
 	text = "Agent \"" + name + "\" " + verb
 	if n.elapsed > 0 {
-		text += dimStyle.Render(" · " + formatAgentDuration(n.elapsed))
+		text += dimStyle.Render(" · " + textutil.FormatDuration(n.elapsed))
 	}
 	return dot.Render("●"), text
 }
@@ -1219,7 +1219,7 @@ func (g *toolGroupItem) render(width int) []string {
 		if newest != nil {
 			line = text
 			if newest.longRunning {
-				line += dimStyle.Render(" · " + formatAgentDuration(newest.elapsed))
+				line += dimStyle.Render(" · " + textutil.FormatDuration(newest.elapsed))
 			}
 			if g.collapsed {
 				lead = stepDot(stepDotStyle, g.dotOff()) + " "

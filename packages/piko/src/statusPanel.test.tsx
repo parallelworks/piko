@@ -346,6 +346,16 @@ describe('useStatusPanel', () => {
                   contextTokens: 0,
                   cost: 0.0421,
                   incomplete: true,
+                  time: {
+                    aiMs: 125_000,
+                    toolsMs: 60_000,
+                    waitingMs: 15_000,
+                    slowestTools: [
+                      { name: 'Bash', durationMs: 45_000, calls: 3 },
+                      { name: 'GrepSearch', durationMs: 15_000, calls: 1 },
+                    ],
+                    incomplete: true,
+                  },
                 },
               },
             }
@@ -389,7 +399,7 @@ describe('useStatusPanel', () => {
     await waitFor(() =>
       expect(outputs(result.current)).toEqual(['sections', 'sections'])
     )
-    const [cost, claude] = sections(result.current)
+    const [cost, time, claude] = sections(result.current)
     expect(cost?.title).toBe('This session')
     expect(rows(cost)).toEqual([
       ['Input', '12.4K (8K from the prompt cache)'],
@@ -398,6 +408,14 @@ describe('useStatusPanel', () => {
       ['Estimated cost', '$0.0421'],
     ])
     expect(cost?.notes).toEqual([en.agents.statusPanel.incomplete])
+    expect(time?.title).toBe('Time')
+    expect(rows(time)).toEqual([
+      ['AI', '2m 5s (63%)'],
+      ['Tools', '1m 0s (30%)'],
+      ['Waiting for you', '15s (8%)'],
+      ['Slowest tools', 'Bash 45s (3 calls) · GrepSearch 15s (1 call)'],
+    ])
+    expect(time?.notes).toEqual([en.agents.statusPanel.timeIncomplete])
     expect(claude?.title).toBe('Claude Code subscription')
     expect(rows(claude)).toEqual([
       ['Account', 'default'],

@@ -394,9 +394,11 @@ func (a *Agent) runReviewer(ctx context.Context, req reviewRequest) (reviewAsses
 		recorder := a.usageRecorder(ctx, "approval_review")
 		conv.agent.usageParent = &recorder
 		conv.agent.engine.CheckFor(a.engine, a.engine.RemoteTurn())
+		endInference := timeAsInference(ctx)
 		out, err = conv.agent.runTurn(ctx, prompt, nil, turnEmitter{
 			onInferenceResult: func(result inferenceResultMetadata) { metadata = result },
 		}, nil)
+		endInference()
 		conv.agent.usageParent = nil
 		if err == nil && conv.agent.promptDropped {
 			err = checkTurnInference(ctx)

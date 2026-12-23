@@ -11235,6 +11235,38 @@
         ],
         "type": "object"
       },
+      "SessionTime": {
+        "additionalProperties": false,
+        "properties": {
+          "aiMs": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "incomplete": {
+            "type": "boolean"
+          },
+          "slowestTools": {
+            "items": {
+              "$ref": "#/components/schemas/ToolTime"
+            },
+            "type": "array"
+          },
+          "toolsMs": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "waitingMs": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "aiMs",
+          "toolsMs",
+          "waitingMs"
+        ],
+        "type": "object"
+      },
       "SessionUsage": {
         "additionalProperties": false,
         "properties": {
@@ -11273,6 +11305,9 @@
           "outputTokens": {
             "format": "int64",
             "type": "integer"
+          },
+          "time": {
+            "$ref": "#/components/schemas/SessionTime"
           },
           "turns": {
             "format": "int64",
@@ -11993,6 +12028,28 @@
           "by",
           "status",
           "at"
+        ],
+        "type": "object"
+      },
+      "ToolTime": {
+        "additionalProperties": false,
+        "properties": {
+          "calls": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "durationMs": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "durationMs",
+          "calls"
         ],
         "type": "object"
       },

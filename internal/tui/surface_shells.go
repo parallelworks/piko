@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"github.com/parallelworks/piko/internal/textutil"
 	"slices"
 	"strings"
 	"time"
@@ -268,7 +269,7 @@ func (s *shellsSurface) detailView(w, rows int) string {
 	var out strings.Builder
 	out.WriteString(panelTitleStyle.Render("Shell details") + "\n\n")
 	out.WriteString(boldStyle.Render("Status:") + " running\n")
-	out.WriteString(boldStyle.Render("Runtime:") + " " + formatAgentDuration(s.now().Sub(sh.Started)) + "\n")
+	out.WriteString(boldStyle.Render("Runtime:") + " " + textutil.FormatDuration(s.now().Sub(sh.Started)) + "\n")
 	command := wrapPanelText(ansi.Truncate(sanitizeLabel(sh.Command), shellCommandLimit, "…"), w, len("Command: "))
 	out.WriteString(boldStyle.Render("Command:") + " " + command + "\n\n")
 	out.WriteString(boldStyle.Render("Output:") + "\n")
