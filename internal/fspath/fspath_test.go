@@ -56,8 +56,11 @@ func TestCutDrive(t *testing.T) {
 		"//./C:/Users/me":           {"C:", "/Users/me"},
 		"/../c/Users/me":            {"C:", "/Users/me"},
 		"/usr/../c/Users/me":        {"C:", "/Users/me"},
+		"/c/../d/x":                 {"D:", "/x"},
+		"/mnt/c/Users/../../d/x":    {"D:", "/x"},
 		// A .. after the drive stays, for Walk to follow through links.
-		"/c/link/../me": {"C:", "/link/../me"},
+		"/c/link/../me":        {"C:", "/link/../me"},
+		"/usr/../c/link/../me": {"C:", "/link/../me"},
 	} {
 		if drive, rest, ok := CutDrive(p); !ok || [2]string{drive, rest} != want {
 			t.Errorf("CutDrive(%q) = %q, %q, %v, want %q", p, drive, rest, ok, want)

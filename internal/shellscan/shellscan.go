@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -176,7 +177,7 @@ func (r Reading) Under(path string) []string {
 	}
 	out := []string{path}
 	for _, dir := range r.Dirs[1:] {
-		out = append(out, filepath.Join(dir, path))
+		out = append(out, fspath.Join(dir, path))
 	}
 	return out
 }
@@ -218,7 +219,7 @@ func readCommand(command, workdir string, overrides map[string]string, returns b
 	for _, name := range slices.Sorted(maps.Keys(overrides)) {
 		pairs = append(pairs, name+"="+overrides[name])
 	}
-	// mvdan reads ~+ and ~- as the homes of users named + and -. A glob takes a backslash for a quote, so Windows's go in with slashes, as bash there has them.
+	// mvdan reads ~+ and ~- as the homes of users named + and -. A glob takes a backslash for a quote, so Windows's go in with slashes.
 	pairs = append(pairs, "PWD="+filepath.ToSlash(workdir), "HOME="+filepath.ToSlash(home), "HOME +="+filepath.ToSlash(workdir))
 	if old := env.OldPWD(); old != "" {
 		pairs = append(pairs, "HOME -="+filepath.ToSlash(old))
@@ -238,6 +239,7 @@ func readCommand(command, workdir string, overrides map[string]string, returns b
 				exhausted = true
 				return nil, nil
 			}
+			dir = fspath.Native(dir)
 			if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 				return nil, nil
 			}
@@ -511,10 +513,7 @@ func readCommand(command, workdir string, overrides map[string]string, returns b
 	runTime, callRunTime := map[string]string{}, map[string]string{}
 	// moveTo follows a cd or pushd, so $PWD, ~+ and globs read the new directory and relative paths are read under it too.
 	moveTo := func(dir string) {
-		// On Windows / holds the drives, as in cd / && cat c/notes, but is on none itself.
-		if dir = fspath.Native(dir); !filepath.IsAbs(dir) && !strings.HasPrefix(dir, "/") {
-			dir = fspath.Native(filepath.Join(pwd, dir))
-		}
+		dir = dirFrom(pwd, dir)
 		setString("HOME -", filepath.ToSlash(pwd))
 		setString("OLDPWD", filepath.ToSlash(pwd))
 		pwd = dir
@@ -1312,6 +1311,14 @@ func readCommand(command, workdir string, overrides map[string]string, returns b
 				}
 				if p, err := expand.Pattern(cfg, alt); err == nil && pattern.HasMeta(p, 0) {
 					read.Globs = append(read.Globs, p)
+					// On Windows mvdan reads bash's /c/* as relative.
+					if drive, rest, ok := fspath.CutDrive(p); ok && runtime.GOOS == "windows" {
+						out, err := fields(cfg, &syntax.Word{Parts: []syntax.WordPart{&syntax.Lit{Value: drive + rest}}})
+						if read.Named = append(read.Named, out...); err != nil || len(read.Named) > maxPathFields {
+							read.Complete = false
+							return false
+						}
+					}
 				}
 			}
 			if a := w.assign; a != nil {
@@ -2003,19 +2010,24 @@ func cdTarget(name string, args []string, home string) (string, bool) {
 // cdPathTarget is where cd finds a relative directory: under the first CDPATH entry holding it, else under the working directory.
 func cdPathTarget(dir, pwd, cdpath string) string {
 	first, _, _ := strings.Cut(dir, "/")
-	if cdpath == "" || filepath.IsAbs(dir) || first == "." || first == ".." {
+	if cdpath == "" || filepath.IsAbs(fspath.Native(dir)) || strings.HasPrefix(dir, "/") || first == "." || first == ".." {
 		return dir
 	}
-	for _, entry := range filepath.SplitList(cdpath) {
-		base := cmp.Or(entry, ".")
-		if !filepath.IsAbs(base) {
-			base = filepath.Join(pwd, base)
-		}
-		if info, err := os.Stat(filepath.Join(base, dir)); err == nil && info.IsDir() {
-			return filepath.Join(base, dir)
+	for entry := range strings.SplitSeq(cdpath, ":") {
+		target := fspath.Join(dirFrom(pwd, cmp.Or(entry, ".")), dir)
+		if info, err := os.Stat(target); err == nil && info.IsDir() {
+			return target
 		}
 	}
 	return dir
+}
+
+// dirFrom is where a shell in pwd finds dir. On Windows / holds the drives, as in cd / && cat c/notes, but is on none itself.
+func dirFrom(pwd, dir string) string {
+	if dir = fspath.Native(dir); filepath.IsAbs(dir) || strings.HasPrefix(dir, "/") {
+		return dir
+	}
+	return fspath.Join(pwd, dir)
 }
 
 // interpreters run code passed as an argument, whose quoted text the shell's own reading leaves whole.

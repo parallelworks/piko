@@ -919,20 +919,13 @@ func GitDirectories(args []string, dir string) []string {
 		}
 		switch name {
 		case "-C":
-			dir = resolveFrom(dir, value)
+			dir = fspath.Abs(dir, value)
 			out = append(out, dir)
 		case "--git-dir", "--work-tree":
-			out = append(out, resolveFrom(dir, value))
+			out = append(out, fspath.Abs(dir, value))
 		}
 	}
 	return out
-}
-
-func resolveFrom(dir, p string) string {
-	if p = fspath.Native(p); filepath.IsAbs(p) {
-		return filepath.Clean(p)
-	}
-	return filepath.Join(dir, p)
 }
 
 // gitSubcommand returns the first non-flag token after `git`.
@@ -1055,7 +1048,7 @@ func checkOutsideWorkspace(cmd, workspace, workdir string) BashValidationResult 
 			if home == "" {
 				home = word
 			}
-		case (filepath.IsAbs(fspath.Native(word)) || strings.Contains(word, "..")) && !pseudoDevice(word) && !within(workspace, resolveFrom(workdir, word)):
+		case (filepath.IsAbs(fspath.Native(word)) || strings.Contains(word, "..")) && !pseudoDevice(word) && !within(workspace, fspath.Abs(workdir, word)):
 			return outsideWrite(fmt.Sprintf("%q is not under %q", word, workspace))
 		}
 	}

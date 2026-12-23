@@ -36,7 +36,7 @@ jobs:
       - name: Test the Claude Code sign-in terminal
         run: go test -v -p 2 -count=1 -run 'TestLoginTerminalWindows' ./internal/claudecode
       - name: Test the guards on paths as Git's bash spells them
-        run: go test -v -p 2 -count=1 -run '^TestWindowsBashPaths' ./internal/piko
+        run: go test -v -p 2 -count=1 -run '^TestWindowsBashPaths' ./internal/fspath ./internal/piko
       # core never ran piko's whole suite on Windows; run it, without blocking, to find out what it needs.
       - name: Test everything else (informational)
         continue-on-error: true

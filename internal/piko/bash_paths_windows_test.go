@@ -31,6 +31,9 @@ func TestWindowsBashPathsNameUserSettings(t *testing.T) {
 	file := bashPath(codeFile)
 	dir, config := bashPath(filepath.Dir(codeFile)), bashPath(filepath.Join(home, ".config"))
 	onDrive := strings.TrimPrefix(file, "/")
+	up := strings.Repeat("../", strings.Count(ws, `\`)+1)
+	// newFile is one no glob matches yet, so only the glob's own text names the folder.
+	anyFolder, newFile := "/*/code.json", "/"+filepath.Base(filepath.Dir(codeFile))[:1]+"*/new.json"
 	for _, command := range []string{
 		"echo x > " + file,
 		"echo x > /" + strings.ToUpper(onDrive[:1]) + onDrive[1:],
@@ -47,6 +50,16 @@ func TestWindowsBashPathsNameUserSettings(t *testing.T) {
 		"echo x | tee " + dir + "/code.js?n",
 		"cd " + dir + " && echo x | tee *.json",
 		"echo x | tee ~/.config/*/code.json",
+		"echo x | tee " + config + anyFolder,
+		"cd / && echo x | tee " + strings.TrimPrefix(config, "/") + anyFolder,
+		"touch " + config + newFile,
+		"cd / && touch " + strings.TrimPrefix(config, "/") + newFile,
+		"cd " + bashPath(home) + " && touch .config" + newFile,
+		"touch ~/.config" + newFile,
+		"echo x > " + up + onDrive,
+		"cd " + up + " && echo x > " + onDrive,
+		"CDPATH=.; cd / && echo x > " + onDrive,
+		"CDPATH=" + bashPath(home) + "; cd .config/" + filepath.Base(filepath.Dir(codeFile)) + " && echo x > code.json",
 		"mv " + config + " " + bashPath(filepath.Join(ws, "moved")),
 	} {
 		engine := permissions.NewEngine(permissions.ModeBypass, nil)
@@ -86,7 +99,12 @@ func TestWindowsBashPathsMeetTheOtherGuards(t *testing.T) {
 	writeTestFile(t, key, "secret")
 	engine := permissions.NewEngine(permissions.ModeBypass, nil)
 	engine.SetRules([]permissions.Rule{denyRule("ReadFile(~/.ssh/**)")})
-	for _, command := range []string{"cat " + bashPath(key), "cd " + bashPath(home) + " && cat .ssh/id_test"} {
+	for _, command := range []string{
+		"cat " + bashPath(key),
+		"cat " + bashPath(home) + "/.s*/id_test",
+		"cd " + bashPath(home) + " && cat .ssh/id_test",
+		"cd / && cat " + strings.TrimPrefix(bashPath(home), "/") + "/.s*/id_test",
+	} {
 		if denied, _ := shellDenials(engine, command, nil, ws, ws, permissions.ModeBypass); denied == "" {
 			t.Errorf("%s: want the deny rule to refuse it", command)
 		}
@@ -99,6 +117,9 @@ func TestWindowsBashPathsMeetTheOtherGuards(t *testing.T) {
 		if got := permissions.ValidateBashCommand(command, permissions.ModeAcceptEdits, ws).NeedsConfirm; got != want {
 			t.Errorf("%s: needs confirmation = %v, want %v", command, got, want)
 		}
+	}
+	if _, err := hookWorktreePath(ws, bashPath(home)+"/link/../other", ws); err == nil || !strings.Contains(err.Error(), "an absolute path with") {
+		t.Errorf("a hook's worktree path through ..: %v, want it refused as an absolute path", err)
 	}
 	other := filepath.Join(home, "other")
 	if read := shellscan.Read("git -C "+bashPath(other)+" status", ws, nil); !slices.Contains(read.GitDirs, other) {

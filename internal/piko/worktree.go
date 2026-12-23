@@ -555,7 +555,7 @@ func (a *Agent) hookWorktree(ctx context.Context, name string) (*activeWorktree,
 // refuses an absolute path holding . or .., a path through a symlink inside the repository, and anything not a
 // directory.
 func hookWorktreePath(ranIn, path, repoRoot string) (string, error) {
-	if filepath.IsAbs(path) {
+	if filepath.IsAbs(fspath.Native(path)) {
 		for seg := range strings.SplitSeq(filepath.ToSlash(path), "/") {
 			if seg == "." || seg == ".." {
 				return "", fmt.Errorf("the WorktreeCreate hook named %s, an absolute path with a %q part; return a normalized path", path, seg)
