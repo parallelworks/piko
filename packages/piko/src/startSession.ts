@@ -11,7 +11,7 @@ import { billsAllocation } from './allocations'
 import type { Schemas } from './apiClient'
 import { type SlashAction, slashAction } from './command'
 import type { PwCodeApi } from './createPwCodeApi'
-import { folderPath, supportsAddDir } from './directories'
+import { folderPath, isUnlistedDirectory, supportsAddDir } from './directories'
 import {
   canStartHere,
   isComputer,
@@ -668,8 +668,12 @@ export interface PwCodeStartSession {
   /** A machine and an absolute directory are chosen, and nothing holds the start back. */
   ready: boolean
   starting: boolean
-  /** Why the last start failed: the machine's refusal, or what was thrown. */
+  /** Why the last start failed: the machine's refusal, or what was thrown. A
+   *  refusal of its directories goes once others are chosen. */
   error: unknown
+  /** The working directory and added folders of the last start, which the ones
+   *  chosen can differ from by the time it is refused. */
+  startedIn: readonly string[]
   /** Why the last start was not tried, worded for the reader. */
   blocked: string | null
   /** The start under way, until it fails, or for good once it opens the session. */
@@ -795,6 +799,16 @@ export function useStartSession(
   const mounted = useMounted()
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState<unknown>(null)
+  const [startedIn, setStartedIn] = useState<readonly string[]>([])
+  const chosen = JSON.stringify([machine?.id, directory, options.addDirs ?? []])
+  const [lastChosen, setLastChosen] = useState(chosen)
+  // As it changes rather than by comparing with the start's: the default directory can move on before a refusal arrives, which is still to be shown.
+  if (lastChosen !== chosen) {
+    setLastChosen(chosen)
+    if (isUnlistedDirectory(error)) {
+      setError(null)
+    }
+  }
   const [blocked, setBlocked] = useState<string | null>(null)
   const [progress, setProgress] = useState<PwCodeStartProgress | null>(null)
   /** The start under way; replaced by the next, or cleared once it ends or is stopped. */
@@ -1004,6 +1018,7 @@ export function useStartSession(
     )
     current.current = job
     setStarting(true)
+    setStartedIn([directory, ...(options.addDirs ?? [])])
     setError(null)
     setBlocked(null)
     const attempted = (async () => {
@@ -1084,6 +1099,7 @@ export function useStartSession(
     ready,
     starting,
     error,
+    startedIn,
     blocked,
     progress,
     cancel: progress && progress.step !== 'sending' ? stopStart : undefined,

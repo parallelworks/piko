@@ -1,5 +1,6 @@
 // biome-ignore-all lint/correctness/noComponentHookFactories: a host builds these hooks once per API client, at module level
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import useSWR from 'swr'
 import type {
   PwCodeClient,
   PwCodeQuery,
@@ -278,6 +279,13 @@ export function isUnlistedDirectory(error: unknown): boolean {
   return (
     (error as { code?: unknown } | null)?.code === 'agents_workspace_invalid'
   )
+}
+
+/** A directory chosen for a new session that its machine cannot start in or add. */
+export interface PwCodeDirectoryProblem {
+  path: string
+  /** What is wrong with it, naming it. */
+  text: string
 }
 
 /** A row under a path field as it is shown. */
@@ -587,10 +595,118 @@ export function directoriesApi(client: PwCodeClient) {
     }
   }
 
+  async function refusesDirectory(
+    machine: string,
+    path: string
+  ): Promise<boolean> {
+    const { error } = await listDirectories(machine, path)
+    if (error && !isUnlistedDirectory(error)) {
+      throw error
+    }
+    return !!error
+  }
+
+  type StartCheckKey = [name: string, machine: string, ...paths: string[]]
+
+  type StartCheck = { machine: string; refused: string[] }
+
+  async function checkStart(
+    [, machine, ...paths]: StartCheckKey,
+    previous: StartCheck | undefined
+  ): Promise<StartCheck> {
+    const answers = await Promise.allSettled(
+      paths.map(path => refusesDirectory(machine, path))
+    )
+    const [first] = answers
+    if (
+      first?.status === 'rejected' &&
+      answers.every(answer => answer.status === 'rejected')
+    ) {
+      throw first.reason
+    }
+    const known = previous?.machine === machine ? previous.refused : []
+    // One that did not answer, such as a hung mount, hides nothing about the rest, and stays as it was last known.
+    return {
+      machine,
+      refused: paths.filter((path, i) => {
+        const answer = answers[i]
+        return answer?.status === 'fulfilled'
+          ? answer.value
+          : known.includes(path)
+      }),
+    }
+  }
+
+  /** Checks the directories chosen for a new session before it starts, and
+   *  again once its start is refused over one, so each that is wrong is named.
+   *  A machine that cannot list its folders, an older one, is asked nothing. */
+  function useStartDirectories({
+    machine,
+    directory,
+    addDirs = [],
+    start,
+  }: {
+    machine: Pick<Schemas['AgentMachine'], 'id' | 'directories'> | undefined
+    directory: string
+    addDirs?: readonly string[] | undefined
+    /** The last start, as `useStartSession` gives it. */
+    start: { error: unknown; startedIn: readonly string[] }
+  }): {
+    problems: PwCodeDirectoryProblem[]
+    /** The start's error, unless `problems` said it. */
+    error: unknown
+  } {
+    const t = usePwCodeTranslations('agents')
+    const { error, startedIn } = start
+    const startRefused = isUnlistedDirectory(error)
+    const paths = [
+      ...new Set([directory, ...addDirs, ...(startRefused ? startedIn : [])]),
+    ].filter(path => path !== '')
+    const lists = machine?.directories === true
+    const key: StartCheckKey | null =
+      lists && paths.length > 0
+        ? ['pw-code-start-directories', machine.id, ...paths]
+        : null
+    const latest = useRef<StartCheck | undefined>(undefined)
+    const { data, mutate } = useSWR(
+      key,
+      (asked: StartCheckKey) => checkStart(asked, latest.current),
+      // Adding a folder keeps what is known of the others while it is checked.
+      { keepPreviousData: true, shouldRetryOnError: false }
+    )
+    latest.current = data
+    // biome-ignore lint/correctness/useExhaustiveDependencies: each refused start is an error of its own, and calls for a check of its own
+    useEffect(() => {
+      if (startRefused) {
+        void mutate()
+      }
+    }, [error, startRefused, mutate])
+    const refused = data && data.machine === machine?.id ? data.refused : []
+    // With nothing to ask, a start in one directory can only be refused over that one.
+    const wrong =
+      !lists && startRefused && startedIn.length === 1
+        ? startedIn
+        : paths.filter(path => refused.includes(path))
+    const said = startRefused && wrong.length > 0
+    // Once named, a refusal stays said: a later check can find the directory made since.
+    const [explained, setExplained] = useState<unknown>(null)
+    if (said && explained !== error) {
+      setExplained(error)
+    }
+    return {
+      problems: wrong.map(path => ({
+        path,
+        text: t('start.directoryUnlisted', { path }),
+      })),
+      error: said || (startRefused && explained === error) ? null : error,
+    }
+  }
+
   return {
     listDirectories,
     useDirectories,
     usePathCompletion,
     useDirectoryTree,
+    useStartDirectories,
   }
 }

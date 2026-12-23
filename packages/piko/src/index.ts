@@ -234,6 +234,7 @@ export {
   pathSections,
   pickedOnClose,
   type PwCodeDirectories,
+  type PwCodeDirectoryProblem,
   type PwCodePathRow,
   type PwCodePathSection,
   RECENT_LIMIT,
