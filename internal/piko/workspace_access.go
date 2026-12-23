@@ -296,11 +296,13 @@ func runsShellLine(value string) bool {
 	return ok && opensLocalSession(line) != ""
 }
 
-// pikoOperand reports words[i] as a folder or package its program only reads. The program must be words[0] by bare name, as the read-only check trusts only such a name.
+// pikoOperand reports words[i] as a folder, package or repository its program only reads. The program must be words[0] by bare name, as the read-only check trusts only such a name.
 func pikoOperand(words []string, i int) bool {
 	switch words[0] {
 	case "git":
-		return dirOption(words, i, []string{"-C"}, nil, func(w string) bool { return slices.Contains(gitSwitches, w) }, false)
+		return dirOption(words, i, []string{"-C"}, nil, func(w string) bool { return slices.Contains(gitSwitches, w) }, false) || gitCloneSource(words, i)
+	case "gh":
+		return ghRepository(words, i)
 	case "make":
 		// -j8 and -l2 hold their number.
 		makeSwitch := func(w string) bool {
@@ -330,7 +332,49 @@ var (
 	npmPackageName = regexp.MustCompile(`^(?:@[a-zA-Z0-9][a-zA-Z0-9._-]*/)?[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
 	// pnpmSwitches are pnpm's options before its command that take no value; -s stands for --reporter=silent.
 	pnpmSwitches = []string{"-r", "--recursive", "-w", "--workspace-root", "-s", "--silent", "--aggregate-output", "--include-workspace-root"}
+	// ghGroups are gh's own commands that take --repo and run none of their arguments. gh lets no alias or extension replace one; an alias it lets add a subcommand, such as pr x, can start piko without naming it here.
+	ghGroups = []string{"cache", "issue", "label", "pr", "release", "ruleset", "run", "secret", "variable", "workflow"}
+	// gitCloneSwitches are git clone's options that take no value.
+	gitCloneSwitches = []string{"-q", "--quiet", "-v", "--verbose", "--progress", "-n", "--no-checkout", "--bare", "--mirror", "--single-branch", "--no-single-branch", "--no-tags", "--recurse-submodules", "--recursive", "--shallow-submodules", "--sparse"}
+	// repositoryName is OWNER/REPO, with a host before it or not, as gh takes one.
+	repositoryName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*(?:/[a-zA-Z0-9][a-zA-Z0-9._-]*){1,2}$`)
+	// repositoryURL is a repository on another host. Without its colon, git reads git@host/path as a path on this one.
+	repositoryURL = regexp.MustCompile(`^(?:(?:https://|ssh://git@)[a-zA-Z0-9][a-zA-Z0-9.-]*(?::[0-9]+)?/|git@[a-zA-Z0-9][a-zA-Z0-9.-]*:)[a-zA-Z0-9._/-]+$`)
 )
+
+// ghRepository reports words[i] as the repository gh's --repo names or gh repo clone fetches. Words after -- go to git, which may run one.
+func ghRepository(words []string, i int) bool {
+	repo := words[i]
+	switch {
+	case i == 3 && words[1] == "repo" && words[2] == "clone":
+	case !slices.Contains(ghGroups, words[1]) || slices.Contains(words[:i], "--"):
+		return false
+	case words[i-1] == "-R" || words[i-1] == "--repo":
+	default:
+		var ok bool
+		if repo, ok = strings.CutPrefix(repo, "--repo="); !ok {
+			return false
+		}
+	}
+	return repositoryName.MatchString(repo) || repositoryURL.MatchString(repo)
+}
+
+// gitCloneSource reports words[i] as the URL git clone fetches. One right after an option not known to take no value, or anywhere after a word only known as it runs, may be an option's value, which git runs for --upload-pack.
+func gitCloneSource(words []string, i int) bool {
+	clone := slices.Index(words[:i], "clone")
+	if clone != 1 && (clone != 3 || words[1] != "-C") {
+		return false
+	}
+	if slices.ContainsFunc(words[:i], func(w string) bool { return strings.ContainsAny(w, "$`*?[{(") }) {
+		return false
+	}
+	switch last := words[i-1]; {
+	case last == "--" || strings.Contains(last, "=") || slices.Contains(gitCloneSwitches, last):
+	case strings.HasPrefix(last, "-"):
+		return false
+	}
+	return repositoryURL.MatchString(words[i])
+}
 
 // dirOption reports words[i] as the folder an option in dirs names, or one in attached holds in its own word. A switch or an option with = stands alone and any other takes the next word, so one it doesn't know never turns a value into a folder; permute reads options past other arguments, as make does, where git stops at its command.
 func dirOption(words []string, i int, dirs, attached []string, isSwitch func(string) bool, permute bool) bool {
