@@ -18,7 +18,7 @@ import (
 	"github.com/parallelworks/piko/internal/gitrepo"
 )
 
-// isolate keeps what Read takes from the process environment out of the result: the git variables a call would inherit, CDPATH, OLDPWD and the home a bare cd goes to.
+// isolate keeps what Read takes from the process environment out of the result: the git variables a call would inherit, the git config piko gives every shell it runs, CDPATH, OLDPWD and the home a bare cd goes to.
 func isolate(t *testing.T) (home string) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
@@ -28,6 +28,17 @@ func isolate(t *testing.T) (home string) {
 	t.Setenv("HOME", home)
 	for _, name := range []string{"CDPATH", "OLDPWD", "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_TEMPLATE_DIR"} {
 		t.Setenv(name, "")
+	}
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if name != "GIT_CONFIG_COUNT" && !strings.HasPrefix(name, "GIT_CONFIG_KEY_") && !strings.HasPrefix(name, "GIT_CONFIG_VALUE_") {
+			continue
+		}
+		// Setenv puts the variable back once the test ends.
+		t.Setenv(name, "")
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return home
 }
