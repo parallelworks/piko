@@ -61,15 +61,24 @@ func passesUntil(node syntax.Node) syntax.Pos {
 	return syntax.Pos{}
 }
 
-// addLate adds from's late variables to into's, where one only known as the command runs stays so, and one stays only given values that didn't last when both say so.
-func addLate(into, from map[string]bool) {
-	maps.DeleteFunc(into, func(name string, is bool) bool {
-		_, ok := from[name]
-		return !is && !ok
-	})
+// lateness is how late the value of a variable is known, 0 for one piko knows, each later than the one before.
+type lateness int
+
+const (
+	// latePassed is a variable only given values that didn't last.
+	latePassed lateness = iota + 1
+	// lateOutput is one whose value is only known as the command runs. An assignment gives no more, whatever its value is made of, and git's options take it.
+	lateOutput
+	// lateUnseen is one git's options can't take either: a call reads into it, a loop sets it, a declaration does in a word the parser doesn't read as an assignment, or a value piko knows hid what it holds in a prefix or a subshell.
+	lateUnseen
+)
+
+// addLate adds from's late variables to into's, each as late as the later of the two, but for one only given values that didn't last, which stays so when both say so.
+func addLate(into, from map[string]lateness) {
+	maps.DeleteFunc(into, func(name string, is lateness) bool { return is == latePassed && from[name] == 0 })
 	for name, is := range from {
-		if is {
-			into[name] = true
+		if is >= lateOutput {
+			into[name] = max(into[name], is)
 		}
 	}
 }
