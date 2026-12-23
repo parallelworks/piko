@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/shellscan"
 	"github.com/parallelworks/piko/settings"
@@ -32,6 +33,7 @@ func TestWindowsBashPathsNameUserSettings(t *testing.T) {
 	dir, config := bashPath(filepath.Dir(codeFile)), bashPath(filepath.Join(home, ".config"))
 	onDrive := strings.TrimPrefix(file, "/")
 	up := strings.Repeat("../", strings.Count(ws, `\`)+1)
+	toDrive, homeToRoot := strings.TrimSuffix(up, "../"), strings.Repeat("/..", strings.Count(home, `\`)+1)
 	// Nothing matches newFile, so only the glob's own text names the folder.
 	anyFolder, newFile := "/*/code.json", "/"+filepath.Base(filepath.Dir(codeFile))[:1]+"*/new*.json"
 	for _, command := range []string{
@@ -61,6 +63,12 @@ func TestWindowsBashPathsNameUserSettings(t *testing.T) {
 		"echo x > /c/Users/.." + strings.Repeat("/..", 2) + file,
 		"echo x > " + up + onDrive,
 		"cd " + up + " && echo x > " + onDrive,
+		"cd " + onDrive[:1] + ":/.. && echo x > " + onDrive[2:],
+		"cd " + onDrive[:1] + ":/ && cd .. && echo x > " + onDrive,
+		"cd " + toDrive + " && echo x > " + onDrive[2:],
+		"cd ~" + homeToRoot + " && echo x > " + onDrive,
+		"cd \"$HOME" + homeToRoot + "\" && echo x > " + onDrive,
+		"cd \"$USERPROFILE" + homeToRoot + "\" && echo x > " + onDrive[2:],
 		"CDPATH=.; cd / && echo x > " + onDrive,
 		"CDPATH=" + bashPath(home) + "; cd .config/" + filepath.Base(filepath.Dir(codeFile)) + " && echo x > code.json",
 		"mv " + config + " " + bashPath(filepath.Join(ws, "moved")),
@@ -111,6 +119,12 @@ func TestWindowsBashPathsMeetTheOtherGuards(t *testing.T) {
 		"cat " + bashPath(home) + "/.s*/id_test",
 		"cd " + bashPath(home) + " && cat .ssh/id_test",
 		"cd / && cat " + strings.TrimPrefix(bashPath(home), "/") + "/.s*/id_test",
+		"cat ~/.s*/id_test",
+		"cat " + filepath.ToSlash(home) + "/.s*/id_test",
+		"cat \"$USERPROFILE\"/.s*/id_test",
+		"cat /c/Users/../.." + bashPath(home) + "/.s*/id_test",
+		"cat " + strings.Repeat("../", strings.Count(ws, `\`)+1) + strings.TrimPrefix(bashPath(home), "/") + "/.s*/id_test",
+		`D='\{a,b\}'; cat /c/$D* ` + bashPath(key),
 	} {
 		if denied, _ := shellDenials(engine, command, nil, ws, ws, permissions.ModeBypass); denied == "" {
 			t.Errorf("%s: want the deny rule to refuse it", command)
@@ -127,6 +141,9 @@ func TestWindowsBashPathsMeetTheOtherGuards(t *testing.T) {
 	}
 	if _, err := hookWorktreePath(ws, bashPath(home)+"/link/../other", ws); err == nil || !strings.Contains(err.Error(), "an absolute path with") {
 		t.Errorf("a hook's worktree path through ..: %v, want it refused as an absolute path", err)
+	}
+	if got := gitguard.HooksPath("/c/x/hooks", gitguard.Repository{GitDir: ws}); got != `C:\x\hooks` {
+		t.Errorf("HooksPath(/c/x/hooks) = %q", got)
 	}
 	other := filepath.Join(home, "other")
 	if read := shellscan.Read("git -C "+bashPath(other)+" status", ws, nil); !slices.Contains(read.GitDirs, other) {

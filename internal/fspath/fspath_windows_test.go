@@ -17,6 +17,10 @@ func TestWindowsBashPathsFromAFolder(t *testing.T) {
 		{`C:\Users\me`, "../../../mnt/d/x", `D:\x`, `C:\mnt\d\x`},
 		{`C:\Users\me`, "/c/../d/x", `D:\x`, `C:\d\x`},
 		{`C:\Users\me`, "../../..", "/", `C:\`},
+		{`C:\Users\me`, "C:/..", `C:\`, `C:\`},
+		{`C:\Users\me`, "C:/../d/x", `C:\d\x`, `C:\d\x`},
+		{`C:\`, "..", "/", `C:\`},
+		{`C:\Users\me`, "/mnt/c/..", "/mnt", `C:\`},
 		{"/", "c/Users", `C:\Users`, `\c\Users`},
 		{"/tmp", "../c/Users", `C:\Users`, `\c\Users`},
 		{`\\srv\share\me`, "../../../c/x", `\\srv\share\c\x`, `\\srv\share\c\x`},
@@ -27,6 +31,14 @@ func TestWindowsBashPathsFromAFolder(t *testing.T) {
 		}
 		if got := Abs(c.dir, c.p); got != c.abs {
 			t.Errorf("Abs(%q, %q) = %q, want %q", c.dir, c.p, got, c.abs)
+		}
+	}
+	for p, want := range map[string]string{
+		`C:\Users\me`: "/c/Users/me", "D:/": "/d", "/c/Users": "/c/Users", "/": "/", "notes/x": "notes/x",
+		`\\srv\share\me`: "//srv/share/me", `\\?\C:\ws`: "//?/C:/ws",
+	} {
+		if got := BashPath(p); got != want {
+			t.Errorf("BashPath(%q) = %q, want %q", p, got, want)
 		}
 	}
 	dir := Canonicalize(t.TempDir())

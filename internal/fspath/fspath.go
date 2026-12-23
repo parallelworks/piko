@@ -143,33 +143,32 @@ func Native(p string) string {
 	return p
 }
 
-// Join is where a shell in dir finds p, cleaned; it doesn't look at the filesystem. On Windows bash's / holds the drives, so ../../d from C:\Users is D:\, where Abs and programs other than the shell stop at C:\. A path on no drive, such as / itself, stays as bash spells it.
-func Join(dir, p string) string {
-	joined := Abs(dir, p)
-	if runtime.GOOS != "windows" {
-		return joined
-	}
-	from, ok := bashPath(p)
-	if !ok {
-		base, ok := bashPath(dir)
-		if !ok || filepath.VolumeName(p) != "" {
-			return joined
-		}
-		from = base + "/" + filepath.ToSlash(p)
-	}
-	return Native(path.Clean(from))
-}
-
-// bashPath is an absolute path as bash on Windows spells it, false for a relative one or one on a server or device.
-func bashPath(p string) (string, bool) {
+// BashPath is p as Git's bash spells it: on Windows, C:\Users is /c/Users. Elsewhere, and for a path on a server or device, it is p, with forward slashes.
+func BashPath(p string) string {
 	p = filepath.ToSlash(p)
-	if strings.HasPrefix(p, "//") && !strings.HasPrefix(p, "///") {
-		return "", false
+	if runtime.GOOS != "windows" || strings.HasPrefix(p, "//") {
+		return p
 	}
 	if drive, rest, ok := CutDrive(p); ok {
-		return "/" + drive[:1] + rest, true
+		return "/" + strings.ToLower(drive[:1]) + strings.TrimSuffix(rest, "/")
 	}
-	return p, strings.HasPrefix(p, "/")
+	return p
+}
+
+// Join is where a shell in dir finds p, cleaned; it doesn't look at the filesystem. On Windows Git's bash holds the drives in /, so ../../d from C:\Users is D:\ to it and the programs it comes with, where Abs, native programs and a path spelled C:/ stop at C:\. A path on no drive, such as / itself, stays as bash spells it.
+func Join(dir, p string) string {
+	joined := Abs(dir, p)
+	from := filepath.ToSlash(p)
+	if runtime.GOOS != "windows" || filepath.VolumeName(strings.TrimLeft(from, "/")) != "" {
+		return joined
+	}
+	if !strings.HasPrefix(from, "/") {
+		from = strings.TrimSuffix(BashPath(dir), "/") + "/" + from
+	}
+	if strings.HasPrefix(from, "//") && !strings.HasPrefix(from, "///") {
+		return joined
+	}
+	return Native(path.Clean(from))
 }
 
 // Abs is p, read from dir when relative, cleaned; it doesn't look at the filesystem.

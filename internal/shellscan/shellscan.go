@@ -9,6 +9,7 @@ import (
 	"iter"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -174,8 +175,10 @@ func (r Reading) Without(indexes ...[]int) Reading {
 func (r Reading) Under(path string) []string {
 	out := []string{path}
 	if runtime.GOOS == "windows" && len(r.Dirs) > 0 {
-		// The shell climbs above a drive where the program it hands the path to may stop at its root, so both count.
-		out = append(out, fspath.Join(r.Dirs[0], path))
+		// bash climbs above a drive where a native program it hands the path to stops at its root, so both count.
+		if climbed := fspath.Join(r.Dirs[0], path); climbed != fspath.Abs(r.Dirs[0], path) {
+			out = append(out, climbed)
+		}
 	}
 	if filepath.IsAbs(fspath.Native(path)) || len(r.Dirs) < 2 {
 		return out
@@ -226,10 +229,10 @@ func readCommand(command, workdir string, overrides map[string]string, returns b
 	for _, name := range slices.Sorted(maps.Keys(overrides)) {
 		pairs = append(pairs, name+"="+overrides[name])
 	}
-	// mvdan reads ~+ and ~- as the homes of users named + and -. A glob takes a backslash for a quote, so Windows's go in with slashes.
-	pairs = append(pairs, "PWD="+filepath.ToSlash(workdir), "HOME="+filepath.ToSlash(home), "HOME +="+filepath.ToSlash(workdir))
+	// mvdan reads ~+ and ~- as the homes of users named + and -.
+	pairs = append(pairs, "PWD="+fspath.BashPath(workdir), "HOME="+fspath.BashPath(home), "HOME +="+fspath.BashPath(workdir))
 	if old := env.OldPWD(); old != "" {
-		pairs = append(pairs, "HOME -="+filepath.ToSlash(old))
+		pairs = append(pairs, "HOME -="+fspath.BashPath(old))
 	}
 	vars := &shellEnv{Environ: expand.ListEnviron(pairs...), set: map[string]expand.Variable{}}
 	budget := MaxGlobEntries
@@ -246,7 +249,9 @@ func readCommand(command, workdir string, overrides map[string]string, returns b
 				exhausted = true
 				return nil, nil
 			}
-			dir = fspath.Native(dir)
+			if runtime.GOOS == "windows" {
+				dir = fspath.Join("/", dir)
+			}
 			if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 				return nil, nil
 			}
@@ -521,11 +526,11 @@ func readCommand(command, workdir string, overrides map[string]string, returns b
 	// moveTo follows a cd or pushd, so $PWD, ~+ and globs read the new directory and relative paths are read under it too.
 	moveTo := func(dir string) {
 		dir = dirFrom(pwd, dir)
-		setString("HOME -", filepath.ToSlash(pwd))
-		setString("OLDPWD", filepath.ToSlash(pwd))
+		setString("HOME -", fspath.BashPath(pwd))
+		setString("OLDPWD", fspath.BashPath(pwd))
 		pwd = dir
-		setString("PWD", filepath.ToSlash(pwd))
-		setString("HOME +", filepath.ToSlash(pwd))
+		setString("PWD", fspath.BashPath(pwd))
+		setString("HOME +", fspath.BashPath(pwd))
 		if slices.Contains(read.Dirs, pwd) || slices.Contains(scopedDirs, pwd) {
 			return
 		}
@@ -1318,9 +1323,7 @@ func readCommand(command, workdir string, overrides map[string]string, returns b
 				}
 				if p, err := expand.Pattern(cfg, alt); err == nil && pattern.HasMeta(p, 0) {
 					read.Globs = append(read.Globs, p)
-					// On Windows mvdan reads bash's /c/* as relative. The pattern's braces are ones the word quotes.
-					if drive, rest, ok := fspath.CutDrive(p); runtime.GOOS == "windows" && ok && p[0] == '/' {
-						rooted := strings.NewReplacer("{", `\{`, "}", `\}`).Replace(drive + rest)
+					if rooted, ok := otherDriveGlob(p, pwd); ok {
 						out, err := fields(cfg, &syntax.Word{Parts: []syntax.WordPart{&syntax.Lit{Value: rooted}}})
 						if err != nil || len(read.Named)+len(out) > maxPathFields {
 							read.Complete = false
@@ -2029,6 +2032,32 @@ func cdPathTarget(dir, pwd, cdpath string) string {
 		}
 	}
 	return dir
+}
+
+// braceOrEscape matches an escaped character or a brace that isn't one.
+var braceOrEscape = regexp.MustCompile(`(?s)\\.|[{}]`)
+
+// otherDriveGlob is a glob on a Windows drive that mvdan reads as relative, for it globs from pwd as bash spells it: C:/* from /c/Users, or /c/* from a server. It comes back spelled as mvdan reads it, with the braces the word quotes escaped.
+func otherDriveGlob(p, pwd string) (string, bool) {
+	if runtime.GOOS != "windows" {
+		return "", false
+	}
+	p = strings.ReplaceAll(p, `\\`, "/")
+	drive, rest, ok := fspath.CutDrive(p)
+	onServer := strings.HasPrefix(fspath.BashPath(pwd), "//")
+	if !ok || strings.HasPrefix(p, "/") != onServer {
+		return "", false
+	}
+	if !onServer {
+		// C:/.. is C:/, where /c/.. is /.
+		drive, rest = "/"+drive[:1], path.Clean(rest)
+	}
+	return drive + braceOrEscape.ReplaceAllStringFunc(rest, func(s string) string {
+		if s[0] == '\\' {
+			return s
+		}
+		return `\` + s
+	}), true
 }
 
 // dirFrom is where a shell in pwd finds dir.
