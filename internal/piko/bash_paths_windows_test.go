@@ -1,0 +1,107 @@
+package piko
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/shellscan"
+	"github.com/parallelworks/piko/settings"
+)
+
+// bashPath spells a path as Git's bash does: C:\Users as /c/Users.
+func bashPath(p string) string {
+	return "/" + strings.ToLower(p[:1]) + filepath.ToSlash(p[2:])
+}
+
+func TestWindowsBashPathsNameUserSettings(t *testing.T) {
+	home := setTestHome(t)
+	ws := t.TempDir()
+	codeFile, err := settings.ReadPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const original = `{"remoteControl":{"maxPermissionMode":"auto"}}`
+	writeTestFile(t, codeFile, original)
+	file := bashPath(codeFile)
+	dir, config := bashPath(filepath.Dir(codeFile)), bashPath(filepath.Join(home, ".config"))
+	onDrive := strings.TrimPrefix(file, "/")
+	for _, command := range []string{
+		"echo x > " + file,
+		"echo x > /" + strings.ToUpper(onDrive[:1]) + onDrive[1:],
+		"echo x > /usr/../" + onDrive,
+		"echo x > /proc/cygdrive/" + onDrive,
+		"echo x > '" + codeFile + "'",
+		"echo x > " + filepath.ToSlash(codeFile),
+		"echo x > ~/.config/" + filepath.Base(filepath.Dir(codeFile)) + "/code.json",
+		"echo x | tee --append " + file,
+		"cd " + dir + " && echo x > code.json",
+		"cd / && echo x > " + onDrive,
+		"cd /" + onDrive[:1] + " && echo x > " + onDrive[2:],
+		"echo x | tee " + dir + "/*.json",
+		"echo x | tee " + dir + "/code.js?n",
+		"cd " + dir + " && echo x | tee *.json",
+		"echo x | tee ~/.config/*/code.json",
+		"mv " + config + " " + bashPath(filepath.Join(ws, "moved")),
+	} {
+		engine := permissions.NewEngine(permissions.ModeBypass, nil)
+		engine.SetRemoteCeiling(permissions.ModeBypass)
+		engine.SetRemoteTurn(true)
+		tool := &BashTool{workspace: ws, engine: engine}
+		raw, _ := json.Marshal(bashArgs{Command: command})
+		out, err := tool.Execute(t.Context(), raw)
+		if err != nil || !strings.Contains(out, remoteSettingsRefusal) {
+			t.Errorf("%s: out %.120q, err %v; want it refused", command, out, err)
+		}
+		if got, _ := os.ReadFile(codeFile); string(got) != original {
+			t.Errorf("%s: changed the settings to %q", command, got)
+			writeTestFile(t, codeFile, original)
+		}
+	}
+	engine := permissions.NewEngine(permissions.ModeBypass, nil)
+	engine.SetRemoteCeiling(permissions.ModeBypass)
+	engine.SetRemoteTurn(true)
+	write := &WriteFileTool{workspace: ws, access: testAccess(engine, func(context.Context, string, string, string) ConfirmResult { return ConfirmResult{Allowed: true} })}
+	if out, err := write.Execute(t.Context(), outsideWriteArgs(t, file, "x")); err != nil || !strings.Contains(out, remoteSettingsRefusal) {
+		t.Errorf("WriteFile %s: out %.120q, err %v; want it refused", file, out, err)
+	}
+	notes := filepath.Join(ws, "notes.txt")
+	if out, err := write.Execute(t.Context(), outsideWriteArgs(t, bashPath(notes), "x")); err != nil {
+		t.Errorf("WriteFile %s: out %.120q, err %v", bashPath(notes), out, err)
+	}
+	if got, err := os.ReadFile(notes); string(got) != "x" {
+		t.Errorf("WriteFile %s left %q, %v at %s", bashPath(notes), got, err, notes)
+	}
+}
+
+func TestWindowsBashPathsMeetTheOtherGuards(t *testing.T) {
+	home := setTestHome(t)
+	ws := t.TempDir()
+	key := filepath.Join(home, ".ssh", "id_test")
+	writeTestFile(t, key, "secret")
+	engine := permissions.NewEngine(permissions.ModeBypass, nil)
+	engine.SetRules([]permissions.Rule{denyRule("ReadFile(~/.ssh/**)")})
+	for _, command := range []string{"cat " + bashPath(key), "cd " + bashPath(home) + " && cat .ssh/id_test"} {
+		if denied, _ := shellDenials(engine, command, nil, ws, ws, permissions.ModeBypass); denied == "" {
+			t.Errorf("%s: want the deny rule to refuse it", command)
+		}
+	}
+	for command, want := range map[string]bool{
+		"echo x > " + bashPath(filepath.Join(home, "notes.txt")): true,
+		"echo x > " + bashPath(filepath.Join(ws, "notes.txt")):   false,
+		"echo x > /dev/null": false,
+	} {
+		if got := permissions.ValidateBashCommand(command, permissions.ModeAcceptEdits, ws).NeedsConfirm; got != want {
+			t.Errorf("%s: needs confirmation = %v, want %v", command, got, want)
+		}
+	}
+	other := filepath.Join(home, "other")
+	if read := shellscan.Read("git -C "+bashPath(other)+" status", ws, nil); !slices.Contains(read.GitDirs, other) {
+		t.Errorf("git -C %s points git at %q, want %q", bashPath(other), read.GitDirs, other)
+	}
+}

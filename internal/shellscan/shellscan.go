@@ -171,7 +171,7 @@ func (r Reading) Without(indexes ...[]int) Reading {
 
 // Under is path as each directory the command may run from reads it.
 func (r Reading) Under(path string) []string {
-	if filepath.IsAbs(path) || len(r.Dirs) < 2 {
+	if filepath.IsAbs(fspath.Native(path)) || len(r.Dirs) < 2 {
 		return []string{path}
 	}
 	out := []string{path}
@@ -218,10 +218,10 @@ func readCommand(command, workdir string, overrides map[string]string, returns b
 	for _, name := range slices.Sorted(maps.Keys(overrides)) {
 		pairs = append(pairs, name+"="+overrides[name])
 	}
-	// mvdan reads ~+ and ~- as the homes of users named + and -.
-	pairs = append(pairs, "PWD="+workdir, "HOME="+home, "HOME +="+workdir)
+	// mvdan reads ~+ and ~- as the homes of users named + and -. A glob takes a backslash for a quote, so Windows's go in with slashes, as bash there has them.
+	pairs = append(pairs, "PWD="+filepath.ToSlash(workdir), "HOME="+filepath.ToSlash(home), "HOME +="+filepath.ToSlash(workdir))
 	if old := env.OldPWD(); old != "" {
-		pairs = append(pairs, "HOME -="+old)
+		pairs = append(pairs, "HOME -="+filepath.ToSlash(old))
 	}
 	vars := &shellEnv{Environ: expand.ListEnviron(pairs...), set: map[string]expand.Variable{}}
 	budget := MaxGlobEntries
@@ -511,14 +511,15 @@ func readCommand(command, workdir string, overrides map[string]string, returns b
 	runTime, callRunTime := map[string]string{}, map[string]string{}
 	// moveTo follows a cd or pushd, so $PWD, ~+ and globs read the new directory and relative paths are read under it too.
 	moveTo := func(dir string) {
-		if !filepath.IsAbs(dir) {
-			dir = filepath.Join(pwd, dir)
+		// On Windows / holds the drives, as in cd / && cat c/notes, but is on none itself.
+		if dir = fspath.Native(dir); !filepath.IsAbs(dir) && !strings.HasPrefix(dir, "/") {
+			dir = fspath.Native(filepath.Join(pwd, dir))
 		}
-		setString("HOME -", pwd)
-		setString("OLDPWD", pwd)
+		setString("HOME -", filepath.ToSlash(pwd))
+		setString("OLDPWD", filepath.ToSlash(pwd))
 		pwd = dir
-		setString("PWD", pwd)
-		setString("HOME +", pwd)
+		setString("PWD", filepath.ToSlash(pwd))
+		setString("HOME +", filepath.ToSlash(pwd))
 		if slices.Contains(read.Dirs, pwd) || slices.Contains(scopedDirs, pwd) {
 			return
 		}

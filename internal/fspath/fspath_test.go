@@ -38,6 +38,38 @@ func TestResolveSandboxed(t *testing.T) {
 	}
 }
 
+func TestCutDrive(t *testing.T) {
+	for p, want := range map[string][2]string{
+		"C:/Users/me":               {"C:", "/Users/me"},
+		"c:/Users/me":               {"C:", "/Users/me"},
+		"/c/Users/me":               {"C:", "/Users/me"},
+		"/C/Users/me":               {"C:", "/Users/me"},
+		"/d":                        {"D:", "/"},
+		"/d/":                       {"D:", "/"},
+		"C:":                        {"C:", "/"},
+		"/mnt/c/Users/me":           {"C:", "/Users/me"},
+		"/cygdrive/c/Users/me":      {"C:", "/Users/me"},
+		"/proc/cygdrive/c/Users/me": {"C:", "/Users/me"},
+		"///C:/Users/me":            {"C:", "/Users/me"},
+		"///c/Users/me":             {"C:", "/Users/me"},
+		"//?/C:/Users/me":           {"C:", "/Users/me"},
+		"//./C:/Users/me":           {"C:", "/Users/me"},
+		"/../c/Users/me":            {"C:", "/Users/me"},
+		"/usr/../c/Users/me":        {"C:", "/Users/me"},
+		// A .. after the drive stays, for Walk to follow through links.
+		"/c/link/../me": {"C:", "/link/../me"},
+	} {
+		if drive, rest, ok := CutDrive(p); !ok || [2]string{drive, rest} != want {
+			t.Errorf("CutDrive(%q) = %q, %q, %v, want %q", p, drive, rest, ok, want)
+		}
+	}
+	for _, p := range []string{"", "/", "c", "c/Users/me", "./c/Users/me", "/cc/Users", "/usr/bin", "/mnt/data", "//c/share", "//server/c/Users", "C:Users"} {
+		if drive, rest, ok := CutDrive(p); ok {
+			t.Errorf("CutDrive(%q) = %q, %q, want no drive", p, drive, rest)
+		}
+	}
+}
+
 // TestResolveSandboxedSymlinkEscape verifies that a symlink inside the
 // workspace pointing outside it cannot be used to read or write past the
 // boundary — the canonicalized target is rejected.

@@ -2,10 +2,14 @@
 package fspath
 
 import (
+	"cmp"
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 )
@@ -50,7 +54,7 @@ func Canonicalize(p string) string {
 // Walk is p read from dir as the filesystem reads it: from dir's real path, one part at a time, following a link before the next part, so a .. after a link leaves the folder the link leads to, where Abs would drop the link. A part that doesn't exist, and what follows it, is kept by name. Each part is read from the real path the parts before it led to, so a long p costs one lookup a part.
 func Walk(dir, p string) string {
 	cur := CanonicalizeAncestor(dir)
-	if filepath.IsAbs(p) {
+	if p = Native(p); filepath.IsAbs(p) {
 		vol := filepath.VolumeName(p)
 		cur, p = vol+string(filepath.Separator), p[len(vol):]
 	}
@@ -81,9 +85,43 @@ func Walk(dir, p string) string {
 	return CanonicalizeAncestor(cur)
 }
 
+// driveSpelling matches an absolute path on a Windows drive, slash-separated: C:/Users, /C:/Users as in a file URL, Git's bash's /c/Users, WSL's /mnt/c/Users and Cygwin's /cygdrive/c/Users.
+var driveSpelling = regexp.MustCompile(`(?s)^(?:/*([a-zA-Z]):|/+(?:mnt/+|(?:proc/+)?cygdrive/+)?([a-zA-Z]))(/.*)?$`)
+
+// CutDrive splits a slash-separated path on a Windows drive, however bash there spells it, into the drive, as in C:, and the path on it from its root.
+func CutDrive(p string) (drive, rest string, ok bool) {
+	if device, ok := strings.CutPrefix(p, "//?/"); ok {
+		p = "/" + device
+	} else if device, ok := strings.CutPrefix(p, "//./"); ok {
+		p = "/" + device
+	}
+	// Two slashes start a server's name, as in //c/share.
+	server := strings.HasPrefix(p, "//") && !strings.HasPrefix(p, "///")
+	m := driveSpelling.FindStringSubmatch(p)
+	if m == nil && strings.HasPrefix(p, "/") {
+		// bash reads /../c and /usr/../c as /c.
+		m = driveSpelling.FindStringSubmatch(path.Clean(p))
+	}
+	if m == nil || server && m[1] == "" {
+		return "", "", false
+	}
+	return strings.ToUpper(m[1]+m[2]) + ":", cmp.Or(m[3], "/"), true
+}
+
+// Native is p as this system spells it: on Windows, bash's /c/Users is C:\Users. Elsewhere it is p.
+func Native(p string) string {
+	if runtime.GOOS != "windows" {
+		return p
+	}
+	if drive, rest, ok := CutDrive(filepath.ToSlash(p)); ok {
+		return drive + filepath.FromSlash(rest)
+	}
+	return p
+}
+
 // Abs is p, read from dir when relative, cleaned; it doesn't look at the filesystem.
 func Abs(dir, p string) string {
-	if !filepath.IsAbs(p) {
+	if p = Native(p); !filepath.IsAbs(p) {
 		p = filepath.Join(dir, p)
 	}
 	return filepath.Clean(p)
