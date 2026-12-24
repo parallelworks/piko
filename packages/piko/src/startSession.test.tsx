@@ -1126,6 +1126,28 @@ describe('useStartModel', () => {
     expect(result.current.allocation).toBeNull()
   })
 
+  it('keeps what was picked while an account was being removed, here or for another target', () => {
+    const remember = vi.fn()
+    const { result, rerender } = renderModel({
+      machine: antigravity,
+      antigravityAccount: { saved: undefined, remember },
+    })
+    const fallBack = result.current.pickAntigravityAccount
+    act(() => result.current.pickModel('user:mine/codex'))
+    act(() => fallBack('default'))
+    expect(result.current).toMatchObject({
+      model: 'user:mine/codex',
+      antigravityAccount: 'default',
+    })
+
+    const later = result.current.pickAntigravityAccount
+    rerender({ target: 'elsewhere' })
+    act(() => result.current.pickModel(gpt.id))
+    act(() => later('default'))
+    expect(result.current.model).toBe(gpt.id)
+    expect(remember).toHaveBeenCalledTimes(2)
+  })
+
   it('stays on Antigravity when the plan leaves out the model last picked', async () => {
     const { result } = renderModel({
       machine: antigravity,

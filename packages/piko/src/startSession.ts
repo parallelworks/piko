@@ -644,7 +644,8 @@ export function startTarget(
 /** Picks hold for the target they were made for. Until then a session starts
  *  on the model last picked where the machine and the platform still offer
  *  it, else on the host's selected one, and on the account saved for the
- *  machine where the machine still lists it. */
+ *  machine where the machine still lists it. An Antigravity model the account's
+ *  plan leaves out gives way to the first the plan offers. */
 export function useStartModel(
   api: Pick<
     StartApi,
@@ -701,6 +702,8 @@ export function useStartModel(
     antigravityAccount?: string
   } | null>(null)
   const choice = picked?.target === target ? picked : null
+  const currentTarget = useRef(target)
+  currentTarget.current = target
   const remembered = useRememberedAccount(
     api,
     machine?.id,
@@ -746,14 +749,17 @@ export function useStartModel(
     account?: string
     antigravityAccount?: string
   }) => {
-    setPicked({
-      ...choice,
-      ...change,
-      ...(change.model !== undefined && {
-        pickedOn: change.antigravityAccount ?? antigravityAccount,
-      }),
-      target,
-    })
+    // A removed account falls back once its sign-out ends, by when there may be newer picks, or another target.
+    if (currentTarget.current === target) {
+      setPicked(previous => ({
+        ...(previous?.target === target ? previous : null),
+        ...change,
+        ...(change.model !== undefined && {
+          pickedOn: change.antigravityAccount ?? antigravityAccount,
+        }),
+        target,
+      }))
+    }
     if (change.antigravityAccount !== undefined) {
       antigravityPreference?.remember(change.antigravityAccount)
     }
