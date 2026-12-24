@@ -144,10 +144,7 @@ func TestManagedClaudePolicyCoversNativeDelegationSettings(t *testing.T) {
 	rig.claudeDisabled.Store(true)
 	_, _, err = ls.agent.runSubagent(t.Context(), SubagentRequest{ID: "task-1", Description: "d", Prompt: "p"})
 	requireClaudeDisabled(t, err)
-	ls.agent.subagentsMu.Lock()
-	spawned := ls.agent.subagentsSpawned
-	ls.agent.subagentsMu.Unlock()
-	require.Zero(t, spawned)
+	require.Zero(t, countedSubagents(ls.agent))
 }
 
 func TestClaudePolicyRefusalRollsBackPendingPromptState(t *testing.T) {

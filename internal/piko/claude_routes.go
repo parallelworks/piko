@@ -7,7 +7,7 @@ import (
 	"github.com/parallelworks/piko/serverapi"
 )
 
-func (claudeCodeBackend) registerRoutes(s *appServer, api huma.API, router chi.Router) {
+func (s *appServer) registerClaudeCodeRoutes(api huma.API, router chi.Router) {
 	s.registerClaudeModelRoutes(api)
 	s.registerClaudeAccountRoutes(api)
 	s.registerClaudeLoginRoutes(api)

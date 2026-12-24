@@ -1050,6 +1050,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		MaxSubagentDepth:       cfgSettings.SubagentDepth,
 		DisableTask:            cfgSettings.SubagentsDisabled(),
 		MaxConcurrentSubagents: cfgSettings.SubagentConcurrency,
+		SubagentDailyLimit:     cfgSettings.SubagentDailyLimit,
 		SubagentMaxTurns:       cfgSettings.SubagentMaxTurns,
 		SubagentTimeoutMinutes: cfgSettings.SubagentTimeoutMinutes,
 		LogCtx:                 s.ctx,
@@ -1277,7 +1278,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	if resumeSession != nil {
 		savedCrons = resumeSession.Crons
 	}
-	schedules.bind(ls, savedCrons)
+	schedules.bind(sessionCtx, ls, savedCrons)
 	if unloaded {
 		schedules.restoreSelf(prev.selfWake)
 	}
@@ -1855,6 +1856,17 @@ func (ls *liveSession) enqueueScheduled(id, text string, remote bool) bool {
 	}
 	_, err := ls.submit(p)
 	return err == nil
+}
+
+func (ls *liveSession) remoteTurn() bool {
+	return ls.agent != nil && ls.agent.engine != nil && ls.agent.engine.RemoteTurn()
+}
+
+func (ls *liveSession) saveSchedules(jobs []SessionCron) error {
+	if ls.agent == nil {
+		return nil
+	}
+	return ls.agent.setSessionCrons(jobs)
 }
 
 func isUpload(session, path string) (bool, error) {
@@ -2730,6 +2742,7 @@ func (ls *liveSession) stateSnapshot() serverapi.SessionState {
 		PendingSubagentWork:  agent.PendingSubagentWork(),
 		SubagentsDisabled:    agent.SubagentsDisabled(),
 		SubagentConcurrency:  agent.SubagentConcurrency(),
+		SubagentDailyLimit:   agent.SubagentDailyLimit(),
 		SubagentDepth:        agent.SubagentDepthLimit(),
 		SubagentModel:        agent.SubagentModel(),
 		SessionRetentionDays: agent.SessionRetentionDays(),

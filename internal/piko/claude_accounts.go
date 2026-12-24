@@ -150,8 +150,8 @@ func claudeAccountCommand(ctx context.Context, a *Agent, args string, persist bo
 		}
 		same := words[1] == root.ClaudeAccount() && words[1] == root.nextClaudeAccount()
 		held := root.changeTurnSettings(serverapi.SessionSettingsPatch{ClaudeAccount: new(words[1]), PersistClaudeAccount: persist})
-		if ls, ok := root.turnHold.(*liveSession); ok {
-			defer ls.resendSignedOut(!persist)
+		if hold, ok := root.turnHold.(interface{ resendSignedOut(remote bool) }); ok {
+			defer hold.resendSignedOut(!persist)
 		}
 		if same {
 			return "Already using Claude Code account: " + words[1], nil

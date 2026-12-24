@@ -381,11 +381,13 @@ func (a *Agent) subagentHandovers(pending []subagentOutcome) []handover {
 		if d := r.elapsed.Truncate(time.Second); d > 0 {
 			verb += " after " + d.String()
 		}
-		footer := fmt.Sprintf("(pass %s as task_id for follow-up work in the same context)", r.id)
+		footer := fmt.Sprintf("\n(pass %s as task_id for follow-up work in the same context)", r.id)
 		if _, ok := errors.AsType[unreadTaskError](r.err); ok {
-			footer = fmt.Sprintf("(pass %s as task_id to retry: it never read its task, so a follow-up sends that task again ahead of yours)", r.id)
+			footer = fmt.Sprintf("\n(pass %s as task_id to retry: it never read its task, so a follow-up sends that task again ahead of yours)", r.id)
+		} else if _, ok := errors.AsType[subagentLimitError](r.err); ok {
+			footer = "" // It never started, so its id resumes nothing.
 		}
-		content := fmt.Sprintf("[Background subagent %s (%s) %s]\n%s\n%s", r.id, desc, verb, body, footer)
+		content := fmt.Sprintf("[Background subagent %s (%s) %s]\n%s%s", r.id, desc, verb, body, footer)
 		if r.interim {
 			content = fmt.Sprintf("[Message from subagent %s (%s) — it is still working]\n%s\n(pass %s as task_id to send it direction)", r.id, desc, body, r.id)
 		}
@@ -567,8 +569,10 @@ const (
 	// maxConcurrentSubagents bounds how many delegated tasks run at once; excess
 	// Task calls wait for a slot.
 	maxConcurrentSubagents = 10
-	// maxSubagentsPerSession is a runaway-model backstop on total spawns.
-	maxSubagentsPerSession = 200
+	// subagentLimitWindow is how long a started subagent counts toward its session's limit.
+	subagentLimitWindow = 24 * time.Hour
+	// defaultSubagentDailyLimit is a runaway-model backstop on spawns within subagentLimitWindow.
+	defaultSubagentDailyLimit = 200
 )
 
 // subagentRoot returns the session's root agent, which owns the child registry,
@@ -1470,7 +1474,7 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 	epoch := req.epoch
 
 	// Resolve and validate the request before taking a concurrency slot or
-	// consuming the per-session spawn budget: a mistyped subagent_type must not
+	// consuming the session's spawn budget: a mistyped subagent_type must not
 	// wait behind running tasks or erode the budget without launching anything.
 	mode := a.engine.Mode()
 	model := a.Model()
@@ -1723,11 +1727,7 @@ func (a *Agent) rehydrateSubagents(ctx context.Context, waits ...handedOffTaskWa
 	}
 	epoch := a.currentSubagentEpoch()
 	var usageSessions []*Session
-	taskIDs := ListSubagentSessionIds(a.sessionId)
-	a.subagentsMu.Lock()
-	a.subagentsSpawned = max(a.subagentsSpawned, len(taskIDs))
-	a.subagentsMu.Unlock()
-	for _, taskId := range taskIDs {
+	for _, taskId := range ListSubagentSessionIds(a.sessionId) {
 		// Claim the id from the filename even for a transcript we skip below (an
 		// empty/header-only fork whose first call failed): otherwise a later spawn
 		// re-mints it, writes into the stale file, and revives under the stale
@@ -1890,6 +1890,7 @@ func (a *Agent) rehydrateSubagents(ctx context.Context, waits ...handedOffTaskWa
 			a.subagentsMu.Unlock()
 		}
 	}
+	a.restoreSubagentStarts(usageSessions, epoch)
 	// Restored agents are flattened for permissions; historical usage keeps its original ancestry.
 	trackers := map[string]*UsageTracker{}
 	for _, child := range a.liveSubagents() {
@@ -2038,11 +2039,46 @@ func (a *Agent) reserveSubagentSlot(epoch int) error {
 	if epoch != a.subagentEpoch {
 		return errors.New("session was cleared before subagent started")
 	}
-	if a.subagentsSpawned >= maxSubagentsPerSession {
-		return fmt.Errorf("subagent limit reached (%d per session); do the remaining work directly in this conversation", maxSubagentsPerSession)
+	// Wall time, since the monotonic clock can stop while the computer sleeps.
+	now := time.Now().Round(0)
+	a.subagentStarts = slices.DeleteFunc(a.subagentStarts, func(start time.Time) bool { return now.Sub(start) >= subagentLimitWindow })
+	limit := a.subagentDailyLimitLocked()
+	if over := len(a.subagentStarts) - limit; over >= 0 {
+		return subagentLimitError{limit: limit, wait: a.subagentStarts[over].Add(subagentLimitWindow).Sub(now)}
 	}
-	a.subagentsSpawned++
+	a.subagentStarts = append(a.subagentStarts, now)
 	return nil
+}
+
+// subagentLimitError refuses a subagent before it starts, so it leaves none to resume.
+type subagentLimitError struct {
+	limit int
+	wait  time.Duration
+}
+
+func (e subagentLimitError) Error() string {
+	return fmt.Sprintf("subagent limit reached (%d in 24 hours), so this one did not start; this session can start another in %s. Until then, give follow-up work to a subagent that already ran, or do the remaining work directly in this conversation. The user can raise the limit with \"Subagent daily limit\" in /settings", e.limit, serverapi.FormatUsageWait(e.wait))
+}
+
+// restoreSubagentStarts counts a resumed session's saved children toward its limit from when each started.
+func (a *Agent) restoreSubagentStarts(children []*Session, epoch int) {
+	starts := make([]time.Time, 0, len(children))
+	for _, child := range children {
+		starts = append(starts, child.CreatedAt)
+	}
+	slices.SortFunc(starts, time.Time.Compare)
+	a.subagentsMu.Lock()
+	defer a.subagentsMu.Unlock()
+	if epoch == a.subagentEpoch && len(starts) > len(a.subagentStarts) {
+		a.subagentStarts = starts
+	}
+}
+
+func (a *Agent) subagentDailyLimitLocked() int {
+	if a.subagentDailyLimit <= 0 {
+		return defaultSubagentDailyLimit
+	}
+	return a.subagentDailyLimit
 }
 
 // shareModelMetadata seeds a child with the parent's already-fetched model
@@ -2426,7 +2462,7 @@ func (a *Agent) StopAllSubagents() {
 }
 
 // ClearSubagents stops every child and forgets it, releasing retained
-// conversation histories, resetting the per-session spawn budget, and reaping
+// conversation histories, resetting the session's spawn budget, and reaping
 // isolated worktrees that hold no work; used by /clear so the fresh
 // conversation starts with a clean slate.
 func (a *Agent) ClearSubagents(ctx context.Context) {
@@ -2441,7 +2477,7 @@ func (a *Agent) ClearSubagents(ctx context.Context) {
 	a.promptedCancels = nil
 	a.subagentRuns = nil
 	a.subagentDismissed = nil
-	a.subagentsSpawned = 0
+	a.subagentStarts = nil
 	a.pendingResults = nil
 	a.backgroundRuns = nil
 	a.stoppedRuns = nil

@@ -1,10 +1,13 @@
 import type { ChatMessage, PermissionMode } from '@parallelworks/ui/ai/headless'
 import { useEffect, useRef, useState } from 'react'
 import type { Schemas } from './apiClient'
+import { slashAction } from './command'
 import type { PwCodeApi } from './createPwCodeApi'
+import { startWireMode } from './permissions'
 import { initialTranscript } from './transcript'
 import type { PwCodeImage } from './types'
 import type { PwCodeConversation } from './useConversation'
+import type { PwCodeOpeningPrompt } from './useTranscript'
 
 /** What a session was started with, for the start screen to open on again. The
  *  model, effort and account come back from the reader's saved preferences. */
@@ -69,6 +72,34 @@ function looksUnused({
   )
 }
 
+/** Whether the session still has the mode and the folders it was started with:
+ *  the start screen would undo a change to either. A typed `/plan` puts the
+ *  session in plan mode itself, and a folder a settings file lists opens in
+ *  the next session too. */
+function asStarted(
+  { liveState, detail, addDirs }: PwCodeConversation,
+  start: PwCodeStartDraft,
+  opened: readonly string[]
+): boolean {
+  const mode = (liveState ?? detail)?.permissionMode
+  const planned = slashAction(start.prompt, {}).kind === 'plan'
+  const open = addDirs ?? []
+  return (
+    (!mode ||
+      mode === startWireMode(start.mode) ||
+      (planned && mode === 'plan')) &&
+    opened.every(path => open.some(dir => dir.path === path)) &&
+    open.every(dir => !!dir.scopes?.length || opened.includes(dir.path))
+  )
+}
+
+function startToReturnTo(
+  conversation: PwCodeConversation,
+  { start, addDirs = [] }: PwCodeOpeningPrompt
+): PwCodeStartDraft | undefined {
+  return start && asStarted(conversation, start, addDirs) ? start : undefined
+}
+
 /** Whether the machine has nothing in the session either. A message another
  *  window steered into the turn shows only here until the model is handed it.
  *  The machine can name `ended`, the turn stopped, for a moment past its end. */
@@ -120,7 +151,7 @@ export function useUnreadStart({
     startAgain && stopAsked && !stays && looksUnused(conversation)
       ? unreadOpening
       : undefined
-  const start = opening?.start
+  const start = opening && startToReturnTo(conversation, opening)
   const turnId = opening?.turnId
   const host = useRef(startAgain)
   host.current = startAgain

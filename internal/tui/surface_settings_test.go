@@ -131,6 +131,8 @@ func TestSettingsNumberRowsApplyTheTypedValue(t *testing.T) {
 	}{
 		"concurrency":               {rowNumberSubagentConcurrency, stubSettings{subConcurrency: 4}, "12", func(s *stubSettings) int64 { return int64(s.subConcurrency) }, 12},
 		"concurrency out of range":  {rowNumberSubagentConcurrency, stubSettings{subConcurrency: 4}, "0", func(s *stubSettings) int64 { return int64(s.subConcurrency) }, 4},
+		"daily limit five digits":   {rowNumberSubagentDailyLimit, stubSettings{subDailyLimit: 200}, "10000", func(s *stubSettings) int64 { return int64(s.subDailyLimit) }, 10_000},
+		"daily limit out of range":  {rowNumberSubagentDailyLimit, stubSettings{subDailyLimit: 200}, "0", func(s *stubSettings) int64 { return int64(s.subDailyLimit) }, 200},
 		"depth left empty":          {rowNumberSubagentDepth, stubSettings{subDepth: 1}, "", func(s *stubSettings) int64 { return int64(s.subDepth) }, 1},
 		"retention":                 {rowNumberSessionRetention, stubSettings{}, "45", func(s *stubSettings) int64 { return int64(s.retentionDays) }, 45},
 		"retention 0 turns it off":  {rowNumberSessionRetention, stubSettings{retentionDays: 45}, "0", func(s *stubSettings) int64 { return int64(s.retentionDays) }, 0},

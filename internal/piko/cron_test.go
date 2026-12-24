@@ -151,7 +151,7 @@ func TestSchedulePersistenceAndResumeFiltering(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	restored := newScheduleManager(func() time.Time { return now })
-	restored.bind(&liveSession{ctx: ctx}, append(session.Crons,
+	restored.bind(ctx, &liveSession{}, append(session.Crons,
 		SessionCron{ID: "expired1", Expression: "* * * * *", Recurring: true, ExpiresAt: now, Next: now.Add(time.Minute)},
 		SessionCron{ID: "missed01", Expression: "* * * * *", Next: now},
 		SessionCron{ID: "invalid1", Expression: "bad", Recurring: true, ExpiresAt: now.Add(time.Hour), Next: now.Add(time.Minute)},
@@ -290,6 +290,21 @@ func TestScheduledOriginIsStable(t *testing.T) {
 	_, self := m.list()
 	if self == nil || !self.Remote {
 		t.Fatalf("self-paced authority drifted: %+v", self)
+	}
+}
+
+func TestSchedulesInASessionWithoutAnAgentAreLocal(t *testing.T) {
+	m := newScheduleManager(time.Now)
+	m.owner = &liveSession{schedules: m}
+	job, err := m.create("5 * * * *", "check", true)
+	if err != nil || job.Remote {
+		t.Fatalf("create = %+v, %v", job, err)
+	}
+	if _, err := m.wakeup("continue", time.Minute, false); err != nil {
+		t.Fatal(err)
+	}
+	if jobs, self := m.list(); len(jobs) != 1 || self == nil || self.Remote {
+		t.Fatalf("jobs=%+v self=%+v", jobs, self)
 	}
 }
 
@@ -527,7 +542,7 @@ func TestScheduleRebindSkipsMissedRecurringRuns(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	m := newScheduleManager(func() time.Time { return now })
-	m.bind(&liveSession{ctx: ctx}, []SessionCron{
+	m.bind(ctx, &liveSession{}, []SessionCron{
 		{ID: "hourly01", Expression: "5 * * * *", Recurring: true, ExpiresAt: now.Add(24 * time.Hour), Next: now.Add(-2 * time.Hour)},
 	})
 	jobs, _ := m.list()
