@@ -81,6 +81,9 @@ const (
 	// in-memory agent, its MCP subprocesses, and the lease: the transcript is on
 	// disk, so the next message or watcher re-adopts it transparently.
 	sessionIdleTimeout = 30 * time.Minute
+	// commandIdleTimeout replaces sessionIdleTimeout while a background command runs, since eviction stops it: long
+	// enough for a build or test run whose result the model waits for, but not for good, as a dev server never ends.
+	commandIdleTimeout = 24 * time.Hour
 	idleSweepInterval  = time.Minute
 	// autoWakeDebounce batches background completions that land close together into one continuation turn.
 	autoWakeDebounce = 600 * time.Millisecond
@@ -2230,14 +2233,14 @@ func (ls *liveSession) busy(now time.Time) bool {
 	if ls.runningLocked() || ls.awaitingAnswerLocked(now.Add(-unansweredKeepsBusy)) {
 		return true
 	}
-	// A background command such as a dev server never ends on its own, so like idle eviction it stops counting once
-	// the session has been quiet that long; a watcher only holds off the eviction.
+	// A background command such as a dev server never ends on its own, so it stops holding the machine up once the
+	// session has been quiet that long, well before idle eviction stops it.
 	quiet := now.Sub(ls.lastActive) >= sessionIdleTimeout
 	return slices.ContainsFunc(background, func(t backgroundTask) bool { return t.kind != "command" || !quiet })
 }
 
-// activity reports whether any session the daemon hosts is busy, and when one last did or took anything: what keeps a
-// session from idle eviction counts, a message, a turn's events or a window opening it among them.
+// activity reports whether any session the daemon hosts is busy, and when one last did or took anything: a message, a
+// turn's events or a window opening it among them.
 func (s *appServer) activity(now time.Time) (busy bool, last time.Time, hosted int) {
 	s.mu.Lock()
 	sessions := slices.Collect(maps.Values(s.sessions))
@@ -3986,6 +3989,9 @@ func (ls *liveSession) teardown(reason string) {
 		// would sit in s.unloaded for the daemon's life.
 		switch reason {
 		case reasonIdle, reasonPanic:
+			if reason == reasonIdle {
+				ls.agent.recordCommandsStoppedByUnload()
+			}
 			record := ls.unloadRecord()
 			record.sessionEnded = !internalUnload(reason)
 			ls.server.rememberUnload(ls.currentId(), record)

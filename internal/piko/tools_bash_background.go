@@ -19,6 +19,7 @@ import (
 	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/procgroup"
 	"github.com/parallelworks/piko/serverapi"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/rs/zerolog"
 )
 
@@ -443,6 +444,18 @@ func (r *shellTaskRegistry) List() []*shellTask {
 
 func (r *shellTaskRegistry) Running() int { return len(r.running()) }
 
+// unsettled reports whether a command still runs or has yet to queue its result, which happens after it stops counting as running.
+func (r *shellTaskRegistry) unsettled() bool {
+	return slices.ContainsFunc(r.List(), func(t *shellTask) bool {
+		select {
+		case <-t.done:
+			return false
+		default:
+			return true
+		}
+	})
+}
+
 func (r *shellTaskRegistry) RunningCounts() (shells, monitors int) {
 	for _, t := range r.running() {
 		shells++
@@ -552,6 +565,13 @@ func (a *Agent) StopShell(id string) (found, stopped bool) {
 	}
 	a.queueSubagentOutcome(subagentOutcome{id: t.id, description: t.label(), remote: t.remote, shellStopped: true, err: context.Canceled}, t.epoch)
 	return true, true
+}
+
+// recordCommandsStoppedByUnload tells the model which commands an idle unload is about to stop, whose exits it won't hear of.
+func (a *Agent) recordCommandsStoppedByUnload() {
+	for _, t := range a.shellTasks.running() {
+		a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: fmt.Sprintf("[Background command %s (%s) was stopped because its session sat idle for %d hours]\n(its output is gone; run it again if you still need the result)", t.id, sanitizeNoticeField(t.label()), int(commandIdleTimeout.Hours()))})
+	}
 }
 
 func (a *Agent) queueShellExit(t *shellTask) {
