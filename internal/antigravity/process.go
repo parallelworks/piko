@@ -38,6 +38,8 @@ type Config struct {
 	Env []string
 	// Version names piko to agy.
 	Version string
+	// accountHome is the home folder of the account agy runs as, "" for the user's own login.
+	accountHome string
 }
 
 // Process is one agy acp process serving one piko session's conversations.
@@ -61,17 +63,21 @@ type Process struct {
 
 // Start runs agy and agrees the protocol with it; the process lasts until Shutdown or ctx ends.
 func Start(ctx context.Context, cfg Config) (*Process, error) {
-	binary := executable(cmp.Or(cfg.Binary, Binary))
-	cmd := exec.CommandContext(ctx, binary, "acp", "--gemini-dir", string(cfg.Home), "--agent", agentName)
+	if err := cfg.Home.takeLogin(cfg); err != nil {
+		return nil, fmt.Errorf("give Antigravity the account's sign-in: %w", err)
+	}
+	started := false
+	defer func() {
+		if !started {
+			_ = cfg.Home.dropLogin()
+		}
+	}()
+	cmd := cfg.command(ctx, "acp", "--gemini-dir", string(cfg.Home), "--agent", agentName)
 	cmd.Cancel = func() error { return procgroup.Interrupt(cmd) }
 	cmd.WaitDelay = 2 * time.Second
 	cmd.Dir = cfg.Home.Workspace()
-	env := cfg.Env
-	if env == nil {
-		env = os.Environ()
-	}
 	// piko's tool server listens on loopback, which a proxy must not carry its token to.
-	cmd.Env = bridgetool.BypassProxy(env, "127.0.0.1")
+	cmd.Env = bridgetool.BypassProxy(cmd.Env, "127.0.0.1")
 	procgroup.Set(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -89,9 +95,11 @@ func Start(ctx context.Context, cfg Config) (*Process, error) {
 		}
 		return nil, err
 	}
+	started = true
 	go func() {
 		err := cmd.Wait()
 		_ = procgroup.Kill(cmd)
+		_ = p.home.dropLogin()
 		p.err = err
 		close(p.exited)
 	}()
