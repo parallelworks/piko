@@ -579,7 +579,7 @@ func userStatePaths() []string {
 	if dir, err := appdirs.OtherStatePath(); err == nil {
 		out = append(out, dir)
 	}
-	if p, err := hooksTrustPath(); err == nil {
+	if p, err := hooks.TrustPath(); err == nil {
 		out = append(out, p)
 	}
 	if p, err := appdirs.StatePath(gitguard.SwitchOffDir); err == nil {

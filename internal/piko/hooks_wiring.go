@@ -19,7 +19,7 @@ import (
 // loadHookConfig reads, gates, and parses the hook config from all settings
 // layers where the session works, which launched in launch.
 func loadHookConfig(workspace, launch string) (hooks.Config, []hooks.Warning) {
-	layers, trustWarns := gateProjectHooks(workspace, launch, LoadHookLayers(workspace))
+	layers, trustWarns := hooks.GateProject(workspace, launch, LoadHookLayers(workspace))
 	cfg, warns := hooks.ParseConfig(layers)
 	return cfg, append(append(settingsParseWarnings(workspace), trustWarns...), warns...)
 }

@@ -13,6 +13,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/internal/fakeclaude"
+	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
@@ -184,7 +185,7 @@ func TestClaudeDaemonToolHooksRewriteAndStop(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(filepath.Join(rig.ws, ".agents"), 0700))
 	require.NoError(t, os.WriteFile(filepath.Join(rig.ws, ".agents", "settings.json"), config, 0600))
-	require.NoError(t, saveTrustedHooksFingerprint(rig.ws, projectHooksFingerprint(LoadHookLayers(rig.ws))))
+	require.NoError(t, hooks.SaveTrustedFingerprint(rig.ws, hooks.ProjectFingerprint(LoadHookLayers(rig.ws))))
 	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/default", PermissionMode: "accept-edits"}, false, false)
 	require.NoError(t, err)
 	require.Len(t, ls.agent.Hooks().Bindings(), 2)

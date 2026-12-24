@@ -376,7 +376,7 @@ func handleHooks(_ context.Context, agent *Agent, args string) (string, error) {
 		b.WriteString("\nNo hooks configured.\n")
 	}
 	layers := LoadHookLayers(agent.cwd())
-	if pending := untrustedProjectBindings(agent.cwd(), agent.workspace, layers); len(pending) > 0 {
+	if pending := hooks.UntrustedProjectBindings(agent.cwd(), agent.workspace, layers); len(pending) > 0 {
 		b.WriteString("\nUntrusted project hooks (NOT running):\n")
 		for _, e := range pending {
 			matcher := e.Matcher
@@ -386,7 +386,7 @@ func handleHooks(_ context.Context, agent *Agent, args string) (string, error) {
 			fmt.Fprintf(&b, "  %s [%s] %s (%s)  %s\n", e.Event, matcher, e.Display, e.Type, e.Source)
 		}
 		b.WriteString("Review the files above, then run /hooks trust to enable them.\n")
-		agent.noteReviewedHooks(projectHooksFingerprint(layers))
+		agent.noteReviewedHooks(hooks.ProjectFingerprint(layers))
 	}
 	if activity := engine.Activity(); len(activity) > 0 {
 		b.WriteString("\nRecent hook activity:\n")
@@ -426,12 +426,12 @@ func (a *Agent) HookStatus() serverapi.HooksStatus {
 		add(b, false)
 	}
 	layers := LoadHookLayers(a.cwd())
-	if pending := untrustedProjectBindings(a.cwd(), a.workspace, layers); len(pending) > 0 {
+	if pending := hooks.UntrustedProjectBindings(a.cwd(), a.workspace, layers); len(pending) > 0 {
 		for _, b := range pending {
 			add(b, true)
 		}
 		status.HasUntrusted = true
-		a.noteReviewedHooks(projectHooksFingerprint(layers))
+		a.noteReviewedHooks(hooks.ProjectFingerprint(layers))
 	}
 	for _, spec := range hooks.Specs {
 		status.Events = append(status.Events, serverapi.HookEvent{
@@ -451,23 +451,23 @@ func (a *Agent) HookStatus() serverapi.HooksStatus {
 // settings file is agent-writable, so a prompt-injected edit could otherwise
 // slip in between review and approval.
 func handleHooksTrust(agent *Agent) (string, error) {
-	fp := projectHooksFingerprint(LoadHookLayers(agent.cwd()))
+	fp := hooks.ProjectFingerprint(LoadHookLayers(agent.cwd()))
 	if fp == "" {
 		return "No project hooks found in this workspace.", nil
 	}
-	if fp == unmarshalableFingerprint {
+	if fp == hooks.UnmarshalableFingerprint {
 		return "Project hooks could not be fingerprinted; not trusting them.", nil
 	}
 	// Already-trusted hooks need no re-review: reviewedHooksFp is only set when
 	// /hooks surfaces pending untrusted hooks, so a fresh session over an
 	// already-trusted workspace would otherwise falsely report a change.
-	if fp == loadHooksTrust().Workspaces[agent.cwd()] {
+	if fp == hooks.TrustedFingerprint(agent.cwd()) {
 		return "Project hooks are already trusted for this workspace.", nil
 	}
 	if !agent.reviewedHooks(fp) {
 		return "Project hooks changed since you last reviewed them (or were not reviewed in this session).\nRun /hooks to review the current config, then /hooks trust.", nil
 	}
-	if err := saveTrustedHooksFingerprint(agent.cwd(), fp); err != nil {
+	if err := hooks.SaveTrustedFingerprint(agent.cwd(), fp); err != nil {
 		return "", err
 	}
 	cfg, warns := loadHookConfig(agent.cwd(), agent.workspace)
