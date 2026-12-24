@@ -1,4 +1,4 @@
-// Package config reads piko's settings files, merges them in order of precedence and names the file each value comes from. A workspace's own files apply only once the user approved their content.
+// Package config reads piko's settings files and merges them in order of precedence. A workspace's own files wait for the user's approval, except their ask and deny rules, which apply at once. Layers and HookLayers return unapproved files too, so a caller that applies what they return must check for approval first.
 package config
 
 import (
@@ -28,7 +28,7 @@ import (
 type Layer struct {
 	Source    string
 	UserLevel bool
-	// Rules is empty for .mcp.json, a cross-tool file that never carries rules.
+	// Rules is empty for a file whose rules piko doesn't read: .mcp.json, a cross-tool file that never carries any, and the vendor-neutral user file.
 	Rules permissions.RuleSource
 	// hooksOnly layers feed HookLayers but not the scalar settings merge:
 	// the vendor-neutral user file is only seeded into code.json once, so its
@@ -37,7 +37,7 @@ type Layer struct {
 	load      func() layerSettings
 }
 
-// Settings is what the layer's file sets, nil when it can't be read. Of a file that is only partly valid, it holds the MCP servers.
+// Settings is what the layer's file sets, without any malformed MCP server. When another key is malformed it holds only the MCP servers, and it is nil when there are none or the file can't be read.
 func (l Layer) Settings() *settings.CodeSettings { return l.load().settings }
 
 // layerSettings is what a layer's file decoded to: with err set, settings holds at most its MCP servers.
@@ -410,7 +410,7 @@ func MCPServersAt(dir, launch string) (map[string]settings.MCPServerConfig, map[
 	return loadSettings(user, dir, trusted).MCPServers, mcpConfigPaths(dir, trusted), true
 }
 
-// UpdateRules edits permissions.<key> (allow, deny or additionalDirectories) in source's settings file.
+// UpdateRules edits permissions.<key> (allow, ask, deny or additionalDirectories) in source's settings file.
 // A --allowedTools rule has no file, so a cli source is a no-op here.
 func UpdateRules(ctx context.Context, workspace string, source permissions.RuleSource, key string, mutate func(rules []string) []string) error {
 	switch source {
