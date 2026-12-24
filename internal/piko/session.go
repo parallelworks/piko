@@ -47,6 +47,7 @@ type Session struct {
 	TaskHandoff          string                     `json:"task_handoff,omitempty"`
 	Model                string                     `json:"model"`
 	ClaudeAccount        string                     `json:"claude_account,omitempty"`
+	AntigravityAccount   string                     `json:"antigravity_account,omitempty"`
 	ClaudeTranscriptPath string                     `json:"claude_transcript_path,omitempty"`
 	ClaudeSessionID      string                     `json:"claude_session_id,omitempty"`
 	ClaudeHistoryDigest  string                     `json:"claude_history_digest,omitempty"`

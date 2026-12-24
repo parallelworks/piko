@@ -97,19 +97,22 @@ const (
 // appServer hosts live agent sessions and serves them to any number of
 // clients; it is the single writer for every session it runs.
 type appServer struct {
-	claudeModels      claudeModelCache
-	claudeLogins      *claudeLoginService
-	claudeUsage       *claudeUsageCache
-	claudeUsagePolicy *claudeUsagePolicy
-	imageIndex        sessionImageIndex
-	previewsByRef     previewsByRef
-	transcripts       keptReads[savedTranscript]
-	compacted         keptReads[*compactedFile]
-	githubImages      *githubImages
-	ctx               context.Context
-	client            *parallelworks.Client
-	version           string
-	remotePolicyState atomic.Pointer[serverapi.RemotePolicy]
+	claudeModels           claudeModelCache
+	claudeLogins           *loginService
+	claudeUsage            *claudeUsageCache
+	claudeUsagePolicy      *accountPolicy
+	antigravityLogins      *loginService
+	antigravityUsage       *antigravityUsageCache
+	antigravityUsagePolicy *accountPolicy
+	imageIndex             sessionImageIndex
+	previewsByRef          previewsByRef
+	transcripts            keptReads[savedTranscript]
+	compacted              keptReads[*compactedFile]
+	githubImages           *githubImages
+	ctx                    context.Context
+	client                 *parallelworks.Client
+	version                string
+	remotePolicyState      atomic.Pointer[serverapi.RemotePolicy]
 	// lastActivity is when a session no longer hosted last did or took anything, in Unix nanoseconds, or when the
 	// daemon started; guarded by mu.
 	lastActivity int64
@@ -314,7 +317,10 @@ func newAppServerWithPullRequestLookup(ctx context.Context, client *parallelwork
 	s.claudeUsage = &claudeUsageCache{cache: claudeusage.New(ctx, func(ctx context.Context, name string) claudeusage.Read {
 		return readClaudeAccountUsage(ctx, s.claudeUsagePolicy.allow, name)
 	}, formatClaudeAccountUsage, time.Now)}
-	s.claudeLogins = newClaudeLoginService(ctx, s.authorizeClaudeAccounts, s.claudePolicy, s.claudeUsage.cache.Forget)
+	s.claudeLogins = newLoginService(ctx, claudeLoginCLI(s.claudePolicy), s.authorizeClaudeAccounts, s.pauseClaudeAccount)
+	s.antigravityUsagePolicy = newAccountPolicy(func(ctx context.Context) error { return requireAntigravityPolicy(ctx, s.sdkClient()) }, antigravityLocallyDisabled)
+	s.antigravityUsage = newAntigravityUsageCache(ctx, s.antigravityUsagePolicy.allow)
+	s.antigravityLogins = newLoginService(ctx, antigravityLoginCLI(), s.authorizeAntigravityAccounts, s.pauseAntigravityAccount)
 	s.tunnel = newAgentdTunnel(s)
 	if path, err := host.Current().Executable(); err == nil {
 		s.execPath = path
@@ -397,8 +403,9 @@ func (s *appServer) isCreating(id string) bool {
 type liveSession struct {
 	// lastError is why the last turn failed, until the next one starts.
 	lastError string
-	// signedOut is the message the last turn failed on, unread, because its Claude account was signed out, which picking a signed-in one sends again.
-	signedOut *turnPrompt
+	// signedOut is the message the last turn failed on, unread, because its account on signedOutBackend was signed out, which picking a signed-in one sends again.
+	signedOut        *turnPrompt
+	signedOutBackend string
 	// id and lease move together when /clear switches the live session to a
 	// fresh id: both are written only under the server lock plus the session
 	// lock, so a reader holding either sees a consistent pair.
@@ -706,6 +713,19 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	if resumeSession == nil && req.ClaudeAccount == "" {
 		req.ClaudeAccount = userLevelSettings().ClaudeAccount
 	}
+	if resumeSession == nil && req.AntigravityAccount == "" {
+		req.AntigravityAccount = userLevelSettings().AntigravityAccount
+	}
+	antigravityAccount := req.AntigravityAccount
+	if resumeSession != nil {
+		antigravityAccount = resumeSession.AntigravityAccount
+	}
+	// Claimed for any model, as the Claude account below is.
+	releaseAntigravityAccount, err := antigravityAccountUse.claim(antigravityAccount)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseAntigravityAccount()
 	if _, known := backends.ForName(req.Backend); req.Backend != "" && !known {
 		return nil, invalid(problems.ModelInvalid, "unknown backend %q", req.Backend)
 	}
@@ -734,10 +754,10 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		model, recommend = claudeCodeDefaultModel, true
 	}
 	if req.Backend == backendACP && model == "" {
-		model, err = antigravityStartModel(s.ctx, s.sdkClient())
+		model, err = antigravityStartModel(s.ctx, s.sdkClient(), antigravityAccount)
 		readyBackend = backendACP
 	} else {
-		model, err = replaceAntigravityOldDefault(s.ctx, s.sdkClient(), model)
+		model, err = replaceAntigravityOldDefault(s.ctx, s.sdkClient(), antigravityAccount, model)
 	}
 	if err != nil {
 		return nil, err
@@ -798,8 +818,13 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 				return nil, err
 			}
 		}
+		if resumeSession == nil && runsOnAntigravity(model) {
+			if _, err := antigravityConfig(antigravityAccount); err != nil {
+				return nil, err
+			}
+		}
 		if resumeSession == nil || model != resumeSession.Model {
-			if err := refuseUnofferedModel(model); err != nil {
+			if err := refuseUnofferedModel(model, antigravityAccount); err != nil {
 				return nil, err
 			}
 		}
@@ -1027,8 +1052,10 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	schedules := newScheduleManager(nil)
 	agentCfg := AgentConfig{
 		ClaudeAccount:          req.ClaudeAccount,
+		AntigravityAccount:     req.AntigravityAccount,
 		ClaudeModels:           &s.claudeModels,
 		ClaudeUsage:            s.claudeUsage,
+		AntigravityUsage:       s.antigravityUsage,
 		Client:                 client,
 		Model:                  model,
 		Effort:                 effort,
@@ -2055,7 +2082,7 @@ func (ls *liveSession) clear(ctx context.Context, client string, fresh func() er
 	}
 	// The goal went with the conversation, so its pending check must not keep the new one working.
 	ls.abandonGoalCheck()
-	ls.server.claudeLogins.closeScope(ls.currentId())
+	ls.server.closeSessionLogins(ls.currentId())
 
 	s := ls.server
 	s.mu.Lock()
@@ -2429,10 +2456,10 @@ func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelCauseF
 		ls.armGoalCheck()
 		return
 	}
-	signedOut := false
+	signedOut := ""
 	for msg := range ch {
 		if ev, ok := msg.(AgentStreamEvent); ok {
-			signedOut = signedOut || ev.SignedOut
+			signedOut = cmp.Or(signedOut, ev.SignedOut)
 			if ev.ID == "" && (ev.Type == "done" || ev.Type == "error") {
 				// A detail read past the terminal event must see only the history the turn kept.
 				ls.agent.settleAnnouncedPrompt(p.turnId)
@@ -2442,9 +2469,9 @@ func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelCauseF
 	}
 	// A stream can also close without sending a terminal event.
 	ls.agent.settleAnnouncedPrompt(p.turnId)
-	if signedOut && p.text != "" && p.scheduleID == "" && !p.unattended {
+	if signedOut != "" && p.text != "" && p.scheduleID == "" && !p.unattended {
 		ls.mu.Lock()
-		ls.signedOut = &p
+		ls.signedOut, ls.signedOutBackend = &p, signedOut
 		ls.mu.Unlock()
 	}
 	ls.finishTurn()
@@ -2747,6 +2774,7 @@ func (ls *liveSession) stateSnapshot() serverapi.SessionState {
 	shells, monitors := agent.shellTasks.RunningCounts()
 	return serverapi.SessionState{
 		ClaudeAccount:        agent.ClaudeAccount(),
+		AntigravityAccount:   agent.AntigravityAccount(),
 		Name:                 name,
 		AutoName:             autoName,
 		Model:                agent.Model(),
@@ -2915,11 +2943,11 @@ func (ls *liveSession) startIfIdleLocked(p turnPrompt) bool {
 	return true
 }
 
-// resendSignedOut sends the message a signed-out Claude account failed on once a signed-in one is picked, at the remote ceiling if either origin was remote.
-func (ls *liveSession) resendSignedOut(remote bool) {
+// resendSignedOut sends the message a signed-out account on the backend failed on once a signed-in one is picked, at the remote ceiling if either origin was remote.
+func (ls *liveSession) resendSignedOut(backend string, remote bool) {
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
-	if ls.signedOut == nil || ls.closed {
+	if ls.signedOut == nil || ls.signedOutBackend != backend || ls.closed {
 		return
 	}
 	p := *ls.signedOut
@@ -3971,7 +3999,7 @@ func (ls *liveSession) keepHandedOffWaits() {
 // claimClose.
 func (ls *liveSession) teardown(reason string) {
 	if ls.server != nil {
-		ls.server.claudeLogins.closeScope(ls.currentId())
+		ls.server.closeSessionLogins(ls.currentId())
 	}
 	// Deferred unlock so a panic here leaves the lock released: guardSession's
 	// report goes through emit, which would otherwise block on it forever.
@@ -4135,7 +4163,9 @@ func (s *appServer) shutdownAll(reason string) {
 	// outlive an in-process server.
 	pending := s.takePendingLocked()
 	s.mu.Unlock()
-	s.claudeLogins.close()
+	for _, logins := range s.loginServices() {
+		logins.close()
+	}
 	closeParked(pending)
 	// Each teardown waits on the session's hooks (up to 5s) and MCP subprocesses,
 	// and the caller is the in-flight shutdown request; serialized, a handful of

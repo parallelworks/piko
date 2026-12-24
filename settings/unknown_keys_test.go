@@ -16,6 +16,7 @@ const codeWithUnknownKeys = `{
   "otherBackend": {"account": "work", "models": ["a", "b"]},
   "model": "o:p/m",
   "claudeAccount": "work",
+  "antigravityAccount": "work",
   "permissions": {"allow": ["ReadFile"], "otherRule": ["x"]},
   "remoteControl": {"start": true, "otherRemote": 1},
   "codeReview": {"level": "high", "otherReview": "y"},
@@ -132,6 +133,8 @@ func TestCodeSavesKeepWhatThisBinaryDoesNotKnow(t *testing.T) {
 		}},
 		{"SaveCodeClaudeAccount", func(*testing.T) error { return SaveCodeClaudeAccount("home") }},
 		{"ForgetCodeClaudeAccount", func(*testing.T) error { return ForgetCodeClaudeAccount("work") }},
+		{"SaveCodeAntigravityAccount", func(*testing.T) error { return SaveCodeAntigravityAccount("home") }},
+		{"ForgetCodeAntigravityAccount", func(*testing.T) error { return ForgetCodeAntigravityAccount("work") }},
 		{"SaveCodeClaudeModel", func(*testing.T) error { return SaveCodeClaudeModel("opus") }},
 		{"SaveWorkspaceSettingsTrust", func(t *testing.T) error {
 			workspace := t.TempDir()

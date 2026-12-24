@@ -173,7 +173,7 @@ func init() {
 	Cmd.AddCommand(newSandboxCmd())
 	Cmd.AddCommand(newSandboxNpmCiCmd(newSandboxCmd))
 	Cmd.Flags().StringVarP(&flagModel, "model", "m", "", "Model ID, e.g. alice:openai/gpt-5.2 or org:openai/gpt-5.2 (run 'pw ai models ls' to list)")
-	Cmd.Flags().StringVar(&flagAccount, "account", "", "Local Claude Code account profile for a new session")
+	Cmd.Flags().StringVar(&flagAccount, "account", "", "Local Claude Code or Antigravity account profile for a new session")
 	Cmd.Flags().StringVar(&flagBackend, "backend", "", "Session backend: native (default; ACTIVATE or locally configured inference servers), claude-code (uses a local Claude subscription login) or acp (uses a local Antigravity CLI login)")
 	Cmd.Flags().StringVar(&flagEffort, "effort", "", "Reasoning effort: low, medium, high, xhigh, or max; a model runs it at the nearest level it takes (default high)")
 	Cmd.Flags().StringVar(&flagAllocation, "allocation", "", "Budget allocation name (required for org provider models)")
@@ -436,7 +436,7 @@ func run(cmd *cobra.Command, args []string) error {
 	// defaults (settings, agent definition, resumed header) and re-validates,
 	// so nothing merged here is sent — only what the user explicitly asked for.
 	if flagAccount != "" && flagResume != "" {
-		return errors.New("resume the session first, then select its Claude account with /claude-code")
+		return errors.New("resume the session first, then select its account with /claude-code or /antigravity")
 	}
 
 	// Get authenticated SDK client.
@@ -527,7 +527,10 @@ func run(cmd *cobra.Command, args []string) error {
 		resumeId = sessions[0].Id
 	}
 
-	account := flagAccount
+	account, antigravityAccount := flagAccount, ""
+	if effectiveBackend == backendACP || runsOnAntigravity(flagModel) {
+		account, antigravityAccount = "", flagAccount
+	}
 	if account == "" && effectiveBackend == backendClaudeCode {
 		account = settings.ClaudeAccount
 	}
@@ -538,19 +541,20 @@ func run(cmd *cobra.Command, args []string) error {
 		resumePicker: resumePicker,
 		bypassCycle:  flagSkipPermissions,
 		create: serverapi.CreateSessionRequest{
-			Backend:        effectiveBackend,
-			ClaudeAccount:  account,
-			Workspace:      ws,
-			Model:          flagModel,
-			Effort:         flagEffort,
-			Allocation:     flagAllocation,
-			PermissionMode: flagPermissionMode,
-			AllowedTools:   flagAllowedTools,
-			AddDirs:        addDirs,
-			Notebook:       notebook,
-			NoTools:        flagNoTools,
-			Agent:          flagAgent,
-			AgentsJSON:     flagAgents,
+			Backend:            effectiveBackend,
+			ClaudeAccount:      account,
+			AntigravityAccount: antigravityAccount,
+			Workspace:          ws,
+			Model:              flagModel,
+			Effort:             flagEffort,
+			Allocation:         flagAllocation,
+			PermissionMode:     flagPermissionMode,
+			AllowedTools:       flagAllowedTools,
+			AddDirs:            addDirs,
+			Notebook:           notebook,
+			NoTools:            flagNoTools,
+			Agent:              flagAgent,
+			AgentsJSON:         flagAgents,
 		},
 	}
 

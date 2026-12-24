@@ -618,7 +618,15 @@
   },
   "antigravity": {
     "models": "Antigravity (Google AI plan)",
-    "loadingModels": "Loading Antigravity models…"
+    "loadingModels": "Loading Antigravity models…",
+    "accounts": "Antigravity accounts",
+    "noAccounts": "No Antigravity accounts are signed in on this machine.",
+    "unavailable": "Antigravity isn't available on this host. Install the Antigravity CLI there, and check that your organization allows it.",
+    "signInTitle": "Sign in to Antigravity",
+    "loginOnHost": "To sign in, run agy login in a terminal on this host.",
+    "loginStaysOnHost": "Your Antigravity login stays on {host}.",
+    "signInTerminal": "Antigravity sign-in terminal",
+    "signInInstructions": "Open the sign-in page and choose a Google account. When Google gives you a code, paste it into the terminal, then choose a plan if you're asked. Your login stays on {host}."
   },
   "claude": {
     "disabled": "Claude Code is disabled by your organization. Use an approved platform or inference endpoint model.",

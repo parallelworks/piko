@@ -26,7 +26,7 @@ func takeHeldClaudeAccount(mu *sync.Mutex, held **serverapi.SessionSettingsPatch
 		rest := *p
 		rest.ClaudeAccount, rest.PersistClaudeAccount = nil, false
 		*held = &rest
-		if rest.Model == nil && rest.Effort == nil && rest.Allocation == nil {
+		if !holdable(rest) {
 			*held = nil
 		}
 		mu.Unlock()
@@ -63,7 +63,7 @@ func (ls *liveSession) applyHeldClaudeAccount() {
 	ls.loadModelMetadata()
 }
 
-// takeHeldSettings takes the whole held patch, claiming its Claude account before it leaves the hold.
+// takeHeldSettings takes the whole held patch, claiming its accounts before it leaves the hold.
 func takeHeldSettings(mu *sync.Mutex, held **serverapi.SessionSettingsPatch) (*serverapi.SessionSettingsPatch, func()) {
 	for {
 		mu.Lock()
@@ -112,7 +112,7 @@ func (ls *liveSession) applyHeldAtUsageLimit() {
 	ls.agent.applyTurnSettings(*p)
 	release()
 	ls.maybeEmitState()
-	if p.Model != nil || p.ClaudeAccount != nil {
+	if p.Model != nil || p.ClaudeAccount != nil || p.AntigravityAccount != nil {
 		ls.loadModelMetadata()
 	}
 }
@@ -152,17 +152,20 @@ func (a *Agent) turnSettingNotice(msg string, held bool, picked, running string)
 }
 
 // settingPicks is which of a settings patch's settings it picks.
-type settingPicks struct{ claudeAccount, model, effort, allocation, subagentModel bool }
+type settingPicks struct {
+	claudeAccount, antigravityAccount, model, effort, allocation, subagentModel bool
+}
 
 // pickedSettings reads, before p applies, which settings p changes for the next turn; a re-pick of the same value says nothing.
 func (a *Agent) pickedSettings(p serverapi.SessionSettingsPatch) settingPicks {
 	changes := func(value *string, next string) bool { return value != nil && *value != next }
 	return settingPicks{
-		claudeAccount: changes(p.ClaudeAccount, a.nextClaudeAccount()),
-		model:         changes(p.Model, a.nextModel()),
-		effort:        changes(p.Effort, a.nextEffort()),
-		allocation:    changes(p.Allocation, a.nextAllocation()),
-		subagentModel: changes(p.SubagentModel, a.SubagentModel()),
+		claudeAccount:      changes(p.ClaudeAccount, a.nextClaudeAccount()),
+		antigravityAccount: changes(p.AntigravityAccount, a.nextAntigravityAccount()),
+		model:              changes(p.Model, a.nextModel()),
+		effort:             changes(p.Effort, a.nextEffort()),
+		allocation:         changes(p.Allocation, a.nextAllocation()),
+		subagentModel:      changes(p.SubagentModel, a.SubagentModel()),
 	}
 }
 
@@ -170,9 +173,10 @@ func (a *Agent) pickedSettings(p serverapi.SessionSettingsPatch) settingPicks {
 func (a *Agent) launchPicks(p serverapi.SessionSettingsPatch) []string {
 	runsOn := func(value *string, current string) bool { return value != nil && *value == current }
 	return a.settingNotices(p, settingPicks{
-		claudeAccount: runsOn(p.ClaudeAccount, a.ClaudeAccount()),
-		model:         runsOn(p.Model, a.Model()),
-		allocation:    runsOn(p.Allocation, a.Allocation()),
+		claudeAccount:      runsOn(p.ClaudeAccount, a.ClaudeAccount()),
+		antigravityAccount: runsOn(p.AntigravityAccount, a.AntigravityAccount()),
+		model:              runsOn(p.Model, a.Model()),
+		allocation:         runsOn(p.Allocation, a.Allocation()),
 	}, false)
 }
 
@@ -185,6 +189,9 @@ func (a *Agent) settingNotices(p serverapi.SessionSettingsPatch, picked settingP
 			notice += a.heldSettingTiming()
 		}
 		notices = append(notices, notice)
+	}
+	if picked.antigravityAccount {
+		notices = append(notices, a.turnSettingNotice("Antigravity account: "+*p.AntigravityAccount, held, *p.AntigravityAccount, a.AntigravityAccount()))
 	}
 	if picked.model {
 		notices = append(notices, a.turnSettingNotice("Model: "+a.modelName(*p.Model), held, *p.Model, a.Model()))

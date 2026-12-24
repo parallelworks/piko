@@ -2056,8 +2056,7 @@ func resetAntigravityModels(t *testing.T) {
 	t.Helper()
 	reset := func() {
 		antigravityModels.mu.Lock()
-		antigravityModels.models, antigravityModels.defaultModel, antigravityModels.expires = nil, "", time.Time{}
-		antigravityModels.efforts, antigravityModels.err, antigravityModels.failed = nil, nil, time.Time{}
+		antigravityModels.accounts = nil
 		antigravityModels.mu.Unlock()
 	}
 	reset()
@@ -2094,7 +2093,7 @@ func TestAntigravitySessionWithoutAModelAsksToSignIn(t *testing.T) {
 func TestAntigravityRefusesAModelItDoesntOffer(t *testing.T) {
 	installAgyTestBinary(t, fakeagy.Script{})
 	ls := newAntigravitySession(t, newClientTestRig(t), "accept-edits")
-	if _, err := antigravityModels.load(t.Context(), true); err != nil {
+	if _, err := antigravityModels.forAccount("").load(t.Context(), true); err != nil {
 		t.Fatal(err)
 	}
 	err := ls.applySettings(t.Context(), serverapi.SessionSettingsPatch{Model: new(serverapi.AntigravityModelPrefix + "default")}, false)
@@ -2117,10 +2116,11 @@ func TestAntigravityExpiredModelListRefusesNoModel(t *testing.T) {
 	installAgyTestBinary(t, fakeagy.Script{})
 	ls := newAntigravitySession(t, newClientTestRig(t), "accept-edits")
 	resetAntigravityModels(t)
-	antigravityModels.mu.Lock()
-	antigravityModels.models = []parallelworks.ModelEntry{{ID: antigravityTestModel}}
-	antigravityModels.expires = time.Now().Add(-time.Minute)
-	antigravityModels.mu.Unlock()
+	models := antigravityModels.forAccount("")
+	models.mu.Lock()
+	models.models = []parallelworks.ModelEntry{{ID: antigravityTestModel}}
+	models.expires = time.Now().Add(-time.Minute)
+	models.mu.Unlock()
 	if _, err := ls.agent.HandleSlashCommand(t.Context(), "model", fakeagy.Models[0]); err != nil {
 		t.Fatalf("/model on a model a plan changed since may offer: %v", err)
 	}
@@ -2133,10 +2133,11 @@ func TestAntigravitySessionOnAModelAgyStoppedOfferingStillOpens(t *testing.T) {
 	ls := newAntigravitySession(t, rig, "accept-edits")
 	id := ls.id
 	runAntigravityTurn(t, ls, "first")
-	antigravityModels.mu.Lock()
-	antigravityModels.models = []parallelworks.ModelEntry{{ID: serverapi.AntigravityModelPrefix + fakeagy.Models[0]}}
-	antigravityModels.expires = time.Now().Add(time.Hour)
-	antigravityModels.mu.Unlock()
+	models := antigravityModels.forAccount("")
+	models.mu.Lock()
+	models.models = []parallelworks.ModelEntry{{ID: serverapi.AntigravityModelPrefix + fakeagy.Models[0]}}
+	models.expires = time.Now().Add(time.Hour)
+	models.mu.Unlock()
 	if err := ls.applySettings(t.Context(), serverapi.SessionSettingsPatch{PermissionMode: new("read-only")}, false); err != nil {
 		t.Fatalf("changing the permission mode: %v", err)
 	}
@@ -2167,7 +2168,7 @@ func TestAntigravitySessionSavedOnTheOldDefaultResumesOnAgysModel(t *testing.T) 
 	if saved, _, _, err := LoadSession(id); err != nil || saved.Model != serverapi.AntigravityModelPrefix+"default" {
 		t.Fatalf("saved model = %v, %v", saved, err)
 	}
-	if _, err := antigravityModels.load(t.Context(), true); err != nil {
+	if _, err := antigravityModels.forAccount("").load(t.Context(), true); err != nil {
 		t.Fatal(err)
 	}
 	s := newAppServer(t.Context(), rig.sdk, "test")
@@ -2191,7 +2192,7 @@ func TestAntigravityRememberedOldDefaultStartsOnAgysModel(t *testing.T) {
 	if err := settings.SaveCodeAntigravityModel(serverapi.AntigravityModelPrefix + "default"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := antigravityModels.load(t.Context(), true); err != nil {
+	if _, err := antigravityModels.forAccount("").load(t.Context(), true); err != nil {
 		t.Fatal(err)
 	}
 	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Backend: backendACP}, false, false)
@@ -2259,32 +2260,26 @@ func TestAntigravityModelListingLetsItsCallerStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	reset := func() {
-		antigravityModels.mu.Lock()
-		antigravityModels.models, antigravityModels.defaultModel, antigravityModels.expires = nil, "", time.Time{}
-		antigravityModels.efforts, antigravityModels.err, antigravityModels.failed = nil, nil, time.Time{}
-		antigravityModels.mu.Unlock()
-	}
-	reset()
+	resetAntigravityModels(t)
+	models := antigravityModels.forAccount("")
 	t.Cleanup(func() {
 		_ = os.WriteFile(gate, nil, 0o600)
 		testwait.Within(t, 40*time.Second, "the listing to end", func() bool {
-			antigravityModels.mu.Lock()
-			defer antigravityModels.mu.Unlock()
-			return antigravityModels.fetch == nil
+			models.mu.Lock()
+			defer models.mu.Unlock()
+			return models.fetch == nil
 		})
-		reset()
 	})
 	ctx, cancel := context.WithCancel(t.Context())
 	stopped := make(chan error, 1)
 	go func() {
-		_, err := antigravityModels.defaultModelID(ctx)
+		_, err := models.defaultModelID(ctx)
 		stopped <- err
 	}()
 	testwait.For(t, "the listing to start", func() bool {
-		antigravityModels.mu.Lock()
-		defer antigravityModels.mu.Unlock()
-		return antigravityModels.fetch != nil
+		models.mu.Lock()
+		defer models.mu.Unlock()
+		return models.fetch != nil
 	})
 	cancel()
 	select {

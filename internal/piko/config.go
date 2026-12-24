@@ -143,6 +143,7 @@ func loadSettings(user settings.CodeSettings, workspace string, trusted bool) se
 		base.Backend = user.Backend
 	}
 	base.ClaudeAccount = user.ClaudeAccount
+	base.AntigravityAccount = user.AntigravityAccount
 	base.DisableClaudeCode = user.DisableClaudeCode
 	base.DisableAntigravity = user.DisableAntigravity
 	orgLayer.Apply(&base)

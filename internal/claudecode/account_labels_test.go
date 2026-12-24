@@ -92,7 +92,7 @@ func TestAccountDisplayNamesDoesNotShowTheSameLabelTwice(t *testing.T) {
 		require.NoError(t, err)
 		dir, err := accountDirectory(name)
 		require.NoError(t, err)
-		require.NoError(t, os.WriteFile(filepath.Join(dir, accountLabelFile), []byte("Office"), 0600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, ".piko-account-label"), []byte("Office"), 0600))
 	}
 	names, err := Accounts()
 	require.NoError(t, err)

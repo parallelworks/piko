@@ -138,6 +138,19 @@ func ReadSessionLease(sessionId string) (*SessionLease, bool) {
 	return lease, true
 }
 
+// leaseHeldElsewhere reports whether another process may be running the session, as one on another machine that shares this home can, whose file locks not every shared disk shows here.
+func leaseHeldElsewhere(sessionId string) bool {
+	path, err := leaseFilePath(sessionId)
+	if err != nil {
+		return true
+	}
+	lease, err := readLeaseFile(path)
+	if err != nil {
+		return !errors.Is(err, fs.ErrNotExist)
+	}
+	return !lease.stale() && !lease.sameProcess()
+}
+
 // readLeaseFile parses the lease at path. A missing file reports
 // fs.ErrNotExist; any other read error means the holder cannot be determined,
 // which callers must not read as "no holder" — a transient blip on the shared

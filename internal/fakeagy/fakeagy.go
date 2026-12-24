@@ -29,7 +29,7 @@ const (
 	ScriptEnv = "PW_FAKE_AGY_SCRIPT"
 	// LogEnv names a file the fake appends an Entry to, as JSON lines, for each request.
 	LogEnv = "PW_FAKE_AGY_LOG"
-	// SignedOutEnv makes every session request fail as signed out.
+	// SignedOutEnv signs the user's own login out, so its session requests, status and usage fail.
 	SignedOutEnv = "PW_FAKE_AGY_SIGNED_OUT"
 )
 
@@ -102,6 +102,8 @@ type Entry struct {
 	ImageTypes []string `json:"imageTypes,omitempty"`
 	// Steer marks a prompt that arrived while its conversation's turn ran, which steers that turn.
 	Steer bool `json:"steer,omitempty"`
+	// Account is the email the fake was signed in with, for a request that starts or resumes a conversation.
+	Account string `json:"account,omitempty"`
 }
 
 // ReadLog returns the entries the fake wrote to path.
@@ -136,13 +138,18 @@ const (
 	ContextGrowth = 100
 )
 
-// Main runs `agy acp --gemini-dir <dir> --agent <name>` on stdio.
+// Main runs `agy acp --gemini-dir <dir> --agent <name>` on stdio, or one of the account commands.
 func Main(ctx context.Context) {
+	if len(os.Args) > 1 {
+		if run, ok := accountCommands[os.Args[1]]; ok {
+			os.Exit(run(os.Args[2:]))
+		}
+	}
 	flags := flag.NewFlagSet("agy", flag.ExitOnError)
 	dir := flags.String("gemini-dir", "", "")
 	_ = flags.String("agent", "", "")
 	if len(os.Args) < 2 || os.Args[1] != "acp" {
-		fmt.Fprintln(os.Stderr, "fake agy only runs acp")
+		fmt.Fprintln(os.Stderr, "fake agy only runs acp and the account commands")
 		os.Exit(2)
 	}
 	_ = flags.Parse(os.Args[2:])
@@ -230,7 +237,7 @@ func (f *fake) system() string {
 }
 
 func (f *fake) start(id string) (acp.SessionId, error) {
-	if f.env[SignedOutEnv] == "1" {
+	if _, ok := readLogin(f.dir); !ok {
 		return "", acp.NewAuthRequired(nil)
 	}
 	if err := os.MkdirAll(filepath.Dir(f.conversationPath(id)), 0o700); err != nil {
@@ -266,7 +273,15 @@ func (f *fake) options(id string) []acp.SessionConfigOption {
 	}
 }
 
-var meta = acp.Meta{"antigravity": json.RawMessage(`{"tier":{"name":"Fake AI Ultra"}}`)}
+func (f *fake) account() string {
+	login, _ := readLogin(f.dir)
+	return login.Email
+}
+
+func (f *fake) meta() acp.Meta {
+	login, _ := readLogin(f.dir)
+	return acp.Meta{"antigravity": json.RawMessage(fmt.Sprintf(`{"tier":{"name":%q}}`, login.Plan))}
+}
 
 func (f *fake) Initialize(ctx context.Context, _ acp.InitializeRequest) (acp.InitializeResponse, error) {
 	script, _ := f.script()
@@ -295,8 +310,8 @@ func (f *fake) NewSession(context.Context, acp.NewSessionRequest) (acp.NewSessio
 	if err := os.WriteFile(f.conversationPath(string(id)), []byte("0"), 0o600); err != nil {
 		return acp.NewSessionResponse{}, err
 	}
-	f.log(Entry{Method: "session/new", Session: string(id), System: f.system()})
-	return acp.NewSessionResponse{SessionId: id, ConfigOptions: f.options(string(id)), Meta: meta}, nil
+	f.log(Entry{Method: "session/new", Session: string(id), System: f.system(), Account: f.account()})
+	return acp.NewSessionResponse{SessionId: id, ConfigOptions: f.options(string(id)), Meta: f.meta()}, nil
 }
 
 func (f *fake) UnstableForkSession(_ context.Context, req acp.UnstableForkSessionRequest) (acp.UnstableForkSessionResponse, error) {
@@ -313,7 +328,7 @@ func (f *fake) UnstableForkSession(_ context.Context, req acp.UnstableForkSessio
 		return acp.UnstableForkSessionResponse{}, err
 	}
 	f.log(Entry{Method: "session/fork", Session: string(id), From: string(req.SessionId), System: f.system()})
-	return acp.UnstableForkSessionResponse{SessionId: id, ConfigOptions: f.options(string(id)), Meta: meta}, nil
+	return acp.UnstableForkSessionResponse{SessionId: id, ConfigOptions: f.options(string(id)), Meta: f.meta()}, nil
 }
 
 func (f *fake) ResumeSession(_ context.Context, req acp.ResumeSessionRequest) (acp.ResumeSessionResponse, error) {
@@ -323,8 +338,8 @@ func (f *fake) ResumeSession(_ context.Context, req acp.ResumeSessionRequest) (a
 	if _, err := f.start(string(req.SessionId)); err != nil {
 		return acp.ResumeSessionResponse{}, err
 	}
-	f.log(Entry{Method: "session/resume", Session: string(req.SessionId)})
-	return acp.ResumeSessionResponse{ConfigOptions: f.options(string(req.SessionId)), Meta: meta}, nil
+	f.log(Entry{Method: "session/resume", Session: string(req.SessionId), Account: f.account()})
+	return acp.ResumeSessionResponse{ConfigOptions: f.options(string(req.SessionId)), Meta: f.meta()}, nil
 }
 
 func (f *fake) CloseSession(_ context.Context, req acp.CloseSessionRequest) (acp.CloseSessionResponse, error) {

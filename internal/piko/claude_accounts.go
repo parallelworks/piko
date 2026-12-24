@@ -19,6 +19,7 @@ import (
 	"github.com/parallelworks/foundation/problem"
 	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/internal/claudeusage"
+	"github.com/parallelworks/piko/internal/cliaccount"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -150,8 +151,10 @@ func claudeAccountCommand(ctx context.Context, a *Agent, args string, persist bo
 		}
 		same := words[1] == root.ClaudeAccount() && words[1] == root.nextClaudeAccount()
 		held := root.changeTurnSettings(serverapi.SessionSettingsPatch{ClaudeAccount: new(words[1]), PersistClaudeAccount: persist})
-		if hold, ok := root.turnHold.(interface{ resendSignedOut(remote bool) }); ok {
-			defer hold.resendSignedOut(!persist)
+		if hold, ok := root.turnHold.(interface {
+			resendSignedOut(backend string, remote bool)
+		}); ok {
+			defer hold.resendSignedOut(backendClaudeCode, !persist)
 		}
 		if same {
 			return "Already using Claude Code account: " + words[1], nil
@@ -221,31 +224,35 @@ func onlyClaudeAccount(accounts []serverapi.ClaudeAccount, name string) []server
 
 // claudeAccountSessions are the live sessions running Claude Code on name, after any switch held for their turn, that a caller may move off it.
 func (s *appServer) claudeAccountSessions(name string, remote bool) []*liveSession {
+	return s.accountSessions(remote, func(a *Agent) bool {
+		return sameAccount(a.nextClaudeAccount(), name) && runsOnClaudeCode(a.nextModel())
+	})
+}
+
+// accountSessions are the live sessions whose next turn runs on the account runs reports, that a caller may move off it.
+func (s *appServer) accountSessions(remote bool, runs func(*Agent) bool) []*liveSession {
 	s.mu.Lock()
 	live := slices.Collect(maps.Values(s.sessions))
 	s.mu.Unlock()
 	live = slices.DeleteFunc(live, func(ls *liveSession) bool {
-		agent := ls.agent
-		account := agent.ClaudeAccount()
-		if held := agent.heldTurnSettings().ClaudeAccount; held != nil {
-			account = *held
-		}
-		if !sameClaudeAccount(account, name) || !serverapi.IsClaudeModel(agent.nextModel()) {
-			return true
-		}
-		return remote && (!agent.RemoteControl() || ls.refuseRemoteDrive(true) != nil || ls.refuseForeignOwner() != nil)
+		return !runs(ls.agent) || remote && (!ls.agent.RemoteControl() || ls.refuseRemoteDrive(true) != nil || ls.refuseForeignOwner() != nil)
 	})
 	slices.SortFunc(live, func(a, b *liveSession) int { return strings.Compare(a.currentId(), b.currentId()) })
 	return live
 }
 
-// moveClaudeAccountSessions switches the sessions claudeAccountSessions names, but for except, to another account. It answers with those it moved, and fails only when none did.
+// moveClaudeAccountSessions switches the sessions claudeAccountSessions names, but for except, to another account.
 func (s *appServer) moveClaudeAccountSessions(ctx context.Context, from, to, except string, remote bool) ([]string, error) {
-	moved := []string{}
-	if sameClaudeAccount(from, to) {
-		return moved, nil
+	if sameAccount(from, to) {
+		return []string{}, nil
 	}
-	sessions := slices.DeleteFunc(s.claudeAccountSessions(from, remote), func(ls *liveSession) bool { return ls.currentId() == except })
+	return patchSessions(ctx, s.claudeAccountSessions(from, remote), except, serverapi.SessionSettingsPatch{ClaudeAccount: &to}, remote)
+}
+
+// patchSessions applies p to the sessions but for except. It answers with those it changed, and fails only when it changed none.
+func patchSessions(ctx context.Context, sessions []*liveSession, except string, p serverapi.SessionSettingsPatch, remote bool) ([]string, error) {
+	moved := []string{}
+	sessions = slices.DeleteFunc(sessions, func(ls *liveSession) bool { return ls.currentId() == except })
 	ids, errs := make([]string, len(sessions)), make([]error, len(sessions))
 	// Together, the switches share one load of the account's models rather than each starting Claude Code again.
 	var switches errgroup.Group
@@ -253,7 +260,7 @@ func (s *appServer) moveClaudeAccountSessions(ctx context.Context, from, to, exc
 	for i, ls := range sessions {
 		ids[i] = ls.currentId()
 		switches.Go(func() error {
-			_, errs[i] = ls.patchSettings(ctx, serverapi.SessionSettingsPatch{ClaudeAccount: &to}, remote)
+			_, errs[i] = ls.patchSettings(ctx, p, remote)
 			return nil
 		})
 	}
@@ -381,7 +388,7 @@ func (s *appServer) registerClaudeAccountRoutes(api huma.API) {
 		defer release()
 		free := func() error {
 			if s.claudeAccountInUse(in.Name) {
-				return problems.ClaudeAccountInUse.New("a session or sign-in on this computer uses Claude account " + in.Name)
+				return claudeAccountUse.errInUse(in.Name)
 			}
 			return nil
 		}
@@ -519,35 +526,36 @@ func claudeAccountRemoveErr(name string, err error) error {
 	return err
 }
 
-// claudeAccountClaims holds an account from its existence check until claudeAccountInUse sees its user, so a removal can't land between.
-type claudeAccountClaims struct {
+// accountClaims holds an account of one CLI from its existence check until its sessions show it in use, so a removal can't land between.
+type accountClaims struct {
+	errRemoving, errInUse func(name string) error
+
 	mu       sync.Mutex
 	held     map[string]int
 	removing map[string]bool
 }
 
 // claudeAccountUse is process-wide, like the Claude profiles it guards.
-var claudeAccountUse claudeAccountClaims
-
-func errClaudeAccountRemoving(name string) error {
-	return problems.ClaudeAccountRemoving.New("Claude account " + name + " is being removed from this computer")
+var claudeAccountUse = accountClaims{
+	errRemoving: func(name string) error {
+		return problems.ClaudeAccountRemoving.New("Claude account " + name + " is being removed from this computer")
+	},
+	errInUse: func(name string) error {
+		return problems.ClaudeAccountInUse.New("a session or sign-in on this computer uses Claude account " + name)
+	},
 }
 
-// claudeAccountKey folds case: on a case-insensitive disk two spellings name one profile.
-func claudeAccountKey(name string) string {
-	return strings.ToLower(claudecode.AccountName(name))
+// sameAccount reports whether two names can open one profile, which guards a profile in use. A process runs as the one name it was started with.
+func sameAccount(a, b string) bool {
+	return cliaccount.Key(a) == cliaccount.Key(b)
 }
 
-func sameClaudeAccount(a, b string) bool {
-	return claudeAccountKey(a) == claudeAccountKey(b)
-}
-
-func (c *claudeAccountClaims) claim(name string) (func(), error) {
-	key := claudeAccountKey(name)
+func (c *accountClaims) claim(name string) (func(), error) {
+	key := cliaccount.Key(name)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.removing[key] {
-		return nil, errClaudeAccountRemoving(claudecode.AccountName(name))
+		return nil, c.errRemoving(cliaccount.Name(name))
 	}
 	if c.held == nil {
 		c.held = map[string]int{}
@@ -562,28 +570,39 @@ func (c *claudeAccountClaims) claim(name string) (func(), error) {
 	}), nil
 }
 
-// claimHeld claims the account a held patch switches to, so the account is never unclaimed between leaving the hold and becoming current.
+// claimHeld claims the accounts a held patch switches to, so neither is unclaimed between leaving the hold and becoming current.
 func claimHeld(p *serverapi.SessionSettingsPatch) func() {
-	if p == nil || p.ClaudeAccount == nil {
+	if p == nil {
 		return func() {}
 	}
-	release, err := claudeAccountUse.claim(*p.ClaudeAccount)
+	claude, antigravity := claudeAccountUse.claimPicked(p.ClaudeAccount), antigravityAccountUse.claimPicked(p.AntigravityAccount)
+	return func() {
+		claude()
+		antigravity()
+	}
+}
+
+func (c *accountClaims) claimPicked(name *string) func() {
+	if name == nil {
+		return func() {}
+	}
+	release, err := c.claim(*name)
 	if err != nil {
 		return func() {}
 	}
 	return release
 }
 
-func (c *claudeAccountClaims) reserve(name string, inUse func() bool) (func(), error) {
-	name = claudecode.AccountName(name)
-	key := claudeAccountKey(name)
+func (c *accountClaims) reserve(name string, inUse func() bool) (func(), error) {
+	name = cliaccount.Name(name)
+	key := cliaccount.Key(name)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.removing[key] {
-		return nil, errClaudeAccountRemoving(name)
+		return nil, c.errRemoving(name)
 	}
 	if c.held[key] > 0 || inUse() {
-		return nil, problems.ClaudeAccountInUse.New("a session or sign-in on this computer uses Claude account " + name)
+		return nil, c.errInUse(name)
 	}
 	if c.removing == nil {
 		c.removing = map[string]bool{}
@@ -597,16 +616,9 @@ func (c *claudeAccountClaims) reserve(name string, inUse func() bool) (func(), e
 }
 
 func (s *appServer) claudeAccountInUse(name string) bool {
-	if s.claudeLogins.signingIn(name) {
-		return true
-	}
-	s.mu.Lock()
-	live := slices.Collect(maps.Values(s.sessions))
-	s.mu.Unlock()
-	return slices.ContainsFunc(live, func(ls *liveSession) bool {
-		held := ls.agent.heldTurnSettings().ClaudeAccount
-		return sameClaudeAccount(ls.agent.ClaudeAccount(), name) || held != nil && sameClaudeAccount(*held, name)
-	})
+	return s.claudeLogins.signingIn(name) || len(s.accountSessions(false, func(a *Agent) bool {
+		return sameAccount(a.ClaudeAccount(), name) || sameAccount(a.nextClaudeAccount(), name)
+	})) > 0
 }
 
 func (r *ClientRunner) ClaudeAccountNames(ctx context.Context) ([]string, error) {
@@ -713,10 +725,14 @@ func (r *ClientRunner) ClaudeLoginCommand(name string) (*exec.Cmd, func(), error
 	return cmd, release, nil
 }
 
-// holdClaudeAccount keeps a request open on the daemon for as long as the account is held; closing it, or this process dying, lets go.
 func (c *daemonConn) holdClaudeAccount(ctx context.Context, name string) (func(), error) {
+	return c.holdAccount(ctx, claudeAccountHoldPath(name))
+}
+
+// holdAccount keeps a request open on the daemon for as long as the account whose hold is at path is held; closing it, or this process dying, lets go.
+func (c *daemonConn) holdAccount(ctx context.Context, path string) (func(), error) {
 	ctx, cancel := context.WithCancel(ctx)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://daemon"+claudeAccountHoldPath(name), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://daemon"+path, nil)
 	if err != nil {
 		cancel()
 		return nil, err
@@ -745,26 +761,42 @@ func claudeAccountHoldPath(name string) string {
 	return "/v1/claude-code/accounts/" + url.PathEscape(name) + "/hold"
 }
 
-// maxClaudeAccountHold bounds a hold whose client stopped reading without closing the connection.
-const maxClaudeAccountHold = time.Hour
+// maxAccountHold bounds a hold whose client stopped reading without closing the connection.
+const maxAccountHold = time.Hour
 
 // handleClaudeAccountHold claims an account until the request ends, for a sign-in a terminal runs itself.
 func (s *appServer) handleClaudeAccountHold(w http.ResponseWriter, r *http.Request) {
+	s.holdAccount(w, r, "Claude", &claudeAccountUse, func(context.Context, string) (func(), error) { return func() {}, nil })
+}
+
+// pauseClaudeAccount drops what was read of the account once its sign-in is over, which may be another login's.
+func (s *appServer) pauseClaudeAccount(_ context.Context, account string) (func(), error) {
+	return func() { s.claudeUsage.cache.Forget(account) }, nil
+}
+
+func (s *appServer) holdAccount(w http.ResponseWriter, r *http.Request, product string, use *accountClaims, pause func(context.Context, string) (func(), error)) {
 	if r.Header.Get(serverapi.UserHeader) != "" {
-		problem.Write(w, problems.HostOnly.New("Claude accounts are managed on the session host"))
+		problem.Write(w, problems.HostOnly.New(product+" accounts are managed on the session host"))
 		return
 	}
-	release, err := claudeAccountUse.claim(chi.URLParam(r, "name"))
+	name := chi.URLParam(r, "name")
+	release, err := use.claim(name)
 	if err != nil {
 		writeStatusError(w, err)
 		return
 	}
 	defer release()
+	resume, err := pause(r.Context(), name)
+	if err != nil {
+		writeStatusError(w, err)
+		return
+	}
+	defer resume()
 	w.WriteHeader(http.StatusOK)
 	if f, ok := w.(http.Flusher); ok {
 		f.Flush()
 	}
-	timer := time.NewTimer(maxClaudeAccountHold)
+	timer := time.NewTimer(maxAccountHold)
 	defer timer.Stop()
 	select {
 	case <-r.Context().Done():

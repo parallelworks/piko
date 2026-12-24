@@ -14,8 +14,44 @@ Install the Antigravity CLI on the computer that runs the piko daemon, then sign
 agy login
 ```
 
-piko uses the account `agy` is signed in to. It finds `agy` on the daemon's `PATH` or in
-`~/.local/bin`. For a session on another computer, install and sign in to `agy` there.
+piko uses the account `agy` is signed in to, unless you [add others](#accounts). It finds `agy` on the
+daemon's `PATH` or in `~/.local/bin`. For a session on another computer, install and sign in to `agy`
+there.
+
+## Accounts
+
+piko can keep several Google accounts signed in on one computer and run each session as the one you
+choose. `default` is the account `agy` itself is signed in to; the others are piko's, and don't change
+what `agy` uses when you run it yourself.
+
+In the terminal:
+
+```sh
+/antigravity                  # the accounts, their plans and what is left of each limit
+/antigravity login work       # sign in to an account named work, and switch the session to it
+/antigravity use work         # switch the session to an account already signed in
+/antigravity remove work      # sign the account out and delete it from this computer
+```
+
+On the web, `/accounts` lists them with their usage beside your other AI accounts. There you can also
+rename an account and, when a session waits at a Claude Code limit, take its other sessions along to an
+Antigravity account. A sign-in on the web shows Google's page to open and a terminal to paste its code
+in.
+
+Switching keeps the conversation. While a turn runs, the switch waits for it to end. A new session
+starts on the account last chosen on that computer, or on the one `--account` names:
+
+```sh
+piko --backend acp --account work
+```
+
+An account in use by a session or a sign-in can't be removed. piko refuses to run a session on an
+account that is signed out rather than run it as another one.
+
+Each added account has a folder of its own under piko's configuration directory
+(`antigravity/accounts/<name>`), where `agy` keeps its sign-in in a file that only you can read rather
+than in the system keyring, which holds one Antigravity account per computer. While a session runs, its
+own folder links to that file; the link goes when `agy` stops.
 
 ## Start a session
 
@@ -31,8 +67,9 @@ among them. A model's thinking levels are its reasoning efforts. Switching betwe
 keeps the conversation, and so does switching to another backend's model and back.
 
 Antigravity models bill no ACTIVATE allocation; they draw on your Google AI plan's quota. In the
-terminal, `/status` names the plan. `/cost` counts the tokens Antigravity reports for each turn. For
-the plan's remaining quota, run `/usage` in `agy`.
+terminal, `/status` names the account and its plan. `/cost` counts the tokens Antigravity reports for
+each turn, and `/usage` shows what is left of the plan's limits. Antigravity limits its Gemini models
+apart from the others it offers.
 
 ## What runs where
 
@@ -117,8 +154,8 @@ subscribers in a list of third-party apps.
 
 ## Troubleshooting
 
-- **Antigravity is not signed in:** run `agy login` on the computer running the session, then try
-  again.
+- **Antigravity is not signed in:** run `agy login` on the computer running the session, or
+  `/antigravity login <name>` for an account you added, then try again.
 - **The Antigravity CLI isn't installed:** install it from
   [antigravity.google/download](https://antigravity.google/download), or put `agy` on the daemon's
   `PATH`. After changing that `PATH`, stop the daemon with `piko daemon stop`; the next `piko` starts
