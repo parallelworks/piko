@@ -15,7 +15,7 @@ reader's language, with its own components.
 
 <!-- x-release-please-start-version -->
 ```bash
-pnpm add @parallelworks/piko@0.15.0 @parallelworks/ui @parallelworks/problem react openapi-fetch swr use-intl
+pnpm add @parallelworks/piko@0.16.0 @parallelworks/ui @parallelworks/problem react openapi-fetch swr use-intl
 ```
 <!-- x-release-please-end -->
 
