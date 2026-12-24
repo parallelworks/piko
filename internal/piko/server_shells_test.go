@@ -209,6 +209,18 @@ func TestIdleSweepKeepsASessionWhileItsCommandRuns(t *testing.T) {
 	}
 }
 
+func TestAKilledCommandThatCannotExitDoesNotHoldItsSession(t *testing.T) {
+	a := NewAgent(AgentConfig{Workspace: t.TempDir()})
+	stuck, _ := fakeBackgroundCommand(a, "cat /dead/mount/file")
+	if a.readyForHandoff() {
+		t.Fatal("a session moved while its command was still running")
+	}
+	a.StopShell(stuck.id)
+	if !a.readyForHandoff() {
+		t.Fatal("a killed command whose process never exits kept its session from moving")
+	}
+}
+
 func TestIdleSweepReleasesASessionWhoseCommandNeverEnds(t *testing.T) {
 	ls, _ := newShellsTestSession(t)
 	s, id := ls.server, ls.currentId()

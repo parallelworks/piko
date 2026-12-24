@@ -535,6 +535,7 @@ func fakeBackgroundCommand(a *Agent, command string) (task *shellTask, exit func
 		task.status, task.exitCode = shellCompleted, code
 		task.mu.Unlock()
 		a.queueShellExit(task)
+		close(task.done)
 	}
 }
 
