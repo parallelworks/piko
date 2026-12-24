@@ -1,0 +1,44 @@
+name: Set up Go
+description: Installs go.mod's Go version and restores canary's Go modules and builds for this OS.
+
+outputs:
+  cache-hit:
+    description: Whether canary has already saved the current cache.
+    value: ${{ steps.cache.outputs.cache-hit }}
+  cache-key:
+    description: The key to save the current cache under. One job per OS saves it, and only on a push to canary.
+    value: ${{ steps.cache.outputs.cache-primary-key }}
+  cache-path:
+    description: The folders to save.
+    value: |
+      ${{ steps.go.outputs.GOCACHE }}
+      ${{ steps.go.outputs.GOMODCACHE }}
+
+runs:
+  using: composite
+  steps:
+    # setup-go's own cache has one key per OS, which the first job to finish saves, whatever it built.
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      id: go
+      env:
+        # Under GOFIPS140, the `go env` that setup-go runs unpacks Go's FIPS module into the module cache, where its
+        # read-only files make the restore fail.
+        GOFIPS140: 'off'
+      with:
+        go-version-file: go.mod
+        cache: false
+    # A saved cache never changes, so a new key every four days keeps it close to the code. Go deletes builds unused
+    # for five days, so an older cache would lose the ones a job needs after its first go command. GitHub deletes
+    # caches unused for seven days, which leaves at most three per OS.
+    - name: Name the current cache
+      id: period
+      shell: bash
+      run: echo "number=$(($(date +%s) / (4 * 24 * 60 * 60)))" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      id: cache
+      with:
+        path: |
+          ${{ steps.go.outputs.GOCACHE }}
+          ${{ steps.go.outputs.GOMODCACHE }}
+        key: go-${{ runner.os }}-${{ steps.go.outputs.go-version }}-${{ steps.period.outputs.number }}
+        restore-keys: go-${{ runner.os }}-${{ steps.go.outputs.go-version }}-
