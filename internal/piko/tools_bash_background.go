@@ -444,9 +444,13 @@ func (r *shellTaskRegistry) List() []*shellTask {
 
 func (r *shellTaskRegistry) Running() int { return len(r.running()) }
 
-// unsettled reports whether a command still runs or has yet to queue its result, which happens after it stops counting as running.
+// unsettled reports whether a command still runs or has yet to queue its result, which happens after it stops counting
+// as running. A killed one queues none, so it doesn't count even while its process, stuck on a dead mount, can't exit.
 func (r *shellTaskRegistry) unsettled() bool {
 	return slices.ContainsFunc(r.List(), func(t *shellTask) bool {
+		if t.stoppedBy() == stoppedByKill {
+			return false
+		}
 		select {
 		case <-t.done:
 			return false
