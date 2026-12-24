@@ -3,6 +3,7 @@ import { act, renderHook } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { IntlProvider } from 'use-intl'
 import agents from '../locales/en/agents.json'
+import agentTranscript from '../locales/en/agentTranscript.json'
 import type { Schemas } from './apiClient'
 import type { PwCodeMachine } from './machine'
 import { NOTHING_POINTED, type PwCodePointedRead } from './pointedReads'
@@ -68,7 +69,11 @@ function peek(
   const read = vi.fn((_: Session) => {})
   const giveUp = vi.fn()
   const wrapper = ({ children }: { children: ReactNode }) => (
-    <IntlProvider locale='en' messages={{ agents }} timeZone='UTC'>
+    <IntlProvider
+      locale='en'
+      messages={{ agents, agentTranscript }}
+      timeZone='UTC'
+    >
       {children}
     </IntlProvider>
   )
@@ -464,13 +469,15 @@ describe('what a peek shows', () => {
       ...(read ? { reads: { [s.id]: read } } : {}),
     })
     does(p => p.toggle(s, 'row'))
-    return { view: now().shown?.view, reads: reads() }
+    const { view, messages } = now().shown ?? {}
+    return { view, messages, reads: reads() }
   }
 
   it('is what the list knows, until the session is read', () => {
     expect(viewOf(a).view).toMatchObject({
       title: 'Session a',
       state: 'idle',
+      live: false,
       updated: '12m',
       machine: 'mac-studio',
       branch: 'fix/export',
@@ -488,6 +495,46 @@ describe('what a peek shows', () => {
       latest: { label: 'Reply', text: 'Opened #12.', code: false },
       note: undefined,
     })
+  })
+
+  it('is the conversation itself, once read', () => {
+    expect(viewOf(a).messages).toBeUndefined()
+    expect(viewOf(a, answered(a, [])).messages).toBeUndefined()
+    expect(viewOf(a, answered(a, EXCHANGE)).messages).toMatchObject([
+      { role: 'user', content: 'Open a PR' },
+      { role: 'assistant', parts: [{ kind: 'text', text: 'Opened **#12**.' }] },
+    ])
+  })
+
+  it('has a conversation to show when its only prompt is an image, or its turn failed before it said anything', () => {
+    const image = { data: 'aGk=', mime: 'image/png' }
+    const only = viewOf(
+      a,
+      answered(a, [
+        { kind: 'user', text: '', images: [image] },
+        { kind: 'error', text: 'Out of budget' },
+      ])
+    )
+    expect(only.view?.prompt).toBeUndefined()
+    expect(only.view?.latest).toBeUndefined()
+    expect(only.view?.note).toBeUndefined()
+    expect(only.messages).toHaveLength(2)
+  })
+
+  it('leaves an approval out of the conversation, where it could not be answered', () => {
+    const approvals = [
+      { id: '1', kind: 'confirm', createdAt: NOW, command: 'git push' },
+    ] as NonNullable<Session['approvals']>
+    const s = session('a', { status: 'awaiting_approval', approvals })
+    const read = answered(s, EXCHANGE)
+    const { view, messages } = viewOf(s, {
+      ...read,
+      detail: read.detail && { ...read.detail, approvals },
+    })
+    expect(view?.live).toBe(true)
+    expect(view?.waiting?.text).toBe('git push')
+    const kinds = messages?.flatMap(m => m.parts ?? []).map(p => p.kind)
+    expect(kinds).toEqual(['text'])
   })
 
   it('is the latest step of one that runs, and when that was read', () => {

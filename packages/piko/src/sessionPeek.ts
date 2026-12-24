@@ -1,3 +1,4 @@
+import type { ChatMessage } from '@parallelworks/ui/ai/headless'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useFormatter } from 'use-intl'
 import { useCompactAgo } from './ago'
@@ -5,16 +6,26 @@ import type { Schemas } from './apiClient'
 import type { PwCodeApi } from './createPwCodeApi'
 import { isMachineDown, type PwCodeMachine } from './machine'
 import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
-import { useResumeClock } from './notices'
+import { sessionImageUrl } from './images'
+import {
+  useCompactionNotice,
+  useGoalNotice,
+  useRecapNotice,
+  useResumeClock,
+  useTranscriptWords,
+} from './notices'
 import { lastExchange, peekCode, peekText } from './peekText'
 import type { PwCodePointedRead } from './pointedReads'
 import { isSession, pathBasename, sessionClock, sessionKey } from './session'
 import type { OpenSessionRef } from './sessionActions'
 import { sessionRowState } from './sessionList'
 import { cachedCopyCurrent } from './sessionsApi'
+import { initialTranscript } from './transcript'
+import { transcriptMessages } from './useConversation'
 import { machineHint, sessionLabel } from './wording'
 
 type Session = Schemas['AgentSession']
+type SessionDetail = Schemas['AgentSessionDetail']
 type Translate = PwCodeTranslator<'agents'>
 
 /** How long the pointer stays on a row before its session is read: a machine
@@ -41,6 +52,8 @@ export interface PwCodePeekLines {
 export interface PwCodeSessionPeekView {
   title: string
   state: string
+  /** Its row carries its mark (`sessionMark`), as the peek then does. */
+  live: boolean
   tone: ReturnType<typeof sessionRowState>['tone']
   /** How long its turn has run or since it last changed, abbreviated. */
   updated: string
@@ -104,6 +117,7 @@ export function sessionPeekView({
   session,
   machine,
   read,
+  messages,
   t,
   compact,
   resumeClock,
@@ -112,12 +126,20 @@ export function sessionPeekView({
   session: Session
   machine: PwCodeMachine | undefined
   read: Pick<PwCodePointedRead, 'detail' | 'error' | 'readAt'>
+  /** The conversation the read holds, undefined while it has none: one can
+   *  hold what neither the last prompt nor reply says, such as an image alone. */
+  messages: readonly ChatMessage[] | undefined
   t: Translate
   compact: (iso: string | undefined) => string
   resumeClock: (at: string) => string
   timeOfDay: (at: number) => string
 }): PwCodeSessionPeekView {
-  const { stateText, tone } = sessionRowState(session, machine, t, resumeClock)
+  const { stateText, tone, live } = sessionRowState(
+    session,
+    machine,
+    t,
+    resumeClock
+  )
   const { error, readAt } = read
   // What an earlier read answered is no longer where the session stands.
   const detail = error ? undefined : read.detail
@@ -133,6 +155,7 @@ export function sessionPeekView({
   return {
     title: sessionLabel(session, t),
     state: stateText,
+    live,
     tone,
     updated: sessionClock(session, compact),
     machine: machine?.name,
@@ -168,11 +191,43 @@ export function sessionPeekView({
     loading: unread ? t('peek.loading') : undefined,
     note: down
       ? machineHint(machine, t)?.text
-      : detail && !prompt && !latest && !waiting
+      : detail && !messages && !waiting
         ? t('peek.empty')
         : undefined,
     error: down ? undefined : error,
   }
+}
+
+/** The conversation as a peek draws it, as far as it was read. What waits on the
+ *  reader is left out: an answer given in a peek would settle nothing on the
+ *  session's page, and `waiting` says what it is. */
+function usePeekMessages(
+  session: Session | undefined,
+  detail: SessionDetail | undefined
+): ChatMessage[] | undefined {
+  const goalNotice = useGoalNotice()
+  const compactionNotice = useCompactionNotice()
+  const recapNotice = useRecapNotice()
+  const words = useTranscriptWords()
+  const { machineId, id } = session ?? {}
+  return useMemo(() => {
+    if (!detail || !machineId || !id) {
+      return undefined
+    }
+    const { all } = transcriptMessages(
+      initialTranscript(
+        { ...detail, approvals: [] },
+        {
+          goalNotice,
+          compactionNotice,
+          recapNotice,
+          words,
+          imageUrl: ref => sessionImageUrl(machineId, id, ref),
+        }
+      )
+    )
+    return all.length ? all : undefined
+  }, [detail, machineId, id, goalNotice, compactionNotice, recapNotice, words])
 }
 
 export interface SessionPeekOptions {
@@ -195,6 +250,9 @@ export interface SessionPeek<R> {
         session: Session
         row: R
         view: PwCodeSessionPeekView
+        /** The conversation itself, for a host that draws it as the session's
+         *  page does; undefined until it is read, and while it has none. */
+        messages: ChatMessage[] | undefined
         /** The reader asked for it with its key or from the menu, rather than
          *  pointing at the row, so a host says it to a screen reader. */
         asked: boolean
@@ -417,6 +475,7 @@ export function useSessionPeek<R>({
     [stopWaiting, giveUp]
   )
 
+  const messages = usePeekMessages(session, error ? undefined : detail)
   const view = useMemo(
     () =>
       session &&
@@ -424,18 +483,30 @@ export function useSessionPeek<R>({
         session,
         machine,
         read: { detail, error, readAt },
+        messages,
         t,
         compact,
         resumeClock,
         timeOfDay: ms => format.dateTime(ms, { timeStyle: 'short' }),
       }),
-    [session, machine, detail, error, readAt, t, compact, resumeClock, format]
+    [
+      session,
+      machine,
+      detail,
+      error,
+      readAt,
+      messages,
+      t,
+      compact,
+      resumeClock,
+      format,
+    ]
   )
 
   return {
     shown:
       at && session && view
-        ? { session, row: at.row, view, asked: at.asked }
+        ? { session, row: at.row, view, messages, asked: at.asked }
         : undefined,
     point: (s, row, towardPeek) => {
       pointerOn.current = sessionKey(s)

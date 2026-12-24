@@ -342,7 +342,8 @@ showing a toast, wording an error. Types are exported beside each.
 - `useSessionPeek`, a look at where a session stands from its row, without
   leaving the one that is open: its title, state, machine and branch at once,
   and its last prompt and reply, or the command or question it waits on
-  (`sessionPeekView`). The host says what the pointer and the keys do
+  (`sessionPeekView`), and the conversation as the session's page draws it
+  (`messages`). The host says what the pointer and the keys do
   (`point`, `leave`, `approach`, `hold`, `press`, `toggle`, `focus`, `blur`,
   `close`) and draws what it shows; the hook decides when the session is read,
   and when the peek opens, moves and closes. A host tells `point` when the
