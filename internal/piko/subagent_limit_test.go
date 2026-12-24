@@ -31,13 +31,13 @@ func TestSubagentLimitCountsTheLastDay(t *testing.T) {
 		a := &Agent{subagentDailyLimit: 2}
 		start := func() error { return a.reserveSubagentSlot(a.currentSubagentEpoch()) }
 		require.NoError(t, start())
-		time.Sleep(10 * time.Hour)
+		time.Sleep(10 * time.Hour) //nolint:forbidigo // synctest's fake clock: part of the day passing is the test
 		require.NoError(t, start())
 		require.ErrorContains(t, start(), "subagent limit reached (2 in 24 hours), so this one did not start; this session can start another in 14h 0m")
 
-		time.Sleep(14*time.Hour - time.Second)
+		time.Sleep(14*time.Hour - time.Second) //nolint:forbidigo // synctest's fake clock: stopping just short of a full day is the test
 		require.Error(t, start(), "the first start still counts until a full day has passed")
-		time.Sleep(time.Second)
+		time.Sleep(time.Second) //nolint:forbidigo // synctest's fake clock: completing the day is the test
 		require.NoError(t, start())
 		require.ErrorContains(t, start(), "another in 10h 0m")
 		require.Equal(t, 2, countedSubagents(a), "a refused start must not count")
@@ -53,9 +53,9 @@ func TestChangingTheSubagentLimitAppliesToARunningSession(t *testing.T) {
 		require.Error(t, start())
 
 		a.SetSubagentDailyLimit(3)
-		time.Sleep(time.Hour)
+		time.Sleep(time.Hour) //nolint:forbidigo // synctest's fake clock: spaces the starts so each stops counting at its own time
 		require.NoError(t, start())
-		time.Sleep(time.Hour)
+		time.Sleep(time.Hour) //nolint:forbidigo // synctest's fake clock: spaces the starts so each stops counting at its own time
 		require.NoError(t, start())
 		require.Error(t, start())
 
