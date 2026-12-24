@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/serverapi"
 )
 
@@ -87,7 +88,7 @@ func (t *SkillTool) ExecuteResult(ctx context.Context, rawArgs json.RawMessage) 
 	if !s.modelInvocable() || isReservedSlashName(args.Name) {
 		return TextResult(fmt.Sprintf("Error: skill %q cannot be invoked by the model", args.Name)), nil
 	}
-	if err := validateCommandTemplateArgs(s.Body, args.Args, s.Arguments); err != nil {
+	if err := skilldef.ValidateTemplateArgs(s.Body, args.Args, s.Arguments); err != nil {
 		return TextResult(fmt.Sprintf("Error: invalid arguments for skill %q: %s", args.Name, err)), nil
 	}
 	s, skillArgs, _ := withCodeReviewDefaults(s, args.Args, t.sessionEffort())

@@ -18,6 +18,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/builtinskills"
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/skillmeta"
 	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/settings"
@@ -628,7 +629,7 @@ func skillBundleTrustHash(dir, expectedSkillHash string) (string, error) {
 // resolveSkillPrompt appends ARGUMENTS: unless the body consumed the whole string, so indexed placeholders never drop the rest.
 func resolveSkillPrompt(s Skill, args string) string {
 	body := s.Body
-	body, fullArgsConsumed := ResolveCommandTemplate(body, args, s.Arguments)
+	body, fullArgsConsumed := skilldef.ResolveTemplate(body, args, s.Arguments)
 	if args != "" && !fullArgsConsumed {
 		body += "\n\nARGUMENTS: " + args
 	}
@@ -637,63 +638,6 @@ func resolveSkillPrompt(s Skill, args string) string {
 		compatibility = "\nCompatibility requirements: " + s.Compatibility
 	}
 	return fmt.Sprintf("<skill_content name=%q source=%q>\nSkill %q loaded from %s. Relative paths in these instructions resolve against that directory; open referenced files on demand with ReadFile, using absolute paths under it.%s\n\n%s\n</skill_content>", s.Name, s.Source, s.Name, strconv.Quote(s.resourceDir()), compatibility, body)
-}
-
-// declaresShellInjections reports whether a body contains dynamic-context
-// placeholder tokens; the same check that triggers rendering, so it can
-// false-positive on prose containing the tokens but never miss a placeholder.
-func declaresShellInjections(body string) bool {
-	return strings.Contains(body, "!`") || strings.Contains(body, "```!")
-}
-
-// mapShellInjections replaces each placeholder with what replace returns for its command.
-func mapShellInjections(body string, replace func(command string) string) string {
-	if !declaresShellInjections(body) {
-		return body
-	}
-	lines := strings.Split(body, "\n")
-	out := make([]string, 0, len(lines))
-	for i := 0; i < len(lines); i++ {
-		if strings.TrimSpace(lines[i]) == "```!" {
-			var cmds []string
-			j := i + 1
-			for ; j < len(lines); j++ {
-				if strings.TrimSpace(lines[j]) == "```" {
-					break
-				}
-				cmds = append(cmds, lines[j])
-			}
-			if j == len(lines) {
-				// No closing fence: keep the block literal instead of executing unfenced prose.
-				out = append(out, lines[i:]...)
-				break
-			}
-			out = append(out, replace(strings.Join(cmds, "\n")))
-			i = j
-			continue
-		}
-		out = append(out, mapInlineInjections(lines[i], replace))
-	}
-	return strings.Join(out, "\n")
-}
-
-// mapInlineInjections replaces every !`command` placeholder on a line; the
-// ! counts only at line start or after whitespace, so KEY=!`cmd` stays literal.
-func mapInlineInjections(line string, replace func(command string) string) string {
-	var b strings.Builder
-	for i := 0; i < len(line); {
-		if line[i] == '!' && i+1 < len(line) && line[i+1] == '`' &&
-			(i == 0 || line[i-1] == ' ' || line[i-1] == '\t') {
-			if end := strings.IndexByte(line[i+2:], '`'); end >= 0 {
-				b.WriteString(replace(line[i+2 : i+2+end]))
-				i += 2 + end + 1
-				continue
-			}
-		}
-		b.WriteByte(line[i])
-		i++
-	}
-	return b.String()
 }
 
 const maxSkillDescriptionLen = skillmeta.MaxDescriptionLen

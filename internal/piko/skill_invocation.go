@@ -10,6 +10,7 @@ import (
 	"github.com/parallelworks/piko/internal/builtinskills"
 	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/skilldef"
 )
 
 // prepareSkillInvocation expands skill with args. invocation is what the user
@@ -74,7 +75,7 @@ func skillActivationFeedback(skill Skill, trusted bool) string {
 		source += " skill"
 	}
 	notice := fmt.Sprintf("⚡ activated skill /%s · %s", skill.Name, source)
-	if !trusted && (len(skill.AllowedTools) > 0 || declaresShellInjections(skill.Body)) {
+	if !trusted && (len(skill.AllowedTools) > 0 || skilldef.DeclaresShell(skill.Body)) {
 		notice += " · shell and grants disabled until trusted (/skills trust " + skill.Name + ")"
 	}
 	return notice
@@ -145,7 +146,7 @@ func newShellInjectionGateForOrigin(engine *permissions.Engine, workspace string
 var builtInSkillCommands = sync.OnceValue(func() map[string]bool {
 	commands := map[string]bool{}
 	for _, content := range builtinskills.Skills() {
-		mapShellInjections(content, func(command string) string {
+		skilldef.MapShell(content, func(command string) string {
 			commands[command] = true
 			return ""
 		})
@@ -170,7 +171,7 @@ func expandSkillInvocation(ctx context.Context, engine *permissions.Engine, work
 // and ```! fenced blocks — with their command output in one left-to-right
 // pass; output is never re-scanned, and gated-off commands become the notice.
 func renderShellInjections(ctx context.Context, workspace, body string, gate shellInjectionGate) string {
-	return mapShellInjections(body, func(command string) string {
+	return skilldef.MapShell(body, func(command string) string {
 		return runShellInjection(ctx, workspace, command, gate)
 	})
 }

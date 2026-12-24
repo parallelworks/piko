@@ -20,6 +20,7 @@ import (
 	"github.com/parallelworks/piko/internal/env"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
@@ -1429,7 +1430,7 @@ func handleSkills(ctx context.Context, agent *Agent, args string) (string, error
 // commandNeedsTrust reports whether a custom command declares anything trust
 // gates: allowed-tools grants or dynamic shell placeholders.
 func commandNeedsTrust(cmd CustomCommand) bool {
-	return len(cmd.AllowedTools) > 0 || declaresShellInjections(cmd.Body)
+	return len(cmd.AllowedTools) > 0 || skilldef.DeclaresShell(cmd.Body)
 }
 
 // skillTrustKind names the implicitly-trusted sources in user-facing text.
@@ -1441,7 +1442,7 @@ func skillTrustKind(source SkillSource) string {
 }
 
 func skillNeedsTrust(skill Skill) bool {
-	return len(skill.AllowedTools) > 0 || declaresShellInjections(skill.Body)
+	return len(skill.AllowedTools) > 0 || skilldef.DeclaresShell(skill.Body)
 }
 
 // SkillsStatus lists the session's skills, then the custom commands whose shell trust gates, for /skills.
@@ -1472,7 +1473,7 @@ func (a *Agent) SkillsStatus() serverapi.SkillsStatus {
 			Reserved:       reserved,
 			ShadowsCommand: shadowsCommand,
 			AllowedTools:   skill.AllowedTools,
-			DynamicShell:   declaresShellInjections(skill.Body),
+			DynamicShell:   skilldef.DeclaresShell(skill.Body),
 			Active:         a.skillRuntime.IsActive(name),
 			Tokens:         int(estimateTextTokens(fmt.Sprintf("- **%s**: %s", name, desc))),
 		}
@@ -1504,7 +1505,7 @@ func (a *Agent) SkillsStatus() serverapi.SkillsStatus {
 			Path:          textutil.SanitizeMetadata(cmd.Path),
 			UserInvocable: true,
 			AllowedTools:  cmd.AllowedTools,
-			DynamicShell:  declaresShellInjections(cmd.Body),
+			DynamicShell:  skilldef.DeclaresShell(cmd.Body),
 			Trust:         serverapi.SkillTrustRequired,
 		}
 		if cmd.Source == SkillSourceUser {
