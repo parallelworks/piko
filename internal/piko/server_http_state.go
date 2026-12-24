@@ -141,9 +141,27 @@ type filesOutput struct {
 type subagentsOutput struct {
 	Body []serverapi.Subagent
 }
-type subagentHistoryInput struct {
+type SubagentPath struct {
 	Id    string `path:"id"`
 	SubId string `path:"subId"`
+}
+type subagentDetailInput struct {
+	SubagentPath
+	// Older set to serverapi.OlderOmit sends the end of the history alone, of about Tail items.
+	Tail  int    `query:"tail" minimum:"1" default:"200"`
+	Older string `query:"older"`
+	// Since and Prefix are the Settled of the read whose history the reader holds: the end then begins no later, and a
+	// history rewritten before there is refused as a page of it is.
+	Since  int    `query:"since" default:"-1"`
+	Prefix string `query:"prefix"`
+}
+type subagentPageInput struct {
+	SubagentPath
+	HistoryPageQuery
+}
+type subagentSearchInput struct {
+	SubagentPath
+	HistorySearchQuery
 }
 type subagentDetailOutput struct {
 	Body serverapi.SubagentDetail
@@ -361,19 +379,48 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 		return &subagentsOutput{Body: ls.subagents()}, nil
 	})
 
-	huma.Get(api, "/v1/sessions/{id}/subagents/{subId}", func(ctx context.Context, input *subagentHistoryInput) (*subagentDetailOutput, error) {
-		ls, err := s.liveOnly(input.Id)
+	huma.Get(api, "/v1/sessions/{id}/subagents/{subId}", func(ctx context.Context, input *subagentDetailInput) (*subagentDetailOutput, error) {
+		read, err := s.subagentRead(input.SubagentPath)
 		if err != nil {
 			return nil, err
 		}
-		detail, ok := ls.subagentDetail(input.SubId)
-		if !ok {
-			return nil, problem.Status(http.StatusNotFound, "no such subagent")
+		if input.Older != serverapi.OlderOmit {
+			withStartLines(read.detail.History, read.child.cwd())
+			return &subagentDetailOutput{Body: read.detail}, nil
 		}
-		return &subagentDetailOutput{Body: detail}, nil
+		end, err := read.end(input)
+		if err != nil {
+			return nil, err
+		}
+		return &subagentDetailOutput{Body: end}, nil
 	})
 
-	huma.Get(api, "/v1/sessions/{id}/subagents/{subId}/history", func(ctx context.Context, input *subagentHistoryInput) (*historyOutput, error) {
+	// The route below answers a terminal with the whole history, so a page of it has one of its own.
+	huma.Get(api, "/v1/sessions/{id}/subagents/{subId}/history/page", func(ctx context.Context, input *subagentPageInput) (*historyPageOutput, error) {
+		read, err := s.subagentRead(input.SubagentPath)
+		if err != nil {
+			return nil, err
+		}
+		page, err := historyPage(read.detail.History, nil, read.child.cwd(), input.HistoryPageQuery, false)
+		if err != nil {
+			return nil, err
+		}
+		return &historyPageOutput{Body: page}, nil
+	})
+
+	huma.Get(api, "/v1/sessions/{id}/subagents/{subId}/search", func(ctx context.Context, input *subagentSearchInput) (*historySearchOutput, error) {
+		read, err := s.subagentRead(input.SubagentPath)
+		if err != nil {
+			return nil, err
+		}
+		found, err := searchHistory(read.detail.History, nil, input.HistorySearchQuery)
+		if err != nil {
+			return nil, err
+		}
+		return &historySearchOutput{Body: found}, nil
+	})
+
+	huma.Get(api, "/v1/sessions/{id}/subagents/{subId}/history", func(ctx context.Context, input *SubagentPath) (*historyOutput, error) {
 		ls, err := s.liveOnly(input.Id)
 		if err != nil {
 			return nil, err
@@ -404,6 +451,44 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 		}
 		return &backgroundOutputOutput{Body: out}, nil
 	})
+}
+
+func (s *appServer) subagentRead(input SubagentPath) (subagentRead, error) {
+	ls, err := s.liveOnly(input.Id)
+	if err != nil {
+		return subagentRead{}, err
+	}
+	read, ok := ls.subagentRead(input.SubId)
+	if !ok {
+		return subagentRead{}, problem.Status(http.StatusNotFound, "no such subagent")
+	}
+	return read, nil
+}
+
+// end is the subagent with the end of its history alone.
+func (r subagentRead) end(input *subagentDetailInput) (serverapi.SubagentDetail, error) {
+	history := r.detail.History
+	// The reply still streaming is recorded anew once it is whole.
+	settled := serverapi.SettledAt(history[:r.recorded])
+	at := min(serverapi.TailStart(history, input.Tail), settled)
+	held := max(input.Since, 0)
+	if held > len(history) {
+		return serverapi.SubagentDetail{}, historyChanged()
+	}
+	if input.Since >= 0 {
+		// More than the end holds may have been added since.
+		at = min(at, held)
+	}
+	prefixes := r.child.historyPrefixes(history, held, at, settled)
+	if input.Since >= 0 && prefixes[0] != input.Prefix {
+		return serverapi.SubagentDetail{}, historyChanged()
+	}
+	end := r.detail
+	end.History = withStartLines(history[at:], r.child.cwd())
+	end.HistoryStart, end.HistoryPrefix = at, prefixes[1]
+	end.Settled = &serverapi.HistoryMark{At: settled, Prefix: prefixes[2]}
+	end.Earlier = serverapi.Earlier(history, at)
+	return end, nil
 }
 
 // patchSettings applies p as the settings route does, answering with the state it leaves.

@@ -104,6 +104,7 @@ export function hostApi({
   ...options
 }: {
   transcriptEndFirst?: boolean
+  subagentEndFirst?: boolean
   paged?: PagedHistory
 } = {}) {
   const state = {

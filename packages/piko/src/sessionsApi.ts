@@ -322,6 +322,12 @@ export interface PwCodeSessionOptions {
    *  host without it, such as React Native's own fetch, reads the session
    *  whole. */
   transcriptEndFirst?: boolean | undefined
+  /** Whether the host reads a subagent's earlier messages as the reader asks
+   *  for them, through what `usePwCodeSubagent` returns as `earlier`. Set, a
+   *  subagent's transcript is read from its end, and while it runs only what is
+   *  recent is read again. A host that leaves it unset reads the subagent
+   *  whole each time. */
+  subagentEndFirst?: boolean | undefined
   /** A fetch that reports how much of a request's body has gone, for an
    *  image's save to report it while it uploads, as a browser's own fetch
    *  cannot. Without it the save says nothing until it ends. */
@@ -412,6 +418,7 @@ export function sessionsApi(
   {
     previewsByRef = false,
     transcriptEndFirst = false,
+    subagentEndFirst = false,
     uploadFetch,
   }: PwCodeSessionOptions,
   { useSessions, useHeldSessions, useWaitingSessionCount }: PwCodeSessions,
@@ -422,26 +429,19 @@ export function sessionsApi(
 
   /** Keeps the session while the hook shows `name`, a read of it, and opens
    *  it. Once the session falls out the read is forgotten, with the history
-   *  read above its end if it is the `transcript`. Built from nothing a render
+   *  read of it or, with `subId`, of its subagent. Built from nothing a render
    *  holds, so what it keeps for then holds nothing of the session. */
-  function useKept(
-    machine: string,
-    id: string,
-    name: string,
-    transcript: boolean
-  ) {
+  function useKept(machine: string, id: string, name: string, subId?: string) {
     const { cache } = useSWRConfig()
     useLayoutEffect(() => {
       const session = `${machine}/${id}`
       const unfollow = kept.follow(session)
       kept.open(session, name, () => {
         cache.delete(name)
-        if (transcript) {
-          transcripts.forget(machine, id)
-        }
+        transcripts.forget(machine, id, subId)
       })
       return unfollow
-    }, [machine, id, name, cache, transcript])
+    }, [machine, id, name, cache, subId])
   }
 
   function detailInit(machine: string, id: string) {
@@ -546,11 +546,22 @@ export function sessionsApi(
   })
   const subagentName = (init: ReturnType<typeof subagentInit>) =>
     unstable_serialize([QUERY_KEY_PREFIX, SUBAGENT_DETAIL, init])
+  /** `opening` starts a visit's reads of it, which later ones add to. */
   const readSubagent = (
     init: ReturnType<typeof subagentInit>,
+    opening: boolean,
     signal?: AbortSignal
-  ) =>
-    readRoute<Schemas['SubagentDetail']>(client, SUBAGENT_DETAIL, init, signal)
+  ) => {
+    const { machine, id, subId } = init.params.path
+    return subagentEndFirst
+      ? transcripts.readSubagent(machine, id, subId, opening, signal)
+      : readRoute<Schemas['SubagentDetail']>(
+          client,
+          SUBAGENT_DETAIL,
+          init,
+          signal
+        )
+  }
   /** By the name of the subagent's key, until a `useSubagentDetail` takes it over. */
   const subagentAhead = readsAhead<Schemas['SubagentDetail']>()
 
@@ -577,22 +588,22 @@ export function sessionsApi(
     const init = subagentInit(machine, id, subId)
     subagentAhead.start(subagentName(init), async signal => {
       const [read, sessionAt] = await Promise.all([
-        readSubagent(init, signal),
+        readSubagent(init, true, signal),
         sessionRead?.then(
           detail => detail.lastSeq,
           () => undefined
         ),
       ])
       return sessionAt !== undefined && read.lastSeq < sessionAt
-        ? readSubagent(init, signal)
+        ? readSubagent(init, false, signal)
         : read
     })
   }
 
-  /** A session's history before the end its transcript was read with, a page
-   *  at a time; read whole, it holds nothing more. */
-  function sessionHistory(machine: string, id: string) {
-    return transcripts.history(machine, id)
+  /** A session's history before the end its transcript was read with, or its
+   *  subagent's, a page at a time; read whole, it holds nothing more. */
+  function sessionHistory(machine: string, id: string, subId?: string) {
+    return transcripts.history(machine, id, subId)
   }
 
   /** `fresh` once this visit has fetched the session: a copy cached by an earlier
@@ -632,7 +643,7 @@ export function sessionsApi(
     )
     const name = useMemo(() => detailName(init), [init])
     const [openingPrompt] = useState(() => openingPrompts.get(name))
-    useKept(machine, id, name, true)
+    useKept(machine, id, name)
     // In the commit that starts its read, so a preload after it never reads again.
     useLayoutEffect(() => {
       inView.set(name, (inView.get(name) ?? 0) + 1)
@@ -843,9 +854,16 @@ export function sessionsApi(
       () => subagentInit(machine, id, subId),
       [machine, id, subId]
     )
+    const opened = useRef<typeof init>(undefined)
     const read = useCallback(
-      (name: string, signal: AbortSignal | undefined) =>
-        subagentAhead.take(name, signal) ?? readSubagent(init, signal),
+      (name: string, signal: AbortSignal | undefined) => {
+        const opening = opened.current !== init
+        opened.current = init
+        return (
+          subagentAhead.take(name, signal) ??
+          readSubagent(init, opening, signal)
+        )
+      },
       [init]
     )
     const { data, error, isValidating, mutate } = useQuery(
@@ -864,7 +882,7 @@ export function sessionsApi(
     const answered = useReadThisVisit(data, isValidating, mutate)
     const refresh = useThrottled(() => mutate(), SUBAGENTS_REFRESH_MS)
     const name = useMemo(() => subagentName(init), [init])
-    useKept(machine, id, name, false)
+    useKept(machine, id, name, subId)
     return {
       data: answered && (readHere || !notLoaded(error)) ? data : undefined,
       error: answered ? error : undefined,

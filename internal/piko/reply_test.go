@@ -393,10 +393,11 @@ func TestASubagentsLineNamesNoReply(t *testing.T) {
 	id := subs[0].ID
 	child := ls.agent.subagentById(id)
 	require.NotNil(t, child)
-	read, ok := ls.subagentDetail(id)
+	read, ok := ls.subagentRead(id)
 	require.True(t, ok)
-	require.NotEmpty(t, read.History)
-	before := read.History[len(read.History)-1].ReplyId
+	history := read.detail.History
+	require.NotEmpty(t, history)
+	before := history[len(history)-1].ReplyId
 	require.NotEmpty(t, before)
 
 	child.queueHookNotices("checked the hooks")

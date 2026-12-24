@@ -285,6 +285,9 @@ type Agent struct {
 	nextReply string
 	// compactedReply is the reply the last automatic compaction cut, which its record is read in.
 	compactedReply string
+	// named keeps the names of the history its readers follow while the conversation is in memory; guarded by namedMu.
+	namedMu sync.Mutex
+	named   *serverapi.GrowingHistory
 	// settledCalls holds the running batch's finished results by call id, which history reads show before the batch appends them.
 	settledCalls map[string]parallelworks.ChatMessage
 	// inFlight is the reply streaming now whose calls may already run, until the reply joins the conversation.
@@ -1330,6 +1333,27 @@ func (a *Agent) hibernate() {
 		a.hibernated = true
 	}
 	a.messagesMu.Unlock()
+	a.namedMu.Lock()
+	a.named = nil
+	a.namedMu.Unlock()
+}
+
+// historyPrefixes is serverapi.HistoryPrefixes of this agent's history. While its conversation is in memory a reader
+// follows it as it grows, and only what it gained since the last read is hashed.
+func (a *Agent) historyPrefixes(history []serverapi.HistoryItem, lengths ...int) []string {
+	a.namedMu.Lock()
+	defer a.namedMu.Unlock()
+	a.messagesMu.Lock()
+	hibernated := a.hibernated
+	a.messagesMu.Unlock()
+	if a.named == nil || hibernated {
+		a.named = &serverapi.GrowingHistory{}
+	}
+	prefixes := a.named.Prefixes(history, lengths...)
+	if hibernated {
+		a.named = nil
+	}
+	return prefixes
 }
 
 func (a *Agent) wake() {

@@ -500,6 +500,14 @@ type HistoryEarlier struct {
 	ImageSeq int `json:"imageSeq,omitempty"`
 	// Prompt is the last prompt before the end, which a reader pins over the end's first items, when the end does not begin with one.
 	Prompt string `json:"prompt,omitempty"`
+	// FromMain reports a message before the end that the main session sent a subagent, so its reader names who sent each.
+	FromMain bool `json:"fromMain,omitempty"`
+}
+
+// HistoryMark is a place in a history, named by the HistoryPrefix of what comes before it.
+type HistoryMark struct {
+	At     int    `json:"at"`
+	Prefix string `json:"prefix"`
 }
 
 // HistoryPage is the page of a session's history before where its reader holds it from.
@@ -2000,7 +2008,14 @@ type Subagent struct {
 // SubagentDetail is a subagent with its conversation, to follow on the session's event feed.
 type SubagentDetail struct {
 	Subagent
-	History          []HistoryItem     `json:"history"`
+	History []HistoryItem `json:"history"`
+	// HistoryStart, HistoryPrefix and Earlier are as SessionDetail's, on the end of a history read without the rest.
+	HistoryStart  int             `json:"historyStart,omitempty"`
+	HistoryPrefix string          `json:"historyPrefix,omitempty"`
+	Earlier       *HistoryEarlier `json:"earlier,omitempty"`
+	// Settled is how far the history only a rewrite changes reaches, on such an end: a reader sends it with its next
+	// read, whose History then begins no later, so what the reader holds before that still stands.
+	Settled          *HistoryMark      `json:"settled,omitempty"`
 	Approvals        []ApprovalRequest `json:"approvals"`
 	WithdrawnNoteIds []string          `json:"withdrawnNoteIds,omitempty"`
 	// LastSeq is the session feed's high-water mark at this read: History and Approvals hold what the feed carried up to it.

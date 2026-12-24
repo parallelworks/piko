@@ -578,31 +578,15 @@ func (s *appServer) registerRoutes(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
-		history := detail.History
-		if input.Before > len(history) {
-			return nil, historyChanged()
-		}
 		byRef := input.Previews == serverapi.PreviewsByRef
-		at := serverapi.PageStart(history, input.Before, input.Limit, serverapi.MaxHistoryPageBytes, func(item *serverapi.HistoryItem) int {
-			return sentSize(item, byRef)
-		})
-		// What can be read after the line standing in for what can't is sent first; the page of
-		// the line alone answers why it can't be read.
-		if unread != nil && at == 0 && input.Before > 1 {
-			at = 1
+		page, err := historyPage(detail.History, unread, detail.Workspace, input.HistoryPageQuery, byRef)
+		if err != nil {
+			return nil, err
 		}
-		prefixes := serverapi.HistoryPrefixes(history, at, input.Before)
-		if prefixes[1] != input.Prefix {
-			return nil, historyChanged()
-		}
-		if unread != nil && at == 0 {
-			return nil, compactedUnread(unread)
-		}
-		page := withStartLines(history[at:input.Before], detail.Workspace)
 		if byRef {
-			s.addPreviewsToRefs(input.Id, page)
+			s.addPreviewsToRefs(input.Id, page.Items)
 		}
-		return &historyPageOutput{Body: serverapi.HistoryPage{Items: page, Start: at, Prefix: prefixes[0], Prompt: serverapi.PromptBefore(history, at)}}, nil
+		return &historyPageOutput{Body: page}, nil
 	})
 
 	// A search tells a reader of part of a transcript where in the rest it matched.
@@ -611,16 +595,11 @@ func (s *appServer) registerRoutes(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
-		history := detail.History
-		if input.Before > len(history) || serverapi.HistoryPrefix(history[:input.Before]) != input.Prefix {
-			return nil, historyChanged()
+		found, err := searchHistory(detail.History, unread, input.HistorySearchQuery)
+		if err != nil {
+			return nil, err
 		}
-		matches, truncated := serverapi.SearchHistory(history, input.Q, serverapi.MaxSearchMatches)
-		if matches == nil {
-			matches = []int{}
-		}
-		// What can't be read is older than every match, and may hold more.
-		return &historySearchOutput{Body: serverapi.HistorySearch{Matches: matches, Truncated: truncated || unread != nil}}, nil
+		return &historySearchOutput{Body: found}, nil
 	})
 
 	// The remote gate covers this as it covers the transcript it is part of.
@@ -1083,12 +1062,17 @@ type transcriptInput struct {
 	IfNoneMatch string `header:"If-None-Match"`
 }
 
+// HistoryPageQuery is exported for the inputs that embed it: huma passes over the fields of an unexported struct.
+type HistoryPageQuery struct {
+	// Before is where the reader holds the history from, and Prefix the serverapi.HistoryPrefix of what came before it.
+	Before int    `query:"before" minimum:"1" required:"true"`
+	Prefix string `query:"prefix" required:"true"`
+	Limit  int    `query:"limit" minimum:"1" maximum:"400" default:"400"`
+}
+
 type historyPageInput struct {
 	Id string `path:"id"`
-	// Before is where the reader holds the history from, and Prefix the serverapi.HistoryPrefix of what came before it.
-	Before   int    `query:"before" minimum:"1" required:"true"`
-	Prefix   string `query:"prefix" required:"true"`
-	Limit    int    `query:"limit" minimum:"1" maximum:"400" default:"400"`
+	HistoryPageQuery
 	Previews string `query:"previews"`
 }
 
@@ -1096,11 +1080,15 @@ type historyPageOutput struct {
 	Body serverapi.HistoryPage
 }
 
-type historySearchInput struct {
-	Id     string `path:"id"`
+type HistorySearchQuery struct {
 	Q      string `query:"q" minLength:"1" maxLength:"1000" required:"true"`
 	Before int    `query:"before" minimum:"0" required:"true"`
 	Prefix string `query:"prefix" required:"true"`
+}
+
+type historySearchInput struct {
+	Id string `path:"id"`
+	HistorySearchQuery
 }
 
 type historySearchOutput struct {
@@ -1168,6 +1156,44 @@ func writeEnd(w io.Writer, end *serverapi.SessionDetail) {
 		return
 	}
 	_ = transcript.End()
+}
+
+// historyPage is the page of history its reader asked for. unread is why what compaction took out of it, which the line
+// it begins with stands in for, can't be read.
+func historyPage(history []serverapi.HistoryItem, unread error, workspace string, query HistoryPageQuery, previewsByRef bool) (serverapi.HistoryPage, error) {
+	if query.Before > len(history) {
+		return serverapi.HistoryPage{}, historyChanged()
+	}
+	at := serverapi.PageStart(history, query.Before, query.Limit, serverapi.MaxHistoryPageBytes, func(item *serverapi.HistoryItem) int {
+		return sentSize(item, previewsByRef)
+	})
+	// What can be read after the line standing in for what can't is sent first; the page of
+	// the line alone answers why it can't be read.
+	if unread != nil && at == 0 && query.Before > 1 {
+		at = 1
+	}
+	prefixes := serverapi.HistoryPrefixes(history, at, query.Before)
+	if prefixes[1] != query.Prefix {
+		return serverapi.HistoryPage{}, historyChanged()
+	}
+	if unread != nil && at == 0 {
+		return serverapi.HistoryPage{}, compactedUnread(unread)
+	}
+	page := withStartLines(history[at:query.Before], workspace)
+	return serverapi.HistoryPage{Items: page, Start: at, Prefix: prefixes[0], Prompt: serverapi.PromptBefore(history, at)}, nil
+}
+
+// searchHistory is where in history its reader's text is. unread is as historyPage's.
+func searchHistory(history []serverapi.HistoryItem, unread error, query HistorySearchQuery) (serverapi.HistorySearch, error) {
+	if query.Before > len(history) || serverapi.HistoryPrefix(history[:query.Before]) != query.Prefix {
+		return serverapi.HistorySearch{}, historyChanged()
+	}
+	matches, truncated := serverapi.SearchHistory(history, query.Q, serverapi.MaxSearchMatches)
+	if matches == nil {
+		matches = []int{}
+	}
+	// What can't be read is older than every match, and may hold more.
+	return serverapi.HistorySearch{Matches: matches, Truncated: truncated || unread != nil}, nil
 }
 
 // sentSize is about how many bytes an item takes in an answer.

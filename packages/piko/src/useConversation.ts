@@ -43,8 +43,7 @@ import {
   type TranscriptState,
 } from './transcript'
 import type { PwCodeImageRef, PwCodeSessionState } from './types'
-import { typedPrompts } from './useComposer'
-import { useEarlierHistory } from './useEarlierHistory'
+import { useEarlierHistory, useTypedPrompts } from './useEarlierHistory'
 import {
   type PwCodeOpeningPrompt,
   type PwCodeSteerResult,
@@ -756,16 +755,7 @@ export function usePwCodeConversation({
   )
   const replyStore = useEarlyReply(streamingStore, early?.streaming ?? null)
   const earlier = useEarlierHistory({ history, transcript, latest, detail })
-  // What pages above the end hold, the end's own word on what came before it already says.
-  const typed = useMemo(
-    () => [
-      ...(detail?.earlier?.prompts ?? []),
-      ...typedPrompts(
-        (transcript?.messages ?? []).slice(transcript?.paged ?? 0)
-      ),
-    ],
-    [detail?.earlier?.prompts, transcript?.messages, transcript?.paged]
-  )
+  const typed = useTypedPrompts(detail, transcript)
 
   return {
     /** The session as the listing has it, or as its fetch does until then. */
