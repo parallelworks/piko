@@ -63,6 +63,26 @@ func TestSaveTrustedFingerprintFile(t *testing.T) {
 	}
 }
 
+func TestSaveTrustedFingerprintOverANullFile(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	path, err := TrustPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"workspaces":null}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveTrustedFingerprint("/ws", "one"); err != nil {
+		t.Fatal(err)
+	}
+	if got := TrustedFingerprint("/ws"); got != "one" {
+		t.Errorf("trusted fingerprint = %q, want one", got)
+	}
+}
+
 func TestGateProjectFailsClosed(t *testing.T) {
 	user := Layer{Source: "user.json", UserLevel: true, Hooks: map[string][]json.RawMessage{"Stop": rawGroups(t, `{"hooks":[{"command":"user.sh"}]}`)}}
 	project := func(group string) []Layer {
@@ -82,6 +102,7 @@ func TestGateProjectFailsClosed(t *testing.T) {
 		{"no file", "", valid, true},
 		{"malformed file", trusted[:len(trusted)-1], valid, true},
 		{"no workspaces", `{"workspaces":null}`, valid, true},
+		{"changed config", `{"workspaces":{"/ws":"` + ProjectFingerprint(project(`{"hooks":[{"command":"other.sh"}]}`)) + `"}}`, valid, true},
 		{"unmarshalable config", `{"workspaces":{"/ws":"unmarshalable","/launch":"unmarshalable"}}`, unmarshalable, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
