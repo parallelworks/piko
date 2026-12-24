@@ -288,14 +288,13 @@ export interface PwCodeStreamEvent {
   at?: string
 }
 
-export interface PwCodeSessionDetail {
-  status: PwCodeSessionStatus
+/** A conversation's history, or only the end of it. */
+interface PwCodeHistoryEnd {
   history?: PwCodeHistoryItem[] | null
-  /** Where history begins in the session's whole history, when it is only the end of it. */
+  /** Where history begins in the conversation's whole history, when it is only the end of it. */
   historyStart?: number
   /** The name of the history before historyStart, for reading the pages before it. */
   historyPrefix?: string
-  historyRevision?: string
   /** What the history before historyStart holds that a reader of the end shows. */
   earlier?:
     | {
@@ -303,8 +302,15 @@ export interface PwCodeSessionDetail {
         prompt?: string
         prompts?: string[] | null
         imageSeq?: number
+        /** In a subagent's history, a message there is one the main session sent. */
+        fromMain?: boolean
       }
     | undefined
+}
+
+export interface PwCodeSessionDetail extends PwCodeHistoryEnd {
+  status: PwCodeSessionStatus
+  historyRevision?: string
   approvals?: PwCodeApprovalRequest[] | null
   lastSeq?: number
   /** The reply the feed named last as of lastSeq; a frame after it that names none is drawn in that reply. */
@@ -343,12 +349,11 @@ export interface PwCodePendingMessage {
 }
 
 /** A subagent's transcript, read at lastSeq of its session's feed. */
-export interface PwCodeSubagentDetail {
+export interface PwCodeSubagentDetail extends PwCodeHistoryEnd {
   id: string
   status: 'running' | 'done' | 'failed' | 'stopped'
   /** When its latest run began: the task it was given, or a turn someone prompted on it. */
   startedAt?: string
-  history?: PwCodeHistoryItem[] | null
   withdrawnNoteIds?: string[] | null
   /** The approvals it is waiting on. */
   approvals?: PwCodeApprovalRequest[] | null

@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"hash"
 	"slices"
 	"strconv"
 	"strings"
@@ -51,12 +52,7 @@ func HistoryPrefixes(history []HistoryItem, lengths ...int) []string {
 	at := 0
 	for _, n := range lengths {
 		for ; at < n; at++ {
-			item := &history[at]
-			for _, field := range [...]string{item.Kind, item.Text, item.ToolName, item.ToolArgs, item.CallId, item.TurnId} {
-				buf = binary.AppendUvarint(buf, uint64(len(field)))
-				buf = append(buf, field...)
-			}
-			buf = append(buf, boolByte(item.FromMain))
+			buf = lastingOf(&history[at]).appendTo(buf)
 			if len(buf) >= flushAt {
 				hash.Write(buf)
 				buf = buf[:0]
@@ -64,7 +60,67 @@ func HistoryPrefixes(history []HistoryItem, lengths ...int) []string {
 		}
 		hash.Write(buf)
 		buf = buf[:0]
-		prefixes = append(prefixes, base64.RawURLEncoding.EncodeToString(hash.Sum(nil)[:12]))
+		prefixes = append(prefixes, prefixName(hash))
+	}
+	return prefixes
+}
+
+func prefixName(h hash.Hash) string {
+	return base64.RawURLEncoding.EncodeToString(h.Sum(nil)[:12])
+}
+
+// lasting is what of an item only a rewrite of the history changes.
+type lasting struct {
+	kind, text, toolName, toolArgs, callId, turnId string
+	fromMain                                       bool
+}
+
+func lastingOf(item *HistoryItem) lasting {
+	return lasting{kind: item.Kind, text: item.Text, toolName: item.ToolName, toolArgs: item.ToolArgs, callId: item.CallId, turnId: item.TurnId, fromMain: item.FromMain}
+}
+
+func (l lasting) appendTo(buf []byte) []byte {
+	for _, field := range [...]string{l.kind, l.text, l.toolName, l.toolArgs, l.callId, l.turnId} {
+		buf = binary.AppendUvarint(buf, uint64(len(field)))
+		buf = append(buf, field...)
+	}
+	return append(buf, boolByte(l.fromMain))
+}
+
+// GrowingHistory is HistoryPrefixes for a history asked about again and again as it grows, such as a running
+// subagent's: it hashes only what is new. Comparing what it hashed before with what it is given costs little, as a
+// conversation read twice gives the same strings. It is not safe for concurrent use.
+type GrowingHistory struct {
+	hash   hash.Hash
+	hashed []lasting
+	// names[n] is the prefix of the first n of hashed.
+	names []string
+	buf   []byte
+}
+
+// Prefixes is HistoryPrefixes(history, lengths...), lengths in any order.
+func (g *GrowingHistory) Prefixes(history []HistoryItem, lengths ...int) []string {
+	upTo := slices.Max(lengths)
+	for i := range min(upTo, len(g.hashed)) {
+		if g.hashed[i] != lastingOf(&history[i]) {
+			*g = GrowingHistory{}
+			break
+		}
+	}
+	if g.hash == nil {
+		g.hash = sha256.New()
+		g.names = append(g.names, prefixName(g.hash))
+	}
+	for i := len(g.hashed); i < upTo; i++ {
+		item := lastingOf(&history[i])
+		g.buf = item.appendTo(g.buf[:0])
+		g.hash.Write(g.buf)
+		g.hashed = append(g.hashed, item)
+		g.names = append(g.names, prefixName(g.hash))
+	}
+	prefixes := make([]string, len(lengths))
+	for i, n := range lengths {
+		prefixes[i] = g.names[n]
 	}
 	return prefixes
 }
@@ -85,6 +141,23 @@ func TailFrom(history []HistoryItem, n, since int) int {
 		return at
 	}
 	return since
+}
+
+// SettledAt is how far history stands as it is: what a running turn adds or changes goes after it. It is the last clean
+// start, as TailStart finds them, and no later than any call with no result yet, however long ago it was made: TailStart
+// counts results rather than matching them to their calls, so one whose call is gone would pass for it.
+func SettledAt(history []HistoryItem) int {
+	at := TailStart(history, 1)
+	answered := map[string]bool{}
+	for i, item := range slices.Backward(history) {
+		switch {
+		case item.Kind == "tool_result":
+			answered[item.CallId] = true
+		case item.Kind == "tool_call" && item.CallId != "" && !answered[item.CallId]:
+			at = min(at, i)
+		}
+	}
+	return at
 }
 
 // startsCleanly is TailStart's clean start: every call before at has its result.
@@ -131,6 +204,7 @@ func Earlier(history []HistoryItem, at int) *HistoryEarlier {
 		Prompts:  recentPrompts(history[:at]),
 		ImageSeq: imageSeq(history[:at]),
 		Prompt:   PromptBefore(history, at),
+		FromMain: slices.ContainsFunc(history[:at], func(item HistoryItem) bool { return item.FromMain }),
 	}
 	if !slices.ContainsFunc(history[at:], holdsTodos) {
 		for _, item := range slices.Backward(history[:at]) {

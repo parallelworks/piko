@@ -104,6 +104,7 @@ export function hostApi({
   ...options
 }: {
   transcriptEndFirst?: boolean
+  subagentEndFirst?: boolean
   paged?: PagedHistory
 } = {}) {
   const state = {
@@ -374,7 +375,7 @@ export function openSubagent(
     shown = false
     hook.rerender()
   }
-  return { hook, leave, ...callbacks }
+  return { hook, leave, wrapper: Provided, ...callbacks }
 }
 
 /** Waits for the session's transcript, then opens its feed. */

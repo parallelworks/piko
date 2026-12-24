@@ -3264,12 +3264,21 @@ func (ls *liveSession) describeSubagents(subs []serverapi.Subagent) []serverapi.
 	return subs
 }
 
-// subagentDetail pairs a subagent's conversation with the feed cursor it was read at, as sessionDetailWith does the
+// subagentRead is a subagent's detail with its whole history, no edit numbered by its start line: a reader of part of
+// the history numbers those in that part alone.
+type subagentRead struct {
+	detail serverapi.SubagentDetail
+	child  *Agent
+	// recorded is how much of the history the conversation holds; a reply still streaming follows it.
+	recorded int
+}
+
+// subagentRead pairs a subagent's conversation with the feed cursor it was read at, as sessionDetailWith does the
 // session's; ok is false when the session has no such subagent.
-func (ls *liveSession) subagentDetail(subId string) (serverapi.SubagentDetail, bool) {
+func (ls *liveSession) subagentRead(subId string) (subagentRead, bool) {
 	child := ls.agent.subagentById(subId)
 	if child == nil {
-		return serverapi.SubagentDetail{}, false
+		return subagentRead{}, false
 	}
 	// The cursor is sampled before everything read after it: what lands in between replays past the cursor as a
 	// duplicate rather than vanishing from both. The approvals and the streaming reply are read with it.
@@ -3285,14 +3294,14 @@ func (ls *liveSession) subagentDetail(subId string) (serverapi.SubagentDetail, b
 	subs := ls.describeSubagents(ls.agent.subagentList(true))
 	i := slices.IndexFunc(subs, func(sub serverapi.Subagent) bool { return sub.ID == subId })
 	if i < 0 {
-		return serverapi.SubagentDetail{}, false
+		return subagentRead{}, false
 	}
 	detail.Subagent = subs[i]
 	detail.AwaitingApproval = len(detail.Approvals) > 0
 	live, replies := child.historyAfter(0)
 	// A reader names the turn a subagent runs by the subagent's own id.
-	detail.History = withStartLines(wireHistory(reply.withStreamedReply(live, replies, time.Now(), subId)), child.cwd())
-	return detail, true
+	detail.History = wireHistory(reply.withStreamedReply(live, replies, time.Now(), subId))
+	return subagentRead{detail: detail, child: child, recorded: len(live)}, true
 }
 
 // emit appends to the replay buffer and fans out to watchers, never blocking

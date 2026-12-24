@@ -30,6 +30,7 @@ import { canTakeBack, usePwCodeTranscript } from './useTranscript'
 import { modelLabel, unlistedModelName } from './models'
 import { type Resending, sendOnce } from './sendOnce'
 import { sessionDraftKey, workingActivity } from './sessionScreen'
+import { useEarlierHistory, useTypedPrompts } from './useEarlierHistory'
 import { pasteRefs } from './sessionsApi'
 import type { PwCodeImageRef, PwCodeSubagentUsage } from './types'
 import {
@@ -204,6 +205,10 @@ export function usePwCodeSubagent({
     () => api.sessionHistory(machine, sessionId),
     [api, machine, sessionId]
   )
+  const history = useMemo(
+    () => api.sessionHistory(machine, sessionId, subId),
+    [api, machine, sessionId, subId]
+  )
   const onReturned = useCallback(
     (reason: PwCodeReturnReason) =>
       setNotice(returnReason(reason, describeError, t)),
@@ -237,6 +242,7 @@ export function usePwCodeSubagent({
     dropShownHandedBack,
   } = usePwCodeTranscript({
     subagent: subId,
+    history,
     session,
     onReturned,
     detail,
@@ -292,6 +298,8 @@ export function usePwCodeSubagent({
   }, [backWithImages, takeBackPending])
 
   const messages = transcriptMessages(transcript)
+  const earlier = useEarlierHistory({ history, transcript, latest, detail })
+  const typed = useTypedPrompts(detail, transcript)
   const { statuses: unsentStatuses, uploading } = useUnsentMessages({
     unsent,
     queued: messages.queued,
@@ -490,7 +498,13 @@ export function usePwCodeSubagent({
     handedBackShown,
     /** Lets go of what failed turns gave back, which stays in the transcript and in the composer's history. */
     dropShownHandedBack,
-    showAuthor: messages.all.some(m => m.author),
+    showAuthor: !!detail?.earlier?.fromMain || messages.all.some(m => m.author),
+    /** The history before the messages held, read as the reader asks for it. */
+    earlier,
+    /** Every prompt typed to the subagent, oldest first, for the composer to recall. */
+    typed,
+    /** The highest image number the history before the messages held names. */
+    imageSeq: detail?.earlier?.imageSeq,
     /** The subagent has yet to load for the first time. */
     loading: !data && !error,
     /** Shown in place of a transcript that never loaded: why, or undefined
