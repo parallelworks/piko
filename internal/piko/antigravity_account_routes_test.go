@@ -320,9 +320,10 @@ func TestAUsageReadUnderWayDoesNotBringARemovedAntigravityAccountBack(t *testing
 	gate := holdUsageRead(t, rig)
 	rig.call("owner", http.MethodDelete, "/v1/antigravity/accounts/work", "", http.StatusNoContent)
 	require.NoError(t, os.WriteFile(gate, nil, 0o600))
-	require.Never(t, func() bool {
-		return slices.ContainsFunc(rig.accounts("", "?namesOnly=true"), func(a serverapi.AntigravityAccount) bool { return a.Name == "work" })
-	}, 300*time.Millisecond, 20*time.Millisecond, "the read saved the removed account's login")
+	// On this goroutine, as require.Never can leave a request running past the test, whose fake agy is gone by then.
+	for deadline := time.Now().Add(300 * time.Millisecond); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		require.False(t, slices.ContainsFunc(rig.accounts("", "?namesOnly=true"), func(a serverapi.AntigravityAccount) bool { return a.Name == "work" }), "the read saved the removed account's login")
+	}
 }
 
 func TestNoUsageIsReadOfAnAntigravityAccountWhileItSignsIn(t *testing.T) {
