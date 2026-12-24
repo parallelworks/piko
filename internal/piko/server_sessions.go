@@ -509,7 +509,7 @@ func (t forkTranscript) branchSubagents() map[string]bool {
 }
 
 func delegatedSubagentID(text string) string {
-	for _, prefix := range []string{backgroundStartedPrefix + " ", "The user sent a message while subagent ", "[Background subagent ", "[Message from subagent "} {
+	for _, prefix := range []string{backgroundStartedPrefix + " ", backgroundMovedPrefix + " ", "[Background subagent ", "[Message from subagent "} {
 		if rest, ok := strings.CutPrefix(text, prefix); ok {
 			id, _, _ := strings.Cut(rest, " ")
 			if _, ok := parseSubagentSeq(id); ok {

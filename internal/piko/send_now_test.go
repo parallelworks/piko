@@ -502,11 +502,11 @@ func TestMovedSubagentReportsLikeABackgroundTask(t *testing.T) {
 	}
 }
 
-// A moved task, spawn or follow-up, announces itself as its foreground start did: typed, with its prompt.
+// A moved task, spawn or follow-up, announces itself as its foreground start did: typed, with its prompt and its call.
 func TestMovedSubagentStartsWithItsTypeAndPrompt(t *testing.T) {
 	for _, req := range []SubagentRequest{
-		{ID: "task-1", Description: "scan", Prompt: "scan the callers", Type: "scout"},
-		{ID: "task-1", Prompt: "now the tests", Resume: true},
+		{ID: "task-1", Description: "scan", Prompt: "scan the callers", Type: "scout", callID: "call-1"},
+		{ID: "task-1", Prompt: "now the tests", Resume: true, callID: "call-1"},
 	} {
 		t.Run(req.Prompt, func(t *testing.T) {
 			setTestHome(t)
@@ -541,8 +541,8 @@ func TestMovedSubagentStartsWithItsTypeAndPrompt(t *testing.T) {
 			if len(starts) != 1 {
 				t.Fatalf("%d starts, want the move's one", len(starts))
 			}
-			if start := <-starts; start.AgentType != "scout" || start.Args != req.Prompt || !start.Background {
-				t.Errorf("start = %+v, want it typed scout, carrying its prompt, in the background", start)
+			if start := <-starts; start.AgentType != "scout" || start.Args != req.Prompt || start.CallID != "call-1" || !start.Background {
+				t.Errorf("start = %+v, want it typed scout, carrying its prompt and its call, in the background", start)
 			}
 		})
 	}

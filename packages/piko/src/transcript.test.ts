@@ -4895,6 +4895,238 @@ describe('terminal parity', () => {
     ).toHaveLength(1)
   })
 
+  describe('a subagent already running when the session is opened', () => {
+    const opened = (rest: Partial<PwCodeHistoryItem> = {}) =>
+      initialTranscript({
+        status: 'running',
+        turnId: 't1',
+        lastSeq: 10,
+        history: [
+          item('user', { text: 'review it', replyId: 'm1', messageId: 'm1' }),
+          item('tool_call', {
+            toolName: 'Task',
+            toolArgs: '{"description":"Re-review"}',
+            callId: 'call-1',
+            replyId: 'm1',
+          }),
+          ...(rest.text
+            ? [item('tool_result', { callId: 'call-1', ...rest })]
+            : []),
+        ],
+      })
+    const cards = (state: TranscriptState) =>
+      [...state.messages, ...(state.streaming ? [state.streaming] : [])]
+        .flatMap(m => m.parts ?? [])
+        .filter(p => p.kind === 'subagent')
+    const moved = ev(11, 'subagent_start', {
+      id: 'task-1',
+      callId: 'call-1',
+      name: 'Re-review',
+      background: true,
+      turnId: 't1',
+    })
+
+    it('keeps its one card when Send now moves it to the background', () => {
+      expect(cards(run([moved], opened()))).toMatchObject([
+        { id: 'task-1', description: 'Re-review', status: 'running' },
+      ])
+    })
+
+    it('keeps its one card when the move names a later reply', () => {
+      const state = run([{ ...moved, replyId: 'm2' }], opened())
+      expect(cards(state)).toMatchObject([{ id: 'task-1', status: 'running' }])
+    })
+
+    it('ends on that card after the turn it was moved in has ended', () => {
+      const waiting = run([moved, ev(12, 'done', { turnId: 't1' })], opened())
+      expect(cards(waiting)).toMatchObject([{ status: 'running' }])
+      const ended = run(
+        [
+          ev(13, 'subagent_end', {
+            id: 'task-1',
+            callId: 'call-1',
+            result: '3 tool uses',
+          }),
+        ],
+        waiting
+      )
+      expect(cards(ended)).toMatchObject([
+        { status: 'done', summary: '3 tool uses' },
+      ])
+    })
+
+    it('shows its steps and its end when it is never moved', () => {
+      const state = run(
+        [
+          ev(11, 'subagent_action', {
+            id: 'task-1',
+            callId: 'call-1',
+            content: 'ReadFile',
+            turnId: 't1',
+          }),
+          ev(12, 'subagent_end', {
+            id: 'task-1',
+            callId: 'call-1',
+            result: '1 tool use',
+            turnId: 't1',
+          }),
+          ev(13, 'done', { turnId: 't1' }),
+        ],
+        opened()
+      )
+      expect(cards(state)).toMatchObject([
+        { status: 'done', actions: ['ReadFile'], summary: '1 tool use' },
+      ])
+    })
+
+    it.each([
+      ['launch', 'Started background subagent task-1 (Re-review).'],
+      [
+        'move',
+        'The user sent a message while subagent task-1 (Re-review) ran, so it moved to the background and keeps working.',
+      ],
+    ])(
+      'stays listed once when its start arrives after the result of its %s',
+      (_, text) => {
+        const state = run([moved], opened({ text }))
+        expect(cards(state)).toMatchObject([
+          { description: 'Re-review', background: true },
+        ])
+      }
+    )
+
+    it('gives a follow-up from a later call its own line after the launch', () => {
+      const state = run(
+        [{ ...moved, callId: 'call-2', name: 'Check the tests too' }],
+        opened({ text: 'Started background subagent task-1 (Re-review).' })
+      )
+      expect(cards(state)).toMatchObject([
+        { description: 'Re-review', background: true },
+        { id: 'task-1', description: 'Check the tests too', background: true },
+      ])
+    })
+
+    it('keeps its one card when the reply it was drawn in is no longer streaming', () => {
+      const { streaming, ...rest } = opened()
+      const state = run([{ ...moved, replyId: 'm2' }], {
+        ...rest,
+        messages: [...rest.messages, ...(streaming ? [streaming] : [])],
+        streaming: null,
+      })
+      expect(cards(state)).toMatchObject([{ id: 'task-1', status: 'running' }])
+    })
+
+    it('keeps its card from a background subagent whose call had the same id', () => {
+      const state = run(
+        [
+          ev(11, 'subagent_action', {
+            id: 'task-1',
+            callId: 'call_0',
+            content: 'ReadFile',
+          }),
+          ev(12, 'subagent_start', {
+            id: 'task-2',
+            callId: 'call_0',
+            name: 'Sweep',
+            background: true,
+            turnId: 't1',
+          }),
+        ],
+        initialTranscript({
+          status: 'running',
+          turnId: 't1',
+          lastSeq: 10,
+          history: [
+            item('tool_call', {
+              toolName: 'Task',
+              toolArgs: '{"description":"Audit"}',
+              callId: 'call_0',
+            }),
+            item('tool_result', {
+              callId: 'call_0',
+              text: 'Started background subagent task-1 (Audit).',
+            }),
+            item('tool_call', {
+              toolName: 'Task',
+              toolArgs: '{"description":"Sweep"}',
+              callId: 'call_0',
+            }),
+          ],
+        })
+      )
+      expect(cards(state)).toMatchObject([
+        { description: 'Audit', background: true },
+        { id: 'task-2', description: 'Sweep', status: 'running' },
+      ])
+      expect(cards(state)).toHaveLength(2)
+    })
+
+    it('leaves a call that already has its result alone', () => {
+      const state = run(
+        [{ ...moved, id: 'task-2' }],
+        opened({ text: 'All clear.' })
+      )
+      expect(cards(state)).toMatchObject([
+        { status: 'done', summary: 'All clear.' },
+        { id: 'task-2', background: true },
+      ])
+    })
+  })
+
+  it('draws a new subagent apart from an earlier launch whose call had the same id', () => {
+    const launch = (n: number) => [
+      item('tool_call', {
+        toolName: 'Task',
+        toolArgs: `{"description":"Audit ${n}"}`,
+        callId: 'call_0',
+      }),
+      item('tool_result', {
+        callId: 'call_0',
+        text: `Started background subagent task-${n} (Audit ${n}).`,
+      }),
+    ]
+    const state = run(
+      [
+        ev(11, 'subagent_start', {
+          id: 'task-3',
+          callId: 'call_0',
+          name: 'Sweep',
+          turnId: 't1',
+        }),
+      ],
+      initialTranscript({
+        status: 'running',
+        turnId: 't1',
+        lastSeq: 10,
+        history: [...launch(1), ...launch(2)],
+      })
+    )
+    const cards = (state.streaming?.parts ?? []).filter(
+      p => p.kind === 'subagent'
+    )
+    expect(cards.map(p => p.description)).toEqual([
+      'Audit 1',
+      'Audit 2',
+      'Sweep',
+    ])
+    expect(new Set(cards.map(p => p.id)).size).toBe(3)
+  })
+
+  it('keeps a subagent Send now moved running past the end of its turn', () => {
+    const start = { id: 'task-8', name: 'Audit', turnId: 't1' }
+    const state = run([
+      ev(11, 'turn_start', { turnId: 't1' }),
+      ev(12, 'subagent_start', start),
+      ev(13, 'subagent_start', { ...start, background: true }),
+      ev(14, 'done', { turnId: 't1' }),
+    ])
+    const [card] = state.messages
+      .flatMap(m => m.parts ?? [])
+      .filter(p => p.kind === 'subagent')
+    expect(card).toMatchObject({ status: 'running' })
+    expect(card).not.toHaveProperty('interrupted')
+  })
+
   it('keeps a subagent no turn started running through the next turn, until its own end', () => {
     const card = (state: TranscriptState) =>
       [...state.messages, ...(state.streaming ? [state.streaming] : [])]
@@ -5406,15 +5638,19 @@ describe('what the transcript UI draws', () => {
     })
   })
 
-  it('replays a background launch as a launch, not as a finished child', () => {
+  it.each([
+    ['background launch', 'Started background subagent task-1 (Audit).'],
+    [
+      'subagent Send now moved to the background',
+      'The user sent a message while subagent task-1 (Audit) ran, so it moved to the background and keeps working.',
+    ],
+  ])('replays a %s as a launch, not as a finished child', (_, text) => {
     const [replayed] = historyToMessages([
       item('tool_call', {
         toolName: 'Task',
         toolArgs: '{"description":"Audit"}',
       }),
-      item('tool_result', {
-        text: 'Started background subagent task-1 (Audit).',
-      }),
+      item('tool_result', { text }),
     ])
     const part = replayed?.parts?.[0]
     expect(part).toMatchObject({

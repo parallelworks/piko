@@ -814,20 +814,15 @@ function reduceHistory(
         const id = `h-${index}`
         if (name === 'Task') {
           const { description, agentType } = taskCallFromArgs(args)
-          cards.set(
+          const card: DrawnSubagent = {
+            kind: 'subagent',
             id,
-            append(
-              {
-                kind: 'subagent',
-                id,
-                status: 'running',
-                description,
-                ...(agentType ? { agentType } : {}),
-              },
-              index,
-              replyId
-            )
-          )
+            status: 'running',
+            description,
+            ...(agentType ? { agentType } : {}),
+            ...(item.callId ? { callId: item.callId } : {}),
+          }
+          cards.set(id, append(card, index, replyId))
           pending.push({ kind: 'subagent', id, callId: item.callId })
           return
         }
@@ -1133,7 +1128,17 @@ function askCard(
   return [{ ...card, resolved: true, ...askOutcome(d) }, { kind: 'hidden' }]
 }
 
-const BACKGROUND_STARTED_PREFIX = 'Started background subagent'
+/** A card drawn from history, which names the call but not the subagent it started: a launch's result does, and until a result, live frames naming the call do. */
+type DrawnSubagent = Extract<MessagePart, { kind: 'subagent' }> & {
+  callId?: string
+  launched?: string
+}
+
+/** How the result of a call whose subagent runs on in the background begins: one started there, or moved there by Send now. */
+const BACKGROUND_PREFIXES = [
+  'Started background subagent ',
+  'The user sent a message while subagent ',
+]
 
 /** The block a call drew, as its result leaves it. */
 function settledPart(part: MessagePart, result: string): MessagePart {
@@ -1144,16 +1149,25 @@ function settledPart(part: MessagePart, result: string): MessagePart {
         status: resultFailed(part.name, result) ? 'error' : 'ok',
         result,
       }
-    case 'subagent':
+    case 'subagent': {
+      const { callId, ...card }: DrawnSubagent = part
       // A launch says nothing of how the child will end; its report arrives on a line of its own.
-      if (result.startsWith(BACKGROUND_STARTED_PREFIX)) {
-        return { ...part, background: true }
+      const prefix = BACKGROUND_PREFIXES.find(p => result.startsWith(p))
+      if (prefix) {
+        const [launched] = result.slice(prefix.length).split(' ', 1)
+        const launch: DrawnSubagent = {
+          ...card,
+          background: true,
+          ...(callId && launched ? { callId, launched } : {}),
+        }
+        return launch
       }
       return {
-        ...part,
+        ...card,
         status: resultFailed('Task', result) ? 'failed' : 'done',
         summary: firstNonEmptyLine(result, 60),
       }
+    }
     case 'approval':
       return { ...part, resolved: true, answer: result.trim() }
     default:
@@ -2372,6 +2386,61 @@ function showReviews(state: TranscriptState, id: string): TranscriptState {
   }
 }
 
+/** Whether history drew the launch `ev`'s run began with. */
+function launchDrawn(state: TranscriptState, ev: PwCodeStreamEvent): boolean {
+  const launch = (p: MessagePart) => {
+    if (p.kind !== 'subagent') {
+      return false
+    }
+    const { callId, launched }: DrawnSubagent = p
+    return !!launched && launched === ev.id && callId === ev.callId
+  }
+  return (
+    !!state.streaming?.parts?.some(launch) ||
+    state.messages.some(m => m.parts?.some(launch))
+  )
+}
+
+/** The first live frame naming the call of a card drawn from history gives the card its subagent's id. */
+function nameDrawnSubagent(
+  state: TranscriptState,
+  ev: PwCodeStreamEvent
+): TranscriptState {
+  const { id, callId } = ev
+  if (!SUBAGENT_EVENTS.has(ev.type) || !id || !callId) {
+    return state
+  }
+  const waits = (p: MessagePart) =>
+    p.kind === 'subagent' &&
+    p.status === 'running' &&
+    !p.background &&
+    (p as DrawnSubagent).callId === callId
+  const name = (m: ChatMessage): ChatMessage => {
+    const parts = m.parts ?? []
+    const at = parts.findLastIndex(waits)
+    return {
+      ...m,
+      parts: parts.map((p, i) => {
+        if (i !== at || p.kind !== 'subagent') {
+          return p
+        }
+        const { callId: _named, ...card }: DrawnSubagent = p
+        return { ...card, id }
+      }),
+    }
+  }
+  if (state.streaming?.parts?.some(waits)) {
+    return { ...state, streaming: name(state.streaming) }
+  }
+  const row = state.messages.findLastIndex(m => m.parts?.some(waits))
+  return row === -1
+    ? state
+    : {
+        ...state,
+        messages: state.messages.map((m, i) => (i === row ? name(m) : m)),
+      }
+}
+
 /** A subagent can outlive the turn that started it, and its later frames
  *  update its card where that turn left it rather than open a new turn. */
 function applyToSettledSubagent(
@@ -2383,16 +2452,25 @@ function applyToSettledSubagent(
   }
   const showsAgent = (m: ChatMessage) =>
     !!m.parts?.some(p => p.kind === 'subagent' && p.id === ev.id)
+  // Moved to the background, it starts again under the same id: its card stays where it is, and outlives the turn.
+  const startsAgain = ev.type === 'subagent_start'
   if (state.streaming && showsAgent(state.streaming)) {
-    // Moved to the background, it starts again under the same id; its card stays.
-    return ev.type === 'subagent_start' ? state : null
+    if (!startsAgain) {
+      return null
+    }
+    const parts = ev.background
+      ? applyPartEvent(state.streaming.parts ?? [], ev)
+      : null
+    return parts
+      ? { ...state, streaming: { ...state.streaming, parts } }
+      : state
   }
   const idx = state.messages.findLastIndex(showsAgent)
   const message = state.messages[idx]
   if (!message) {
     return null
   }
-  if (ev.type === 'subagent_start') {
+  if (startsAgain && !ev.background) {
     return state
   }
   const parts = applyPartEvent(message.parts ?? [], ev)
@@ -2949,6 +3027,11 @@ export function applyStreamEvent(
       effects: [],
     }
   }
+  // A launch drawn from history shows no more of its run than its name.
+  if (SUBAGENT_EVENTS.has(ev.type) && ev.callId && launchDrawn(next, ev)) {
+    return { state: next, effects: [] }
+  }
+  next = nameDrawnSubagent(next, ev)
   const settled = applyToSettledSubagent(next, ev)
   if (settled) {
     return { state: settled, effects: [] }

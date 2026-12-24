@@ -5261,7 +5261,7 @@ type AgentStreamEvent struct {
 	Before     string // on user_note, subagent_delivered and an automatic compaction's notice: the prompt it is recorded ahead of, as a turn begins
 	ReplyID    string // on frames drawn in a reply: the reply, as its record names it
 	StartLine  int    // 1-based file line an EditFile hunk begins at; 0 = unknown
-	CallID     string // on tool_start, tool_update and tool_end: the tool call's id
+	CallID     string // on tool_start, tool_update and tool_end: the tool call's id; on a subagent's start, end or a step of its run: the main conversation's call that started the run
 	Blocked    string // on "done": the reason a UserPromptSubmit/Expansion hook rejected the prompt
 	// Interrupted marks the "error" ending a turn whose context was cancelled.
 	Interrupted bool

@@ -123,6 +123,9 @@ type SubagentRequest struct {
 	// snapshotted by runSubagent before a detached spawn waits for a slot.
 	forkHistory []parallelworks.ChatMessage
 
+	// callID is the main conversation's call that made this request, set by runSubagent; "" for a nested one or a command.
+	callID string
+
 	// rootSessionId is snapshotted by runSubagent on the calling turn's
 	// goroutine: a detached spawn reading it later would race /clear's id swap
 	// and could persist its transcript under the fresh conversation.
@@ -576,6 +579,9 @@ func skippedSkillsNote(skipped []string) string {
 // returns in place of a task result.
 const backgroundStartedPrefix = "Started background subagent"
 
+// backgroundMovedPrefix opens the result of a foreground task send now moved to the background.
+const backgroundMovedPrefix = "The user sent a message while subagent"
+
 const (
 	// maxConcurrentSubagents bounds how many delegated tasks run at once; excess
 	// Task calls wait for a slot.
@@ -609,6 +615,9 @@ func (a *Agent) runSubagent(ctx context.Context, req SubagentRequest) (string, b
 	}
 	root := a.subagentRoot()
 	req.rootSessionId = root.sessionId
+	if a.depth == 0 {
+		req.callID = toolCallID(ctx)
+	}
 	req.epoch = root.currentSubagentEpoch()
 	req.remote, _ = a.preloadOrigin(ctx)
 	req.resultRemote = new(bool)
@@ -667,12 +676,12 @@ func (a *Agent) runMovableSubagent(ctx context.Context, req SubagentRequest, run
 		return o.content, false, o.err
 	}
 	root.registerBackgroundRun(req.ID, func() { task.cancel(context.Canceled) }, epoch)
-	root.emitSubagent(AgentStreamEvent{Type: "subagent_start", ID: req.ID, Name: req.Description, Args: req.Prompt, Background: true, AgentType: root.subagentAgentType(req)})
+	root.emitSubagent(AgentStreamEvent{Type: "subagent_start", ID: req.ID, CallID: req.callID, Name: req.Description, Args: req.Prompt, Background: true, AgentType: root.subagentAgentType(req)})
 	task.finish(func(o outcome) {
 		root.dropCancelIfUnregistered(req.ID)
 		a.endBackgroundRun(ctx, req, o.content, o.err, time.Since(start), epoch)
 	})
-	return fmt.Sprintf("The user sent a message while subagent %s (%s) ran, so it moved to the background and keeps working. Its result will be delivered to you when it completes; answer the message now, and do not wait or poll. Pass %s as task_id to send it follow-up work.", req.ID, req.Description, req.ID), true, nil
+	return fmt.Sprintf("%s %s (%s) ran, so it moved to the background and keeps working. Its result will be delivered to you when it completes; answer the message now, and do not wait or poll. Pass %s as task_id to send it follow-up work.", backgroundMovedPrefix, req.ID, req.Description, req.ID), true, nil
 }
 
 // subagentAgentType is the agent type a task's start names: the spawn's, or a follow-up's child's.
@@ -1078,7 +1087,7 @@ func (a *Agent) resumeSubagentBlocking(ctx context.Context, req SubagentRequest)
 		agentType = child.session.AgentType
 	}
 	root.beginSubagentRun(req.ID)
-	root.emitSubagent(AgentStreamEvent{Type: "subagent_start", ID: req.ID, Name: req.Description, Args: req.Prompt, Background: req.Background, Color: child.agentColor, AgentType: agentType})
+	root.emitSubagent(AgentStreamEvent{Type: "subagent_start", ID: req.ID, CallID: req.callID, Name: req.Description, Args: req.Prompt, Background: req.Background, Color: child.agentColor, AgentType: agentType})
 	// The child is shared: two concurrent resumes of the same task_id (or a
 	// resume racing a switcher prompt) both reach here, so register this turn's
 	// cancel and mutate its callbacks/model only inside the acquired turn window
@@ -1262,6 +1271,7 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 		root.emitSubagent(AgentStreamEvent{
 			Type:        "subagent_end",
 			ID:          req.ID,
+			CallID:      req.callID,
 			Result:      summary,
 			IsError:     isError,
 			Interrupted: interrupted,
@@ -1317,7 +1327,7 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 		},
 		OnNotice: func(notice string) {
 			touch()
-			root.emitSubagent(AgentStreamEvent{Type: "subagent_action", ID: req.ID, Content: strings.TrimSpace(notice)})
+			root.emitSubagent(AgentStreamEvent{Type: "subagent_action", ID: req.ID, CallID: req.callID, Content: strings.TrimSpace(notice)})
 		},
 		OnRetract: func(streamed string) bool {
 			touch()
@@ -1333,7 +1343,7 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 			// Tool narration is in the transcript, not the final report.
 			child.taskHasOutput.Store(hasReport)
 			toolUses++
-			root.emitSubagent(AgentStreamEvent{Type: "subagent_action", ID: req.ID, Content: name, Args: args})
+			root.emitSubagent(AgentStreamEvent{Type: "subagent_action", ID: req.ID, CallID: req.callID, Content: name, Args: args})
 		},
 		OnToolEnd:        func(_, _, _, _ string, _ bool) { touch() },
 		OnStreamProgress: touch,
@@ -1680,12 +1690,12 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 	}
 
 	root.beginSubagentRun(req.ID)
-	root.emitSubagent(AgentStreamEvent{Type: "subagent_start", ID: req.ID, Name: req.Description, Args: req.Prompt, Background: req.Background, Color: child.agentColor, AgentType: req.Type})
+	root.emitSubagent(AgentStreamEvent{Type: "subagent_start", ID: req.ID, CallID: req.callID, Name: req.Description, Args: req.Prompt, Background: req.Background, Color: child.agentColor, AgentType: req.Type})
 	// SubagentStart is non-blocking: it cannot stop the spawn.
 	child.hooks.DispatchAsync(hooks.SubagentStart, hooks.SubagentStartInput(req.ID, req.Type, req.Description))
 	for _, note := range []string{clampNote, isolationNote, preloadNote, mcpSkipNote, mcpNote} {
 		if note != "" {
-			root.emitSubagent(AgentStreamEvent{Type: "subagent_action", ID: req.ID, Content: note})
+			root.emitSubagent(AgentStreamEvent{Type: "subagent_action", ID: req.ID, CallID: req.callID, Content: note})
 		}
 	}
 	child.engine.AddSkillAllowedTools(req.SkillAllowedTools)
@@ -2611,6 +2621,7 @@ func (a *Agent) emitSubagent(ev AgentStreamEvent) {
 		a.uiSend(subagentEventMsg{
 			Type:        ev.Type,
 			ID:          ev.ID,
+			CallID:      ev.CallID,
 			Description: ev.Name,
 			Action:      ev.Content,
 			Args:        ev.Args,
@@ -2632,6 +2643,7 @@ func (a *Agent) emitSubagent(ev AgentStreamEvent) {
 type subagentEventMsg struct {
 	Type        string
 	ID          string
+	CallID      string
 	Description string
 	Action      string
 	Args        string // a step's tool arguments, or a start's prompt
