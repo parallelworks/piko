@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/agentdef"
+	"github.com/parallelworks/piko/internal/inference"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
@@ -212,11 +213,11 @@ func TestHandoffKeepsEmptyTaskAllocationWithoutChangingIdleChildren(t *testing.T
 	require.Empty(t, adopted.subagents["task-1"].Allocation())
 	require.Equal(t, "me:provider/one", adopted.subagents["task-2"].Model())
 	require.Equal(t, "new", adopted.subagents["task-2"].Allocation())
-	require.True(t, hasResponsesOutput(adopted.subagents["task-2"].Messages()))
+	require.True(t, inference.HasResponsesOutput(adopted.subagents["task-2"].Messages()))
 	history := dropLeadingSystem(adopted.subagents["task-1"].Messages())
 	require.Len(t, history, 2)
 	require.Equal(t, "done", history[1].Content)
-	require.False(t, hasResponsesOutput(history))
+	require.False(t, inference.HasResponsesOutput(history))
 }
 
 func TestHandoffAdoptedTaskWaitIsStoppableBeforeResume(t *testing.T) {

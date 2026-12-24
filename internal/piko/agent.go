@@ -1504,7 +1504,7 @@ func requestTooLarge(err error) (limit int64, ok bool) {
 }
 
 func isContextLengthError(err error) bool {
-	var streamErr *responsesStreamError
+	var streamErr *inference.ResponseError
 	if errors.As(err, &streamErr) && streamErr.Code == "context_length_exceeded" {
 		return true
 	}
@@ -1730,7 +1730,7 @@ func reauthenticatedMessage(subject string) string {
 // no tools) and latches the capability flags of the shape that worked, so later
 // turns send that shape pre-flight. Image rejection is handled in runTurn, not
 // here.
-func (a *Agent) retryDowngrades(ctx context.Context, failed StreamResult, outgoing []parallelworks.ChatMessage, toolDefs []parallelworks.Tool, emit turnEmitter, retryState *streamRetryState) StreamResult {
+func (a *Agent) retryDowngrades(ctx context.Context, failed inference.Result, outgoing []parallelworks.ChatMessage, toolDefs []parallelworks.Tool, emit turnEmitter, retryState *streamRetryState) inference.Result {
 	// Only emulated mode proves the gateway itself serves tools; native is a
 	// pass-through whose upstream may still reject them, so keep the fallback.
 	dropTools := a.iterations == 1 && !a.toolsDisabled() && len(toolDefs) > 0 && a.modelToolCallingMode() != "emulated"
@@ -1751,15 +1751,15 @@ func (a *Agent) retryDowngrades(ctx context.Context, failed StreamResult, outgoi
 	// completions) is the most likely 400 cause (e.g. items produced by a
 	// different model); retry without it first, and keep it stripped in the
 	// later fallbacks so a combined failure (reasoning + tools) is still salvageable.
-	if hasResponsesOutput(outgoing) {
-		attempts = append(attempts, attempt{withoutResponsesOutput(outgoing), toolDefs, effort, transport.summary,
+	if inference.HasResponsesOutput(outgoing) {
+		attempts = append(attempts, attempt{inference.WithoutResponsesOutput(outgoing), toolDefs, effort, transport.Summary,
 			"*Retrying without cached reasoning...*\n\n",
 			func() { a.clearResponsesOutput() }})
-		outgoing = withoutResponsesOutput(outgoing)
+		outgoing = inference.WithoutResponsesOutput(outgoing)
 	}
 	// OpenAI rejects reasoning summaries for unverified organizations, and a
 	// non-reasoning model rejects the reasoning block outright.
-	if transport.summary {
+	if transport.Summary {
 		attempts = append(attempts, attempt{outgoing, toolDefs, effort, false,
 			"*Retrying without reasoning summaries...*\n\n",
 			func() { a.setSummaryDenied() }})
@@ -1788,11 +1788,11 @@ func (a *Agent) retryDowngrades(ctx context.Context, failed StreamResult, outgoi
 		emit.notice(at.notice)
 		model := a.Model()
 		recorder := a.usageRecorder(ctx, "conversation")
-		retryState.onResult = func(result StreamResult) { recorder.record(model, result, at.msgs, at.tools) }
+		retryState.onResult = func(result inference.Result) { recorder.record(model, result, at.msgs, at.tools) }
 		// The caller handles an oversized request before downgrading, so it can't act on one here.
 		retryState.oversized = nil
-		retry := collectStreamWithRetry(ctx, func() <-chan streamEvent {
-			return startTurnStream(ctx, a.currentClient(), model, at.msgs, at.tools, a.Allocation(), at.effort, turnTransport{responses: transport.responses, summary: at.summary})
+		retry := collectStreamWithRetry(ctx, func() <-chan inference.Event {
+			return startTurnStream(ctx, a.currentClient(), model, at.msgs, at.tools, a.Allocation(), at.effort, inference.Transport{Responses: transport.Responses, Summary: at.summary})
 		}, emit, retryState)
 		retry.RequestedEffort = at.effort
 		if retry.Err == nil {
@@ -1855,7 +1855,7 @@ type streamRetryState struct {
 	limit int
 	// unattended, for a turn nobody watches, fails at a usage limit or an outage too.
 	unattended bool
-	onResult   func(StreamResult)
+	onResult   func(inference.Result)
 	// moved, polled through a usage-limit or outage wait, reports that the turn
 	// now runs on another model, which ends the wait with errMovedDuringWait.
 	moved func() bool
@@ -2027,7 +2027,7 @@ func isTransientStreamError(err error) bool {
 	if err == nil || isContextError(err) {
 		return false
 	}
-	_, ok := errors.AsType[*transportError](err)
+	_, ok := errors.AsType[*inference.TransportError](err)
 	return ok
 }
 
@@ -2060,7 +2060,7 @@ func containsAnyPhrase(msg string, phrases []string) bool {
 // providerErrorCode returns the code attached to a failure forwarded mid-stream
 // as an SSE error event, which arrives inside a 200 and so carries no status.
 func providerErrorCode(err error) string {
-	if streamErr, ok := errors.AsType[*responsesStreamError](err); ok {
+	if streamErr, ok := errors.AsType[*inference.ResponseError](err); ok {
 		return streamErr.Code
 	}
 	if sseErr, ok := errors.AsType[*parallelworks.SSEStreamError](err); ok {
@@ -2112,7 +2112,7 @@ func outageFailure(err error) bool {
 	return shouldRetryStreamError(err)
 }
 
-func streamResultHasOutput(result StreamResult) bool {
+func streamResultHasOutput(result inference.Result) bool {
 	return result.Content != "" || len(result.ToolCalls) > 0 || len(result.ResponsesOutput) > 0
 }
 
@@ -2121,7 +2121,7 @@ func streamResultHasOutput(result StreamResult) bool {
 // output is replayed only where the surface can take back what it showed, since
 // the replacement response repeats it; where it cannot, the partial attempt is
 // returned for the caller to preserve.
-func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent, emit turnEmitter, retryState *streamRetryState) StreamResult {
+func collectStreamWithRetry(ctx context.Context, start func() <-chan inference.Event, emit turnEmitter, retryState *streamRetryState) inference.Result {
 	if resumeAt := retryState.resumeAt; !resumeAt.IsZero() {
 		retryState.resumeAt = time.Time{}
 		var err error
@@ -2131,13 +2131,13 @@ func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent
 			err = waitOutStreamLimit(ctx, emit, nil, resumeAt, retryState)
 		}
 		if err != nil {
-			return StreamResult{Err: err}
+			return inference.Result{Err: err}
 		}
 	}
 	for {
 		attemptStart := time.Now()
 		emit.calls.reset()
-		result := collectStreamReady(start(), emit.onChunk, emit.onReasoning, emit.onProgress, emit.calls)
+		result := inference.CollectCalls(start(), emit.onChunk, emit.onReasoning, emit.onProgress, emit.calls.streamHooks())
 		if retryState.onResult != nil {
 			retryState.onResult(result)
 		}
@@ -2191,7 +2191,7 @@ func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent
 		}
 		if waitOutLimit {
 			if err := waitOutStreamLimit(ctx, emit, result.Err, time.Now().Add(retryAfter), retryState); err != nil {
-				return StreamResult{Err: err}
+				return inference.Result{Err: err}
 			}
 			continue
 		}
@@ -2203,7 +2203,7 @@ func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent
 			failure := fmt.Sprintf("%s (%s)%s", streamFailureHeadline(result.Err), streamFailureDetail(result.Err), after)
 			if err := waitOutStreamOutage(ctx, emit, failure, outageResumeAt, retryState); err != nil {
 				// The partial was taken off the screen for the retry, so none of it stands.
-				return StreamResult{Err: err}
+				return inference.Result{Err: err}
 			}
 			continue
 		}
@@ -2219,7 +2219,7 @@ func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent
 		emit.notice(fmt.Sprintf("\n%s (%s).\n%s in about %s… (attempt %d/%d)\n\n", streamFailureHeadline(result.Err), streamFailureDetail(result.Err), retryAction(partial), countdown, retryState.retries, cmp.Or(retryState.limit, maxStreamRetries)))
 		if err := waitForStreamRetry(ctx, delay); err != nil {
 			// The partial was taken off the screen for the retry, so none of it stands.
-			return StreamResult{Err: err}
+			return inference.Result{Err: err}
 		}
 	}
 }
@@ -2406,7 +2406,7 @@ func retryAction(partial bool) string {
 	return "Retrying"
 }
 
-func setReasoning(msg *parallelworks.ChatMessage, result StreamResult) {
+func setReasoning(msg *parallelworks.ChatMessage, result inference.Result) {
 	if strings.TrimSpace(result.Reasoning) == "" {
 		return
 	}
@@ -2427,7 +2427,7 @@ func messageReasoningMs(m parallelworks.ChatMessage) int64 {
 	return ms
 }
 
-func interruptedAssistantContent(result StreamResult) string {
+func interruptedAssistantContent(result inference.Result) string {
 	notice := "[Response interrupted by a connection error before completion.]"
 	if len(result.ToolCalls) > 0 {
 		notice = "[Response interrupted by a connection error before completion. An incomplete tool call was discarded; no tool was run.]"
@@ -2845,7 +2845,7 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 			limit: a.maxRetries, unattended: unattendedTurn(ctx),
 			resumeAt: resumedWait.resumeAt, resumeOutage: resumedWait.outage, resumeFailure: resumeFailure,
 			waitingOut: a.waitFlag(true), waitingAtLimit: a.waitFlag(false), handedOff: a.handingOffLimitWait,
-			onResult: func(result StreamResult) {
+			onResult: func(result inference.Result) {
 				recorder.record(requestModel, result, outgoing, toolDefs)
 			},
 			oversized: func() bool {
@@ -2860,8 +2860,8 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 			}
 		}
 		replyCtx, cutReply := context.WithCancelCause(ctx)
-		var result StreamResult
-		var transport turnTransport
+		var result inference.Result
+		var transport inference.Transport
 		replyEmit := streamEmit
 		if len(toolDefs) > 0 {
 			// Its calls run on the turn's context, not the reply's: a cut reply leaves a call that started running.
@@ -2882,7 +2882,7 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 			// No reply ran, so a stop that lands meanwhile ends the turn as interrupted, not as an empty reply.
 			result.Err = errSentNow
 		} else {
-			result = collectStreamWithRetry(replyCtx, func() <-chan streamEvent {
+			result = collectStreamWithRetry(replyCtx, func() <-chan inference.Event {
 				transport = a.turnTransport(replyCtx)
 				return startTurnStream(replyCtx, a.currentClient(), requestModel, outgoing, toolDefs, a.Allocation(), effort, transport)
 			}, replyEmit, &retryState)
@@ -3079,7 +3079,7 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 					emit.notice("\n⚠️ Authentication failed: your sign-in, token or API key is expired or invalid.\nRun `/auth` to sign in again without leaving this session.\n")
 					return "", fmt.Errorf("authentication expired or invalid (run /auth to sign in again): %w", result.Err)
 				}
-				if notSignedIn, ok := errors.AsType[*notSignedInError](result.Err); ok {
+				if notSignedIn, ok := errors.AsType[*inference.NotSignedInError](result.Err); ok {
 					return "", notSignedIn
 				}
 				if msg := ApiErrorMessage(result.Err); msg != "" {
@@ -3100,7 +3100,7 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 		a.recordAppliedEffort(result.AppliedEffort)
 		if emit.onInferenceResult != nil {
 			kind := "chat_completions"
-			if transport.responses {
+			if transport.Responses {
 				kind = "responses"
 			}
 			emit.onInferenceResult(inferenceResultMetadata{
@@ -3664,7 +3664,7 @@ func (a *Agent) compactConversation(ctx context.Context, trigger, focus string) 
 			Focus:         focus,
 			ContextWindow: a.compactionWindow(),
 			ImageNote:     a.imageNote,
-			OnResult: func(result StreamResult, messages []parallelworks.ChatMessage) {
+			OnResult: func(result inference.Result, messages []parallelworks.ChatMessage) {
 				recorder.record(model, result, messages, nil)
 			},
 		},
@@ -3950,7 +3950,7 @@ func (a *Agent) EffectiveEffort() (string, bool) {
 	supported := a.SupportedEfforts()
 	a.modelMu.Lock()
 	defer a.modelMu.Unlock()
-	if a.effortDropped || strings.HasPrefix(a.appliedEffort, effortDroppedPrefix) {
+	if a.effortDropped || strings.HasPrefix(a.appliedEffort, inference.EffortDroppedPrefix) {
 		return a.effort, false
 	}
 	if a.appliedEffort != "" {
@@ -4008,11 +4008,11 @@ func (a *Agent) setSummaryDenied() {
 // turnTransport resolves the request shape for the current model: the
 // Responses transport where the gateway advertises it, with reasoning
 // summaries requested there unless the provider already rejected them.
-func (a *Agent) turnTransport(ctx context.Context) turnTransport {
+func (a *Agent) turnTransport(ctx context.Context) inference.Transport {
 	responses := a.modelUsesResponses(ctx)
 	a.modelMu.Lock()
 	defer a.modelMu.Unlock()
-	return turnTransport{responses: responses, summary: responses && !a.summaryDenied}
+	return inference.Transport{Responses: responses, Summary: responses && !a.summaryDenied}
 }
 
 // SaveEffortPreference persists the effort choice to user config, from the

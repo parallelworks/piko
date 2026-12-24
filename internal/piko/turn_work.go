@@ -4,6 +4,9 @@ import (
 	"context"
 	"fmt"
 	"sync"
+
+	"github.com/parallelworks/piko/internal/inference"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
 type turnWorkKey struct{}
@@ -180,4 +183,15 @@ func checkTurnInference(ctx context.Context) error {
 		return &turnTokenLimitError{reason}
 	}
 	return nil
+}
+
+// startTurnStream is inference.Stream, unless the turn has used up its token budget.
+func startTurnStream(ctx context.Context, client *parallelworks.Client, model string, messages []parallelworks.ChatMessage, tools []parallelworks.Tool, allocation, effort string, transport inference.Transport, opts ...parallelworks.StreamOption) <-chan inference.Event {
+	if err := checkTurnInference(ctx); err != nil {
+		ch := make(chan inference.Event, 1)
+		ch <- inference.Event{Err: err}
+		close(ch)
+		return ch
+	}
+	return inference.Stream(ctx, client, model, messages, tools, allocation, effort, transport, opts...)
 }

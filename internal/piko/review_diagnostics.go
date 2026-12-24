@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/parallelworks/piko/internal/inference"
 	"github.com/rs/zerolog"
 )
 
@@ -46,7 +47,7 @@ func diagnosticEffort(effort string) string {
 	case "", "none", "minimal", "low", "medium", "high", "xhigh", "max":
 		return effort
 	}
-	if strings.HasPrefix(effort, effortDroppedPrefix) {
+	if strings.HasPrefix(effort, inference.EffortDroppedPrefix) {
 		return "dropped"
 	}
 	return "unrecognized"

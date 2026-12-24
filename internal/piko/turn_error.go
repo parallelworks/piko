@@ -9,6 +9,7 @@ import (
 	"net/url"
 
 	"github.com/parallelworks/foundation/problem"
+	"github.com/parallelworks/piko/internal/inference"
 )
 
 // turnErrorText is what a failed turn says. Go's words for a timeout or a dropped connection, such as "context
@@ -44,7 +45,7 @@ func lostConnection(err error) bool {
 	_, opErr := errors.AsType[*net.OpError](err)
 	_, dnsErr := errors.AsType[*net.DNSError](err)
 	_, urlErr := errors.AsType[*url.Error](err)
-	_, transportErr := errors.AsType[*transportError](err)
+	_, transportErr := errors.AsType[*inference.TransportError](err)
 	dropped := errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
 	return opErr || dnsErr || dropped && (urlErr || transportErr)
 }

@@ -9,6 +9,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
+	"github.com/parallelworks/piko/internal/inference"
 
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/host"
@@ -87,39 +88,39 @@ func (antigravityBackend) usage(ctx context.Context, a *Agent, refresh bool) (st
 
 func (antigravityBackend) namingModel(context.Context, *Agent) string { return "" }
 
-func (antigravityBackend) completeHelper(ctx context.Context, _ *Agent, req helperRequest) StreamResult {
+func (antigravityBackend) completeHelper(ctx context.Context, _ *Agent, req helperRequest) inference.Result {
 	return antigravityCompletion(ctx, req.settings.client, req.settings.antigravityAccount, req.settings.model, req.effort, req.messages, req.onProgress)
 }
 
-func (b antigravityBackend) compactionCompleter(a *Agent, req helperRequest) func(context.Context, []parallelworks.ChatMessage) StreamResult {
-	return func(ctx context.Context, messages []parallelworks.ChatMessage) StreamResult {
+func (b antigravityBackend) compactionCompleter(a *Agent, req helperRequest) func(context.Context, []parallelworks.ChatMessage) inference.Result {
+	return func(ctx context.Context, messages []parallelworks.ChatMessage) inference.Result {
 		summary := req
 		summary.messages = messages
 		return b.completeHelper(ctx, a, summary)
 	}
 }
 
-func antigravityCompletion(ctx context.Context, client *parallelworks.Client, account, model, effort string, messages []parallelworks.ChatMessage, onProgress func()) StreamResult {
+func antigravityCompletion(ctx context.Context, client *parallelworks.Client, account, model, effort string, messages []parallelworks.ChatMessage, onProgress func()) inference.Result {
 	if err := checkTurnInference(ctx); err != nil {
-		return StreamResult{Err: err}
+		return inference.Result{Err: err}
 	}
 	system, prompt, err := helperText(messages)
 	if err != nil {
-		return StreamResult{Err: err}
+		return inference.Result{Err: err}
 	}
 	if err := requireAntigravity(ctx, client); err != nil {
-		return StreamResult{Err: err}
+		return inference.Result{Err: err}
 	}
 	dir, err := antigravityScratch()
 	if err != nil {
-		return StreamResult{Err: err}
+		return inference.Result{Err: err}
 	}
 	cfg, err := antigravityConfig(account)
 	if err != nil {
-		return StreamResult{Err: err}
+		return inference.Result{Err: err}
 	}
 	completion, err := antigravity.Complete(ctx, dir, cfg, antigravityModelID(model), effort, system, prompt, onProgress)
-	return StreamResult{Content: completion.Text, Usage: antigravityUsage(completion.Usage), Err: err}
+	return inference.Result{Content: completion.Text, Usage: antigravityUsage(completion.Usage), Err: err}
 }
 
 func (s *appServer) registerAntigravityRoutes(api huma.API, router chi.Router) {

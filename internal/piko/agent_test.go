@@ -26,6 +26,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/agentdef"
 	"github.com/parallelworks/piko/internal/chatcontent"
+	"github.com/parallelworks/piko/internal/inference"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/problems"
@@ -4443,7 +4444,7 @@ func TestSessionDetailKeepsEachThoughtsDuration(t *testing.T) {
 	id := NewSessionId()
 	require.NoError(t, SaveSession(&Session{Id: id, Model: "test", UpdatedAt: time.Now()}))
 	reply := parallelworks.ChatMessage{Role: "assistant", Content: "Because."}
-	setReasoning(&reply, StreamResult{Reasoning: "because of the invariant", ReasoningDuration: 12_400 * time.Millisecond})
+	setReasoning(&reply, inference.Result{Reasoning: "because of the invariant", ReasoningDuration: 12_400 * time.Millisecond})
 	for _, msg := range []parallelworks.ChatMessage{{Role: "user", Content: "why?"}, reply} {
 		require.NoError(t, AppendMessageAs(id, msg, ""))
 	}
@@ -4536,7 +4537,7 @@ func TestRunTurnDropsRejectedReasoningSummary(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "ok", content)
 	assert.Contains(t, notices.String(), "Retrying without reasoning summaries")
-	assert.False(t, agent.turnTransport(t.Context()).summary)
+	assert.False(t, agent.turnTransport(t.Context()).Summary)
 
 	_, err = agent.RunTurn(t.Context(), "again")
 	require.NoError(t, err)
@@ -4549,7 +4550,7 @@ func TestRunTurnDropsRejectedReasoningSummary(t *testing.T) {
 	mu.Unlock()
 
 	agent.SetModel("me:test/model")
-	assert.True(t, agent.turnTransport(t.Context()).summary, "a model change must re-offer summaries")
+	assert.True(t, agent.turnTransport(t.Context()).Summary, "a model change must re-offer summaries")
 }
 
 func TestNoteContextOverflowTightensAndSurvivesCatalogRefresh(t *testing.T) {

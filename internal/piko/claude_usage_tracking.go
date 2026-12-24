@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/parallelworks/piko/internal/claudecode"
+	"github.com/parallelworks/piko/internal/inference"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
@@ -99,7 +100,7 @@ func (u *claudeExchangeUsage) finish(ctx context.Context, a *Agent, model string
 		recorder := a.usageRecorder(ctx, "conversation")
 		recorder.preserveLive = true
 		recorder.estimated = !u.resultSeen || u.result.Input+u.result.CacheRead+u.result.CacheCreate < tokens.Input+tokens.CacheRead+tokens.CacheCreate || u.result.Output < tokens.Output
-		recorder.record(model, StreamResult{Usage: usage}, nil, nil)
+		recorder.record(model, inference.Result{Usage: usage}, nil, nil)
 	}
 	if !u.live {
 		a.usage.SetLiveContextEstimate(a.liveContextEstimate(cfg.SystemPrompt + cfg.Instructions))

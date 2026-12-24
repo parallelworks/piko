@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/inference"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/problems"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -61,7 +62,7 @@ func TestTurnErrorTextSaysWhatHappenedInsteadOfGosWords(t *testing.T) {
 		"a wrapped stall":       {fmt.Errorf("could not reach the platform to check the organization's Claude Code policy: %w", stall), "127.0.0.1 didn't answer in time. Try again."},
 		"a refused connection":  {requestFailure(t, t.Context(), closed.URL), "piko couldn't reach 127.0.0.1. Check the network connection and try again."},
 		"a dropped connection":  {requestFailure(t, t.Context(), droppingServer(t).URL), "piko couldn't reach 127.0.0.1. Check the network connection and try again."},
-		"a reply cut short":     {markTransportError(io.ErrUnexpectedEOF), "piko lost its network connection. Check it and try again."},
+		"a reply cut short":     {inference.MarkTransportError(io.ErrUnexpectedEOF), "piko lost its network connection. Check it and try again."},
 		"a problem":             {problems.ClaudeTimedOut.New("Claude Code did not answer in time on this computer. Try again.").WithCause(context.DeadlineExceeded), "Claude Code did not answer in time on this computer. Try again."},
 		"the platform's answer": {&parallelworks.APIError{StatusCode: http.StatusGatewayTimeout, Status: "504 Gateway Timeout"}, "API error 504 Gateway Timeout"},
 		"a failure of its own":  {errors.New("the model refused the request"), "the model refused the request"},

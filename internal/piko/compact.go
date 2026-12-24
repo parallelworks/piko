@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/parallelworks/piko/internal/chatcontent"
+	"github.com/parallelworks/piko/internal/inference"
 	"github.com/parallelworks/piko/internal/textutil"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
@@ -110,8 +111,8 @@ func compactTailBudget(contextWindow int64, messages []parallelworks.ChatMessage
 
 // CompactOptions carries the per-session inputs of a compaction pass.
 type CompactOptions struct {
-	OnResult      func(StreamResult, []parallelworks.ChatMessage)
-	Complete      func(context.Context, []parallelworks.ChatMessage) StreamResult
+	OnResult      func(inference.Result, []parallelworks.ChatMessage)
+	Complete      func(context.Context, []parallelworks.ChatMessage) inference.Result
 	Allocation    string
 	UseResponses  bool
 	ActiveSkills  []SessionSkillActivation
@@ -288,7 +289,7 @@ func CompactMessages(ctx context.Context, client *parallelworks.Client, model st
 	summarize := skillSafeSummaryMessages(oldMessages, opts.ActiveSkills)
 	pruneOldToolOutput(summarize, budget/4, summaryPrunedEdgeBytes)
 	dropped := 0
-	var result StreamResult
+	var result inference.Result
 	for attempt := 0; ; attempt++ {
 		summaryPrompt, overBudget := buildSummaryPrompt(summarize, opts.Focus, budget)
 		summaryMessages := []parallelworks.ChatMessage{
@@ -299,8 +300,8 @@ func CompactMessages(ctx context.Context, client *parallelworks.Client, model st
 		if opts.Complete != nil {
 			result = opts.Complete(ctx, summaryMessages)
 		} else {
-			ch := startTurnStream(ctx, client, model, summaryMessages, nil, opts.Allocation, "", turnTransport{responses: opts.UseResponses}, parallelworks.WithStreamRetry())
-			result = collectStream(ch, nil, nil, nil)
+			ch := startTurnStream(ctx, client, model, summaryMessages, nil, opts.Allocation, "", inference.Transport{Responses: opts.UseResponses}, parallelworks.WithStreamRetry())
+			result = inference.Collect(ch, nil, nil, nil)
 		}
 		if opts.OnResult != nil {
 			opts.OnResult(result, summaryMessages)
@@ -365,7 +366,7 @@ func estimateMessagesTokens(messages []parallelworks.ChatMessage) int64 {
 		if len(msg.ResponsesOutput) > 0 {
 			if encoded, err := json.Marshal(msg.ResponsesOutput); err == nil {
 				total += estimateTextTokens(string(encoded))
-				if !onlyThinking(msg.ResponsesOutput) {
+				if !inference.OnlyThinking(msg.ResponsesOutput) {
 					continue
 				}
 			}

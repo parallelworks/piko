@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/inference"
 	"github.com/parallelworks/piko/internal/permissions"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/stretchr/testify/assert"
@@ -159,7 +160,7 @@ func TestUsagePersistenceKeepsLateNamingOnOriginalSession(t *testing.T) {
 	recorder := a.usageRecorder(t.Context(), "naming")
 	_, err := clearConversation(t.Context(), a, NewSessionId(), nil)
 	require.NoError(t, err)
-	recorder.record(a.Model(), StreamResult{Usage: &parallelworks.Usage{PromptTokens: 40, CompletionTokens: 4}}, nil, nil)
+	recorder.record(a.Model(), inference.Result{Usage: &parallelworks.Usage{PromptTokens: 40, CompletionTokens: 4}}, nil, nil)
 	assert.Zero(t, a.usage.TotalInputTokens)
 	old, _, _, err := LoadSession(oldID)
 	require.NoError(t, err)
@@ -170,7 +171,7 @@ func TestUsagePersistenceKeepsLateNamingOnOriginalSession(t *testing.T) {
 
 	recorder = a.usageRecorder(t.Context(), "naming")
 	resumeUsageTestAgent(t, a, oldID)
-	recorder.record(a.Model(), StreamResult{Usage: &parallelworks.Usage{PromptTokens: 10}}, nil, nil)
+	recorder.record(a.Model(), inference.Result{Usage: &parallelworks.Usage{PromptTokens: 10}}, nil, nil)
 	assert.Equal(t, int64(50), a.usage.TotalInputTokens)
 }
 

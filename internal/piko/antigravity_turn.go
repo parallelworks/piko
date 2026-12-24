@@ -15,6 +15,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
 	"github.com/parallelworks/piko/internal/chatcontent"
+	"github.com/parallelworks/piko/internal/inference"
 
 	"github.com/parallelworks/piko/internal/antigravity"
 	"github.com/parallelworks/piko/internal/bridgetool"
@@ -250,7 +251,7 @@ func (a *Agent) runAntigravityExchange(ctx context.Context, work *turnWork, user
 	usage, estimated := turn.usage(resp.Usage, err != nil || cut)
 	recorder.estimated = estimated
 	// With a cut's cause, a reply cut before it began, which agy reports nothing of, records nothing.
-	recorder.record(turn.model, StreamResult{Content: turn.output.String(), Usage: usage, Err: cmp.Or(err, cause)}, nil, nil)
+	recorder.record(turn.model, inference.Result{Content: turn.output.String(), Usage: usage, Err: cmp.Or(err, cause)}, nil, nil)
 	window, live := turn.reportedContext()
 	if !live {
 		a.usage.SetLiveContextEstimate(a.liveContextEstimate(systemPrompt))
@@ -1332,7 +1333,7 @@ func (t *antigravityTurn) finish(broken bool) {
 		appended, calls := reply.appended, slices.Clone(reply.calls)
 		last := i == len(replies)-1
 		if !appended && last && len(calls) == 0 && broken && reply.text.Len() > 0 {
-			text := interruptedAssistantContent(StreamResult{Content: reply.text.String()})
+			text := interruptedAssistantContent(inference.Result{Content: reply.text.String()})
 			reply.text.Reset()
 			reply.text.WriteString(text)
 		}

@@ -1,4 +1,4 @@
-package piko
+package inference
 
 import (
 	"bufio"
@@ -17,26 +17,6 @@ import (
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/rs/zerolog/log"
 )
-
-type turnTransport struct {
-	responses bool
-	summary   bool
-}
-
-// startTurnStream picks the transport for a model: native Responses when the
-// gateway advertises support for it, chat completions otherwise.
-func startTurnStream(ctx context.Context, client *parallelworks.Client, model string, messages []parallelworks.ChatMessage, tools []parallelworks.Tool, allocation, effort string, transport turnTransport, opts ...parallelworks.StreamOption) <-chan streamEvent {
-	if err := checkTurnInference(ctx); err != nil {
-		ch := make(chan streamEvent, 1)
-		ch <- streamEvent{Err: err}
-		close(ch)
-		return ch
-	}
-	if transport.responses {
-		return startResponsesStream(ctx, client, model, messages, tools, allocation, effort, transport.summary, opts...)
-	}
-	return startStream(ctx, client, model, messages, tools, allocation, effort, opts...)
-}
 
 // buildResponsesRequest converts the chat-shaped conversation into typed
 // Responses API params. The leading run of system messages becomes
@@ -129,7 +109,8 @@ func buildResponsesRequest(model string, messages []parallelworks.ChatMessage, t
 	return req
 }
 
-func hasResponsesOutput(messages []parallelworks.ChatMessage) bool {
+// HasResponsesOutput reports whether any message carries raw provider output to replay.
+func HasResponsesOutput(messages []parallelworks.ChatMessage) bool {
 	for _, msg := range messages {
 		if len(msg.ResponsesOutput) > 0 {
 			return true
@@ -138,12 +119,13 @@ func hasResponsesOutput(messages []parallelworks.ChatMessage) bool {
 	return false
 }
 
-type responsesStreamError struct {
+// ResponseError is a failure the provider reports inside a Responses stream, whose HTTP status is 200.
+type ResponseError struct {
 	Code    string
 	Message string
 }
 
-func (e *responsesStreamError) Error() string {
+func (e *ResponseError) Error() string {
 	if e.Message != "" {
 		return e.Message
 	}
@@ -153,9 +135,9 @@ func (e *responsesStreamError) Error() string {
 	return "response stream failed"
 }
 
-// onlyThinking reports output that holds Anthropic thinking blocks, which unlike
+// OnlyThinking reports output that holds Anthropic thinking blocks, which unlike
 // Responses items leave a turn's text and tool calls to the message itself.
-func onlyThinking(items []any) bool {
+func OnlyThinking(items []any) bool {
 	for _, item := range items {
 		block, ok := item.(map[string]any)
 		if !ok || (block["type"] != "thinking" && block["type"] != "redacted_thinking") {
@@ -165,9 +147,9 @@ func onlyThinking(items []any) bool {
 	return true
 }
 
-// withoutResponsesOutput returns a copy of messages with cached Responses
+// WithoutResponsesOutput returns a copy of messages with cached Responses
 // output items removed, so history falls back to plain chat shape.
-func withoutResponsesOutput(messages []parallelworks.ChatMessage) []parallelworks.ChatMessage {
+func WithoutResponsesOutput(messages []parallelworks.ChatMessage) []parallelworks.ChatMessage {
 	out := make([]parallelworks.ChatMessage, len(messages))
 	copy(out, messages)
 	for i := range out {
@@ -266,22 +248,22 @@ func responsesToolResult(callID string, content any) responses.ResponseInputItem
 	return item
 }
 
-func startResponsesStream(ctx context.Context, client *parallelworks.Client, model string, messages []parallelworks.ChatMessage, tools []parallelworks.Tool, allocation, effort string, summary bool, opts ...parallelworks.StreamOption) <-chan streamEvent {
-	ch := make(chan streamEvent, 64)
+func startResponsesStream(ctx context.Context, client *parallelworks.Client, model string, messages []parallelworks.ChatMessage, tools []parallelworks.Tool, allocation, effort string, summary bool, opts ...parallelworks.StreamOption) <-chan Event {
+	ch := make(chan Event, 64)
 
 	go func() {
 		defer close(ch)
 
-		target, err := resolveInferenceTarget(client, model, allocation)
+		to, err := resolveTarget(client, model, allocation)
 		if err != nil {
-			ch <- streamEvent{Err: err}
+			ch <- Event{Err: err}
 			return
 		}
 
-		req := buildResponsesRequest(target.model, messages, tools, effort, summary)
+		req := buildResponsesRequest(to.model, messages, tools, effort, summary)
 		jsonBody, err := marshalResponsesRequest(req)
 		if err != nil {
-			ch <- streamEvent{Err: fmt.Errorf("marshal request: %w", err)}
+			ch <- Event{Err: fmt.Errorf("marshal request: %w", err)}
 			return
 		}
 
@@ -293,12 +275,12 @@ func startResponsesStream(ctx context.Context, client *parallelworks.Client, mod
 			Int("bodySize", len(jsonBody)).
 			Msg("piko: sending responses request")
 
-		headers := target.headers
+		headers := to.headers
 
-		resp, err := target.client.Stream(ctx, "POST", target.prefix+"/responses", bytes.NewReader(jsonBody), headers, opts...)
+		resp, err := to.client.Stream(ctx, "POST", to.prefix+"/responses", bytes.NewReader(jsonBody), headers, opts...)
 		if err != nil {
 			log.Debug().Err(err).Msg("piko: responses stream request failed")
-			ch <- streamEvent{Err: markTransportError(err)}
+			ch <- Event{Err: MarkTransportError(err)}
 			return
 		}
 		defer resp.Body.Close()
@@ -308,7 +290,7 @@ func startResponsesStream(ctx context.Context, client *parallelworks.Client, mod
 		contentType := resp.Header.Get("Content-Type")
 		if contentType != "" && !strings.Contains(contentType, "text/event-stream") {
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4000))
-			ch <- streamEvent{Err: fmt.Errorf("expected an event-stream response, got content-type %q: %s", contentType, strings.TrimSpace(string(body)))}
+			ch <- Event{Err: fmt.Errorf("expected an event-stream response, got content-type %q: %s", contentType, strings.TrimSpace(string(body)))}
 			return
 		}
 
@@ -334,9 +316,9 @@ func marshalResponsesRequest(req responses.ResponseNewParams) ([]byte, error) {
 }
 
 // readResponsesStream translates typed Responses SSE events into the same
-// streamEvent shape the chat transport emits, so collectStream and the
+// Event shape the chat transport emits, so Collect and the
 // tool-call accumulator work unchanged.
-func readResponsesStream(r io.Reader, ch chan<- streamEvent) {
+func readResponsesStream(r io.Reader, ch chan<- Event) {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
 	reasoningParts := 0
@@ -356,23 +338,23 @@ func readResponsesStream(r io.Reader, ch chan<- streamEvent) {
 		switch event.Type {
 		case "response.output_text.delta", "response.refusal.delta":
 			if event.Delta != "" {
-				ch <- streamEvent{Content: event.Delta}
+				ch <- Event{Content: event.Delta}
 			}
 
 		case "response.reasoning_summary_part.added":
 			reasoningParts++
 			if reasoningParts > 1 {
-				ch <- streamEvent{Reasoning: "\n\n"}
+				ch <- Event{Reasoning: "\n\n"}
 			}
 
 		case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
 			if event.Delta != "" {
-				ch <- streamEvent{Reasoning: event.Delta}
+				ch <- Event{Reasoning: event.Delta}
 			}
 
 		case "response.output_item.added":
 			if event.Item.Type == "reasoning" {
-				ch <- streamEvent{ThinkingStarted: true}
+				ch <- Event{ThinkingStarted: true}
 				continue
 			}
 			if event.Item.Type != "function_call" {
@@ -381,7 +363,7 @@ func readResponsesStream(r io.Reader, ch chan<- streamEvent) {
 			idx := event.OutputIndex
 			callID := event.Item.CallID
 			callType := "function"
-			ch <- streamEvent{ToolCallDeltas: []parallelworks.ToolCall{{
+			ch <- Event{ToolCallDeltas: []parallelworks.ToolCall{{
 				Index: &idx,
 				ID:    &callID,
 				Type:  &callType,
@@ -396,7 +378,7 @@ func readResponsesStream(r io.Reader, ch chan<- streamEvent) {
 				continue
 			}
 			idx := event.OutputIndex
-			ch <- streamEvent{ToolCallDeltas: []parallelworks.ToolCall{{
+			ch <- Event{ToolCallDeltas: []parallelworks.ToolCall{{
 				Index:    &idx,
 				Function: parallelworks.FunctionCall{Arguments: event.Delta},
 			}}}
@@ -408,7 +390,7 @@ func readResponsesStream(r io.Reader, ch chan<- streamEvent) {
 			idx := event.OutputIndex
 			callID := event.Item.CallID
 			callType := "function"
-			ch <- streamEvent{DoneToolCalls: []parallelworks.ToolCall{{
+			ch <- Event{DoneToolCalls: []parallelworks.ToolCall{{
 				Index: &idx,
 				ID:    &callID,
 				Type:  &callType,
@@ -419,7 +401,7 @@ func readResponsesStream(r io.Reader, ch chan<- streamEvent) {
 			}}}
 
 		case "response.completed", "response.incomplete":
-			evt := streamEvent{
+			evt := Event{
 				ResponsesOutput:    rawOutputItems(event.Response.Output),
 				CompletedToolCalls: responseitems.CompletedToolCalls(event.Response.Output),
 				FinishReason:       strings.TrimPrefix(event.Type, "response."),
@@ -440,12 +422,12 @@ func readResponsesStream(r io.Reader, ch chan<- streamEvent) {
 				evt.ReasoningTokens = u.OutputTokensDetails.ReasoningTokens
 			}
 			ch <- evt
-			ch <- streamEvent{Done: true}
+			ch <- Event{Done: true}
 			return
 
 		case "response.failed":
 			msg := event.Response.Error.Message
-			ch <- streamEvent{Err: &responsesStreamError{Code: string(event.Response.Error.Code), Message: msg}}
+			ch <- Event{Err: &ResponseError{Code: string(event.Response.Error.Code), Message: msg}}
 			return
 
 		case "error":
@@ -467,16 +449,16 @@ func readResponsesStream(r io.Reader, ch chan<- streamEvent) {
 					}
 				}
 			}
-			ch <- streamEvent{Err: &responsesStreamError{Code: code, Message: msg}}
+			ch <- Event{Err: &ResponseError{Code: code, Message: msg}}
 			return
 		}
 	}
 
 	if err := scanner.Err(); err != nil {
-		ch <- streamEvent{Err: markTransportError(err)}
+		ch <- Event{Err: MarkTransportError(err)}
 		return
 	}
-	ch <- streamEvent{Err: markTransportError(io.ErrUnexpectedEOF)}
+	ch <- Event{Err: MarkTransportError(io.ErrUnexpectedEOF)}
 }
 
 // rawOutputItems captures the byte-exact output items for verbatim replay on
