@@ -2,10 +2,14 @@
 package fspath
 
 import (
+	"cmp"
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 )
@@ -50,7 +54,7 @@ func Canonicalize(p string) string {
 // Walk is p read from dir as the filesystem reads it: from dir's real path, one part at a time, following a link before the next part, so a .. after a link leaves the folder the link leads to, where Abs would drop the link. A part that doesn't exist, and what follows it, is kept by name. Each part is read from the real path the parts before it led to, so a long p costs one lookup a part.
 func Walk(dir, p string) string {
 	cur := CanonicalizeAncestor(dir)
-	if filepath.IsAbs(p) {
+	if p = Native(p); filepath.IsAbs(p) {
 		vol := filepath.VolumeName(p)
 		cur, p = vol+string(filepath.Separator), p[len(vol):]
 	}
@@ -81,9 +85,107 @@ func Walk(dir, p string) string {
 	return CanonicalizeAncestor(cur)
 }
 
+// driveSpelling matches an absolute path on a Windows drive, slash-separated: C:/Users, /C:/Users as in a file URL, Git's bash's /c/Users, WSL's /mnt/c/Users and Cygwin's /cygdrive/c/Users.
+var driveSpelling = regexp.MustCompile(`(?s)^(?:/*([a-zA-Z]):|/+(?:mnt/+|(?:proc/+)?cygdrive/+)?([a-zA-Z]))(/.*)?$`)
+
+// driveMounts are the folders besides / that hold the drives.
+var driveMounts = regexp.MustCompile(`^/+(?:mnt|(?:proc/+)?cygdrive)/+`)
+
+// CutDrive splits a slash-separated path on a Windows drive, however bash there spells it, into the drive, as in C:, and the path on it from its root.
+func CutDrive(p string) (drive, rest string, ok bool) {
+	if device, ok := strings.CutPrefix(p, "//?/"); ok {
+		p = "/" + device
+	} else if device, ok := strings.CutPrefix(p, "//./"); ok {
+		p = "/" + device
+	}
+	// Two slashes start a server's name, as in //c/share.
+	server := strings.HasPrefix(p, "//") && !strings.HasPrefix(p, "///")
+	m := driveSpelling.FindStringSubmatch(p)
+	if m == nil && !server {
+		m = driveSpelling.FindStringSubmatch(Climb(p))
+	}
+	if m == nil || server && m[1] == "" {
+		return "", "", false
+	}
+	return strings.ToUpper(m[1]+m[2]) + ":", cmp.Or(m[3], "/"), true
+}
+
+// Climb is a slash-separated absolute path from its last .. that leads back to bash's /, as /d/x is of /c/Users/../../d/x, reading no links; one that never climbs there is p.
+func Climb(p string) string {
+	if !strings.HasPrefix(p, "/") {
+		return p
+	}
+	climbed, depth := p, 0
+	for rest := driveMounts.ReplaceAllString(p, "/"); rest != ""; {
+		var part string
+		part, rest, _ = strings.Cut(rest, "/")
+		switch part {
+		case "", ".":
+		case "..":
+			if depth = max(depth-1, 0); depth == 0 {
+				climbed = "/" + strings.TrimLeft(rest, "/")
+			}
+		default:
+			depth++
+		}
+	}
+	return climbed
+}
+
+// unquotedDrive matches a glob starting with a drive and a lone backslash, as an unquoted $USERPROFILE leaves one.
+var unquotedDrive = regexp.MustCompile(`^[a-zA-Z]:\\`)
+
+// GlobSlashes is a Windows glob with slashes for the backslashes that separate its folders, as no file name there holds one: a quoted one is doubled, and after an unquoted drive bash takes each for a quote, where a program that expands the glob itself doesn't.
+func GlobSlashes(glob string) string {
+	glob = strings.ReplaceAll(glob, `\\`, "/")
+	if unquotedDrive.MatchString(glob) {
+		glob = strings.ReplaceAll(glob, `\`, "/")
+	}
+	return glob
+}
+
+// Native is p as this system spells it: on Windows, bash's /c/Users is C:\Users. Elsewhere it is p.
+func Native(p string) string {
+	if runtime.GOOS != "windows" {
+		return p
+	}
+	if drive, rest, ok := CutDrive(filepath.ToSlash(p)); ok {
+		return drive + filepath.FromSlash(rest)
+	}
+	return p
+}
+
+// BashPath is p as Git's bash spells it: on Windows, C:\Users is /c/Users. Elsewhere, and for a path on a server or device, it is p, with forward slashes.
+func BashPath(p string) string {
+	p = filepath.ToSlash(p)
+	if runtime.GOOS != "windows" || strings.HasPrefix(p, "//") {
+		return p
+	}
+	if drive, rest, ok := CutDrive(p); ok {
+		return "/" + strings.ToLower(drive[:1]) + strings.TrimSuffix(rest, "/")
+	}
+	return p
+}
+
+// Join is where a shell in dir finds p, cleaned; it doesn't look at the filesystem. On Windows Git's bash holds the drives in /, so ../../d from C:\Users is D:\ to it and the programs it comes with, where Abs, native programs and a path spelled C:/ stop at C:\. A path on no drive, such as / itself, stays as bash spells it.
+func Join(dir, p string) string {
+	joined := Abs(dir, p)
+	from := filepath.ToSlash(p)
+	if runtime.GOOS != "windows" || filepath.VolumeName(strings.TrimLeft(from, "/")) != "" {
+		return joined
+	}
+	if !strings.HasPrefix(from, "/") {
+		from = strings.TrimSuffix(BashPath(dir), "/") + "/" + from
+	}
+	if strings.HasPrefix(from, "//") && !strings.HasPrefix(from, "///") {
+		return joined
+	}
+	return Native(path.Clean(from))
+}
+
 // Abs is p, read from dir when relative, cleaned; it doesn't look at the filesystem.
 func Abs(dir, p string) string {
-	if !filepath.IsAbs(p) {
+	if p = Native(p); !filepath.IsAbs(p) {
 		p = filepath.Join(dir, p)
 	}
 	return filepath.Clean(p)
