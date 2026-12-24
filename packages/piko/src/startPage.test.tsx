@@ -12,6 +12,7 @@ import {
   chatHandoffStart,
   heldCard,
   machineChip,
+  startAwayNotice,
   machineMenu,
   START_SHORTLIST,
   sessionLinkNotice,
@@ -352,6 +353,21 @@ describe('machineMenu', () => {
     )
   })
 
+  it('lists a sandbox a start waits for once, as the choice made', () => {
+    const starting = machine({ id: 'box', kind: 'pod', status: 'starting' })
+    const { startable, sandboxes } = startMachineMenu(
+      {
+        ...startMachines([laptop, starting]),
+        machine: undefined,
+        pending: starting,
+        pickMachine: vi.fn(),
+      },
+      t
+    )
+    expect(startable.map(m => m.id)).toEqual(['box', 'laptop'])
+    expect(sandboxes).toEqual([])
+  })
+
   it('offers the workspace a start waits for as the choice made, saying it is starting', () => {
     const starting = machine({
       id: 'workspace',
@@ -394,9 +410,20 @@ describe('machineMenu', () => {
   })
 
   it('picks another machine, and leaves the picked one as it is', () => {
-    const { pick, pickMachine } = menu([laptop, cluster], laptop)
+    const pickMachine = vi.fn()
+    const stay = vi.fn()
+    const { pick } = machineMenu(
+      {
+        ...startMachines([laptop, cluster]),
+        machine: laptop,
+        pickMachine,
+        stay,
+      },
+      t
+    )
     pick('laptop')
     expect(pickMachine).not.toHaveBeenCalled()
+    expect(stay).toHaveBeenCalledOnce()
     pick('cluster')
     expect(pickMachine).toHaveBeenCalledExactlyOnceWith('cluster')
   })
@@ -447,6 +474,17 @@ describe('machineChip', () => {
     ).toBe('start.workspaceStarting')
   })
 
+  it('names the workspace a start waits for while it is down, which is not starting', () => {
+    expect(
+      machineChip(
+        undefined,
+        t,
+        false,
+        machine({ name: 'workspace', kind: 'workspace', status: 'no_daemon' })
+      ).text
+    ).toBe('start.waitingFor:workspace')
+  })
+
   it('names the computer a start waits for while it reconnects', () => {
     expect(
       machineChip(
@@ -461,6 +499,29 @@ describe('machineChip', () => {
       dot: null,
       waiting: true,
     })
+  })
+})
+
+describe('startAwayNotice', () => {
+  const laptop = machine({ name: 'laptop', status: 'unreachable' })
+  const workspace = machine({ kind: 'workspace', status: 'unreachable' })
+
+  it('says a machine that is down is not answering, and that the start is kept for it', () => {
+    expect(startAwayNotice({ pending: laptop, holdsFor: undefined }, t)).toBe(
+      'start.awayCard:laptop'
+    )
+    expect(
+      startAwayNotice({ pending: workspace, holdsFor: undefined }, t)
+    ).toBe('machine.workspaceDownHint')
+  })
+
+  it('says nothing while a prompt can be sent, or held', () => {
+    expect(
+      startAwayNotice({ pending: undefined, holdsFor: undefined }, t)
+    ).toBeNull()
+    expect(
+      startAwayNotice({ pending: laptop, holdsFor: laptop.id }, t)
+    ).toBeNull()
   })
 })
 
@@ -616,7 +677,7 @@ describe('useStartScreen', () => {
 
   function screenOver(
     answer: (call: Call) => Reply | Promise<Reply>,
-    location: { startable: unknown[]; down: unknown[] } = none
+    location: Parameters<typeof useStartScreen>[1]['location'] = none
   ) {
     const fake = fakeApi(answer)
     const api = createPwCodeApi(fake.client)
@@ -706,7 +767,7 @@ describe('useStartScreen', () => {
     expect(result.current.setup).toEqual({ hideable: true })
   })
 
-  it('leaves the composer out only when no machine can start or is down', async () => {
+  it('leaves the composer out only when no machine can start, is down or is waited for', async () => {
     const listed = () => ({
       body: { machines: [machine()], sessions: [session()] },
     })
@@ -718,6 +779,14 @@ describe('useStartScreen', () => {
     const down = screenOver(listed, { startable: [], down: [machine()] })
     await waitFor(() => expect(down.result.current.loading).toBe(false))
     expect(down.result.current.showComposer).toBe(true)
+
+    const gone = screenOver(listed, {
+      startable: [],
+      down: [],
+      pending: machine(),
+    })
+    await waitFor(() => expect(gone.result.current.loading).toBe(false))
+    expect(gone.result.current.showComposer).toBe(true)
 
     const open = screenOver(listed, { startable: [machine()], down: [] })
     await waitFor(() => expect(open.result.current.loading).toBe(false))

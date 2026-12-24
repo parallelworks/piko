@@ -16,6 +16,7 @@ import { loadErrorMessage } from './loadError'
 import {
   isComputer,
   isSandbox,
+  isStarting,
   isWorkspace,
   type PwCodeMachine,
 } from './machine'
@@ -116,7 +117,12 @@ export function useStartScreen(
     sandboxOffered = false,
     setupHidden = false,
   }: {
-    location: { startable: readonly unknown[]; down: readonly unknown[] }
+    location: {
+      startable: readonly unknown[]
+      down: readonly unknown[]
+      /** The machine a start waits for, which can have left the listing. */
+      pending?: unknown
+    }
     /** Words a refusal or failure for the reader. */
     describeError: (error: unknown) => string
     /** A sandbox can be started, so the composer has somewhere to start one. */
@@ -147,6 +153,7 @@ export function useStartScreen(
     loading ||
     location.startable.length > 0 ||
     location.down.length > 0 ||
+    !!location.pending ||
     sandboxOffered
   const setup =
     !loading &&
@@ -276,7 +283,7 @@ export interface PwCodeMachineMenu {
   down: PwCodeMachineChoice[]
   closed: PwCodeMachineChoice[]
   downLabel: string | undefined
-  /** Picks a machine; the one picked already stays as it is. */
+  /** Picks a machine; the one picked already stays as it is, and the start stays on it. */
   pick: (id: string) => void
 }
 
@@ -285,7 +292,7 @@ export function machineMenu<M extends PwCodeStartMachine>(
     PwCodeStartLocation<M>,
     'startable' | 'down' | 'machine' | 'pickMachine'
   > &
-    Partial<Pick<PwCodeStartLocation<M>, 'pending' | 'closed'>>,
+    Partial<Pick<PwCodeStartLocation<M>, 'pending' | 'closed' | 'stay'>>,
   t: Translate
 ): PwCodeMachineMenu {
   const { pending } = location
@@ -325,7 +332,9 @@ export function machineMenu<M extends PwCodeStartMachine>(
         ? t('start.notAnswering', { count: down.length })
         : undefined,
     pick: id => {
-      if (id !== picked) {
+      if (id === picked) {
+        location.stay?.()
+      } else {
         location.pickMachine(id)
       }
     },
@@ -358,14 +367,14 @@ function machineDescription(
  *  choose one and no dot. While the machines are still being listed
  *  (`finding`), it says so and opens nothing; while a start waits for a
  *  machine (`pending`), it says for which and still opens the menu; `true`
- *  is the workspace. `label` names the chip's action. */
+ *  is the workspace starting. `label` names the chip's action. */
 export function machineChip(
   machine: Pick<PwCodeStartMachine, 'name'> | undefined,
   t: Translate,
   finding = false,
   pending:
     | boolean
-    | Pick<PwCodeStartMachine, 'name' | 'kind'>
+    | Pick<PwCodeStartMachine, 'name' | 'kind' | 'status'>
     | undefined = false
 ): { text: string; label: string; dot: 'success' | null; waiting: boolean } {
   if (finding) {
@@ -379,7 +388,7 @@ export function machineChip(
   if (pending) {
     return {
       text:
-        pending === true || isWorkspace(pending)
+        pending === true || (isWorkspace(pending) && isStarting(pending))
           ? t('start.workspaceStarting')
           : t('start.waitingFor', { machine: pending.name }),
       label: choose,
@@ -402,6 +411,24 @@ export function heldCard(
   return on && !isWorkspace(on)
     ? t('start.heldCardMachine', { machine: on.name })
     : t('start.heldCard')
+}
+
+/** Why nothing can be sent while the machine a start waits for is down, and
+ *  that the start is kept for it; null while a prompt can be sent or held. */
+export function startAwayNotice(
+  location: Pick<
+    PwCodeStartLocation<PwCodeStartMachine>,
+    'pending' | 'holdsFor'
+  >,
+  t: Translate
+): string | null {
+  const { pending, holdsFor } = location
+  if (!pending || holdsFor) {
+    return null
+  }
+  return isWorkspace(pending)
+    ? (machineHint(pending, t)?.text ?? null)
+    : t('start.awayCard', { machine: pending.name })
 }
 
 /** A chat handed to a new session, while it loads or once it failed to. */

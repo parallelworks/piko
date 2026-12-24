@@ -164,6 +164,7 @@
     "heldCard": "워크스페이스가 준비되는 즉시 메시지가 전송됩니다.",
     "waitingFor": "{machine}을(를) 기다리는 중…",
     "heldCardMachine": "{machine}이(가) 돌아오는 즉시 메시지가 전송됩니다.",
+    "awayCard": "{machine}이(가) 응답하지 않습니다. 메시지, 폴더, 이미지는 복구될 때까지 여기에 남아 있습니다. 다른 머신을 선택할 수도 있습니다.",
     "progressCreating": "{machine}에서 세션을 시작하는 중",
     "progressSaving": "{count, plural, one {이미지} other {이미지 #개}} 업로드 중",
     "progressSavingOf": "{count, plural, one {이미지} other {이미지 #개}} 업로드 중: {sent} / {total}",

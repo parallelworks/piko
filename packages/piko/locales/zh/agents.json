@@ -164,6 +164,7 @@
     "heldCard": "你的工作区就绪后，消息会立即发送。",
     "waitingFor": "正在等待 {machine}…",
     "heldCardMachine": "{machine} 恢复后，消息会立即发送。",
+    "awayCard": "{machine} 无响应。在它恢复之前，你的消息、文件夹和图片会保留在这里。你也可以选择其他机器。",
     "progressCreating": "正在 {machine} 上启动会话",
     "progressSaving": "正在上传{count, plural, one {图片} other {# 张图片}}",
     "progressSavingOf": "正在上传{count, plural, one {图片} other {# 张图片}}：{sent} / {total}",

@@ -64,8 +64,9 @@ export interface PwCodeStartMachine extends PwCodeMachine {
 }
 
 /** The machine a start's images go up to as they are added, while the first
- *  message is still being written: the one it starts on, where that machine
- *  takes them ahead. */
+ *  message is still being written: the one the start shows, where that machine
+ *  takes them ahead. `useComposerImages` takes `uploadAheadWaits` while the
+ *  start waits for it. */
 export function startUploadAheadTo(
   machine: Pick<PwCodeStartMachine, 'id' | 'stagedImages'> | undefined
 ): string | undefined {
@@ -128,9 +129,21 @@ export interface PwCodeStartLocation<M> {
   closed: M[]
   /** The machine picked, else the one picked last time, else the workspace or the only one a session can start on. */
   machine: M | undefined
-  /** Wait for the chosen computer to reconnect or the workspace to start. */
+  /** The machine the start waits for: the one it was on, for as long as that
+   *  doesn't answer and no other is picked, or the workspace while it starts. */
   pending: M | undefined
+  /** The machine to show the start's choices for: `machine`, or `pending` as
+   *  it last answered here, so nothing chosen on it changes while it is away. */
+  shown: M | undefined
+  /** Where the start is, to open on again; undefined until it is on a machine or waits for one. */
+  place: PwCodeStartPlace<M> | undefined
+  /** The machine a prompt sent now is held for: `pending` while it starts or
+   *  reconnects, but not while it is down, since it could be back hours later. */
+  holdsFor: string | undefined
   pickMachine: (id: string) => void
+  /** Keeps the start on its machine even once the one picked last time
+   *  answers, as choosing a folder does and `useStartStays` does for images. */
+  stay: () => void
   /** The directories the machine's sessions worked in, newest first. */
   directories: RecentDirectory[]
   /** The directory picked or typed, else the newest one, else the machine's home. */
@@ -147,6 +160,103 @@ export interface PwCodeStartLocation<M> {
   typeOtherDirectory: () => void
 }
 
+/** A stopped or failed sandbox stays so until it is started again. */
+function comesBack(m: Pick<PwCodeStartMachine, 'status'>): boolean {
+  return !isConnected(m) && m.status !== 'stopped' && m.status !== 'failed'
+}
+
+/** A machine as it last answered, with the directories its sessions worked in. */
+interface AnsweredMachine<M> {
+  machine: M
+  directories: RecentDirectory[]
+}
+
+/** Where a start is, for a host to keep while its start screen is closed and
+ *  hand back to `useStartLocation` as the screen opens again. */
+export interface PwCodeStartPlace<M>
+  extends Pick<PwCodeStartDraft, 'machine' | 'directory' | 'addDirs'> {
+  answered?: AnsweredMachine<M> | undefined
+  /** The machine as it was last listed while the start waited for it. */
+  waited?: M | undefined
+  /** The machine last answered without letting a session start, so it is not waited for. */
+  closed?: boolean | undefined
+}
+
+/** The machine a start is on, or the one it waits for. Once on a machine it
+ *  never moves to another by itself, so what was chosen and sent there stays
+ *  there: it waits while that one is away, and asks for a pick once that one
+ *  won't be back. Only a pick moves it, or, before anything keeps it where it
+ *  is, the machine picked last time answering or about to. */
+function startPlace<M extends PwCodeStartMachine>({
+  machines,
+  startable,
+  picked,
+  saved,
+  last,
+  waited,
+  closed,
+}: {
+  machines: readonly M[]
+  startable: readonly M[]
+  /** The machine picked on this visit, or the one the reader's choices keep it on. */
+  picked: string | undefined
+  saved: string | undefined
+  /** The machine the start was on, as it last answered. */
+  last: M | undefined
+  /** The machine the start last waited for, as it was listed. */
+  waited: M | undefined
+  /** The computers that last answered without letting a session start. */
+  closed: ReadonlySet<string>
+}): { machine?: M | undefined; pending?: M | undefined } {
+  const ready = (id: string | undefined) => startable.find(m => m.id === id)
+  const away = (id: string): M | undefined => {
+    // One that turned starting off won't let a session start once it is back.
+    if (closed.has(id)) {
+      return undefined
+    }
+    const listed = machines.find(m => m.id === id)
+    if (listed) {
+      return comesBack(listed) ? listed : undefined
+    }
+    // A computer whose daemon stops leaves the listing until it dials back in; any other machine leaves it for good.
+    const seen = [last, waited].find(m => m?.id === id)
+    return seen && isComputer(seen)
+      ? { ...seen, status: 'unreachable' }
+      : undefined
+  }
+  const chosen = ready(picked ?? saved)
+  if (chosen) {
+    return { machine: chosen }
+  }
+  if (picked) {
+    return { pending: away(picked) }
+  }
+  const wakes = (m: M) => isWorkspace(m) && isStarting(m)
+  const coming = machines.find(
+    m =>
+      m.id === saved &&
+      !closed.has(m.id) &&
+      // A retained version distinguishes a known remote-start setting from a bare lease.
+      (wakes(m) || (isReconnecting(m) && !(m.pwVersion && !m.remoteStart)))
+  )
+  if (coming) {
+    return { pending: coming }
+  }
+  if (last) {
+    const same = ready(last.id)
+    return same ? { machine: same } : { pending: away(last.id) }
+  }
+  const starting = machines.find(wakes)
+  return starting
+    ? { pending: starting }
+    : {
+        // The reader's own workspace needs no choosing, nor does a lone machine.
+        machine:
+          startable.find(isWorkspace) ??
+          (startable.length === 1 ? startable[0] : undefined),
+      }
+}
+
 export function useStartLocation<M extends PwCodeStartMachine>(
   machines: readonly M[],
   sessions: readonly Pick<
@@ -158,20 +268,22 @@ export function useStartLocation<M extends PwCodeStartMachine>(
     saved: string | undefined
     remember: (id: string) => void
   },
-  /** Where the start the screen opens on again was made, as `useStartDraft` returns it. */
-  draft?: Pick<PwCodeStartDraft, 'machine' | 'directory' | 'addDirs'>
+  /** Where the start the screen opens on again was: made, as `useStartDraft`
+   *  returns it, or left, as the `place` the host kept. */
+  draft?: PwCodeStartPlace<M>
 ): PwCodeStartLocation<M> {
   const { startable, down, closed } = useMemo(
     () => startMachines(machines),
     [machines]
   )
   const [machineId, setMachineId] = useState(draft?.machine ?? '')
-  const wanted = machineId || preference?.saved
-  const chosen = startable.find(m => m.id === wanted)
-  const starting = down.find(m => isWorkspace(m) && isStarting(m))
   const settledOn = useRef<string | undefined>(draft?.machine)
+  const answered = useRef(draft?.answered)
+  const waited = useRef(draft?.waited)
   // A reconnect won't help a computer that last answered with remote start off.
-  const answeredClosed = useRef(new Set<string>())
+  const answeredClosed = useRef(
+    new Set<string>(draft?.closed ? [draft.machine] : [])
+  )
   useEffect(() => {
     for (const m of closed) {
       answeredClosed.current.add(m.id)
@@ -180,40 +292,43 @@ export function useStartLocation<M extends PwCodeStartMachine>(
       answeredClosed.current.delete(m.id)
     }
   }, [closed, startable])
-  // A retained version distinguishes a known remote-start setting from a bare lease.
-  const reconnectingOne = (id: string | undefined) =>
-    down.find(
-      m =>
-        isReconnecting(m) &&
-        m.id === id &&
-        !answeredClosed.current.has(m.id) &&
-        !(m.pwVersion && !m.remoteStart)
-    )
-  const reconnecting =
-    reconnectingOne(wanted) ?? reconnectingOne(settledOn.current)
-  const pending = chosen ? undefined : (reconnecting ?? starting)
-  // The reader's own workspace needs no choosing, nor does a lone machine.
-  const machine =
-    chosen ??
-    (pending
-      ? undefined
-      : (startable.find(isWorkspace) ??
-        (startable.length === 1 ? startable[0] : undefined)))
-  const directories = useMemo(
+  const last = answered.current
+  // A draft's machine and directories wait for the listing to say whether it still answers.
+  const unlisted = !!draft && machines.length === 0
+  const { machine, pending }: ReturnType<typeof startPlace<M>> = unlisted
+    ? {}
+    : startPlace({
+        machines,
+        startable,
+        picked: machineId || undefined,
+        saved: preference?.saved,
+        last: last?.machine,
+        waited: waited.current,
+        closed: answeredClosed.current,
+      })
+  const shown =
+    machine ??
+    (last && last.machine.id === pending?.id ? last.machine : undefined)
+  const recents = useMemo(
     () => recentDirectories(sessions, machine?.id),
     [sessions, machine]
   )
+  const directories = !machine && shown && last ? last.directories : recents
+  useEffect(() => {
+    if (machine) {
+      answered.current = { machine, directories: recents }
+    }
+    if (pending) {
+      waited.current = pending
+    }
+  }, [machine, pending, recents])
   const [dir, setDir] = useState(draft?.directory ?? '')
   const [extra, setExtra] = useState<string[]>(draft?.addDirs ?? [])
   // Typing a path owns the field outright: falling back to a recent directory
   // would refill it the moment the last character is deleted.
   const [typing, setTyping] = useState(false)
-  // A path belongs to the machine it was chosen on, and the machine can change
-  // without being picked: the chosen one stops answering and one other is left.
-  // One waited for keeps it.
+  // A path belongs to the machine it was chosen on. One waited for keeps it.
   const settled = (machine ?? pending)?.id
-  // A draft's directories wait for the listing to say whether its machine still answers.
-  const unlisted = !!draft && machines.length === 0
   useEffect(() => {
     if (unlisted || settledOn.current === settled) {
       return
@@ -225,11 +340,18 @@ export function useStartLocation<M extends PwCodeStartMachine>(
   }, [unlisted, settled])
   const directory = typing
     ? dir
-    : dir || directories[0]?.path || machine?.home || ''
-  const canAddDirectory = supportsAddDir(machine)
+    : dir || directories[0]?.path || shown?.home || ''
+  const canAddDirectory = supportsAddDir(shown)
+  const on = settled ?? (machineId || last?.machine.id)
+  const stay = () => {
+    if (settled) {
+      setMachineId(settled)
+    }
+  }
   const removeDirectory = (path: string) =>
     setExtra(paths => paths.filter(p => p !== path))
   const typeDirectory = (path: string) => {
+    stay()
     setTyping(true)
     setDir(path)
   }
@@ -239,6 +361,23 @@ export function useStartLocation<M extends PwCodeStartMachine>(
     closed,
     pending,
     machine,
+    shown,
+    place: on
+      ? {
+          machine: on,
+          directory: dir,
+          addDirs: extra,
+          answered: last,
+          waited: waited.current,
+          closed:
+            closed.some(m => m.id === on) ||
+            (answeredClosed.current.has(on) &&
+              !startable.some(m => m.id === on)),
+        }
+      : undefined,
+    holdsFor:
+      isStarting(pending) || isReconnecting(pending) ? pending?.id : undefined,
+    stay,
     pickMachine: id => {
       setMachineId(id)
       preference?.remember(id)
@@ -255,12 +394,14 @@ export function useStartLocation<M extends PwCodeStartMachine>(
     addDirectory: input => {
       const path = folderPath(input, directory)
       if (canAddDirectory && path && path !== directory) {
+        stay()
         setExtra(paths => (paths.includes(path) ? paths : [...paths, path]))
       }
     },
     removeDirectory,
     typing,
     pickDirectory: path => {
+      stay()
       removeDirectory(path)
       setDir(path)
       setTyping(false)
@@ -268,6 +409,21 @@ export function useStartLocation<M extends PwCodeStartMachine>(
     typeDirectory,
     typeOtherDirectory: () => typeDirectory(typing ? directory : ''),
   }
+}
+
+/** Keeps a start on its machine once an image is attached, since the image
+ *  goes up there as it is added: the machine picked last time answering then
+ *  doesn't take the start, and the image, with it. */
+export function useStartStays(
+  { stay }: Pick<PwCodeStartLocation<unknown>, 'stay'>,
+  attached: boolean
+): void {
+  // Each render, since an image can be attached before the machines are listed; staying where it stays changes nothing.
+  useEffect(() => {
+    if (attached) {
+      stay()
+    }
+  })
 }
 
 export interface PwCodeStartPermission {
@@ -791,7 +947,7 @@ export function useStartSession(
     firstPrompt?: ((typed: string) => string) | undefined
     /** Something the first message needs has not arrived yet. */
     waiting?: boolean | undefined
-    /** The machine the start waits for while it is on its way, so a prompt sent now is held until it answers. */
+    /** The machine a prompt sent now is held for until it answers (`PwCodeStartLocation`'s `holdsFor`). */
     pending?: string | undefined
     /** One of the reader's groups to put the session in. */
     group?: string | undefined
