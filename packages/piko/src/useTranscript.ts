@@ -34,6 +34,7 @@ import {
 } from './transcript'
 import { type PwCodeReturnReason, returnedMessages } from './returnedMessages'
 import type { Resending } from './sendOnce'
+import type { PwCodeStartDraft } from './unreadStart'
 import type { PwCodeHistoryPage, PwCodeSessionHistory } from './transcriptRead'
 import type {
   PwCodeImage,
@@ -86,6 +87,7 @@ export interface PwCodeTakenBack {
 
 export interface PwCodeOpeningPrompt extends PwCodeTakenBack {
   turnId: string
+  start?: PwCodeStartDraft | undefined
 }
 
 interface Unechoed {
@@ -1090,6 +1092,9 @@ export function usePwCodeTranscript({
    *  failed turn leaves it: as the terminal refills only an empty line, it
    *  goes back only into an empty composer. */
   handedBackShown: boolean
+  /** The session's first message, while it is all that waits to come back
+   *  and a stop took it out of the conversation. */
+  unreadOpening: PwCodeOpeningPrompt | undefined
   /** Lets go of the messages still drawn where they were sent, for a
    *  composer that held something: they stay in the transcript, and in its
    *  history. A take running meanwhile collects them instead. */
@@ -1164,12 +1169,18 @@ export function usePwCodeTranscript({
   const othersUnread = useRef<Map<string, string>>(new Map())
   const readsReported = useRef(false)
   const handedBackRef = useRef<PwCodeTakenBack[]>([])
-  const [handedBack, setHandedBack] = useState({ count: 0, shown: false })
+  const openingHandedBack = useRef<PwCodeTakenBack | undefined>(undefined)
+  const [handedBack, setHandedBack] = useState({
+    count: 0,
+    shown: false,
+    opening: false,
+  })
   const publishHandedBack = useCallback(() => {
     const waiting = handedBackRef.current
     setHandedBack({
       count: waiting.length,
       shown: waiting.some(m => m.shown),
+      opening: waiting.length === 1 && waiting[0] === openingHandedBack.current,
     })
   }, [])
   // Use the same handoff as an interrupted turn, so a draft already in the box survives.
@@ -1495,13 +1506,11 @@ export function usePwCodeTranscript({
         outcome === 'failed' &&
         !!localId &&
         (!!subagent || !unechoed.current.has(localId))
-      handedBackRef.current.push({
-        text: typed ?? text,
-        pastes,
-        images,
-        previews,
-        shown,
-      })
+      const back = { text: typed ?? text, pastes, images, previews, shown }
+      if (outcome === 'stopped' && turnId === openingPrompt?.turnId) {
+        openingHandedBack.current = back
+      }
+      handedBackRef.current.push(back)
       publishHandedBack()
       if (!shown) {
         if (localId) {
@@ -1510,7 +1519,7 @@ export function usePwCodeTranscript({
         apply(state => withoutPrompt(state, localId, stopLine))
       }
     },
-    [apply, subagent, publishHandedBack]
+    [apply, openingPrompt, subagent, publishHandedBack]
   )
 
   const dropShownHandedBack = useCallback(() => {
@@ -2167,6 +2176,7 @@ export function usePwCodeTranscript({
     restorePrompt,
     handedBack: handedBack.count,
     handedBackShown: handedBack.shown,
+    unreadOpening: handedBack.opening ? openingPrompt : undefined,
     dropShownHandedBack,
     cursor,
     latest,

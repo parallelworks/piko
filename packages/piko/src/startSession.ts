@@ -42,9 +42,11 @@ import {
   type PwCodeComposerImage,
   type PwCodeImagesSaving,
   type PwCodeSavedImage,
+  takenBackImages,
   withImagePlaceholders,
 } from './useComposerImages'
 import { useMounted } from './useMounted'
+import type { PwCodeStartDraft } from './unreadStart'
 import type { PwCodeOpeningPrompt } from './useTranscript'
 import { rememberSentPrompt } from './wording'
 
@@ -155,17 +157,19 @@ export function useStartLocation<M extends PwCodeStartMachine>(
   preference?: {
     saved: string | undefined
     remember: (id: string) => void
-  }
+  },
+  /** Where the start the screen opens on again was made, as `useStartDraft` returns it. */
+  draft?: Pick<PwCodeStartDraft, 'machine' | 'directory' | 'addDirs'>
 ): PwCodeStartLocation<M> {
   const { startable, down, closed } = useMemo(
     () => startMachines(machines),
     [machines]
   )
-  const [machineId, setMachineId] = useState('')
+  const [machineId, setMachineId] = useState(draft?.machine ?? '')
   const wanted = machineId || preference?.saved
   const chosen = startable.find(m => m.id === wanted)
   const starting = down.find(m => isWorkspace(m) && isStarting(m))
-  const settledOn = useRef<string | undefined>(undefined)
+  const settledOn = useRef<string | undefined>(draft?.machine)
   // A reconnect won't help a computer that last answered with remote start off.
   const answeredClosed = useRef(new Set<string>())
   useEffect(() => {
@@ -199,8 +203,8 @@ export function useStartLocation<M extends PwCodeStartMachine>(
     () => recentDirectories(sessions, machine?.id),
     [sessions, machine]
   )
-  const [dir, setDir] = useState('')
-  const [extra, setExtra] = useState<string[]>([])
+  const [dir, setDir] = useState(draft?.directory ?? '')
+  const [extra, setExtra] = useState<string[]>(draft?.addDirs ?? [])
   // Typing a path owns the field outright: falling back to a recent directory
   // would refill it the moment the last character is deleted.
   const [typing, setTyping] = useState(false)
@@ -208,15 +212,17 @@ export function useStartLocation<M extends PwCodeStartMachine>(
   // without being picked: the chosen one stops answering and one other is left.
   // One waited for keeps it.
   const settled = (machine ?? pending)?.id
+  // A draft's directories wait for the listing to say whether its machine still answers.
+  const unlisted = !!draft && machines.length === 0
   useEffect(() => {
-    if (settledOn.current === settled) {
+    if (unlisted || settledOn.current === settled) {
       return
     }
     settledOn.current = settled
     setDir('')
     setExtra([])
     setTyping(false)
-  }, [settled])
+  }, [unlisted, settled])
   const directory = typing
     ? dir
     : dir || directories[0]?.path || machine?.home || ''
@@ -283,9 +289,12 @@ export function useStartPermissionMode(
   },
   machine:
     | Pick<PwCodeStartMachine, 'remoteMaxPermissionMode' | 'permissionModes'>
-    | undefined
+    | undefined,
+  draft?: Pick<PwCodeStartDraft, 'mode'>
 ): PwCodeStartPermission {
-  const [picked, setPicked] = useState<PermissionMode | null>(null)
+  const [picked, setPicked] = useState<PermissionMode | null>(
+    draft?.mode ?? null
+  )
   return {
     mode: startingMode(picked ?? preference.saved, machine),
     pick: mode => {
@@ -359,6 +368,7 @@ type StartApi = Pick<
   | 'useSessions'
   | 'useSessionMutations'
   | 'seedSessionDetail'
+  | 'dropStartDraft'
 >
 
 /** A model last picked for a session, and the allocation that billed it. */
@@ -683,7 +693,7 @@ export interface PwCodeStartSession {
   canHold: boolean
   /** The prompt held until that machine answers, if one is. */
   held: string | null
-  /** A held prompt whose start failed, which the composer takes back. */
+  /** A held prompt whose start failed, or the `draft`'s, which the composer takes back. */
   heldFailed: boolean
   /** Takes the held prompt back, so it is not sent. */
   takeHeld: () => string | null
@@ -731,7 +741,13 @@ interface StartJob {
   stop: AbortController
   /** As last set, which a stop reads before React has drawn it. */
   step: PwCodeStartProgress['step']
+  /** Unset for a start that carries a chat, which the start screen would not open on again. */
+  draft: Omit<PwCodeStartDraft, 'images'> | undefined
 }
+
+/** The drafts whose prompt a composer took, so one drawn anew on the same
+ *  screen does not take it again. */
+const takenDrafts = new WeakSet<PwCodeStartDraft>()
 
 /** `/goal` or `/plan` typed as the first prompt. The machine refuses either as
  *  a message, since each has a route of its own, as typed in an open session. */
@@ -755,6 +771,7 @@ export function useStartSession(
     | 'useSessions'
     | 'useSessionMutations'
     | 'seedSessionDetail'
+    | 'dropStartDraft'
   >,
   options: {
     machine:
@@ -780,11 +797,14 @@ export function useStartSession(
     group?: string | undefined
     /** The session started, but its machine refused to put it in the group. */
     onGroupRefused?: ((refusal: unknown) => void) | undefined
+    /** The start the screen opens on again, as `useStartDraft` returns it: its
+     *  prompt comes back as a held one whose start failed does. */
+    draft?: PwCodeStartDraft | undefined
     /** The host opens the session, while the screen that started it is still open. */
     onStarted: (machine: string, sessionId: string) => void
   }
 ): PwCodeStartSession {
-  const { machine, directory, images, firstPrompt, onStarted } = options
+  const { machine, directory, images, firstPrompt, draft, onStarted } = options
   const t = usePwCodeTranslations('agents')
   const { mutate } = api.useSessions()
   const { deleteSession, groupSession } = api.useSessionMutations()
@@ -824,6 +844,7 @@ export function useStartSession(
   // Grouped before the host opens it, so the list never shows it outside the
   // group. A refusal leaves the session started: its first turn may be running.
   const started = async (
+    job: StartJob,
     machineId: string,
     id: string,
     text: string,
@@ -843,7 +864,21 @@ export function useStartSession(
     void mutate()
     if (mounted.current) {
       if (opening) {
-        api.seedSessionDetail(machineId, id, opening, prompt)
+        api.seedSessionDetail(
+          machineId,
+          id,
+          opening,
+          prompt && {
+            ...prompt,
+            start: job.draft && {
+              ...job.draft,
+              images: takenBackImages([prompt]).map(({ ref, preview }) => ({
+                placeholder: ref.placeholder,
+                preview,
+              })),
+            },
+          }
+        )
       }
       onStarted(machineId, id)
     }
@@ -913,6 +948,7 @@ export function useStartSession(
         }
       : undefined
     await started(
+      job,
       on.id,
       id,
       text,
@@ -944,7 +980,7 @@ export function useStartSession(
       return send(on, created, outcome.text, job)
     }
     // The machine files /goal as the session's first record, which the list names it by.
-    await started(on.id, id, command.kind === 'goal' ? typed : '')
+    await started(job, on.id, id, command.kind === 'goal' ? typed : '')
     return true
   }
 
@@ -993,6 +1029,7 @@ export function useStartSession(
     const { id, turnId } = created
     const opening = first && turnId ? { turnId, text: first } : undefined
     await started(
+      job,
       on.id,
       id,
       first,
@@ -1004,7 +1041,20 @@ export function useStartSession(
 
   /** Resolves to whether the session started, or to false at once when the start is stopped. */
   const begin = (on: Target, prompt: string): Promise<boolean> => {
-    const job: StartJob = { stop: new AbortController(), step: 'creating' }
+    const job: StartJob = {
+      stop: new AbortController(),
+      step: 'creating',
+      draft: firstPrompt
+        ? undefined
+        : {
+            prompt,
+            machine: on.id,
+            directory,
+            addDirs: options.addDirs ?? [],
+            mode: options.mode,
+            group: options.group,
+          },
+    }
     const stopped = new Promise<false>(resolve =>
       job.stop.signal.addEventListener('abort', () => resolve(false), {
         once: true,
@@ -1055,7 +1105,11 @@ export function useStartSession(
     text: string
     on: string
     state: 'waiting' | 'sending' | 'failed'
-  } | null>(null)
+  } | null>(() =>
+    draft && !takenDrafts.has(draft)
+      ? { text: draft.prompt, on: draft.machine, state: 'failed' }
+      : null
+  )
   const canHold =
     !machine && !!options.pending && !held && !starting && !options.waiting
 
@@ -1104,6 +1158,10 @@ export function useStartSession(
     takeHeld: () => {
       if (!held || held.state === 'sending') {
         return null
+      }
+      if (draft) {
+        takenDrafts.add(draft)
+        api.dropStartDraft(draft)
       }
       setHeld(null)
       return held.text

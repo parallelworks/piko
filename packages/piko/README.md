@@ -172,7 +172,16 @@ showing a toast, wording an error. Types are exported beside each.
   holds images its box's `holds` cannot see, and nothing comes back while
   `shown` is false, such as while another conversation is in view.
   `recall`'s `take` marks such a message `shown`, so a composer typed into
-  while it comes back lets it go too. Its command
+  while it comes back lets it go too.
+  With `startAgain` (a `PwCodeStartAgain`), stopping a new session before the
+  model reads its first message shows the start screen again instead: when
+  this window started the session and asked for the stop, nothing else shows
+  in it, and `drafting` says its composer holds nothing. `handedBack` then
+  stays 0. The session is deleted once a fresh read of it shows the machine
+  has nothing in it either, such as a message another window sent. It stays
+  listed otherwise, and on a machine whose pw does not list the messages
+  waiting in a session. A session started from a chat takes its message back
+  into its own composer. Its command
   outputs (`useCommandOutputs`) and sent prompts (`promptHistory`, per
   person) go with it.
 - `usePwCodeSessionScreen`, the screen around those two: the banner while
@@ -352,6 +361,15 @@ showing a toast, wording an error. Types are exported beside each.
   (`PwCodeStartControls`) says which controls are locked while it starts or
   until a machine is chosen, and whether the model picker reads the
   machine's Claude models ahead (`canStart`).
+- Opening on an earlier start, once `usePwCodeComposer`'s `startAgain` shows
+  the start screen again: the API's `useStartDraft` returns what the session
+  was started with (`PwCodeStartDraft`), for as long as the screen is open.
+  Pass it to `useStartLocation`, `useStartPermissionMode`, `useStartGroup` and
+  `useStartSession`, whose `heldFailed` then says the composer has a prompt to
+  take back, as it does for a held one whose start failed. The host adds the
+  draft's `images` to its composer again once, as it takes that prompt back,
+  each under the number its placeholder names. The model, effort and account come back from the reader's
+  saved preferences.
 - Choosing that directory: a machine's directories as it lists them
   (`listDirectories` and `useDirectories` on the API), and the rows a path
   field offers under what is typed, the directory it names, the recent ones
@@ -849,12 +867,12 @@ and navigates nowhere. The host supplies each:
 - Navigation, through callbacks: `useStartSession`'s `onStarted`,
   `useSessionActions`' `showStart` and `showSession`,
   `usePwCodeConversation`'s `onCleared` and `onMoved`, `usePwCodeComposer`'s
-  `onCleared` and `onArchived`, `useSessionLink`'s `open`, `useSessionList`'s
+  `onCleared`, `onArchived` and `startAgain`, `useSessionLink`'s `open`, `useSessionList`'s
   `newSession`, `useModelPicker`'s `onAccounts`,
   `useClaudeAccountPanel`'s `onClose` and `useDismissSubagent`'s `showMain`.
   Of these, `useStartSession`'s `onStarted`, `useSessionActions`'
-  `showStart` and `showSession`, `usePwCodeComposer`'s `onCleared` and
-  `onArchived` and `useDismissSubagent`'s `showMain` are not called once the
+  `showStart` and `showSession`, `usePwCodeComposer`'s `onCleared`,
+  `onArchived` and `startAgain` and `useDismissSubagent`'s `showMain` are not called once the
   screen that asked has closed, and `showStart` and `showSession` not once
   the reader has moved to another session or the start either, so an answer
   that comes late leaves the reader where they went.

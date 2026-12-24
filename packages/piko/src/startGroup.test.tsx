@@ -46,6 +46,21 @@ describe('useStartGroup', () => {
     expect(result.current.group).toBeUndefined()
   })
 
+  it('opens on the group of an earlier start, until another is picked', () => {
+    const { result } = renderHook(
+      () =>
+        useStartGroup(
+          groups,
+          { name: 'mac-studio', sessionGroups: true },
+          { group: 'g-2' }
+        ),
+      { wrapper }
+    )
+    expect(result.current.group?.id).toBe('g-2')
+    act(() => result.current.pick(null))
+    expect(result.current.group).toBeUndefined()
+  })
+
   it('takes none on a machine whose pw predates groups, and says why', () => {
     const { result } = startGroup({ name: 'mac-studio', sessionGroups: false })
     act(() => result.current.pick('g-1'))
