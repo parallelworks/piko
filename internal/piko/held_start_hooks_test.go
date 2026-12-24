@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/chatcontent"
+	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -36,7 +37,7 @@ func sessionHookLog(t *testing.T, rig *clientTestRig) func() []string {
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(filepath.Join(ws, ".agents"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(ws, ".agents", "settings.json"), config, 0o644))
-	require.NoError(t, saveTrustedHooksFingerprint(ws, projectHooksFingerprint(LoadHookLayers(ws))))
+	require.NoError(t, hooks.SaveTrustedFingerprint(ws, hooks.ProjectFingerprint(LoadHookLayers(ws))))
 	return func() []string {
 		data, err := os.ReadFile(log)
 		if os.IsNotExist(err) {

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -93,7 +94,7 @@ func TestPaletteAnswersWhileAMessageLoadsTheSession(t *testing.T) {
 	hooksJSON := fmt.Sprintf(`{"hooks":{"SessionStart":[{"hooks":[{"command":%q}]}]}}`, hold)
 	require.NoError(t, os.MkdirAll(filepath.Join(ws, ".agents"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(ws, ".agents", "settings.json"), []byte(hooksJSON), 0o644))
-	require.NoError(t, saveTrustedHooksFingerprint(ws, projectHooksFingerprint(LoadHookLayers(ws))))
+	require.NoError(t, hooks.SaveTrustedFingerprint(ws, hooks.ProjectFingerprint(LoadHookLayers(ws))))
 	writeSkill(t, filepath.Join(ws, ".agents", "skills"), "release", "---\ndescription: Cut a release\n---\nRelease it.")
 	require.NoError(t, settings.SaveWorkspaceSettingsTrust(ws, true))
 	id := NewSessionId()

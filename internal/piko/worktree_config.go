@@ -7,7 +7,6 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 )
@@ -147,15 +146,4 @@ func (a *Agent) agentDefsDir() string {
 		return wt.Dir
 	}
 	return ""
-}
-
-// rebaseHookLayers names each layer from inside dir as the same file inside launch would be named.
-func rebaseHookLayers(layers []hooks.Layer, dir, launch string) []hooks.Layer {
-	out := slices.Clone(layers)
-	for i, l := range out {
-		if rel, err := filepath.Rel(dir, l.Source); err == nil && filepath.IsLocal(rel) {
-			out[i].Source = filepath.Join(launch, rel)
-		}
-	}
-	return out
 }
