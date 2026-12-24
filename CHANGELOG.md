@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.18.0](https://github.com/parallelworks/piko/compare/v0.17.0...v0.18.0) (2026-12-24)
+
+
+### ⚠ BREAKING CHANGES
+
+* **client:** new sessions open on the folders you last started in ([#205](https://github.com/parallelworks/piko/issues/205))
+* several Antigravity accounts on one computer, chosen per session ([#202](https://github.com/parallelworks/piko/issues/202))
+* **client:** AI accounts leave out the connections your organization shares ([#200](https://github.com/parallelworks/piko/issues/200))
+
+### Features
+
+* background commands keep running when their session unloads or pw updates ([#195](https://github.com/parallelworks/piko/issues/195)) ([40f5946](https://github.com/parallelworks/piko/commit/40f5946fea17c178264ca3c7797b72fd5d1789d2))
+* **client:** new sessions open on the folders you last started in ([#205](https://github.com/parallelworks/piko/issues/205)) ([e683908](https://github.com/parallelworks/piko/commit/e68390841254b586c75e12894b7c37f038ed89fa))
+* **client:** peek at a session from the list, and open it on what the peek read ([#197](https://github.com/parallelworks/piko/issues/197)) ([a50063d](https://github.com/parallelworks/piko/commit/a50063da7613cbd48877c1c82e3d61eac21207db))
+* long subagents open at their latest messages and use less data while they run ([#201](https://github.com/parallelworks/piko/issues/201)) ([e2a11cb](https://github.com/parallelworks/piko/commit/e2a11cbd6ecdd7690ffa9f9922846a924259dad8))
+* several Antigravity accounts on one computer, chosen per session ([#202](https://github.com/parallelworks/piko/issues/202)) ([d69f2cb](https://github.com/parallelworks/piko/commit/d69f2cb54cad5b7111929742762fd80b1ac99ea8))
+
+
+### Bug Fixes
+
+* background commands a -p run started keep running after it exits ([#204](https://github.com/parallelworks/piko/issues/204)) ([136fbf9](https://github.com/parallelworks/piko/commit/136fbf9b62be4605a9d90d0ff17e5185b08a8de3))
+* **client:** AI accounts leave out the connections your organization shares ([#200](https://github.com/parallelworks/piko/issues/200)) ([bbb55bf](https://github.com/parallelworks/piko/commit/bbb55bf9321db3e1dc405c0cdfe4f6e9b0328562))
+
 ## [0.17.0](https://github.com/parallelworks/piko/compare/v0.16.1...v0.17.0) (2026-12-24)
 
 
