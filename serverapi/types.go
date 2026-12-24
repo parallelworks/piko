@@ -1379,6 +1379,7 @@ type SessionState struct {
 	PendingSubagentWork  bool   `json:"pendingSubagentWork,omitempty"`
 	SubagentsDisabled    bool   `json:"subagentsDisabled,omitempty"`
 	SubagentConcurrency  int    `json:"subagentConcurrency,omitempty"`
+	SubagentDailyLimit   int    `json:"subagentDailyLimit,omitempty"`
 	SubagentDepth        int    `json:"subagentDepth,omitempty"`
 	SubagentModel        string `json:"subagentModel,omitempty"`
 	SessionRetentionDays int    `json:"sessionRetentionDays,omitempty"`
@@ -1458,6 +1459,7 @@ func (s SessionState) Equal(o SessionState) bool {
 		s.PendingSubagentWork == o.PendingSubagentWork &&
 		s.SubagentsDisabled == o.SubagentsDisabled &&
 		s.SubagentConcurrency == o.SubagentConcurrency &&
+		s.SubagentDailyLimit == o.SubagentDailyLimit &&
 		s.SubagentDepth == o.SubagentDepth &&
 		s.SubagentModel == o.SubagentModel &&
 		s.SessionRetentionDays == o.SessionRetentionDays &&
@@ -1494,6 +1496,7 @@ type SessionSettingsPatch struct {
 	SubagentModel        *string `json:"subagentModel,omitempty"`
 	SubagentsDisabled    *bool   `json:"subagentsDisabled,omitempty"`
 	SubagentConcurrency  *int    `json:"subagentConcurrency,omitempty"`
+	SubagentDailyLimit   *int    `json:"subagentDailyLimit,omitempty"`
 	SubagentDepth        *int    `json:"subagentDepth,omitempty"`
 	SessionRetentionDays *int    `json:"sessionRetentionDays,omitempty"`
 	AutoCompactWindow    *int64  `json:"autoCompactWindow,omitempty"`

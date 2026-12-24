@@ -86,6 +86,9 @@ type CodeSettings struct {
 	DisableSubagents *bool `json:"disableSubagents,omitempty"`
 	// SubagentConcurrency bounds how many subagent tasks run at once; 0 = default (10).
 	SubagentConcurrency int `json:"subagentConcurrency,omitempty"`
+	// SubagentDailyLimit bounds how many subagents a session starts in any 24
+	// hours; 0 = default (200).
+	SubagentDailyLimit int `json:"subagentDailyLimit,omitempty"`
 	// SubagentMaxTurns caps agentic steps in a delegated turn; unset = no cap.
 	// A workspace file's 0 is ignored, so only a negative value removes a cap
 	// the user file set.
@@ -879,6 +882,11 @@ func SaveCodeSubagentModel(model string) error {
 // SaveCodeSubagentConcurrency persists the concurrent-subagent bound.
 func SaveCodeSubagentConcurrency(n int) error {
 	return updateCode(func(c *CodeSettings) { c.SubagentConcurrency = n })
+}
+
+// SaveCodeSubagentDailyLimit persists how many subagents a session may start in 24 hours.
+func SaveCodeSubagentDailyLimit(n int) error {
+	return updateCode(func(c *CodeSettings) { c.SubagentDailyLimit = n })
 }
 
 // SaveCodeSubagentDepth persists the Task nesting depth limit.

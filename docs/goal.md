@@ -136,6 +136,17 @@ before you next send a message:
 Check tokens are billed like any other request on the session model and are small next to a
 turn.
 
+## Subagents in a long goal
+
+A session can start 200 subagents in any 24 hours, counting nested ones and skills that run as
+subagents, such as `/code-review`. This stops a runaway loop. Each subagent stops counting 24
+hours after it started, and messaging one that already exists doesn't count. At the limit, piko
+says how long until the session can start another.
+
+To change the limit, set "Subagent daily limit" in `/settings`, which applies to the open session
+right away, or `subagentDailyLimit` in `code.json`, which applies to sessions opened from then on.
+If the project's settings or your organization's set it, theirs apply when a session opens.
+
 ## Non-interactive runs
 
 `/goal` works with `--prompt`, where the run follows the loop to completion before exiting:

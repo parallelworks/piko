@@ -7442,9 +7442,9 @@ func TestFSPickerClosingReturnsToTheSettingsList(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
 	m.catalog.models = []parallelworks.ModelEntry{{ID: "me:cheap/model"}}
-	// The fourth "subagent" row is the subagent model.
+	// The fifth "subagent" row is the subagent model.
 	m = fsType(t, submitFS(t, m, "/settings"), "subagent")
-	for range 4 {
+	for range 5 {
 		m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
 	}
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
@@ -7452,7 +7452,7 @@ func TestFSPickerClosingReturnsToTheSettingsList(t *testing.T) {
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	s := requireSettingsList(t, m)
 	// Settings comes back as it was left, its row showing the pick.
-	if s.query() != "subagent" || s.cursor != 3 {
+	if s.query() != "subagent" || s.cursor != 4 {
 		t.Errorf("settings came back with query %q and cursor %d, want where it was left", s.query(), s.cursor)
 	}
 	if out := ansi.Strip(m.View().Content); !strings.Contains(out, "me:cheap/model") {

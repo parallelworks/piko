@@ -262,6 +262,14 @@ func TestFailureNoticeSaysASubagentNeverReadItsTask(t *testing.T) {
 	}
 }
 
+func TestLimitNoticeOffersNoSubagentToResume(t *testing.T) {
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
+	refused := subagentLimitError{limit: 200, wait: 3 * time.Hour}
+	a.queueSubagentOutcome(subagentOutcome{id: "task-201", description: "probe", err: refused}, a.currentSubagentEpoch())
+	a.deliverPendingSubagentResults()
+	require.Equal(t, "[Background subagent task-201 (probe) failed]\nError: "+refused.Error(), contentText(a.messages[0].Content))
+}
+
 func TestResumingASubagentThatNeverReadItsTaskSendsTheTaskAgain(t *testing.T) {
 	var mu sync.Mutex
 	var bodies []string
@@ -1628,7 +1636,7 @@ func TestRehydrateClaimsIdOfEmptyTranscript(t *testing.T) {
 	}
 	// A header-only transcript (a fork whose first call failed before any append).
 	childId := SubagentSessionId(parentId, "task-5")
-	if err := SaveSession(&Session{Id: childId, Description: "d", AgentType: "fork"}); err != nil {
+	if err := SaveSession(&Session{Id: childId, CreatedAt: time.Now(), Description: "d", AgentType: "fork"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1638,8 +1646,8 @@ func TestRehydrateClaimsIdOfEmptyTranscript(t *testing.T) {
 	if got := subagentSeq.Load(); got < 5 {
 		t.Errorf("subagentSeq = %d after an empty task-5 transcript; want >= 5 so a new spawn can't re-mint task-5", got)
 	}
-	if a.subagentsSpawned != 1 {
-		t.Errorf("spawn budget = %d after an empty child transcript; want 1", a.subagentsSpawned)
+	if got := countedSubagents(a); got != 1 {
+		t.Errorf("spawn budget = %d after an empty child transcript; want 1", got)
 	}
 }
 

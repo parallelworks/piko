@@ -679,6 +679,9 @@ func mergeCodeSettings(base *settings.CodeSettings, override *settings.CodeSetti
 	if override.SubagentConcurrency > 0 {
 		base.SubagentConcurrency = override.SubagentConcurrency
 	}
+	if override.SubagentDailyLimit > 0 {
+		base.SubagentDailyLimit = override.SubagentDailyLimit
+	}
 	if override.SubagentMaxTurns != 0 {
 		base.SubagentMaxTurns = override.SubagentMaxTurns
 	}

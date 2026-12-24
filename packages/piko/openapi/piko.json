@@ -11209,6 +11209,10 @@
             "format": "int64",
             "type": "integer"
           },
+          "subagentDailyLimit": {
+            "format": "int64",
+            "type": "integer"
+          },
           "subagentDepth": {
             "format": "int64",
             "type": "integer"

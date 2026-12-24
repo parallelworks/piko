@@ -3786,6 +3786,8 @@ export interface components {
             /** Format: int64 */
             subagentConcurrency?: number;
             /** Format: int64 */
+            subagentDailyLimit?: number;
+            /** Format: int64 */
             subagentDepth?: number;
             subagentModel?: string;
             subagentUsage?: {

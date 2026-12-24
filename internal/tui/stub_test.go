@@ -637,6 +637,8 @@ func (s *stubAgent) SubagentsDisabled() bool              { return false }
 func (s *stubAgent) SetSubagentsDisabled(bool)            {}
 func (s *stubAgent) SubagentConcurrency() int             { return 10 }
 func (s *stubAgent) SetSubagentConcurrency(int)           {}
+func (s *stubAgent) SubagentDailyLimit() int              { return 200 }
+func (s *stubAgent) SetSubagentDailyLimit(int)            {}
 func (s *stubAgent) SubagentDepthLimit() int              { return 1 }
 func (s *stubAgent) SetSubagentDepthLimit(int)            {}
 func (s *stubAgent) SubagentModel() string                { return s.subModel }
@@ -720,6 +722,7 @@ type stubSettings struct {
 	autoUpdateOff  bool
 	subDisabled    bool
 	subConcurrency int
+	subDailyLimit  int
 	subDepth       int
 	retentionDays  int
 	autoCompactWin int64
@@ -753,6 +756,8 @@ func (s *stubSettings) SubagentsDisabled() bool                  { return s.subD
 func (s *stubSettings) SetSubagentsDisabled(v bool)              { s.subDisabled = v }
 func (s *stubSettings) SubagentConcurrency() int                 { return s.subConcurrency }
 func (s *stubSettings) SetSubagentConcurrency(n int)             { s.subConcurrency = n }
+func (s *stubSettings) SubagentDailyLimit() int                  { return s.subDailyLimit }
+func (s *stubSettings) SetSubagentDailyLimit(n int)              { s.subDailyLimit = n }
 func (s *stubSettings) SubagentDepthLimit() int                  { return s.subDepth }
 func (s *stubSettings) SetSubagentDepthLimit(n int)              { s.subDepth = n }
 func (s *stubSettings) SessionRetentionDays() int                { return s.retentionDays }
