@@ -28,6 +28,7 @@ const (
 	rowToggleAutoUpdate
 	rowToggleSubagents
 	rowNumberSubagentConcurrency
+	rowNumberSubagentDailyLimit
 	rowNumberSubagentDepth
 	rowNumberSessionRetention
 	rowNumberAutoCompactWindow
@@ -179,6 +180,7 @@ func (s *settingsListTab) items() []settingRow {
 		{kind: rowToggleAutoUpdate, label: "Update pw automatically", value: boolOnOff(s.autoUpdate)},
 		{kind: rowToggleSubagents, label: "Subagents", value: boolOnOff(!s.svc.SubagentsDisabled())},
 		{kind: rowNumberSubagentConcurrency, label: "Subagent concurrency", value: strconv.Itoa(s.svc.SubagentConcurrency())},
+		{kind: rowNumberSubagentDailyLimit, label: "Subagent daily limit", value: strconv.Itoa(s.svc.SubagentDailyLimit())},
 		{kind: rowNumberSubagentDepth, label: "Subagent nesting depth", value: strconv.Itoa(s.svc.SubagentDepthLimit())},
 		{kind: rowLaunchSubagentModel, label: "Subagent model", value: subagentModelValue(s.svc.SubagentModel()), arrow: true},
 		{kind: rowNumberSessionRetention, label: "Session retention", value: retentionValue(s.svc.SessionRetentionDays())},
@@ -277,7 +279,7 @@ func (s *settingsListTab) change(kind settingKind) tea.Msg {
 		s.svc.SetRemoteShell(!s.svc.RemoteControlStatus().RemoteShell)
 	case rowCycleRemoteCeiling:
 		s.svc.CycleRemoteCeiling()
-	case rowNumberSubagentConcurrency, rowNumberSubagentDepth, rowNumberSessionRetention, rowNumberAutoCompactWindow:
+	case rowNumberSubagentConcurrency, rowNumberSubagentDailyLimit, rowNumberSubagentDepth, rowNumberSessionRetention, rowNumberAutoCompactWindow:
 		// Numeric rows open a type-in box instead of changing anything yet.
 		s.editRow = kind
 		s.edit = newNumberInput(numberInputLimit(kind))
@@ -310,8 +312,11 @@ func autoCompactValue(tokens int64) string {
 }
 
 func numberInputLimit(kind settingKind) int {
-	if kind == rowNumberAutoCompactWindow {
+	switch kind {
+	case rowNumberAutoCompactWindow:
 		return 7
+	case rowNumberSubagentDailyLimit:
+		return 5
 	}
 	return 3
 }
@@ -321,6 +326,8 @@ func (s *settingsListTab) editContext() (label, current string) {
 	switch s.editRow {
 	case rowNumberSubagentConcurrency:
 		return "Subagent concurrency", strconv.Itoa(s.svc.SubagentConcurrency())
+	case rowNumberSubagentDailyLimit:
+		return "Subagent daily limit (per session)", strconv.Itoa(s.svc.SubagentDailyLimit())
 	case rowNumberSessionRetention:
 		return "Session retention (days)", retentionValue(s.svc.SessionRetentionDays())
 	case rowNumberAutoCompactWindow:
@@ -360,6 +367,10 @@ func (s *settingsListTab) applyEdit() {
 	case rowNumberSubagentConcurrency:
 		if n >= 1 {
 			s.svc.SetSubagentConcurrency(n)
+		}
+	case rowNumberSubagentDailyLimit:
+		if n >= 1 {
+			s.svc.SetSubagentDailyLimit(n)
 		}
 	case rowNumberSubagentDepth:
 		if n >= 1 {

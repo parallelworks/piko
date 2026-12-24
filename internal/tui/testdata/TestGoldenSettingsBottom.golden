@@ -16,9 +16,9 @@ piko
     Update pw automatically         on
     Subagents                       on
     Subagent concurrency            10
-    Subagent nesting depth          1
-  ❯ Subagent model                  inherit session  →
-    ↓ 8 more
+    Subagent daily limit            200
+  ❯ Subagent nesting depth          1
+    ↓ 9 more
 
   type to filter · ↑/↓ move · enter change · esc close
   me:test/model

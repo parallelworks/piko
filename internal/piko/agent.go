@@ -170,6 +170,7 @@ type Agent struct {
 
 	depth                  int    // 0 = root; children get parent depth + 1
 	maxSubagentDepth       int    // configured Task nesting limit (subagentDepth setting; default 1)
+	subagentDailyLimit     int    // subagents the session may start within subagentLimitWindow; 0 = default (200)
 	subagentMaxTurns       int    // delegated step limit; 0 or negative = unlimited
 	subagentTimeoutMinutes int    // delegated no-progress budget; 0 = ecosystem default, negative = unlimited
 	parentRoot             *Agent // session root for depth > 0; owns the child registry and budget
@@ -325,7 +326,7 @@ type Agent struct {
 	// maxRetries caps a failed request's retries; zero keeps maxStreamRetries.
 	maxRetries int
 
-	subagentsMu       sync.Mutex                    // guards subagents, subagentCancels, promptedCancels, subagentRuns, subagentDismissed, subagentsSpawned, pendingResults, backgroundRuns, stoppedRuns, taskWaits, detachedCalls
+	subagentsMu       sync.Mutex                    // guards subagents, subagentCancels, promptedCancels, subagentRuns, subagentDismissed, subagentStarts, subagentDailyLimit, pendingResults, backgroundRuns, stoppedRuns, taskWaits, detachedCalls
 	dismissMu         sync.Mutex                    // orders a dismissal and a rerun's undoing of it, each with its header write
 	skillMutationMu   sync.Mutex                    // serializes session-wide skill mutations with child registration
 	skillMutations    atomic.Uint64                 // finished skill mutations; a child framed before one re-renders its preloads when it registers
@@ -335,7 +336,7 @@ type Agent struct {
 	promptedCancels   map[string]context.CancelFunc // per-child cancel of the turn the user prompted, which runs on no delegated task's context
 	subagentRuns      map[string]*subagentRun       // where each child's latest run stands, for the list
 	subagentDismissed map[string]bool               // children the user took off the list; still registered, and listed again once they run
-	subagentsSpawned  int                           // total spawned this session, against maxSubagentsPerSession
+	subagentStarts    []time.Time                   // when each subagent counting toward subagentDailyLimit started, oldest first
 	subagentSlots     chan struct{}                 // semaphore bounding concurrent subagent tasks
 	pendingResults    []subagentOutcome             // finished background tasks awaiting delivery to the model
 	backgroundRuns    map[string]bool               // background tasks whose outcome is still to queue
@@ -460,6 +461,8 @@ type AgentConfig struct {
 
 	// MaxConcurrentSubagents bounds simultaneous subagent tasks; 0 = default (10).
 	MaxConcurrentSubagents int
+	// SubagentDailyLimit bounds the subagents a session starts in any 24 hours; 0 = default (200).
+	SubagentDailyLimit     int
 	SubagentMaxTurns       int
 	SubagentTimeoutMinutes int
 	CustomCommands         map[string]CustomCommand
@@ -523,6 +526,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		spawnIsolation:         cfg.spawnIsolation,
 		isolatedChild:          cfg.isolatedChild,
 		maxSubagentDepth:       maxDepth,
+		subagentDailyLimit:     cfg.SubagentDailyLimit,
 		subagentMaxTurns:       cfg.SubagentMaxTurns,
 		subagentTimeoutMinutes: cfg.SubagentTimeoutMinutes,
 		customCommands:         cfg.CustomCommands,
@@ -4151,6 +4155,26 @@ func (a *Agent) SetSubagentConcurrency(n int) {
 	root.subagentSlots = make(chan struct{}, n)
 	root.subagentsMu.Unlock()
 	a.reportUnsaved(settings.SaveCodeSubagentConcurrency(n))
+}
+
+// SubagentDailyLimit returns how many subagents the session may start in any 24 hours.
+func (a *Agent) SubagentDailyLimit() int {
+	root := a.subagentRoot()
+	root.subagentsMu.Lock()
+	defer root.subagentsMu.Unlock()
+	return root.subagentDailyLimitLocked()
+}
+
+// SetSubagentDailyLimit applies and persists the limit; subagents already started still count toward it.
+func (a *Agent) SetSubagentDailyLimit(n int) {
+	if n < 1 {
+		n = 1
+	}
+	root := a.subagentRoot()
+	root.subagentsMu.Lock()
+	root.subagentDailyLimit = n
+	root.subagentsMu.Unlock()
+	a.reportUnsaved(settings.SaveCodeSubagentDailyLimit(n))
 }
 
 // SubagentDepthLimit returns the Task nesting limit.

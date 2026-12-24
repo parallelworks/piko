@@ -51,19 +51,14 @@ func TestWorkflowTaskSpawnBudgetResetsOnClear(t *testing.T) {
 					return workflowReply{Text: "the cleared session has its own budget"}
 				}
 			})
-			ls.agent.subagentsMu.Lock()
-			ls.agent.subagentsSpawned = maxSubagentsPerSession - 1
-			ls.agent.subagentsMu.Unlock()
+			useSubagentBudget(ls.agent, defaultSubagentDailyLimit-1)
 			runner := rig.runner(t, ls.id)
 			drainTurn(t, runner.RunTurnStreaming(t.Context(), "Delegate two checks with one remaining spawn", nil))
 			awaitTurnsSettled(t, ls)
 			require.EqualValues(t, 2, parents.Load())
 			require.EqualValues(t, 1, children.Load())
 			require.Len(t, ls.agent.Subagents(), 1)
-			ls.agent.subagentsMu.Lock()
-			spawned := ls.agent.subagentsSpawned
-			ls.agent.subagentsMu.Unlock()
-			require.Equal(t, maxSubagentsPerSession, spawned)
+			require.Equal(t, defaultSubagentDailyLimit, countedSubagents(ls.agent))
 			oldID := ls.id
 			_, err := runner.HandleSlashCommand(t.Context(), "clear", "")
 			require.NoError(t, err)
@@ -103,19 +98,13 @@ func TestWorkflowTaskSpawnBudgetSurvivesDaemonRestart(t *testing.T) {
 			awaitTurnsSettled(t, ls)
 			runner.Close()
 			ls = restartWorkflowSession(t, rig, ls.id)
-			ls.agent.subagentsMu.Lock()
-			spawned := ls.agent.subagentsSpawned
-			ls.agent.subagentsMu.Unlock()
-			require.Equal(t, 1, spawned, "adopting saved children reset the conversation's spawn budget")
+			require.Equal(t, 1, countedSubagents(ls.agent), "adopting saved children reset the conversation's spawn budget")
 			srv := httptest.NewServer(ls.server.handler())
 			t.Cleanup(srv.Close)
 			status, body := postJSON(t, srv.URL+"/v1/sessions/"+ls.id+"/messages", serverapi.MessageRequest{Text: "Delegate another budgeted check after restarting"})
 			require.Equal(t, http.StatusOK, status, "%s", body)
 			testwait.Within(t, 15*time.Second, "the restored session's new child to finish", func() bool { return parents.Load() >= 4 && !ls.goalBusy() })
-			ls.agent.subagentsMu.Lock()
-			spawned = ls.agent.subagentsSpawned
-			ls.agent.subagentsMu.Unlock()
-			require.Equal(t, 2, spawned)
+			require.Equal(t, 2, countedSubagents(ls.agent))
 			require.Len(t, ls.agent.Subagents(), 2)
 			require.EqualValues(t, 4, parents.Load())
 			require.EqualValues(t, 2, children.Load())
@@ -298,10 +287,11 @@ func TestWorkflowNestedTasksKeepScopeDepthAndOwnershipWithOneSlot(t *testing.T) 
 					return workflowReply{Text: "task ownership respected"}
 				}
 			}, func(rig *clientTestRig, request *serverapi.CreateSessionRequest) {
-				writeJSON(t, filepath.Join(rig.home, ".config", "pw", "code.json"), map[string]any{"subagentDepth": 2, "subagentConcurrency": 1})
+				writeJSON(t, filepath.Join(rig.home, ".config", "pw", "code.json"), map[string]any{"subagentDepth": 2, "subagentConcurrency": 1, "subagentDailyLimit": 7})
 				request.AgentsJSON = `{"delegator":{"description":"Nested parent","prompt":"nested-parent-role-evidence","tools":["Task","ReadFile"]},"leaf":{"description":"Nested leaf","prompt":"nested-leaf-role-evidence"}}`
 				require.NoError(t, os.WriteFile(filepath.Join(rig.ws, "evidence.txt"), []byte("guardrail-file-evidence"), 0600))
 			})
+			require.Equal(t, 7, ls.agent.SubagentDailyLimit())
 			runner := rig.runner(t, ls.id)
 			drainTurn(t, runner.RunTurnStreaming(t.Context(), "Delegate nested scoped checks with one slot", nil))
 			awaitTurnsSettled(t, ls)

@@ -272,6 +272,8 @@ type SettingsService interface {
 	SetSubagentsDisabled(disabled bool)
 	SubagentConcurrency() int
 	SetSubagentConcurrency(n int)
+	SubagentDailyLimit() int
+	SetSubagentDailyLimit(n int)
 	SubagentDepthLimit() int
 	SetSubagentDepthLimit(n int)
 	// SessionRetentionDays is how long the startup sweep keeps saved sessions; zero or less keeps them forever.

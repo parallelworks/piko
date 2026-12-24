@@ -103,6 +103,7 @@ func TestCodeSavesKeepWhatThisBinaryDoesNotKnow(t *testing.T) {
 		{"SaveCodeDisableSubagents", func(*testing.T) error { return SaveCodeDisableSubagents(true) }},
 		{"SaveCodeSubagentModel", func(*testing.T) error { return SaveCodeSubagentModel("o:p/s") }},
 		{"SaveCodeSubagentConcurrency", func(*testing.T) error { return SaveCodeSubagentConcurrency(3) }},
+		{"SaveCodeSubagentDailyLimit", func(*testing.T) error { return SaveCodeSubagentDailyLimit(500) }},
 		{"SaveCodeSubagentDepth", func(*testing.T) error { return SaveCodeSubagentDepth(2) }},
 		{"SaveCodeSessionRetentionDays", func(*testing.T) error { return SaveCodeSessionRetentionDays(30) }},
 		{"SaveCodeAutoCompactWindow", func(*testing.T) error { return SaveCodeAutoCompactWindow(100_000) }},

@@ -302,6 +302,8 @@ func (c *childRunner) SubagentsDisabled() bool            { return c.root.Subage
 func (c *childRunner) SetSubagentsDisabled(disabled bool) { c.root.SetSubagentsDisabled(disabled) }
 func (c *childRunner) SubagentConcurrency() int           { return c.root.SubagentConcurrency() }
 func (c *childRunner) SetSubagentConcurrency(n int)       { c.root.SetSubagentConcurrency(n) }
+func (c *childRunner) SubagentDailyLimit() int            { return c.root.SubagentDailyLimit() }
+func (c *childRunner) SetSubagentDailyLimit(n int)        { c.root.SetSubagentDailyLimit(n) }
 func (c *childRunner) SubagentDepthLimit() int            { return c.root.SubagentDepthLimit() }
 func (c *childRunner) SetSubagentDepthLimit(n int)        { c.root.SetSubagentDepthLimit(n) }
 func (c *childRunner) SubagentModel() string              { return c.root.SubagentModel() }

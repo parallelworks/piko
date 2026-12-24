@@ -1606,6 +1606,12 @@ func (r *ClientRunner) SetSubagentConcurrency(n int) {
 	r.patch(serverapi.SessionSettingsPatch{SubagentConcurrency: &n})
 }
 
+func (r *ClientRunner) SubagentDailyLimit() int { return r.snapshotState().SubagentDailyLimit }
+
+func (r *ClientRunner) SetSubagentDailyLimit(n int) {
+	r.patch(serverapi.SessionSettingsPatch{SubagentDailyLimit: &n})
+}
+
 func (r *ClientRunner) SubagentDepthLimit() int { return r.snapshotState().SubagentDepth }
 
 func (r *ClientRunner) SetSubagentDepthLimit(n int) {

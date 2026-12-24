@@ -3061,13 +3061,13 @@ func TestNestedSubagentsRegisterAtRoot(t *testing.T) {
 	if len(child.subagents) != 0 {
 		t.Error("grandchild leaked into the child's own registry")
 	}
-	if root.subagentsSpawned != 2 {
-		t.Errorf("root spawn budget = %d, want 2 counted across depths", root.subagentsSpawned)
+	if got := countedSubagents(root); got != 2 {
+		t.Errorf("root spawn budget = %d, want 2 counted across depths", got)
 	}
 
-	root.subagentsSpawned = maxSubagentsPerSession
-	if _, _, err := child.runSubagent(t.Context(), SubagentRequest{ID: "task-x", Description: "over", Prompt: "p"}); err == nil {
-		t.Error("nested spawn should hit the shared session cap")
+	useSubagentBudget(root, defaultSubagentDailyLimit)
+	if _, _, err := child.runSubagent(t.Context(), SubagentRequest{ID: "task-x", Description: "over", Prompt: "p"}); err == nil || !strings.Contains(err.Error(), "subagent limit reached") {
+		t.Errorf("nested spawn should hit the shared session cap, got %v", err)
 	}
 }
 
@@ -3623,6 +3623,13 @@ func TestSubagentSettingsControls(t *testing.T) {
 	a.SetSubagentDepthLimit(2)
 	if got := a.SubagentDepthLimit(); got != 2 {
 		t.Fatalf("depth limit = %d, want 2", got)
+	}
+	if got := a.SubagentDailyLimit(); got != defaultSubagentDailyLimit {
+		t.Fatalf("default daily limit = %d, want %d", got, defaultSubagentDailyLimit)
+	}
+	a.SetSubagentDailyLimit(500)
+	if got, saved := a.SubagentDailyLimit(), settings.LoadCode().SubagentDailyLimit; got != 500 || saved != 500 {
+		t.Fatalf("daily limit = %d, saved %d, want 500 for both", got, saved)
 	}
 	if desc := a.tools.tools["Task"].Description(); !strings.Contains(desc, "its own Task tool") {
 		t.Error("Task description not rebuilt for the nest-capable depth")
