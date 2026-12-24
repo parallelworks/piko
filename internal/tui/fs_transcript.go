@@ -998,6 +998,22 @@ func (c *collapseChoices) set(ref blockRef, collapsed bool) {
 
 func (c *collapseChoices) clear() { c.calls, c.runs = nil, nil }
 
+// drop forgets the choice for a block that is no longer one, and renumbers those after it.
+func (c *collapseChoices) drop(ordinal int) {
+	for _, choices := range []*map[int]bool{&c.calls, &c.runs} {
+		kept := make(map[int]bool, len(*choices))
+		for n, collapsed := range *choices {
+			switch {
+			case n < ordinal:
+				kept[n] = collapsed
+			case n > ordinal:
+				kept[n-1] = collapsed
+			}
+		}
+		*choices = kept
+	}
+}
+
 // applyTo is the only writer of a block's collapsed flag.
 func (c collapseChoices) applyTo(items []transcriptItem, collapsed bool) {
 	n := 0
