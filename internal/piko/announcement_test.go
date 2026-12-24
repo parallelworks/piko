@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/tui"
 	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -13,10 +14,10 @@ import (
 func announcementAtLaunch(t *testing.T, sdk *parallelworks.Client, own ...string) tui.AnnouncementMsg {
 	t.Helper()
 	resetOrgSettings(t)
-	orgLayer.Fetch(t.Context(), sdk)
+	config.Organization.Fetch(t.Context(), sdk)
 	s := settings.CodeSettings{Announcements: own}
-	orgLayer.Apply(&s)
-	return launchAnnouncement(s, orgLayer.CreditFor("announcements"))
+	config.Organization.Apply(&s)
+	return launchAnnouncement(s, config.Organization.CreditFor("announcements"))
 }
 
 func TestTheOrganizationsAnnouncementsReplaceTheUsersOwn(t *testing.T) {

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testwait"
@@ -64,7 +65,7 @@ func whereRepo(t *testing.T) (*Agent, string) {
 
 	a := NewAgent(AgentConfig{
 		Workspace: repo, SessionId: "mcp-wt", Mode: permissions.ModeBypass,
-		MCPServers: LoadSettings(repo).MCPServers, MCPConfigPaths: MCPConfigPaths(repo),
+		MCPServers: config.Load(repo).MCPServers, MCPConfigPaths: config.MCPConfigPaths(repo),
 	})
 	t.Cleanup(func() { _ = a.Close(context.WithoutCancel(t.Context())) })
 	a.ConnectMCPBackground(t.Context(), nil)
@@ -160,7 +161,7 @@ func TestMCPServersAt(t *testing.T) {
 				require.NoError(t, settings.SaveWorkspaceSettingsTrust(wt, *tc.approved))
 			}
 
-			servers, paths, ok := mcpServersAt(wt, launch)
+			servers, paths, ok := config.MCPServersAt(wt, launch)
 			require.Equal(t, tc.ok, ok)
 			var running []string
 			for name := range servers {
@@ -178,8 +179,8 @@ func TestMCPServersAt(t *testing.T) {
 		writeUserSettings(t, home, map[string]any{"mcpServers": userServers})
 		launch := fspath.Canonicalize(t.TempDir())
 		writeTestFile(t, filepath.Join(launch, ".mcp.json"), mcpServersJSON(t, launchServers))
-		servers, _, ok := mcpServersAt(launch, launch)
+		servers, _, ok := config.MCPServersAt(launch, launch)
 		require.True(t, ok)
-		assert.Equal(t, LoadSettings(launch).MCPServers, servers)
+		assert.Equal(t, config.Load(launch).MCPServers, servers)
 	})
 }

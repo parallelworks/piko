@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/env"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
@@ -378,7 +379,7 @@ func (a *Agent) gitWorktree(ctx context.Context, name string) (*activeWorktree, 
 		return nil, false, fmt.Errorf("%s is a symlink, which could aim the worktree outside the repository; remove it and try again", link)
 	}
 	wt := &activeWorktree{Root: dir, Name: name, Branch: worktreeBranchPrefix + name, mains: worktreeMains(ctx, a.workspace)}
-	baseRef := LoadSettings(a.workspace).WorktreeBaseRef()
+	baseRef := config.Load(a.workspace).WorktreeBaseRef()
 	if _, err := os.Lstat(dir); err == nil {
 		if !slices.Contains(listWorktrees(ctx, a.workspace), dir) {
 			return nil, false, fmt.Errorf("%s exists but is not a worktree of this repository; pick another name", dir)

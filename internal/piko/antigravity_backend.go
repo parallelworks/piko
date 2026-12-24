@@ -14,6 +14,7 @@ import (
 	"github.com/parallelworks/piko/host"
 	"github.com/parallelworks/piko/internal/antigravity"
 	"github.com/parallelworks/piko/internal/backend"
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/logincli"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
@@ -152,7 +153,7 @@ func (s *appServer) registerAntigravityRoutes(api huma.API, router chi.Router) {
 		if in.RemoteUser != "" && !loadRemotePolicy().remoteStart {
 			return nil, mapSessionErr(errRemoteStartOff)
 		}
-		return list(ctx, cmp.Or(in.Account, userLevelSettings().AntigravityAccount), in.Refresh)
+		return list(ctx, cmp.Or(in.Account, config.LoadUser().AntigravityAccount), in.Refresh)
 	})
 	type sessionInput struct {
 		Id         string `path:"id"`

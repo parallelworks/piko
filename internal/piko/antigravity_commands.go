@@ -13,6 +13,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/accountusage"
 	"github.com/parallelworks/piko/internal/antigravity"
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -156,7 +157,7 @@ func (r *ClientRunner) AntigravityAccount() string {
 	}
 	r.mu.Unlock()
 	if name == "" && !r.Remote() {
-		name = userLevelSettings().AntigravityAccount
+		name = config.LoadUser().AntigravityAccount
 	}
 	return antigravity.AccountName(name)
 }

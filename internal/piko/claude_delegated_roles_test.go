@@ -20,6 +20,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/parallelworks/piko/internal/claudecode"
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
@@ -283,7 +284,7 @@ esac
 				}
 				writeJSON(t, filepath.Join(dir, "settings.json"), map[string]any{"hooks": events})
 				workspace := fspath.Canonicalize(rig.ws)
-				require.NoError(t, hooks.SaveTrustedFingerprint(workspace, hooks.ProjectFingerprint(LoadHookLayers(workspace))))
+				require.NoError(t, hooks.SaveTrustedFingerprint(workspace, hooks.ProjectFingerprint(config.HookLayers(workspace))))
 			})
 			runner := rig.runner(t, ls.id)
 			drainTurn(t, runner.RunTurnStreaming(t.Context(), "Delegate the shared-hook check", nil))

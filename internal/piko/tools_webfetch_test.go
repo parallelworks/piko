@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/parallelworks/piko/internal/chatcontent"
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -127,7 +128,7 @@ func TestWebFetchAllowedPrivateNetworksComeOnlyFromTheUserFile(t *testing.T) {
 	noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
 
 	var invalid, ignored int
-	for _, w := range settingsParseWarnings(ws) {
+	for _, w := range config.Warnings(ws) {
 		switch {
 		case strings.Contains(w.Message, `"not-a-range" is skipped`):
 			invalid++
@@ -138,7 +139,7 @@ func TestWebFetchAllowedPrivateNetworksComeOnlyFromTheUserFile(t *testing.T) {
 		}
 	}
 	if invalid != 1 || ignored != 1 {
-		t.Errorf("want one warning for the invalid entry and one for the workspace file, got %d and %d: %+v", invalid, ignored, settingsParseWarnings(ws))
+		t.Errorf("want one warning for the invalid entry and one for the workspace file, got %d and %d: %+v", invalid, ignored, config.Warnings(ws))
 	}
 }
 

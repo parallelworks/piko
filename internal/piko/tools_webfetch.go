@@ -21,6 +21,7 @@ import (
 	"github.com/giraffesyo/downmark"
 	downmarkhtml "github.com/giraffesyo/downmark/convert/html"
 	"github.com/parallelworks/foundation/netguard"
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/serverapi"
@@ -112,7 +113,7 @@ func (t *WebFetchTool) Execute(ctx context.Context, rawArgs json.RawMessage) (st
 
 	client := &http.Client{
 		Timeout:       30 * time.Second,
-		Transport:     netguard.ProxyGuardedTransportWith(nil, allowPrivateNetworks(userLevelSettings().WebFetchAllowedPrivateNetworks)),
+		Transport:     netguard.ProxyGuardedTransportWith(nil, allowPrivateNetworks(config.LoadUser().WebFetchAllowedPrivateNetworks)),
 		CheckRedirect: t.checkRedirect,
 	}
 	defer client.CloseIdleConnections()
@@ -165,7 +166,7 @@ func (t *WebFetchTool) Execute(ctx context.Context, rawArgs json.RawMessage) (st
 func allowPrivateNetworks(entries []string) func(netip.Addr) error {
 	var allowed []netip.Prefix
 	for _, entry := range entries {
-		if prefix, ok := parsePrivateNetwork(entry); ok {
+		if prefix, ok := config.ParsePrivateNetwork(entry); ok {
 			allowed = append(allowed, prefix)
 		}
 	}
@@ -175,18 +176,6 @@ func allowPrivateNetworks(entries []string) func(netip.Addr) error {
 		}
 		return netguard.RequirePublic(ip)
 	}
-}
-
-// parsePrivateNetwork reads one webFetchAllowedPrivateNetworks entry, an IP address or a CIDR range.
-func parsePrivateNetwork(entry string) (netip.Prefix, bool) {
-	entry = strings.TrimSpace(entry)
-	if prefix, err := netip.ParsePrefix(entry); err == nil {
-		return prefix.Masked(), true
-	}
-	if addr, err := netip.ParseAddr(entry); err == nil && addr.Zone() == "" {
-		return netip.PrefixFrom(addr, addr.BitLen()), true
-	}
-	return netip.Prefix{}, false
 }
 
 const (

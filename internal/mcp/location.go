@@ -72,7 +72,7 @@ func scopePath(scope, workspace string) (string, error) {
 	}
 }
 
-// loadAll reads every location's servers, an unreadable file as none as LoadSettings does, and skipped names each one's malformed servers.
+// loadAll reads every location's servers, an unreadable file as none as config.Load does, and skipped names each one's malformed servers.
 func loadAll(locs []location) (all []map[string]settings.MCPServerConfig, skipped []settings.MCPServerErrors) {
 	all = make([]map[string]settings.MCPServerConfig, len(locs))
 	skipped = make([]settings.MCPServerErrors, len(locs))

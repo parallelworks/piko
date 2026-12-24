@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 )
@@ -46,7 +47,7 @@ func (a *Agent) followMCPServers() {
 		return
 	}
 	dir := a.cwd()
-	servers, paths, ok := mcpServersAt(dir, a.workspace)
+	servers, paths, ok := config.MCPServersAt(dir, a.workspace)
 	if !ok {
 		a.queueHookNotices(fmt.Sprintf("mcp: %s defines MCP servers you have not approved, so the session keeps the ones it had, running where they were. Start piko there to review them.", dir))
 		return

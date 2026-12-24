@@ -14,6 +14,7 @@ import (
 	"github.com/charmbracelet/x/exp/golden"
 	"github.com/parallelworks/piko/internal/builtinskills"
 	"github.com/parallelworks/piko/internal/chatcontent"
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
@@ -531,7 +532,7 @@ func newScopedPermissionsAgent(t *testing.T, project, local []string) *Agent {
 	return NewAgent(AgentConfig{
 		Mode:      permissions.ModeAcceptEdits,
 		Workspace: ws,
-		Rules:     append(LoadPermissionRules(ws), permissions.Rule{Raw: "Bash(git status:*)", Source: permissions.SourceCLI, Kind: permissions.KindAllow}),
+		Rules:     append(config.PermissionRules(ws), permissions.Rule{Raw: "Bash(git status:*)", Source: permissions.SourceCLI, Kind: permissions.KindAllow}),
 	})
 }
 
@@ -601,7 +602,7 @@ func TestPermissionRulesListEachRuleWithItsScopes(t *testing.T) {
 		t.Errorf("rules = %+v, want %+v", got.Rules, wantRules)
 	}
 	wantScopes := []serverapi.PermissionScope{
-		{Scope: "user", Path: userSettingsLabel()},
+		{Scope: "user", Path: config.UserSettingsLabel()},
 		{Scope: "project", Path: settings.ProjectSettingsPath(agent.workspace, "settings.json")},
 		{Scope: "local", Path: settings.ProjectSettingsPath(agent.workspace, "settings.local.json")},
 	}
@@ -782,7 +783,7 @@ func TestHandlePermissionsAddIntoUnapprovedWorkspaceSaysSo(t *testing.T) {
 	if settings.LoadCode().WorkspaceTrustDecided(agent.workspace) {
 		t.Error("piko's write must not approve a file the user never saw")
 	}
-	if got := LoadPermissionRules(agent.workspace); len(got) != 0 {
+	if got := config.PermissionRules(agent.workspace); len(got) != 0 {
 		t.Errorf("an unapproved workspace's rules must not load: %v", got)
 	}
 }
@@ -1558,7 +1559,7 @@ func TestHandlePermissionsAskInAnUnapprovedWorkspace(t *testing.T) {
 	if err != nil || !strings.HasPrefix(out, "Added ask rule to project (") || strings.Contains(out, "not approved") {
 		t.Fatalf("add = %q, %v", out, err)
 	}
-	if got := LoadPermissionRules(agent.workspace); !slices.Contains(got, permissions.Rule{Raw: "Bash(git push *)", Source: permissions.SourceProject, Kind: permissions.KindAsk}) {
+	if got := config.PermissionRules(agent.workspace); !slices.Contains(got, permissions.Rule{Raw: "Bash(git push *)", Source: permissions.SourceProject, Kind: permissions.KindAsk}) {
 		t.Errorf("the next load lacks the rule: %v", got)
 	}
 }
@@ -1570,7 +1571,7 @@ func TestHandlePermissionsDenyInAnUnapprovedWorkspace(t *testing.T) {
 	if err != nil || !strings.HasPrefix(out, "Added deny rule to project (") || strings.Contains(out, "not approved") {
 		t.Fatalf("add = %q, %v", out, err)
 	}
-	if got := LoadPermissionRules(agent.workspace); !slices.Contains(got, permissions.Rule{Raw: "Bash(git push *)", Source: permissions.SourceProject, Kind: permissions.KindDeny}) {
+	if got := config.PermissionRules(agent.workspace); !slices.Contains(got, permissions.Rule{Raw: "Bash(git push *)", Source: permissions.SourceProject, Kind: permissions.KindDeny}) {
 		t.Errorf("the next load lacks the rule: %v", got)
 	}
 }

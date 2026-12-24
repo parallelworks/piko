@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/textutil"
@@ -19,9 +20,9 @@ import (
 // loadHookConfig reads, gates, and parses the hook config from all settings
 // layers where the session works, which launched in launch.
 func loadHookConfig(workspace, launch string) (hooks.Config, []hooks.Warning) {
-	layers, trustWarns := hooks.GateProject(workspace, launch, LoadHookLayers(workspace))
+	layers, trustWarns := hooks.GateProject(workspace, launch, config.HookLayers(workspace))
 	cfg, warns := hooks.ParseConfig(layers)
-	return cfg, append(append(settingsParseWarnings(workspace), trustWarns...), warns...)
+	return cfg, append(append(config.Warnings(workspace), trustWarns...), warns...)
 }
 
 // hookStatusMsg names the hook dispatch running; empty Text means it finished.

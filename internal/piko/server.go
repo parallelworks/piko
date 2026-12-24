@@ -24,6 +24,7 @@ import (
 	"github.com/parallelworks/piko/internal/agentdef"
 	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/internal/claudeusage"
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
@@ -681,11 +682,11 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		return nil, err
 	}
 	client := s.sdkClient()
-	orgLayer.Refresh(s.ctx, client)
+	config.Organization.Refresh(s.ctx, client)
 	// Workspace trust is a stdin prompt in the CLI; the daemon has no stdin, so
 	// it takes the non-TTY stance: not-yet-trusted workspace settings and
 	// definitions stay unloaded until an interactive run approves them.
-	cfgSettings := LoadSettings(ws)
+	cfgSettings := config.Load(ws)
 	defsWorkspace := definitionWorkspace(ws)
 	untrustedDefs := workspaceUntrusted(ws, defsWorkspace)
 
@@ -714,10 +715,10 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	}
 
 	if resumeSession == nil && req.ClaudeAccount == "" {
-		req.ClaudeAccount = userLevelSettings().ClaudeAccount
+		req.ClaudeAccount = config.LoadUser().ClaudeAccount
 	}
 	if resumeSession == nil && req.AntigravityAccount == "" {
-		req.AntigravityAccount = userLevelSettings().AntigravityAccount
+		req.AntigravityAccount = config.LoadUser().AntigravityAccount
 	}
 	antigravityAccount := req.AntigravityAccount
 	if resumeSession != nil {
@@ -952,7 +953,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	if runsOnAntigravity(model) && allocation != "" {
 		return nil, antigravityUnsupported("allocations")
 	}
-	rules := LoadPermissionRules(ws)
+	rules := config.PermissionRules(ws)
 	if remote {
 		// Asking for a mode above the ceiling remotely is refused so the caller
 		// learns its request was rejected; inheriting one from the owner's saved
@@ -1085,7 +1086,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		Schedules:              schedules,
 		DefsWorkspace:          defsWorkspace,
 		MCPServers:             cfgSettings.MCPServers,
-		MCPConfigPaths:         MCPConfigPaths(ws),
+		MCPConfigPaths:         config.MCPConfigPaths(ws),
 		Agents:                 agents,
 		MaxSubagentDepth:       cfgSettings.SubagentDepth,
 		DisableTask:            cfgSettings.SubagentsDisabled(),

@@ -20,6 +20,7 @@ import (
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/internal/claudeusage"
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/problems"
@@ -186,7 +187,7 @@ func TestLaunchFollowsTheLastBackendAndKeepsEachModel(t *testing.T) {
 	if err := SaveLastModel("claude-code/haiku"); err != nil {
 		t.Fatal(err)
 	}
-	prefs := LoadSettings(rig.ws)
+	prefs := config.Load(rig.ws)
 	if nativeModelPreference(prefs) != "o:p/native" || claudeModelPreference(prefs) != "claude-code/haiku" {
 		t.Fatalf("preferences=%+v", prefs)
 	}

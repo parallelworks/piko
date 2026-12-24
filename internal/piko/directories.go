@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
@@ -31,7 +32,7 @@ func listDirectories(path, filter string) (*serverapi.Directories, error) {
 	}
 	// A session started here reads nothing its deny rules cover, so the listing names none of it either.
 	engine := permissions.NewEngine(permissions.ModeReadOnly, nil)
-	engine.SetRules(LoadPermissionRules(resolved))
+	engine.SetRules(config.PermissionRules(resolved))
 	denials := newPathDenials(engine, resolved)
 	if _, _, denied := denials.match(accessRead, path, resolved); denied {
 		return nil, invalid(problems.WorkspaceInvalid, "directory %q is not readable", path)

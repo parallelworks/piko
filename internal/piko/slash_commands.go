@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/env"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
@@ -375,7 +376,7 @@ func handleHooks(_ context.Context, agent *Agent, args string) (string, error) {
 	if len(bindings) == 0 {
 		b.WriteString("\nNo hooks configured.\n")
 	}
-	layers := LoadHookLayers(agent.cwd())
+	layers := config.HookLayers(agent.cwd())
 	if pending := hooks.UntrustedProjectBindings(agent.cwd(), agent.workspace, layers); len(pending) > 0 {
 		b.WriteString("\nUntrusted project hooks (NOT running):\n")
 		for _, e := range pending {
@@ -425,7 +426,7 @@ func (a *Agent) HookStatus() serverapi.HooksStatus {
 	for _, b := range engine.Bindings() {
 		add(b, false)
 	}
-	layers := LoadHookLayers(a.cwd())
+	layers := config.HookLayers(a.cwd())
 	if pending := hooks.UntrustedProjectBindings(a.cwd(), a.workspace, layers); len(pending) > 0 {
 		for _, b := range pending {
 			add(b, true)
@@ -451,7 +452,7 @@ func (a *Agent) HookStatus() serverapi.HooksStatus {
 // settings file is agent-writable, so a prompt-injected edit could otherwise
 // slip in between review and approval.
 func handleHooksTrust(agent *Agent) (string, error) {
-	fp := hooks.ProjectFingerprint(LoadHookLayers(agent.cwd()))
+	fp := hooks.ProjectFingerprint(config.HookLayers(agent.cwd()))
 	if fp == "" {
 		return "No project hooks found in this workspace.", nil
 	}
@@ -1146,7 +1147,7 @@ func writeListedRules(b *strings.Builder, workspace string, kind permissions.Rul
 			if b.Len() > 0 {
 				b.WriteString("\n")
 			}
-			b.WriteString(heading + " rules from " + ruleSourceLabel(workspace, r.scopes[0]) + ":\n\n")
+			b.WriteString(heading + " rules from " + config.RuleSourceLabel(workspace, r.scopes[0]) + ":\n\n")
 			last = r.scopes[0]
 		}
 		fmt.Fprintf(b, "  %2d. %s", i+1, r.raw)
@@ -1164,7 +1165,7 @@ func writeListedRules(b *strings.Builder, workspace string, kind permissions.Rul
 // permissionRules is bare /permissions' listing as data, with the files /permissions add saves to.
 func permissionRules(agent *Agent) serverapi.PermissionRules {
 	var out serverapi.PermissionRules
-	for _, kind := range ruleKinds {
+	for _, kind := range config.RuleKinds {
 		for _, r := range listedRules(agent, kind) {
 			rule := serverapi.PermissionRule{Rule: r.raw, Kind: string(kind)}
 			for _, scope := range r.scopes {
@@ -1183,15 +1184,15 @@ func permissionRules(agent *Agent) serverapi.PermissionRules {
 			out.Rules = append(out.Rules, rule)
 		}
 	}
-	for _, layer := range settingsLayers(agent.cwd()) {
-		if layer.rules == "" {
+	for _, layer := range config.Layers(agent.cwd()) {
+		if layer.Rules == "" {
 			continue
 		}
-		path := layer.source
-		if layer.rules == permissions.SourceUser {
-			path = userSettingsLabel()
+		path := layer.Source
+		if layer.Rules == permissions.SourceUser {
+			path = config.UserSettingsLabel()
 		}
-		out.Scopes = append(out.Scopes, serverapi.PermissionScope{Scope: string(layer.rules), Path: path})
+		out.Scopes = append(out.Scopes, serverapi.PermissionScope{Scope: string(layer.Rules), Path: path})
 	}
 	out.WorkingDirectory = agent.cwd()
 	out.Directories = agent.addedDirectories()
@@ -1218,7 +1219,7 @@ func handlePermissions(ctx context.Context, agent *Agent, args string) (string, 
 	case "":
 		skillRules := viewAgent.SkillAllowedRules()
 		var b strings.Builder
-		for _, kind := range ruleKinds {
+		for _, kind := range config.RuleKinds {
 			writeListedRules(&b, agent.cwd(), kind, listedRules(agent, kind))
 		}
 		if len(skillRules) > 0 {
@@ -1252,7 +1253,7 @@ func handlePermissions(ctx context.Context, agent *Agent, args string) (string, 
 		if err := agent.AddPermissionRule(ctx, kind, rest, source); err != nil {
 			return "", err
 		}
-		msg := fmt.Sprintf("Added %s rule to %s: %s", kind, ruleSourceLabel(agent.cwd(), source), rest)
+		msg := fmt.Sprintf("Added %s rule to %s: %s", kind, config.RuleSourceLabel(agent.cwd(), source), rest)
 		// Ask and deny rules only take access away, so they apply at once, wherever saved.
 		if kind != permissions.KindAllow {
 			if reason := permissions.Unenforceable(rest); reason != "" {
@@ -1266,9 +1267,9 @@ func handlePermissions(ctx context.Context, agent *Agent, args string) (string, 
 		switch over, ok := allowRuleOverride(agent.engine, rest); {
 		case !ok:
 		case over.Kind == permissions.KindDeny:
-			msg += fmt.Sprintf("\n⚠ Warning: %s is blocked\nBlocked by %q deny rule (from %s)", rest, over.Raw, ruleSourceLabel(agent.cwd(), over.Source))
+			msg += fmt.Sprintf("\n⚠ Warning: %s is blocked\nBlocked by %q deny rule (from %s)", rest, over.Raw, config.RuleSourceLabel(agent.cwd(), over.Source))
 		default:
-			msg += fmt.Sprintf("\n⚠ Warning: %s is shadowed\nShadowed by %q ask rule (from %s)", rest, over.Raw, ruleSourceLabel(agent.cwd(), over.Source))
+			msg += fmt.Sprintf("\n⚠ Warning: %s is shadowed\nShadowed by %q ask rule (from %s)", rest, over.Raw, config.RuleSourceLabel(agent.cwd(), over.Source))
 		}
 		return msg, nil
 
@@ -1293,7 +1294,7 @@ func handlePermissions(ctx context.Context, agent *Agent, args string) (string, 
 		var files []string
 		for _, source := range removed {
 			if source != permissions.SourceCLI {
-				files = append(files, ruleSourceLabel(agent.cwd(), source))
+				files = append(files, config.RuleSourceLabel(agent.cwd(), source))
 			}
 		}
 		if err != nil && len(files) > 0 {

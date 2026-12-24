@@ -14,6 +14,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/parallelworks/piko/internal/claudecode"
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -271,7 +272,7 @@ func (s *appServer) registerClaudeModelRoutes(api huma.API) {
 		}
 		account := in.Account
 		if account == "" {
-			account = userLevelSettings().ClaudeAccount
+			account = config.LoadUser().ClaudeAccount
 		}
 		cfg, err := claudeAccountConfig(client, account)
 		if err != nil {

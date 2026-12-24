@@ -1,10 +1,12 @@
-package piko
+// Package config reads piko's settings files, merges them in order of precedence and names the file each value comes from. A workspace's own files apply only once the user approved their content.
+package config
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -20,20 +22,23 @@ import (
 	"github.com/parallelworks/piko/settings"
 )
 
-// settingsLayer is one settings source, low-to-high precedence for scalars.
+// Layer is one settings source. Layers are ordered low-to-high in precedence for scalars.
 // Hooks are additive across layers; allowedEnvVars is honored from user layers
 // only so a cloned repo cannot whitelist secrets for its own http hooks.
-type settingsLayer struct {
-	source    string
-	userLevel bool
-	// rules is empty for .mcp.json, a cross-tool file that never carries rules.
-	rules permissions.RuleSource
-	// hooksOnly layers feed LoadHookLayers but not the scalar settings merge:
+type Layer struct {
+	Source    string
+	UserLevel bool
+	// Rules is empty for .mcp.json, a cross-tool file that never carries rules.
+	Rules permissions.RuleSource
+	// hooksOnly layers feed HookLayers but not the scalar settings merge:
 	// the vendor-neutral user file is only seeded into code.json once, so its
 	// hooks would otherwise be silently ignored after that first launch.
 	hooksOnly bool
 	load      func() layerSettings
 }
+
+// Settings is what the layer's file sets, nil when it can't be read. Of a file that is only partly valid, it holds the MCP servers.
+func (l Layer) Settings() *settings.CodeSettings { return l.load().settings }
 
 // layerSettings is what a layer's file decoded to: with err set, settings holds at most its MCP servers.
 type layerSettings struct {
@@ -44,11 +49,8 @@ type layerSettings struct {
 
 const defaultUserSettingsLabel = "~/.config/pw/code.json"
 
-// The independent Claude policy lookup uses the same deadline for the Code settings endpoint.
-const orgSettingsTimeout = orgsettings.Timeout
-
-// orgLayer holds the organization's piko settings, which replace the member's own key by key.
-var orgLayer orgsettings.Layer
+// Organization holds the organization's piko settings, which replace the member's own key by key.
+var Organization orgsettings.Layer
 
 // Names the file piko reads the user's allow rules from: code.json, or the older file standing in until a save migrates it.
 func userRulesLabel() string {
@@ -58,54 +60,55 @@ func userRulesLabel() string {
 	return defaultUserSettingsLabel
 }
 
-// Names code.json, which a save creates from any older file standing in for it.
-func userSettingsLabel() string {
+// UserSettingsLabel names code.json, which a save creates from any older file standing in for it.
+func UserSettingsLabel() string {
 	if p, err := settings.ReadPath(); err == nil {
 		return p
 	}
 	return defaultUserSettingsLabel
 }
 
-func settingsLayers(workspace string) []settingsLayer {
+// Layers are the settings files piko reads in workspace, whether or not they exist or the user approved them.
+func Layers(workspace string) []Layer {
 	// One read, so the label and the settings come from the same file.
 	userData, userSource, userErr := settings.ReadCode()
 	if userSource == "" {
 		userSource = defaultUserSettingsLabel
 	}
-	var layers []settingsLayer
+	var layers []Layer
 	if p, err := configdirs.UserSettings(); err == nil {
-		layers = append(layers, settingsLayer{source: p, userLevel: true, hooksOnly: true, load: func() layerSettings {
+		layers = append(layers, Layer{Source: p, UserLevel: true, hooksOnly: true, load: func() layerSettings {
 			return loadUserSettings(p)
 		}})
 	}
-	layers = append(layers, settingsLayer{
-		source: userSource, userLevel: true, rules: permissions.SourceUser, load: func() layerSettings {
+	layers = append(layers, Layer{
+		Source: userSource, UserLevel: true, Rules: permissions.SourceUser, load: func() layerSettings {
 			// Not LoadCode: it returns empty settings for a malformed file, and every layer reports why.
 			return parseUserSettings(userData, userErr)
 		}},
 	)
 	mcpPath := filepath.Join(workspace, ".mcp.json")
-	layers = append(layers, settingsLayer{source: mcpPath, load: func() layerSettings {
+	layers = append(layers, Layer{Source: mcpPath, load: func() layerSettings {
 		return loadMCPServersOnly(workspace, mcpPath)
 	}})
-	for _, l := range []settingsLayer{
-		{source: settings.ProjectSettingsPath(workspace, "settings.json"), rules: permissions.SourceProject},
-		{source: settings.ProjectSettingsPath(workspace, "settings.local.json"), rules: permissions.SourceLocal},
+	for _, l := range []Layer{
+		{Source: settings.ProjectSettingsPath(workspace, "settings.json"), Rules: permissions.SourceProject},
+		{Source: settings.ProjectSettingsPath(workspace, "settings.local.json"), Rules: permissions.SourceLocal},
 	} {
-		path := l.source
+		path := l.Source
 		l.load = func() layerSettings { return loadWorkspaceSettings(workspace, path) }
 		layers = append(layers, l)
 	}
 	return layers
 }
 
-// LoadSettings merges code agent settings across the user, project, and local
+// Load merges code agent settings across the user, project, and local
 // layers. MCP servers are also read from the cross-tool standard <workspace>/.mcp.json.
 // Workspace layers apply only after the user approved their exact content: a
 // cloned repo must not silently set the permission mode, pre-approve tools, or
 // add MCP servers. The launch prompt records the answer. The organization's
 // settings apply over all of them.
-func LoadSettings(workspace string) settings.CodeSettings {
+func Load(workspace string) settings.CodeSettings {
 	// WorkspaceSettingsTrust is user-level and deliberately dropped by the
 	// workspace merge, so read trust from the full user settings, not from the
 	// accumulating base.
@@ -113,21 +116,21 @@ func LoadSettings(workspace string) settings.CodeSettings {
 	return loadSettings(user, workspace, user.WorkspaceTrusted(workspace))
 }
 
-// loadSettings merges as LoadSettings does, applying the workspace layers when trusted is set.
+// loadSettings merges as Load does, applying the workspace layers when trusted is set.
 func loadSettings(user settings.CodeSettings, workspace string, trusted bool) settings.CodeSettings {
 	globalDisableShell := user.DisableSkillShellExecution
 	base := settings.CodeSettings{Sandbox: user.Sandbox}
 	workspaceModel := false
-	for _, layer := range settingsLayers(workspace) {
+	for _, layer := range Layers(workspace) {
 		if layer.hooksOnly {
 			continue
 		}
-		if !layer.userLevel && !trusted {
+		if !layer.UserLevel && !trusted {
 			continue
 		}
-		if s := layer.load().settings; s != nil {
+		if s := layer.Settings(); s != nil {
 			mergeCodeSettings(&base, s)
-			if !layer.userLevel {
+			if !layer.UserLevel {
 				base.Sandbox = base.Sandbox.WithWorkspace(s.Sandbox)
 				workspaceModel = workspaceModel || s.Model != ""
 			}
@@ -147,181 +150,167 @@ func loadSettings(user settings.CodeSettings, workspace string, trusted bool) se
 	base.AntigravityAccount = user.AntigravityAccount
 	base.DisableClaudeCode = user.DisableClaudeCode
 	base.DisableAntigravity = user.DisableAntigravity
-	orgLayer.Apply(&base)
+	Organization.Apply(&base)
 	base.TightenSandbox(settings.LoadSystemCode().Sandbox)
 	return base
 }
 
-// userLevelSettings is the user's own settings with the organization's over them, for keys no workspace file sets.
-func userLevelSettings() settings.CodeSettings {
+// LoadUser is the user's own settings with the organization's over them, for keys no workspace file sets.
+func LoadUser() settings.CodeSettings {
 	s := settings.LoadCode()
-	orgLayer.Apply(&s)
+	Organization.Apply(&s)
 	return s
 }
 
-// ruleKinds is the order rules are read and listed in.
-var ruleKinds = []permissions.RuleKind{permissions.KindAllow, permissions.KindAsk, permissions.KindDeny}
+// RuleKinds is the order rules are read and listed in.
+var RuleKinds = []permissions.RuleKind{permissions.KindAllow, permissions.KindAsk, permissions.KindDeny}
 
-// LoadPermissionRules reads every settings file's rules. A workspace file's allow rules wait for the user's approval; its ask and deny rules only take access away, so they apply at once.
-func LoadPermissionRules(workspace string) []permissions.Rule {
+// PermissionRules reads every settings file's rules. A workspace file's allow rules wait for the user's approval; its ask and deny rules only take access away, so they apply at once.
+func PermissionRules(workspace string) []permissions.Rule {
 	trusted := settings.LoadCode().WorkspaceTrusted(workspace)
 	var rules []permissions.Rule
-	for _, layer := range settingsLayers(workspace) {
-		if layer.hooksOnly || layer.rules == "" {
+	for _, layer := range Layers(workspace) {
+		if layer.hooksOnly || layer.Rules == "" {
 			continue
 		}
-		s := layer.load().settings
+		s := layer.Settings()
 		if s == nil {
 			continue
 		}
-		for _, kind := range ruleKinds {
-			if kind == permissions.KindAllow && !layer.userLevel && !trusted {
+		for _, kind := range RuleKinds {
+			if kind == permissions.KindAllow && !layer.UserLevel && !trusted {
 				continue
 			}
 			// Cleaned like a skill's allowed-tools: /permissions prints rules back as a numbered list.
 			for _, raw := range textutil.SanitizeMetadataList(s.Rules(string(kind))) {
-				rules = append(rules, permissions.Rule{Raw: raw, Source: layer.rules, Kind: kind})
+				rules = append(rules, permissions.Rule{Raw: raw, Source: layer.Rules, Kind: kind})
 			}
 		}
 	}
 	return rules
 }
 
-// settingsDirectory is one permissions.additionalDirectories entry that names an existing directory.
-type settingsDirectory struct {
-	dir    string // canonical
-	source permissions.RuleSource
+// Directory is one permissions.additionalDirectories entry that names an existing directory.
+type Directory struct {
+	Path   string // canonical
+	Source permissions.RuleSource
 }
 
-// loadSettingsDirectories reads each settings file's additional directories, relative ones against the workspace. A workspace file's wait for the user's approval, as its allow rules do.
-func loadSettingsDirectories(workspace string) []settingsDirectory {
+// Directories reads each settings file's additional directories, relative ones against the workspace. A workspace file's wait for the user's approval, as its allow rules do.
+func Directories(workspace string) []Directory {
 	trusted := settings.LoadCode().WorkspaceTrusted(workspace)
-	var out []settingsDirectory
-	for _, layer := range settingsLayers(workspace) {
-		if layer.hooksOnly || layer.rules == "" || (!layer.userLevel && !trusted) {
+	var out []Directory
+	for _, layer := range Layers(workspace) {
+		if layer.hooksOnly || layer.Rules == "" || (!layer.UserLevel && !trusted) {
 			continue
 		}
-		s := layer.load().settings
+		s := layer.Settings()
 		if s == nil {
 			continue
 		}
 		for _, entry := range s.Rules(settings.AdditionalDirectoriesKey) {
-			if dir, err := resolveDir("permissions.additionalDirectories entry", fspath.ExpandFrom(workspace, entry)); err == nil {
-				out = append(out, settingsDirectory{dir: dir, source: layer.rules})
+			if dir, ok := existingDir(fspath.ExpandFrom(workspace, entry)); ok {
+				out = append(out, Directory{Path: dir, Source: layer.Rules})
 			}
 		}
 	}
 	return out
 }
 
-// directorySources names the settings files listing dir; none means it is open for this session only.
-func directorySources(workspace, dir string) []permissions.RuleSource {
+// existingDir is p made absolute, its symbolic links resolved, and false when it names no directory.
+func existingDir(p string) (string, bool) {
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	if info, err := os.Stat(p); err != nil || !info.IsDir() {
+		return "", false
+	}
+	return fspath.Canonicalize(p), true
+}
+
+// DirectorySources names the settings files listing dir; none means it is open for this session only.
+func DirectorySources(workspace, dir string) []permissions.RuleSource {
 	dir = fspath.Canonicalize(dir)
 	var sources []permissions.RuleSource
-	for _, d := range loadSettingsDirectories(workspace) {
-		if d.dir == dir && !slices.Contains(sources, d.source) {
-			sources = append(sources, d.source)
+	for _, d := range Directories(workspace) {
+		if d.Path == dir && !slices.Contains(sources, d.Source) {
+			sources = append(sources, d.Source)
 		}
 	}
 	return sources
 }
 
-// sessionAddDirs resolves a session's directories, relative ones against the workspace: the requested ones, which must exist, then kept ones (what an unloaded session had open), which drop out once gone, then the settings' own, each once.
-func sessionAddDirs(workspace string, requested, kept []string) ([]string, error) {
-	var dirs []string
-	add := func(dir string) {
-		if !slices.ContainsFunc(dirs, func(d string) bool { return fspath.Canonicalize(d) == fspath.Canonicalize(dir) }) {
-			dirs = append(dirs, dir)
-		}
-	}
-	for _, entry := range requested {
-		dir, err := resolveDir("--add-dir", fspath.ExpandFrom(workspace, entry))
-		if err != nil {
-			return nil, err
-		}
-		add(dir)
-	}
-	for _, entry := range kept {
-		if dir, err := resolveDir("directory", entry); err == nil {
-			add(dir)
-		}
-	}
-	for _, d := range loadSettingsDirectories(workspace) {
-		add(d.dir)
-	}
-	return dirs, nil
-}
-
-func ruleSourceLabel(workspace string, source permissions.RuleSource) string {
+// RuleSourceLabel names a rule's source with the file it is in, as /permissions shows it.
+func RuleSourceLabel(workspace string, source permissions.RuleSource) string {
 	if source == permissions.SourceUser {
 		return string(source) + " (" + userRulesLabel() + ")"
 	}
-	for _, layer := range settingsLayers(workspace) {
-		if layer.rules != "" && layer.rules == source {
-			return string(source) + " (" + layer.source + ")"
+	for _, layer := range Layers(workspace) {
+		if layer.Rules != "" && layer.Rules == source {
+			return string(source) + " (" + layer.Source + ")"
 		}
 	}
 	return "this session (--allowedTools)"
 }
 
-// Without this a broken layer, hooks included, would drop with no signal.
-func settingsParseWarnings(workspace string) []hooks.Warning {
+// Warnings lists what piko skips or ignores in the settings files. Without it a broken layer, hooks included, would drop with no signal.
+func Warnings(workspace string) []hooks.Warning {
 	var warns []hooks.Warning
-	for _, layer := range settingsLayers(workspace) {
+	for _, layer := range Layers(workspace) {
 		loaded := layer.load()
 		s, err := loaded.settings, loaded.err
 		// The agents dir's servers reach a session only through code.json's layer, which names any it skips.
 		if !layer.hooksOnly {
 			for _, name := range slices.Sorted(maps.Keys(loaded.skipped)) {
-				warns = append(warns, hooks.Warning{Source: layer.source,
+				warns = append(warns, hooks.Warning{Source: layer.Source,
 					Message: fmt.Sprintf("MCP server %q is skipped: %v", name, loaded.skipped[name])})
 			}
 		}
 		switch {
 		case err != nil && s != nil && !layer.hooksOnly:
-			warns = append(warns, hooks.Warning{Source: layer.source,
+			warns = append(warns, hooks.Warning{Source: layer.Source,
 				Message: fmt.Sprintf("settings file is ignored except its mcpServers: %v", err)})
 		case err != nil && !os.IsNotExist(err):
-			warns = append(warns, hooks.Warning{Source: layer.source,
+			warns = append(warns, hooks.Warning{Source: layer.Source,
 				Message: fmt.Sprintf("settings file is ignored entirely: %v", err)})
 		case s != nil && layer.hooksOnly:
 			// The seed is copied once, so rules added to it later are read by nothing.
-			for _, kind := range ruleKinds {
+			for _, kind := range RuleKinds {
 				effective := settings.LoadCode().Rules(string(kind))
 				if missing := slices.DeleteFunc(slices.Clone(s.Rules(string(kind))), func(r string) bool {
 					return slices.Contains(effective, r)
 				}); len(missing) > 0 {
-					warns = append(warns, hooks.Warning{Source: layer.source,
+					warns = append(warns, hooks.Warning{Source: layer.Source,
 						Message: fmt.Sprintf("the %s rules %v here are not read; piko reads %s rules from %s", kind, missing, kind, userRulesLabel())})
 				}
 			}
 		case s != nil && len(s.LegacyAllowedTools) > 0:
-			warns = append(warns, hooks.Warning{Source: layer.source,
+			warns = append(warns, hooks.Warning{Source: layer.Source,
 				Message: "allowedTools is not read here; move the rules to permissions.allow"})
 		}
 		if s == nil {
 			continue
 		}
-		if layer.rules != "" && !layer.hooksOnly {
-			warns = append(warns, ruleWarnings(layer.source, s)...)
+		if layer.Rules != "" && !layer.hooksOnly {
+			warns = append(warns, ruleWarnings(layer.Source, s)...)
 		}
 		warns = append(warns, privateNetworkWarnings(layer, s.WebFetchAllowedPrivateNetworks)...)
 	}
 	return warns
 }
 
-func privateNetworkWarnings(layer settingsLayer, entries []string) []hooks.Warning {
+func privateNetworkWarnings(layer Layer, entries []string) []hooks.Warning {
 	if len(entries) == 0 {
 		return nil
 	}
-	if !layer.userLevel || layer.hooksOnly {
-		return []hooks.Warning{{Source: layer.source,
-			Message: "webFetchAllowedPrivateNetworks is ignored here; piko reads it only from " + userSettingsLabel()}}
+	if !layer.UserLevel || layer.hooksOnly {
+		return []hooks.Warning{{Source: layer.Source,
+			Message: "webFetchAllowedPrivateNetworks is ignored here; piko reads it only from " + UserSettingsLabel()}}
 	}
 	var warns []hooks.Warning
 	for _, entry := range entries {
-		if _, ok := parsePrivateNetwork(entry); !ok {
-			warns = append(warns, hooks.Warning{Source: layer.source,
+		if _, ok := ParsePrivateNetwork(entry); !ok {
+			warns = append(warns, hooks.Warning{Source: layer.Source,
 				Message: fmt.Sprintf("webFetchAllowedPrivateNetworks entry %q is skipped: it is not an IP address or CIDR range", entry)})
 		}
 	}
@@ -331,7 +320,7 @@ func privateNetworkWarnings(layer settingsLayer, entries []string) []hooks.Warni
 // ruleWarnings names the rules a file lists that piko skips, and the ask and deny rules that can match nothing.
 func ruleWarnings(source string, s *settings.CodeSettings) []hooks.Warning {
 	var warns []hooks.Warning
-	for _, kind := range ruleKinds {
+	for _, kind := range RuleKinds {
 		for _, raw := range s.Rules(string(kind)) {
 			if _, err := permissions.ParseEntry(raw); err != nil {
 				warns = append(warns, hooks.Warning{Source: source, Message: "Skipped " + err.Error()})
@@ -345,18 +334,18 @@ func ruleWarnings(source string, s *settings.CodeSettings) []hooks.Warning {
 	return warns
 }
 
-// LoadHookLayers extracts the raw hooks config from every settings layer, in
+// HookLayers extracts the raw hooks config from every settings layer, in
 // precedence order, for hooks.ParseConfig.
-func LoadHookLayers(workspace string) []hooks.Layer {
+func HookLayers(workspace string) []hooks.Layer {
 	var out []hooks.Layer
-	for _, layer := range settingsLayers(workspace) {
-		s := layer.load().settings
+	for _, layer := range Layers(workspace) {
+		s := layer.Settings()
 		if s == nil {
 			continue
 		}
 		out = append(out, hooks.Layer{
-			Source:          layer.source,
-			UserLevel:       layer.userLevel,
+			Source:          layer.Source,
+			UserLevel:       layer.UserLevel,
 			Hooks:           s.Hooks,
 			DisableAllHooks: s.DisableAllHooks,
 			AllowedEnvVars:  s.AllowedEnvVars,
@@ -371,43 +360,43 @@ func MCPConfigPaths(workspace string) map[string]string {
 }
 
 func mcpConfigPaths(workspace string, trusted bool) map[string]string {
-	for _, layer := range slices.Backward(settingsLayers(workspace)) {
+	for _, layer := range slices.Backward(Layers(workspace)) {
 		// The agents dir's user file feeds only hooks.
-		if layer.hooksOnly || (!layer.userLevel && !trusted) {
+		if layer.hooksOnly || (!layer.UserLevel && !trusted) {
 			continue
 		}
-		s := layer.load().settings
+		s := layer.Settings()
 		if s == nil || len(s.MCPServers) == 0 {
 			continue
 		}
 		files := make(map[string]string, len(s.MCPServers))
 		for name := range s.MCPServers {
-			files[name] = layer.source
+			files[name] = layer.Source
 		}
 		return files
 	}
 	return nil
 }
 
-// projectMCPServers is what workspace's own files define, approved or not: the last layer naming any wins, as in LoadSettings.
+// projectMCPServers is what workspace's own files define, approved or not: the last layer naming any wins, as in Load.
 func projectMCPServers(workspace string) map[string]settings.MCPServerConfig {
 	var servers map[string]settings.MCPServerConfig
-	for _, layer := range settingsLayers(workspace) {
-		if layer.userLevel {
+	for _, layer := range Layers(workspace) {
+		if layer.UserLevel {
 			continue
 		}
-		if s := layer.load().settings; s != nil && len(s.MCPServers) > 0 {
+		if s := layer.Settings(); s != nil && len(s.MCPServers) > 0 {
 			servers = s.MCPServers
 		}
 	}
 	return servers
 }
 
-// mcpServersAt is what a session that launched in launch runs while working in dir, with the file each comes from:
+// MCPServersAt is what a session that launched in launch runs while working in dir, with the file each comes from:
 // launch's what it started with. A worktree defining the same project servers as launch, whose settings are approved,
 // carries that approval, as project hooks do. It reports false while a worktree defines project servers nobody has
 // decided on, for the session to keep what it runs.
-func mcpServersAt(dir, launch string) (map[string]settings.MCPServerConfig, map[string]string, bool) {
+func MCPServersAt(dir, launch string) (map[string]settings.MCPServerConfig, map[string]string, bool) {
 	user := settings.LoadCode()
 	trusted := user.WorkspaceTrusted(dir)
 	if own := projectMCPServers(dir); !trusted && dir != launch && len(own) > 0 {
@@ -421,9 +410,9 @@ func mcpServersAt(dir, launch string) (map[string]settings.MCPServerConfig, map[
 	return loadSettings(user, dir, trusted).MCPServers, mcpConfigPaths(dir, trusted), true
 }
 
+// UpdateRules edits permissions.<key> (allow, deny or additionalDirectories) in source's settings file.
 // A --allowedTools rule has no file, so a cli source is a no-op here.
-// updateSavedRules edits permissions.<key> (allow, deny or additionalDirectories) in source's settings file.
-func updateSavedRules(ctx context.Context, workspace string, source permissions.RuleSource, key string, mutate func(rules []string) []string) error {
+func UpdateRules(ctx context.Context, workspace string, source permissions.RuleSource, key string, mutate func(rules []string) []string) error {
 	switch source {
 	case permissions.SourceUser:
 		return settings.UpdateCodeRules(key, mutate)
@@ -435,110 +424,14 @@ func updateSavedRules(ctx context.Context, workspace string, source permissions.
 	return nil
 }
 
-// The session holds the sanitized text, so a file rule with a stripped character must match too.
-func sameRule(rule string) func(string) bool {
+// SameRule matches a saved rule to the one the session holds, which is sanitized, so a file rule with a stripped character must match too.
+func SameRule(rule string) func(string) bool {
 	return func(s string) bool { return s == rule || textutil.SanitizeMetadata(s) == rule }
 }
 
-func removeRule(rule string) func([]string) []string {
-	return func(rules []string) []string { return slices.DeleteFunc(rules, sameRule(rule)) }
-}
-
-// SavedTrustedSkills returns persisted trust decisions as canonical dir → hash.
-func SavedTrustedSkills() map[string]string {
-	saved := settings.LoadCode().TrustedSkills
-	trusted := make(map[string]string, len(saved))
-	for _, s := range saved {
-		if dir := canonicalSkillDir(s.Directory); dir != "" && s.SHA256 != "" {
-			trusted[dir] = s.SHA256
-		}
-	}
-	return trusted
-}
-
-// AddSavedTrustedSkill records trust for a skill directory at a specific
-// complete-bundle hash; re-trusting an edited skill replaces the old hash.
-func AddSavedTrustedSkill(dir, hash string) error {
-	if hash == "" {
-		return nil
-	}
-	dir = canonicalSkillDir(dir)
-	canonical := canonicalTrustedSkillDirs()
-	return settings.UpdateCodeTrustedSkills(func(saved []settings.TrustedSkill) []settings.TrustedSkill {
-		return append(withoutTrustedSkillDir(saved, dir, canonical), settings.TrustedSkill{Directory: dir, SHA256: hash})
-	})
-}
-
-func RemoveSavedTrustedSkillDir(dir string) error {
-	dir = canonicalSkillDir(dir)
-	canonical := canonicalTrustedSkillDirs()
-	return settings.UpdateCodeTrustedSkills(func(saved []settings.TrustedSkill) []settings.TrustedSkill {
-		return withoutTrustedSkillDir(saved, dir, canonical)
-	})
-}
-
-func canonicalTrustedSkillDirs() map[string]string {
-	return canonicalSkillDirs(settings.LoadCode().TrustedSkills, func(s settings.TrustedSkill) string { return s.Directory })
-}
-
-func withoutTrustedSkillDir(saved []settings.TrustedSkill, dir string, canonical map[string]string) []settings.TrustedSkill {
-	return slices.DeleteFunc(saved, func(s settings.TrustedSkill) bool {
-		return sameSkillDir(canonical, s.Directory, dir)
-	})
-}
-
-// canonicalSkillDirs runs before the settings lock, so a hung mount cannot hold every save.
-func canonicalSkillDirs[T any](saved []T, dir func(T) string) map[string]string {
-	canonical := make(map[string]string, len(saved))
-	for _, s := range saved {
-		canonical[dir(s)] = canonicalSkillDir(dir(s))
-	}
-	return canonical
-}
-
-// sameSkillDir reports whether saved is dir, comparing an entry newer than canonical as written.
-func sameSkillDir(canonical map[string]string, saved, dir string) bool {
-	c, ok := canonical[saved]
-	return saved == dir || (ok && c == dir)
-}
-
-func applySavedDisabledSkills(skills map[string]Skill) {
-	disabled := settings.LoadCode().DisabledSkills
-	for name, skill := range skills {
-		skill.Disabled = slices.ContainsFunc(disabled, func(saved settings.DisabledSkill) bool {
-			return saved.Name == skill.Name &&
-				saved.Source == string(skill.Source) &&
-				canonicalSkillDir(saved.Directory) == skill.resourceDir()
-		})
-		skills[name] = skill
-	}
-}
-
-func setSavedSkillDisabled(skill Skill, disabled bool) error {
-	dir := skill.resourceDir()
-	canonical := canonicalSkillDirs(settings.LoadCode().DisabledSkills, func(s settings.DisabledSkill) string { return s.Directory })
-	return settings.UpdateCodeDisabledSkills(func(saved []settings.DisabledSkill) []settings.DisabledSkill {
-		saved = slices.DeleteFunc(saved, func(entry settings.DisabledSkill) bool {
-			return entry.Name == skill.Name &&
-				entry.Source == string(skill.Source) &&
-				sameSkillDir(canonical, entry.Directory, dir)
-		})
-		if disabled {
-			saved = append(saved, settings.DisabledSkill{
-				Name: skill.Name, Source: string(skill.Source), Directory: dir,
-			})
-		}
-		slices.SortFunc(saved, func(a, b settings.DisabledSkill) int {
-			if n := strings.Compare(a.Source, b.Source); n != 0 {
-				return n
-			}
-			if n := strings.Compare(a.Name, b.Name); n != 0 {
-				return n
-			}
-			return strings.Compare(a.Directory, b.Directory)
-		})
-		return saved
-	})
+// RemoveRule drops the saved rules that SameRule matches.
+func RemoveRule(rule string) func([]string) []string {
+	return func(rules []string) []string { return slices.DeleteFunc(rules, SameRule(rule)) }
 }
 
 // The user's own file: symlinked dotfiles are fine and no digest covers it.
@@ -604,7 +497,7 @@ func mergeCodeSettings(base *settings.CodeSettings, override *settings.CodeSetti
 	if override.PermissionMode != "" {
 		base.PermissionMode = override.PermissionMode
 	}
-	// Permissions and RemoteControl are never merged: LoadPermissionRules and loadRemotePolicy read them by layer.
+	// Permissions and RemoteControl are never merged: PermissionRules and the remote policy read them by layer.
 	if override.MaxTurnTokens > 0 {
 		base.MaxTurnTokens = override.MaxTurnTokens
 	}
@@ -684,4 +577,16 @@ func mergeCodeSettings(base *settings.CodeSettings, override *settings.CodeSetti
 	if override.DisableSkillShellExecution != nil {
 		base.DisableSkillShellExecution = override.DisableSkillShellExecution
 	}
+}
+
+// ParsePrivateNetwork reads one webFetchAllowedPrivateNetworks entry, an IP address or a CIDR range.
+func ParsePrivateNetwork(entry string) (netip.Prefix, bool) {
+	entry = strings.TrimSpace(entry)
+	if prefix, err := netip.ParsePrefix(entry); err == nil {
+		return prefix.Masked(), true
+	}
+	if addr, err := netip.ParseAddr(entry); err == nil && addr.Zone() == "" {
+		return netip.PrefixFrom(addr, addr.BitLen()), true
+	}
+	return netip.Prefix{}, false
 }

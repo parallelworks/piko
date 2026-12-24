@@ -3,6 +3,7 @@ package piko
 import (
 	"context"
 
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
 )
@@ -11,7 +12,7 @@ import (
 func (a *Agent) shellSandboxDefault(ctx context.Context) serverapi.ShellSandbox {
 	remote, ceiling := a.preloadOrigin(ctx)
 	origin := shellOrigin{mode: a.engine.TurnModeForOrigin(remote, ceiling), remote: remote, engine: a.engine}
-	s := LoadSettings(a.cwd())
+	s := config.Load(a.cwd())
 	sb, outside := selectShellSandbox(ctx, s, origin, false)
 	switch {
 	case sb != nil && sb.err != nil:

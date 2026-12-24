@@ -13,6 +13,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/claudecode"
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/fakeclaude"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
@@ -179,14 +180,14 @@ func TestClaudeDaemonToolHooksRewriteAndStop(t *testing.T) {
 	t.Setenv("PW_CLAUDE_SHARED_CALLS", `[{"name":"WriteFile","input":{"path":"original.txt","content":"model value"}}]`)
 	pre := `{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"path":"rewritten.txt","content":"hook value"}}}`
 	post := `{"continue":false,"stopReason":"PW stopped the tool turn"}`
-	config, err := json.Marshal(map[string]any{"hooks": map[string]any{
+	settingsJSON, err := json.Marshal(map[string]any{"hooks": map[string]any{
 		"PreToolUse":  []any{map[string]any{"matcher": "WriteFile", "hooks": []any{map[string]any{"command": "printf '%s\n' '" + pre + "'"}}}},
 		"PostToolUse": []any{map[string]any{"matcher": "WriteFile", "hooks": []any{map[string]any{"command": "printf '%s\n' '" + post + "'"}}}},
 	}})
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(filepath.Join(rig.ws, ".agents"), 0700))
-	require.NoError(t, os.WriteFile(filepath.Join(rig.ws, ".agents", "settings.json"), config, 0600))
-	require.NoError(t, hooks.SaveTrustedFingerprint(rig.ws, hooks.ProjectFingerprint(LoadHookLayers(rig.ws))))
+	require.NoError(t, os.WriteFile(filepath.Join(rig.ws, ".agents", "settings.json"), settingsJSON, 0600))
+	require.NoError(t, hooks.SaveTrustedFingerprint(rig.ws, hooks.ProjectFingerprint(config.HookLayers(rig.ws))))
 	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/default", PermissionMode: "accept-edits"}, false, false)
 	require.NoError(t, err)
 	require.Len(t, ls.agent.Hooks().Bindings(), 2)

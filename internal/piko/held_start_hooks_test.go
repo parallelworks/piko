@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/chatcontent"
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
@@ -33,11 +34,11 @@ func sessionHookLog(t *testing.T, rig *clientTestRig) func() []string {
 	rig.ws = ws
 	log := filepath.Join(t.TempDir(), "hooks.jsonl")
 	group := []any{map[string]any{"hooks": []any{map[string]any{"command": "{ cat; echo; } >> " + log}}}}
-	config, err := json.Marshal(map[string]any{"hooks": map[string]any{"SessionStart": group, "SessionEnd": group, "UserPromptSubmit": group}})
+	settingsJSON, err := json.Marshal(map[string]any{"hooks": map[string]any{"SessionStart": group, "SessionEnd": group, "UserPromptSubmit": group}})
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(filepath.Join(ws, ".agents"), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(ws, ".agents", "settings.json"), config, 0o644))
-	require.NoError(t, hooks.SaveTrustedFingerprint(ws, hooks.ProjectFingerprint(LoadHookLayers(ws))))
+	require.NoError(t, os.WriteFile(filepath.Join(ws, ".agents", "settings.json"), settingsJSON, 0o644))
+	require.NoError(t, hooks.SaveTrustedFingerprint(ws, hooks.ProjectFingerprint(config.HookLayers(ws))))
 	return func() []string {
 		data, err := os.ReadFile(log)
 		if os.IsNotExist(err) {

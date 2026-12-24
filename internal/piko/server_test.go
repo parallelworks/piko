@@ -20,6 +20,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/parallelworks/piko/internal/chatcontent"
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
@@ -3084,7 +3085,7 @@ func workspaceWithBashHooks(t *testing.T, commands map[string][]string) string {
 	if err := os.WriteFile(filepath.Join(ws, ".agents", "settings.json"), settings, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := hooks.SaveTrustedFingerprint(ws, hooks.ProjectFingerprint(LoadHookLayers(ws))); err != nil {
+	if err := hooks.SaveTrustedFingerprint(ws, hooks.ProjectFingerprint(config.HookLayers(ws))); err != nil {
 		t.Fatal(err)
 	}
 	return ws

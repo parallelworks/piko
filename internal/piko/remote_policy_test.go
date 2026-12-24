@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -173,7 +174,7 @@ func TestWorkspaceSettingsCannotSetRemotePolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
-	if got := LoadSettings(ws); got.PermissionMode != "read-only" {
+	if got := config.Load(ws); got.PermissionMode != "read-only" {
 		t.Fatalf("the trusted workspace file should apply: %+v", got)
 	} else if got.RemoteControl != nil {
 		t.Fatalf("workspace remote policy leaked into the merge: %+v", got)

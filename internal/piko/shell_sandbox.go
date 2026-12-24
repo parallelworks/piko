@@ -15,6 +15,7 @@ import (
 
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/env"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitguard"
@@ -364,7 +365,7 @@ type shellSandbox struct {
 var shellSandboxAvailable = ossandbox.Available
 
 func (a *Agent) pinWorkspaceSandbox() {
-	r := LoadSettings(a.cwd()).WorkspaceSandboxRequirements()
+	r := config.Load(a.cwd()).WorkspaceSandboxRequirements()
 	a.engine.TightenSandbox(r.Required, r.RequireFullForWeb)
 }
 
@@ -389,7 +390,7 @@ func sandboxEnabledFor(s settings.CodeSettings, origin shellOrigin) bool {
 
 // shellSandboxFor selects once: approval and execution must use the same sandbox.
 func shellSandboxFor(ctx context.Context, workspace string, writable []string, origin shellOrigin, leave bool) (sb *shellSandbox, unsandboxed string) {
-	s := LoadSettings(workspace)
+	s := config.Load(workspace)
 	sb, unsandboxed = selectShellSandbox(ctx, s, origin, leave)
 	if sb != nil && sb.err == nil {
 		sb.buildPolicy(ctx, workspace, writable, s.SandboxLocalhost())

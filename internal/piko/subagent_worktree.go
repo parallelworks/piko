@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/owngit"
 )
@@ -75,12 +76,12 @@ func (a *Agent) addIsolationWorktree(ctx context.Context, taskID string) (subage
 	if reason := a.unacceptedRepositoryChange(a.cwd()); reason != "" {
 		return subagentWorktree{}, fmt.Errorf("adding a worktree %s", reason)
 	}
-	return addSubagentWorktree(ctx, a.cwd(), LoadSettings(a.cwd()).WorktreeBaseRef())
+	return addSubagentWorktree(ctx, a.cwd(), config.Load(a.cwd()).WorktreeBaseRef())
 }
 
 // isolationStart is the commit a temporary worktree of dir's repository would start at now.
 func isolationStart(ctx context.Context, dir string) string {
-	base, err := worktreeBase(ctx, dir, LoadSettings(dir).WorktreeBaseRef(), false)
+	base, err := worktreeBase(ctx, dir, config.Load(dir).WorktreeBaseRef(), false)
 	if err != nil {
 		return ""
 	}
