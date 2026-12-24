@@ -61,7 +61,8 @@ func TestSandboxedGoReadsTheUsersCache(t *testing.T) {
 	require.NoError(t, os.Mkdir(user, 0o755))
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "a cache"))
 	t.Setenv("GOCACHE", user)
-	for name, value := range map[string]string{"GOCACHEPROG": "", "GOENV": "off", "GOPROXY": "off", "GOTOOLCHAIN": "local", "GOFLAGS": "", "GOWORK": "off"} {
+	// A GOFIPS140 version would leave read-only files in the test's home, which its cleanup can't remove.
+	for name, value := range map[string]string{"GOCACHEPROG": "", "GOENV": "off", "GOFIPS140": "off", "GOPROXY": "off", "GOTOOLCHAIN": "local", "GOFLAGS": "", "GOWORK": "off"} {
 		t.Setenv(name, value)
 	}
 	ws := fspath.Canonicalize(t.TempDir())
