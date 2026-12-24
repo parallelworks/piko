@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -249,7 +250,8 @@ func TestTheTerminalManagesAntigravityAccountsThroughTheDaemon(t *testing.T) {
 
 	cmd, release, err := runner.AntigravityLoginCommand("work")
 	require.NoError(t, err)
-	require.Equal(t, []string{"login"}, cmd.Args[1:], "a sign-in at the computer opens its browser")
+	require.Equal(t, "login", cmd.Args[1])
+	require.Equal(t, runtime.GOOS != "darwin" && runtime.GOOS != "windows", slices.Contains(cmd.Args, "--no-browser"), "a sign-in at the computer opens its browser where one finds the user's profile")
 	require.Error(t, runner.RemoveAntigravityAccount(t.Context(), "work"), "a sign-in in the terminal uses it")
 	release()
 	testwait.For(t, "the daemon to let go of the account", func() bool { return runner.RemoveAntigravityAccount(t.Context(), "work") == nil })
@@ -381,4 +383,23 @@ func TestTheSweepLeavesASessionAnotherProcessHolds(t *testing.T) {
 	sweepAntigravityLogins(t.Context())
 	require.FileExists(t, logins[0])
 	require.NoFileExists(t, logins[1])
+}
+
+func TestATerminalWithNoSessionYetForgetsTheAntigravityAccountItRemoves(t *testing.T) {
+	rig := newAntigravityAccountRig(t)
+	runner := NewDeferredClientRunner(t.Context(), rig.dial, rig.sdk, serverapi.CreateSessionRequest{Workspace: rig.ws}, rig.ws, false)
+	t.Cleanup(func() { runner.Close() })
+	require.NoError(t, runner.SelectAntigravityAccount(t.Context(), "work"))
+	require.Equal(t, "work", runner.AntigravityAccount())
+	require.NoError(t, runner.RemoveAntigravityAccount(t.Context(), "work"))
+	require.Equal(t, "default", runner.AntigravityAccount())
+}
+
+func TestASignInInAnotherSpellingLeavesNoRefusedUsageOnTheAccount(t *testing.T) {
+	rig := newAntigravityAccountRig(t)
+	resume, err := rig.server.pauseAntigravityAccount(t.Context(), "WORK")
+	require.NoError(t, err)
+	require.Equal(t, string(problems.AntigravityAccountInUse.Code), rig.accounts("", "?account=work")[0].ErrorCode)
+	resume()
+	require.Empty(t, rig.accounts("", "?account=work&cached=true")[0].ErrorCode)
 }

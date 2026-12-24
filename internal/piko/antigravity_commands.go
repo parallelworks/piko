@@ -183,7 +183,18 @@ func (r *ClientRunner) SelectAntigravityAccount(ctx context.Context, name string
 }
 
 func (r *ClientRunner) RemoveAntigravityAccount(ctx context.Context, name string) error {
-	return antigravityDaemonErr(r.conn.call(ctx, http.MethodDelete, "/v1/antigravity/accounts/"+url.PathEscape(name), nil, nil))
+	if err := r.conn.call(ctx, http.MethodDelete, "/v1/antigravity/accounts/"+url.PathEscape(name), nil, nil); err != nil {
+		return antigravityDaemonErr(err)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.pendingCreate != nil && sameAccount(r.pendingCreate.AntigravityAccount, name) {
+		r.pendingCreate.AntigravityAccount = ""
+	}
+	if sameAccount(r.state.AntigravityAccount, name) {
+		r.state.AntigravityAccount = ""
+	}
+	return nil
 }
 
 func antigravityDaemonErr(err error) error {

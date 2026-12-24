@@ -3,6 +3,7 @@ package accountusage
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -59,10 +60,11 @@ func New[R any](ctx context.Context, source Source[R], now func() time.Time) *Ca
 	return &Cache[R]{ctx: ctx, source: source, now: now, slots: make(chan struct{}, MaxReads), entries: map[string]*entry[R]{}}
 }
 
+// Forget drops the account's row, whichever spelling of its name each was read under.
 func (c *Cache[R]) Forget(name string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	delete(c.entries, cliaccount.Name(name))
+	maps.DeleteFunc(c.entries, func(account string, _ *entry[R]) bool { return cliaccount.Key(account) == cliaccount.Key(name) })
 }
 
 // Accounts drops entries not in names and refreshes stale entries in the background; wait holds the answer for every read in flight.
