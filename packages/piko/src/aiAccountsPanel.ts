@@ -26,12 +26,14 @@ export type PwCodeAiAccountChoice =
 export interface PwCodeAiAccountSelection {
   connections: readonly AiConnection[]
   model: string | null | undefined
+  /** The allocation in use, remembered with a connection that bills one. */
+  allocation: string | null | undefined
   /** The model can't change now, such as while settings save. */
   disabled: boolean
   /** Switches the model, and the account of the CLI that runs it, at once. */
   switchAccount: (model: string, account?: string) => void
   /** Remembers a model picked, as the model picker does. */
-  remember: (model: string, allocation: null) => void
+  remember: (model: string, allocation: string | null | undefined) => void
   /** The machine's Antigravity accounts, as `antigravityOnMachine` allows
    *  them, and the setting that holds the one in use. */
   antigravity?:
@@ -235,6 +237,7 @@ export function useAiAccountsPanel(
   {
     connections,
     model,
+    allocation,
     disabled,
     switchAccount,
     remember,
@@ -383,7 +386,7 @@ export function useAiAccountsPanel(
     const { selected, model: next, displayName } = choice.connection
     if (!selected) {
       switchAccount(next)
-      remember(next, null)
+      remember(next, billsAllocation(next) ? allocation : null)
       // Sessions on a subscription don't start billing an allocation because this one does.
       claude.accounts.takeOthers(displayName, from =>
         billsAllocation(next) ? Promise.resolve([]) : moveToModel(from, next)

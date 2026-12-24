@@ -150,6 +150,7 @@ function renderPanel(props: PanelProps, fake = daemon()) {
         {
           connections: [],
           model,
+          allocation: undefined,
           disabled: false,
           switchAccount: spies.switchAccount,
           remember: spies.remember,

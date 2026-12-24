@@ -50,7 +50,7 @@ export interface AiConnection {
   name: string
   /** The platform's provider type, such as `codex`. */
   kind: string
-  /** The name the reader gave the connection. */
+  /** The name the connection was given. */
   displayName: string
   /** The connection's name, led by the product's where it leaves that out. */
   title: string
@@ -432,9 +432,9 @@ function usageStatus(
   return reported === 0 ? t('statusPanel.noneReported') : null
 }
 
-/** The chip under a composer that runs on one of the reader's AI accounts. */
+/** The chip under a composer that runs on one of the AI accounts. */
 export interface PwCodeAiAccountChip {
-  /** On the chip: the account's name, or the one the reader gave the connection. */
+  /** On the chip: the account's name, or the one the connection was given. */
   name: string
   /** How much of the limit nearest running out is used; null when unknown. */
   reading: string | null
@@ -454,8 +454,9 @@ function chipTone(used: number | null): PwCodeAiAccountChip['tone'] {
 }
 
 /** The composer's chip for the account its model runs on: a Claude Code or
- *  Antigravity account, or a connection of the reader's own. Null on any other
- *  model, and on an Antigravity one whose machine can't list its accounts. */
+ *  Antigravity account, or a connection that reports usage, the reader's own or
+ *  their organization's. Null on any other model, and on an Antigravity one
+ *  whose machine can't list its accounts. */
 export function useAiAccountChip(
   api: Pick<
     PwCodeApi,
