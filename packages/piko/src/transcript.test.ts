@@ -4926,20 +4926,25 @@ describe('terminal parity', () => {
       turnId: 't1',
     })
 
-    it('keeps its one card when Send now moves it to the background', () => {
-      expect(cards(run([moved], opened()))).toMatchObject([
-        { id: 'task-1', description: 'Re-review', status: 'running' },
-      ])
+    it('becomes the one launch a read of the history draws when Send now moves it to the background', () => {
+      const launch = [{ description: 'Re-review', background: true }]
+      expect(cards(run([moved], opened()))).toMatchObject(launch)
+      const read = opened({
+        text: 'The user sent a message while subagent task-1 (Re-review) ran, so it moved to the background and keeps working.',
+      })
+      expect(cards(read)).toMatchObject(launch)
     })
 
-    it('keeps its one card when the move names a later reply', () => {
+    it('becomes one launch when the move names a later reply', () => {
       const state = run([{ ...moved, replyId: 'm2' }], opened())
-      expect(cards(state)).toMatchObject([{ id: 'task-1', status: 'running' }])
+      expect(cards(state)).toMatchObject([{ id: 'task-1', background: true }])
     })
 
-    it('ends on that card after the turn it was moved in has ended', () => {
+    it('stays that one launch after the turn it was moved in, and it, have ended', () => {
       const waiting = run([moved, ev(12, 'done', { turnId: 't1' })], opened())
-      expect(cards(waiting)).toMatchObject([{ status: 'running' }])
+      expect(cards(waiting)).toMatchObject([
+        { status: 'running', background: true },
+      ])
       const ended = run(
         [
           ev(13, 'subagent_end', {
@@ -4950,9 +4955,24 @@ describe('terminal parity', () => {
         ],
         waiting
       )
-      expect(cards(ended)).toMatchObject([
-        { status: 'done', summary: '3 tool uses' },
+      expect(cards(ended)).toMatchObject([{ status: 'done', background: true }])
+    })
+
+    it('keeps how it ended when a follow-up starts it in the background', () => {
+      const end = ev(11, 'subagent_end', {
+        id: 'task-1',
+        callId: 'call-1',
+        result: '1 tool use',
+        turnId: 't1',
+      })
+      const state = run(
+        [end, { ...moved, seq: 12, callId: 'call-2' }],
+        opened()
+      )
+      expect(cards(state)).toMatchObject([
+        { status: 'done', summary: '1 tool use' },
       ])
+      expect(cards(state)[0]).not.toHaveProperty('background')
     })
 
     it('shows its steps and its end when it is never moved', () => {
@@ -5006,14 +5026,14 @@ describe('terminal parity', () => {
       ])
     })
 
-    it('keeps its one card when the reply it was drawn in is no longer streaming', () => {
+    it('becomes one launch when the reply it was drawn in is no longer streaming', () => {
       const { streaming, ...rest } = opened()
       const state = run([{ ...moved, replyId: 'm2' }], {
         ...rest,
         messages: [...rest.messages, ...(streaming ? [streaming] : [])],
         streaming: null,
       })
-      expect(cards(state)).toMatchObject([{ id: 'task-1', status: 'running' }])
+      expect(cards(state)).toMatchObject([{ id: 'task-1', background: true }])
     })
 
     it('keeps its card from a background subagent whose call had the same id', () => {
@@ -5056,9 +5076,8 @@ describe('terminal parity', () => {
       )
       expect(cards(state)).toMatchObject([
         { description: 'Audit', background: true },
-        { id: 'task-2', description: 'Sweep', status: 'running' },
+        { id: 'task-2', description: 'Sweep', background: true },
       ])
-      expect(cards(state)).toHaveLength(2)
     })
 
     it('leaves a call that already has its result alone', () => {
@@ -5123,7 +5142,7 @@ describe('terminal parity', () => {
     const [card] = state.messages
       .flatMap(m => m.parts ?? [])
       .filter(p => p.kind === 'subagent')
-    expect(card).toMatchObject({ status: 'running' })
+    expect(card).toMatchObject({ status: 'running', background: true })
     expect(card).not.toHaveProperty('interrupted')
   })
 

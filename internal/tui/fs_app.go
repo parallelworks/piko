@@ -3315,21 +3315,26 @@ func isInterruptionMarker(text string) bool {
 	return strings.HasPrefix(text, "[Request interrupted ") && strings.HasSuffix(text, ".]")
 }
 
-// replaceWithBackgroundLaunch turns a replayed Task block into a row of the live launch tree.
+// replaceWithBackgroundLaunch turns the Task block of a task that runs in the background into a row of the launch tree.
 func replaceWithBackgroundLaunch(out []transcriptItem, blk *subagentItem) []transcriptItem {
 	for i, item := range slices.Backward(out) {
 		if item != transcriptItem(blk) {
 			continue
 		}
-		row := subagentLaunchRow{description: blk.description}
-		if i > 0 {
-			if group, ok := out[i-1].(*subagentLaunchItem); ok {
-				group.rows = append(group.rows, row)
-				return append(out[:i], out[i+1:]...)
+		rows, from, to := []subagentLaunchRow{{description: blk.description, color: blk.color}}, i, i+1
+		if from > 0 {
+			if above, ok := out[from-1].(*subagentLaunchItem); ok {
+				rows = slices.Concat(above.rows, rows)
+				from--
 			}
 		}
-		out[i] = &subagentLaunchItem{rows: []subagentLaunchRow{row}}
-		return out
+		if to < len(out) {
+			if below, ok := out[to].(*subagentLaunchItem); ok {
+				rows = slices.Concat(rows, below.rows)
+				to++
+			}
+		}
+		return slices.Replace(out, from, to, transcriptItem(&subagentLaunchItem{rows: rows}))
 	}
 	return out
 }

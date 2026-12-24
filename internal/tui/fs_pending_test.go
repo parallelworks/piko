@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // pendingFS is a model mid-turn with these steered messages waiting for the model.
@@ -299,6 +300,97 @@ func TestMovedTaskSurvivesARootStop(t *testing.T) {
 
 	if s := m.session("task-1"); !s.background || !s.taskRunning {
 		t.Errorf("background = %v, running = %v; want the moved task still running in the background", s.background, s.taskRunning)
+	}
+}
+
+// A moved task reads as any background task does: its block becomes a launch where it stood, and its report has a line of its own.
+func TestMovedTaskBecomesABackgroundLaunch(t *testing.T) {
+	m, _ := viewedChildFS(t)
+	m.switchSession(0)
+	m.appendToRoot(&noticeItem{text: "after the task"})
+	for _, step := range []struct {
+		msg  SubagentEventMsg
+		want string
+	}{
+		{SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan", Background: true}, "1 background agent launched"},
+		{SubagentEventMsg{Type: "subagent_action", ID: "task-1", Action: "Read a.go"}, "1 background agent launched"},
+		{SubagentEventMsg{Type: "subagent_end", ID: "task-1", Summary: "1 tool use"}, "1 background agent launched"},
+		{deliveredMsg("task-1", "scan", "completed", "Found 3 callers."), `Agent "scan" finished`},
+	} {
+		u, _ := m.Update(step.msg)
+		m = u.(FSModel)
+		if got := ansi.Strip(m.transcript.vp.View()); !strings.Contains(got, step.want) || strings.Contains(got, "Task(scan)") || strings.Contains(got, "Done") {
+			t.Errorf("after %s the transcript = %q, want %q and no Task block", step.msg.Type, got, step.want)
+		}
+	}
+	if got := rootTranscriptText(m); strings.Index(got, "launched") > strings.Index(got, "after the task") {
+		t.Errorf("transcript = %q, want the launch where the block stood", got)
+	}
+}
+
+// Send now moves parallel tasks in no fixed order, and they read as the one group a replay rebuilds either way.
+func TestTasksMovedTogetherShareOneLaunch(t *testing.T) {
+	for _, order := range [][]string{{"task-1", "task-2"}, {"task-2", "task-1"}} {
+		m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{}, "task-2": &stubAgent{}}}})
+		m = sizedFS(t, m, 80, 24)
+		start := func(id string, background bool) {
+			u, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: id, Description: "scan " + id, Background: background})
+			m = u.(FSModel)
+		}
+		start("task-1", false)
+		start("task-2", false)
+		for _, id := range order {
+			start(id, true)
+		}
+		var got []string
+		for _, row := range lastLaunchItem(m.sessions[0].items).rows {
+			got = append(got, row.description)
+		}
+		if want := []string{"scan task-1", "scan task-2"}; !slices.Equal(got, want) {
+			t.Errorf("moved %v: launch rows = %q, want %q", order, got, want)
+		}
+	}
+}
+
+// A launch has nothing to open, so the blocks after a moved task keep the choices made for them.
+func TestMovedTaskLeavesOtherBlocksAsTheyWereOpened(t *testing.T) {
+	m, _ := viewedChildFS(t)
+	m.switchSession(0)
+	first, second := &toolItem{name: "EditFile", done: true}, &toolItem{name: "EditFile", done: true}
+	m.appendToRoot(first)
+	m.appendToRoot(second)
+	m.cur().collapse.set(blockRef{ordinal: 0}, false)
+	m.cur().collapse.set(blockRef{ordinal: 2}, false)
+
+	u, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan", Background: true})
+	m = u.(FSModel)
+
+	if !first.collapsed || second.collapsed {
+		t.Errorf("collapsed = %v, %v; want only the second block open, as it was", first.collapsed, second.collapsed)
+	}
+}
+
+// A moved task has no block left, so a follow-up the turn waits on draws its own, which send now can move again.
+func TestFollowUpToAMovedTaskShowsWhileItRuns(t *testing.T) {
+	m, _ := viewedChildFS(t)
+	m.switchSession(0)
+	send := func(msg SubagentEventMsg) {
+		msg.ID, msg.Description = "task-1", "scan"
+		u, _ := m.Update(msg)
+		m = u.(FSModel)
+	}
+	send(SubagentEventMsg{Type: "subagent_start", Background: true})
+	send(SubagentEventMsg{Type: "subagent_end", Summary: "1 tool use"})
+	m.appendToRoot(&noticeItem{text: "next turn"})
+
+	send(SubagentEventMsg{Type: "subagent_start"})
+	send(SubagentEventMsg{Type: "subagent_action", Action: "Read b.go"})
+	if got := rootTranscriptText(m); !strings.Contains(got, "Task(scan)") || !strings.Contains(got, "Read b.go") {
+		t.Errorf("transcript = %q, want the running follow-up in it", got)
+	}
+	send(SubagentEventMsg{Type: "subagent_start", Background: true})
+	if got := rootTranscriptText(m); strings.Contains(got, "Task(scan)") || strings.Count(got, "1 background agent launched") != 2 {
+		t.Errorf("transcript = %q, want the moved follow-up as a second launch", got)
 	}
 }
 

@@ -551,10 +551,18 @@ func (m *FSModel) applySubagentStart(id, description string, background bool, co
 	// Sanitized where stored: a repo-supplied type name must not smuggle control bytes.
 	agentType = agentTypeLabel(agentType)
 	if s, exists := m.sessionByID[id]; exists && s.taskRunning && background && !s.background {
-		// Send now moved a running foreground task to the background.
+		// Send now moved a running foreground task to the background, so its block becomes the launch a replay rebuilds.
 		s.background = true
 		if block := m.subBlocks[id]; block != nil {
-			block.background = true
+			delete(m.subBlocks, id)
+			root := m.sessions[0]
+			if i := slices.Index(root.items, transcriptItem(block)); i >= 0 {
+				root.collapse.drop(callsBefore(root.items, i))
+			}
+			root.items = replaceWithBackgroundLaunch(root.items, block)
+			if m.activeID() == rootSessionID {
+				m.rebuild()
+			}
 		}
 		return
 	}
@@ -579,6 +587,8 @@ func (m *FSModel) applySubagentStart(id, description string, background bool, co
 			}
 		} else if background {
 			m.appendBackgroundLaunch(s.name, s.color)
+		} else {
+			m.appendSubagentBlock(id, s.name, s.color, s.agentType)
 		}
 		return
 	}
@@ -589,9 +599,7 @@ func (m *FSModel) applySubagentStart(id, description string, background bool, co
 	} else if background {
 		m.appendBackgroundLaunch(desc, color)
 	} else {
-		block := &subagentItem{description: desc, background: background, color: color, agentType: agentType}
-		m.subBlocks[id] = block
-		m.appendToRoot(block)
+		m.appendSubagentBlock(id, desc, color, agentType)
 	}
 	agent := m.sessions[0].agent.Subagent(id)
 	if agent == nil {
@@ -613,6 +621,12 @@ func (m *FSModel) applySubagentStart(id, description string, background bool, co
 	}
 	m.sessions = append(m.sessions, child)
 	m.sessionByID[id] = child
+}
+
+func (m *FSModel) appendSubagentBlock(id, description, color, agentType string) {
+	block := &subagentItem{description: description, color: color, agentType: agentType}
+	m.subBlocks[id] = block
+	m.appendToRoot(block)
 }
 
 func (m *FSModel) applySubagentAction(id, action string) {

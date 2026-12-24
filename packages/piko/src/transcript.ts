@@ -2441,6 +2441,22 @@ function nameDrawnSubagent(
       }
 }
 
+/** Moved to the background, a running subagent starts again under the same id: its card becomes the launch a read of
+ *  the history draws. Any other start leaves the card as it is. */
+function startedAgain(
+  parts: MessagePart[],
+  ev: PwCodeStreamEvent
+): MessagePart[] {
+  return parts.map(p =>
+    ev.background &&
+    p.kind === 'subagent' &&
+    p.id === ev.id &&
+    p.status === 'running'
+      ? { ...p, background: true }
+      : p
+  )
+}
+
 /** A subagent can outlive the turn that started it, and its later frames
  *  update its card where that turn left it rather than open a new turn. */
 function applyToSettledSubagent(
@@ -2452,28 +2468,22 @@ function applyToSettledSubagent(
   }
   const showsAgent = (m: ChatMessage) =>
     !!m.parts?.some(p => p.kind === 'subagent' && p.id === ev.id)
-  // Moved to the background, it starts again under the same id: its card stays where it is, and outlives the turn.
-  const startsAgain = ev.type === 'subagent_start'
+  const starts = ev.type === 'subagent_start'
   if (state.streaming && showsAgent(state.streaming)) {
-    if (!startsAgain) {
+    if (!starts) {
       return null
     }
-    const parts = ev.background
-      ? applyPartEvent(state.streaming.parts ?? [], ev)
-      : null
-    return parts
-      ? { ...state, streaming: { ...state.streaming, parts } }
-      : state
+    const parts = startedAgain(state.streaming.parts ?? [], ev)
+    return { ...state, streaming: { ...state.streaming, parts } }
   }
   const idx = state.messages.findLastIndex(showsAgent)
   const message = state.messages[idx]
   if (!message) {
     return null
   }
-  if (startsAgain && !ev.background) {
-    return state
-  }
-  const parts = applyPartEvent(message.parts ?? [], ev)
+  const parts = starts
+    ? startedAgain(message.parts ?? [], ev)
+    : applyPartEvent(message.parts ?? [], ev)
   return parts
     ? {
         ...state,
