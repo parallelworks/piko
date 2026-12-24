@@ -375,6 +375,13 @@ func (s *appServer) beginCreate(id string) func() {
 	}
 }
 
+func (s *appServer) isCreating(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, busy := s.creating[id]
+	return busy
+}
+
 // liveSession is one hosted agent plus its fan-out state. The daemon owns the
 // turn lifecycle; UIs only observe and answer.
 type liveSession struct {

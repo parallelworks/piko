@@ -3,11 +3,14 @@ package piko
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -74,6 +77,69 @@ func TestWorkspacePaletteListsWhatAFirstPromptCanRun(t *testing.T) {
 	assert.Equal(t, http.StatusUnprocessableEntity, status)
 	status, _ = palette(filepath.Join(ws, "missing"), http.Header{})
 	assert.Equal(t, http.StatusUnprocessableEntity, status)
+}
+
+// A message to a saved session loads it first, which its SessionStart hooks can hold up; the composer lists commands meanwhile.
+func TestPaletteAnswersWhileAMessageLoadsTheSession(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the hook that holds the load needs bash")
+	}
+	s, srv := newTestServer(t)
+	ws, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	marks := t.TempDir()
+	loading, release := filepath.Join(marks, "loading"), filepath.Join(marks, "release")
+	hold := fmt.Sprintf("touch %s; while [ ! -e %s ]; do sleep 0.01; done", loading, release)
+	hooksJSON := fmt.Sprintf(`{"hooks":{"SessionStart":[{"hooks":[{"command":%q}]}]}}`, hold)
+	require.NoError(t, os.MkdirAll(filepath.Join(ws, ".agents"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(ws, ".agents", "settings.json"), []byte(hooksJSON), 0o644))
+	require.NoError(t, saveTrustedHooksFingerprint(ws, projectHooksFingerprint(LoadHookLayers(ws))))
+	writeSkill(t, filepath.Join(ws, ".agents", "skills"), "release", "---\ndescription: Cut a release\n---\nRelease it.")
+	require.NoError(t, settings.SaveWorkspaceSettingsTrust(ws, true))
+	id := NewSessionId()
+	require.NoError(t, SaveSession(&Session{Id: id, Model: "o:p/m", Workspace: ws, RemoteControl: true, CreatedAt: time.Now(), UpdatedAt: time.Now()}))
+	require.NoError(t, AppendMessageAs(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, ""))
+
+	palette := func() (int, serverapi.Palette) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/v1/sessions/"+id+"/palette", nil)
+		require.NoError(t, err)
+		req.Header.Set(serverapi.UserHeader, "alice")
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		var out serverapi.Palette
+		if resp.StatusCode == http.StatusOK {
+			require.NoError(t, json.NewDecoder(resp.Body).Decode(&out))
+		}
+		return resp.StatusCode, out
+	}
+	status, _ := palette()
+	require.Equal(t, http.StatusNotFound, status, "a session nothing is loading is still attached first")
+
+	loaded := make(chan error, 1)
+	go func() {
+		_, err := s.adopt(id, serverapi.CreateSessionRequest{}, true)
+		loaded <- err
+	}()
+	unhold := sync.OnceFunc(func() { _ = os.WriteFile(release, nil, 0o644) })
+	defer unhold()
+	require.Eventually(t, func() bool { _, err := os.Stat(loading); return err == nil }, 10*time.Second, 5*time.Millisecond)
+
+	status, during := palette()
+	require.Equal(t, http.StatusOK, status)
+	require.Nil(t, s.get(id), "the session was still loading")
+
+	unhold()
+	require.NoError(t, <-loaded)
+	status, after := palette()
+	require.Equal(t, http.StatusOK, status)
+	after.ToolHeaders = nil // Only a terminal renders these.
+	assert.Equal(t, after, during)
+	assert.Contains(t, during.Prompts, "release")
+	assert.True(t, slices.ContainsFunc(during.Commands, func(c serverapi.SlashCommand) bool { return c.Name == "model" }))
 }
 
 func newSettingsTestSession(t *testing.T) *liveSession {

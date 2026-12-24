@@ -120,11 +120,16 @@ func (a *Agent) closeMCPServer(name string, gen int) {
 func (a *Agent) definitionDirs() (skills, commands string) {
 	root := a.subagentRoot()
 	launch := root.defsWorkspaceSnapshot()
-	skills, commands = launch, launch
 	wt := root.worktree.Load()
 	if wt == nil {
-		return skills, commands
+		return launch, launch
 	}
+	return worktreeDefinitionDirs(launch, wt.SessionWorktree)
+}
+
+// worktreeDefinitionDirs is definitionDirs for a session launched with launch's definitions that works in wt.
+func worktreeDefinitionDirs(launch string, wt SessionWorktree) (skills, commands string) {
+	skills, commands = launch, launch
 	own := definitionWorkspace(wt.Dir)
 	holds := func(dirs ...string) bool { return slices.ContainsFunc(dirs, isDirectory) }
 	if holds(settings.WorkspaceSkillRoots(wt.Dir)...) {
