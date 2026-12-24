@@ -70,6 +70,20 @@
     "noMatches": "No sessions match",
     "listSettings": "List settings"
   },
+  "peek": {
+    "action": "Peek",
+    "you": "You",
+    "reply": "Reply",
+    "latest": "Latest",
+    "asOf": "As of {time}",
+    "wantsApproval": "Wants approval for",
+    "asks": "Asks",
+    "plan": "Plan to approve",
+    "moreWaiting": "{count, number} more waiting",
+    "failed": "The last turn failed",
+    "loading": "Reading the conversation…",
+    "empty": "No messages yet"
+  },
   "skills": {
     "title": "Skills",
     "description": "Turning a skill on or off applies to every session on {machine}.",

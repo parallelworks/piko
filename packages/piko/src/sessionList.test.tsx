@@ -615,6 +615,7 @@ describe('useSessionList', () => {
     store,
     listing = { body: { machines, sessions } },
     openSettings,
+    peek,
   }: {
     sessions: Session[]
     groups?: SessionGroup[]
@@ -623,6 +624,7 @@ describe('useSessionList', () => {
     store?: SessionListOptions<string>['folded']
     listing?: Reply
     openSettings?: () => void
+    peek?: SessionListOptions<string>['peek']
   }) {
     const fake = fakeApi((call: Call) => (call.method === 'GET' ? listing : {}))
     const api = createPwCodeApi(fake.client)
@@ -676,6 +678,7 @@ describe('useSessionList', () => {
           actions,
           ...host,
           openSettings,
+          peek,
         })
         const { mutate: poll } = api.useSessions()
         return { list, custom, folded: folded[0], poll }
@@ -909,6 +912,35 @@ describe('useSessionList', () => {
       settings.run()
     }
     expect(openSettings).toHaveBeenCalledOnce()
+  })
+
+  it('peeks at a session from its row’s menu and Space, where the host shows a peek, but not at the open one', async () => {
+    const [a, b] = [session({ id: 'a' }), session({ id: 'b' })]
+    const peek = vi.fn()
+    const { result } = setup({
+      sessions: [a, b],
+      open: { machine: 'm1', sessionId: 'b' },
+      peek,
+    })
+    await loaded(result)
+    const { list } = result.current
+    const command = commandIn(list.menu(a, 'row a'), 'peek')
+    expect(command).toMatchObject({ label: 'Peek', shortcut: 'Space' })
+    command.run()
+    expect(peek).toHaveBeenLastCalledWith(a, 'row a')
+    list
+      .shortcuts(a)
+      .find(k => k.keys === 'Space')
+      ?.run('row a')
+    expect(peek).toHaveBeenCalledTimes(2)
+
+    const offers = (s: Session) => [
+      ...list
+        .menu(s, 'row')
+        .filter(i => i !== 'divider' && i.action === 'peek'),
+      ...list.shortcuts(s).filter(k => k.keys === 'Space'),
+    ]
+    expect(offers(list.sessions.find(s => s.id === 'b') ?? b)).toEqual([])
   })
 
   it('renames a group and asks before deleting one from its menu', async () => {

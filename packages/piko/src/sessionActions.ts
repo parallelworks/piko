@@ -13,6 +13,8 @@ type Translate = PwCodeTranslator<'agents'>
 
 export const DELETE_KEYS = ['Backspace', 'Delete'] as const
 const ARCHIVE_KEY = 'A'
+/** The key that peeks at the row in focus. */
+export const PEEK_KEY = 'Space'
 
 /** The session the reader has open, if any. */
 export interface OpenSessionRef {
@@ -22,6 +24,7 @@ export interface OpenSessionRef {
 
 /** What a menu entry does, so a host can give it an icon of its own. */
 export type SessionMenuAction =
+  | 'peek'
   | 'rename'
   | 'restore'
   | 'pin'

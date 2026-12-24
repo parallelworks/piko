@@ -29,6 +29,7 @@ import {
   type NamePromptWords,
   nameToSave,
   type OpenSessionRef,
+  PEEK_KEY,
   type SessionActions,
   type SessionMenuCommand,
   type SessionMenuItem,
@@ -477,6 +478,9 @@ export interface SessionListOptions<R> {
   onBlocked: (reason: string) => void
   /** Opens the settings for what the list shows, for a host that has them. */
   openSettings?: (() => void) | undefined
+  /** Peeks at a session from its row, as `useSessionPeek`'s `toggle` does,
+   *  for a host that shows one. The row's menu and keys then offer it. */
+  peek?: ((session: Session, row: R) => void) | undefined
 }
 
 export interface SessionGroupKey {
@@ -555,6 +559,7 @@ export function useSessionList<R = unknown>({
   confirmGroupDelete,
   onBlocked,
   openSettings,
+  peek,
 }: SessionListOptions<R>): SessionList<R> {
   const t = usePwCodeTranslations('agents')
   const { data, error, isLoading } = api.useSessions()
@@ -626,7 +631,20 @@ export function useSessionList<R = unknown>({
     }
   }
   const menu = (session: Session, row?: R): SessionMenuItem[] => {
-    const items = actions.menu(session, row)
+    const items = [
+      ...(peek && row !== undefined && session !== openSession
+        ? [
+            menuCommand(
+              'peek',
+              t('peek.action'),
+              () => peek(session, row),
+              undefined,
+              PEEK_KEY
+            ),
+          ]
+        : []),
+      ...actions.menu(session, row),
+    ]
     if (isArchived(session)) {
       return items
     }
@@ -750,6 +768,9 @@ export function useSessionList<R = unknown>({
         : []),
     ],
     shortcuts: session => [
+      ...(peek && session !== openSession
+        ? [{ keys: PEEK_KEY, run: (row: R) => peek(session, row) }]
+        : []),
       ...actions.shortcuts(session),
       { keys: 'C', run: newSession },
     ],

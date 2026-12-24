@@ -34,6 +34,8 @@ export function keptTranscripts(kept: number) {
       opened.set(session, reads.set(name, forget))
       trim()
     },
+    /** Whether what was read of the session is kept, or it is shown or followed. */
+    holds: (session: string) => opened.has(session) || followed.has(session),
     /** Keeps the session, as shown or followed, until the call this returns. */
     follow(session: string): () => void {
       followed.set(session, (followed.get(session) ?? 0) + 1)
