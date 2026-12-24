@@ -606,6 +606,7 @@
     "models": "Antigravity（Google AI プラン）",
     "loadingModels": "Antigravity モデルを読み込み中…",
     "accounts": "Antigravity アカウント",
+    "noAccounts": "このマシンでログインしている Antigravity アカウントはありません。",
     "unavailable": "このホストでは Antigravity を利用できません。ホストに Antigravity CLI をインストールし、組織で許可されていることを確認してください。",
     "signInTitle": "Antigravity にログイン",
     "loginOnHost": "ログインするには、このホストのターミナルで agy login を実行してください。",

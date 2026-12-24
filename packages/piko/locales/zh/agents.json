@@ -606,6 +606,7 @@
     "models": "Antigravity（Google AI 方案）",
     "loadingModels": "正在加载 Antigravity 模型…",
     "accounts": "Antigravity 账户",
+    "noAccounts": "此机器上没有已登录的 Antigravity 账户。",
     "unavailable": "此主机无法使用 Antigravity。请在该主机上安装 Antigravity CLI，并确认您的组织允许使用它。",
     "signInTitle": "登录 Antigravity",
     "loginOnHost": "如需登录，请在此主机的终端中运行 agy login。",

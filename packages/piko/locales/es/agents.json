@@ -606,6 +606,7 @@
     "models": "Antigravity (plan de Google AI)",
     "loadingModels": "Cargando modelos de Antigravity…",
     "accounts": "Cuentas de Antigravity",
+    "noAccounts": "No hay cuentas de Antigravity con sesión iniciada en esta máquina.",
     "unavailable": "Antigravity no está disponible en este host. Instala allí la CLI de Antigravity y comprueba que tu organización la permita.",
     "signInTitle": "Iniciar sesión en Antigravity",
     "loginOnHost": "Para iniciar sesión, ejecuta agy login en una terminal de este host.",

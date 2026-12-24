@@ -606,6 +606,7 @@
     "models": "Antigravity (Google AI plan)",
     "loadingModels": "Loading Antigravity models…",
     "accounts": "Antigravity accounts",
+    "noAccounts": "No Antigravity accounts are signed in on this machine.",
     "unavailable": "Antigravity isn't available on this host. Install the Antigravity CLI there, and check that your organization allows it.",
     "signInTitle": "Sign in to Antigravity",
     "loginOnHost": "To sign in, run agy login in a terminal on this host.",

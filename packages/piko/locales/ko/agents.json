@@ -606,6 +606,7 @@
     "models": "Antigravity (Google AI 요금제)",
     "loadingModels": "Antigravity 모델을 불러오는 중…",
     "accounts": "Antigravity 계정",
+    "noAccounts": "이 머신에 로그인된 Antigravity 계정이 없습니다.",
     "unavailable": "이 호스트에서는 Antigravity를 사용할 수 없습니다. 호스트에 Antigravity CLI를 설치하고 조직에서 허용하는지 확인하세요.",
     "signInTitle": "Antigravity에 로그인",
     "loginOnHost": "로그인하려면 이 호스트의 터미널에서 agy login을 실행하세요.",
