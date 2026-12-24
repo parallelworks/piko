@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/internal/fakeclaude"
 	"github.com/parallelworks/piko/internal/hooks"
@@ -126,8 +127,8 @@ func TestExternalMCPThroughNativeAndClaudeSessions(t *testing.T) {
 			require.True(t, messagesHaveImages(messages))
 			for _, message := range messages {
 				if message.Role == "tool" {
-					require.Contains(t, contentText(message.Content), "structured-entry")
-					require.Contains(t, contentText(message.Content), "embedded resource text")
+					require.Contains(t, chatcontent.Text(message.Content), "structured-entry")
+					require.Contains(t, chatcontent.Text(message.Content), "embedded resource text")
 				}
 			}
 			for i, call := range messages[1].ToolCalls {

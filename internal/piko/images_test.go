@@ -20,6 +20,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -88,7 +89,7 @@ func TestImagePreviewsSurviveHistoryReload(t *testing.T) {
 
 func TestContentImagePreviewsRejectInvalidAndRemoteURLs(t *testing.T) {
 	for _, url := range []string{"https://example.com/image.png", "file:///tmp/image.png", "data:image/png;base64,broken"} {
-		content := []contentPart{{Type: "image_url", ImageURL: &imageURLPart{URL: url}}}
+		content := []chatcontent.Part{{Type: "image_url", ImageURL: &chatcontent.ImageURL{URL: url}}}
 		require.Empty(t, contentImagePreviews(content))
 	}
 	require.Empty(t, imagePreviews([]ImageAttachment{{Data: []byte("not an image")}}))
@@ -254,7 +255,7 @@ func TestSessionImageRefusesWhatIsNotARasterImage(t *testing.T) {
 	_, srv := newTestServer(t)
 	svg := []byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`)
 	id := "20240101-000000-3c3c"
-	seedImageSession(t, id, true, []contentPart{{Type: "image_url", ImageURL: &imageURLPart{URL: "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString(svg)}}})
+	seedImageSession(t, id, true, []chatcontent.Part{{Type: "image_url", ImageURL: &chatcontent.ImageURL{URL: "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString(svg)}}})
 	require.Equal(t, http.StatusNotFound, getImage(t, srv.URL, id, serverapi.OriginalRef(svg, 0)).status)
 }
 
@@ -347,7 +348,7 @@ func requestImages(t *testing.T, body string) (sent [][]byte, notes []string) {
 		for _, image := range contentImages(message.Content) {
 			sent = append(sent, image.Data)
 		}
-		for _, note := range imageNotePattern.FindAllStringSubmatch(contentText(message.Content), -1) {
+		for _, note := range imageNotePattern.FindAllStringSubmatch(chatcontent.Text(message.Content), -1) {
 			notes = append(notes, note[1])
 		}
 	}

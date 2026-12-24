@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/parallelworks/piko/internal/bridgetool"
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/claudecode"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
@@ -206,7 +207,7 @@ func claudeHistoryContent(content any) ([]map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	var parts []contentPart
+	var parts []chatcontent.Part
 	if err := json.Unmarshal(data, &parts); err != nil {
 		return nil, fmt.Errorf("cannot transfer conversation content: %w", err)
 	}
@@ -250,16 +251,16 @@ func claudeResultContent(content json.RawMessage) any {
 	if json.Unmarshal(content, &blocks) != nil {
 		return string(content)
 	}
-	var parts []contentPart
+	var parts []chatcontent.Part
 	for _, block := range blocks {
 		switch block.Type {
 		case "text":
-			parts = append(parts, contentPart{Type: "text", Text: block.Text})
+			parts = append(parts, chatcontent.Part{Type: "text", Text: block.Text})
 		case "image":
 			if block.Source.Type != "base64" {
 				return string(content)
 			}
-			parts = append(parts, contentPart{Type: "image_url", ImageURL: &imageURLPart{URL: "data:" + block.Source.MediaType + ";base64," + block.Source.Data}})
+			parts = append(parts, chatcontent.Part{Type: "image_url", ImageURL: &chatcontent.ImageURL{URL: "data:" + block.Source.MediaType + ";base64," + block.Source.Data}})
 		default:
 			return string(content)
 		}

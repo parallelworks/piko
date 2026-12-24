@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	parallelworks "github.com/parallelworks/sdk/go/v8"
+
+	"github.com/parallelworks/piko/internal/chatcontent"
 )
 
 // replyIdProperty names the reply a recorded message is drawn in, so a history read draws it in the row its live frames did.
@@ -27,7 +29,7 @@ func closesReply(m parallelworks.ChatMessage) bool {
 	if m.Role != "user" {
 		return false
 	}
-	parts := textParts(m.Content)
+	parts := chatcontent.TextParts(m.Content)
 	return len(parts) > 0 && strings.HasPrefix(strings.TrimSpace(parts[0]), "<command-input>")
 }
 

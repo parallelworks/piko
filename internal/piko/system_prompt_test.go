@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/settings"
 )
@@ -314,12 +315,12 @@ func TestCyclePermissionModeRefreshesPlanInstructions(t *testing.T) {
 	if mode := a.CyclePermissionMode(t.Context()); mode != permissions.ModePlan.String() {
 		t.Fatalf("cycled to %s, want plan", mode)
 	}
-	if !strings.Contains(contentText(a.messages[0].Content), "# Plan Mode") {
+	if !strings.Contains(chatcontent.Text(a.messages[0].Content), "# Plan Mode") {
 		t.Error("cycling into plan mode left the prompt without its instruction block")
 	}
 
 	a.CyclePermissionMode(t.Context())
-	if strings.Contains(contentText(a.messages[0].Content), "# Plan Mode") {
+	if strings.Contains(chatcontent.Text(a.messages[0].Content), "# Plan Mode") {
 		t.Error("plan-mode instructions survived the cycle out of plan mode")
 	}
 }

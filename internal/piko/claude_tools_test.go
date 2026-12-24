@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/internal/fakeclaude"
 	"github.com/parallelworks/piko/internal/permissions"
@@ -269,7 +270,7 @@ func TestClaudeBackgroundResultContinuesWithoutAnotherUserPrompt(t *testing.T) {
 	require.False(t, a.PendingSubagentWork())
 	backgroundMessages := 0
 	for _, message := range a.snapshotMessages() {
-		if message.Role == "user" && strings.Contains(contentText(message.Content), "[Background command") {
+		if message.Role == "user" && strings.Contains(chatcontent.Text(message.Content), "[Background command") {
 			backgroundMessages++
 		}
 	}

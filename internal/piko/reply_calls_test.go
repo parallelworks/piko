@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
@@ -162,7 +163,7 @@ func toolMessages(a *Agent) []string {
 	var out []string
 	for _, m := range a.Messages() {
 		if m.Role == "tool" && m.ToolCallID != nil {
-			out = append(out, *m.ToolCallID+"="+contentText(m.Content))
+			out = append(out, *m.ToolCallID+"="+chatcontent.Text(m.Content))
 		}
 	}
 	return out
@@ -326,7 +327,7 @@ func TestSendNowAfterACallStartedKeepsIt(t *testing.T) {
 	var got []string
 	for _, m := range a.Messages() {
 		if m.Role != "system" {
-			got = append(got, m.Role+":"+contentText(m.Content))
+			got = append(got, m.Role+":"+chatcontent.Text(m.Content))
 		}
 	}
 	require.Equal(t, []string{"user:press", "assistant:", "tool:pressed", "user:also check the tests", "assistant:done"}, got)
@@ -349,7 +350,7 @@ func TestAReplyCutAtTheOutputLimitKeepsItsWholeCalls(t *testing.T) {
 	require.EqualValues(t, 1, runs.Load())
 	require.Equal(t, []string{"a=wrote"}, toolMessages(a))
 	reminded := slices.ContainsFunc(a.Messages(), func(m parallelworks.ChatMessage) bool {
-		return m.Role == "user" && strings.Contains(contentText(m.Content), cutOffToolCallReminder)
+		return m.Role == "user" && strings.Contains(chatcontent.Text(m.Content), cutOffToolCallReminder)
 	})
 	require.True(t, reminded, "the model wasn't told a call was cut off")
 }
@@ -465,9 +466,9 @@ func TestACallSeesTheReplySoFar(t *testing.T) {
 
 	seen := a.snapshotThrough("w")
 	require.Len(t, seen, 3)
-	require.Equal(t, "Checking the config first. ", contentText(seen[1].Content))
+	require.Equal(t, "Checking the config first. ", chatcontent.Text(seen[1].Content))
 	require.Equal(t, []string{"a"}, []string{toolUseID(seen[1].ToolCalls[0])})
-	require.Equal(t, "ReadA", contentText(seen[2].Content))
+	require.Equal(t, "ReadA", chatcontent.Text(seen[2].Content))
 
 	conv := &reviewerConversation{agent: dispatchTestAgent(t, ToolRegistryConfig{})}
 	sections := a.reviewSections()
@@ -518,7 +519,7 @@ func TestAReplyIsWrittenAsItsCallsStartAndLoadsWhole(t *testing.T) {
 		}
 	}
 	require.True(t, part.ReplyPart, "the call ran before the file held the reply it came from:\n%s", seenAtStart)
-	require.Equal(t, "Reading first. ", contentText(part.Message.Content))
+	require.Equal(t, "Reading first. ", chatcontent.Text(part.Message.Content))
 	require.Len(t, part.Message.ToolCalls, 1)
 	require.Equal(t, "a", toolUseID(part.Message.ToolCalls[0]))
 	require.Less(t, strings.Index(seenAtStart, "write twice"), strings.Index(seenAtStart, `"replyPart":true`), "the prompt wasn't saved ahead of the reply")
@@ -559,7 +560,7 @@ func TestAReplyCutShortLoadsFromItsParts(t *testing.T) {
 	require.NoError(t, err)
 	var got []string
 	for _, m := range loaded {
-		got = append(got, m.Role+":"+contentText(m.Content))
+		got = append(got, m.Role+":"+chatcontent.Text(m.Content))
 	}
 	require.Equal(t, []string{"user:first", "assistant:Partial. More. ", "user:second"}, got)
 }
@@ -669,7 +670,7 @@ func TestAResultIsWrittenAsItsCallFinishes(t *testing.T) {
 	var got []string
 	for _, m := range loaded {
 		if m.Role == "tool" {
-			got = append(got, *m.ToolCallID+"="+contentText(m.Content))
+			got = append(got, *m.ToolCallID+"="+chatcontent.Text(m.Content))
 		}
 	}
 	require.Equal(t, toolMessages(a), got, "the results loaded in another order than the conversation held them")
@@ -699,7 +700,7 @@ func TestResultsWrittenAsTheyFinishLoadInCallOrder(t *testing.T) {
 		case "tool":
 			got = append(got, *m.ToolCallID)
 		case "assistant":
-			got = append(got, contentText(m.Content))
+			got = append(got, chatcontent.Text(m.Content))
 		default:
 			got = append(got, m.Role)
 		}

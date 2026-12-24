@@ -12,6 +12,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -264,7 +265,7 @@ func assertMessagesUnchanged(t *testing.T, before, after []parallelworks.ChatMes
 		t.Fatalf("message count changed: %d -> %d", len(before), len(after))
 	}
 	for i := range after {
-		if contentText(after[i].Content) != contentText(before[i].Content) {
+		if chatcontent.Text(after[i].Content) != chatcontent.Text(before[i].Content) {
 			t.Fatalf("message %d was rewritten", i)
 		}
 	}
@@ -475,7 +476,7 @@ func TestCompactMessagesPrunesOversizedRecentToolOutput(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CompactMessages: %v", err)
 	}
-	prunedTail := contentText(compacted[len(compacted)-3].Content)
+	prunedTail := chatcontent.Text(compacted[len(compacted)-3].Content)
 	if !strings.Contains(prunedTail, "tool output pruned") {
 		t.Error("the older preserved tool result should be pruned")
 	}
@@ -487,7 +488,7 @@ func TestCompactMessagesPrunesOversizedRecentToolOutput(t *testing.T) {
 	if len(prunedTail) <= 4_000 {
 		t.Errorf("a preserved result should keep both 2KB edges, got %d bytes", len(prunedTail))
 	}
-	if got := contentText(compacted[len(compacted)-1].Content); got != second {
+	if got := chatcontent.Text(compacted[len(compacted)-1].Content); got != second {
 		t.Error("the newest tool result should be preserved verbatim")
 	}
 	if len(repairToolCallPairing(compacted)) != len(compacted) {
@@ -552,12 +553,12 @@ func TestPruneLiveToolOutputFreesOldOutput(t *testing.T) {
 		if msg.Role != "tool" {
 			continue
 		}
-		if strings.Contains(contentText(msg.Content), "tool output pruned") {
+		if strings.Contains(chatcontent.Text(msg.Content), "tool output pruned") {
 			pruned++
 			continue
 		}
 		intact++
-		if contentText(msg.Content) != contentText(before[i].Content) {
+		if chatcontent.Text(msg.Content) != chatcontent.Text(before[i].Content) {
 			t.Errorf("message %d was neither pruned nor left alone", i)
 		}
 	}
@@ -633,23 +634,23 @@ func TestCompactRecentStartAlwaysLeavesSomethingToSummarize(t *testing.T) {
 func TestPruneOldToolOutputKeepsImageResults(t *testing.T) {
 	id := "call-0"
 	messages := []parallelworks.ChatMessage{
-		{Role: "tool", ToolCallID: &id, Content: []contentPart{
+		{Role: "tool", ToolCallID: &id, Content: []chatcontent.Part{
 			{Type: "text", Text: strings.Repeat("t", 1_000)},
-			{Type: "image_url", ImageURL: &imageURLPart{URL: "data:image/png;base64,AAAA"}},
+			{Type: "image_url", ImageURL: &chatcontent.ImageURL{URL: "data:image/png;base64,AAAA"}},
 		}},
 		{Role: "tool", ToolCallID: &id, Content: strings.Repeat("o", 4_000)},
 	}
 	pruned := slices.Clone(messages)
 	pruneOldToolOutput(pruned, 10, summaryPrunedEdgeBytes)
 
-	parts, ok := pruned[0].Content.([]contentPart)
+	parts, ok := pruned[0].Content.([]chatcontent.Part)
 	if !ok {
 		t.Fatalf("image-bearing tool result was rewritten to %T, dropping its image", pruned[0].Content)
 	}
 	if len(parts) != 2 || parts[1].ImageURL == nil {
 		t.Errorf("image part did not survive pruning: %+v", parts)
 	}
-	if !strings.Contains(contentText(pruned[1].Content), "tool output pruned") {
+	if !strings.Contains(chatcontent.Text(pruned[1].Content), "tool output pruned") {
 		t.Error("the text-only result beyond the protected budget should still be pruned")
 	}
 }
@@ -671,7 +672,7 @@ func TestPruneOldToolOutputKeepsNewestAndPairing(t *testing.T) {
 		if msg.ToolCallID == nil || *msg.ToolCallID != *messages[i].ToolCallID {
 			t.Fatalf("message %d lost its tool call id", i)
 		}
-		results = append(results, contentText(msg.Content))
+		results = append(results, chatcontent.Text(msg.Content))
 	}
 	if len(results) != 6 {
 		t.Fatalf("want 6 tool results, got %d", len(results))
@@ -751,7 +752,7 @@ func TestEstimateMessagesTokensCountsImageParts(t *testing.T) {
 	url := "data:image/png;base64," + strings.Repeat("A", 4_000)
 	typed := []parallelworks.ChatMessage{{
 		Role:    "user",
-		Content: []contentPart{{Type: "text", Text: "look"}, {Type: "image_url", ImageURL: &imageURLPart{URL: url}}},
+		Content: []chatcontent.Part{{Type: "text", Text: "look"}, {Type: "image_url", ImageURL: &chatcontent.ImageURL{URL: url}}},
 	}}
 	decoded := []parallelworks.ChatMessage{{
 		Role: "user",
@@ -763,7 +764,7 @@ func TestEstimateMessagesTokensCountsImageParts(t *testing.T) {
 	text := []parallelworks.ChatMessage{{Role: "user", Content: "look"}}
 
 	textOnly := estimateMessagesTokens(text)
-	for name, messages := range map[string][]parallelworks.ChatMessage{"contentPart": typed, "decoded": decoded} {
+	for name, messages := range map[string][]parallelworks.ChatMessage{"typed": typed, "decoded": decoded} {
 		got := estimateMessagesTokens(messages)
 		if got != textOnly+imagePartTokens {
 			t.Errorf("%s estimate = %d, want %d (text %d plus one image)", name, got, textOnly+imagePartTokens, textOnly)
@@ -799,14 +800,14 @@ func TestCompactMessagesReplacesHistoricalUserImages(t *testing.T) {
 		{Role: "assistant", Content: "first answer"},
 		{Role: "assistant", Content: "thinking"},
 		{Role: "assistant", Content: "still thinking"},
-		{Role: "user", Content: []contentPart{
+		{Role: "user", Content: []chatcontent.Part{
 			{Type: "text", Text: "what is in this diagram?"},
-			{Type: "image_url", ImageURL: &imageURLPart{URL: url}},
+			{Type: "image_url", ImageURL: &chatcontent.ImageURL{URL: url}},
 		}},
 		{Role: "assistant", Content: "a flowchart"},
-		{Role: "user", Content: []contentPart{
+		{Role: "user", Content: []chatcontent.Part{
 			{Type: "text", Text: "and this one?"},
-			{Type: "image_url", ImageURL: &imageURLPart{URL: url}},
+			{Type: "image_url", ImageURL: &chatcontent.ImageURL{URL: url}},
 		}},
 		{Role: "assistant", Content: "a bar chart"},
 	}
@@ -819,20 +820,20 @@ func TestCompactMessagesReplacesHistoricalUserImages(t *testing.T) {
 	}
 
 	historical, latest := compacted[2], compacted[4]
-	if hasImagePart(historical.Content) {
+	if chatcontent.HasImage(historical.Content) {
 		t.Errorf("historical user image survived compaction: %#v", historical.Content)
 	}
 	if historical.Role != "user" {
 		t.Errorf("historical message role = %q, want user", historical.Role)
 	}
-	text := contentText(historical.Content)
+	text := chatcontent.Text(historical.Content)
 	if !strings.Contains(text, "what is in this diagram?") {
 		t.Errorf("historical text was dropped: %q", text)
 	}
 	if !strings.Contains(text, earlierImageNote(url)) {
 		t.Errorf("historical image placeholder missing: %q", text)
 	}
-	if !hasImagePart(latest.Content) {
+	if !chatcontent.HasImage(latest.Content) {
 		t.Errorf("latest turn lost its image: %#v", latest.Content)
 	}
 
@@ -843,16 +844,16 @@ func TestCompactMessagesReplacesHistoricalUserImages(t *testing.T) {
 	}
 	t.Logf("preserved window estimate %d -> %d", before, after)
 
-	if !hasImagePart(messages[windowStart].Content) {
+	if !chatcontent.HasImage(messages[windowStart].Content) {
 		t.Error("CompactMessages mutated the caller's messages")
 	}
 }
 
 // A reminder after the prompt, such as a runtime switch's, does not open a turn of its own.
 func TestCompactionKeepsTheLatestPromptsImagesPastAReminder(t *testing.T) {
-	prompt := parallelworks.ChatMessage{Role: "user", Content: []contentPart{{Type: "image_url", ImageURL: &imageURLPart{URL: imageDataURL()}}}}
+	prompt := parallelworks.ChatMessage{Role: "user", Content: []chatcontent.Part{{Type: "image_url", ImageURL: &chatcontent.ImageURL{URL: imageDataURL()}}}}
 	recent := preservedRecentMessages([]parallelworks.ChatMessage{prompt, {Role: "user", Content: systemReminder(switchedModelReminder)}}, 0, earlierImageNote)
-	if !hasImagePart(recent[0].Content) {
+	if !chatcontent.HasImage(recent[0].Content) {
 		t.Errorf("the latest prompt lost its image to a later reminder: %v", recent[0].Content)
 	}
 }
@@ -894,10 +895,10 @@ func TestCompactMessagesReplacesHistoricalToolResultImage(t *testing.T) {
 	if result.Role != "tool" || result.ToolCallID == nil || *result.ToolCallID != "call-1" {
 		t.Fatalf("tool result identity changed: role %q, id %v", result.Role, result.ToolCallID)
 	}
-	if hasImagePart(result.Content) {
+	if chatcontent.HasImage(result.Content) {
 		t.Errorf("historical tool result image survived compaction: %#v", result.Content)
 	}
-	text := contentText(result.Content)
+	text := chatcontent.Text(result.Content)
 	if !strings.Contains(text, "Read image shot.png") {
 		t.Errorf("tool result text was dropped: %q", text)
 	}
@@ -1023,14 +1024,14 @@ func TestSkillSafeSummaryMessagesOmitInstructionBodies(t *testing.T) {
 
 	safe := skillSafeSummaryMessages(messages, []SessionSkillActivation{record})
 	for i, message := range safe {
-		if strings.Contains(contentText(message.Content), record.Prompt) {
+		if strings.Contains(chatcontent.Text(message.Content), record.Prompt) {
 			t.Fatalf("summary message %d retained the skill body: %#v", i, message)
 		}
 	}
-	if got := contentText(safe[0].Content); got != record.Invocation {
+	if got := chatcontent.Text(safe[0].Content); got != record.Invocation {
 		t.Errorf("direct activation summary text = %q, want %q", got, record.Invocation)
 	}
-	if got := contentText(safe[1].Content); !strings.Contains(got, "Skill /deploy activated") {
+	if got := chatcontent.Text(safe[1].Content); !strings.Contains(got, "Skill /deploy activated") {
 		t.Errorf("tool activation summary text = %q", got)
 	}
 }
@@ -1045,7 +1046,7 @@ func TestSkillSafeSummaryMessagesUseCompactedActivationProvenance(t *testing.T) 
 	markSkillActivationRecords(&message, []SessionSkillActivation{old})
 
 	safe := skillSafeSummaryMessages([]parallelworks.ChatMessage{message}, []SessionSkillActivation{current})
-	if got := contentText(safe[0].Content); strings.Contains(got, old.Prompt) {
+	if got := chatcontent.Text(safe[0].Content); strings.Contains(got, old.Prompt) {
 		t.Fatalf("summary input retained an older compacted activation body: %q", got)
 	}
 }
@@ -1223,7 +1224,7 @@ func TestSanitizeInactiveSkillMessagesRemovesDirectToolAndCompactedPrompts(t *te
 
 	cleaned := sanitizeInactiveSkillMessages(messages, []SessionSkillActivation{record}, map[string]Skill{skill.Name: skill})
 	for i, message := range cleaned {
-		if strings.Contains(contentText(message.Content), record.Prompt) {
+		if strings.Contains(chatcontent.Text(message.Content), record.Prompt) {
 			t.Errorf("message %d retained inactive instructions: %#v", i, message)
 		}
 	}
@@ -1233,10 +1234,10 @@ func TestSanitizeInactiveSkillMessagesRemovesDirectToolAndCompactedPrompts(t *te
 	if marker := skillActivationMessageMarker(cleaned[0]); marker != "" {
 		t.Errorf("inactive activation marker was retained: %q", marker)
 	}
-	if strings.Contains(contentText(cleaned[1].Content), "older instructions") {
+	if strings.Contains(chatcontent.Text(cleaned[1].Content), "older instructions") {
 		t.Error("same-name historical tool activation was not scrubbed")
 	}
-	if !strings.Contains(contentText(cleaned[3].Content), compactSummaryMarker) {
+	if !strings.Contains(chatcontent.Text(cleaned[3].Content), compactSummaryMarker) {
 		t.Error("compaction summary was discarded while removing active skill context")
 	}
 }
@@ -1265,7 +1266,7 @@ func TestSanitizeInactiveSkillMessagesRemovesOlderCompactedActivation(t *testing
 		[]SessionSkillActivation{current},
 		map[string]Skill{skill.Name: skill},
 	)
-	if got := contentText(cleaned[0].Content); strings.Contains(got, old.Prompt) {
+	if got := chatcontent.Text(cleaned[0].Content); strings.Contains(got, old.Prompt) {
 		t.Fatalf("disabled skill retained an older compacted activation body: %q", got)
 	}
 	if records := skillActivationMessageRecords(cleaned[0]); len(records) != 0 {

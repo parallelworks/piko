@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/host/hosttest"
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/inference"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
@@ -102,7 +103,7 @@ func TestEndpointAgentRunsToolsWithoutPlatformLogin(t *testing.T) {
 		} else {
 			found := false
 			for _, message := range body.Messages {
-				found = found || message.Role == "tool" && strings.Contains(contentText(message.Content), "file evidence")
+				found = found || message.Role == "tool" && strings.Contains(chatcontent.Text(message.Content), "file evidence")
 			}
 			assert.True(t, found, "the tool result did not reach the endpoint")
 			fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"verified"}}]}`+"\n\ndata: [DONE]\n\n")

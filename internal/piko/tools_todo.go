@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	parallelworks "github.com/parallelworks/sdk/go/v8"
+
+	"github.com/parallelworks/piko/internal/chatcontent"
 )
 
 // TodoWriteTool holds no state: every call replaces the whole list, and the TUI
@@ -122,7 +124,7 @@ func todoReminderFor(messages []parallelworks.ChatMessage) string {
 		switch {
 		case m.Role == "assistant":
 			blocks := len(m.ToolCalls)
-			if contentText(m.Content) != "" {
+			if chatcontent.Text(m.Content) != "" {
 				blocks++
 			}
 			if !wrote {

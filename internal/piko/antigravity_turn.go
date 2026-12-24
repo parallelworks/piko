@@ -14,6 +14,7 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
+	"github.com/parallelworks/piko/internal/chatcontent"
 
 	"github.com/parallelworks/piko/internal/antigravity"
 	"github.com/parallelworks/piko/internal/bridgetool"
@@ -1253,7 +1254,7 @@ func (t *antigravityTurn) soFar(before string) []parallelworks.ChatMessage {
 	if i := slices.IndexFunc(reply.calls, func(c *antigravityCall) bool { return c.id == before }); i >= 0 {
 		message.ToolCalls = message.ToolCalls[:i]
 	}
-	if contentText(message.Content) == "" && len(message.ToolCalls) == 0 {
+	if chatcontent.Text(message.Content) == "" && len(message.ToolCalls) == 0 {
 		return nil
 	}
 	messages := []parallelworks.ChatMessage{message}

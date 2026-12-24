@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/internal/tui"
@@ -97,11 +98,11 @@ func TestShellRecordDrivesContinuationTurn(t *testing.T) {
 		t.Fatal("request carried no messages")
 	}
 	last := msgs[len(msgs)-1]
-	if last.Role != "user" || !strings.Contains(contentText(last.Content), "<shell-input>echo hello-shell</shell-input>") {
-		t.Fatalf("request did not end on the shell record: role=%q content=%q", last.Role, contentText(last.Content))
+	if last.Role != "user" || !strings.Contains(chatcontent.Text(last.Content), "<shell-input>echo hello-shell</shell-input>") {
+		t.Fatalf("request did not end on the shell record: role=%q content=%q", last.Role, chatcontent.Text(last.Content))
 	}
 	for _, msg := range a.Messages() {
-		if msg.Role == "user" && strings.TrimSpace(contentText(msg.Content)) == "" {
+		if msg.Role == "user" && strings.TrimSpace(chatcontent.Text(msg.Content)) == "" {
 			t.Error("continuation turn appended an empty user message")
 		}
 	}
@@ -303,8 +304,8 @@ func TestShellReplyStreamsInEveryWindow(t *testing.T) {
 	if got := srv.requests.Load(); got != 1 {
 		t.Fatalf("requests = %d, want the one reply", got)
 	}
-	if msgs := srv.lastMessages(); !strings.Contains(contentText(msgs[len(msgs)-1].Content), "<shell-input>echo hello-shell</shell-input>") {
-		t.Errorf("the reply did not carry the record: %q", contentText(msgs[len(msgs)-1].Content))
+	if msgs := srv.lastMessages(); !strings.Contains(chatcontent.Text(msgs[len(msgs)-1].Content), "<shell-input>echo hello-shell</shell-input>") {
+		t.Errorf("the reply did not carry the record: %q", chatcontent.Text(msgs[len(msgs)-1].Content))
 	}
 }
 

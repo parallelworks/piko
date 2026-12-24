@@ -13,6 +13,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/permissions"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
@@ -122,7 +123,7 @@ func TestRunChildTurnKeepsWorkingChildPastTheStallBudget(t *testing.T) {
 		for _, msg := range child.messages {
 			if msg.Role == "tool" {
 				results++
-				if !strings.Contains(contentText(msg.Content), "read fixture") {
+				if !strings.Contains(chatcontent.Text(msg.Content), "read fixture") {
 					t.Errorf("tool result = %v, want fixture content", msg.Content)
 				}
 			}

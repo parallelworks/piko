@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
@@ -123,7 +124,7 @@ func TestClaudeSteeringAtToolBoundaries(t *testing.T) {
 			messages := a.snapshotMessages()
 			notes := 0
 			for i, message := range messages {
-				if message.Role == "user" && contentText(message.Content) == note {
+				if message.Role == "user" && chatcontent.Text(message.Content) == note {
 					notes++
 					require.Equal(t, "tool", messages[i-1].Role)
 				}
@@ -172,8 +173,8 @@ func TestClaudeHandsMidBatchDirectionToTheRunningProcess(t *testing.T) {
 			messages := a.snapshotMessages()
 			notes := 0
 			for i, message := range messages {
-				require.NotEqual(t, "late answer", contentText(message.Content))
-				if message.Role == "user" && contentText(message.Content) == "also merged the other PR" {
+				require.NotEqual(t, "late answer", chatcontent.Text(message.Content))
+				if message.Role == "user" && chatcontent.Text(message.Content) == "also merged the other PR" {
 					notes++
 					require.Equal(t, "tool", messages[i-1].Role)
 				}
@@ -384,7 +385,7 @@ func TestClaudeWithdrawAfterSendNowRestoresTheReply(t *testing.T) {
 	messages := a.snapshotMessages()
 	require.Len(t, messages, 2)
 	require.Equal(t, "the original request", messages[0].Content)
-	require.NotContains(t, contentText(messages[1].Content), "partial answer")
+	require.NotContains(t, chatcontent.Text(messages[1].Content), "partial answer")
 }
 
 func TestClaudeWithdrawAfterSendNowBeforeOutputKeepsThePrompt(t *testing.T) {
@@ -415,7 +416,7 @@ func TestClaudeWithdrawAfterSendNowBeforeOutputKeepsThePrompt(t *testing.T) {
 	require.Len(t, exchanges, 2)
 	require.Contains(t, string(exchanges[1].Input), "the second request")
 	messages := a.snapshotMessages()
-	require.Equal(t, "the second request", contentText(messages[len(messages)-2].Content))
+	require.Equal(t, "the second request", chatcontent.Text(messages[len(messages)-2].Content))
 	require.Equal(t, "assistant", messages[len(messages)-1].Role)
 }
 

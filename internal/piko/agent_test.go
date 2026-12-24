@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/agentdef"
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/problems"
@@ -122,11 +123,11 @@ func TestCyclePermissionModeAnnouncesWithoutRewritingPrompt(t *testing.T) {
 		Workspace: t.TempDir(), Mode: permissions.ModeReadOnly,
 	})
 	agent.SetSystemPrompt(buildSystemPrompt(t.Context(), collectInstructionFiles(t.Context(), agent.workspace), agent.workspace, agent.engine.Mode(), agent.planPathForPrompt(), agent.Tools(), nil, false))
-	systemPrompt := contentText(agent.messages[0].Content)
+	systemPrompt := chatcontent.Text(agent.messages[0].Content)
 
 	mode := agent.CyclePermissionMode(t.Context())
 	require.NotEqual(t, permissions.ModePlan.String(), mode, "cycled into plan mode, which rebuilds the prompt by design")
-	assert.Equal(t, systemPrompt, contentText(agent.messages[0].Content),
+	assert.Equal(t, systemPrompt, chatcontent.Text(agent.messages[0].Content),
 		"cycling between non-plan modes rewrote the system prompt, dropping the provider's prompt cache")
 
 	for range 2 {
@@ -140,7 +141,7 @@ func TestCyclePermissionModeAnnouncesWithoutRewritingPrompt(t *testing.T) {
 		if msg.Role != "user" {
 			continue
 		}
-		announcements += strings.Count(contentText(msg.Content), want)
+		announcements += strings.Count(chatcontent.Text(msg.Content), want)
 	}
 	assert.Equal(t, 1, announcements, "want the new mode announced once, on the first user message after the cycle")
 
@@ -435,7 +436,7 @@ func sessionLines(t *testing.T, id string) []string {
 	require.NoError(t, err)
 	var lines []string
 	for _, m := range messages {
-		lines = append(lines, m.Role+": "+contentText(m.Content))
+		lines = append(lines, m.Role+": "+chatcontent.Text(m.Content))
 	}
 	return lines
 }
@@ -963,9 +964,9 @@ func TestMultimodalContent(t *testing.T) {
 		t.Errorf("no images should return the plain string, got %#v", got)
 	}
 	imgs := []ImageAttachment{{Mime: "image/png", Data: []byte("x")}}
-	parts, ok := multimodalContent("look", imgs).([]contentPart)
+	parts, ok := multimodalContent("look", imgs).([]chatcontent.Part)
 	if !ok {
-		t.Fatalf("with images should return []contentPart, got %T", multimodalContent("look", imgs))
+		t.Fatalf("with images should return []chatcontent.Part, got %T", multimodalContent("look", imgs))
 	}
 	if len(parts) != 2 || parts[0].Type != "text" || parts[1].Type != "image_url" {
 		t.Fatalf("unexpected parts: %#v", parts)
@@ -1100,14 +1101,14 @@ func TestConversationHistoryCollapsesInlinedFileContents(t *testing.T) {
 
 	// The strip is display-only: the model still receives the inlined contents
 	// and the pasted image part in a.messages.
-	if !strings.Contains(contentText(a.messages[0].Content), "SECRET FILE BODY") {
+	if !strings.Contains(chatcontent.Text(a.messages[0].Content), "SECRET FILE BODY") {
 		t.Error("model message must retain the inlined file contents")
 	}
-	parts, ok := a.messages[0].Content.([]contentPart)
+	parts, ok := a.messages[0].Content.([]chatcontent.Part)
 	if !ok {
-		t.Fatalf("content = %T, want []contentPart carrying the image", a.messages[0].Content)
+		t.Fatalf("content = %T, want []chatcontent.Part carrying the image", a.messages[0].Content)
 	}
-	if !slices.ContainsFunc(parts, func(p contentPart) bool { return p.Type == "image_url" }) {
+	if !slices.ContainsFunc(parts, func(p chatcontent.Part) bool { return p.Type == "image_url" }) {
 		t.Error("image part must survive in the model message")
 	}
 }
@@ -2134,7 +2135,7 @@ func TestRunTurnCompactsAndRetriesContextLengthErrorWithImage(t *testing.T) {
 	require.NoError(t, err)
 	var promptCopies int
 	for _, message := range saved {
-		if message.Role == "user" && contentText(message.Content) == "continue [Image #1]" {
+		if message.Role == "user" && chatcontent.Text(message.Content) == "continue [Image #1]" {
 			promptCopies++
 		}
 	}
@@ -2376,7 +2377,7 @@ func TestContextLengthRetryDoesNotCommitFailedSkillActivation(t *testing.T) {
 	assert.Empty(t, activations)
 	for _, message := range messages {
 		assert.NotEqual(t, "/review", skillInvocationMessageText(message))
-		assert.NotContains(t, contentText(message.Content), "Review the repository.")
+		assert.NotContains(t, chatcontent.Text(message.Content), "Review the repository.")
 	}
 }
 
@@ -2628,12 +2629,12 @@ func TestPrunedToolOutputStaysOutOfTheSessionFile(t *testing.T) {
 	if freed := agent.pruneToolOutput(0); freed <= 0 {
 		t.Fatalf("pruning an 80K-token tool history should free tokens, got %d", freed)
 	}
-	require.Contains(t, contentText(agent.snapshotMessages()[3].Content), "tool output pruned")
+	require.Contains(t, chatcontent.Text(agent.snapshotMessages()[3].Content), "tool output pruned")
 
 	_, reloaded, _, err := LoadSession(id)
 	require.NoError(t, err)
 	for i, msg := range reloaded {
-		if strings.Contains(contentText(msg.Content), "tool output pruned") {
+		if strings.Contains(chatcontent.Text(msg.Content), "tool output pruned") {
 			t.Fatalf("message %d was pruned on disk; live pruning must not touch the transcript", i)
 		}
 	}
@@ -3448,7 +3449,7 @@ func TestChildSendMessageQueuesInterimForRoot(t *testing.T) {
 	}
 	parent.deliverPendingSubagentResults()
 	msgs := parent.Messages()
-	last := contentText(msgs[len(msgs)-1].Content)
+	last := chatcontent.Text(msgs[len(msgs)-1].Content)
 	if !strings.Contains(last, "[Message from subagent task-1 (probe) — it is still working]") ||
 		!strings.Contains(last, "found the root cause") {
 		t.Errorf("interim message not delivered to root: %q", last)
@@ -3481,7 +3482,7 @@ func TestResumeMidTaskDeliversDirection(t *testing.T) {
 
 	child.deliverPendingUserNotes(turnEmitter{})
 	msgs := child.Messages()
-	last := contentText(msgs[len(msgs)-1].Content)
+	last := chatcontent.Text(msgs[len(msgs)-1].Content)
 	if !strings.Contains(last, "[Direction from the main session]") || !strings.Contains(last, "focus on the api package") {
 		t.Errorf("direction not injected into the child conversation: %q", last)
 	}
@@ -3518,7 +3519,7 @@ func TestDirectSubagentReadsAsThePersonsMessage(t *testing.T) {
 	child.deliverPendingUserNotes(turnEmitter{})
 
 	msgs := child.Messages()
-	if got := contentText(msgs[len(msgs)-1].Content); got != "skip the vendored code" {
+	if got := chatcontent.Text(msgs[len(msgs)-1].Content); got != "skip the vendored code" {
 		t.Errorf("child read %q, want the person's message as typed", got)
 	}
 }
@@ -3568,7 +3569,7 @@ func TestContinuationTurnDeliversQueuedWork(t *testing.T) {
 	}
 	var sawNotice bool
 	for _, msg := range a.Messages() {
-		text := contentText(msg.Content)
+		text := chatcontent.Text(msg.Content)
 		if msg.Role == "user" && strings.TrimSpace(text) == "" {
 			t.Error("continuation turn appended an empty user message")
 		}
@@ -3987,10 +3988,10 @@ func TestForkSubagentInheritsConversation(t *testing.T) {
 		t.Fatalf("fork message 0 role = %q, want its own system prompt", msgs[0].Role)
 	}
 	for _, msg := range msgs {
-		if msg.Role == "system" && contentText(msg.Content) != contentText(msgs[0].Content) {
+		if msg.Role == "system" && chatcontent.Text(msg.Content) != chatcontent.Text(msgs[0].Content) {
 			t.Error("parent system prompt leaked into the fork history")
 		}
-		sawHistory = sawHistory || strings.Contains(contentText(msg.Content), "PELICAN-42")
+		sawHistory = sawHistory || strings.Contains(chatcontent.Text(msg.Content), "PELICAN-42")
 	}
 	if !sawHistory {
 		t.Error("fork did not inherit the parent conversation")
@@ -4325,7 +4326,7 @@ func TestRunTurnNudgesEmptyFinalMessageAfterToolUse(t *testing.T) {
 	require.Len(t, requests, 3)
 	assert.Contains(t, requests[2], "previous message was empty")
 	assert.True(t, slices.ContainsFunc(agent.Messages(), func(m parallelworks.ChatMessage) bool {
-		return m.Role == "user" && strings.HasPrefix(contentText(m.Content), "[Your previous message was empty")
+		return m.Role == "user" && strings.HasPrefix(chatcontent.Text(m.Content), "[Your previous message was empty")
 	}))
 }
 
@@ -4597,24 +4598,24 @@ func TestNoteContextOverflowTightensAndSurvivesCatalogRefresh(t *testing.T) {
 func TestUserVisibleText(t *testing.T) {
 	reminder := systemReminder(modeNoticeText(permissions.ModeAcceptEdits))
 	hook := "<hook-context>branch: canary</hook-context>"
-	image := contentPart{Type: "image_url", ImageURL: &imageURLPart{URL: "data:image/png;base64,AA=="}}
+	image := chatcontent.Part{Type: "image_url", ImageURL: &chatcontent.ImageURL{URL: "data:image/png;base64,AA=="}}
 	for _, tc := range []struct {
 		name    string
 		content any
 		want    string
 	}{
 		{"a plain prompt", "hi", "hi"},
-		{"a reminder in its own part", []contentPart{{Type: "text", Text: "hi"}, {Type: "text", Text: "\n\n" + reminder}}, "hi"},
-		{"hook context in its own part", []contentPart{{Type: "text", Text: "hi"}, {Type: "text", Text: hook}}, "hi"},
-		{"both, alongside an image", []contentPart{
+		{"a reminder in its own part", []chatcontent.Part{{Type: "text", Text: "hi"}, {Type: "text", Text: "\n\n" + reminder}}, "hi"},
+		{"hook context in its own part", []chatcontent.Part{{Type: "text", Text: "hi"}, {Type: "text", Text: hook}}, "hi"},
+		{"both, alongside an image", []chatcontent.Part{
 			{Type: "text", Text: "hi"}, {Type: "text", Text: hook}, {Type: "text", Text: reminder}, image,
 		}, "hi"},
 		{"reloaded from the session file", []any{
 			map[string]any{"type": "text", "text": "hi"},
 			map[string]any{"type": "text", "text": reminder},
 		}, "hi"},
-		{"an image-only prompt has no words to keep", []contentPart{{Type: "text", Text: ""}, image}, ""},
-		{"legacy: appended to the prompt of a turn that also sent an image", []contentPart{
+		{"an image-only prompt has no words to keep", []chatcontent.Part{{Type: "text", Text: ""}, image}, ""},
+		{"legacy: appended to the prompt of a turn that also sent an image", []chatcontent.Part{
 			{Type: "text", Text: "hi\n\n" + reminder}, image,
 		}, "hi"},
 		{"legacy: appended to the prompt", "hi\n\n" + reminder, "hi"},

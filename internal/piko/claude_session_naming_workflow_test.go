@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -61,7 +62,7 @@ func TestWorkflowAutomaticSessionNamingPersistsAcrossRestart(t *testing.T) {
 			messages := dropLeadingSystem(ls.agent.snapshotMessages())
 			require.Len(t, messages, 6)
 			for _, message := range messages {
-				assert.NotContains(t, contentText(message.Content), "Scheduler task ownership")
+				assert.NotContains(t, chatcontent.Text(message.Content), "Scheduler task ownership")
 			}
 			testwait.For(t, "naming and turn usage to be recorded", func() bool {
 				input, output := ls.agent.UsageTokens()

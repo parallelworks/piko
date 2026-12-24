@@ -14,6 +14,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/oneshot"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -1103,8 +1104,8 @@ func TestGoalOutagePauseIsShownButNotSentToTheModel(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, m := range saved {
-		if strings.Contains(contentText(m.Content), goalProgressTag) {
-			t.Fatalf("a resumed conversation sends the pause to the model: %q", contentText(m.Content))
+		if strings.Contains(chatcontent.Text(m.Content), goalProgressTag) {
+			t.Fatalf("a resumed conversation sends the pause to the model: %q", chatcontent.Text(m.Content))
 		}
 	}
 	if !pause(messagesToHistory(mergeDisplayHistory(saved, session.displayHistory, 0), nil)) {
@@ -1163,7 +1164,7 @@ func TestGoalInvocationIsRecordedOnce(t *testing.T) {
 
 		var records int
 		for _, m := range ls.agent.Messages() {
-			if m.Role == "user" && strings.Contains(contentText(m.Content), "<command-input>/goal a.md exists") {
+			if m.Role == "user" && strings.Contains(chatcontent.Text(m.Content), "<command-input>/goal a.md exists") {
 				records++
 			}
 		}

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/foundation/problem"
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/fakeagy"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/problems"
@@ -97,7 +98,7 @@ func TestAntigravityTurnedOffDuringATurnGetsNoMoreRequests(t *testing.T) {
 			require.Equal(t, "Antigravity is turned off by your organization.", turnError(events))
 			// Whichever model the session moves to answers it.
 			require.True(t, slices.ContainsFunc(ls.agent.snapshotMessages(), func(m parallelworks.ChatMessage) bool {
-				return m.Role == "user" && strings.Contains(contentText(m.Content), "also this")
+				return m.Role == "user" && strings.Contains(chatcontent.Text(m.Content), "also this")
 			}), "the conversation lost what the turn was asked meanwhile")
 		})
 	}
@@ -161,7 +162,7 @@ func TestAntigravityMessageARefusedSteerHeldGoesBeforeLaterOnes(t *testing.T) {
 	require.Equal(t, "first message\nsecond message", prompts[1].Prompt)
 	var sent []string
 	for _, m := range ls.agent.snapshotMessages() {
-		if text := contentText(m.Content); m.Role == "user" && strings.HasSuffix(text, " message") {
+		if text := chatcontent.Text(m.Content); m.Role == "user" && strings.HasSuffix(text, " message") {
 			sent = append(sent, text)
 		}
 	}

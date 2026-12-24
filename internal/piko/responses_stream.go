@@ -12,6 +12,7 @@ import (
 	"github.com/openai/openai-go/v4/packages/param"
 	"github.com/openai/openai-go/v4/responses"
 	"github.com/openai/openai-go/v4/shared"
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/responseitems"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/rs/zerolog/log"
@@ -50,10 +51,10 @@ func buildResponsesRequest(model string, messages []parallelworks.ChatMessage, t
 		switch msg.Role {
 		case "system":
 			if len(input) == 0 {
-				instructions = append(instructions, contentText(msg.Content))
+				instructions = append(instructions, chatcontent.Text(msg.Content))
 				continue
 			}
-			input = append(input, responses.ResponseInputItemParamOfMessage(contentText(msg.Content), responses.EasyInputMessageRoleSystem))
+			input = append(input, responses.ResponseInputItemParamOfMessage(chatcontent.Text(msg.Content), responses.EasyInputMessageRoleSystem))
 
 		case "user":
 			input = append(input, responsesUserMessage(msg.Content))
@@ -63,7 +64,7 @@ func buildResponsesRequest(model string, messages []parallelworks.ChatMessage, t
 				input = append(input, replayed...)
 				continue
 			}
-			text := contentText(msg.Content)
+			text := chatcontent.Text(msg.Content)
 			if text != "" || len(msg.ToolCalls) == 0 {
 				input = append(input, responses.ResponseInputItemParamOfMessage(text, responses.EasyInputMessageRoleAssistant))
 			}
@@ -219,7 +220,7 @@ func replayResponsesItem(raw []byte) (responses.ResponseInputItemUnionParam, err
 // responsesUserMessage builds a user message item, preserving image parts.
 func responsesUserMessage(content any) responses.ResponseInputItemUnionParam {
 	var parts responses.ResponseInputMessageContentListParam
-	forEachChatContentPart(content,
+	chatcontent.EachPart(content,
 		func(text string) {
 			parts = append(parts, responses.ResponseInputContentParamOfInputText(text))
 		},
@@ -235,14 +236,14 @@ func responsesUserMessage(content any) responses.ResponseInputItemUnionParam {
 	if len(parts) > 0 {
 		return responses.ResponseInputItemParamOfMessage(parts, responses.EasyInputMessageRoleUser)
 	}
-	return responses.ResponseInputItemParamOfMessage(contentText(content), responses.EasyInputMessageRoleUser)
+	return responses.ResponseInputItemParamOfMessage(chatcontent.Text(content), responses.EasyInputMessageRoleUser)
 }
 
 // responsesToolResult builds a function_call_output item, preserving image
 // parts (e.g. ReadFile on an image) as native input_image content.
 func responsesToolResult(callID string, content any) responses.ResponseInputItemUnionParam {
 	var parts responses.ResponseFunctionCallOutputItemListParam
-	forEachChatContentPart(content,
+	chatcontent.EachPart(content,
 		func(text string) {
 			parts = append(parts, responses.ResponseFunctionCallOutputItemParamOfInputText(text))
 		},
@@ -259,47 +260,10 @@ func responsesToolResult(callID string, content any) responses.ResponseInputItem
 	if len(parts) > 0 {
 		item = responses.ResponseInputItemParamOfFunctionCallOutput(parts)
 	} else {
-		item = responses.ResponseInputItemParamOfFunctionCallOutput(contentText(content))
+		item = responses.ResponseInputItemParamOfFunctionCallOutput(chatcontent.Text(content))
 	}
 	item.OfFunctionCallOutput.CallID = param.NewOpt(callID)
 	return item
-}
-
-// forEachChatContentPart walks chat-shaped multimodal content: a fresh
-// []contentPart or the []any of maps shape reloaded from the session JSONL.
-func forEachChatContentPart(content any, onText func(string), onImageURL func(string)) {
-	switch v := content.(type) {
-	case []contentPart:
-		for _, p := range v {
-			switch p.Type {
-			case "text":
-				onText(p.Text)
-			case "image_url":
-				if p.ImageURL != nil {
-					onImageURL(p.ImageURL.URL)
-				}
-			}
-		}
-	case []any:
-		for _, raw := range v {
-			p, ok := raw.(map[string]any)
-			if !ok {
-				continue
-			}
-			switch p["type"] {
-			case "text":
-				if text, ok := p["text"].(string); ok {
-					onText(text)
-				}
-			case "image_url":
-				if img, ok := p["image_url"].(map[string]any); ok {
-					if url, ok := img["url"].(string); ok {
-						onImageURL(url)
-					}
-				}
-			}
-		}
-	}
 }
 
 func startResponsesStream(ctx context.Context, client *parallelworks.Client, model string, messages []parallelworks.ChatMessage, tools []parallelworks.Tool, allocation, effort string, summary bool, opts ...parallelworks.StreamOption) <-chan streamEvent {

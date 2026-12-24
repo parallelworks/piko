@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/foundation/problem"
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/internal/claudeusage"
 	"github.com/parallelworks/piko/internal/permissions"
@@ -247,7 +248,7 @@ func TestBackendSwitchKeepsConversationAndWaitsForTurn(t *testing.T) {
 			t.Error(err)
 		}
 		for _, message := range body.Messages {
-			if message.Role == "user" && contentText(message.Content) == "new platform turn" {
+			if message.Role == "user" && chatcontent.Text(message.Content) == "new platform turn" {
 				requests <- body.Messages
 				break
 			}
@@ -296,7 +297,7 @@ func TestBackendSwitchKeepsConversationAndWaitsForTurn(t *testing.T) {
 	nativeMessages := <-requests
 	found := false
 	for _, message := range nativeMessages {
-		if message.Role == "tool" && message.ToolCallID != nil && *message.ToolCallID == "claude_call" && contentText(message.Content) == "claude-tool-result-marker" {
+		if message.Role == "tool" && message.ToolCallID != nil && *message.ToolCallID == "claude_call" && chatcontent.Text(message.Content) == "claude-tool-result-marker" {
 			found = true
 		}
 	}

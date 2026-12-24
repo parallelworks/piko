@@ -21,6 +21,7 @@ import (
 
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/atomicfile"
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/jsonkeep"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -1344,7 +1345,7 @@ func placeResult(messages []SessionMessage, entry SessionMessage) []SessionMessa
 // joinReplyRecords joins text and calls in order, taking the rest from next.
 func joinReplyRecords(first, next SessionMessage, order []string) SessionMessage {
 	message := *next.Message
-	message.Content = contentText(first.Message.Content) + contentText(next.Message.Content)
+	message.Content = chatcontent.Text(first.Message.Content) + chatcontent.Text(next.Message.Content)
 	calls := append(slices.Clone(first.Message.ToolCalls), next.Message.ToolCalls...)
 	if len(order) > 0 {
 		byID := map[string]parallelworks.ToolCall{}
@@ -1627,7 +1628,7 @@ func (l *listedMessages) add(entry SessionMessage) {
 	markPasteRecords(&msg, entry.Pastes)
 	s := entry.SkillInvocation
 	if s == "" {
-		if isInjectedContext(contentText(displayMessage(msg).Content)) {
+		if isInjectedContext(chatcontent.Text(displayMessage(msg).Content)) {
 			return
 		}
 		s = userVisibleText(msg)

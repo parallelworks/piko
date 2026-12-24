@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/stretchr/testify/assert"
@@ -66,9 +67,9 @@ func hostCompactedSession(t *testing.T, s *appServer, id string) (workspace, pla
 	require.NoError(t, png.Encode(&shot, image.NewRGBA(image.Rect(0, 0, 8, 8))))
 	appendAll(
 		parallelworks.ChatMessage{Role: "user", Content: "<command-input>/plan</command-input>\n<command-stdout>" + plan + "</command-stdout>"},
-		parallelworks.ChatMessage{Role: "user", Content: []contentPart{
+		parallelworks.ChatMessage{Role: "user", Content: []chatcontent.Part{
 			{Type: "text", Text: "look"},
-			{Type: "image_url", ImageURL: &imageURLPart{URL: "data:image/png;base64," + base64.StdEncoding.EncodeToString(shot.Bytes())}},
+			{Type: "image_url", ImageURL: &chatcontent.ImageURL{URL: "data:image/png;base64," + base64.StdEncoding.EncodeToString(shot.Bytes())}},
 		}},
 	)
 	turn(0, "EditFile", `{"path":"a.go","old_string":"const x = 1","new_string":"const x = 2"}`)

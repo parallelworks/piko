@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/stretchr/testify/assert"
@@ -61,9 +62,9 @@ func sessionWithEdits(t *testing.T, turns int) string {
 				{ID: &run, Function: parallelworks.FunctionCall{Name: "Bash", Arguments: `{"command":"go test"}`}},
 			}},
 			parallelworks.ChatMessage{Role: "tool", ToolCallID: &edit, Content: "edited"},
-			parallelworks.ChatMessage{Role: "tool", ToolCallID: &run, Content: []contentPart{
+			parallelworks.ChatMessage{Role: "tool", ToolCallID: &run, Content: []chatcontent.Part{
 				{Type: "text", Text: "ok"},
-				{Type: "image_url", ImageURL: &imageURLPart{URL: tinyPNG(t, uint8(i*10))}},
+				{Type: "image_url", ImageURL: &chatcontent.ImageURL{URL: tinyPNG(t, uint8(i*10))}},
 			}},
 			parallelworks.ChatMessage{Role: "assistant", Content: "done " + strconv.Itoa(i)},
 		)

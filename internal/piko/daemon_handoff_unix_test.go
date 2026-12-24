@@ -26,6 +26,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/problems"
@@ -578,7 +579,7 @@ func backgroundTaskModel(t *testing.T) (url string, limited *atomic.Bool, taskRe
 func backgroundReports(a *Agent) []string {
 	var reports []string
 	for _, message := range a.snapshotMessages() {
-		if text := contentText(message.Content); message.Role == "user" && strings.HasPrefix(text, "[Background subagent ") {
+		if text := chatcontent.Text(message.Content); message.Role == "user" && strings.HasPrefix(text, "[Background subagent ") {
 			reports = append(reports, text)
 		}
 	}

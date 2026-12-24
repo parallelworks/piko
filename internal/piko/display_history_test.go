@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
@@ -562,7 +563,7 @@ func TestDisplayHistoryCompactedRewindKeepsNewRejectedTurnOnce(t *testing.T) {
 	require.Len(t, messages, len(dropLeadingSystem(provider))+1)
 	for _, message := range messages {
 		require.Empty(t, messageDisplayKind(message))
-		require.NotContains(t, contentText(message.Content), "You've hit your limit")
+		require.NotContains(t, chatcontent.Text(message.Content), "You've hit your limit")
 	}
 }
 

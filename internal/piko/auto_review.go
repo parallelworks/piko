@@ -21,6 +21,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/parallelworks/foundation/problem"
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/sleep"
@@ -715,7 +716,7 @@ func (p *reviewerPool) acquire(key reviewerKey, sections []reviewSection, build 
 
 func userMessagesContain(msgs []parallelworks.ChatMessage, text string) bool {
 	return slices.ContainsFunc(msgs, func(m parallelworks.ChatMessage) bool {
-		return m.Role == "user" && strings.Contains(contentText(m.Content), text)
+		return m.Role == "user" && strings.Contains(chatcontent.Text(m.Content), text)
 	})
 }
 
@@ -866,7 +867,7 @@ func reviewEntries(msgs []parallelworks.ChatMessage, trustApprovals bool) []revi
 	for _, m := range msgs {
 		switch m.Role {
 		case "user":
-			text := contentText(m.Content)
+			text := chatcontent.Text(m.Content)
 			if rest, ok := strings.CutPrefix(text, approveRecordPrefix); ok && trustApprovals {
 				if approval, ok := innerTag(strings.TrimSpace(rest), "command-stdout"); ok {
 					entries = append(entries, reviewEntry{text: "person via /approve: " + clipReviewText(approval, reviewUserEntryBytes), user: true})
@@ -889,7 +890,7 @@ func reviewEntries(msgs []parallelworks.ChatMessage, trustApprovals bool) []revi
 				entries = append(entries, reviewEntry{text: "person: " + clipReviewText(visible, reviewUserEntryBytes), user: true, source: messageId(m)})
 			}
 		case "assistant":
-			if text := strings.TrimSpace(contentText(m.Content)); text != "" {
+			if text := strings.TrimSpace(chatcontent.Text(m.Content)); text != "" {
 				entries = append(entries, reviewEntry{text: "agent: " + clipReviewText(text, reviewEntryBytes)})
 			}
 			for _, call := range m.ToolCalls {
@@ -901,7 +902,7 @@ func reviewEntries(msgs []parallelworks.ChatMessage, trustApprovals bool) []revi
 			if m.ToolCallID != nil {
 				name = cmp.Or(toolNames[*m.ToolCallID], name)
 			}
-			entries = append(entries, reviewEntry{text: "result " + name + ": " + clipReviewText(contentText(m.Content), reviewEntryBytes)})
+			entries = append(entries, reviewEntry{text: "result " + name + ": " + clipReviewText(chatcontent.Text(m.Content), reviewEntryBytes)})
 		}
 	}
 	return entries

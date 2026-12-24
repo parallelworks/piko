@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -66,7 +67,7 @@ func (t stubTool) Execute(ctx context.Context, _ json.RawMessage) (string, error
 func messageTexts(a *Agent) []string {
 	var got []string
 	for _, m := range a.Messages() {
-		got = append(got, contentText(m.Content))
+		got = append(got, chatcontent.Text(m.Content))
 	}
 	return got
 }

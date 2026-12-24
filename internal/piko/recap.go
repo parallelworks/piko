@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
@@ -93,7 +94,7 @@ func recapDue(conversation []parallelworks.ChatMessage) bool {
 
 func hasRecapContent(msg parallelworks.ChatMessage) bool {
 	if msg.Role == "assistant" {
-		return strings.TrimSpace(contentText(msg.Content)) != ""
+		return strings.TrimSpace(chatcontent.Text(msg.Content)) != ""
 	}
 	return isCompactSummaryMessage(msg) || isPersonsMessage(msg)
 }

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
@@ -517,7 +518,7 @@ func TestRecordInterruptionClosesPartiallyCompletedBatch(t *testing.T) {
 				if i < completed {
 					require.Equal(t, "completed", message.Content)
 				} else {
-					require.Contains(t, contentText(message.Content), "deadline expired")
+					require.Contains(t, chatcontent.Text(message.Content), "deadline expired")
 					require.Equal(t, true, message.AdditionalProperties["claude_tool_error"])
 				}
 			}

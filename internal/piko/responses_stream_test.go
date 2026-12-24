@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -115,9 +116,9 @@ func TestBuildResponsesRequest_AssistantToolCallsAndResult(t *testing.T) {
 func TestBuildResponsesRequest_MultimodalToolResult(t *testing.T) {
 	callID := "call_img"
 	raw := requestJSON(t, []parallelworks.ChatMessage{
-		{Role: "tool", ToolCallID: &callID, Content: []contentPart{
+		{Role: "tool", ToolCallID: &callID, Content: []chatcontent.Part{
 			{Type: "text", Text: "Read image file"},
-			{Type: "image_url", ImageURL: &imageURLPart{URL: "data:image/png;base64,abc"}},
+			{Type: "image_url", ImageURL: &chatcontent.ImageURL{URL: "data:image/png;base64,abc"}},
 		}},
 	}, nil)
 
@@ -138,7 +139,7 @@ func TestBuildResponsesRequest_MultimodalToolResult(t *testing.T) {
 }
 
 func TestBuildResponsesRequest_ReloadedMultimodalContent(t *testing.T) {
-	// Session JSONL reload turns []contentPart into []any of maps.
+	// Session JSONL reload turns []chatcontent.Part into []any of maps.
 	raw := requestJSON(t, []parallelworks.ChatMessage{
 		{Role: "user", Content: []any{
 			map[string]any{"type": "text", "text": "look at this"},

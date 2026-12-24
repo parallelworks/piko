@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
@@ -43,8 +44,8 @@ func realAntigravitySession(t *testing.T) (*clientTestRig, *liveSession) {
 func lastReply(t *testing.T, ls *liveSession) string {
 	t.Helper()
 	for _, m := range slices.Backward(nonSystemMessages(ls.agent.snapshotMessages())) {
-		if m.Role == "assistant" && strings.TrimSpace(contentText(m.Content)) != "" {
-			return contentText(m.Content)
+		if m.Role == "assistant" && strings.TrimSpace(chatcontent.Text(m.Content)) != "" {
+			return chatcontent.Text(m.Content)
 		}
 	}
 	return ""

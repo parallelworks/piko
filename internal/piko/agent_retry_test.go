@@ -20,6 +20,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -970,7 +971,7 @@ func TestRunTurnPersistsIncompleteResponseMarker(t *testing.T) {
 	_, messages, _, err := LoadSession(sessionID)
 	require.NoError(t, err)
 	require.NotEmpty(t, messages)
-	assert.Contains(t, contentText(messages[len(messages)-1].Content), "Response interrupted by a connection error before completion")
+	assert.Contains(t, chatcontent.Text(messages[len(messages)-1].Content), "Response interrupted by a connection error before completion")
 }
 
 // h2cGoAwayServer speaks enough HTTP/2 to answer each connection with SSE
@@ -1142,9 +1143,9 @@ func TestRunTurnReplaysInterruptedResponse(t *testing.T) {
 	require.NotEmpty(t, messages)
 	last := messages[len(messages)-1]
 	assert.Equal(t, "assistant", last.Role)
-	assert.Equal(t, "the whole answer", contentText(last.Content))
+	assert.Equal(t, "the whole answer", chatcontent.Text(last.Content))
 	for _, msg := range messages {
-		assert.NotContains(t, contentText(msg.Content), "Response interrupted by a connection error")
+		assert.NotContains(t, chatcontent.Text(msg.Content), "Response interrupted by a connection error")
 	}
 	// The abandoned attempt still spent tokens, so it stays in the session total.
 	_, out := agent.usage.ownSnapshot()
@@ -1292,7 +1293,7 @@ func TestRunTurnPreservesPartialAfterExhaustingUpstreamRetries(t *testing.T) {
 
 	_, messages, _, err := LoadSession(sessionID)
 	require.NoError(t, err)
-	assert.Contains(t, contentText(messages[len(messages)-1].Content), "as far as I got")
+	assert.Contains(t, chatcontent.Text(messages[len(messages)-1].Content), "as far as I got")
 }
 
 func TestCollectStreamWithRetryRetractsReasoningOnlyPartial(t *testing.T) {

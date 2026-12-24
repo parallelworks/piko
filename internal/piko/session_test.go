@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -469,9 +470,9 @@ func TestMultimodalMessageRoundTrip(t *testing.T) {
 	}
 	msg := parallelworks.ChatMessage{
 		Role: "user",
-		Content: []contentPart{
+		Content: []chatcontent.Part{
 			{Type: "text", Text: "describe [Image #1]"},
-			{Type: "image_url", ImageURL: &imageURLPart{URL: "data:image/png;base64,aGk="}},
+			{Type: "image_url", ImageURL: &chatcontent.ImageURL{URL: "data:image/png;base64,aGk="}},
 		},
 	}
 	if err := AppendMessageAs(id, msg, ""); err != nil {
@@ -485,8 +486,8 @@ func TestMultimodalMessageRoundTrip(t *testing.T) {
 	if len(messages) != 1 {
 		t.Fatalf("expected 1 message, got %d", len(messages))
 	}
-	if got := contentText(messages[0].Content); got != "describe [Image #1]" {
-		t.Errorf("contentText = %q, want the text part", got)
+	if got := chatcontent.Text(messages[0].Content); got != "describe [Image #1]" {
+		t.Errorf("content text = %q, want the text part", got)
 	}
 	parts, ok := messages[0].Content.([]any)
 	if !ok || len(parts) != 2 {
@@ -793,7 +794,7 @@ func TestRenameSession(t *testing.T) {
 	if session.Name != "my label" {
 		t.Errorf("session name = %q, want %q", session.Name, "my label")
 	}
-	if len(messages) != 1 || contentText(messages[0].Content) != "hello" {
+	if len(messages) != 1 || chatcontent.Text(messages[0].Content) != "hello" {
 		t.Errorf("rename should not disturb messages, got %+v", messages)
 	}
 }
@@ -822,7 +823,7 @@ func TestSessionPreviewSkipsInjectedContext(t *testing.T) {
 		// Recorded before injections got their own content part.
 		{Role: "user", Content: reminder},
 		{Role: "user", Content: "hi\n\n" + reminder},
-		{Role: "user", Content: []contentPart{{Type: "text", Text: "and again"}, {Type: "text", Text: reminder}}},
+		{Role: "user", Content: []chatcontent.Part{{Type: "text", Text: "and again"}, {Type: "text", Text: reminder}}},
 	}
 	for _, msg := range messages {
 		if err := AppendMessageAs(id, msg, ""); err != nil {
@@ -872,7 +873,7 @@ func TestResumedTranscriptDropsInjectedContextAfterAJSONLRoundTrip(t *testing.T)
 		t.Fatalf("LoadSession: %v", err)
 	}
 	// The model still reads every injected block; only the transcript loses them.
-	if got := contentText(reloaded[1].Content); !strings.Contains(got, reminder) {
+	if got := chatcontent.Text(reloaded[1].Content); !strings.Contains(got, reminder) {
 		t.Fatalf("the reloaded message lost the announcement the model needs: %q", got)
 	}
 

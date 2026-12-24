@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/stretchr/testify/require"
@@ -129,9 +130,9 @@ func TestASavedTranscriptKeepsThePreviewsAReaderLeavesToTheirRefs(t *testing.T) 
 	require.NoError(t, png.Encode(&shot, image.NewRGBA(image.Rect(0, 0, 8, 8))))
 	const id = "20240101-000000-dddd"
 	require.NoError(t, SaveSession(&Session{Id: id, Model: "m", Workspace: "/w", CreatedAt: time.Now(), UpdatedAt: time.Now()}))
-	require.NoError(t, AppendMessageAs(id, parallelworks.ChatMessage{Role: "user", Content: []contentPart{
+	require.NoError(t, AppendMessageAs(id, parallelworks.ChatMessage{Role: "user", Content: []chatcontent.Part{
 		{Type: "text", Text: "look"},
-		{Type: "image_url", ImageURL: &imageURLPart{URL: "data:image/png;base64," + base64.StdEncoding.EncodeToString(shot.Bytes())}},
+		{Type: "image_url", ImageURL: &chatcontent.ImageURL{URL: "data:image/png;base64," + base64.StdEncoding.EncodeToString(shot.Bytes())}},
 	}}, ""))
 	s := &appServer{}
 	preview := func(byRef bool) []byte {

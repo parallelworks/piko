@@ -13,6 +13,7 @@ import (
 
 	"github.com/charmbracelet/x/exp/golden"
 	"github.com/parallelworks/piko/internal/builtinskills"
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
@@ -1012,7 +1013,7 @@ func TestHandleSkillsReload(t *testing.T) {
 	if !slices.Equal(names, wantNames) {
 		t.Errorf("tool enum after reload = %v, want %v", names, wantNames)
 	}
-	if sys := contentText(agent.Messages()[0].Content); !strings.Contains(sys, "added") || strings.Contains(sys, "original") {
+	if sys := chatcontent.Text(agent.Messages()[0].Content); !strings.Contains(sys, "added") || strings.Contains(sys, "original") {
 		t.Errorf("system prompt not rebuilt after reload:\n%s", sys)
 	}
 }

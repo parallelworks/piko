@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/agentdef"
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/inference"
 	"github.com/parallelworks/piko/internal/permissions"
@@ -1728,7 +1729,7 @@ func sanitizeForkSeed(msgs []parallelworks.ChatMessage) []parallelworks.ChatMess
 	out := withoutResponsesOutput(msgs)
 	for len(out) > 0 {
 		last := out[len(out)-1]
-		if last.Role != "assistant" || len(last.ToolCalls) > 0 || strings.TrimSpace(contentText(last.Content)) != "" {
+		if last.Role != "assistant" || len(last.ToolCalls) > 0 || strings.TrimSpace(chatcontent.Text(last.Content)) != "" {
 			break
 		}
 		out = out[:len(out)-1]

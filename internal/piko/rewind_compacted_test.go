@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/stretchr/testify/require"
@@ -58,7 +59,7 @@ func userPrompts(messages []parallelworks.ChatMessage) []string {
 			prompts = append(prompts, "summary")
 			continue
 		}
-		prompts = append(prompts, contentText(m.Content))
+		prompts = append(prompts, chatcontent.Text(m.Content))
 	}
 	return prompts
 }

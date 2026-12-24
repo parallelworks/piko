@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/atomicfile"
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/textutil"
@@ -494,13 +495,13 @@ func (t forkTranscript) branchSubagents() map[string]bool {
 					continue
 				}
 			case "user":
-				if !isSubagentNotice(contentText(m.Content)) {
+				if !isSubagentNotice(chatcontent.Text(m.Content)) {
 					continue
 				}
 			default:
 				continue
 			}
-			if id := delegatedSubagentID(contentText(m.Content)); id != "" {
+			if id := delegatedSubagentID(chatcontent.Text(m.Content)); id != "" {
 				keep[id] = true
 			}
 		}

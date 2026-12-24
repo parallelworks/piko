@@ -9,6 +9,8 @@ import (
 	"sync"
 
 	parallelworks "github.com/parallelworks/sdk/go/v8"
+
+	"github.com/parallelworks/piko/internal/chatcontent"
 )
 
 // errReplyDropped cuts what a reply started when the turn leaves it without recording its calls.
@@ -495,7 +497,7 @@ func (r *replyCalls) closing(msg parallelworks.ChatMessage) (parallelworks.ChatM
 		return msg, nil, false
 	}
 	rest := msg
-	text := contentText(msg.Content)
+	text := chatcontent.Text(msg.Content)
 	if prefix := r.text.String()[:min(r.writtenText, r.text.Len())]; strings.HasPrefix(text, prefix) {
 		rest.Content = text[len(prefix):]
 	}
