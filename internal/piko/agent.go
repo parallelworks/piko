@@ -24,6 +24,7 @@ import (
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/clipimage"
 	"github.com/parallelworks/piko/internal/config"
+	"github.com/parallelworks/piko/internal/skilldef"
 
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/host"
@@ -7527,12 +7528,12 @@ func (a *Agent) ResolveCustomCommand(ctx context.Context, name, args string) (st
 	// The UserPromptExpansion hook fires later on the turn goroutine.
 	a.notePendingCommand(name, args)
 	trusted := a.skillRuntime.IsTrustedCommand(cmd)
-	prompt, fullArgsConsumed := ResolveCommandTemplate(cmd.Body, args, nil)
+	prompt, fullArgsConsumed := skilldef.ResolveTemplate(cmd.Body, args, nil)
 	if args != "" && !fullArgsConsumed {
 		prompt += "\n\nARGUMENTS: " + args
 	}
 	prompt = expandSkillInvocation(ctx, a.engine, a.cwd(), a.disableSkillShell, trusted, cmd.AllowedTools, prompt, a.repositoryBaseline())
-	if !trusted && (len(cmd.AllowedTools) > 0 || declaresShellInjections(cmd.Body)) {
+	if !trusted && (len(cmd.AllowedTools) > 0 || skilldef.DeclaresShell(cmd.Body)) {
 		prompt = fmt.Sprintf("[Command %q (%s) is untrusted. Its prompt was loaded, but allowed-tools and dynamic shell execution are disabled. Run /skills trust %s to enable them.]\n\n%s", cmd.Name, cmd.Source, cmd.Name, prompt)
 	}
 	return prompt, true
@@ -7612,10 +7613,10 @@ func (a *Agent) slashPromptDeclaresShell(name string) bool {
 	}
 	skills, commands, _ := a.skillStateSnapshot()
 	if s, ok := skills[name]; ok {
-		return s.Source != SkillSourceBuiltin && declaresShellInjections(s.Body)
+		return s.Source != SkillSourceBuiltin && skilldef.DeclaresShell(s.Body)
 	}
 	if c, ok := commands[name]; ok {
-		return declaresShellInjections(c.Body)
+		return skilldef.DeclaresShell(c.Body)
 	}
 	return false
 }
@@ -7638,10 +7639,10 @@ func (a *Agent) ValidateSlashPrompt(name, args string) error {
 		if !skill.Fork && !a.skillRuntime.CanActivate(name) {
 			return problems.SkillUnavailable.Newf("skill activation limit (%d) reached; run /clear or disable an active skill before activating /%s", maxActiveSkillPrompts, name)
 		}
-		return validateCommandTemplateArgs(skill.Body, args, skill.Arguments)
+		return skilldef.ValidateTemplateArgs(skill.Body, args, skill.Arguments)
 	}
 	if command, ok := commands[name]; ok {
-		return validateCommandTemplateArgs(command.Body, args, nil)
+		return skilldef.ValidateTemplateArgs(command.Body, args, nil)
 	}
 	return nil
 }

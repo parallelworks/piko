@@ -32,6 +32,7 @@ import (
 	"github.com/parallelworks/piko/internal/oneshot"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/process"
+	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/internal/tui"
 	"github.com/parallelworks/piko/problems"
@@ -766,7 +767,7 @@ func skillPaletteDescription(skill Skill) string {
 		desc = "Custom skill"
 	}
 	desc = textutil.Ellipsize(desc, 72)
-	if len(skill.AllowedTools) > 0 || declaresShellInjections(skill.Body) {
+	if len(skill.AllowedTools) > 0 || skilldef.DeclaresShell(skill.Body) {
 		desc += " (runs shell)"
 	}
 	return desc

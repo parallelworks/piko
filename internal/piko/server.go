@@ -29,6 +29,7 @@ import (
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/prstatus"
+	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
@@ -1993,7 +1994,7 @@ func (ls *liveSession) resolveUserPrompt(ctx context.Context, text string, remot
 		// shell does, so the invocation is refused rather than run partially. The
 		// args are appended to the body before expansion, so an injection smuggled
 		// through them runs the same way and is refused the same way.
-		if remote && (agent.slashPromptDeclaresShell(slashName) || declaresShellInjections(slashArgs)) {
+		if remote && (agent.slashPromptDeclaresShell(slashName) || skilldef.DeclaresShell(slashArgs)) {
 			return turnPrompt{}, problems.HostOnly.Newf("/%s runs shell commands when it expands, so it can't be run remotely", slashName).WithCause(errHostOnly)
 		}
 		return turnPrompt{text: text, remote: remote, resolve: func(ctx context.Context) string {
