@@ -224,6 +224,10 @@ func (s *appServer) claimForUnload(ls *liveSession, claim func() bool) bool {
 const unloadedRecordTTL = 24 * time.Hour
 
 func (s *appServer) sweepIdleLoop(ctx context.Context) {
+	func() {
+		defer recoverDaemonGoroutine("loading sessions with background commands")
+		s.loadSessionsWithCommands(ctx)
+	}()
 	ticker := time.NewTicker(idleSweepInterval)
 	defer ticker.Stop()
 	for {
@@ -234,6 +238,7 @@ func (s *appServer) sweepIdleLoop(ctx context.Context) {
 			func() {
 				defer recoverDaemonGoroutine("idle sweep")
 				s.sweepIdle(now)
+				s.loadForEndedCommands(ctx)
 			}()
 		}
 	}

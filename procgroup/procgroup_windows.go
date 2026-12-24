@@ -4,7 +4,10 @@
 // timeout/cancel can kill the whole tree, including backgrounded children.
 package procgroup
 
-import "os/exec"
+import (
+	"os"
+	"os/exec"
+)
 
 // Set is a no-op on Windows, which has no POSIX process groups.
 func Set(_ *exec.Cmd) {}
@@ -16,6 +19,16 @@ func Kill(cmd *exec.Cmd) error {
 		return nil
 	}
 	return cmd.Process.Kill()
+}
+
+// KillPID is Kill for a command another process started, whose pid the caller knows is still that command's.
+func KillPID(pid int) error {
+	p, err := os.FindProcess(pid)
+	if err != nil {
+		return err
+	}
+	defer p.Release()
+	return p.Kill()
 }
 
 func Interrupt(cmd *exec.Cmd) error { return Kill(cmd) }

@@ -57,6 +57,16 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
+	if slices.Equal(os.Args[1:], commandRunnerArgs()) {
+		if err := runBackgroundCommand(os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	if folder := os.Getenv(commandParentTestEnv); folder != "" {
+		runCommandParent(folder)
+	}
 	if os.Getenv(handoffTestDaemonEnv) == "1" && slices.Equal(os.Args[1:], daemonRunArgs()) {
 		runHandoffTestDaemon()
 	}

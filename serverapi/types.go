@@ -132,6 +132,8 @@ type Status struct {
 	Upgrade bool `json:"upgrade,omitempty"`
 	// HandoffTaskWaits reports that a session handed to this daemon goes on with its background tasks' handed-over waits.
 	HandoffTaskWaits bool `json:"handoffTaskWaits,omitempty"`
+	// HandoffCommands reports that this daemon picks up background commands another daemon left running.
+	HandoffCommands bool `json:"handoffCommands,omitempty"`
 }
 
 func (s *Status) HasBackend(name string) bool {

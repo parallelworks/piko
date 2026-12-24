@@ -689,6 +689,7 @@ func reclaimUnsavedAttachments() {
 // keyed on it, so dying between deletes must leave it for a retry, not an
 // unreachable orphaned dir.
 func removeSessionFiles(dir, id string) error {
+	stopSavedCommands(filepath.Join(dir, id, savedCommandsDirName))
 	if err := os.RemoveAll(filepath.Join(dir, id)); err != nil {
 		return err
 	}

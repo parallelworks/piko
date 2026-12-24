@@ -81,7 +81,7 @@ func holdLeaseAs(t *testing.T, id string, lease SessionLease) {
 }
 
 // The daemon handing over keeps a session only while it can't move: open
-// windows don't hold one, a turn or a background command does. A window's feed
+// windows don't hold one, a turn or a command tied to the daemon does. A window's feed
 // closes once the lease is gone, so its redial lands on the successor, and the
 // daemon exits when nothing is left.
 func TestHandoffReleasesEachSessionOnceItSettles(t *testing.T) {
@@ -96,6 +96,7 @@ func TestHandoffReleasesEachSessionOnceItSettles(t *testing.T) {
 	busy := hostedSession(t, s)
 	setTurnActive(busy, true)
 	shell := hostedSession(t, s)
+	shell.agent.shellTasks.folder = nil
 	task, err := shell.agent.shellTasks.Start(t.Context(), t.TempDir(), "sleep 30", "sleep", nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -140,7 +141,7 @@ func TestHandoffReleasesEachSessionOnceItSettles(t *testing.T) {
 	if s.get(idle.id) != nil {
 		t.Fatal("the idle session is still hosted")
 	}
-	testwait.Never(t, 10*handoffReleaseInterval, "a session mid-turn or running a background command released, or the daemon exiting", func() bool {
+	testwait.Never(t, 10*handoffReleaseInterval, "a session mid-turn or running a command tied to the daemon released, or the daemon exiting", func() bool {
 		return s.get(busy.id) == nil || s.get(shell.id) == nil || shutdown.Err() != nil
 	})
 
@@ -215,6 +216,50 @@ func TestHandoffMovesAScheduledSessionToTheSuccessor(t *testing.T) {
 	}
 	if adopt := next(); adopt.action != "adopt" || adopt.leased {
 		t.Fatalf("second call %q with the lease held %v, want an adoption once it is free", adopt.action, adopt.leased)
+	}
+}
+
+func TestHandoffMovesASessionWhileItsCommandRuns(t *testing.T) {
+	setTestHome(t)
+	setShortStateDir(t)
+	main, err := DaemonSocketPath()
+	if err != nil {
+		t.Skipf("socket path unusable in this environment: %v", err)
+	}
+	actions := make(chan string, 4)
+	records := make(chan handedOverSession, 1)
+	serveUnix(t, main, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, action, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/v1/sessions/"), "/")
+		if action == "handoff" {
+			var record handedOverSession
+			_ = json.NewDecoder(r.Body).Decode(&record)
+			records <- record
+		}
+		actions <- action
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	s := newAppServer(t.Context(), parallelworks.NewClient("http://localhost:0"), "test")
+	t.Cleanup(func() { s.shutdownAll(reasonOther) })
+	ls := hostedSession(t, s)
+	ls.mu.Lock()
+	ls.lastRemote = true
+	ls.mu.Unlock()
+	task := startBackgroundShell(t, ls, "sleep 300")
+	t.Cleanup(task.saved.stop)
+
+	h := &daemonHandoff{mainSocket: main}
+	s.handoff.Store(h)
+	if s.releaseSettled(t.Context(), h) {
+		t.Fatal("a session stayed on the daemon handing over because a command that outlives it was running")
+	}
+	if first, second := <-actions, <-actions; first != "handoff" || second != "adopt" {
+		t.Fatalf("the successor was asked to %s then %s, want the record and then an adoption", first, second)
+	}
+	if record := <-records; record.LastLocal {
+		t.Error("the successor was not told the session was last driven remotely")
+	}
+	if state, _, err := savedCommandStatus(task.saved.folder); err != nil || state != savedCommandRunning {
+		t.Fatalf("the handover left the command %v (%v), want it running", state, err)
 	}
 }
 
@@ -1185,6 +1230,34 @@ func TestHandoffToAnOlderSuccessorLeavesBackgroundTaskWaits(t *testing.T) {
 	require.False(t, ls.agent.limitWaitHandoff.Load(), "the handoff ended the main turn's wait beside a task that stays")
 }
 
+func TestHandoffToAnOlderSuccessorKeepsARunningCommand(t *testing.T) {
+	setTestHome(t)
+	s := newAppServer(t.Context(), parallelworks.NewClient("http://localhost:0"), "test")
+	t.Cleanup(func() { s.shutdownAll(reasonOther) })
+	ls := hostedSession(t, s)
+	task := startBackgroundShell(t, ls, "sleep 300")
+	h := &daemonHandoff{mainSocket: filepath.Join(t.TempDir(), "unused.sock"), keepsCommands: true}
+	s.handoff.Store(h)
+	require.True(t, s.releaseSettled(t.Context(), h))
+	require.Same(t, ls, s.get(ls.id), "a session moved to a daemon that can't show, stop or report its command")
+
+	ls.agent.StopShell(task.id)
+	require.False(t, s.releaseSettled(t.Context(), h))
+}
+
+func TestAHandoffThatDoesNotSayWhoDroveTheSessionReadsAsRemote(t *testing.T) {
+	setTestHome(t)
+	s, srv := newTestServer(t)
+	for _, local := range []bool{false, true} {
+		id := NewSessionId()
+		record := handedOverSession{Mode: "auto", LastLocal: local}
+		require.Equal(t, http.StatusNoContent, postHandoff(t, srv.URL+"/v1/sessions/"+id+"/handoff", record, http.Header{daemonForwardedHeader: {"1"}}))
+		prev, ok := s.peekUnload(id)
+		require.True(t, ok)
+		require.Equal(t, !local, prev.lastRemote)
+	}
+}
+
 // The daemon handing over asks its successor whether it goes on with background tasks' waits: this build does, and
 // one that predates them says nothing of them.
 func TestSuccessorSaysWhetherItTakesTaskWaits(t *testing.T) {
@@ -1202,6 +1275,8 @@ func TestSuccessorSaysWhetherItTakesTaskWaits(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(serverapi.Status{ProtocolVersion: serverapi.ProtocolVersion})
 	}))
 
+	require.True(t, successorTakesCommands(t.Context(), current), "this build's daemon did not say it takes running commands")
+	require.False(t, successorTakesCommands(t.Context(), older), "a daemon that says nothing of commands read as taking them")
 	require.True(t, successorTakesTaskWaits(t.Context(), current), "this build's daemon did not say it takes task waits")
 	require.False(t, successorTakesTaskWaits(t.Context(), older), "a daemon that says nothing of task waits read as taking them")
 	require.False(t, successorTakesTaskWaits(t.Context(), filepath.Join(filepath.Dir(current), "gone.sock")), "a daemon that did not answer read as taking task waits")

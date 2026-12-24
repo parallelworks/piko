@@ -55,7 +55,7 @@ func TestShellOutputLeavesBashOutputsNextRead(t *testing.T) {
 	ls, base := newShellsTestSession(t)
 	task := startBackgroundShell(t, ls, "printf 'one\\ntwo\\n'; sleep 30")
 	testwait.Within(t, 5*time.Second, "the command's output", func() bool {
-		_, written := task.out.tail(0)
+		_, written := task.output().tail(0)
 		return written == len("one\ntwo\n")
 	})
 
@@ -221,9 +221,10 @@ func TestAKilledCommandThatCannotExitDoesNotHoldItsSession(t *testing.T) {
 	}
 }
 
-func TestIdleSweepReleasesASessionWhoseCommandNeverEnds(t *testing.T) {
+func TestIdleSweepStopsAndReportsACommandTiedToTheDaemon(t *testing.T) {
 	ls, _ := newShellsTestSession(t)
 	s, id := ls.server, ls.currentId()
+	ls.agent.shellTasks.folder = nil
 	task := startBackgroundShell(t, ls, "sleep 300")
 
 	s.sweepIdle(time.Now().Add(commandIdleTimeout + time.Minute))

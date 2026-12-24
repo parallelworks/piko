@@ -53,7 +53,7 @@ func newDaemonCmd() *cobra.Command {
 			pw piko daemon stop
 		`),
 	}
-	cmd.AddCommand(newDaemonRunCmd(), newDaemonStartCmd(), newDaemonStopCmd(), newDaemonStatusCmd(), newDaemonProxyCmd(), newDaemonEnsureCmd(), newDaemonBusyCmd(), newDaemonBackendsCmd())
+	cmd.AddCommand(newDaemonRunCmd(), newDaemonStartCmd(), newDaemonStopCmd(), newDaemonStatusCmd(), newDaemonProxyCmd(), newDaemonEnsureCmd(), newDaemonBusyCmd(), newDaemonBackendsCmd(), newDaemonRunCommandCmd())
 	return cmd
 }
 
@@ -349,14 +349,16 @@ func newDaemonStopCmd() *cobra.Command {
 		Use:   "stop",
 		Short: "Stop the daemon",
 		Long: templates.LongDesc(`
-			Stop the daemon. Running turns end and every hosted session closes;
-			the sessions stay saved and can be resumed with **pw piko --resume**.
+			Stop the daemon. Running turns and background commands end and every
+			hosted session closes; the sessions stay saved and can be resumed with
+			**pw piko --resume**.
 		`),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			stopped, err := shutdownDaemon(cmd.Context())
 			if err != nil {
 				return err
 			}
+			stopEverySavedCommand()
 			if !stopped {
 				fmt.Println("Daemon is not running")
 				return nil

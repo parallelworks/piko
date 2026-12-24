@@ -81,8 +81,8 @@ const (
 	// in-memory agent, its MCP subprocesses, and the lease: the transcript is on
 	// disk, so the next message or watcher re-adopts it transparently.
 	sessionIdleTimeout = 30 * time.Minute
-	// commandIdleTimeout replaces sessionIdleTimeout while a background command runs, since eviction stops it: long
-	// enough for a build or test run whose result the model waits for, but not for good, as a dev server never ends.
+	// commandIdleTimeout replaces sessionIdleTimeout while a background command runs, so the session goes on showing it,
+	// but not for good, as a dev server never ends. Eviction leaves a saved command running and stops any other.
 	commandIdleTimeout = 24 * time.Hour
 	idleSweepInterval  = time.Minute
 	// autoWakeDebounce batches background completions that land close together into one continuation turn.
@@ -168,6 +168,9 @@ type appServer struct {
 	pending map[string]map[chan serverapi.StreamEvent]int64
 	// clearedTo maps each id a /clear moved a live session off to that session, so a feed that dials the old id late still reaches it and its cleared event.
 	clearedTo map[string]*liveSession
+	// awaitingCommands maps the id of each unloaded session to load once a background command it left ends to how many
+	// times loading it failed.
+	awaitingCommands map[string]int
 	// sends answers a message or direction sent again as it was first answered.
 	sends sendReceipts
 	// creating serializes builds per session id; two concurrent adoptions would
@@ -227,6 +230,8 @@ type unloadedSession struct {
 	selfWake *selfPacedWake
 	// addDirs holds what /add-dir opened, which no transcript records.
 	addDirs []string
+	// lastRemote is the origin of its last turn, whose ceiling a command's result wakes it at.
+	lastRemote bool
 	// limitWait is the usage-limit or outage wait the main turn handed over, which adoption resumes.
 	limitWait *handedOffLimitWait
 	// taskWaits are the waits background tasks handed over, which adoption resumes in their subagents.
@@ -1348,6 +1353,18 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	// `pw piko --remote` is the owner turning remote control on, as /rc and a
 	// --remote resume (a settings patch) are.
 	s.tunnel.nudge(!remote && req.RemoteControl != nil && *req.RemoteControl)
+	if root := agent.savedCommandsFolder(); resumeSession != nil && root != "" {
+		agent.shellTasks.clearSettledCommands(root)
+		commands := unreportedCommands(root)
+		if len(commands) > 0 && (!unloaded || prev.lastRemote) {
+			// With no record of who drove the session last, as after a crash, the turn a result wakes gets the narrower,
+			// remote permissions.
+			ls.mu.Lock()
+			ls.lastRemote = true
+			ls.mu.Unlock()
+		}
+		agent.resumeSavedCommands(commands)
+	}
 	// The first state snapshot lands in the replay buffer, so every watcher —
 	// parked ones just handed over included — starts with the control surface
 	// instead of waiting for something to change it.
@@ -2234,7 +2251,7 @@ func (ls *liveSession) busy(now time.Time) bool {
 		return true
 	}
 	// A background command such as a dev server never ends on its own, so it stops holding the machine up once the
-	// session has been quiet that long, well before idle eviction stops it.
+	// session has been quiet that long, well before idle eviction.
 	quiet := now.Sub(ls.lastActive) >= sessionIdleTimeout
 	return slices.ContainsFunc(background, func(t backgroundTask) bool { return t.kind != "command" || !quiet })
 }
@@ -2840,7 +2857,8 @@ func (ls *liveSession) scheduleAutoWake() {
 // instant would strand it.
 func (ls *liveSession) autoWake(gen int64) {
 	defer ls.guardSession("the background-work wake")
-	if !ls.agent.PendingSubagentWork() {
+	// Under another account's sign-in the result waits for the owner's next turn.
+	if !ls.agent.PendingSubagentWork() || ls.refuseForeignOwner() != nil {
 		return
 	}
 	if ls.wakeNow(gen) {
@@ -3878,6 +3896,9 @@ func (ls *liveSession) unloadRecord() unloadedSession {
 		addDirs:        ls.agent.AddedDirs(),
 		startHooksHeld: ls.agent.startHooksHeld.Load(),
 	}
+	ls.mu.Lock()
+	record.lastRemote = ls.lastRemote
+	ls.mu.Unlock()
 	if ls.schedules != nil {
 		_, record.selfWake = ls.schedules.list()
 	}
@@ -3987,8 +4008,14 @@ func (ls *liveSession) teardown(reason string) {
 		// the transcript belongs to the process that took it over, whose header
 		// is the truth for any later adoption, and a record nothing consumes
 		// would sit in s.unloaded for the daemon's life.
+		if reason != reasonDelete && reason != reasonArchive {
+			// The session goes on, here, in the process that took it over or under the next daemon, and so do its
+			// commands. `daemon stop` stops them itself.
+			ls.agent.shellTasks.leaveSaved()
+		}
 		switch reason {
 		case reasonIdle, reasonPanic:
+			ls.server.awaitCommands(ls.currentId())
 			if reason == reasonIdle {
 				ls.agent.recordCommandsStoppedByUnload()
 			}
