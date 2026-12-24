@@ -5287,7 +5287,7 @@ func (a *Agent) readyForHandoff() bool {
 
 // waitingSubagents lists the background subagents waiting out a usage limit or an outage, and reports whether, beside the main turn, those waits are all that is at work.
 func (a *Agent) waitingSubagents() ([]*Agent, bool) {
-	if a.hasPendingNotes() || a.shellTasks.Running() != 0 {
+	if a.hasPendingNotes() || a.shellTasks.unsettled() {
 		return nil, false
 	}
 	a.subagentsMu.Lock()
