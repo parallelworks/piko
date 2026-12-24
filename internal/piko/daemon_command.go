@@ -252,6 +252,7 @@ func newDaemonRunCmd() *cobra.Command {
 						defer recoverDaemonGoroutine("store housekeeping")
 						CleanupOldSessions(settings.LoadCode().SessionRetentionDays, "")
 						sweepStateDirTemps()
+						sweepAntigravityLogins(ctx)
 						stagedimage.Reclaim()
 					}()
 					select {

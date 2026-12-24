@@ -63,13 +63,14 @@ type Process struct {
 
 // Start runs agy and agrees the protocol with it; the process lasts until Shutdown or ctx ends.
 func Start(ctx context.Context, cfg Config) (*Process, error) {
-	if err := cfg.Home.takeLogin(cfg); err != nil {
+	releaseLogin, err := cfg.Home.holdLogin(ctx, cfg)
+	if err != nil {
 		return nil, fmt.Errorf("give Antigravity the account's sign-in: %w", err)
 	}
 	started := false
 	defer func() {
 		if !started {
-			_ = cfg.Home.dropLogin()
+			releaseLogin()
 		}
 	}()
 	cmd := cfg.command(ctx, "acp", "--gemini-dir", string(cfg.Home), "--agent", agentName)
@@ -99,7 +100,7 @@ func Start(ctx context.Context, cfg Config) (*Process, error) {
 	go func() {
 		err := cmd.Wait()
 		_ = procgroup.Kill(cmd)
-		_ = p.home.dropLogin()
+		releaseLogin()
 		p.err = err
 		close(p.exited)
 	}()

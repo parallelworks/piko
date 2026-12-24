@@ -764,7 +764,7 @@ func TestATerminalSignInHoldsItsAccountAgainstRemoval(t *testing.T) {
 	held := func() bool {
 		claudeAccountUse.mu.Lock()
 		defer claudeAccountUse.mu.Unlock()
-		return claudeAccountUse.held[accountKey("spare")] > 0
+		return claudeAccountUse.held["spare"] > 0
 	}
 
 	release, err := newDaemonConn(rig.dial).holdClaudeAccount(t.Context(), "spare")

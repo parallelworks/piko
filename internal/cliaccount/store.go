@@ -30,6 +30,8 @@ type Store struct {
 	ErrInvalidName error
 	// ErrNameTaken refuses a name another profile goes by.
 	ErrNameTaken error
+	// OneSpelling refuses a new profile whose name is another spelling of default or of a profile there is, which callers that compare by Key would take for that account.
+	OneSpelling bool
 }
 
 func Name(name string) string {
@@ -38,6 +40,9 @@ func Name(name string) string {
 	}
 	return name
 }
+
+// Key is what every spelling of a profile's name has in common: a disk that ignores case, as Windows ignores trailing dots, opens one folder for them all.
+func Key(name string) string { return strings.ToLower(strings.TrimRight(Name(name), ".")) }
 
 func ValidName(name string) bool {
 	return name != "" && len(name) <= 64 && name != "." && name != ".." && !strings.HasSuffix(name, ".lock") && strings.Trim(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.@") == ""
@@ -124,7 +129,7 @@ func (s Store) Create(ctx context.Context, name string) error {
 		return err
 	}
 	for _, other := range names {
-		if strings.EqualFold(s.Label(other), name) {
+		if s.OneSpelling && Key(other) == Key(name) || strings.EqualFold(s.Label(other), name) {
 			return s.ErrNameTaken
 		}
 	}
@@ -234,7 +239,7 @@ func (s Store) lockNames(ctx context.Context) (func(), error) {
 
 // LockProfile keeps other processes from renaming or removing the profile until its release.
 func (s Store) LockProfile(ctx context.Context, name string) (func(), error) {
-	return lockFile(ctx, s.Dir, "profile-locks", "profile-"+strings.ToLower(strings.TrimRight(name, ".")))
+	return lockFile(ctx, s.Dir, "profile-locks", "profile-"+Key(name))
 }
 
 func lockFile(ctx context.Context, parts ...string) (func(), error) {

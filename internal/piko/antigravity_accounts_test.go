@@ -1,7 +1,10 @@
 package piko
 
 import (
+	"encoding/json"
+	"errors"
 	"io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
@@ -157,6 +160,10 @@ func TestAnAntigravityAccountThatCantRunIsRefused(t *testing.T) {
 	requireProblem(t, err, problems.AntigravitySignInRequired.Code)
 	_, err = ls.patchSettings(t.Context(), serverapi.SessionSettingsPatch{AntigravityAccount: new("missing")}, false)
 	require.ErrorIs(t, err, fs.ErrNotExist)
+	missing, ok := errors.AsType[*problem.Problem](err)
+	require.True(t, ok)
+	require.Equal(t, http.StatusNotFound, missing.Status)
+	require.Equal(t, "Antigravity account missing is not on this computer", missing.Detail)
 	_, err = ls.patchSettings(t.Context(), serverapi.SessionSettingsPatch{AntigravityAccount: new("../work")}, false)
 	require.ErrorIs(t, err, antigravity.ErrInvalidAccountName)
 	require.Equal(t, "default", ls.agent.AntigravityAccount())
@@ -182,4 +189,86 @@ func TestPickingASignedInAntigravityAccountSendsTheMessageASignedOutOneFailedOn(
 	require.Empty(t, ls.failure())
 	require.Len(t, feedEvents(ls, serverapi.EventUserMessage), 2)
 	require.Equal(t, []string{workEmail}, turnAccounts(agyLog(t, log)))
+}
+
+// failSignedOut runs a turn on an account that is signed out, which leaves the session waiting for its sign-in.
+func failSignedOut(t *testing.T, ls *liveSession) {
+	t.Helper()
+	_, err := ls.submit(turnPrompt{text: signedOutPrompt, turnId: newTurnId()})
+	require.NoError(t, err)
+	awaitTurnsSettled(t, ls)
+	require.NotEmpty(t, ls.failure())
+}
+
+func TestSigningBackInToTheSameAntigravityAccountRecoversTheSession(t *testing.T) {
+	log := installAgyTestBinary(t, fakeagy.Script{})
+	rig := newClientTestRig(t)
+	resetAntigravityModels(t)
+	dir := addAntigravityAccount(t, "work", "")
+	ls := antigravitySessionAs(t, rig, "work")
+	failSignedOut(t, ls)
+	require.NoError(t, fakeagy.SignIn(dir, workEmail))
+	_, err := ls.patchSettings(t.Context(), serverapi.SessionSettingsPatch{AntigravityAccount: new("work")}, false)
+	require.NoError(t, err)
+	awaitTurnsSettled(t, ls)
+	require.Empty(t, ls.failure(), "the message that failed wasn't sent again as the account signed back in to")
+	require.Empty(t, turnError(runAntigravityTurn(t, ls, "next")))
+	require.Equal(t, []string{workEmail}, turnAccounts(agyLog(t, log)))
+}
+
+func TestSigningInAsAnotherUserMovesRunningSessionsToTheNewLogin(t *testing.T) {
+	log := installAgyTestBinary(t, fakeagy.Script{})
+	rig := newClientTestRig(t)
+	resetAntigravityModels(t)
+	dir := addAntigravityAccount(t, "work", workEmail)
+	ls := antigravitySessionAs(t, rig, "work")
+	require.Empty(t, turnError(runAntigravityTurn(t, ls, "first")))
+	require.NoError(t, fakeagy.SignIn(dir, "other@example.com"))
+	rig.server.antigravitySignedIn("work")
+	require.Empty(t, turnError(runAntigravityTurn(t, ls, "second")))
+	require.Equal(t, []string{workEmail, "other@example.com"}, turnAccounts(agyLog(t, log)))
+	require.Len(t, agyTurnSessions(agyLog(t, log)), 1, "the sign-in started the conversation over")
+}
+
+func TestAnAntigravityAccountASubagentRunsOnCantBeRemoved(t *testing.T) {
+	gate := filepath.Join(t.TempDir(), "gate")
+	log := installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{
+		{When: "delegate it", Steps: []fakeagy.Step{
+			{Call: "Task", Args: json.RawMessage(`{"description":"sub","prompt":"the subtask","background":true}`)},
+			{Say: "delegated"},
+		}},
+		{When: "the subtask", Steps: []fakeagy.Step{{Say: "working"}, {Gate: gate}, {Say: "subtask finished"}}},
+	}})
+	rig := newClientTestRig(t)
+	resetAntigravityModels(t)
+	addAntigravityAccount(t, "work", workEmail)
+	addAntigravityAccount(t, "home", "home@example.com")
+	ls := antigravitySessionAs(t, rig, "work")
+	require.Empty(t, turnError(runAntigravityTurn(t, ls, "delegate it")))
+	testwait.For(t, "the subagent's agy to read its prompt", func() bool { return len(agyTurnPrompts(agyLog(t, log))) == 2 })
+	_, err := ls.patchSettings(t.Context(), serverapi.SessionSettingsPatch{AntigravityAccount: new("home")}, false)
+	require.NoError(t, err)
+	inUse := func() bool { return rig.server.antigravityAccountInUse("work") }
+	require.False(t, inUse())
+	_, err = antigravityAccountUse.reserve("work", inUse)
+	requireProblem(t, err, problems.AntigravityAccountInUse.Code)
+	require.NoError(t, os.WriteFile(gate, nil, 0o600))
+	testwait.For(t, "the subagent to let go of the account", func() bool {
+		release, err := antigravityAccountUse.reserve("work", inUse)
+		if err != nil {
+			return false
+		}
+		release()
+		return true
+	})
+	awaitTurnsSettled(t, ls)
+}
+
+func TestAntigravityModelsOfOneSpellingArentAnothers(t *testing.T) {
+	var caches antigravityModelCaches
+	require.NotSame(t, caches.forAccount("work"), caches.forAccount("WORK"))
+	require.Same(t, caches.forAccount(""), caches.forAccount("default"))
+	before := caches.forAccount("work")
+	caches.forget("Work")
+	require.NotSame(t, before, caches.forAccount("work"))
 }

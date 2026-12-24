@@ -158,6 +158,10 @@ func (a *Agent) antigravityTurnFailure(ctx context.Context, err error) error {
 		// Not agy's error for the request it cut, nor the cause, which would hide a subagent's stall.
 		return ctx.Err()
 	}
+	if errors.Is(err, antigravity.ErrSignInRequired) {
+		// agy takes the login of a sign-in since only as it starts.
+		a.stopAntigravity()
+	}
 	a.fireStopFailure(err)
 	return err
 }

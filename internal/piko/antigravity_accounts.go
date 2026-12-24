@@ -7,11 +7,13 @@ import (
 	"net/http"
 	"os/exec"
 	"slices"
+	"sync"
 
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/parallelworks/foundation/problem"
 	"github.com/parallelworks/piko/internal/antigravity"
+	"github.com/parallelworks/piko/internal/cliaccount"
 	"github.com/parallelworks/piko/internal/logincli"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
@@ -114,8 +116,33 @@ func antigravityLoginCLI() loginCLI {
 	}
 }
 
-// antigravitySignedIn drops what was read of the account before its sign-in ended, which may be another login's.
+// accountSignIns counts the sign-ins each account has been through, so a process started before the last one is known to run on an earlier login.
+type accountSignIns struct {
+	mu     sync.Mutex
+	counts map[string]int
+}
+
+// antigravitySignIns is process-wide, like the Antigravity profiles.
+var antigravitySignIns accountSignIns
+
+func (s *accountSignIns) add(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.counts == nil {
+		s.counts = map[string]int{}
+	}
+	s.counts[cliaccount.Key(name)]++
+}
+
+func (s *accountSignIns) count(name string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.counts[cliaccount.Key(name)]
+}
+
+// antigravitySignedIn drops what was read of the account before its sign-in ended, which may be another login's, and has each agy running as it start over with the new login.
 func (s *appServer) antigravitySignedIn(account string) {
+	antigravitySignIns.add(account)
 	s.antigravityUsage.rows.Forget(account)
 	antigravityModels.forget(account)
 }
@@ -272,6 +299,7 @@ func (s *appServer) registerAntigravityAccountRoutes(api huma.API) {
 			return nil, antigravityAccountErr(in.Name, err)
 		}
 		antigravityModels.forget(in.Name)
+		sweepAntigravityLogins(ctx)
 		return &struct{}{}, settings.ForgetCodeAntigravityAccount(in.Name)
 	})
 
@@ -314,5 +342,5 @@ func (s *appServer) registerAntigravityAccountRoutes(api huma.API) {
 
 // handleAntigravityAccountHold claims an account until the request ends, for a sign-in a terminal runs itself.
 func (s *appServer) handleAntigravityAccountHold(w http.ResponseWriter, r *http.Request) {
-	s.holdAccount(w, r, "Antigravity", &antigravityAccountUse)
+	s.holdAccount(w, r, "Antigravity", &antigravityAccountUse, s.antigravitySignedIn)
 }

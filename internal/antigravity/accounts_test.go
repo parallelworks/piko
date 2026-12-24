@@ -142,15 +142,20 @@ func TestStartReplacesALoginAnEarlierAgyLeft(t *testing.T) {
 func TestAnAccountIgnoresOtherSignIns(t *testing.T) {
 	root := accountFixture(t)
 	t.Setenv("GEMINI_API_KEY", "fixture-key")
+	t.Setenv("GOOGLE_API_KEY", "fixture-key")
 	t.Setenv("AGY_ADC_AUTH", "1")
 	addAccount(t, root, "work", "work@example.com")
 	cmd, _, err := antigravity.LoginCommand(t.Context(), "work", true)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"login"}, cmd.Args[1:])
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		assert.Equal(t, []string{"login"}, cmd.Args[1:])
+	} else {
+		assert.Equal(t, []string{"login", "--no-browser"}, cmd.Args[1:], "a browser would open on a blank profile in the account's folder")
+	}
 	assert.Contains(t, cmd.Env, "HOME="+filepath.Join(root, "work"))
 	assert.Contains(t, cmd.Env, "AGY_CLI_DISABLE_AUTO_UPDATE=true")
 	assert.False(t, slices.ContainsFunc(cmd.Env, func(value string) bool {
-		return strings.HasPrefix(value, "GEMINI_API_KEY=") || strings.HasPrefix(value, "AGY_ADC_AUTH=")
+		return strings.HasPrefix(value, "GEMINI_API_KEY=") || strings.HasPrefix(value, "GOOGLE_API_KEY=") || strings.HasPrefix(value, "AGY_ADC_AUTH=")
 	}))
 	own, _, err := antigravity.LoginCommand(t.Context(), "default", false)
 	require.NoError(t, err)
@@ -197,4 +202,63 @@ func TestRemoveAccount(t *testing.T) {
 	names, err := antigravity.Accounts()
 	require.NoError(t, err)
 	require.Equal(t, []string{"default"}, names)
+}
+
+func TestAnotherSpellingOfAnAccountsNameIsRefused(t *testing.T) {
+	root := accountFixture(t)
+	addAccount(t, root, "work", "work@example.com")
+	for _, name := range []string{"Default", "default."} {
+		_, _, err := antigravity.LoginCommand(t.Context(), name, false)
+		require.ErrorIs(t, err, antigravity.ErrAccountNameTaken, name)
+		require.NoDirExists(t, filepath.Join(root, name))
+	}
+	_, cfg, err := antigravity.LoginCommand(t.Context(), "WORK", false)
+	if _, statErr := os.Stat(filepath.Join(root, "WORK")); statErr == nil {
+		require.NoError(t, err)
+		email, err := antigravity.SignedIn(t.Context(), cfg)
+		require.NoError(t, err)
+		require.Equal(t, "work@example.com", email, "the disk ignores case, so the name opens the account itself")
+		return
+	}
+	require.ErrorIs(t, err, antigravity.ErrAccountNameTaken)
+}
+
+func TestSweepLoginsRemovesOnlyWhatNoAgyUses(t *testing.T) {
+	root := accountFixture(t)
+	state := filepath.Join(t.TempDir(), "with [brackets]", "antigravity")
+	cfg := addAccount(t, root, "work", "work@example.com")
+	cfg.Home = antigravity.Home(filepath.Join(state, "sessions", "live"))
+	require.NoError(t, cfg.Home.Prepare("", nil))
+	p, err := antigravity.Start(t.Context(), cfg)
+	require.NoError(t, err)
+	t.Cleanup(p.Shutdown)
+	var left []string
+	for _, folder := range []string{"sessions/dead", "sessions/live/subagents/task-1", "scratch/complete-1", "session-2"} {
+		dir := filepath.Join(state, filepath.FromSlash(folder), "antigravity-cli")
+		require.NoError(t, os.MkdirAll(dir, 0o700))
+		left = append(left, filepath.Join(dir, "antigravity-oauth-token-unified"))
+		require.NoError(t, os.WriteFile(left[len(left)-1], []byte("refreshed"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "settings.json"), []byte("{}"), 0o600))
+	}
+	require.NoError(t, antigravity.SweepLogins(t.Context(), state))
+	for _, path := range left {
+		require.NoFileExists(t, path)
+		require.FileExists(t, filepath.Join(filepath.Dir(path), "settings.json"))
+	}
+	live := filepath.Join(string(cfg.Home), "antigravity-cli", "antigravity-oauth-token-unified")
+	require.FileExists(t, live, "the sweep took the login of an agy still running")
+	p.Shutdown()
+	require.NoFileExists(t, live)
+	require.NoError(t, antigravity.SweepLogins(t.Context(), filepath.Join(state, "missing")))
+}
+
+func TestALoginIsFoundUnderAFolderWithGlobCharacters(t *testing.T) {
+	accountFixture(t)
+	config := filepath.Join(t.TempDir(), "config [1]")
+	t.Setenv("XDG_CONFIG_HOME", config)
+	cfg := addAccount(t, filepath.Join(config, "pw", "antigravity", "accounts"), "work", "work@example.com")
+	p, home := startAs(t, cfg)
+	require.FileExists(t, filepath.Join(string(home), "antigravity-cli", "antigravity-oauth-token-unified"))
+	_, err := p.New(t.Context())
+	require.NoError(t, err)
 }

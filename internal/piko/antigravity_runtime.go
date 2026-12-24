@@ -13,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/rs/zerolog"
+
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/antigravity"
 	"github.com/parallelworks/piko/internal/atomicfile"
@@ -39,8 +41,11 @@ type antigravityRuntime struct {
 	// open is the conversations the running process has open, with their options.
 	open  map[string]antigravity.Options
 	state antigravityState
-	// account is the login process runs as.
+	// account is the login process runs as, and signIns the sign-ins it had been through as process started.
 	account string
+	signIns int
+	// release ends process's claim on account.
+	release func()
 	plan    atomic.Pointer[antigravityAccountPlan]
 	turn    atomic.Pointer[antigravityTurn]
 }
@@ -82,6 +87,17 @@ func antigravityHome(sessionID string) (home antigravity.Home, temporary bool, e
 		return "", false, err
 	}
 	return antigravity.Home(dir), false, os.MkdirAll(dir, 0o700)
+}
+
+// sweepAntigravityLogins removes the logins a daemon that died left in its sessions' folders.
+func sweepAntigravityLogins(ctx context.Context) {
+	root, err := appdirs.StatePath(antigravityStateDir)
+	if err != nil {
+		return
+	}
+	if err := antigravity.SweepLogins(ctx, root); err != nil && ctx.Err() == nil {
+		zerolog.Ctx(ctx).Warn().Err(err).Msg("Could not remove the Antigravity logins an earlier daemon left")
+	}
 }
 
 func removeAntigravityHome(sessionID string) error {
@@ -181,7 +197,7 @@ func (a *Agent) leaveAntigravityAccount() {
 		return
 	}
 	defer rt.mu.Unlock()
-	if !sameAccount(rt.account, a.AntigravityAccount()) {
+	if rt.account != a.AntigravityAccount() {
 		rt.stop()
 	}
 }
@@ -192,7 +208,7 @@ func (a *Agent) antigravityPlan() string {
 	rt := a.antigravity
 	a.antigravityMu.Unlock()
 	if rt != nil {
-		if reported := rt.plan.Load(); reported != nil && sameAccount(reported.account, a.AntigravityAccount()) {
+		if reported := rt.plan.Load(); reported != nil && reported.account == a.AntigravityAccount() {
 			return reported.plan
 		}
 	}
@@ -230,6 +246,10 @@ func (rt *antigravityRuntime) stop() {
 		rt.tools.Close()
 		rt.tools = nil
 	}
+	if rt.release != nil {
+		rt.release()
+		rt.release = nil
+	}
 	rt.open = nil
 }
 
@@ -245,10 +265,11 @@ func (rt *antigravityRuntime) running() bool {
 	}
 }
 
-// ensure runs agy as account with these tools and system prompt, giving up on one still starting when ctx ends. Another account or different tools restart it, as agy reads its login and MCP servers once; a different prompt only rewrites the agent, which a conversation started or forked after reads.
+// ensure runs agy as account with these tools and system prompt, giving up on one still starting when ctx ends. Another account, a sign-in to this one or different tools restart it, as agy reads its login and MCP servers once; a different prompt only rewrites the agent, which a conversation started or forked after reads.
 func (rt *antigravityRuntime) ensure(ctx context.Context, account string, tools []bridgetool.Tool, prompt string) error {
 	catalog := claudeCatalogDigest(tools)
-	if rt.running() && catalog == rt.catalog && sameAccount(account, rt.account) {
+	signIns := antigravitySignIns.count(account)
+	if rt.running() && catalog == rt.catalog && account == rt.account && signIns == rt.signIns {
 		if prompt == rt.prompt {
 			return nil
 		}
@@ -259,10 +280,16 @@ func (rt *antigravityRuntime) ensure(ctx context.Context, account string, tools 
 		return nil
 	}
 	rt.stop()
+	// Held while agy runs, as a subagent's can go on as an account its session has left.
+	release, err := antigravityAccountUse.claim(account)
+	if err != nil {
+		return err
+	}
+	rt.release = release
 	var host *antigravity.ToolHost
 	if len(tools) > 0 {
-		var err error
 		if host, err = antigravity.ServeTools(rt.ctx, tools); err != nil {
+			rt.stop()
 			return err
 		}
 	}
@@ -289,7 +316,7 @@ func (rt *antigravityRuntime) ensure(ctx context.Context, account string, tools 
 		rt.stop()
 		return err
 	}
-	rt.process, rt.end, rt.account, rt.catalog, rt.prompt, rt.open = process, end, account, catalog, prompt, map[string]antigravity.Options{}
+	rt.process, rt.end, rt.account, rt.signIns, rt.catalog, rt.prompt, rt.open = process, end, account, signIns, catalog, prompt, map[string]antigravity.Options{}
 	return nil
 }
 

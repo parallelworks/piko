@@ -252,3 +252,48 @@ func TestTheTerminalManagesAntigravityAccountsThroughTheDaemon(t *testing.T) {
 	release()
 	testwait.For(t, "the daemon to let go of the account", func() bool { return runner.RemoveAntigravityAccount(t.Context(), "work") == nil })
 }
+
+func TestASessionsAntigravityModelsFollowItsOwnControlPolicy(t *testing.T) {
+	rig := newAntigravityAccountRig(t)
+	addAntigravityAccount(t, "lapsed", "")
+	ls := antigravitySessionAs(t, rig.clientTestRig, "work")
+	path := "/v1/sessions/" + ls.currentId() + "/antigravity/models"
+	require.NoError(t, settings.SaveCodeRemoteStart(false))
+	rig.call("owner", http.MethodGet, "/v1/antigravity/models", "", http.StatusForbidden)
+	rig.call("owner", http.MethodGet, path, "", http.StatusForbidden)
+	ls.agent.SetRemoteControl(true)
+	require.Contains(t, rig.call("owner", http.MethodGet, path, "", http.StatusOK), antigravityTestModel)
+	require.Contains(t, rig.call("owner", http.MethodGet, path+"?account=lapsed", "", http.StatusConflict), string(problems.AntigravitySignInRequired.Code))
+	missing := rig.call("owner", http.MethodGet, path+"?account=missing", "", http.StatusNotFound)
+	require.Contains(t, missing, "Antigravity account missing is not on this computer")
+	require.NotContains(t, missing, "accounts/missing", "the answer names a folder of this computer")
+}
+
+func TestRemovingAnAntigravityAccountRemovesTheLoginACrashLeft(t *testing.T) {
+	rig := newAntigravityAccountRig(t)
+	home, _, err := antigravityHome("crashed")
+	require.NoError(t, err)
+	left := filepath.Join(string(home), "antigravity-cli", "antigravity-oauth-token-unified")
+	require.NoError(t, os.MkdirAll(filepath.Dir(left), 0o700))
+	require.NoError(t, os.WriteFile(left, []byte("refreshed"), 0o600))
+	rig.call("owner", http.MethodDelete, "/v1/antigravity/accounts/work", "", http.StatusNoContent)
+	require.NoFileExists(t, left)
+}
+
+func TestHoldingAnAntigravityAccountForASignInDropsWhatWasReadOfIt(t *testing.T) {
+	rig := newAntigravityAccountRig(t)
+	require.Equal(t, workEmail, rig.accounts("", "?account=work")[0].Email)
+	before := antigravitySignIns.count("work")
+	ctx, end := context.WithCancel(t.Context())
+	held := make(chan struct{})
+	go func() {
+		defer close(held)
+		request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/antigravity/accounts/work/hold", nil)
+		rig.server.handler().ServeHTTP(httptest.NewRecorder(), request)
+	}()
+	testwait.For(t, "the hold", func() bool { return antigravitySignIns.count("work") > before })
+	addAntigravityAccount(t, "work", "other@example.com")
+	end()
+	<-held
+	require.Equal(t, "other@example.com", rig.accounts("", "?account=work")[0].Email)
+}

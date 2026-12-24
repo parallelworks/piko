@@ -3,6 +3,7 @@ package piko
 import (
 	"cmp"
 	"context"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -26,7 +27,7 @@ type antigravityModelCaches struct {
 }
 
 func (c *antigravityModelCaches) forAccount(name string) *antigravityModelCache {
-	key := accountKey(name)
+	key := antigravity.AccountName(name)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.accounts == nil {
@@ -42,7 +43,7 @@ func (c *antigravityModelCaches) forAccount(name string) *antigravityModelCache 
 func (c *antigravityModelCaches) forget(name string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	delete(c.accounts, accountKey(name))
+	maps.DeleteFunc(c.accounts, func(account string, _ *antigravityModelCache) bool { return sameAccount(account, name) })
 }
 
 // antigravityModelCache is the models agy offers one account.

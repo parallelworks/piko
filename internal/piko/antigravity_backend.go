@@ -1,6 +1,7 @@
 package piko
 
 import (
+	"cmp"
 	"context"
 	"os"
 	"slices"
@@ -47,7 +48,8 @@ func antigravityUnsupported(feature string) error {
 
 // antigravityConfig is how piko runs agy as account.
 func antigravityConfig(account string) (antigravity.Config, error) {
-	return antigravity.Config{Version: host.Current().Version().Release}.ForAccount(account)
+	cfg, err := antigravity.Config{Version: host.Current().Version().Release}.ForAccount(account)
+	return cfg, antigravityAccountErr(account, err)
 }
 
 // antigravityScratch is the folder for agy's tool-less runs, such as listing models and naming a session, each in a folder of its own.
@@ -131,11 +133,7 @@ func (s *appServer) registerAntigravityRoutes(api huma.API, router chi.Router) {
 	type output struct {
 		Body []parallelworks.ModelEntry
 	}
-	huma.Get(api, "/v1/antigravity/models", func(ctx context.Context, in *input) (*output, error) {
-		// Listing them starts agy and reads the account's plan, which a remote caller may only do where it may start sessions.
-		if in.RemoteUser != "" && !loadRemotePolicy().remoteStart {
-			return nil, mapSessionErr(errRemoteStartOff)
-		}
+	list := func(ctx context.Context, account string, refresh bool) (*output, error) {
 		// A computer without agy offers no Antigravity models, which a picker shows as no group rather than an error.
 		if !antigravityInstalled() {
 			return &output{Body: []parallelworks.ModelEntry{}}, nil
@@ -143,15 +141,31 @@ func (s *appServer) registerAntigravityRoutes(api huma.API, router chi.Router) {
 		if err := requireAntigravityPolicy(ctx, s.sdkClient()); err != nil {
 			return nil, err
 		}
-		account := in.Account
-		if account == "" {
-			account = userLevelSettings().AntigravityAccount
-		}
-		models, err := antigravityModels.forAccount(account).load(ctx, in.Refresh)
+		models, err := antigravityModels.forAccount(account).load(ctx, refresh)
 		if err != nil {
 			return nil, antigravitySignInErr(err)
 		}
 		return &output{Body: models}, nil
+	}
+	huma.Get(api, "/v1/antigravity/models", func(ctx context.Context, in *input) (*output, error) {
+		// Listing them starts agy and reads the account's plan, which a remote caller may only do where it may start sessions.
+		if in.RemoteUser != "" && !loadRemotePolicy().remoteStart {
+			return nil, mapSessionErr(errRemoteStartOff)
+		}
+		return list(ctx, cmp.Or(in.Account, userLevelSettings().AntigravityAccount), in.Refresh)
+	})
+	type sessionInput struct {
+		Id         string `path:"id"`
+		Refresh    bool   `query:"refresh"`
+		Account    string `query:"account"`
+		RemoteUser string `header:"X-PW-User"`
+	}
+	huma.Get(api, "/v1/sessions/{id}/antigravity/models", func(ctx context.Context, in *sessionInput) (*output, error) {
+		ls, err := s.steeredSession(in.Id, in.RemoteUser != "")
+		if err != nil {
+			return nil, err
+		}
+		return list(ctx, cmp.Or(in.Account, ls.agent.AntigravityAccount()), in.Refresh)
 	})
 }
 

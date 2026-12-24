@@ -13,10 +13,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/cliaccount"
 	"github.com/parallelworks/piko/procgroup"
 )
@@ -29,19 +31,19 @@ var (
 )
 
 // accounts are the Antigravity logins piko keeps besides the user's own. A profile is the home folder agy signs in and reads usage with, as agy keeps one login per home.
-var accounts = cliaccount.Store{Dir: "antigravity", ErrDefault: ErrDefaultAccount, ErrInvalidName: ErrInvalidAccountName, ErrNameTaken: ErrAccountNameTaken}
+var accounts = cliaccount.Store{Dir: "antigravity", ErrDefault: ErrDefaultAccount, ErrInvalidName: ErrInvalidAccountName, ErrNameTaken: ErrAccountNameTaken, OneSpelling: true}
 
 const (
 	// fileLoginEnv keeps agy's login in a file under its folder. The system keyring holds one login for every home on the computer.
 	fileLoginEnv = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"
 	noUpdateEnv  = "AGY_CLI_DISABLE_AUTO_UPDATE"
-	// loginFiles are the login's files in agy's folder.
-	loginFiles = "antigravity-oauth-token*"
-	loginFile  = "antigravity-oauth-token-unified"
+	// loginPrefix begins the names of the login's files in agy's folder.
+	loginPrefix = "antigravity-oauth-token"
+	loginFile   = loginPrefix + "-unified"
 )
 
 // otherLogins sign agy in as something other than the account it was asked to run as.
-var otherLogins = []string{"AGY_ADC_AUTH", "GEMINI_API_KEY"}
+var otherLogins = []string{"AGY_ADC_AUTH", "GEMINI_API_KEY", "GOOGLE_API_KEY"}
 
 const accountCommandTimeout = 30 * time.Second
 
@@ -120,7 +122,7 @@ func (h Home) takeLogin(cfg Config) error {
 	if err != nil {
 		return err
 	}
-	files, err := filepath.Glob(filepath.Join(dir, loginFiles))
+	files, err := loginFiles(dir)
 	if err != nil {
 		return err
 	}
@@ -137,7 +139,7 @@ func (h Home) takeLogin(cfg Config) error {
 
 // dropLogin removes the login from the session's folder. Refreshing it, agy replaces the link with a copy of its own, which would outlive the account.
 func (h Home) dropLogin() error {
-	files, err := filepath.Glob(filepath.Join(h.cliDir(), loginFiles))
+	files, err := loginFiles(h.cliDir())
 	if err != nil {
 		return err
 	}
@@ -146,6 +148,84 @@ func (h Home) dropLogin() error {
 		errs = append(errs, ignoreMissing(os.Remove(file)))
 	}
 	return errors.Join(errs...)
+}
+
+func loginFiles(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, ignoreMissing(err)
+	}
+	var files []string
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), loginPrefix) {
+			files = append(files, filepath.Join(dir, entry.Name()))
+		}
+	}
+	return files, nil
+}
+
+// lockLogin marks the session's folder as holding a login agy is using. The lock goes with the process that took it, however it ends.
+func (h Home) lockLogin(ctx context.Context) (func(), error) {
+	return appdirs.AcquireFileLockContext(ctx, filepath.Join(string(h), "login"))
+}
+
+// holdLogin gives a session's folder the account's login until the release it returns.
+func (h Home) holdLogin(ctx context.Context, cfg Config) (func(), error) {
+	unlock, err := h.lockLogin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	release := func() {
+		_ = h.dropLogin()
+		unlock()
+	}
+	if err := h.takeLogin(cfg); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
+}
+
+// sweepWait is how long a sweep waits for a folder's lock, which an agy that uses the login keeps.
+const sweepWait = 100 * time.Millisecond
+
+// SweepLogins removes the logins left in the session folders under root by processes that died before they could.
+func SweepLogins(ctx context.Context, root string) error {
+	var errs []error
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			errs = append(errs, ignoreMissing(err))
+			return nil
+		}
+		if !entry.IsDir() {
+			return nil
+		}
+		switch path {
+		case Home(filepath.Dir(path)).cliDir():
+			errs = append(errs, Home(filepath.Dir(path)).sweepLogin(ctx))
+			return fs.SkipDir
+		case Home(filepath.Dir(path)).Workspace():
+			return fs.SkipDir
+		}
+		return ctx.Err()
+	})
+	return errors.Join(append(errs, err)...)
+}
+
+func (h Home) sweepLogin(ctx context.Context) error {
+	files, err := loginFiles(h.cliDir())
+	if err != nil || len(files) == 0 {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, sweepWait)
+	defer cancel()
+	unlock, err := h.lockLogin(ctx)
+	if err != nil {
+		// An agy still running holds the lock.
+		return nil //nolint:nilerr // its login goes when it stops
+	}
+	defer unlock()
+	return h.dropLogin()
 }
 
 // shareFile links to, or copies where links need a privilege, as on Windows.
@@ -298,7 +378,8 @@ func LoginCommand(ctx context.Context, name string, browser bool) (*exec.Cmd, Co
 		return nil, Config{}, err
 	}
 	args := []string{"login"}
-	if !browser {
+	// Elsewhere a browser finds the user's profile through HOME, which is the account's here.
+	if !browser || cfg.accountHome != "" && runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
 		args = append(args, "--no-browser")
 	}
 	return cfg.command(ctx, args...), cfg, nil

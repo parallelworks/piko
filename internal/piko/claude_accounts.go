@@ -545,17 +545,13 @@ var claudeAccountUse = accountClaims{
 	},
 }
 
-// accountKey folds case: on a case-insensitive disk two spellings name one profile.
-func accountKey(name string) string {
-	return strings.ToLower(cliaccount.Name(name))
-}
-
+// sameAccount reports whether two names can open one profile, which guards a profile in use. A process runs as the one name it was started with.
 func sameAccount(a, b string) bool {
-	return accountKey(a) == accountKey(b)
+	return cliaccount.Key(a) == cliaccount.Key(b)
 }
 
 func (c *accountClaims) claim(name string) (func(), error) {
-	key := accountKey(name)
+	key := cliaccount.Key(name)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.removing[key] {
@@ -599,7 +595,7 @@ func (c *accountClaims) claimPicked(name *string) func() {
 
 func (c *accountClaims) reserve(name string, inUse func() bool) (func(), error) {
 	name = cliaccount.Name(name)
-	key := accountKey(name)
+	key := cliaccount.Key(name)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.removing[key] {
@@ -770,20 +766,24 @@ const maxAccountHold = time.Hour
 
 // handleClaudeAccountHold claims an account until the request ends, for a sign-in a terminal runs itself.
 func (s *appServer) handleClaudeAccountHold(w http.ResponseWriter, r *http.Request) {
-	s.holdAccount(w, r, "Claude", &claudeAccountUse)
+	s.holdAccount(w, r, "Claude", &claudeAccountUse, func(string) {})
 }
 
-func (s *appServer) holdAccount(w http.ResponseWriter, r *http.Request, product string, use *accountClaims) {
+// holdAccount calls changed as the sign-in starts and ends, as its terminal goes on without waiting for the end to be seen here.
+func (s *appServer) holdAccount(w http.ResponseWriter, r *http.Request, product string, use *accountClaims, changed func(account string)) {
 	if r.Header.Get(serverapi.UserHeader) != "" {
 		problem.Write(w, problems.HostOnly.New(product+" accounts are managed on the session host"))
 		return
 	}
-	release, err := use.claim(chi.URLParam(r, "name"))
+	name := chi.URLParam(r, "name")
+	release, err := use.claim(name)
 	if err != nil {
 		writeStatusError(w, err)
 		return
 	}
 	defer release()
+	changed(name)
+	defer changed(name)
 	w.WriteHeader(http.StatusOK)
 	if f, ok := w.(http.Flusher); ok {
 		f.Flush()
