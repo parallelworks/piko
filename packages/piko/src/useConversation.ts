@@ -16,6 +16,9 @@ import type { KeyedMutator } from 'swr'
 import type { PwCodeResult, Schemas } from './apiClient'
 import { steerMayHaveLanded } from './command'
 import type { PwCodeApi } from './createPwCodeApi'
+import { type PwCodeReturnReason, returnedMessages } from './returnedMessages'
+import { nextImageSeq } from './useComposerImages'
+import { returnReason } from './useUnsentMessages'
 import { sessionImageUrl } from './images'
 import { isUnreachableError } from './machine'
 import { usePwCodeTranslations } from './messages'
@@ -509,6 +512,15 @@ export function usePwCodeConversation({
     () => api.sessionHistory(machine, sessionId),
     [api, machine, sessionId]
   )
+  const onReturned = useCallback(
+    (reason: PwCodeReturnReason) =>
+      warn(returnReason(reason, describeError, t)),
+    [describeError, t, warn]
+  )
+  const onStranded = useCallback(
+    () => warn(t('detail.subagentMessageUnsent')),
+    [t, warn]
+  )
   const checkDelivery = useCallback(
     () => api.readSessionDetail(machine, sessionId),
     [api, machine, sessionId]
@@ -528,6 +540,11 @@ export function usePwCodeConversation({
     canRemoveQueued,
     removeQueued: removeFromTranscript,
     takeBackPending,
+    unsent,
+    stalled,
+    retryUnsent,
+    handBackUnsent,
+    handBackStalled,
     restorePrompt,
     handedBack,
     handedBackShown,
@@ -539,6 +556,8 @@ export function usePwCodeConversation({
     detail,
     openingPrompt: read.openingPrompt,
     history,
+    onReturned,
+    onStranded,
     checkDelivery,
     send: postMessage,
     steer: postDirection,
@@ -768,8 +787,16 @@ export function usePwCodeConversation({
     earlier,
     /** Every prompt typed into the conversation, oldest first, for the composer to recall. */
     typed,
-    /** The highest image number the history before the messages held names. */
-    imageSeq: detail?.earlier?.imageSeq,
+    /** The highest image number that neither the messages held nor a composer
+     *  knows of: the history before them names it, or a message that waits or was sent from another view. */
+    imageSeq:
+      nextImageSeq(
+        shown.queued.map(m => m.content),
+        Math.max(
+          returnedMessages(history).imageSeq,
+          detail?.earlier?.imageSeq ?? 0
+        )
+      ) - 1 || detail?.earlier?.imageSeq,
     sending,
     /** Hands each frame of the session's feed to the transcript and the subagent views. */
     onEvent,
@@ -797,6 +824,19 @@ export function usePwCodeConversation({
     removeQueued,
     /** Takes back every message the machine still holds, with the first refusal. */
     takeBackPending,
+    /** Messages drawn in the transcript whose images have yet to go; `usePwCodeComposer` words them. */
+    unsent,
+    stalled,
+    /** The transcript as it stands now, read outside render. */
+    latest,
+    /** Sends up again the images of a message they failed for, then the message. */
+    retryUnsent,
+    /** Gives back every message waiting on images still to go, as a stop does. */
+    handBackUnsent,
+    /** Gives back only those stuck behind images that failed. */
+    handBackStalled,
+    /** Words a refusal or failure for the reader. */
+    describeError,
     restorePrompt,
     /** Messages a turn failed or stopped on before the model read them, which go back to the composer. */
     handedBack,

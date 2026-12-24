@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { DateTime } from 'luxon'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   appendCommand,
   appendOwnMessage,
   appendShellRun,
   appendSteeredMessage,
   appendTurnMessage,
+  appendUnsentMessage,
   applyStreamEvent,
   dropMessage,
   type HistoryPageMessages,
@@ -28,7 +30,9 @@ import {
   subagentFrame,
   type TranscriptState,
   turnRunning,
+  withSentRows,
 } from './transcript'
+import { type PwCodeReturnReason, returnedMessages } from './returnedMessages'
 import type { Resending } from './sendOnce'
 import type { PwCodeHistoryPage, PwCodeSessionHistory } from './transcriptRead'
 import type {
@@ -38,7 +42,13 @@ import type {
   PwCodeSessionDetail,
   PwCodeStreamEvent,
 } from './types'
-import { IMAGE_TYPES } from './useComposerImages'
+import {
+  IMAGE_TYPES,
+  nextImageSeq,
+  type PwCodeOutgoingImages,
+  type PwCodeSavedImage,
+} from './useComposerImages'
+import { useMounted } from './useMounted'
 import { canSteerText, createSendNowQueue, type OnQueued } from './useSendNow'
 import type {
   ChatMessage,
@@ -67,6 +77,8 @@ export interface PwCodeTakenBack {
   pastes?: MessagePaste[] | undefined
   images?: PwCodeImageRef[] | undefined
   previews?: PwCodeImage[] | undefined
+  /** Its images, for one taken back before they were all saved. */
+  outgoing?: PwCodeOutgoingImages | undefined
   /** Still drawn where it was sent, as a failed turn leaves it: a composer
    *  that filled meanwhile can let it go, as the terminal does. */
   shown?: boolean | undefined
@@ -101,13 +113,37 @@ interface Unechoed {
   gap?: boolean
 }
 
+/** A message this window has yet to send, behind another or until its images are saved. */
+interface Waiting extends Unechoed {
+  since: string
+  delivery?: Promise<Delivery>
+  outgoing?: PwCodeOutgoingImages | undefined
+  /** Why its images were not saved, until they go up again. */
+  failure?: { error: unknown } | undefined
+  /** Ends its wait on its images, for one taken back. */
+  leave?: () => void
+  retry?: () => void
+}
+
+/** A message drawn in the conversation that has not gone: its images are
+ *  going up, or with `failure`, did not. */
+export interface PwCodeUnsentMessage {
+  id: string
+  since: string
+  images: number
+  failure?: { error: unknown } | undefined
+}
+
 interface Outbox {
   seq: number
   sendNowQueue: ReturnType<typeof createSendNowQueue>
+  /** The last message to go, which the next goes after. */
   delivering: { current: Promise<Delivery> | null }
+  /** The one on its way to the machine. */
+  sending: Promise<Delivery> | null
   /** Ends the repeats of what was sent since the last stop. */
   resends: AbortController
-  waiting: Map<string, Unechoed>
+  waiting: Map<string, Waiting>
   unechoed: Map<string, Unechoed>
   active: Unechoed | null
   outcomes: Map<string, TurnOutcome>
@@ -142,6 +178,7 @@ function sessionOutbox(history: PwCodeSessionHistory | undefined): Outbox {
     seq: 0,
     sendNowQueue: createSendNowQueue(id => !!box.unechoed.get(id)?.steered),
     delivering: { current: null },
+    sending: null,
     resends: new AbortController(),
     waiting: new Map(),
     unechoed: new Map(),
@@ -186,6 +223,66 @@ function publish(box: Outbox, event: OutboxEvent) {
   for (const listener of box.listeners) {
     listener(event)
   }
+}
+
+/** The messages that stay put until something is done about one whose images failed: it, and those behind it. */
+function stalledIds(waiting: readonly (readonly [string, Waiting])[]) {
+  const failed = waiting.findIndex(([, m]) => m.failure)
+  return failed === -1 ? [] : waiting.slice(failed).map(([id]) => id)
+}
+
+/** What will reach the machine without anything being done about it, the last of it. */
+function goingOut(box: Outbox): Promise<Delivery> | null {
+  const waiting = [...box.waiting]
+  const going = waiting.length - stalledIds(waiting).length
+  return waiting[going - 1]?.[1].delivery ?? box.sending
+}
+
+/** Holds a message until its images are saved, through every retry; null once it is taken back. */
+async function imagesSaved(
+  box: Outbox,
+  waiting: Waiting,
+  outgoing: PwCodeOutgoingImages,
+  onFailed: () => void
+): Promise<PwCodeSavedImage[] | null> {
+  const left = new Promise<null>(resolve => {
+    waiting.leave = () => resolve(null)
+  })
+  for (;;) {
+    const result = await Promise.race([left, outgoing.saved()])
+    if (!result || 'saved' in result) {
+      return result?.saved ?? null
+    }
+    const retried = new Promise<true>(resolve => {
+      waiting.retry = () => resolve(true)
+    })
+    waiting.failure = result
+    // It may wait on this message, which nothing can hurry now.
+    if (box.sendNowQueue.current()?.requested === false) {
+      box.sendNowQueue.interrupt()
+    }
+    publish(box, { type: 'changed' })
+    onFailed()
+    if (!(await Promise.race([left, retried]))) {
+      return null
+    }
+    waiting.failure = undefined
+    waiting.since = DateTime.now().toISO()
+    outgoing.retry()
+    publish(box, { type: 'changed' })
+  }
+}
+
+function takeWaiting(box: Outbox, id: string): PwCodeTakenBack | undefined {
+  const waiting = box.waiting.get(id)
+  if (!waiting) {
+    return undefined
+  }
+  box.waiting.delete(id)
+  waiting.leave?.()
+  publish(box, { type: 'changed' })
+  const { text, typed, pastes, images, previews, outgoing } = waiting
+  return { text: typed ?? text, pastes, images, previews, outgoing }
 }
 
 function rememberBeforeReceipt(
@@ -782,6 +879,8 @@ export interface SendOptions {
   images?: PwCodeImageRef[] | undefined
   /** Drawn on the message until its echo brings the daemon's; a note can wait a whole tool call for that. */
   previews?: PwCodeImage[] | undefined
+  /** Images still going up: the message shows with them at once, and is sent once they are saved. */
+  outgoing?: PwCodeOutgoingImages | undefined
 }
 
 /** Whether a composer's ↑ has anything to take back: a message a turn gave
@@ -871,6 +970,9 @@ export function usePwCodeTranscript({
   detail,
   openingPrompt,
   history,
+  session = history,
+  onReturned,
+  onStranded,
   checkDelivery,
   send,
   steer,
@@ -894,6 +996,13 @@ export function usePwCodeTranscript({
   /** The session's history before `detail`'s, read a page at a time: each page
    *  read is drawn above the transcript. */
   history?: PwCodeSessionHistory | undefined
+  /** The session's history, by which what comes back once this view has
+   *  closed is kept for the next; `history`, but for a subagent's view. */
+  session?: PwCodeSessionHistory | undefined
+  /** Told why a message sent from a view that has closed is in `handedBack`. */
+  onReturned?: ((reason: PwCodeReturnReason) => void) | undefined
+  /** Told that a message to a subagent waits for its view to open. */
+  onStranded?: (() => void) | undefined
   checkDelivery?: CheckDelivery
   send: (
     text: string,
@@ -936,7 +1045,8 @@ export function usePwCodeTranscript({
   /** Resolves to the refusal, or null once accepted; `steer: false` queues it. */
   sendMessage: (text: string, options?: SendOptions) => Promise<string | null>
   deliver: (text: string, options?: SendOptions) => Promise<Delivery>
-  /** Stop and Send now must not overtake a send, including one from a previous view. */
+  /** Stop and Send now must not overtake a send, including one from a previous
+   *  view. One whose images failed goes nowhere, so neither waits on it. */
   delivering: { readonly current: Promise<Delivery> | null }
   /** Has what is being sent stop repeating itself, so `delivering` settles with the attempt under way. */
   stopResending: () => void
@@ -960,6 +1070,17 @@ export function usePwCodeTranscript({
     refusal: string | null
   }>
   restorePrompt: (prompt: string | PwCodeTakenBack) => void
+  /** Messages drawn in the transcript that have not gone, as their images have yet to. */
+  unsent: readonly PwCodeUnsentMessage[]
+  /** Sends up again the images of a message they failed for, then the message. */
+  retryUnsent: (id: string) => void
+  /** Those that stay put until something is done about one that failed: it, and what waits behind it. */
+  stalled: ReadonlySet<string>
+  /** Gives back every message this window holds behind images still to go, as
+   *  `handedBack` does; false when there was none. */
+  handBackUnsent: () => boolean
+  /** Gives back only those `stalled` holds, leaving what still goes to go. */
+  handBackStalled: () => void
   /** Messages this window sent that a turn failed or stopped on before the
    *  model read them, so the conversation left them out: as the terminal
    *  does, they go back to the composer. `takeBackPending` returns them; the
@@ -1061,6 +1182,66 @@ export function usePwCodeTranscript({
     },
     [publishHandedBack]
   )
+  const mounted = useMounted()
+  const [returned] = useState(() => returnedMessages(session))
+  const [delivering] = useState(() => ({
+    get current() {
+      return goingOut(box)
+    },
+  }))
+  // Why the messages waiting in `handedBack` came back, for the view that takes them if this one closes first.
+  const reasonRef = useRef<PwCodeReturnReason | undefined>(undefined)
+  const viewRef = useRef({ onReturned, onStranded })
+  viewRef.current = { onReturned, onStranded }
+  // Once the conversation shows, as a host may draw the composer anew then.
+  const ready = detail !== undefined
+  useEffect(() => {
+    if (!ready) {
+      return
+    }
+    const close = returned.open(subagent, {
+      take: ({ messages, reason }) => {
+        handedBackRef.current.push(...messages)
+        publishHandedBack()
+        if (reason) {
+          reasonRef.current = reason
+          viewRef.current.onReturned?.(reason)
+        }
+      },
+      stranded: subagent ? undefined : () => viewRef.current.onStranded?.(),
+    })
+    return () => {
+      close()
+      // The composer never took these; one still drawn where it was sent is in the history.
+      const messages = handedBackRef.current.filter(m => !m.shown)
+      handedBackRef.current = []
+      if (messages.length > 0) {
+        returned.give(subagent, { messages, reason: reasonRef.current })
+      }
+      reasonRef.current = undefined
+    }
+  }, [ready, returned, subagent, publishHandedBack])
+  // A subagent's outbox goes with its view, so what can't go from it comes back.
+  const returnStalled = useCallback(() => {
+    const ids = stalledIds([...box.waiting])
+    const failed = box.waiting.get(ids[0] ?? '')
+    if (!failed?.failure) {
+      return
+    }
+    returned.give(subagent, {
+      messages: ids.flatMap(id => takeWaiting(box, id) ?? []),
+      reason: {
+        error: failed.failure.error,
+        images: failed.outgoing?.images.length ?? 0,
+      },
+    })
+  }, [box, returned, subagent])
+  useEffect(() => {
+    if (subagent) {
+      return returnStalled
+    }
+    return
+  }, [subagent, returnStalled])
   const takingBack = useRef(false)
   const sendRef = useRef(send)
   const steerRef = useRef(steer)
@@ -1178,7 +1359,7 @@ export function usePwCodeTranscript({
     // The read names an own message as its echo did, so a turn that hands it back still finds it.
     const echoed = transcriptRef.current?.echoed
     if (echoed) {
-      next = { ...next, echoed }
+      next = withSentRows(next, echoed)
     }
     // No echo in the replay places a message sent to a subagent, so it goes in ahead of its turn's frames.
     if (subagent) {
@@ -1658,40 +1839,92 @@ export function usePwCodeTranscript({
   )
 
   const deliver = useCallback(
-    (text: string, { onQueued, ...options }: SendOptions = {}) => {
+    (text: string, { onQueued, outgoing, ...options }: SendOptions = {}) => {
       const localId = `own-${++box.seq}`
       const previous = box.delivering.current
       const { signal } = box.resends
-      if (previous) {
-        box.waiting.set(localId, {
-          text,
-          ...options,
-          steered: !!steerTarget(text, options),
-        })
+      const waiting: Waiting | undefined =
+        previous || outgoing
+          ? {
+              text,
+              ...options,
+              outgoing,
+              since: DateTime.now().toISO(),
+              steered: !!steerTarget(text, options),
+            }
+          : undefined
+      if (waiting) {
+        box.waiting.set(localId, waiting)
       }
+      if (outgoing) {
+        outgoing.watch(() => publish(box, { type: 'changed' }))
+        returned.imageSeq =
+          nextImageSeq(
+            outgoing.images.map(i => i.placeholder),
+            returned.imageSeq
+          ) - 1
+      }
+      // From the start, so one behind another says when its own images fail.
+      const saving =
+        waiting &&
+        outgoing &&
+        imagesSaved(box, waiting, outgoing, () => {
+          if (subagent && !mounted.current) {
+            returnStalled()
+          }
+        })
       const run = async (): Promise<Delivery> => {
-        if (previous) {
+        const saved = saving ? await saving : undefined
+        if (waiting) {
           if (!box.waiting.delete(localId)) {
             return 'withdrawn'
           }
           publish(box, { type: 'changed' })
         }
         // The earlier send may have failed, or its turn ended, while this one waited.
-        return dispatch(localId, text, options, signal)
+        box.sending = dispatch(
+          localId,
+          text,
+          {
+            ...options,
+            ...(saved && {
+              images: saved.map(i => i.ref),
+              previews: saved.map(i => i.preview),
+            }),
+          },
+          signal
+        )
+        const delivery = await box.sending
+        if (delivery === 'withdrawn') {
+          outgoing?.release()
+        } else if (delivery && waiting && !mounted.current) {
+          // The composer that would put it back has gone.
+          const { typed, pastes } = options
+          returned.give(subagent, {
+            messages: [{ text: typed ?? text, pastes, outgoing }],
+            reason: { text: delivery.text },
+          })
+          return 'withdrawn'
+        }
+        return delivery
       }
       const next = (previous ? previous.then(run, run) : run()).finally(() => {
         box.active = null
+        box.sending = null
         if (box.delivering.current === next) {
           box.delivering.current = null
           publish(box, { type: 'changed' })
         }
       })
       box.delivering.current = next
+      if (waiting) {
+        waiting.delivery = next
+      }
       onQueued?.(localId, next)
       publish(box, { type: 'changed' })
       return next
     },
-    [box, dispatch, steerTarget]
+    [box, dispatch, mounted, returned, returnStalled, steerTarget, subagent]
   )
 
   const stopResending = useCallback(() => {
@@ -1768,12 +2001,10 @@ export function usePwCodeTranscript({
   const withdrawMessage = useCallback(
     async (
       id: string
-    ): Promise<{ sent: Unechoed } | { refusal: string } | null> => {
-      const local = box.waiting.get(id)
+    ): Promise<{ taken: PwCodeTakenBack } | { refusal: string } | null> => {
+      const local = takeWaiting(box, id)
       if (local) {
-        box.waiting.delete(id)
-        publish(box, { type: 'changed' })
-        return { sent: local }
+        return { taken: local }
       }
       const withdrawIt = withdrawal(id)
       const sent = unechoed.current.get(id)
@@ -1788,7 +2019,8 @@ export function usePwCodeTranscript({
         return { refusal: result.error }
       }
       publish(box, { type: 'withdrawn', localId: id, sent })
-      return { sent }
+      const { text, typed, pastes, images, previews } = sent
+      return { taken: { text: typed ?? text, pastes, images, previews } }
     },
     [box, refetch, withdrawal]
   )
@@ -1796,7 +2028,11 @@ export function usePwCodeTranscript({
   const removeQueued = useCallback(
     async (id: string) => {
       const outcome = await withdrawMessage(id)
-      return outcome && 'refusal' in outcome ? outcome.refusal : null
+      if (outcome && 'refusal' in outcome) {
+        return outcome.refusal
+      }
+      outcome?.taken.outgoing?.release()
+      return null
     },
     [withdrawMessage]
   )
@@ -1826,14 +2062,14 @@ export function usePwCodeTranscript({
       // still waiting, and the machine holds none of it.
       const taken = handedBackRef.current
       handedBackRef.current = []
+      reasonRef.current = undefined
       if (taken.length > 0) {
         publishHandedBack()
       }
       let refusal: string | null = null
       for (const outcome of outcomes) {
-        if (outcome && 'sent' in outcome) {
-          const { text, typed, pastes, images, previews } = outcome.sent
-          taken.push({ text: typed ?? text, pastes, images, previews })
+        if (outcome && 'taken' in outcome) {
+          taken.push(outcome.taken)
         } else if (outcome) {
           refusal ??= outcome.refusal
         }
@@ -1844,6 +2080,32 @@ export function usePwCodeTranscript({
     }
   }, [box, withdrawMessage, publishHandedBack])
 
+  const retryUnsent = useCallback(
+    (id: string) => box.waiting.get(id)?.retry?.(),
+    [box]
+  )
+  const handBackWaiting = useCallback(
+    (ids: readonly string[]) => {
+      handedBackRef.current.push(
+        ...ids.flatMap(id => takeWaiting(box, id) ?? [])
+      )
+      publishHandedBack()
+    },
+    [box, publishHandedBack]
+  )
+  const handBackUnsent = useCallback(() => {
+    if (![...box.waiting.values()].some(m => m.outgoing)) {
+      return false
+    }
+    // What was sent after them waits behind them, and would go once they are out of its way.
+    handBackWaiting([...box.waiting.keys()])
+    return true
+  }, [box, handBackWaiting])
+  const handBackStalled = useCallback(
+    () => handBackWaiting(stalledIds([...box.waiting])),
+    [box, handBackWaiting]
+  )
+
   // The opening snapshot may already cover prompt_read, which history cannot reconstruct.
   const cursor = useCallback(
     () => (openingReplay.current ? 0 : (transcriptRef.current?.cursor ?? 0)),
@@ -1851,13 +2113,35 @@ export function usePwCodeTranscript({
   )
   const latest = useCallback(() => transcriptRef.current, [])
 
-  let shown = transcript
-  for (const [id, { text, steered, pastes, previews }] of outbox) {
-    if (shown) {
-      const append = steered ? appendSteeredMessage : queueOwnMessage
-      shown = append(shown, text, id, pastes, previews)
+  const shown = useMemo(() => {
+    let state = transcript
+    for (const [place, [id, waiting]] of outbox.entries()) {
+      if (!state) {
+        break
+      }
+      const { text, steered, pastes, previews, outgoing } = waiting
+      if (outgoing) {
+        const { images } = outgoing
+        state = appendUnsentMessage(
+          state,
+          { text, pastes, images, steered, behind: place > 0 },
+          id
+        )
+      } else {
+        const append = steered ? appendSteeredMessage : queueOwnMessage
+        state = append(state, text, id, pastes, previews)
+      }
     }
-  }
+    return state
+  }, [transcript, outbox])
+  const unsent = useMemo(
+    () =>
+      outbox.flatMap(([id, { outgoing, since, failure }]) =>
+        outgoing ? [{ id, since, failure, images: outgoing.images.length }] : []
+      ),
+    [outbox]
+  )
+  const stalled = useMemo(() => new Set(stalledIds(outbox)), [outbox])
 
   return {
     transcript: shown,
@@ -1866,7 +2150,7 @@ export function usePwCodeTranscript({
     onEvent,
     sendMessage,
     deliver,
-    delivering: box.delivering,
+    delivering,
     stopResending,
     sendNowQueue: box.sendNowQueue,
     resolveApproval,
@@ -1875,6 +2159,11 @@ export function usePwCodeTranscript({
     canRemoveQueued,
     removeQueued,
     takeBackPending,
+    unsent,
+    stalled,
+    retryUnsent,
+    handBackUnsent,
+    handBackStalled,
     restorePrompt,
     handedBack: handedBack.count,
     handedBackShown: handedBack.shown,

@@ -639,8 +639,13 @@ export {
   type PwCodeSteerResult,
   type PwCodeTakenBack,
   type PwCodeWithdrawResult,
+  type PwCodeUnsentMessage,
   usePwCodeTranscript,
 } from './useTranscript'
+export type {
+  PwCodeUnsentStatus,
+  PwCodeUploadActivity,
+} from './useUnsentMessages'
 export {
   type PwCodeConversation,
   type PwCodeConversationState,
@@ -756,6 +761,7 @@ export {
   type PwCodeImageType,
   type PwCodeImageUploads,
   type PwCodeMessageImages,
+  type PwCodeOutgoingImages,
   type PwCodeSavedImage,
   type PwCodeTakenImages,
   useComposerImages,

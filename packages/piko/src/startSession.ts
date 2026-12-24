@@ -37,6 +37,7 @@ import {
   type RecentDirectory,
   recentDirectories,
 } from './session'
+import { composerAttachments } from './transcript'
 import {
   type PwCodeComposerImage,
   type PwCodeImagesSaving,
@@ -600,14 +601,7 @@ export function startProgressWord(
 export function startProgressMessage(
   progress: Pick<PwCodeStartProgress, 'text' | 'images'>
 ): ChatMessage {
-  const attachments = progress.images.map(image => ({
-    id: image.key,
-    previewUrl: image.previewUrl,
-    filename: '',
-    contentType: image.mime,
-    size: 0,
-    uploadedAt: '',
-  }))
+  const attachments = composerAttachments(progress.images)
   return {
     id: 'start',
     role: 'user',

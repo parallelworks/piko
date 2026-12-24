@@ -61,6 +61,7 @@ export function useSendNow({
   transcript,
   queue,
   delivering,
+  stalled,
   sendTyped,
   onRefusal,
 }: {
@@ -72,6 +73,9 @@ export function useSendNow({
   queue: ReturnType<typeof createSendNowQueue>
   /** The message being sent, which the request must not overtake. */
   delivering: RefObject<Promise<unknown> | null>
+  /** Messages going nowhere until something is done about one whose images
+   *  failed, which no request can hurry. */
+  stalled: ReadonlySet<string>
   sendTyped: (
     text: string,
     pastes?: MessagePaste[],
@@ -86,10 +90,12 @@ export function useSendNow({
   )
   useEffect(() => queue.subscribeRefusal(onRefusal), [queue, onRefusal])
   const begin = useCallback(() => {
-    const ids = new Set(transcript?.steered.map(m => m.id))
+    const ids = new Set(
+      transcript?.steered.map(m => m.id).filter(id => !stalled.has(id))
+    )
     const batch = { ids, requested: false }
     return queue.update(null, batch) ? batch : null
-  }, [transcript, queue])
+  }, [stalled, transcript, queue])
   useEffect(() => {
     if (
       pending?.requested &&
@@ -138,7 +144,12 @@ export function useSendNow({
       pastes?: MessagePaste[],
       options?: { now?: boolean }
     ): Promise<boolean> => {
-      if (!options?.now || !running || !canSteerText(typed)) {
+      if (
+        !options?.now ||
+        !running ||
+        !canSteerText(typed) ||
+        stalled.size > 0
+      ) {
         return (await sendTyped(typed, pastes)) !== false
       }
       const batch = begin()
@@ -157,10 +168,10 @@ export function useSendNow({
         queue.update(batch, null)
       }
     },
-    [begin, queue, request, running, sendTyped]
+    [begin, queue, request, running, sendTyped, stalled]
   )
   const sendNow: PwCodeSendNow = {
-    available: working && !!transcript && transcript.steered.length > 0,
+    available: working && !!transcript?.steered.some(m => !stalled.has(m.id)),
     sending: pending !== null,
     pendingIds: pending?.ids,
     send: sendQueued,

@@ -34,10 +34,12 @@ import { pasteRefs } from './sessionsApi'
 import type { PwCodeImageRef, PwCodeSubagentUsage } from './types'
 import {
   type PwCodeMessageImages,
-  takeMessageImages,
   useTakeBackImages,
+  withImagePlaceholders,
 } from './useComposerImages'
 import { type OnQueued, useSendNow } from './useSendNow'
+import type { PwCodeReturnReason } from './returnedMessages'
+import { returnReason, useUnsentMessages } from './useUnsentMessages'
 import { composerState } from './wording'
 
 // What a running subagent is sent goes into its next step: none of it waits for a reply.
@@ -64,6 +66,7 @@ export function usePwCodeSubagent({
   images,
   onSent,
   replyApart,
+  showsUnsent = false,
 }: {
   api: PwCodeApi
   machine: string
@@ -104,6 +107,8 @@ export function usePwCodeSubagent({
    *  reply says reach `streamingStore` alone, and `streaming` and `all` keep
    *  the reply as the last frame that changed more. */
   replyApart?: boolean | undefined
+  /** As `usePwCodeComposer` takes it. */
+  showsUnsent?: boolean | undefined
 }) {
   const t = usePwCodeTranslations('agents')
   const typeLabel = useAgentTypeLabel()
@@ -195,6 +200,15 @@ export function usePwCodeSubagent({
     [refresh]
   )
   const words = useTranscriptWords()
+  const session = useMemo(
+    () => api.sessionHistory(machine, sessionId),
+    [api, machine, sessionId]
+  )
+  const onReturned = useCallback(
+    (reason: PwCodeReturnReason) =>
+      setNotice(returnReason(reason, describeError, t)),
+    [describeError, t]
+  )
   const imageUrl = useCallback(
     (ref: string) => sessionImageUrl(machine, sessionId, ref),
     [machine, sessionId]
@@ -212,11 +226,19 @@ export function usePwCodeSubagent({
     canRemoveQueued,
     removeQueued: removeFromTranscript,
     takeBackPending,
+    unsent,
+    stalled,
+    retryUnsent,
+    handBackUnsent,
+    handBackStalled,
+    latest,
     handedBack,
     handedBackShown,
     dropShownHandedBack,
   } = usePwCodeTranscript({
     subagent: subId,
+    session,
+    onReturned,
     detail,
     send: postMessage,
     steer: postDirection,
@@ -259,7 +281,7 @@ export function usePwCodeSubagent({
   )
 
   // A message a failed turn left drawn keeps its images until the composer places it.
-  const takenBack = useTakeBackImages(images?.restore)
+  const takenBack = useTakeBackImages(images)
   const backWithImages = takenBack.back
   const takeBack = useCallback(async () => {
     const { taken, refusal } = await takeBackPending()
@@ -269,6 +291,15 @@ export function usePwCodeSubagent({
     return backWithImages(taken)
   }, [backWithImages, takeBackPending])
 
+  const messages = transcriptMessages(transcript)
+  const { statuses: unsentStatuses, uploading } = useUnsentMessages({
+    unsent,
+    queued: messages.queued,
+    showsUnsent,
+    handBack: handBackStalled,
+    describeError,
+    warn: setNotice,
+  })
   const running = transcript
     ? turnRunning(transcript)
     : known?.status === 'running'
@@ -287,7 +318,8 @@ export function usePwCodeSubagent({
     },
     [describeError]
   )
-  const takeImages = images?.take
+  const sendImages = images?.send
+  const putBackImages = images?.putBack
   const sendTyped = useCallback(
     async (
       typed: string,
@@ -304,30 +336,26 @@ export function usePwCodeSubagent({
         setNotice(t('switcher.commandsOnMain'))
         return false
       }
-      const {
-        text,
-        images: refs,
-        previews,
-        settle,
-      } = await takeMessageImages(typed, takeImages)
-      const refusal = await deliver(text, {
-        onQueued,
-        pastes: sent,
-        images: refs,
-        previews,
-      })
+      const outgoing = sendImages?.()
+      const refusal = await deliver(
+        withImagePlaceholders(typed, outgoing?.images ?? []),
+        { onQueued, pastes: sent, outgoing }
+      )
       if (refusal === 'withdrawn') {
-        settle(true)
         return 'withdrawn'
       }
-      settle(!refusal)
       setNotice(refusal?.text ?? null)
-      if (!refusal) {
+      if (refusal) {
+        if (outgoing) {
+          putBackImages?.(outgoing)
+        }
+      } else {
+        outgoing?.release()
         onSent()
       }
       return !refusal
     },
-    [deliver, loadPalette, onSent, t, takeImages]
+    [deliver, loadPalette, onSent, putBackImages, sendImages, t]
   )
   const { sendNow, send } = useSendNow({
     post: postNow,
@@ -336,19 +364,39 @@ export function usePwCodeSubagent({
     transcript,
     queue: sendNowQueue,
     delivering,
+    stalled,
     sendTyped,
     onRefusal: setSendNowRefusal,
   })
 
   const [stopping, setStopping] = useState(false)
   const stop = useCallback(async () => {
+    const tookBack = handBackUnsent()
+    if (
+      (tookBack || uploading) &&
+      !delivering.current &&
+      !turnRunning(latest())
+    ) {
+      return
+    }
     setStopping(true)
     stopResending()
     await delivering.current
     const refusal = await api.stopSubagent(machine, sessionId, subId)
     setStopping(false)
     setNotice(refusal ? describeError(refusal) : null)
-  }, [api, delivering, describeError, machine, sessionId, stopResending, subId])
+  }, [
+    api,
+    delivering,
+    describeError,
+    handBackUnsent,
+    latest,
+    machine,
+    sessionId,
+    stopResending,
+    subId,
+    uploading,
+  ])
 
   const answerApproval = useCallback(
     async (approvalId: string, answer: ApprovalAnswerValue) => {
@@ -394,7 +442,6 @@ export function usePwCodeSubagent({
           locked: false,
         }
 
-  const messages = transcriptMessages(transcript)
   const model = data?.model ?? ''
 
   return {
@@ -426,7 +473,9 @@ export function usePwCodeSubagent({
     removeQueued,
     /** The composer's `recall`: ↑ in it, or Edit under the queue, takes back what waits. */
     recall: {
-      available: canTakeBack(handedBack, messages.queued, canRemoveQueued),
+      available:
+        unsent.length > 0 ||
+        canTakeBack(handedBack, messages.queued, canRemoveQueued),
       take: takeBack,
       placed: takenBack.placed,
     },
@@ -456,8 +505,16 @@ export function usePwCodeSubagent({
           transcript ?? { turnStartedAt: known?.startedAt ?? null },
           usage
         )
-      : null,
-    turn: { running: working, stop, stopping },
+      : uploading &&
+        workingActivity(
+          { turnStartedAt: uploading.startedAt },
+          null,
+          uploading.word
+        ),
+    turn: { running: working || !!uploading, stop, stopping },
+    /** What the messages that have not gone say under them, by id. */
+    unsent: unsentStatuses,
+    retryUnsent,
     /** The offer to have its running work read what was steered into it at once. */
     sendNow,
     answerApproval,

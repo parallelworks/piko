@@ -68,6 +68,62 @@ describe('usePwCodeTranscript', () => {
     expect(users).toHaveLength(1)
   })
 
+  it('keeps the row it was sent in once the echo, then a read, names the message', async () => {
+    const hook = renderHook(
+      (props: { detail: PwCodeSessionDetail }) =>
+        usePwCodeTranscript({
+          ...props,
+          send: async () => ({ turnId: 't1' }),
+          onEffect: () => {},
+        }),
+      { initialProps: { detail: idle } }
+    )
+    const shown = () => hook.result.current.transcript?.messages[0]
+    await act(async () => {
+      await hook.result.current.sendMessage('hello')
+    })
+    const row = shown()?.id
+    act(() =>
+      hook.result.current.onEvent({
+        seq: 1,
+        type: 'user_message',
+        content: 'hello',
+        turnId: 't1',
+        messageId: 'msg_1',
+      })
+    )
+    expect(shown()).toMatchObject({ id: 'u:msg_1', rowId: row })
+    hook.rerender({
+      detail: {
+        status: 'idle',
+        history: [{ kind: 'user', text: 'hello', messageId: 'msg_1' }],
+        lastSeq: 1,
+      },
+    })
+    expect(shown()).toMatchObject({ id: 'u:msg_1', rowId: row })
+  })
+
+  it('times the turn from the send, through the frames that say it started', async () => {
+    const { hook } = setup(async () => ({ turnId: 't1' }))
+    const began = () => hook.result.current.transcript?.turnStartedAt
+    await act(async () => {
+      await hook.result.current.sendMessage('hello')
+    })
+    const sent = began()
+    expect(sent).toEqual(expect.any(String))
+    await new Promise(resolve => setTimeout(resolve, 5))
+    act(() => {
+      hook.result.current.onEvent({
+        seq: 1,
+        type: 'user_message',
+        content: 'hello',
+        turnId: 't1',
+      })
+      hook.result.current.onEvent({ seq: 2, type: 'turn_start', turnId: 't1' })
+    })
+    expect(began()).toBe(sent)
+  })
+
   it('drops a refused message and returns the refusal', async () => {
     const { hook } = setup(async () => ({ error: 'machine said no' }))
     let refusal: string | null = null
