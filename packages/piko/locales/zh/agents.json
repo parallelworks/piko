@@ -691,7 +691,7 @@
     "account": "{provider} · {name}",
     "chip": "{account}：{usage}",
     "providers": "我的 AI 提供商",
-    "sharedProviders": "您组织的 AI 提供商",
+    "sharedProviders": "你组织的 AI 提供商",
     "onHost": "{host} 上的 {provider}",
     "limits": "用量限制"
   },

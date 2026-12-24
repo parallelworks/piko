@@ -492,6 +492,30 @@ describe('useAiAccountChip', () => {
     })
   })
 
+  it("shows a connection the organization shares, with the usage the organization's route reports", async () => {
+    const fake = fakeApi(call => {
+      if (call.path !== usageOf('glm')) {
+        throw new Error(`unexpected ${call.method} ${call.path}`)
+      }
+      return { body: codexUsage }
+    })
+    const api = createPwCodeApi(fake.client)
+    const { result } = renderHook(
+      () =>
+        useAiAccountChip(api, {
+          machine,
+          model: glm.model,
+          account: undefined,
+          connections: [codex, { ...glm, selected: true }],
+          organization: 'lab',
+          claudeReady: true,
+        }),
+      { wrapper: wrapperIn() }
+    )
+    await waitFor(() => expect(result.current?.reading).toBe('87.5%'))
+    expect(result.current?.name).toBe('glm')
+  })
+
   it("shows a Claude Code account's usage from the machine's accounts, not the session's", async () => {
     const { api, calls } = platform()
     const { result } = renderHook(
@@ -616,7 +640,14 @@ function renderPanel(props: PanelProps, machineApi = platform()) {
           onMovedOthers,
           onMoveError,
         },
-        { connections, model, disabled: false, switchAccount, remember }
+        {
+          connections,
+          model,
+          allocation: 'research',
+          disabled: false,
+          switchAccount,
+          remember,
+        }
       ),
     { wrapper: wrapperIn(), initialProps: props }
   )
@@ -809,6 +840,10 @@ describe('useAiAccountsPanel', () => {
     )
     act(() => panel.result.current.choose(panel.result.current.choices[0]!))
     expect(panel.switchAccount).toHaveBeenCalledExactlyOnceWith(glm.model)
+    expect(panel.remember).toHaveBeenCalledExactlyOnceWith(
+      glm.model,
+      'research'
+    )
     await waitFor(() =>
       expect(panel.onMovedOthers).toHaveBeenCalledExactlyOnceWith(
         'No other session moved to glm',
@@ -912,6 +947,7 @@ describe('useAiAccountsPanel', () => {
           {
             connections: [codex],
             model: codex.model,
+            allocation: undefined,
             disabled: false,
             switchAccount: vi.fn(),
             remember: vi.fn(),

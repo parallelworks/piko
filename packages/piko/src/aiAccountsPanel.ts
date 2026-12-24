@@ -18,12 +18,14 @@ export type PwCodeAiAccountChoice =
 export interface PwCodeAiAccountSelection {
   connections: readonly AiConnection[]
   model: string | null | undefined
+  /** The allocation in use, remembered with a connection that bills one. */
+  allocation: string | null | undefined
   /** The model can't change now, such as while settings save. */
   disabled: boolean
   /** Switches the model, and the Claude Code account with it, at once. */
   switchAccount: (model: string, claudeAccount?: string) => void
   /** Remembers a model picked, as the model picker does. */
-  remember: (model: string, allocation: null) => void
+  remember: (model: string, allocation: string | null | undefined) => void
 }
 
 export interface PwCodeAiAccountsPanel {
@@ -150,6 +152,7 @@ export function useAiAccountsPanel(
   {
     connections,
     model,
+    allocation,
     disabled,
     switchAccount,
     remember,
@@ -215,7 +218,7 @@ export function useAiAccountsPanel(
     const { selected, model: next, displayName } = choice.connection
     if (!selected) {
       switchAccount(next)
-      remember(next, null)
+      remember(next, billsAllocation(next) ? allocation : null)
       // Sessions on a subscription don't start billing an allocation because this one does.
       accounts.takeOthers(displayName, from =>
         billsAllocation(next) ? Promise.resolve([]) : moveToModel(from, next)
