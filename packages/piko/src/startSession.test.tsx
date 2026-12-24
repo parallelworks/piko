@@ -469,6 +469,47 @@ describe('useStartLocation', () => {
     expect(result.current.directory).toBe('/home/carol/new')
   })
 
+  describe('opening on an earlier start', () => {
+    const draft = {
+      machine: 'm2',
+      directory: '/srv/other',
+      addDirs: ['/shared'],
+    }
+    const box = { ...m2, directories: true }
+    const renderDraft = (machines: Machine[]) =>
+      renderHook(
+        ({ machines }: { machines: Machine[] }) =>
+          useStartLocation(
+            machines,
+            sessions,
+            { saved: 'm1', remember: () => {} },
+            draft
+          ),
+        { initialProps: { machines } }
+      )
+
+    it.each([
+      ['with the machines listed', [m1, box]],
+      ['before the machines are listed', []],
+    ])('starts where it did %s', (_case, first) => {
+      const { result, rerender } = renderDraft(first)
+      rerender({ machines: [m1, box] })
+      expect(result.current.machine?.id).toBe('m2')
+      expect(result.current.directory).toBe('/srv/other')
+      expect(result.current.addDirs).toEqual(['/shared'])
+      act(() => result.current.pickMachine('m1'))
+      expect(result.current.directory).toBe('/home/carol/core')
+      expect(result.current.addDirs).toEqual([])
+    })
+
+    it('drops its directories where its machine no longer answers', () => {
+      const { result } = renderDraft([m1, { ...box, status: 'unreachable' }])
+      expect(result.current.machine?.id).toBe('m1')
+      expect(result.current.directory).toBe('/home/carol/core')
+      expect(result.current.addDirs).toEqual([])
+    })
+  })
+
   it('drops the directory when the machine changes without a pick', () => {
     const { result, rerender } = renderLocation([m1, m2])
     act(() => result.current.pickMachine('m2'))
@@ -523,6 +564,19 @@ describe('useStartPermissionMode', () => {
     expect(saved.kept.saved).toBe('read-only')
     act(() => result.current.pick('auto'))
     expect(saved.kept.saved).toBe('auto')
+  })
+
+  it('opens on the mode of an earlier start, within what the machine allows', () => {
+    const { result, rerender } = renderHook(
+      ({ on }: { on: Machine }) =>
+        useStartPermissionMode(preference('auto'), on, {
+          mode: 'bypass-permissions',
+        }),
+      { initialProps: { on: open } }
+    )
+    expect(result.current.mode).toBe('bypass-permissions')
+    rerender({ on: machine() })
+    expect(result.current.mode).toBe('accept-edits')
   })
 
   it("bounds the picker by the machine's ceiling and the modes its piko takes", () => {
@@ -1077,7 +1131,19 @@ describe('useStartSession', () => {
       'm1',
       'new-id',
       expect.objectContaining({ id: 'new-id', history: [first] }),
-      { turnId: 't1', text: 'run the tests' }
+      {
+        turnId: 't1',
+        text: 'run the tests',
+        start: {
+          prompt: 'run the tests',
+          machine: 'm1',
+          directory: '/home/carol/core',
+          addDirs: [],
+          mode: 'accept-edits',
+          group: undefined,
+          images: [],
+        },
+      }
     )
     expect(onStarted).toHaveBeenCalledWith('m1', 'new-id')
     // Kept, so the screen never shows its composer again on the way to the session.
@@ -1160,6 +1226,39 @@ describe('useStartSession', () => {
     await waitFor(() => expect(result.current.heldFailed).toBe(true))
     expect(posts()).toEqual([])
   })
+
+  it.each([false, true])(
+    'gives back the prompt of the start it opens on, once (StrictMode: %s)',
+    reactStrictMode => {
+      const draft = {
+        prompt: '/plan the tests',
+        machine: 'm1',
+        directory: '/home/carol/core',
+        addDirs: [],
+        mode: 'auto' as const,
+        images: [],
+      }
+      const open = () => renderStart({ draft }, undefined, { reactStrictMode })
+      const { result, api, posts, unmount } = open()
+      api.holdStartDraft(draft)
+      const held = () => renderHook(() => api.useStartDraft()).result.current
+      expect(held()).toBe(draft)
+      expect(held()).toBe(draft)
+      expect(result.current.heldFailed).toBe(true)
+      expect(result.current.held).toBeNull()
+      expect(result.current.ready).toBe(true)
+      let taken: string | null = null
+      act(() => {
+        taken = result.current.takeHeld()
+      })
+      expect(taken).toBe('/plan the tests')
+      expect(result.current.heldFailed).toBe(false)
+      expect(held()).toBeUndefined()
+      expect(posts()).toEqual([])
+      unmount()
+      expect(open().result.current.heldFailed).toBe(false)
+    }
+  )
 
   it('takes a held prompt back before it is sent', async () => {
     const { result, rerender, posts } = renderStart({
@@ -1268,7 +1367,9 @@ describe('useStartSession', () => {
   it('sends and seeds the full first prompt the host makes of what was typed', async () => {
     const text = 'apply it\n\nthe chat so far'
     const { result, posts, api, onStarted } = renderStart(
-      { firstPrompt: typed => `${typed}\n\nthe chat so far` },
+      {
+        firstPrompt: typed => `${typed}\n\nthe chat so far`,
+      },
       call =>
         call.path === created
           ? { body: { id: 'new-id', turnId: 't1', history: [] } }
@@ -1285,7 +1386,7 @@ describe('useStartSession', () => {
       expect.objectContaining({
         history: [{ kind: 'user', text, turnId: 't1' }],
       }),
-      { turnId: 't1', text }
+      { turnId: 't1', text, start: undefined }
     )
     expect(seed).toHaveBeenCalledBefore(onStarted)
   })
@@ -1890,6 +1991,10 @@ describe('useStartSession', () => {
           text: 'look [Image #1]',
           images: [ref(1)],
           previews: [saved(1).preview],
+          start: expect.objectContaining({
+            prompt: 'look',
+            images: [{ placeholder: '[Image #1]', preview: saved(1).preview }],
+          }),
         }
       )
     })

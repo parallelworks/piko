@@ -8,6 +8,7 @@ import type { Schemas } from '../src/apiClient'
 import { createPwCodeApi } from '../src/createPwCodeApi'
 import { isSession } from '../src/session'
 import type { PwCodeImageRef } from '../src/types'
+import type { PwCodeStartAgain } from '../src/unreadStart'
 import type { OnBranched } from '../src/useBranch'
 import { usePwCodeComposer } from '../src/useComposer'
 import {
@@ -197,7 +198,8 @@ function useHostSession(
   numbering?: { current: number },
   replyApart?: boolean,
   onBranched?: OnBranched,
-  showsUnsent?: boolean
+  showsUnsent?: boolean,
+  startAgain?: PwCodeStartAgain
 ) {
   const { notify, onCleared, onArchived, onMoved } = callbacks
   const sessions = api.useSessions()
@@ -249,6 +251,7 @@ function useHostSession(
     onArchived,
     onBranched,
     showsUnsent,
+    startAgain,
   })
   return { conversation, composer, images, feed }
 }
@@ -262,6 +265,7 @@ export function openSession(
     replyApart?: boolean
     onBranched?: OnBranched
     showsUnsent?: boolean
+    startAgain?: PwCodeStartAgain | undefined
   } = {}
 ) {
   FakeSocket.all = []
@@ -277,7 +281,8 @@ export function openSession(
         undefined,
         options.replyApart,
         options.onBranched,
-        options.showsUnsent
+        options.showsUnsent,
+        options.startAgain
       )
       options.onRender?.(view)
       return view

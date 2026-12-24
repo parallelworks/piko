@@ -32,6 +32,7 @@ import { isSession } from './session'
 import { approvalAnswerBody } from './transcript'
 import type { PwCodeSessions } from './sessionsListing'
 import { createTranscriptReads } from './transcriptRead'
+import type { PwCodeStartDraft } from './unreadStart'
 import type { PwCodeOpeningPrompt, PwCodeTakenBack } from './useTranscript'
 
 type Session = Schemas['AgentSession']
@@ -44,6 +45,7 @@ const CLOSED_PULL_REQUESTS_REFRESH_MS = 60 * 60_000
 const SUBAGENTS_REFRESH_MS = 1000
 /** How long a session's next view has to take what was left for it, such as when its page opens. */
 export const HELD_FOR_NEXT_VIEW_MS = 60_000
+const START_SCREEN = 'start'
 
 function holdForNextView<T>(held: Map<string, T>, key: string, value: T) {
   held.set(key, value)
@@ -500,6 +502,26 @@ export function sessionsApi(
     const draft = branchDrafts.get(id)
     branchDrafts.delete(id)
     return draft
+  }
+
+  const startDrafts = new Map<typeof START_SCREEN, PwCodeStartDraft>()
+
+  /** Holds what a session was started with until the start screen shows again. */
+  function holdStartDraft(draft: PwCodeStartDraft): void {
+    holdForNextView(startDrafts, START_SCREEN, draft)
+  }
+
+  /** What the start screen opens on: a start whose session was left before the
+   *  model read its prompt. The same for as long as the screen is open. */
+  function useStartDraft(): PwCodeStartDraft | undefined {
+    return useState(() => startDrafts.get(START_SCREEN))[0]
+  }
+
+  /** Lets go of a draft once a composer has its prompt, so the next start screen opens as usual. */
+  function dropStartDraft(draft: PwCodeStartDraft): void {
+    if (startDrafts.get(START_SCREEN) === draft) {
+      startDrafts.delete(START_SCREEN)
+    }
   }
 
   /** By the name of the session's key, until a `useSessionDetail` takes it over. */
@@ -1544,6 +1566,9 @@ export function sessionsApi(
     seedSessionDetail,
     holdBranchDraft,
     takeBranchDraft,
+    holdStartDraft,
+    useStartDraft,
+    dropStartDraft,
     sessionHistory,
     usePullRequests,
     useSessionPullRequestStates,

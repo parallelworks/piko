@@ -24,6 +24,7 @@ import {
 } from './useComposerImages'
 import { useMounted } from './useMounted'
 import { type OnQueued, useSendNow } from './useSendNow'
+import { type PwCodeStartAgain, useUnreadStart } from './unreadStart'
 import { useUnsentMessages } from './useUnsentMessages'
 import { composerState, sessionLabel } from './wording'
 
@@ -155,6 +156,7 @@ export function usePwCodeComposer({
   onCleared,
   onArchived,
   onBranched,
+  startAgain,
   showsUnsent = false,
 }: {
   api: PwCodeApi
@@ -180,6 +182,10 @@ export function usePwCodeComposer({
   /** Leaves the session `/archive` archived, while this screen is still open. */
   onArchived: () => void
   onBranched?: OnBranched | undefined
+  /** Goes back to the start screen when a stop gives back the first message
+   *  of a session started here before the model read it, which leaves the
+   *  session empty. Without it, the message goes back to this composer. */
+  startAgain?: PwCodeStartAgain | undefined
   /** The host draws `unsent` under its messages, with a way to retry one that
    *  failed; without it, that message goes back to the composer. */
   showsUnsent?: boolean | undefined
@@ -203,7 +209,6 @@ export function usePwCodeComposer({
     queued,
     canRemoveQueued,
     takeBackPending,
-    handedBack,
     handedBackShown,
     dropShownHandedBack,
     unsent,
@@ -229,6 +234,7 @@ export function usePwCodeComposer({
   >([])
   // Commands sent that have not answered yet, shown or not.
   const commandsInFlight = useRef(0)
+  const submitting = useRef(0)
   // Shows each command waiting on the feed to say it started, by its request id.
   const awaitingStart = useRef(new Map<string, () => void>())
   useEffect(
@@ -539,26 +545,31 @@ export function usePwCodeComposer({
       pastes?: MessagePaste[],
       options?: { now?: boolean }
     ): Promise<boolean> => {
-      if (branchLatest && isBranch?.(typed)) {
-        if (typed.trim() !== '/branch') {
-          warn(t('detail.branchUsage'))
-          return false
+      submitting.current += 1
+      try {
+        if (branchLatest && isBranch?.(typed)) {
+          if (typed.trim() !== '/branch') {
+            warn(t('detail.branchUsage'))
+            return false
+          }
+          return await branchLatest()
         }
-        return branchLatest()
+        if (archived) {
+          // As in the terminal, /archive leaves an archived session as it is.
+          if (slashAction(typed, palette ?? {}).kind === 'archive') {
+            onArchived()
+            return true
+          }
+          const refusal = await restoreArchived()
+          if (refusal) {
+            showError(refusal)
+            return false
+          }
+        }
+        return await sendMessage(typed, pastes, options)
+      } finally {
+        submitting.current -= 1
       }
-      if (archived) {
-        // As in the terminal, /archive leaves an archived session as it is.
-        if (slashAction(typed, palette ?? {}).kind === 'archive') {
-          onArchived()
-          return true
-        }
-        const refusal = await restoreArchived()
-        if (refusal) {
-          showError(refusal)
-          return false
-        }
-      }
-      return sendMessage(typed, pastes, options)
     },
     [
       archived,
@@ -575,6 +586,7 @@ export function usePwCodeComposer({
   )
 
   const [stopping, setStopping] = useState(false)
+  const [stopAsked, setStopAsked] = useState(false)
   const stop = useCallback(async () => {
     if (!session) {
       return
@@ -588,11 +600,13 @@ export function usePwCodeComposer({
       return
     }
     setStopping(true)
+    setStopAsked(true)
     stopResending()
     await delivering.current
     const refusal = await stopSession(session)
     setStopping(false)
     if (refusal) {
+      setStopAsked(false)
       showError(refusal)
     }
   }, [
@@ -606,6 +620,22 @@ export function usePwCodeComposer({
     stopSession,
     uploading,
   ])
+
+  const unstarted = useUnreadStart({
+    api,
+    machine,
+    sessionId,
+    conversation,
+    stopAsked,
+    // A pw that branches from a message lists what waits in a session too.
+    listsPending: !!machineInfo?.branchMessages,
+    startAgain: startAgain && {
+      show: startAgain.show,
+      // The box empties as a message is submitted, before a command in it resolves to what is sent.
+      drafting: () => submitting.current > 0 || startAgain.drafting(),
+    },
+  })
+  const handedBack = unstarted ? 0 : conversation.handedBack
 
   const takenBack = useTakeBackImages(images)
   const backWithImages = takenBack.back

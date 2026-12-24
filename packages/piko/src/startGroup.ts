@@ -2,6 +2,7 @@ import { useState } from 'react'
 import type { PwCodeMachine } from './machine'
 import { usePwCodeTranslations } from './messages'
 import type { SessionGroup } from './sessionGroups'
+import type { PwCodeStartDraft } from './unreadStart'
 
 /** The group a new session starts in, and the reader's groups to pick from. */
 export interface PwCodeStartGroup {
@@ -16,10 +17,11 @@ export interface PwCodeStartGroup {
 /** The group a new session starts in, picked from the reader's `groups`. */
 export function useStartGroup(
   groups: SessionGroup[],
-  machine: Pick<PwCodeMachine, 'name' | 'sessionGroups'> | undefined
+  machine: Pick<PwCodeMachine, 'name' | 'sessionGroups'> | undefined,
+  draft?: Pick<PwCodeStartDraft, 'group'>
 ): PwCodeStartGroup {
   const t = usePwCodeTranslations('agents')
-  const [picked, setPicked] = useState<string | null>(null)
+  const [picked, setPicked] = useState<string | null>(draft?.group ?? null)
   const blocked =
     machine && !machine.sessionGroups
       ? t('sidebar.groupsNeedUpdate', { machine: machine.name })

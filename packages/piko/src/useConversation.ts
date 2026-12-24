@@ -548,6 +548,7 @@ export function usePwCodeConversation({
     restorePrompt,
     handedBack,
     handedBackShown,
+    unreadOpening,
     dropShownHandedBack,
     cursor,
     latest,
@@ -842,6 +843,8 @@ export function usePwCodeConversation({
     handedBack,
     /** A message waiting to come back is one a failed turn left drawn where it was sent. */
     handedBackShown,
+    /** The session's first message, while it is all that waits to come back. */
+    unreadOpening,
     /** Lets go of what failed turns gave back, which stays in the transcript. */
     dropShownHandedBack,
     /** Whether a queued message goes into the running turn's next step or waits for its reply. */
