@@ -1,6 +1,6 @@
 {
   "name": "@parallelworks/piko",
-  "version": "0.16.0",
+  "version": "0.16.1",
   "description": "Shared client logic for piko sessions on Parallel Works ACTIVATE: the session wire types, the transcript a session's history and event stream reduce to, and the words a session is shown in",
   "license": "Apache-2.0",
   "author": "Parallel Works <support@parallelworks.com>",

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.16.1](https://github.com/parallelworks/piko/compare/v0.16.0...v0.16.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* the web's command menu stays on "Loading commands…" while a message loads its session ([#183](https://github.com/parallelworks/piko/issues/183)) ([f8fdcea](https://github.com/parallelworks/piko/commit/f8fdcea936b9ca1056831fecd43ea84a13296034))
+
 ## [0.16.0](https://github.com/parallelworks/piko/compare/v0.15.0...v0.16.0) (2026-12-24)
 
 
