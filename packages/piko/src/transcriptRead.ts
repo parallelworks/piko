@@ -5,6 +5,17 @@ type SessionDetail = Schemas['AgentSessionDetail']
 type Transcript = Schemas['AgentTranscript']
 type HistoryItem = Schemas['HistoryItem']
 type HistorySearch = Schemas['AgentHistorySearch']
+type SubagentDetail = Schemas['SubagentDetail']
+
+/** The part of a session's or subagent's detail that says where its history begins. */
+type HistoryEnd = Pick<SessionDetail, 'historyStart' | 'historyPrefix'>
+
+/** A session's conversation, or one of its subagents'. */
+interface Conversation {
+  machine: string
+  id: string
+  subId?: string | undefined
+}
 
 /** About how many history items the end of a transcript holds. */
 const TAIL_ITEMS = 200
@@ -67,6 +78,33 @@ export async function readTailFirst(
   return text + decoder.decode()
 }
 
+/** Whether a machine refused a read because the history its reader holds was
+ *  rewritten since, as by a compaction. */
+function historyChanged(error: unknown): boolean {
+  return (error as { code?: unknown } | null)?.code === 'agents_history_changed'
+}
+
+/** The subagent as `read` has it, its history after what stands of the one
+ *  `held`: a read reaches back only to where that had settled, and the history
+ *  keeps the start it was opened with, so nothing drawn goes. */
+function continued(held: SubagentDetail, read: SubagentDetail): SubagentDetail {
+  const start = held.historyStart ?? 0
+  const from = (read.historyStart ?? 0) - start
+  const { historyStart: _start, earlier: _earlier, ...now } = read
+  return {
+    ...now,
+    ...(start > 0 ? { historyStart: start } : {}),
+    ...(held.earlier ? { earlier: held.earlier } : {}),
+    ...(held.historyPrefix !== undefined
+      ? { historyPrefix: held.historyPrefix }
+      : {}),
+    history: [
+      ...(held.history ?? []).slice(0, Math.max(0, from)),
+      ...(read.history ?? []).slice(Math.max(0, -from)),
+    ],
+  }
+}
+
 /** A page of a session's history, read before what was held of it. */
 export interface PwCodeHistoryPage {
   /** Where its items begin in the session's whole history. */
@@ -97,18 +135,16 @@ interface Held {
   prefix: string
   searches: Map<string, Promise<HistorySearch>>
   reading: Promise<PwCodeHistoryPage | null> | undefined
+  /** A subagent as last read, which its next read adds to, and which of the reads that was. */
+  subagent?: { detail: SubagentDetail; read: number }
 }
 
 /** A session's history read a page at a time, before the end its transcript was read with. */
 export interface PwCodeSessionHistory {
   /** The pages read above `detail`'s history, oldest first: none unless they meet it. */
-  pagesAbove: (
-    detail: Pick<SessionDetail, 'historyStart' | 'historyPrefix'>
-  ) => readonly PwCodeHistoryPage[]
+  pagesAbove: (detail: HistoryEnd) => readonly PwCodeHistoryPage[]
   /** Whether `detail` is the end what is held was read with, so a page read now goes in above it. */
-  holds: (
-    detail: Pick<SessionDetail, 'historyStart' | 'historyPrefix'>
-  ) => boolean
+  holds: (detail: HistoryEnd) => boolean
   /** Where what is held of the history begins; undefined for a session read whole,
    *  and while the end of one that was rewritten is read again. */
   start: () => number | undefined
@@ -154,7 +190,8 @@ export function createTranscriptReads(
     string,
     Set<(event: PwCodeHistoryEvent) => void>
   >()
-  const sessionKey = (machine: string, id: string) => `${machine}/${id}`
+  const keyOf = ({ machine, id, subId }: Conversation) =>
+    subId === undefined ? `${machine}/${id}` : `${machine}/${id}/${subId}`
   const emit = (key: string, event: PwCodeHistoryEvent) => {
     for (const listener of historyListeners.get(key) ?? []) {
       listener(event)
@@ -169,13 +206,13 @@ export function createTranscriptReads(
   }
 
   /** Holds the end a read answered with, keeping the pages above it when it starts where the end held did. */
-  const holdEnd = (key: string, tail: SessionDetail, prefix: string) => {
+  const holdEnd = (key: string, tail: HistoryEnd, prefix: string): Held => {
     const tailStart = tail.historyStart ?? 0
     const was = held.get(key)
     if (was?.tailStart === tailStart && was.tailPrefix === prefix) {
-      return
+      return was
     }
-    held.set(key, {
+    const end: Held = {
       tailStart,
       tailPrefix: prefix,
       pages: [],
@@ -183,8 +220,61 @@ export function createTranscriptReads(
       prefix,
       searches: new Map(),
       reading: undefined,
-    })
+    }
+    held.set(key, end)
+    return end
   }
+
+  /** Runs a read of the end of a history rewritten under what was held, if it
+   *  was, and says how it went. */
+  const rereading = async <T>(
+    key: string,
+    signal: AbortSignal | undefined,
+    read: () => Promise<T>
+  ): Promise<T> => {
+    // Only a read made after the rewrite says how reading its end again went.
+    const rewrite = rewritten.get(key)
+    try {
+      const detail = await read()
+      if (rewrite && rewritten.get(key) === rewrite) {
+        rewritten.delete(key)
+        emit(key, { type: 'reread' })
+      }
+      return detail
+    } catch (error) {
+      if (rewrite && rewritten.get(key) === rewrite && !signal?.aborted) {
+        rewrite.failed = error
+        emit(key, { type: 'reread' })
+      }
+      throw error
+    }
+  }
+
+  const getPage = (
+    { subId, ...path }: Conversation,
+    at: { before: number; prefix: string }
+  ) =>
+    subId === undefined
+      ? client.GET('/api/code/machines/{machine}/sessions/{id}/history', {
+          params: { path, query: { ...query, ...at } },
+        })
+      : client.GET(
+          '/api/code/machines/{machine}/sessions/{id}/subagents/{subId}/history',
+          { params: { path: { ...path, subId }, query: at } }
+        )
+
+  const getMatches = (
+    { subId, ...path }: Conversation,
+    asked: { q: string; before: number; prefix: string }
+  ) =>
+    subId === undefined
+      ? client.GET('/api/code/machines/{machine}/sessions/{id}/search', {
+          params: { path, query: asked },
+        })
+      : client.GET(
+          '/api/code/machines/{machine}/sessions/{id}/subagents/{subId}/search',
+          { params: { path: { ...path, subId }, query: asked } }
+        )
 
   const readWhole = async (
     machine: string,
@@ -208,20 +298,14 @@ export function createTranscriptReads(
   }
 
   const readPage = async (
-    machine: string,
-    id: string,
+    conversation: Conversation,
     key: string,
     from: Held
   ): Promise<PwCodeHistoryPage | null> => {
-    const { data, error, response } = await client.GET(
-      '/api/code/machines/{machine}/sessions/{id}/history',
-      {
-        params: {
-          path: { machine, id },
-          query: { ...query, before: from.start, prefix: from.prefix },
-        },
-      }
-    )
+    const { data, error, response } = await getPage(conversation, {
+      before: from.start,
+      prefix: from.prefix,
+    })
     if (error !== undefined) {
       if (response.status === 409) {
         forget(key, from)
@@ -245,8 +329,7 @@ export function createTranscriptReads(
   }
 
   const search = async (
-    machine: string,
-    id: string,
+    conversation: Conversation,
     key: string,
     from: Held,
     q: string,
@@ -255,15 +338,11 @@ export function createTranscriptReads(
     let found = from.searches.get(q)
     if (!found) {
       found = (async () => {
-        const { data, error, response } = await client.GET(
-          '/api/code/machines/{machine}/sessions/{id}/search',
-          {
-            params: {
-              path: { machine, id },
-              query: { q, before: from.start, prefix: from.prefix },
-            },
-          }
-        )
+        const { data, error, response } = await getMatches(conversation, {
+          q,
+          before: from.start,
+          prefix: from.prefix,
+        })
         if (error !== undefined) {
           if (response.status === 409) {
             forget(key, from)
@@ -288,6 +367,48 @@ export function createTranscriptReads(
   }
 
   const histories = new Map<string, PwCodeSessionHistory>()
+  let subagentReads = 0
+
+  const readSubagentEnd = async (
+    { machine, id, subId }: Conversation & { subId: string },
+    onto: SubagentDetail | undefined,
+    signal: AbortSignal | undefined
+  ): Promise<SubagentDetail> => {
+    const key = keyOf({ machine, id, subId })
+    const read = ++subagentReads
+    const { at, prefix } = onto?.settled ?? {}
+    const { data, error } = await client.GET(
+      '/api/code/machines/{machine}/sessions/{id}/subagents/{subId}',
+      {
+        params: {
+          path: { machine, id, subId },
+          query: {
+            older: 'omit',
+            tail: TAIL_ITEMS,
+            ...(at !== undefined && prefix !== undefined
+              ? { since: at, prefix }
+              : {}),
+          },
+        },
+        ...(signal ? { signal } : {}),
+      }
+    )
+    if (error !== undefined) {
+      throw error
+    }
+    if (data.historyPrefix === undefined) {
+      // A machine or platform that predates reading a subagent from its end sends it whole.
+      held.delete(key)
+      return data
+    }
+    const detail = onto ? continued(onto, data) : data
+    const from = detail.historyPrefix ?? data.historyPrefix
+    // One asked for before another that has landed says less than what is held.
+    if ((held.get(key)?.subagent?.read ?? 0) < read) {
+      holdEnd(key, detail, from).subagent = { detail, read }
+    }
+    return detail
+  }
 
   return {
     /** The session whole, as a host whose fetch does not stream reads it. */
@@ -313,9 +434,9 @@ export function createTranscriptReads(
         listeners.delete(listener)
       }
     },
-    /** Forgets what was read of the session's history, so it is read as if never read. */
-    forget(machine: string, id: string) {
-      const key = sessionKey(machine, id)
+    /** Forgets what was read of the session's history, or its subagent's, so it is read as if never read. */
+    forget(machine: string, id: string, subId?: string) {
+      const key = keyOf({ machine, id, subId })
       held.delete(key)
       rewritten.delete(key)
       histories.delete(key)
@@ -323,9 +444,10 @@ export function createTranscriptReads(
         historyListeners.delete(key)
       }
     },
-    /** The session's history as read from its end. */
-    history(machine: string, id: string): PwCodeSessionHistory {
-      const key = sessionKey(machine, id)
+    /** The session's history as read from its end, or its subagent's. */
+    history(machine: string, id: string, subId?: string): PwCodeSessionHistory {
+      const conversation = { machine, id, subId }
+      const key = keyOf(conversation)
       const known = histories.get(key)
       if (known) {
         return known
@@ -341,7 +463,7 @@ export function createTranscriptReads(
           }
           return Promise.resolve(null)
         }
-        from.reading ??= readPage(machine, id, key, from).finally(() => {
+        from.reading ??= readPage(conversation, key, from).finally(() => {
           from.reading = undefined
         })
         return from.reading
@@ -366,7 +488,7 @@ export function createTranscriptReads(
           if (!from || from.start === 0) {
             return false
           }
-          const found = await search(machine, id, key, from, q, signal)
+          const found = await search(conversation, key, from, q, signal)
           if (!found) {
             return false
           }
@@ -407,23 +529,44 @@ export function createTranscriptReads(
       name: string,
       signal: AbortSignal | undefined
     ): Promise<SessionDetail> {
-      const key = sessionKey(machine, id)
-      // Only a read made after the rewrite says how reading its end again went.
-      const rewrite = rewritten.get(key)
-      try {
-        const detail = await readEnd(machine, id, name, signal)
-        if (rewrite && rewritten.get(key) === rewrite) {
-          rewritten.delete(key)
-          emit(key, { type: 'reread' })
+      return rereading(keyOf({ machine, id }), signal, () =>
+        readEnd(machine, id, name, signal)
+      )
+    },
+    /** The subagent, from its end where its machine reads one so. Unless
+     *  `opening`, only what is recent is read, back to where what is held had
+     *  settled, and goes after it. Held no longer standing, as after a
+     *  compaction, it is opened anew, once for each read. */
+    async readSubagent(
+      machine: string,
+      id: string,
+      subId: string,
+      opening: boolean,
+      signal: AbortSignal | undefined
+    ): Promise<SubagentDetail> {
+      const conversation = { machine, id, subId }
+      const key = keyOf(conversation)
+      const was = opening ? undefined : held.get(key)
+      if (was?.subagent) {
+        try {
+          return await readSubagentEnd(
+            conversation,
+            was.subagent.detail,
+            signal
+          )
+        } catch (error) {
+          if (!historyChanged(error)) {
+            throw error
+          }
+          if (held.get(key) === was) {
+            held.delete(key)
+            rewritten.set(key, {})
+          }
         }
-        return detail
-      } catch (error) {
-        if (rewrite && rewritten.get(key) === rewrite && !signal?.aborted) {
-          rewrite.failed = error
-          emit(key, { type: 'reread' })
-        }
-        throw error
       }
+      return rereading(key, signal, () =>
+        readSubagentEnd(conversation, undefined, signal)
+      )
     },
   }
 
@@ -434,7 +577,7 @@ export function createTranscriptReads(
     signal: AbortSignal | undefined
   ): Promise<SessionDetail> {
     const aborts = signal ? { signal } : {}
-    const key = sessionKey(machine, id)
+    const key = keyOf({ machine, id })
     const since = held.get(key)?.tailStart
     const { data, error, response } = await client.GET(
       '/api/code/machines/{machine}/sessions/{id}/transcript',

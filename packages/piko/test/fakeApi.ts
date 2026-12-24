@@ -20,7 +20,9 @@ export interface Reply {
 const TRANSCRIPT =
   /^(\/api\/code\/machines\/[^/]+\/sessions\/[^/]+)\/transcript$/
 const PAGED =
-  /^(\/api\/code\/machines\/[^/]+\/sessions\/[^/]+)\/(history|search)$/
+  /^(\/api\/code\/machines\/[^/]+\/sessions\/[^/]+(?:\/subagents\/[^/]+)?)\/(history|search)$/
+const SUBAGENT =
+  /^\/api\/code\/machines\/[^/]+\/sessions\/[^/]+\/subagents\/[^/]+$/
 
 /** How a machine that reads history a page at a time answers: about `tail`
  *  items at the end, `page` at a time before them. Bump `epoch` to rewrite the
@@ -33,7 +35,7 @@ export interface PagedHistory {
   withoutPrompts?: boolean
 }
 
-type Item = { kind: string; text?: string }
+type Item = { kind: string; text?: string; callId?: string }
 
 // Where a page may start: every call before it has its result.
 function cleanStart(history: Item[], at: number): boolean {
@@ -60,6 +62,18 @@ function startFrom(history: Item[], from: number): number {
     at--
   }
   return at
+}
+
+// How far a history stands as it is: its last clean start, before any call with no result yet.
+function settledAt(history: Item[]): number {
+  const answered = new Set(
+    history.flatMap(item => (item.kind === 'tool_result' ? [item.callId] : []))
+  )
+  const waiting = history.findIndex(
+    item => item.kind === 'tool_call' && !answered.has(item.callId)
+  )
+  const last = startFrom(history, history.length - 1)
+  return waiting === -1 ? last : Math.min(last, waiting)
 }
 
 function pagedAnswer(
@@ -93,9 +107,45 @@ function pagedAnswer(
       },
     }
   }
+  const rewritten = { status: 409, body: { code: 'agents_history_changed' } }
+  if (route === 'subagent') {
+    const since =
+      query['since'] === undefined ? undefined : Number(query['since'])
+    if (
+      since !== undefined &&
+      (since > history.length || query['prefix'] !== prefix(since))
+    ) {
+      return rewritten
+    }
+    const settled = settledAt(history)
+    const s = Math.min(tailStart, settled, since ?? history.length)
+    const before = history.slice(0, s)
+    return {
+      status: 200,
+      body: {
+        ...session,
+        history: history.slice(s),
+        ...(s > 0
+          ? {
+              historyStart: s,
+              earlier: {
+                fromMain: before.some(item => 'fromMain' in item),
+                prompts: before.flatMap(item =>
+                  item.kind === 'user' && !('fromMain' in item)
+                    ? [item.text]
+                    : []
+                ),
+              },
+            }
+          : {}),
+        historyPrefix: prefix(s),
+        settled: { at: settled, prefix: prefix(settled) },
+      },
+    }
+  }
   const before = Number(query['before'])
   if (before > history.length || query['prefix'] !== prefix(before)) {
-    return { status: 409, body: { code: 'agents_history_changed' } }
+    return rewritten
   }
   if (route === 'history') {
     const start = startFrom(history, before - paged.page)
@@ -148,8 +198,9 @@ function tailFirst(session: unknown, items: number): unknown {
  *  for the session itself, as the platform splits the same transcript. */
 export function fakeApi(
   answer: (call: Call) => Reply | Promise<Reply> = () => ({}),
-  /** Set, a session's transcript asked for with older=omit is answered from
-   *  its end, and its pages and search are answered, as such a machine does. */
+  /** Set, a session's transcript or a subagent asked for with older=omit is
+   *  answered from its end, and its pages and search are answered, as such a
+   *  machine does. */
   paged?: PagedHistory
 ) {
   const calls: Call[] = []
@@ -171,10 +222,11 @@ export function fakeApi(
     calls.push(call)
     const headers = { 'Content-Type': 'application/json' }
     const [, pagedSession, pagedRoute] = PAGED.exec(call.path) ?? []
-    const endOnly =
-      call.query['older'] === 'omit'
-        ? TRANSCRIPT.exec(call.path)?.[1]
-        : undefined
+    const omits = call.query['older'] === 'omit'
+    const subagent = omits && SUBAGENT.test(call.path)
+    const endOnly = omits
+      ? (TRANSCRIPT.exec(call.path)?.[1] ?? (subagent ? call.path : undefined))
+      : undefined
     if (paged && (pagedSession || endOnly)) {
       const path = pagedSession ?? endOnly ?? ''
       const reply = await state.answer({ ...call, path })
@@ -186,7 +238,7 @@ export function fakeApi(
       }
       const { status, body } = pagedAnswer(
         paged,
-        pagedRoute ?? 'transcript',
+        pagedRoute ?? (subagent ? 'subagent' : 'transcript'),
         reply.body as { history?: Item[] | null },
         call.query
       )

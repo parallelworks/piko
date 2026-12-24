@@ -1338,6 +1338,11 @@ export function subagentSessionDetail(
         ? 'running'
         : 'idle',
     history: sub.history ?? [],
+    ...(sub.historyStart !== undefined && { historyStart: sub.historyStart }),
+    ...(sub.historyPrefix !== undefined && {
+      historyPrefix: sub.historyPrefix,
+    }),
+    ...(sub.earlier && { earlier: sub.earlier }),
     ...(sub.withdrawnNoteIds && { withdrawnNoteIds: sub.withdrawnNoteIds }),
     // They name the main conversation's reply, which this view doesn't draw.
     approvals: (sub.approvals ?? []).map(({ replyId: _main, ...own }) => own),

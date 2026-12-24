@@ -1973,7 +1973,7 @@ export interface paths {
          * Get a piko subagent's transcript
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
-         *     Returns one subagent's conversation, the approvals it is waiting on, and how its latest run stands. lastSeq is where the session's event feed stood at this read: the events after it, under the subagent's id, carry what the transcript does not hold yet. A turn sent to the subagent as a message streams there in full; a task the session delegated shows only as subagent_action events, so read this again to follow one.
+         *     Returns one subagent's conversation, the approvals it is waiting on, and how its latest run stands. lastSeq is where the session's event feed stood at this read: the events after it, under the subagent's id, carry what the transcript does not hold yet. A turn sent to the subagent as a message streams there in full; a task the session delegated shows only as subagent_action events, so read this again to follow one. With older=omit it returns the end of the conversation alone, and answers 409 with agents_history_changed when the history before since was rewritten: read it again without since.
          */
         get: operations["get-agent-session-subagent"];
         put?: never;
@@ -2198,6 +2198,50 @@ export interface paths {
          *     Moves the session back to the directory it launched in, keeping its worktree on the machine, or with remove, removing the worktree and its branch too. Opens the session first when the machine isn't running it. Refused, changing nothing, while the session is working, when it no longer works in the worktree named, when another session works there, or, for remove, when the session's permission mode can't edit files.
          */
         post: operations["leave-agent-session-worktree"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/code/machines/{machine}/sessions/{id}/subagents/{subId}/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a page of a piko subagent's history
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Returns the page of a subagent's history before where the history you hold begins, as get-agent-session-history does for the session. Answers 409 with agents_history_changed when the history before that was rewritten since.
+         */
+        get: operations["get-agent-session-subagent-history"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/code/machines/{machine}/sessions/{id}/subagents/{subId}/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search a piko subagent's history
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Returns which items of a subagent's whole history hold a text, as search-agent-session-history does for the session. Answers 409 with agents_history_changed when the history before where yours begins was rewritten since.
+         */
+        get: operations["search-agent-session-subagent-history"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2524,6 +2568,8 @@ export interface components {
             turns?: number;
         };
         AgentHistoryEarlier: {
+            /** @description In a subagent's history, a message before the tail is one the main session sent, so a reader names who sent each. */
+            fromMain?: boolean;
             /**
              * Format: int64
              * @description The highest N of an [Image #N] placeholder a user message before the tail names. Number a new image past it and past any the tail names, or it replaces that image on the machine.
@@ -4267,13 +4313,24 @@ export interface components {
             color?: string;
             current?: boolean;
             description?: string;
+            /** @description With older=omit, what the history before historyStart holds that a reader of its end shows. Absent when nothing comes before it. */
+            earlier?: components["schemas"]["AgentHistoryEarlier"];
             /** Format: date-time */
             endedAt?: string;
             history: components["schemas"]["HistoryItem"][] | null;
+            /** @description With older=omit, the name of the history before historyStart, which only a rewrite of it changes. Send it as prefix, with historyStart as before, to read the page before it or to search the history. Absent when the machine's pw predates reading a subagent a page at a time, which then sends history whole. */
+            historyPrefix?: string;
+            /**
+             * Format: int64
+             * @description With older=omit, where history begins in the subagent's whole history. Absent when history is the whole of it.
+             */
+            historyStart?: number;
             id: string;
             /** Format: int64 */
             lastSeq: number;
             model?: string;
+            /** @description With older=omit, how far the subagent's history stands as it is, short of a rewrite. Send it as since and prefix with the next read, and put what that answers with after what you hold before its historyStart. Absent where historyPrefix is. */
+            settled?: components["schemas"]["AgentHistoryMark"];
             /** Format: date-time */
             startedAt?: string;
             /** @enum {string} */
@@ -4457,6 +4514,15 @@ export interface components {
             usedPercent?: number;
             /** Format: int64 */
             windowMinutes?: number;
+        };
+        AgentHistoryMark: {
+            /**
+             * Format: int64
+             * @description How many items of the whole history come before the mark. A tool call with no result yet comes after it.
+             */
+            at: number;
+            /** @description The name of the history before the mark. */
+            prefix: string;
         };
     };
     responses: never;
@@ -7882,7 +7948,16 @@ export interface operations {
     };
     "get-agent-session-subagent": {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Set to omit, history holds only the end of the subagent's, and historyStart, historyPrefix, earlier and settled come with it: read what came before a page at a time from get-agent-session-subagent-history. A machine whose pw predates it sends history whole, with no historyPrefix. */
+                older?: "all" | "omit";
+                /** @description With older=omit, about how many history items the end holds. It is longer when no item that near the end starts cleanly, and when a call further back has no result yet. */
+                tail?: number;
+                /** @description With older=omit, the at of the last read's settled. The history then begins there at the latest, so it meets what you hold however much was added since. */
+                since?: number;
+                /** @description The prefix of the last read's settled, which goes with since. */
+                prefix?: string;
+            };
             header?: never;
             path: {
                 /** @description Machine id from the machines list. */
@@ -8283,6 +8358,92 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AgentWorktreeLeft"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "get-agent-session-subagent-history": {
+        parameters: {
+            query: {
+                /** @description Where the history you hold begins: the historyStart of a read with older=omit, or the start of the last page read. */
+                before: number;
+                /** @description The name that came with before: that read's historyPrefix, or the last page's prefix. */
+                prefix: string;
+                /** @description At most how many items the page holds, as for a page of a session's history. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Machine id from the machines list. */
+                machine: string;
+                /** @description Session id as the daemon reports it. */
+                id: string;
+                /** @description Subagent id from the session's subagents. */
+                subId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentHistoryPage"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "search-agent-session-subagent-history": {
+        parameters: {
+            query: {
+                /** @description The text to find, as in a search of a session's history. */
+                q: string;
+                /** @description Where the history you hold begins, as for a page. */
+                before: number;
+                /** @description The name that came with before, as for a page. */
+                prefix: string;
+            };
+            header?: never;
+            path: {
+                /** @description Machine id from the machines list. */
+                machine: string;
+                /** @description Session id as the daemon reports it. */
+                id: string;
+                /** @description Subagent id from the session's subagents. */
+                subId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentHistorySearch"];
                 };
             };
             /** @description Error */

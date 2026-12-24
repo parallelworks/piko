@@ -636,6 +636,13 @@ Its other options:
   over a response's body as it arrives (`response.body`), as a browser's does
   and React Native's own does not. Until the whole transcript is there the
   composer is disabled and nothing that waits on the reader is drawn.
+- `subagentEndFirst` reads a subagent's transcript from its end, and while the
+  subagent runs reads only what is recent again. Set it only where the host
+  gives its transcript view the `earlier` that `usePwCodeSubagent` returns, as
+  it does the main conversation's: that reads what came before the end as the
+  reader scrolls up or finds. Its composer then takes `typed` for its history
+  and `imageSeq` for its image numbers. A machine that predates it still sends
+  the subagent whole.
 - `transcriptsKept` is how many sessions keep their transcript once read, those
   opened most recently: 10 unless given. A session shown, or whose feed is
   open, keeps it too. Any other is forgotten, with the history read above its

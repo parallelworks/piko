@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { TranscriptState } from './transcript'
 import type { PwCodeSessionHistory } from './transcriptRead'
 import type { PwCodeSessionDetail } from './types'
+import { typedPrompts } from './useComposer'
 import { useMounted } from './useMounted'
 
 /** Whether the reply `id` is in starts before the first message held. */
@@ -15,6 +16,23 @@ function replyCut(messages: readonly ChatMessage[], id: string): boolean {
     at--
   }
   return at === 0 && !!messages[0]?.continues
+}
+
+/** Every prompt typed into a conversation, oldest first. What pages above its
+ *  end hold, the end's own word on what came before it already says. */
+export function useTypedPrompts(
+  detail: PwCodeSessionDetail | undefined,
+  transcript: TranscriptState | null
+): string[] {
+  const before = detail?.earlier?.prompts
+  const { messages, paged } = transcript ?? {}
+  return useMemo(
+    () => [
+      ...(before ?? []),
+      ...typedPrompts((messages ?? []).slice(paged ?? 0)),
+    ],
+    [before, messages, paged]
+  )
 }
 
 /** The history of a conversation read from its end, before what it holds: a
