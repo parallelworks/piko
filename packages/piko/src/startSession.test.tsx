@@ -1148,6 +1148,23 @@ describe('useStartModel', () => {
     expect(remember).toHaveBeenCalledTimes(2)
   })
 
+  it('leaves a removed account once its removal ends, though another target showed meanwhile', () => {
+    const { result, rerender } = renderModel({
+      machine: antigravity,
+      target: 'one',
+    })
+    act(() => result.current.switchAccount(NEON, 'work'))
+    const fallBack = result.current.pickAntigravityAccount
+    rerender({ target: 'two' })
+    act(() => fallBack('default'))
+    expect(result.current.antigravityAccount).toBeUndefined()
+    rerender({ target: 'one' })
+    expect(result.current).toMatchObject({
+      model: NEON,
+      antigravityAccount: 'default',
+    })
+  })
+
   it('stays on Antigravity when the plan leaves out the model last picked', async () => {
     const { result } = renderModel({
       machine: antigravity,

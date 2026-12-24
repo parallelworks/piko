@@ -750,16 +750,21 @@ export function useStartModel(
     antigravityAccount?: string
   }) => {
     // A removed account falls back once its sign-out ends, by when there may be newer picks, or another target.
-    if (currentTarget.current === target) {
-      setPicked(previous => ({
-        ...(previous?.target === target ? previous : null),
+    const current = currentTarget.current === target
+    setPicked(previous => {
+      const own = previous?.target === target
+      if (!own && !current) {
+        return previous
+      }
+      return {
+        ...(own ? previous : null),
         ...change,
         ...(change.model !== undefined && {
           pickedOn: change.antigravityAccount ?? antigravityAccount,
         }),
         target,
-      }))
-    }
+      }
+    })
     if (change.antigravityAccount !== undefined) {
       antigravityPreference?.remember(change.antigravityAccount)
     }
