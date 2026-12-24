@@ -96,11 +96,20 @@ type SessionCron struct {
 	Next       time.Time `json:"next"`
 }
 
+// scheduleHost is the session a scheduleManager runs its schedules in. The manager holds its lock while it calls any of these but cancelScheduled, so they must not call back into it.
+type scheduleHost interface {
+	enqueueScheduled(id, text string, remote bool) bool
+	cancelScheduled(id string)
+	// remoteTurn reports whether decisions are currently made for a remote origin.
+	remoteTurn() bool
+	saveSchedules(jobs []SessionCron) error
+}
+
 type scheduleManager struct {
 	mu              sync.Mutex
 	jobs            map[string]SessionCron
 	self            *selfPacedWake
-	owner           *liveSession
+	owner           scheduleHost
 	now             func() time.Time
 	wake            chan struct{}
 	pending         map[string]bool
@@ -120,9 +129,9 @@ func newScheduleManager(now func() time.Time) *scheduleManager {
 	}
 	return &scheduleManager{jobs: map[string]SessionCron{}, now: now, wake: make(chan struct{}, 1), pending: map[string]bool{}}
 }
-func (m *scheduleManager) bind(ls *liveSession, saved []SessionCron) {
+func (m *scheduleManager) bind(ctx context.Context, host scheduleHost, saved []SessionCron) {
 	m.mu.Lock()
-	m.owner = ls
+	m.owner = host
 	now := m.now()
 	if cronDisabled() {
 		m.mu.Unlock()
@@ -149,7 +158,7 @@ func (m *scheduleManager) bind(ls *liveSession, saved []SessionCron) {
 		m.jobs[j.ID] = j
 	}
 	m.mu.Unlock()
-	go m.run(ls.ctx)
+	go m.run(ctx)
 }
 func (m *scheduleManager) run(ctx context.Context) {
 	timer := time.NewTicker(time.Second)
@@ -240,8 +249,8 @@ func (m *scheduleManager) create(expr, prompt string, recurring bool) (SessionCr
 		next = nominal
 	}
 	j := SessionCron{ID: id, Expression: strings.Join(strings.Fields(expr), " "), Prompt: prompt, Recurring: recurring, CreatedAt: now, Next: next}
-	if m.owner != nil && m.owner.agent != nil && m.owner.agent.engine != nil {
-		j.Remote = m.owner.agent.engine.RemoteTurn()
+	if m.owner != nil {
+		j.Remote = m.owner.remoteTurn()
 	}
 	if recurring {
 		j.ExpiresAt = now.Add(cronExpiry)
@@ -404,10 +413,10 @@ func (m *scheduleManager) persistLocked() error {
 	if m.persistOverride != nil {
 		return m.persistOverride(jobs)
 	}
-	if m.owner == nil || m.owner.agent == nil {
+	if m.owner == nil {
 		return nil
 	}
-	return m.owner.agent.setSessionCrons(jobs)
+	return m.owner.saveSchedules(jobs)
 }
 func (m *scheduleManager) wakeup(prompt string, delay time.Duration, stop bool) (string, error) {
 	if cronDisabled() {
@@ -428,8 +437,8 @@ func (m *scheduleManager) wakeup(prompt string, delay time.Duration, stop bool) 
 	}
 	if m.self == nil {
 		m.self = &selfPacedWake{Prompt: prompt}
-		if m.owner != nil && m.owner.agent != nil && m.owner.agent.engine != nil {
-			m.self.Remote = m.owner.agent.engine.RemoteTurn()
+		if m.owner != nil {
+			m.self.Remote = m.owner.remoteTurn()
 		}
 	} else if prompt != "" {
 		m.self.Prompt = prompt
