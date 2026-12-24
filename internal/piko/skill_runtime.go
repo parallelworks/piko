@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/parallelworks/piko/internal/skilldef"
 )
 
 const maxActiveSkillPrompts = 32
@@ -20,7 +22,7 @@ type activeSkill struct {
 	invocation  string
 	dir         string
 	contentHash string
-	source      SkillSource
+	source      skilldef.Source
 	feedback    string
 	seq         int
 }
@@ -51,7 +53,7 @@ type SkillRuntime struct {
 func NewSkillRuntime(_ string, sessionID string, trusted map[string]string) *SkillRuntime {
 	trustedDirs := make(map[string]string, len(trusted))
 	for dir, hash := range trusted {
-		if dir = canonicalSkillDir(dir); dir != "" && hash != "" {
+		if dir = skilldef.CanonicalDir(dir); dir != "" && hash != "" {
 			trustedDirs[dir] = hash
 		}
 	}
@@ -65,21 +67,21 @@ func NewSkillRuntime(_ string, sessionID string, trusted map[string]string) *Ski
 // IsTrusted reports whether a skill's grants may take effect. Personal and
 // built-in skills are implicitly trusted; everything else needs a decision
 // bound to the current complete bundle hash.
-func (r *SkillRuntime) IsTrusted(skill Skill) bool {
-	if skill.Source == SkillSourceUser || skill.Source == SkillSourceBuiltin {
+func (r *SkillRuntime) IsTrusted(skill skilldef.Skill) bool {
+	if skill.Source == skilldef.SourceUser || skill.Source == skilldef.SourceBuiltin {
 		return true
 	}
 	if r == nil {
 		return false
 	}
-	dir := skill.resourceDir()
+	dir := skill.ResourceRoot()
 	r.mu.RLock()
 	savedHash, approved := r.trustedDirs[dir]
 	r.mu.RUnlock()
 	if !approved || savedHash == "" {
 		return false
 	}
-	hash, err := skillBundleTrustHash(skill.resourceDir(), skill.ContentHash)
+	hash, err := skilldef.BundleHash(skill.ResourceRoot(), skill.ContentHash)
 	if err != nil {
 		return false
 	}
@@ -89,8 +91,8 @@ func (r *SkillRuntime) IsTrusted(skill Skill) bool {
 // HasSavedTrust reports a persisted decision without touching the filesystem.
 // Callers that actually grant permissions must use IsTrusted, which verifies
 // the complete bundle at the point of invocation.
-func (r *SkillRuntime) HasSavedTrust(skill Skill) bool {
-	if skill.Source == SkillSourceUser || skill.Source == SkillSourceBuiltin {
+func (r *SkillRuntime) HasSavedTrust(skill skilldef.Skill) bool {
+	if skill.Source == skilldef.SourceUser || skill.Source == skilldef.SourceBuiltin {
 		return true
 	}
 	if r == nil {
@@ -98,7 +100,7 @@ func (r *SkillRuntime) HasSavedTrust(skill Skill) bool {
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return r.trustedDirs[skill.resourceDir()] != ""
+	return r.trustedDirs[skill.ResourceRoot()] != ""
 }
 
 func (r *SkillRuntime) trustedSnapshot() map[string]string {
@@ -122,12 +124,12 @@ func (r *SkillRuntime) replaceTrusted(trusted map[string]string) {
 // IsTrustedCommand applies the same authorship rule to custom commands:
 // user-dir commands are implicitly trusted, project-dir ones need an explicit
 // decision bound to the command file's content hash.
-func (r *SkillRuntime) IsTrustedCommand(cmd CustomCommand) bool {
+func (r *SkillRuntime) IsTrustedCommand(cmd skilldef.Command) bool {
 	return r.isTrustedContent(cmd.Source, cmd.Path, cmd.ContentHash)
 }
 
-func (r *SkillRuntime) isTrustedContent(source SkillSource, path, hash string) bool {
-	if source == SkillSourceUser {
+func (r *SkillRuntime) isTrustedContent(source skilldef.Source, path, hash string) bool {
+	if source == skilldef.SourceUser {
 		return true
 	}
 	if r == nil || hash == "" {
@@ -135,49 +137,49 @@ func (r *SkillRuntime) isTrustedContent(source SkillSource, path, hash string) b
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return r.trustedDirs[canonicalSkillDir(path)] == hash
+	return r.trustedDirs[skilldef.CanonicalDir(path)] == hash
 }
 
-func (r *SkillRuntime) Trust(skill Skill) (string, error) {
-	if skill.Source == SkillSourceUser {
+func (r *SkillRuntime) Trust(skill skilldef.Skill) (string, error) {
+	if skill.Source == skilldef.SourceUser {
 		return "", nil
 	}
-	hash, err := skillBundleTrustHash(skill.resourceDir(), skill.ContentHash)
+	hash, err := skilldef.BundleHash(skill.ResourceRoot(), skill.ContentHash)
 	if err != nil {
 		return "", err
 	}
-	r.trustContent(skill.Source, skill.resourceDir(), hash)
+	r.trustContent(skill.Source, skill.ResourceRoot(), hash)
 	return hash, nil
 }
 
-func (r *SkillRuntime) TrustCommand(cmd CustomCommand) {
+func (r *SkillRuntime) TrustCommand(cmd skilldef.Command) {
 	r.trustContent(cmd.Source, cmd.Path, cmd.ContentHash)
 }
 
-func (r *SkillRuntime) trustContent(source SkillSource, path, hash string) {
-	if r == nil || source == SkillSourceUser || hash == "" {
+func (r *SkillRuntime) trustContent(source skilldef.Source, path, hash string) {
+	if r == nil || source == skilldef.SourceUser || hash == "" {
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.trustedDirs[canonicalSkillDir(path)] = hash
+	r.trustedDirs[skilldef.CanonicalDir(path)] = hash
 }
 
-func (r *SkillRuntime) Untrust(skill Skill) {
-	r.untrustContent(skill.Source, skill.resourceDir())
+func (r *SkillRuntime) Untrust(skill skilldef.Skill) {
+	r.untrustContent(skill.Source, skill.ResourceRoot())
 }
 
-func (r *SkillRuntime) UntrustCommand(cmd CustomCommand) {
+func (r *SkillRuntime) UntrustCommand(cmd skilldef.Command) {
 	r.untrustContent(cmd.Source, cmd.Path)
 }
 
-func (r *SkillRuntime) untrustContent(source SkillSource, path string) {
-	if r == nil || source == SkillSourceUser {
+func (r *SkillRuntime) untrustContent(source skilldef.Source, path string) {
+	if r == nil || source == skilldef.SourceUser {
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	delete(r.trustedDirs, canonicalSkillDir(path))
+	delete(r.trustedDirs, skilldef.CanonicalDir(path))
 }
 
 func (r *SkillRuntime) SetSessionID(id string) {
@@ -195,12 +197,12 @@ func (r *SkillRuntime) SetSessionID(id string) {
 // invocations can request deduplication; explicit slash invocations always
 // return the body again.
 func (r *SkillRuntime) Activate(name, prompt, dir string, deduplicate bool) bool {
-	_, activated := r.activate(SessionSkillActivation{Name: name, Prompt: prompt, Dir: canonicalSkillDir(dir)}, deduplicate, true)
+	_, activated := r.activate(SessionSkillActivation{Name: name, Prompt: prompt, Dir: skilldef.CanonicalDir(dir)}, deduplicate, true)
 	return activated
 }
 
 func (r *SkillRuntime) activate(rec SessionSkillActivation, deduplicate, persist bool) (SessionSkillActivation, bool) {
-	rec.Dir = canonicalSkillDir(rec.Dir)
+	rec.Dir = skilldef.CanonicalDir(rec.Dir)
 	if rec.Marker == "" {
 		rec.Marker = newSkillActivationMarker()
 	}
@@ -235,7 +237,7 @@ func (r *SkillRuntime) activate(rec SessionSkillActivation, deduplicate, persist
 // activatePending exposes an explicit skill to the pending model request, but
 // delays session persistence until the provider accepts that request.
 func (r *SkillRuntime) activatePending(rec SessionSkillActivation) (SessionSkillActivation, bool) {
-	rec.Dir = canonicalSkillDir(rec.Dir)
+	rec.Dir = skilldef.CanonicalDir(rec.Dir)
 	if rec.Marker == "" {
 		rec.Marker = newSkillActivationMarker()
 	}
@@ -447,7 +449,7 @@ func (r *SkillRuntime) ResetActive() {
 
 // Reconcile removes activations whose current discovery winner disappeared,
 // changed identity, or was explicitly disabled.
-func (r *SkillRuntime) Reconcile(skills map[string]Skill) []string {
+func (r *SkillRuntime) Reconcile(skills map[string]skilldef.Skill) []string {
 	if r == nil {
 		return nil
 	}
@@ -482,7 +484,7 @@ func (r *SkillRuntime) DeactivateAndForget(names ...string) {
 // the activation was persisted but its turn never landed (interrupt before
 // acceptance), so "active" would block re-injection. Resource access is restored
 // only when the currently resolved skill has the recorded identity.
-func (r *SkillRuntime) RestoreActive(records []SessionSkillActivation, skills map[string]Skill, messages []ChatMessageAlias) {
+func (r *SkillRuntime) RestoreActive(records []SessionSkillActivation, skills map[string]skilldef.Skill, messages []ChatMessageAlias) {
 	if r == nil {
 		return
 	}
@@ -499,7 +501,7 @@ func (r *SkillRuntime) RestoreActive(records []SessionSkillActivation, skills ma
 		return false
 	}
 	for _, rec := range records {
-		if rec.Prompt == "" || !validInvocableSkillName(rec.Name) || !present(rec) {
+		if rec.Prompt == "" || !skilldef.ValidName(rec.Name) || !present(rec) {
 			continue
 		}
 		s, ok := skills[rec.Name]
@@ -508,22 +510,22 @@ func (r *SkillRuntime) RestoreActive(records []SessionSkillActivation, skills ma
 		}
 		restored := SessionSkillActivation{
 			Name: rec.Name, Prompt: rec.Prompt, Marker: rec.Marker, Invocation: rec.Invocation,
-			Dir: s.resourceDir(), ContentHash: s.ContentHash, Source: s.Source,
+			Dir: s.ResourceRoot(), ContentHash: s.ContentHash, Source: s.Source,
 		}
 		_, _ = r.activate(restored, false, false)
 	}
 }
 
-func sameSkillIdentity(rec SessionSkillActivation, skill Skill) bool {
+func sameSkillIdentity(rec SessionSkillActivation, skill skilldef.Skill) bool {
 	if rec.ContentHash == "" || rec.Source == "" || rec.Source != skill.Source ||
 		rec.ContentHash != skill.ContentHash {
 		return false
 	}
 	// A built-in skill has no directory, so its content hash and source are the
 	// whole identity; disk skills must still match the directory they came from.
-	if skill.Source == SkillSourceBuiltin {
+	if skill.Source == skilldef.SourceBuiltin {
 		return rec.Dir == "" && skill.Dir == ""
 	}
 	return rec.Dir != "" && skill.Dir != "" &&
-		canonicalSkillDir(rec.Dir) == skill.resourceDir()
+		skilldef.CanonicalDir(rec.Dir) == skill.ResourceRoot()
 }

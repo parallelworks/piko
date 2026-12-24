@@ -11,6 +11,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/stretchr/testify/require"
 )
 
@@ -30,11 +31,11 @@ func promptLifecycleEnv(t *testing.T, backend, script, config string) (*hookTest
 	return env, input
 }
 
-func pendingTestSkill(t *testing.T, agent *Agent) (Skill, string) {
+func pendingTestSkill(t *testing.T, agent *Agent) (skilldef.Skill, string) {
 	t.Helper()
-	skill := Skill{Name: "deploy", Description: "deploy safely", UserInvocable: true, Body: "Deploy $ARGUMENTS", Dir: canonicalSkillDir(t.TempDir()), ContentHash: "hash", Source: SkillSourceUser, AllowedTools: []string{"Bash(git status:*)"}}
+	skill := skilldef.Skill{Name: "deploy", Description: "deploy safely", UserInvocable: true, Body: "Deploy $ARGUMENTS", Dir: skilldef.CanonicalDir(t.TempDir()), ContentHash: "hash", Source: skilldef.SourceUser, AllowedTools: []string{"Bash(git status:*)"}}
 	require.NoError(t, os.WriteFile(filepath.Join(skill.Dir, "reference.md"), []byte("reference"), 0600))
-	agent.replaceSkillState(map[string]Skill{skill.Name: skill}, nil, nil, agent.workspace)
+	agent.replaceSkillState(map[string]skilldef.Skill{skill.Name: skill}, nil, nil, agent.workspace)
 	agent.rebuildTools()
 	prompt, ok := agent.ResolveSkill(t.Context(), skill.Name, "preview")
 	require.True(t, ok)
@@ -127,8 +128,8 @@ func TestSkillInvocationWithFileReferenceRestoresOnResume(t *testing.T) {
 		t.Run(backend, func(t *testing.T) {
 			env, _ := promptLifecycleEnv(t, backend, `exit 0`, `{}`)
 			require.NoError(t, os.WriteFile(filepath.Join(env.ws, "notes.txt"), []byte("referenced notes"), 0600))
-			skill := Skill{Name: "deploy", Description: "deploy safely", UserInvocable: true, Body: "Deploy $ARGUMENTS", Dir: canonicalSkillDir(t.TempDir()), ContentHash: "hash", Source: SkillSourceUser}
-			env.agent.replaceSkillState(map[string]Skill{skill.Name: skill}, nil, nil, env.agent.workspace)
+			skill := skilldef.Skill{Name: "deploy", Description: "deploy safely", UserInvocable: true, Body: "Deploy $ARGUMENTS", Dir: skilldef.CanonicalDir(t.TempDir()), ContentHash: "hash", Source: skilldef.SourceUser}
+			env.agent.replaceSkillState(map[string]skilldef.Skill{skill.Name: skill}, nil, nil, env.agent.workspace)
 			prompt, ok := env.agent.ResolveSkill(t.Context(), skill.Name, "@notes.txt")
 			require.True(t, ok)
 			_, err := env.agent.RunTurn(t.Context(), prompt)
@@ -150,7 +151,7 @@ func TestPromptExpansionRunsBeforeSubmit(t *testing.T) {
 		t.Run(backend, func(t *testing.T) {
 			script := `payload=$(cat); printf '%s\n' "$payload" >> "$PW_PROJECT_DIR/prompts.jsonl"; if printf '%s' "$payload" | grep -q UserPromptExpansion; then echo '{"hookSpecificOutput":{"updatedInput":{"prompt":"rewritten directive"},"additionalContext":"expansion context"}}'; fi`
 			env, _ := promptLifecycleEnv(t, backend, script, `{"UserPromptExpansion":[{"hooks":[{"command":"SCRIPT"}]}],"UserPromptSubmit":[{"hooks":[{"command":"SCRIPT"}]}]}`)
-			env.agent.replaceSkillState(nil, map[string]CustomCommand{"inspect": {Name: "inspect", Body: "inspect $ARGUMENTS", Source: SkillSourceUser}}, nil, env.ws)
+			env.agent.replaceSkillState(nil, map[string]skilldef.Command{"inspect": {Name: "inspect", Body: "inspect $ARGUMENTS", Source: skilldef.SourceUser}}, nil, env.ws)
 			prompt, ok := env.agent.ResolveCustomCommand(t.Context(), "inspect", "current branch")
 			require.True(t, ok)
 			_, err := env.agent.RunTurn(t.Context(), prompt)
@@ -288,8 +289,8 @@ func TestPromptHooksBlockForkedSkillsBeforeTheyStart(t *testing.T) {
 	for _, event := range []string{"UserPromptExpansion", "UserPromptSubmit"} {
 		t.Run(event, func(t *testing.T) {
 			env, _ := promptLifecycleEnv(t, "native", `echo "blocked for testing" >&2; exit 2`, `{"`+event+`":[{"hooks":[{"command":"SCRIPT"}]}]}`)
-			skill := Skill{Name: "review", Description: "review code", UserInvocable: true, Body: "Review $ARGUMENTS", Fork: true, Source: SkillSourceUser}
-			env.agent.replaceSkillState(map[string]Skill{skill.Name: skill}, nil, nil, env.agent.workspace)
+			skill := skilldef.Skill{Name: "review", Description: "review code", UserInvocable: true, Body: "Review $ARGUMENTS", Fork: true, Source: skilldef.SourceUser}
+			env.agent.replaceSkillState(map[string]skilldef.Skill{skill.Name: skill}, nil, nil, env.agent.workspace)
 			prompt, ok := env.agent.ResolveSkill(t.Context(), skill.Name, "auth.go")
 			require.True(t, ok)
 			_, err := env.agent.RunTurn(t.Context(), prompt)

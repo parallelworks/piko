@@ -12,6 +12,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/stretchr/testify/assert"
@@ -173,7 +174,7 @@ func TestSessionSkillActivationRoundTrip(t *testing.T) {
 		t.Fatalf("SaveSession: %v", err)
 	}
 	prompt := `<skill_content name="deploy" source="user">instructions</skill_content>`
-	skill := Skill{Name: "deploy", Dir: "/skills/deploy", ContentHash: "hash", Source: SkillSourceUser}
+	skill := skilldef.Skill{Name: "deploy", Dir: "/skills/deploy", ContentHash: "hash", Source: skilldef.SourceUser}
 	runtime := NewSkillRuntime("/repo", id, nil)
 	runtime.activate(SessionSkillActivation{
 		Name: skill.Name, Prompt: prompt, Marker: "activation-1", Dir: skill.Dir,
@@ -194,12 +195,12 @@ func TestSessionSkillActivationRoundTrip(t *testing.T) {
 		t.Fatalf("LoadSession: %v", err)
 	}
 	if len(activations) != 1 || activations[0].Name != "deploy" || activations[0].Prompt != prompt ||
-		activations[0].Dir != canonicalSkillDir(skill.Dir) || activations[0].ContentHash != skill.ContentHash || activations[0].Source != skill.Source {
+		activations[0].Dir != skilldef.CanonicalDir(skill.Dir) || activations[0].ContentHash != skill.ContentHash || activations[0].Source != skill.Source {
 		t.Fatalf("activations = %#v, want the deploy record and identity surviving compaction", activations)
 	}
 
 	restored := NewSkillRuntime("/repo", id, nil)
-	restored.RestoreActive(activations, map[string]Skill{"deploy": skill}, []parallelworks.ChatMessage{{
+	restored.RestoreActive(activations, map[string]skilldef.Skill{"deploy": skill}, []parallelworks.ChatMessage{{
 		Role: "tool", Content: skillActivationEnvelope(activations[0]),
 	}})
 	if !restored.IsActive("deploy") || restored.IsActive("forged") {
@@ -217,7 +218,7 @@ func TestSessionSlashSkillActivationRoundTrip(t *testing.T) {
 	if err := SaveSession(&Session{Id: id, Model: "test", UpdatedAt: time.Now()}); err != nil {
 		t.Fatalf("SaveSession: %v", err)
 	}
-	skill := Skill{Name: "deploy", Dir: "/skills/deploy", ContentHash: "hash", Source: SkillSourceUser}
+	skill := skilldef.Skill{Name: "deploy", Dir: "/skills/deploy", ContentHash: "hash", Source: skilldef.SourceUser}
 	record := SessionSkillActivation{
 		Name: "deploy", Prompt: "deploy instructions", Marker: "activation-1", Invocation: "/deploy prod",
 		Dir: skill.Dir, ContentHash: skill.ContentHash, Source: skill.Source,
@@ -243,7 +244,7 @@ func TestSessionSlashSkillActivationRoundTrip(t *testing.T) {
 		t.Fatalf("loaded invocation = %q, want %q", got, record.Invocation)
 	}
 	runtime := NewSkillRuntime("/repo", id, nil)
-	runtime.RestoreActive(activations, map[string]Skill{skill.Name: skill}, messages)
+	runtime.RestoreActive(activations, map[string]skilldef.Skill{skill.Name: skill}, messages)
 	if !runtime.IsActive(record.Name) {
 		t.Error("slash activation did not survive session round-trip")
 	}
@@ -288,7 +289,7 @@ func TestSessionCompactedSkillActivationMetadataRoundTrip(t *testing.T) {
 	}
 	record := SessionSkillActivation{
 		Name: "deploy", Prompt: "skill instructions", Marker: "activation-1",
-		Dir: "/skills/deploy", ContentHash: "hash", Source: SkillSourceUser,
+		Dir: "/skills/deploy", ContentHash: "hash", Source: skilldef.SourceUser,
 	}
 	message := parallelworks.ChatMessage{
 		Role:    "user",

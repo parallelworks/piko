@@ -18,12 +18,13 @@ import (
 	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/osinfo"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/owngit"
 )
 
 // buildSystemPrompt advertises no tools when chatOnly, as a model told of tools it cannot call writes the call as text.
-func buildSystemPrompt(ctx context.Context, instructionContent, workspace string, mode permissions.Mode, planPath string, tools *ToolRegistry, skills map[string]Skill, chatOnly bool) string {
+func buildSystemPrompt(ctx context.Context, instructionContent, workspace string, mode permissions.Mode, planPath string, tools *ToolRegistry, skills map[string]skilldef.Skill, chatOnly bool) string {
 	var b strings.Builder
 
 	b.WriteString(baseInstructions)
@@ -117,7 +118,7 @@ const maxInstructionFileSize = 4096
 const maxSkillsCatalogLen = 8000
 
 // skillsSection advertises model-invocable skills within a bounded catalog.
-func skillsSection(skills map[string]Skill) string {
+func skillsSection(skills map[string]skilldef.Skill) string {
 	names := modelInvocableSkillNames(skills)
 	if len(names) == 0 {
 		return ""
@@ -149,7 +150,7 @@ func skillsSection(skills map[string]Skill) string {
 	perSkillDescriptionBudget := (maxSkillsCatalogLen - fixed) / len(names)
 	for _, name := range names {
 		fmt.Fprintf(&b, "- **%s**", name)
-		if desc := skills[name].advertisedDescription(); desc != "" && perSkillDescriptionBudget > 2 {
+		if desc := skills[name].AdvertisedDescription(); desc != "" && perSkillDescriptionBudget > 2 {
 			b.WriteString(": ")
 			b.WriteString(truncateForBudget(desc, perSkillDescriptionBudget-2))
 		}

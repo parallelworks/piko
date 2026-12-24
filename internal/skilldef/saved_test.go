@@ -1,4 +1,4 @@
-package piko
+package skilldef
 
 import (
 	"fmt"
@@ -12,20 +12,20 @@ import (
 
 func TestApplySavedDisabledSkillsMatchesExactWinnerIdentity(t *testing.T) {
 	setTestHome(t)
-	project := Skill{Name: "deploy", Source: SkillSourceProject, Dir: "/repo/.agents/skills/deploy"}
-	noSaveErr(t, setSavedSkillDisabled(project, true))
+	project := Skill{Name: "deploy", Source: SourceProject, Dir: "/repo/.agents/skills/deploy"}
+	noSaveErr(t, SetDisabled(project, true))
 	skills := map[string]Skill{
 		"deploy": project,
-		"other":  {Name: "other", Source: SkillSourceProject, Dir: "/repo/.agents/skills/other"},
+		"other":  {Name: "other", Source: SourceProject, Dir: "/repo/.agents/skills/other"},
 	}
-	applySavedDisabledSkills(skills)
+	ApplyDisabled(skills)
 	if !skills["deploy"].Disabled || skills["other"].Disabled {
 		t.Fatalf("disabled states = %+v", skills)
 	}
 	replacement := map[string]Skill{
-		"deploy": {Name: "deploy", Source: SkillSourceUser, Dir: "/home/.agents/skills/deploy"},
+		"deploy": {Name: "deploy", Source: SourceUser, Dir: "/home/.agents/skills/deploy"},
 	}
-	applySavedDisabledSkills(replacement)
+	ApplyDisabled(replacement)
 	if replacement["deploy"].Disabled {
 		t.Error("a different source/path winner inherited another skill's opt-out")
 	}
@@ -37,9 +37,9 @@ func TestConcurrentSkillDecisionsKeepEveryEntry(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range 16 {
 		dir := filepath.Join(string(filepath.Separator), "skills", fmt.Sprintf("s%d", i))
-		wg.Go(func() { noSaveErr(t, AddSavedTrustedSkill(dir, "hash")) })
+		wg.Go(func() { noSaveErr(t, SaveTrust(dir, "hash")) })
 		wg.Go(func() {
-			noSaveErr(t, setSavedSkillDisabled(Skill{Name: fmt.Sprintf("s%d", i), Source: "user", ResourceDir: dir}, true))
+			noSaveErr(t, SetDisabled(Skill{Name: fmt.Sprintf("s%d", i), Source: "user", ResourceDir: dir}, true))
 		})
 	}
 	wg.Wait()
@@ -54,7 +54,7 @@ func TestConcurrentSkillDecisionsKeepEveryEntry(t *testing.T) {
 	var wgRemove sync.WaitGroup
 	for i := range 8 {
 		dir := filepath.Join(string(filepath.Separator), "skills", fmt.Sprintf("s%d", i))
-		wgRemove.Go(func() { noSaveErr(t, RemoveSavedTrustedSkillDir(dir)) })
+		wgRemove.Go(func() { noSaveErr(t, RemoveTrust(dir)) })
 	}
 	wgRemove.Wait()
 	if n := len(settings.LoadCode().TrustedSkills); n != 8 {
@@ -66,9 +66,9 @@ func TestConcurrentSkillDecisionsKeepEveryEntry(t *testing.T) {
 func TestSkillDirsAreCanonicalizedOutsideTheSettingsLock(t *testing.T) {
 	setTestHome(t)
 	stored := t.TempDir()
-	skill := Skill{Name: "s", Source: SkillSourceUser, Dir: stored}
-	noSaveErr(t, AddSavedTrustedSkill(stored, "old"))
-	noSaveErr(t, setSavedSkillDisabled(skill, true))
+	skill := Skill{Name: "s", Source: SourceUser, Dir: stored}
+	noSaveErr(t, SaveTrust(stored, "old"))
+	noSaveErr(t, SetDisabled(skill, true))
 
 	codePath, err := settings.ReadPath()
 	if err != nil {
@@ -87,9 +87,9 @@ func TestSkillDirsAreCanonicalizedOutsideTheSettingsLock(t *testing.T) {
 	}
 	t.Cleanup(func() { evalSymlinks = prev })
 
-	noSaveErr(t, AddSavedTrustedSkill(stored, "new"))
-	noSaveErr(t, setSavedSkillDisabled(skill, false))
-	noSaveErr(t, RemoveSavedTrustedSkillDir(stored))
+	noSaveErr(t, SaveTrust(stored, "new"))
+	noSaveErr(t, SetDisabled(skill, false))
+	noSaveErr(t, RemoveTrust(stored))
 	evalSymlinks = prev
 	if len(underLock) != 0 {
 		t.Errorf("canonicalized %v while holding the settings lock", underLock)

@@ -17,6 +17,7 @@ import (
 	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -89,7 +90,7 @@ func TestTheConversationKeepsOnlyBuiltInsWhoseRecordAResumeRebuilds(t *testing.T
 
 func TestHandleSlashCommandExplainsInvalidSkill(t *testing.T) {
 	agent := NewAgent(AgentConfig{})
-	agent.replaceSkillState(nil, nil, []SkillDiagnostic{{
+	agent.replaceSkillState(nil, nil, []skilldef.Diagnostic{{
 		Path:   "/workspace/.agents/skills/deploy/SKILL.md",
 		Reason: "missing required description\x1b]52;c;secret\a",
 	}}, "/workspace")
@@ -908,9 +909,9 @@ func TestHandleSkillsListsSourceAndManagesTrust(t *testing.T) {
 	skill := loadSkills(workspace)["deploy"]
 	agent := NewAgent(AgentConfig{
 		Workspace: workspace, Mode: permissions.ModeAcceptEdits,
-		Skills: map[string]Skill{"deploy": skill},
-		CustomCommands: map[string]CustomCommand{"deploy": {
-			Name: "deploy", Body: "shadowed command", Source: SkillSourceUser,
+		Skills: map[string]skilldef.Skill{"deploy": skill},
+		CustomCommands: map[string]skilldef.Command{"deploy": {
+			Name: "deploy", Body: "shadowed command", Source: skilldef.SourceUser,
 		}},
 	})
 
@@ -926,13 +927,13 @@ func TestHandleSkillsListsSourceAndManagesTrust(t *testing.T) {
 	if out, _ = handleSkills(t.Context(), agent, "trust deploy"); !strings.Contains(out, "Trusted skill") {
 		t.Fatalf("trust failed: %q", out)
 	}
-	if SavedTrustedSkills()[canonicalSkillDir(dir)] == "" || !agent.skillRuntime.IsTrusted(skill) {
+	if skilldef.SavedTrust()[skilldef.CanonicalDir(dir)] == "" || !agent.skillRuntime.IsTrusted(skill) {
 		t.Error("skill trust was not persisted with its bundle hash")
 	}
 	if out, _ = handleSkills(t.Context(), agent, "untrust deploy"); !strings.Contains(out, "Revoked trust") {
 		t.Fatalf("untrust failed: %q", out)
 	}
-	if _, ok := SavedTrustedSkills()[canonicalSkillDir(dir)]; ok {
+	if _, ok := skilldef.SavedTrust()[skilldef.CanonicalDir(dir)]; ok {
 		t.Error("revoked skill trust remained persisted")
 	}
 }
@@ -946,9 +947,9 @@ func TestSkillsStatusTracksTrust(t *testing.T) {
 	agent := NewAgent(AgentConfig{
 		Workspace: workspace, Mode: permissions.ModeAcceptEdits,
 		Skills: loadSkills(workspace),
-		CustomCommands: map[string]CustomCommand{
-			"setup": {Name: "setup", Body: "Run !`ls`", Path: cmdPath, Source: SkillSourceProject, ContentHash: "abc"},
-			"mine":  {Name: "mine", Body: "Run !`pwd`", Source: SkillSourceUser},
+		CustomCommands: map[string]skilldef.Command{
+			"setup": {Name: "setup", Body: "Run !`ls`", Path: cmdPath, Source: skilldef.SourceProject, ContentHash: "abc"},
+			"mine":  {Name: "mine", Body: "Run !`pwd`", Source: skilldef.SourceUser},
 		},
 	})
 	trust := func() map[string]serverapi.SkillTrust {
@@ -982,7 +983,7 @@ func TestHandleSkillsReload(t *testing.T) {
 	root := filepath.Join(ws, ".agents", "skills")
 	writeSkill(t, root, "original", "---\ndescription: original skill\n---\nbody")
 
-	skills, diags := LoadSkillsWithDiagnostics(ws)
+	skills, diags := skilldef.Load(ws)
 	agent := NewAgent(AgentConfig{
 		Workspace: ws, DefsWorkspace: ws, Mode: permissions.ModeAcceptEdits,
 		Skills: skills, SkillDiagnostics: diags,
@@ -1027,8 +1028,8 @@ func TestHandleSkillsDisablePersistsAndClosesEveryInvocationPath(t *testing.T) {
 	skill := loadSkills(ws)["deploy"]
 	agent := NewAgent(AgentConfig{
 		Workspace: ws, DefsWorkspace: ws, Mode: permissions.ModeAcceptEdits,
-		Skills: map[string]Skill{"deploy": skill},
-		CustomCommands: map[string]CustomCommand{
+		Skills: map[string]skilldef.Skill{"deploy": skill},
+		CustomCommands: map[string]skilldef.Command{
 			"deploy": {Name: "deploy", Body: "shadowed"},
 		},
 	})
@@ -1061,7 +1062,7 @@ func TestHandleSkillsDisablePersistsAndClosesEveryInvocationPath(t *testing.T) {
 		t.Error("disabling a collision exposed the lower-precedence custom command")
 	}
 	saved := settings.LoadCode().DisabledSkills
-	if len(saved) != 1 || saved[0].Name != "deploy" || canonicalSkillDir(saved[0].Directory) != skill.resourceDir() {
+	if len(saved) != 1 || saved[0].Name != "deploy" || skilldef.CanonicalDir(saved[0].Directory) != skill.ResourceRoot() {
 		t.Fatalf("persisted disabled skills = %+v", saved)
 	}
 
@@ -1085,11 +1086,11 @@ func TestHandleSkillsDisablePersistsAndClosesEveryInvocationPath(t *testing.T) {
 
 func TestHandleSkillsCanDisableBuiltInNameCollision(t *testing.T) {
 	setTestHome(t)
-	skill := Skill{
+	skill := skilldef.Skill{
 		Name: "clear", Description: "Collides with the built-in.", UserInvocable: true,
-		Dir: t.TempDir(), ResourceDir: t.TempDir(), ContentHash: "hash", Source: SkillSourceUser,
+		Dir: t.TempDir(), ResourceDir: t.TempDir(), ContentHash: "hash", Source: skilldef.SourceUser,
 	}
-	agent := NewAgent(AgentConfig{Skills: map[string]Skill{skill.Name: skill}})
+	agent := NewAgent(AgentConfig{Skills: map[string]skilldef.Skill{skill.Name: skill}})
 	out, err := handleSkills(t.Context(), agent, "disable clear")
 	if err != nil || !strings.Contains(out, "Disabled skill /clear") {
 		t.Fatalf("disable reserved collision = %q, %v", out, err)
@@ -1105,8 +1106,8 @@ func TestHandleSkillsCanDisableBuiltInNameCollision(t *testing.T) {
 }
 
 func TestValidateSlashPromptReportsActiveSkillLimit(t *testing.T) {
-	skill := Skill{Name: "deploy", Description: "Deploy.", UserInvocable: true, Source: SkillSourceUser}
-	agent := NewAgent(AgentConfig{Skills: map[string]Skill{skill.Name: skill}})
+	skill := skilldef.Skill{Name: "deploy", Description: "Deploy.", UserInvocable: true, Source: skilldef.SourceUser}
+	agent := NewAgent(AgentConfig{Skills: map[string]skilldef.Skill{skill.Name: skill}})
 	for i := range maxActiveSkillPrompts {
 		agent.skillRuntime.Activate(fmt.Sprintf("active-%02d", i), "prompt", "", false)
 	}
@@ -1124,17 +1125,17 @@ func TestSkillDisablePropagatesToLiveSubagents(t *testing.T) {
 	skill := loadSkills(ws)["deploy"]
 	root := NewAgent(AgentConfig{
 		Workspace: ws, DefsWorkspace: ws, Mode: permissions.ModeAcceptEdits,
-		Skills: map[string]Skill{skill.Name: skill},
+		Skills: map[string]skilldef.Skill{skill.Name: skill},
 	})
 	child := NewAgent(AgentConfig{
 		Workspace: ws, DefsWorkspace: ws, Mode: permissions.ModeAcceptEdits,
-		Skills: map[string]Skill{skill.Name: skill},
+		Skills: map[string]skilldef.Skill{skill.Name: skill},
 	})
 	child.parentRoot = root
 	root.subagents = map[string]*Agent{"task-1": child}
 	child.skillRuntime.activate(SessionSkillActivation{
 		Name: skill.Name, Prompt: "child instructions", Marker: "activation-child",
-		Dir: skill.resourceDir(), ContentHash: skill.ContentHash, Source: skill.Source,
+		Dir: skill.ResourceRoot(), ContentHash: skill.ContentHash, Source: skill.Source,
 	}, false, false)
 
 	if _, err := root.SetSkillDisabled(t.Context(), skill.Name, true); err != nil {
@@ -1156,12 +1157,12 @@ func TestSkillDisablePropagatesToLiveSubagents(t *testing.T) {
 
 func TestHandleSkillsRejectsMutationWhileAnyAgentTurnRuns(t *testing.T) {
 	setTestHome(t)
-	skill := Skill{
+	skill := skilldef.Skill{
 		Name: "deploy", Description: "Deploy the app.", UserInvocable: true,
-		Dir: t.TempDir(), ResourceDir: t.TempDir(), ContentHash: "hash", Source: SkillSourceUser,
+		Dir: t.TempDir(), ResourceDir: t.TempDir(), ContentHash: "hash", Source: skilldef.SourceUser,
 	}
-	root := NewAgent(AgentConfig{Skills: map[string]Skill{skill.Name: skill}})
-	child := NewAgent(AgentConfig{Skills: map[string]Skill{skill.Name: skill}})
+	root := NewAgent(AgentConfig{Skills: map[string]skilldef.Skill{skill.Name: skill}})
+	child := NewAgent(AgentConfig{Skills: map[string]skilldef.Skill{skill.Name: skill}})
 	child.parentRoot = root
 	root.subagents = map[string]*Agent{"task-1": child}
 	_, finishChildTurn := child.beginTurn()
@@ -1188,9 +1189,9 @@ func TestHandleSkillsRejectsMutationWhileAnyAgentTurnRuns(t *testing.T) {
 }
 
 func TestHandleSkillsListsViewedSubagentActivation(t *testing.T) {
-	skill := Skill{Name: "deploy", Description: "Deploy.", UserInvocable: true, Source: SkillSourceUser}
-	root := NewAgent(AgentConfig{Skills: map[string]Skill{skill.Name: skill}})
-	child := NewAgent(AgentConfig{Skills: map[string]Skill{skill.Name: skill}})
+	skill := skilldef.Skill{Name: "deploy", Description: "Deploy.", UserInvocable: true, Source: skilldef.SourceUser}
+	root := NewAgent(AgentConfig{Skills: map[string]skilldef.Skill{skill.Name: skill}})
+	child := NewAgent(AgentConfig{Skills: map[string]skilldef.Skill{skill.Name: skill}})
 	child.parentRoot = root
 	root.subagents = map[string]*Agent{"task-1": child}
 	child.skillRuntime.Activate(skill.Name, "child prompt", "", false)
@@ -1216,11 +1217,11 @@ func TestSkillTrustChangesPropagateToLiveSubagents(t *testing.T) {
 	skill := loadSkills(ws)["deploy"]
 	root := NewAgent(AgentConfig{
 		Workspace: ws, DefsWorkspace: ws, Mode: permissions.ModeAcceptEdits,
-		Skills: map[string]Skill{skill.Name: skill},
+		Skills: map[string]skilldef.Skill{skill.Name: skill},
 	})
 	child := NewAgent(AgentConfig{
 		Workspace: ws, DefsWorkspace: ws, Mode: permissions.ModeAcceptEdits,
-		Skills: map[string]Skill{skill.Name: skill},
+		Skills: map[string]skilldef.Skill{skill.Name: skill},
 	})
 	child.parentRoot = root
 	root.subagents = map[string]*Agent{"task-1": child}
@@ -1254,10 +1255,10 @@ func TestSkillTrustChangesPropagateToLiveSubagents(t *testing.T) {
 // omits it, so /skills has to report actual model visibility.
 func TestHandleSkillsReportsCatalogOmissions(t *testing.T) {
 	setTestHome(t)
-	skills := map[string]Skill{}
+	skills := map[string]skilldef.Skill{}
 	for i := range maxModelInvocableSkills + 1 {
 		name := fmt.Sprintf("skill-%03d", i)
-		skills[name] = Skill{Name: name, Description: "d", UserInvocable: true, Source: SkillSourceUser}
+		skills[name] = skilldef.Skill{Name: name, Description: "d", UserInvocable: true, Source: skilldef.SourceUser}
 	}
 	agent := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits, Skills: skills})
 
@@ -1296,7 +1297,7 @@ func TestHandleSkillsShowsDiagnostics(t *testing.T) {
 	setTestHome(t)
 	agent := NewAgent(AgentConfig{
 		Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits,
-		SkillDiagnostics: []SkillDiagnostic{{Path: "/ws/.agents/skills/Bad_Name", Reason: "invalid skill name\x1b[2K"}},
+		SkillDiagnostics: []skilldef.Diagnostic{{Path: "/ws/.agents/skills/Bad_Name", Reason: "invalid skill name\x1b[2K"}},
 	})
 	out, err := handleSkills(t.Context(), agent, "")
 	if err != nil {
@@ -1341,7 +1342,7 @@ func TestPlanIsARegisteredCommand(t *testing.T) {
 func TestHandleSkillsListsBuiltInWithoutAPath(t *testing.T) {
 	setTestHome(t)
 	ws := t.TempDir()
-	skills, diags := LoadSkillsWithDiagnostics(ws)
+	skills, diags := skilldef.Load(ws)
 	agent := NewAgent(AgentConfig{
 		Workspace: ws, DefsWorkspace: ws, Mode: permissions.ModeAcceptEdits,
 		Skills: skills, SkillDiagnostics: diags,
@@ -1351,10 +1352,10 @@ func TestHandleSkillsListsBuiltInWithoutAPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "/activate") || !strings.Contains(out, string(SkillSourceBuiltin)) {
+	if !strings.Contains(out, "/activate") || !strings.Contains(out, string(skilldef.SourceBuiltin)) {
 		t.Errorf("listing does not show the built-in skill:\n%s", out)
 	}
-	if !strings.Contains(out, "location: "+builtInSkillLocation) {
+	if !strings.Contains(out, "location: "+skilldef.BuiltInLocation) {
 		t.Errorf("listing does not name where the built-in lives:\n%s", out)
 	}
 

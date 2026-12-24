@@ -23,6 +23,7 @@ import (
 	"github.com/parallelworks/piko/internal/atomicfile"
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/jsonkeep"
+	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
@@ -344,14 +345,14 @@ const rewindCompaction = "rewind"
 // resume restores active-skill state from these entries instead of scanning
 // conversation text that any tool result could forge.
 type SessionSkillActivation struct {
-	Name        string      `json:"name"`
-	Prompt      string      `json:"prompt"`
-	Marker      string      `json:"marker,omitempty"`
-	Invocation  string      `json:"invocation,omitempty"`
-	Dir         string      `json:"dir,omitempty"`
-	ContentHash string      `json:"contentHash,omitempty"`
-	Source      SkillSource `json:"source,omitempty"`
-	Feedback    string      `json:"-"`
+	Name        string          `json:"name"`
+	Prompt      string          `json:"prompt"`
+	Marker      string          `json:"marker,omitempty"`
+	Invocation  string          `json:"invocation,omitempty"`
+	Dir         string          `json:"dir,omitempty"`
+	ContentHash string          `json:"contentHash,omitempty"`
+	Source      skilldef.Source `json:"source,omitempty"`
+	Feedback    string          `json:"-"`
 }
 
 // SessionSummary is a compact representation for listing sessions.

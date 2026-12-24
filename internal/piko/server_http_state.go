@@ -11,6 +11,7 @@ import (
 	"github.com/parallelworks/foundation/problem"
 	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 )
@@ -31,9 +32,9 @@ func (s *appServer) liveOnly(id string) (*liveSession, error) {
 // workspacePalette lists what a session started in ws could take as its first prompt, which refuses interactive built-ins.
 func workspacePalette(ws, model string) serverapi.Palette {
 	defs := definitionWorkspace(ws)
-	commands := LoadCustomCommands(defs)
-	skills, _ := LoadSkillsWithDiagnostics(defs)
-	applySavedDisabledSkills(skills)
+	commands := skilldef.LoadCommands(defs)
+	skills, _ := skilldef.Load(defs)
+	skilldef.ApplyDisabled(skills)
 	prompts := slashPromptNames(skills, commands, model)
 	return serverapi.Palette{
 		Commands: slices.DeleteFunc(paletteCommands(skills, commands, model), func(c serverapi.SlashCommand) bool {
@@ -63,9 +64,9 @@ func (s *appServer) loadingPalette(ctx context.Context, id string) (_ serverapi.
 	if wt := header.Worktree; wt != nil && lostWorktree(ctx, *wt, ws) == "" {
 		skillsDir, commandsDir = worktreeDefinitionDirs(skillsDir, *wt)
 	}
-	skills, _ := LoadSkillsWithDiagnostics(skillsDir)
-	applySavedDisabledSkills(skills)
-	commands := LoadCustomCommands(commandsDir)
+	skills, _ := skilldef.Load(skillsDir)
+	skilldef.ApplyDisabled(skills)
+	commands := skilldef.LoadCommands(commandsDir)
 	return serverapi.Palette{
 		Commands: backendPalette(ctx, s.client, true, paletteCommands(skills, commands, header.Model)),
 		Prompts:  slashPromptNames(skills, commands, header.Model),

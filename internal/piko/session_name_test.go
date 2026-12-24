@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/testwait"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/stretchr/testify/assert"
@@ -187,8 +188,8 @@ const skillBodyForNaming = "Impeccable design skill. Audit typography, spacing a
 
 func newSkillNameTestEnv(t *testing.T) *nameTestEnv {
 	t.Helper()
-	return newNameTestEnv(t, AgentConfig{Skills: map[string]Skill{
-		"impeccable": {Name: "impeccable", UserInvocable: true, Body: skillBodyForNaming, Source: SkillSourceUser},
+	return newNameTestEnv(t, AgentConfig{Skills: map[string]skilldef.Skill{
+		"impeccable": {Name: "impeccable", UserInvocable: true, Body: skillBodyForNaming, Source: skilldef.SourceUser},
 	}})
 }
 

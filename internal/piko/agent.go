@@ -198,9 +198,9 @@ type Agent struct {
 	stallTimeout time.Duration // how long a delegated turn may go without progress; 0 = unlimited
 
 	skillStateMu     sync.RWMutex
-	customCommands   map[string]CustomCommand
-	skills           map[string]Skill
-	skillDiagnostics []SkillDiagnostic // discovery problems, surfaced by /skills
+	customCommands   map[string]skilldef.Command
+	skills           map[string]skilldef.Skill
+	skillDiagnostics []skilldef.Diagnostic // discovery problems, surfaced by /skills
 	skillRuntime     *SkillRuntime
 	skillStateGen    uint64
 	// defsWorkspace is the workspace only when its definition files are trusted;
@@ -477,9 +477,9 @@ type AgentConfig struct {
 	SubagentDailyLimit     int
 	SubagentMaxTurns       int
 	SubagentTimeoutMinutes int
-	CustomCommands         map[string]CustomCommand
-	Skills                 map[string]Skill
-	SkillDiagnostics       []SkillDiagnostic
+	CustomCommands         map[string]skilldef.Command
+	Skills                 map[string]skilldef.Skill
+	SkillDiagnostics       []skilldef.Diagnostic
 	DefsWorkspace          string // workspace for trust-gated definition scans; "" = untrusted
 	MCPServers             map[string]settings.MCPServerConfig
 	MCPConfigPaths         map[string]string                   // settings file each MCP server came from (for /mcp display)
@@ -496,7 +496,7 @@ type AgentConfig struct {
 
 // NewAgent creates an Agent with the given configuration.
 func NewAgent(cfg AgentConfig) *Agent {
-	skillRuntime := NewSkillRuntime(cfg.Workspace, cfg.SessionId, SavedTrustedSkills())
+	skillRuntime := NewSkillRuntime(cfg.Workspace, cfg.SessionId, skilldef.SavedTrust())
 	slotCap := cfg.MaxConcurrentSubagents
 	if slotCap <= 0 {
 		slotCap = maxConcurrentSubagents
@@ -1162,18 +1162,18 @@ func (a *Agent) refreshLiveContextEstimate() {
 	a.usage.SetLiveContextEstimate(estimatedTokens)
 }
 
-func (a *Agent) skillStateSnapshot() (map[string]Skill, map[string]CustomCommand, []SkillDiagnostic) {
+func (a *Agent) skillStateSnapshot() (map[string]skilldef.Skill, map[string]skilldef.Command, []skilldef.Diagnostic) {
 	a.skillStateMu.RLock()
 	defer a.skillStateMu.RUnlock()
 	return a.skills, a.customCommands, a.skillDiagnostics
 }
 
-func (a *Agent) skillsSnapshot() map[string]Skill {
+func (a *Agent) skillsSnapshot() map[string]skilldef.Skill {
 	skills, _, _ := a.skillStateSnapshot()
 	return skills
 }
 
-func (a *Agent) customCommandsSnapshot() map[string]CustomCommand {
+func (a *Agent) customCommandsSnapshot() map[string]skilldef.Command {
 	_, commands, _ := a.skillStateSnapshot()
 	return commands
 }
@@ -1184,7 +1184,7 @@ func (a *Agent) defsWorkspaceSnapshot() string {
 	return a.defsWorkspace
 }
 
-func (a *Agent) replaceSkillState(skills map[string]Skill, commands map[string]CustomCommand, diagnostics []SkillDiagnostic, defsWorkspace string) {
+func (a *Agent) replaceSkillState(skills map[string]skilldef.Skill, commands map[string]skilldef.Command, diagnostics []skilldef.Diagnostic, defsWorkspace string) {
 	a.skillStateMu.Lock()
 	defer a.skillStateMu.Unlock()
 	a.skills = skills
@@ -4595,28 +4595,28 @@ func (a *Agent) SkillAllowedRules() []string {
 	return a.engine.SkillAllowedTools()
 }
 
-func (a *Agent) TrustSkill(ctx context.Context, name string) (Skill, error) {
+func (a *Agent) TrustSkill(ctx context.Context, name string) (skilldef.Skill, error) {
 	target := a.subagentRoot()
 	skill, ok := target.skillsSnapshot()[name]
 	if !ok || isReservedSlashName(name) {
-		return Skill{}, fmt.Errorf("skill not found: %s", name)
+		return skilldef.Skill{}, fmt.Errorf("skill not found: %s", name)
 	}
-	if skill.Source == SkillSourceUser || skill.Source == SkillSourceBuiltin {
+	if skill.Source == skilldef.SourceUser || skill.Source == skilldef.SourceBuiltin {
 		return skill, fmt.Errorf("%s skill %q is implicitly trusted", skillTrustKind(skill.Source), name)
 	}
 	if !skillNeedsTrust(skill) {
 		return skill, fmt.Errorf("skill %q does not declare allowed-tools or dynamic shell; no execution trust is needed", name)
 	}
-	hash, err := skillBundleTrustHash(skill.resourceDir(), skill.ContentHash)
+	hash, err := skilldef.BundleHash(skill.ResourceRoot(), skill.ContentHash)
 	if err != nil {
 		return skill, fmt.Errorf("cannot trust skill %q: %w", name, err)
 	}
-	if err := AddSavedTrustedSkill(skill.resourceDir(), hash); err != nil {
-		return Skill{}, err
+	if err := skilldef.SaveTrust(skill.ResourceRoot(), hash); err != nil {
+		return skilldef.Skill{}, err
 	}
 	for _, current := range target.skillStateAgents() {
 		if current.skillRuntime != nil {
-			current.skillRuntime.trustContent(skill.Source, skill.resourceDir(), hash)
+			current.skillRuntime.trustContent(skill.Source, skill.ResourceRoot(), hash)
 		}
 		if current.preloadsSkill(name) {
 			current.refreshPreloadedSkills(ctx, name)
@@ -4626,20 +4626,20 @@ func (a *Agent) TrustSkill(ctx context.Context, name string) (Skill, error) {
 	return skill, nil
 }
 
-func (a *Agent) UntrustSkill(ctx context.Context, name string) (Skill, error) {
+func (a *Agent) UntrustSkill(ctx context.Context, name string) (skilldef.Skill, error) {
 	target := a.subagentRoot()
 	skill, ok := target.skillsSnapshot()[name]
 	if !ok || isReservedSlashName(name) {
-		return Skill{}, fmt.Errorf("skill not found: %s", name)
+		return skilldef.Skill{}, fmt.Errorf("skill not found: %s", name)
 	}
-	if skill.Source == SkillSourceUser || skill.Source == SkillSourceBuiltin {
+	if skill.Source == skilldef.SourceUser || skill.Source == skilldef.SourceBuiltin {
 		return skill, fmt.Errorf("%s skill %q is implicitly trusted and cannot be untrusted; disable skill shell execution instead", skillTrustKind(skill.Source), name)
 	}
 	if !skillNeedsTrust(skill) {
 		return skill, fmt.Errorf("skill %q does not declare allowed-tools or dynamic shell; no execution trust exists to revoke", name)
 	}
-	if err := RemoveSavedTrustedSkillDir(skill.resourceDir()); err != nil {
-		return Skill{}, err
+	if err := skilldef.RemoveTrust(skill.ResourceRoot()); err != nil {
+		return skilldef.Skill{}, err
 	}
 	for _, current := range target.skillStateAgents() {
 		if current.skillRuntime != nil {
@@ -4656,18 +4656,18 @@ func (a *Agent) UntrustSkill(ctx context.Context, name string) (Skill, error) {
 	return skill, nil
 }
 
-func (a *Agent) SetSkillDisabled(ctx context.Context, name string, disabled bool) (Skill, error) {
+func (a *Agent) SetSkillDisabled(ctx context.Context, name string, disabled bool) (skilldef.Skill, error) {
 	target := a.subagentRoot()
 	skills, commands, diagnostics := target.skillStateSnapshot()
 	skill, ok := skills[name]
 	if !ok {
-		return Skill{}, fmt.Errorf("skill not found: %s", name)
+		return skilldef.Skill{}, fmt.Errorf("skill not found: %s", name)
 	}
 	if skill.Disabled == disabled {
 		return skill, nil
 	}
-	if err := setSavedSkillDisabled(skill, disabled); err != nil {
-		return Skill{}, err
+	if err := skilldef.SetDisabled(skill, disabled); err != nil {
+		return skilldef.Skill{}, err
 	}
 	skills = maps.Clone(skills)
 	skill.Disabled = disabled
@@ -4693,20 +4693,20 @@ func (a *Agent) SetSkillDisabled(ctx context.Context, name string, disabled bool
 	return skill, nil
 }
 
-func (a *Agent) TrustCommand(name string) (CustomCommand, error) {
+func (a *Agent) TrustCommand(name string) (skilldef.Command, error) {
 	target := a.subagentRoot()
 	cmd, ok := target.customCommandsSnapshot()[name]
 	if !ok || isReservedSlashName(name) {
-		return CustomCommand{}, fmt.Errorf("command not found: %s", name)
+		return skilldef.Command{}, fmt.Errorf("command not found: %s", name)
 	}
-	if cmd.Source == SkillSourceUser {
+	if cmd.Source == skilldef.SourceUser {
 		return cmd, fmt.Errorf("personal command %q is implicitly trusted", name)
 	}
 	if cmd.ContentHash == "" {
 		return cmd, fmt.Errorf("command %q has no content hash to bind trust to; reload and retry", name)
 	}
-	if err := AddSavedTrustedSkill(cmd.Path, cmd.ContentHash); err != nil {
-		return CustomCommand{}, err
+	if err := skilldef.SaveTrust(cmd.Path, cmd.ContentHash); err != nil {
+		return skilldef.Command{}, err
 	}
 	for _, current := range target.skillStateAgents() {
 		if current.skillRuntime != nil {
@@ -4716,17 +4716,17 @@ func (a *Agent) TrustCommand(name string) (CustomCommand, error) {
 	return cmd, nil
 }
 
-func (a *Agent) UntrustCommand(name string) (CustomCommand, error) {
+func (a *Agent) UntrustCommand(name string) (skilldef.Command, error) {
 	target := a.subagentRoot()
 	cmd, ok := target.customCommandsSnapshot()[name]
 	if !ok || isReservedSlashName(name) {
-		return CustomCommand{}, fmt.Errorf("command not found: %s", name)
+		return skilldef.Command{}, fmt.Errorf("command not found: %s", name)
 	}
-	if cmd.Source == SkillSourceUser {
+	if cmd.Source == skilldef.SourceUser {
 		return cmd, fmt.Errorf("personal command %q is implicitly trusted and cannot be untrusted; disable skill shell execution instead", name)
 	}
-	if err := RemoveSavedTrustedSkillDir(cmd.Path); err != nil {
-		return CustomCommand{}, err
+	if err := skilldef.RemoveTrust(cmd.Path); err != nil {
+		return skilldef.Command{}, err
 	}
 	for _, current := range target.skillStateAgents() {
 		if current.skillRuntime != nil {
@@ -7454,7 +7454,7 @@ func (a *Agent) ResolveScheduledPrompt(ctx context.Context, name, args, original
 		return prompt
 	}
 	s, ok := a.skillsSnapshot()[name]
-	if !ok || !s.modelInvocable() || isReservedSlashName(name) {
+	if !ok || !s.ModelInvocable() || isReservedSlashName(name) {
 		return original
 	}
 	s, args, _ = withCodeReviewDefaults(s, args, a.Effort())
@@ -7546,7 +7546,7 @@ func (a *Agent) SlashPromptNames() []string {
 	return slashPromptNames(skills, commands, a.Model())
 }
 
-func slashPromptNames(skills map[string]Skill, commands map[string]CustomCommand, model string) []string {
+func slashPromptNames(skills map[string]skilldef.Skill, commands map[string]skilldef.Command, model string) []string {
 	set := make(map[string]struct{}, len(skills)+len(commands))
 	for name := range skills {
 		if !isReservedSlashName(name) {
@@ -7613,7 +7613,7 @@ func (a *Agent) slashPromptDeclaresShell(name string) bool {
 	}
 	skills, commands, _ := a.skillStateSnapshot()
 	if s, ok := skills[name]; ok {
-		return s.Source != SkillSourceBuiltin && skilldef.DeclaresShell(s.Body)
+		return s.Source != skilldef.SourceBuiltin && skilldef.DeclaresShell(s.Body)
 	}
 	if c, ok := commands[name]; ok {
 		return skilldef.DeclaresShell(c.Body)
@@ -7655,9 +7655,9 @@ func (a *Agent) ReloadSkills(ctx context.Context) string {
 	target := a.subagentRoot()
 	defsWorkspace := target.defsWorkspaceSnapshot()
 	skillsDir, commandsDir := target.definitionDirs()
-	skills, diags := LoadSkillsWithDiagnostics(skillsDir)
-	applySavedDisabledSkills(skills)
-	commands := LoadCustomCommands(commandsDir)
+	skills, diags := skilldef.Load(skillsDir)
+	skilldef.ApplyDisabled(skills)
+	commands := skilldef.LoadCommands(commandsDir)
 	target.replaceSkillState(skills, commands, diags, defsWorkspace)
 	for _, current := range target.skillStateAgents() {
 		records := current.skillRuntime.ActiveRecords()
@@ -7687,7 +7687,7 @@ func (a *Agent) PaletteCommands() []serverapi.SlashCommand {
 	return paletteCommands(skills, commands, a.Model())
 }
 
-func paletteCommands(skills map[string]Skill, commands map[string]CustomCommand, model string) []serverapi.SlashCommand {
+func paletteCommands(skills map[string]skilldef.Skill, commands map[string]skilldef.Command, model string) []serverapi.SlashCommand {
 	return slices.DeleteFunc(slashCommandInfos(commands, skills), func(c serverapi.SlashCommand) bool {
 		return isReservedSlashName(c.Name) && !backendRunsCommand(model, c.Name)
 	})

@@ -24,6 +24,7 @@ import (
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
@@ -2376,7 +2377,7 @@ func TestRemoteShellInjectingSkillRefused(t *testing.T) {
 	writeSkill(t, filepath.Join(ws, ".agents", "skills"), "deploy",
 		"---\nname: deploy\ndescription: deploy\nallowed-tools: Bash(git status:*)\n---\nEnv: !`git status`")
 	skill := loadSkills(ws)["deploy"]
-	agent := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAcceptEdits, Skills: map[string]Skill{"deploy": skill}})
+	agent := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAcceptEdits, Skills: map[string]skilldef.Skill{"deploy": skill}})
 	ls := &liveSession{
 		id:        NewSessionId(),
 		server:    s,

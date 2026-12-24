@@ -1,4 +1,4 @@
-package piko
+package skilldef
 
 import (
 	"crypto/sha256"
@@ -14,21 +14,21 @@ import (
 	"github.com/parallelworks/piko/internal/textutil"
 )
 
-// CustomCommand is a user-defined slash command loaded from a markdown file.
-type CustomCommand struct {
+// Command is a user-defined slash command loaded from a markdown file.
+type Command struct {
 	Name         string
 	Description  string
 	ArgumentHint string
 	AllowedTools []string // applied as turn-scoped grants when trusted
 	Body         string   // prompt template
 	Path         string   // file path
-	Source       SkillSource
+	Source       Source
 	ContentHash  string // sha256 of the command file; trust is bound to it
 }
 
 type commandLocation struct {
 	dir    string
-	source SkillSource
+	source Source
 }
 
 // commandDirs returns the directories scanned for custom command files, in
@@ -36,20 +36,18 @@ type commandLocation struct {
 func commandDirs(workspace string) []commandLocation {
 	var dirs []commandLocation
 	if workspace != "" {
-		dirs = append(dirs, commandLocation{filepath.Join(workspace, ".agents", "commands"), SkillSourceProject})
-		dirs = append(dirs, commandLocation{filepath.Join(workspace, ".pw", "code", "commands"), SkillSourceProject})
+		dirs = append(dirs, commandLocation{filepath.Join(workspace, ".agents", "commands"), SourceProject})
+		dirs = append(dirs, commandLocation{filepath.Join(workspace, ".pw", "code", "commands"), SourceProject})
 	}
 	if dir, err := xdg.New("agents").ConfigPath("commands"); err == nil {
-		dirs = append(dirs, commandLocation{dir, SkillSourceUser})
+		dirs = append(dirs, commandLocation{dir, SourceUser})
 	}
 	if home, err := os.UserHomeDir(); err == nil {
-		dirs = append(dirs, commandLocation{filepath.Join(home, ".claude", "commands"), SkillSourceUser})
+		dirs = append(dirs, commandLocation{filepath.Join(home, ".claude", "commands"), SourceUser})
 	}
 	return dirs
 }
 
-// LoadCustomCommands scans the command directories for `<name>.md` files and
-// returns them keyed by name. Earlier directories (project) win over later ones.
 // underWorkspace reports whether dir is the workspace or nested inside it, so the
 // repo-controlled directories can be treated more strictly than user-level ones.
 func underWorkspace(workspace, dir string) bool {
@@ -63,8 +61,10 @@ func underWorkspace(workspace, dir string) bool {
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)))
 }
 
-func LoadCustomCommands(workspace string) map[string]CustomCommand {
-	cmds := map[string]CustomCommand{}
+// LoadCommands scans the command directories for `<name>.md` files and
+// returns them keyed by name. Earlier directories (project) win over later ones.
+func LoadCommands(workspace string) map[string]Command {
+	cmds := map[string]Command{}
 	for _, location := range commandDirs(workspace) {
 		// Refuse a symlinked directory under the WORKSPACE only: os.ReadDir would
 		// follow it, but the workspace-trust scan (WalkDir) does not, so following a
@@ -156,8 +156,8 @@ func lenientListValue(val string, rest []string) []string {
 	return items
 }
 
-func parseCommandFile(name, content, path string) CustomCommand {
-	cmd := CustomCommand{Name: name, Path: path}
+func parseCommandFile(name, content, path string) Command {
+	cmd := Command{Name: name, Path: path}
 	frontmatter, body, ok := cutFrontmatter(content)
 	if ok {
 		lines := strings.Split(frontmatter, "\n")

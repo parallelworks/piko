@@ -1,6 +1,6 @@
 //go:build !windows
 
-package piko
+package skilldef
 
 import (
 	"os"
@@ -25,7 +25,7 @@ func TestLoadSkillsSkipsNonRegularSkillFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	skills, diags := LoadSkillsWithDiagnostics(ws)
+	skills, diags := Load(ws)
 	if _, ok := skills["fifo-skill"]; ok {
 		t.Error("non-regular SKILL.md was loaded")
 	}
@@ -51,7 +51,7 @@ func TestLoadSkillsSkipsNonDirectorySkillRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	skills, diags := LoadSkillsWithDiagnostics(ws)
+	skills, diags := Load(ws)
 	if discovered := discoveredSkills(skills); len(discovered) != 0 {
 		t.Fatalf("skills loaded from a non-directory root: %+v", discovered)
 	}

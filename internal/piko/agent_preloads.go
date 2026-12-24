@@ -80,7 +80,7 @@ func (a *Agent) refreshPreloadedSkills(ctx context.Context, name string) []strin
 			continue
 		}
 		skill, ok := skills[entry.name]
-		entry.loaded = ok && skill.modelInvocable() && !isReservedSlashName(entry.name)
+		entry.loaded = ok && skill.ModelInvocable() && !isReservedSlashName(entry.name)
 		entry.prompt = ""
 		if !entry.loaded {
 			skipped = append(skipped, entry.name)

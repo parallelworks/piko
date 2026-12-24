@@ -1429,19 +1429,19 @@ func handleSkills(ctx context.Context, agent *Agent, args string) (string, error
 
 // commandNeedsTrust reports whether a custom command declares anything trust
 // gates: allowed-tools grants or dynamic shell placeholders.
-func commandNeedsTrust(cmd CustomCommand) bool {
+func commandNeedsTrust(cmd skilldef.Command) bool {
 	return len(cmd.AllowedTools) > 0 || skilldef.DeclaresShell(cmd.Body)
 }
 
 // skillTrustKind names the implicitly-trusted sources in user-facing text.
-func skillTrustKind(source SkillSource) string {
-	if source == SkillSourceBuiltin {
+func skillTrustKind(source skilldef.Source) string {
+	if source == skilldef.SourceBuiltin {
 		return "built-in"
 	}
 	return "personal"
 }
 
-func skillNeedsTrust(skill Skill) bool {
+func skillNeedsTrust(skill skilldef.Skill) bool {
 	return len(skill.AllowedTools) > 0 || skilldef.DeclaresShell(skill.Body)
 }
 
@@ -1459,7 +1459,7 @@ func (a *Agent) SkillsStatus() serverapi.SkillsStatus {
 		skill := skills[name]
 		reserved := isReservedSlashName(name)
 		_, shadowsCommand := commands[name]
-		desc := skill.advertisedDescription()
+		desc := skill.AdvertisedDescription()
 		info := serverapi.SkillInfo{
 			Name:           name,
 			ArgumentHint:   skill.ArgumentHint,
@@ -1468,8 +1468,8 @@ func (a *Agent) SkillsStatus() serverapi.SkillsStatus {
 			Path:           textutil.SanitizeMetadata(skill.Dir),
 			Disabled:       skill.Disabled,
 			UserInvocable:  skill.UserInvocable,
-			ModelInvocable: skill.modelInvocable(),
-			OverModelLimit: skill.modelInvocable() && !reserved && !advertised[name],
+			ModelInvocable: skill.ModelInvocable(),
+			OverModelLimit: skill.ModelInvocable() && !reserved && !advertised[name],
 			Reserved:       reserved,
 			ShadowsCommand: shadowsCommand,
 			AllowedTools:   skill.AllowedTools,
@@ -1482,7 +1482,7 @@ func (a *Agent) SkillsStatus() serverapi.SkillsStatus {
 		}
 		switch {
 		case !skillNeedsTrust(skill):
-		case skill.Source == SkillSourceUser || skill.Source == SkillSourceBuiltin:
+		case skill.Source == skilldef.SourceUser || skill.Source == skilldef.SourceBuiltin:
 			info.Trust = serverapi.SkillTrustImplicit
 		case root.skillRuntime.HasSavedTrust(skill):
 			info.Trust = serverapi.SkillTrustSaved
@@ -1508,7 +1508,7 @@ func (a *Agent) SkillsStatus() serverapi.SkillsStatus {
 			DynamicShell:  skilldef.DeclaresShell(cmd.Body),
 			Trust:         serverapi.SkillTrustRequired,
 		}
-		if cmd.Source == SkillSourceUser {
+		if cmd.Source == skilldef.SourceUser {
 			info.Trust = serverapi.SkillTrustImplicit
 		} else if root.skillRuntime.IsTrustedCommand(cmd) {
 			info.Trust = serverapi.SkillTrustSaved
@@ -1560,7 +1560,7 @@ func skillsListing(status serverapi.SkillsStatus) string {
 		trust := "trust not needed"
 		switch skill.Trust {
 		case serverapi.SkillTrustImplicit:
-			trust = "trusted (" + skillTrustKind(SkillSource(skill.Source)) + ")"
+			trust = "trusted (" + skillTrustKind(skilldef.Source(skill.Source)) + ")"
 		case serverapi.SkillTrustSaved:
 			trust = "trust saved (verified on invocation)"
 		case serverapi.SkillTrustRequired:
@@ -1571,7 +1571,7 @@ func skillsListing(status serverapi.SkillsStatus) string {
 			activation = "active"
 		}
 		fmt.Fprintf(&b, "  %-28s %s · %s · %s · %s\n", skillUsage(skill), cmp.Or(skill.Source, "unknown"), trust, activation, strings.Join(access, "/"))
-		fmt.Fprintf(&b, "    location: %s\n", cmp.Or(skill.Path, builtInSkillLocation))
+		fmt.Fprintf(&b, "    location: %s\n", cmp.Or(skill.Path, skilldef.BuiltInLocation))
 		if skill.Description != "" {
 			fmt.Fprintf(&b, "    %s\n", skill.Description)
 		}
@@ -1633,9 +1633,9 @@ func writeShellGrants(b *strings.Builder, s serverapi.SkillInfo) {
 	}
 }
 
-func skillDiagnosticForName(diags []SkillDiagnostic, name string) (SkillDiagnostic, bool) {
-	if !validInvocableSkillName(name) {
-		return SkillDiagnostic{}, false
+func skillDiagnosticForName(diags []skilldef.Diagnostic, name string) (skilldef.Diagnostic, bool) {
+	if !skilldef.ValidName(name) {
+		return skilldef.Diagnostic{}, false
 	}
 	for _, diagnostic := range diags {
 		path := filepath.Clean(diagnostic.Path)
@@ -1646,7 +1646,7 @@ func skillDiagnosticForName(diags []SkillDiagnostic, name string) (SkillDiagnost
 			return diagnostic, true
 		}
 	}
-	return SkillDiagnostic{}, false
+	return skilldef.Diagnostic{}, false
 }
 
 func handleGoal(_ context.Context, agent *Agent, args string) (string, error) {

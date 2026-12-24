@@ -15,6 +15,7 @@ import (
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -160,7 +161,7 @@ type ToolRegistryConfig struct {
 	AskUser           AskUserFunc
 	ApprovePlan       PlanApprovalFunc
 	SavePlan          func(plan string) (path string, err error)
-	Skills            map[string]Skill
+	Skills            map[string]skilldef.Skill
 	SkillRuntime      *SkillRuntime
 	DisableSkillShell bool
 	ExtraTools        []ToolImpl // tools from external sources (e.g. MCP servers)
@@ -181,9 +182,9 @@ type ToolRegistryConfig struct {
 	SpawnSubagent      SpawnSubagentFunc
 	StopTask           func(id string) string // root-only: TaskStop stops a background task Task started
 	// ApplySkillEffort sets an inline skill's effort for the rest of the turn.
-	ApplySkillEffort func(Skill, bool)
+	ApplySkillEffort func(skilldef.Skill, bool)
 	// RunForkedSkill runs a context: fork skill as a fresh subagent.
-	RunForkedSkill   func(context.Context, Skill, string, bool) (string, error)
+	RunForkedSkill   func(context.Context, skilldef.Skill, string, bool) (string, error)
 	DisableTask      bool                      // omit the Task tool so a subagent can't spawn nested subagents
 	ChildrenNestable bool                      // children spawned here get their own Task tool (deep subagentDepth)
 	Agents           *agentCatalog             // subagent types the Task tool lists and spawns

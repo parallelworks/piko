@@ -76,31 +76,6 @@ func TestSanitizeNoticeFieldNeutralizesBrackets(t *testing.T) {
 	}
 }
 
-// The symlink refusal that protects workspace command dirs must not touch the
-// user-level dir, where a symlinked ~/.config dotfiles layout is legitimate.
-func TestLoadCustomCommandsFollowsSymlinkedUserDir(t *testing.T) {
-	setTestHome(t)
-	dirs := commandDirs("")
-	if len(dirs) == 0 {
-		t.Skip("no user-level command dir")
-	}
-	userDir := dirs[0].dir
-	real := t.TempDir()
-	if err := os.WriteFile(filepath.Join(real, "deploy.md"), []byte("deploy body"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Dir(userDir), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(real, userDir); err != nil {
-		t.Skipf("symlink unsupported: %v", err)
-	}
-
-	if _, ok := LoadCustomCommands("")["deploy"]; !ok {
-		t.Error("a symlinked user-level command dir was wrongly ignored")
-	}
-}
-
 func TestClampModeNeverWidens(t *testing.T) {
 	cases := []struct {
 		parent, requested, want permissions.Mode

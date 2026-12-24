@@ -12,6 +12,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/hooks"
+	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/stretchr/testify/require"
 )
@@ -90,7 +91,7 @@ func TestClaudeSkillsAndCommandsPreserveTrustAndReload(t *testing.T) {
 	a, _ := claudeCompletionAgent(t)
 	root := filepath.Join(a.workspace, ".agents")
 	skillDir := writeSkill(t, filepath.Join(root, "skills"), "deploy", "---\ndescription: test deployment catalog\nallowed-tools: Bash(printf:*)\n---\nDeploy $ARGUMENTS. Context: !`printf trusted-skill > skill-ran; printf skill-context`")
-	skillDir = canonicalSkillDir(skillDir)
+	skillDir = skilldef.CanonicalDir(skillDir)
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "commands"), 0700))
 	commandPath := filepath.Join(root, "commands", "inspect.md")
 	require.NoError(t, os.WriteFile(commandPath, []byte("---\nallowed-tools: Bash(printf:*)\n---\nInspect $ARGUMENTS. Context: !`printf trusted-command > command-ran; printf command-context`"), 0600))
@@ -156,8 +157,8 @@ func TestClaudeSkillsAndCommandsPreserveTrustAndReload(t *testing.T) {
 
 func TestClaudeModelSkillToolPreservesActivationMetadata(t *testing.T) {
 	a, _ := claudeCompletionAgent(t)
-	skill := Skill{Name: "inspect", Description: "inspect a project", UserInvocable: true, Body: "inspection instructions", Dir: t.TempDir(), ContentHash: "hash", Source: SkillSourceUser}
-	a.replaceSkillState(map[string]Skill{skill.Name: skill}, nil, nil, a.workspace)
+	skill := skilldef.Skill{Name: "inspect", Description: "inspect a project", UserInvocable: true, Body: "inspection instructions", Dir: t.TempDir(), ContentHash: "hash", Source: skilldef.SourceUser}
+	a.replaceSkillState(map[string]skilldef.Skill{skill.Name: skill}, nil, nil, a.workspace)
 	a.rebuildTools()
 	t.Setenv("PW_CLAUDE_SHARED_CALLS", `[{"name":"Skill","input":{"name":"inspect","args":"current branch"}}]`)
 	_, err := a.RunTurn(t.Context(), "inspect the project")

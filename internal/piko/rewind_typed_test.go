@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/stretchr/testify/assert"
@@ -20,11 +21,11 @@ func newRewindTestAgent(t *testing.T) *Agent {
 	t.Cleanup(srv.Close)
 	a := NewAgent(AgentConfig{
 		Client: parallelworks.NewClient(srv.URL), Model: "model", Workspace: t.TempDir(),
-		Skills: map[string]Skill{
-			"deploy": {Name: "deploy", UserInvocable: true, Body: "Deploy $ARGUMENTS with care.", Source: SkillSourceUser},
+		Skills: map[string]skilldef.Skill{
+			"deploy": {Name: "deploy", UserInvocable: true, Body: "Deploy $ARGUMENTS with care.", Source: skilldef.SourceUser},
 		},
-		CustomCommands: map[string]CustomCommand{
-			"review-pr": {Name: "review-pr", Body: "Review pull request $ARGUMENTS line by line.", Source: SkillSourceUser},
+		CustomCommands: map[string]skilldef.Command{
+			"review-pr": {Name: "review-pr", Body: "Review pull request $ARGUMENTS line by line.", Source: skilldef.SourceUser},
 		},
 	})
 	suppressAutoName(a)
@@ -104,8 +105,8 @@ func TestRewindNamesASlashTurnAsTypedOnBothBackends(t *testing.T) {
 		t.Run(backend, func(t *testing.T) {
 			env, _ := promptLifecycleEnv(t, backend, `exit 0`, `{}`)
 			env.agent.checkpoints = newCheckpointStore(env.agent.sessionId, env.agent.workspace)
-			env.agent.replaceSkillState(nil, map[string]CustomCommand{
-				"review-pr": {Name: "review-pr", Body: "Review pull request $ARGUMENTS line by line.", Source: SkillSourceUser},
+			env.agent.replaceSkillState(nil, map[string]skilldef.Command{
+				"review-pr": {Name: "review-pr", Body: "Review pull request $ARGUMENTS line by line.", Source: skilldef.SourceUser},
 			}, nil, env.agent.workspace)
 			prompt, ok := env.agent.ResolveCustomCommand(t.Context(), "review-pr", "123")
 			require.True(t, ok)

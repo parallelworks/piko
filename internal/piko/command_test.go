@@ -18,6 +18,7 @@ import (
 	"github.com/parallelworks/piko/host"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/internal/tui"
 	"github.com/parallelworks/piko/serverapi"
@@ -46,102 +47,6 @@ func TestPromptLineCannotForgePromptContent(t *testing.T) {
 	}
 }
 
-func TestParseCommandFile(t *testing.T) {
-	content := "---\ndescription: Review the diff\nargument-hint: <focus area>\n---\nReview $ARGUMENTS focusing on $1.\n"
-	cmd := parseCommandFile("review", content, "review.md")
-	if cmd.Description != "Review the diff" {
-		t.Errorf("description = %q", cmd.Description)
-	}
-	if cmd.ArgumentHint != "<focus area>" {
-		t.Errorf("argument-hint = %q", cmd.ArgumentHint)
-	}
-	if cmd.Body != "Review $ARGUMENTS focusing on $1." {
-		t.Errorf("body = %q", cmd.Body)
-	}
-
-	// Without a declared description the body's first line is the description;
-	// an empty file falls back to the generic label.
-	noFM := parseCommandFile("plain", "Just $ARGS here", "plain.md")
-	if noFM.Body != "Just $ARGS here" || noFM.Description != "Just $ARGS here" {
-		t.Errorf("no-frontmatter parse = %+v", noFM)
-	}
-	empty := parseCommandFile("empty", "", "empty.md")
-	if empty.Description != "Custom command" {
-		t.Errorf("empty-file description = %q", empty.Description)
-	}
-
-	withTools := parseCommandFile("ctx", "---\ndescription: d\nallowed-tools: Bash(git status:*), ReadFile\n---\n!`git status`", "ctx.md")
-	if want := []string{"Bash(git status:*)", "ReadFile"}; !slices.Equal(withTools.AllowedTools, want) {
-		t.Errorf("allowed-tools = %v, want %v", withTools.AllowedTools, want)
-	}
-	listTools := parseCommandFile("ctx", "---\nallowed-tools:\n  - Bash(git log:*)\n---\nb", "ctx.md")
-	if want := []string{"Bash(git log:*)"}; !slices.Equal(listTools.AllowedTools, want) {
-		t.Errorf("sequence allowed-tools = %v, want %v", listTools.AllowedTools, want)
-	}
-}
-
-func TestLoadCustomCommandsSourceAndHash(t *testing.T) {
-	home := setTestHome(t)
-	t.Setenv("XDG_CONFIG_HOME", "")
-	ws := t.TempDir()
-	writeCommand := func(dir, name, body string) {
-		t.Helper()
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, name+".md"), []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	writeCommand(filepath.Join(ws, ".agents", "commands"), "repo", "repo body")
-	writeCommand(filepath.Join(ws, ".agents", "commands"), "dup", "repo dup")
-	writeCommand(filepath.Join(home, ".claude", "commands"), "mine", "user body")
-	writeCommand(filepath.Join(home, ".claude", "commands"), "dup", "user dup")
-
-	cmds := LoadCustomCommands(ws)
-	repo, mine, dup := cmds["repo"], cmds["mine"], cmds["dup"]
-	if repo.Source != SkillSourceProject || repo.ContentHash == "" {
-		t.Errorf("repo command source/hash = %q/%q", repo.Source, repo.ContentHash)
-	}
-	if mine.Source != SkillSourceUser || mine.ContentHash == "" {
-		t.Errorf("user command source/hash = %q/%q", mine.Source, mine.ContentHash)
-	}
-	// Project dirs stay first in precedence, so a repo command wins the name —
-	// and is therefore untrusted until the user approves it.
-	if dup.Source != SkillSourceProject || dup.Body != "repo dup" {
-		t.Errorf("dup = %q from %q, want the project copy", dup.Body, dup.Source)
-	}
-}
-
-// A committed filename with control bytes or whitespace can't be typed as
-// /name and would render escapes in the palette, so it never loads.
-func TestLoadCustomCommandsRejectsUnrenderableNames(t *testing.T) {
-	setTestHome(t)
-	t.Setenv("XDG_CONFIG_HOME", "")
-	ws := t.TempDir()
-	dir := filepath.Join(ws, ".agents", "commands")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	// The 0x9b name is invalid UTF-8 (raw 8-bit CSI): it decodes as U+FFFD, so
-	// only the utf8.ValidString check catches it.
-	for _, name := range []string{"good.md", "evil\x1b]0;pwned\x07.md", "has space.md"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("body"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if validCommandName(string([]byte{'c', 's', 'i', 0x9b})) {
-		t.Error("invalid UTF-8 command name was accepted")
-	}
-	cmds := LoadCustomCommands(ws)
-	if len(cmds) != 1 {
-		t.Errorf("LoadCustomCommands = %d commands (%v), want just good", len(cmds), cmds)
-	}
-	if _, ok := cmds["good"]; !ok {
-		t.Error("good command missing")
-	}
-}
-
 func TestPlausibleSlashName(t *testing.T) {
 	for name, want := range map[string]bool{
 		"lint":            true,
@@ -160,7 +65,7 @@ func TestPlausibleSlashName(t *testing.T) {
 }
 
 func TestSlashCommandInfosSkills(t *testing.T) {
-	skills := map[string]Skill{
+	skills := map[string]skilldef.Skill{
 		"deploy":           {Name: "deploy", Description: "Deploy it.", ArgumentHint: "<env>", UserInvocable: true},
 		"hidden":           {Name: "hidden", Description: "Not in palette.", UserInvocable: false},
 		"hidden-collision": {Name: "hidden-collision", Description: "Model only.", UserInvocable: false},
@@ -171,7 +76,7 @@ func TestSlashCommandInfosSkills(t *testing.T) {
 		"resume":  {Name: "resume", Description: "Resume skill.", UserInvocable: true},
 		"clear":   {Name: "clear", Description: "Clear skill.", UserInvocable: true},
 	}
-	custom := map[string]CustomCommand{
+	custom := map[string]skilldef.Command{
 		"shadow":           {Name: "shadow", Description: "Command loses."},
 		"other":            {Name: "other", Description: "Still listed."},
 		"hidden-collision": {Name: "hidden-collision", Description: "Must stay shadowed."},
@@ -226,24 +131,24 @@ func TestSlashCommandInfosSkills(t *testing.T) {
 }
 
 func TestPaletteMarksShellDeclaringEntries(t *testing.T) {
-	shellSkill := Skill{Name: "s", Description: "Deploys.", Source: SkillSourceProject, Body: "x !`git status`"}
+	shellSkill := skilldef.Skill{Name: "s", Description: "Deploys.", Source: skilldef.SourceProject, Body: "x !`git status`"}
 	if got := skillPaletteDescription(shellSkill); got != "Deploys. (runs shell)" {
 		t.Errorf("shell-declaring skill not marked: %q", got)
 	}
-	grantSkill := Skill{Name: "s", Description: "Deploys.", Source: SkillSourceUser, AllowedTools: []string{"Bash(git status:*)"}}
+	grantSkill := skilldef.Skill{Name: "s", Description: "Deploys.", Source: skilldef.SourceUser, AllowedTools: []string{"Bash(git status:*)"}}
 	if got := skillPaletteDescription(grantSkill); got != "Deploys. (runs shell)" {
 		t.Errorf("grant-declaring skill not marked: %q", got)
 	}
-	plainSkill := Skill{Name: "s", Description: "Prose only.", Source: SkillSourceUser}
+	plainSkill := skilldef.Skill{Name: "s", Description: "Prose only.", Source: skilldef.SourceUser}
 	if got := skillPaletteDescription(plainSkill); got != "Prose only." {
 		t.Errorf("plain skill wrongly marked: %q", got)
 	}
 
-	shellCmd := CustomCommand{Name: "c", Description: "Sets up.", Source: SkillSourceProject, Body: "x !`git status`"}
+	shellCmd := skilldef.Command{Name: "c", Description: "Sets up.", Source: skilldef.SourceProject, Body: "x !`git status`"}
 	if got := commandPaletteDescription(shellCmd); got != "Sets up. (runs shell)" {
 		t.Errorf("shell-declaring command not marked: %q", got)
 	}
-	plainCmd := CustomCommand{Name: "c", Description: "Prose only.", Source: SkillSourceProject}
+	plainCmd := skilldef.Command{Name: "c", Description: "Prose only.", Source: skilldef.SourceProject}
 	if got := commandPaletteDescription(plainCmd); got != "Prose only." {
 		t.Errorf("plain command description changed: %q", got)
 	}
