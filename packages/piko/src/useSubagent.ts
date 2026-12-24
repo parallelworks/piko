@@ -28,6 +28,7 @@ import {
 } from './useConversation'
 import { canTakeBack, usePwCodeTranscript } from './useTranscript'
 import { modelLabel, unlistedModelName } from './models'
+import { type Resending, sendOnce } from './sendOnce'
 import { sessionDraftKey, workingActivity } from './sessionScreen'
 import { pasteRefs } from './sessionsApi'
 import type { PwCodeImageRef, PwCodeSubagentUsage } from './types'
@@ -117,18 +118,25 @@ export function usePwCodeSubagent({
     null
   )
 
+  const sendsNamed = !!api.useMachine(machine).machine?.sendIds
   const postMessage = useCallback(
-    async (text: string, sent?: MessagePaste[], images?: PwCodeImageRef[]) => {
+    async (
+      text: string,
+      sent?: MessagePaste[],
+      images?: PwCodeImageRef[],
+      resending?: Resending
+    ) => {
       try {
-        const { data: accepted, error: refusal } = await api.messageSubagent(
-          machine,
-          sessionId,
-          subId,
-          {
-            text,
-            ...pasteRefs(sent),
-            ...(images?.length ? { images } : {}),
-          }
+        const { data: accepted, error: refusal } = await sendOnce(
+          name =>
+            api.messageSubagent(machine, sessionId, subId, {
+              text,
+              ...pasteRefs(sent),
+              ...(images?.length ? { images } : {}),
+              ...name,
+            }),
+          sendsNamed,
+          resending
         )
         return refusal
           ? { error: describeError(refusal) }
@@ -137,22 +145,33 @@ export function usePwCodeSubagent({
         return { error: describeError(thrown) }
       }
     },
-    [api, describeError, machine, sessionId, subId]
+    [api, describeError, machine, sendsNamed, sessionId, subId]
   )
 
   const postDirection = useCallback(
-    (text: string, sent?: MessagePaste[], images?: PwCodeImageRef[]) =>
+    (
+      text: string,
+      sent?: MessagePaste[],
+      images?: PwCodeImageRef[],
+      resending?: Resending
+    ) =>
       directionOutcome(
         () =>
-          api.steerSubagent(machine, sessionId, subId, {
-            text,
-            ...pasteRefs(sent),
-            ...(images?.length ? { images } : {}),
-          }),
+          sendOnce(
+            name =>
+              api.steerSubagent(machine, sessionId, subId, {
+                text,
+                ...pasteRefs(sent),
+                ...(images?.length ? { images } : {}),
+                ...name,
+              }),
+            sendsNamed,
+            resending
+          ),
         t('detail.steerUncertain'),
         describeError
       ),
-    [api, describeError, machine, sessionId, subId, t]
+    [api, describeError, machine, sendsNamed, sessionId, subId, t]
   )
 
   const withdrawDirection = useCallback(
@@ -187,6 +206,7 @@ export function usePwCodeSubagent({
     onEvent,
     deliver,
     delivering,
+    stopResending,
     sendNowQueue,
     resolveApproval,
     canRemoveQueued,
@@ -323,11 +343,12 @@ export function usePwCodeSubagent({
   const [stopping, setStopping] = useState(false)
   const stop = useCallback(async () => {
     setStopping(true)
+    stopResending()
     await delivering.current
     const refusal = await api.stopSubagent(machine, sessionId, subId)
     setStopping(false)
     setNotice(refusal ? describeError(refusal) : null)
-  }, [api, delivering, describeError, machine, sessionId, subId])
+  }, [api, delivering, describeError, machine, sessionId, stopResending, subId])
 
   const answerApproval = useCallback(
     async (approvalId: string, answer: ApprovalAnswerValue) => {

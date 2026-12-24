@@ -465,7 +465,9 @@ func (s *appServer) releaseForHandoff(ctx context.Context, h *daemonHandoff, ls 
 		if len(record.taskWaits) > 0 {
 			record.taskHandoff = randomHex(16)
 		}
-		ack := h.toSuccessor(ctx, id, "handoff", handedOver(record))
+		handover := handedOver(record)
+		handover.Sends = s.sends.handOver(id)
+		ack := h.toSuccessor(ctx, id, "handoff", handover)
 		if record.taskHandoff != "" && (ack != record.taskHandoff || s.handoff.Load() != h || !ls.agent.commitTaskHandoff(ack)) {
 			s.retainTaskWaits(ls, aliases, h)
 			return false, false
@@ -590,6 +592,8 @@ type handedOverSession struct {
 	// TaskWaits are the waits background tasks ended to move, which the successor resumes in their subagents.
 	TaskWaits   []handedOffTaskWait `json:"taskWaits,omitempty"`
 	TaskHandoff string              `json:"taskHandoff,omitempty"`
+	// Sends are the sends this daemon answered, which the successor answers alike.
+	Sends []handedOverSend `json:"sends,omitempty"`
 }
 
 func handedOver(record unloadedSession) handedOverSession {
@@ -691,6 +695,7 @@ func (s *appServer) handleHandoffRecord(w http.ResponseWriter, r *http.Request) 
 		problem.Write(w, problem.Status(http.StatusServiceUnavailable, "daemon is handing over or shutting down"))
 		return
 	}
+	s.sends.takeOver(id, in.Sends)
 	if record.hasTaskHandoff() {
 		w.Header().Set(taskHandoffAck, in.TaskHandoff)
 	}

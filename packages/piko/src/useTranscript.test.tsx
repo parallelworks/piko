@@ -685,6 +685,39 @@ describe('usePwCodeTranscript showing a command the machine runs', () => {
   })
 })
 
+describe('usePwCodeTranscript told to stop resending', () => {
+  it('ends the repeats of what was sent before it, not of what is sent after', async () => {
+    const signals = new Map<string, AbortSignal | undefined>()
+    const held = Promise.withResolvers<PwCodeSendResult>()
+    const hook = renderHook(() =>
+      usePwCodeTranscript({
+        detail: idle,
+        send: (text, _pastes, _images, resending) => {
+          signals.set(text, resending?.signal)
+          return text === 'first' ? held.promise : Promise.resolve({})
+        },
+        onEffect: () => {},
+      })
+    )
+    const sent: Promise<unknown>[] = []
+    act(() => {
+      sent.push(
+        hook.result.current.deliver('first'),
+        hook.result.current.deliver('waiting')
+      )
+      hook.result.current.stopResending()
+      sent.push(hook.result.current.deliver('after'))
+    })
+    await act(async () => {
+      held.resolve({})
+      await Promise.all(sent)
+    })
+    expect(signals.get('first')?.aborted).toBe(true)
+    expect(signals.get('waiting')?.aborted).toBe(true)
+    expect(signals.get('after')?.aborted).toBe(false)
+  })
+})
+
 describe('usePwCodeTranscript while a turn runs', () => {
   function running(steer: (text: string) => Promise<PwCodeSteerResult>) {
     const send = vi.fn(
@@ -705,7 +738,12 @@ describe('usePwCodeTranscript while a turn runs', () => {
     await act(async () => {
       await hook.result.current.sendMessage('also the docs')
     })
-    expect(steer).toHaveBeenCalledWith('also the docs', undefined, undefined)
+    expect(steer).toHaveBeenCalledWith(
+      'also the docs',
+      undefined,
+      undefined,
+      expect.anything()
+    )
     expect(send).not.toHaveBeenCalled()
     expect(hook.result.current.transcript?.steered.map(m => m.content)).toEqual(
       ['also the docs']
@@ -719,7 +757,12 @@ describe('usePwCodeTranscript while a turn runs', () => {
       await act(async () => {
         await hook.result.current.sendMessage('also the docs')
       })
-      expect(send).toHaveBeenCalledWith('also the docs', undefined, undefined)
+      expect(send).toHaveBeenCalledWith(
+        'also the docs',
+        undefined,
+        undefined,
+        expect.anything()
+      )
       expect(hook.result.current.transcript?.steered).toEqual([])
       expect(
         hook.result.current.transcript?.queued.map(m => m.content)
@@ -784,7 +827,12 @@ describe('usePwCodeTranscript while a turn runs', () => {
     await act(async () => {
       await hook.result.current.sendMessage('this one [Image #1]', { images })
     })
-    expect(steer).toHaveBeenCalledWith('this one [Image #1]', undefined, images)
+    expect(steer).toHaveBeenCalledWith(
+      'this one [Image #1]',
+      undefined,
+      images,
+      expect.anything()
+    )
     expect(send).not.toHaveBeenCalled()
   })
 
@@ -918,7 +966,8 @@ describe('usePwCodeTranscript while a turn runs', () => {
       expect(steer).toHaveBeenCalledWith(
         'this one [Image #1]',
         undefined,
-        images
+        images,
+        expect.anything()
       )
     })
   })
@@ -930,7 +979,12 @@ describe('usePwCodeTranscript while a turn runs', () => {
       await hook.result.current.sendMessage('draft the plan', { steer: false })
     })
     expect(steer).not.toHaveBeenCalled()
-    expect(send).toHaveBeenCalledWith('draft the plan', undefined, undefined)
+    expect(send).toHaveBeenCalledWith(
+      'draft the plan',
+      undefined,
+      undefined,
+      expect.anything()
+    )
   })
 
   it('steers the pastes a message names along with its text', async () => {
@@ -950,7 +1004,8 @@ describe('usePwCodeTranscript while a turn runs', () => {
     expect(steer).toHaveBeenCalledWith(
       `also ${paste.placeholder}`,
       [paste],
-      undefined
+      undefined,
+      expect.anything()
     )
     expect(hook.result.current.transcript?.steered[0]?.pastes).toEqual([paste])
   })
@@ -2677,7 +2732,12 @@ describe('usePwCodeTranscript opened while messages wait on the machine', () => 
       await hook.result.current.sendMessage('third')
     })
     expect(steer).not.toHaveBeenCalled()
-    expect(send).toHaveBeenCalledWith('third', undefined, undefined)
+    expect(send).toHaveBeenCalledWith(
+      'third',
+      undefined,
+      undefined,
+      expect.anything()
+    )
     expect(waiting(hook).queued).toEqual([text, 'third'])
 
     feed(
@@ -2690,7 +2750,12 @@ describe('usePwCodeTranscript opened while messages wait on the machine', () => 
     await act(async () => {
       await hook.result.current.sendMessage('also the tests')
     })
-    expect(steer).toHaveBeenCalledWith('also the tests', undefined, undefined)
+    expect(steer).toHaveBeenCalledWith(
+      'also the tests',
+      undefined,
+      undefined,
+      expect.anything()
+    )
     expect(send).toHaveBeenCalledTimes(1)
   })
 

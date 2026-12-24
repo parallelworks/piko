@@ -269,6 +269,129 @@ describe('usePwCodeComposer sending what was typed', () => {
     }
   )
 
+  it.each([
+    ['a message', messages, false],
+    ['a direction', direction, true],
+  ])(
+    'sends %s that got no answer again under the same name, showing it once',
+    async (_case, path, steers) => {
+      const host = hostApi()
+      host.state.machine = machine({ sendIds: true })
+      let tries = 0
+      host.state.routes[`POST ${path}`] = () => {
+        tries += 1
+        return tries === 1
+          ? { status: 504, body: { code: 'upstream_no_answer' } }
+          : {
+              body: steers
+                ? { delivered: true, id: 'note-1' }
+                : { turnId: 't1' },
+            }
+      }
+      const open = await opened(openSession(host))
+      if (steers) {
+        turnRuns()
+      }
+      expect(await send(open, 'merged')).toBe(true)
+      const names = host
+        .posts(path)
+        .map(call => (call.body as { sendId?: string }).sendId)
+      expect(names).toHaveLength(2)
+      expect(names[0]).toBeTruthy()
+      expect(names[1]).toBe(names[0])
+      expect(host.posts(steers ? messages : direction)).toHaveLength(0)
+      expect(notice(open)).toBeUndefined()
+      const { transcript } = open.hook.result.current.conversation
+      expect(
+        [
+          ...(transcript?.messages ?? []),
+          ...(transcript?.steered ?? []),
+          ...(transcript?.queued ?? []),
+        ].map(m => m.content)
+      ).toEqual(['merged'])
+    }
+  )
+
+  it.each([
+    ['its answer', { status: 504, body: { code: 'upstream_no_answer' } }],
+    ['a repeat refused', { status: 403, body: { code: 'forbidden' } }],
+  ])(
+    'does not hand back or repeat a message the session holds, for all that was lost was %s',
+    async (_case, later) => {
+      const host = hostApi()
+      host.state.machine = machine({ sendIds: true })
+      host.state.detail = detail({ lastSeq: 1 })
+      const landed = () => {
+        host.state.detail = detail({
+          history: [item('user', { text: 'merged' })],
+          lastSeq: 4,
+        })
+      }
+      let tries = 0
+      host.state.routes[`POST ${messages}`] = () => {
+        tries += 1
+        if (tries === 1 && later.status === 504) {
+          landed()
+        } else if (tries === 2) {
+          landed()
+          return later
+        }
+        return { status: 504, body: { code: 'upstream_no_answer' } }
+      }
+      const open = await opened(openSession(host))
+      expect(await send(open, 'merged')).toBe(true)
+      expect(host.posts(messages)).toHaveLength(later.status === 504 ? 1 : 2)
+      expect(notice(open)).toBeUndefined()
+    }
+  )
+
+  it('does not run a direction as a turn when only its repeat was refused', async () => {
+    const host = hostApi()
+    host.state.machine = machine({ sendIds: true })
+    let tries = 0
+    host.state.routes[`POST ${direction}`] = () => {
+      tries += 1
+      return tries === 1
+        ? { status: 504, body: { code: 'upstream_no_answer' } }
+        : { status: 404, body: { code: 'agents_session_not_live' } }
+    }
+    const open = await opened(openSession(host))
+    turnRuns()
+    expect(await send(open, 'also the docs')).toBe(false)
+    expect(host.posts(direction)).toHaveLength(2)
+    expect(host.posts(messages)).toHaveLength(0)
+    expect(notice(open)).toBe(en.detail.steerUncertain)
+  })
+
+  it('stops without waiting out the repeats of a message no answer comes for', async () => {
+    const host = hostApi()
+    host.state.machine = machine({ sendIds: true })
+    host.state.routes[`POST ${messages}`] = {
+      status: 504,
+      body: { code: 'upstream_no_answer' },
+    }
+    const open = await opened(openSession(host))
+    let sent: Promise<boolean> = Promise.resolve(true)
+    act(() => {
+      sent = composer(open).send('merged')
+    })
+    await waitFor(() => expect(host.posts(messages)).toHaveLength(1))
+    await act(() => composer(open).turn.stop())
+    expect(await sent).toBe(false)
+    expect(host.posts(messages)).toHaveLength(1)
+    expect(host.posts(stop)).toHaveLength(1)
+
+    let tries = 0
+    host.state.routes[`POST ${messages}`] = () => {
+      tries += 1
+      return tries === 1
+        ? { status: 504, body: { code: 'upstream_no_answer' } }
+        : { body: { turnId: 't1' } }
+    }
+    expect(await send(open, 'try again')).toBe(true)
+    expect(tries).toBe(2)
+  })
+
   it('takes back word that the machine cannot be reached once a message gets through', async () => {
     const host = hostApi()
     host.state.routes[`POST ${messages}`] = {

@@ -191,6 +191,7 @@ export function usePwCodeComposer({
     reached,
     deliver,
     delivering,
+    stopResending,
     noteShellRun,
     showCommand,
     subscribe,
@@ -544,13 +545,14 @@ export function usePwCodeComposer({
       return
     }
     setStopping(true)
+    stopResending()
     await delivering.current
     const refusal = await stopSession(session)
     setStopping(false)
     if (refusal) {
       showError(refusal)
     }
-  }, [delivering, showError, session, stopSession])
+  }, [delivering, showError, session, stopResending, stopSession])
 
   const takenBack = useTakeBackImages(images?.restore)
   const backWithImages = takenBack.back
