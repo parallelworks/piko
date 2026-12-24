@@ -4033,7 +4033,7 @@ func (a *Agent) turnTransport(ctx context.Context) turnTransport {
 // SaveEffortPreference persists the effort choice to user config, from the
 // session root only.
 func (a *Agent) SaveEffortPreference(effort string) {
-	a.persistGlobal(func() error { return SaveLastEffort(effort) })
+	a.persistGlobal(func() error { return settings.SaveCodeEffort(effort) })
 }
 
 func (a *Agent) toolsDisabled() bool {
@@ -4138,7 +4138,7 @@ func (a *Agent) SubagentModel() string {
 // SetSubagentModel persists the default model for delegated tasks. Empty
 // clears it, restoring inheritance from the session.
 func (a *Agent) SetSubagentModel(model string) {
-	a.reportUnsaved(SaveLastSubagentModel(model))
+	a.reportUnsaved(settings.SaveCodeSubagentModel(model))
 }
 
 // SessionRetentionDays is how long the startup sweep keeps saved sessions;
@@ -4442,7 +4442,7 @@ func (a *Agent) nextAllocation() string {
 
 // SaveAllocationPreference persists the allocation choice to user config.
 func (a *Agent) SaveAllocationPreference(allocation string) {
-	a.persistGlobal(func() error { return SaveLastAllocation(allocation) })
+	a.persistGlobal(func() error { return settings.SaveCodeAllocation(allocation) })
 }
 
 // PermissionModeString returns the current permission mode as a string.
@@ -4554,7 +4554,7 @@ func (a *Agent) SetPermissionMode(ctx context.Context, mode permissions.Mode) {
 func (a *Agent) recordModeChange(ctx context.Context, oldMode, mode permissions.Mode) {
 	// Bypass is chosen per launch, so a later launch never starts in it unasked.
 	if mode != permissions.ModeBypass {
-		a.persistGlobal(func() error { return SaveLastPermissionMode(mode.String()) })
+		a.persistGlobal(func() error { return settings.SaveCodePermissionMode(mode.String()) })
 	}
 	if oldMode == permissions.ModePlan || mode == permissions.ModePlan {
 		a.rebuildSystemPrompt(ctx)
@@ -4833,7 +4833,7 @@ func (a *Agent) AttributionEnabled() bool {
 // SetAttribution persists the co-authored-by preference and rebuilds the system
 // prompt so the change applies to the current session, not just the next launch.
 func (a *Agent) SetAttribution(ctx context.Context, enabled bool) {
-	a.reportUnsaved(SaveLastIncludeCoAuthoredBy(enabled))
+	a.reportUnsaved(settings.SaveCodeIncludeCoAuthoredBy(enabled))
 	a.rebuildSystemPrompt(ctx)
 }
 
@@ -4845,7 +4845,7 @@ func (a *Agent) AutoScrollEnabled() bool {
 
 // SetAutoScroll persists the auto-scroll (follow) preference.
 func (a *Agent) SetAutoScroll(enabled bool) {
-	a.reportUnsaved(SaveLastAutoScroll(enabled))
+	a.reportUnsaved(settings.SaveCodeAutoScroll(enabled))
 }
 
 // MouseClicksEnabled reports whether mouse clicks act on the full-screen UI.
@@ -4855,7 +4855,7 @@ func (a *Agent) MouseClicksEnabled() bool {
 
 // SetMouseClicks persists the mouse-click preference.
 func (a *Agent) SetMouseClicks(enabled bool) {
-	a.reportUnsaved(SaveLastMouseClicks(enabled))
+	a.reportUnsaved(settings.SaveCodeMouseClicks(enabled))
 }
 
 // ReduceMotionEnabled reports whether spinner animation is suppressed. It
@@ -4866,7 +4866,7 @@ func (a *Agent) ReduceMotionEnabled() bool {
 
 // SetReduceMotion persists the reduce-motion preference.
 func (a *Agent) SetReduceMotion(enabled bool) {
-	a.reportUnsaved(SaveLastReduceMotion(enabled))
+	a.reportUnsaved(settings.SaveCodeReduceMotion(enabled))
 }
 
 // rebuildSystemPrompt regenerates the system prompt from current settings,

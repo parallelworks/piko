@@ -16,6 +16,7 @@ import (
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/internal/tui"
 	"github.com/parallelworks/piko/serverapi"
+	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
@@ -24,10 +25,10 @@ func TestClaudeSavedPermissionMode(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			rig := newClientTestRig(t)
 			installClaudeTestBinary(t)
-			if err := SaveLastPermissionMode(mode); err != nil {
+			if err := settings.SaveCodePermissionMode(mode); err != nil {
 				t.Fatal(err)
 			}
-			if err := SaveLastAllocation("team-alloc"); err != nil {
+			if err := settings.SaveCodeAllocation("team-alloc"); err != nil {
 				t.Fatal(err)
 			}
 			ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/default"}, false, false)

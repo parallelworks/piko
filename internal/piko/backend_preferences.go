@@ -76,3 +76,14 @@ func (spec sessionSpec) needsModelAtLaunch(c settings.CodeSettings) bool {
 	}
 	return nativeModelPreference(c) == ""
 }
+
+// SaveLastModel persists the last-used model via the shared settings package.
+func SaveLastModel(model string) error {
+	switch backends.ForModel(model).Name() {
+	case backendClaudeCode:
+		return settings.SaveCodeClaudeModel(model)
+	case backendACP:
+		return settings.SaveCodeAntigravityModel(model)
+	}
+	return settings.SaveCodeModel(model)
+}

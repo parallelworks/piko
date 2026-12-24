@@ -450,7 +450,7 @@ func TestSlashSettingAlreadyInUseSaysSoWithoutALine(t *testing.T) {
 	if err := ls.applySettings(t.Context(), serverapi.SessionSettingsPatch{Model: new("org:p/m"), Allocation: new("research")}, false); err != nil {
 		t.Fatal(err)
 	}
-	require.NoError(t, SaveLastEffort("max"))
+	require.NoError(t, settings.SaveCodeEffort("max"))
 	before := announced(ls.agent)
 	run := func() {
 		t.Helper()
