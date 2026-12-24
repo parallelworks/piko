@@ -20,25 +20,22 @@ const savedCommandsDirName = "commands"
 // savedTask is a background command's runner, as the session hosting it sees it.
 type savedTask struct {
 	folder string
-	record savedCommand
 	// left closes once the session stops watching a command it leaves running.
 	left chan struct{}
 	// lost is set before the command settles: its runner died without recording an exit.
 	lost bool
 }
 
-func newSavedTask(c foundCommand) *savedTask {
-	return &savedTask{folder: c.folder, record: c.record, left: make(chan struct{})}
+func newSavedTask(folder string) *savedTask {
+	return &savedTask{folder: folder, left: make(chan struct{})}
 }
 
-func (s *savedTask) settle() {
-	_ = os.WriteFile(filepath.Join(s.folder, commandSettledFile), nil, 0o600)
-}
+func (s *savedTask) settle() { settleCommand(s.folder) }
 
 // stop marks the command settled first, so no daemon mistakes the kill for an exit worth reporting.
 func (s *savedTask) stop() {
 	s.settle()
-	_ = killSavedCommand(s.folder, s.record)
+	_ = killSavedCommand(s.folder)
 }
 
 func (t *shellTask) output() retainedOutput {
@@ -95,7 +92,7 @@ func (r *shellTaskRegistry) startSaved(ctx context.Context, t *shellTask, worksp
 	t.id = fmt.Sprintf("bash-%d", r.seq)
 	r.mu.Unlock()
 	folder := filepath.Join(root, t.id)
-	record, exited, err := startCommandRunner(ctx, folder, savedCommand{
+	exited, err := startCommandRunner(ctx, folder, savedCommand{
 		ID: t.id, Command: t.command, Description: t.description, SandboxHint: t.sandboxHint, Remote: t.remote, Started: t.started, Machine: hostKey(),
 	}, cmd)
 	if errors.Is(err, errCommandNotStarted) {
@@ -105,7 +102,7 @@ func (r *shellTaskRegistry) startSaved(ctx context.Context, t *shellTask, worksp
 	if err != nil {
 		return false, err
 	}
-	t.saved = newSavedTask(foundCommand{folder: folder, record: record})
+	t.saved = newSavedTask(folder)
 	t.cancel = t.saved.stop
 	if !r.add(t) {
 		t.saved.stop()
@@ -133,6 +130,13 @@ func (r *shellTaskRegistry) watchSaved(t *shellTask, exited <-chan struct{}) {
 		}
 		if state, exitCode, err := savedCommandStatus(t.saved.folder); err == nil && state != savedCommandRunning {
 			t.saved.lost = state == savedCommandLost
+			if commandSettled(t.saved.folder) {
+				t.mu.Lock()
+				if t.status == shellRunning {
+					t.status = shellKilled // By another process, as `daemon stop` does.
+				}
+				t.mu.Unlock()
+			}
 			r.settle(t, exitCode)
 			return
 		}
@@ -163,10 +167,7 @@ type foundCommand struct {
 	record savedCommand
 }
 
-func (c foundCommand) settled() bool {
-	_, err := os.Stat(filepath.Join(c.folder, commandSettledFile))
-	return err == nil
-}
+func (c foundCommand) settled() bool { return commandSettled(c.folder) }
 
 // here reports that c ran on this machine, whose locks and pids say how it stands.
 func (c foundCommand) here() bool { return c.record.Machine == hostKey() }
@@ -214,7 +215,7 @@ func unreportedCommands(root string) []foundCommand {
 func (a *Agent) resumeSavedCommands(commands []foundCommand) {
 	epoch := a.currentSubagentEpoch()
 	for _, c := range commands {
-		saved := newSavedTask(c)
+		saved := newSavedTask(c.folder)
 		t := &shellTask{
 			id: c.record.ID, command: c.record.Command, description: c.record.Description, sandboxHint: c.record.SandboxHint, remote: c.record.Remote,
 			started: c.record.Started, epoch: epoch, status: shellRunning, done: make(chan struct{}), saved: saved, cancel: saved.stop,
@@ -257,7 +258,7 @@ func stopSavedCommands(root string) {
 			continue
 		}
 		stopping.Go(func() {
-			newSavedTask(c).stop()
+			newSavedTask(c.folder).stop()
 			for deadline := time.Now().Add(savedCommandStopWait); c.running() && time.Now().Before(deadline); {
 				time.Sleep(50 * time.Millisecond)
 			}
@@ -350,10 +351,11 @@ func (s *appServer) loadSessionsWithCommands(ctx context.Context) {
 	}
 }
 
-// commandsToLoadFor leaves out another machine's commands: a daemon there loads the session, where its workspace is.
+// commandsToLoadFor leaves out another machine's commands: a daemon there loads the session, where its workspace is. An
+// archived session reports its own once it is restored.
 func commandsToLoadFor(id string) []foundCommand {
 	root, err := savedCommandsPath(id)
-	if err != nil {
+	if err != nil || readSessionView(id).ArchivedAt != nil {
 		return nil
 	}
 	return slices.DeleteFunc(unreportedCommands(root), func(c foundCommand) bool { return !c.here() })

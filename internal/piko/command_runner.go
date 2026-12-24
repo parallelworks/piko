@@ -1,6 +1,7 @@
 package piko
 
 import (
+	"cmp"
 	"context"
 	"encoding/gob"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -72,7 +74,9 @@ type commandLaunch struct {
 }
 
 type commandRunnerReply struct {
-	Pid   int    `json:"pid,omitempty"`
+	Pid int `json:"pid,omitempty"`
+	// Saved ends the replies: the command runs, and its folder says so.
+	Saved bool   `json:"saved,omitempty"`
 	Error string `json:"error,omitempty"`
 }
 
@@ -94,7 +98,18 @@ func newDaemonRunCommandCmd() *cobra.Command {
 	}
 }
 
-// runBackgroundCommand is the runner's whole life. It replies once, when the command started or failed to.
+// settleCommand marks the command kept in folder as needing no report.
+func settleCommand(folder string) {
+	_ = os.WriteFile(filepath.Join(folder, commandSettledFile), nil, 0o600)
+}
+
+func commandSettled(folder string) bool {
+	_, err := os.Stat(filepath.Join(folder, commandSettledFile))
+	return err == nil
+}
+
+// runBackgroundCommand is the runner's whole life. It replies with the command's pid once it runs, then that the pid is
+// saved, or with an error in place of either.
 func runBackgroundCommand(in io.Reader, out io.Writer) error {
 	// Replying to a daemon that died would otherwise end the runner. Notify rather than Ignore, which the command inherits.
 	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
@@ -127,13 +142,19 @@ func runBackgroundCommand(in io.Reader, out io.Writer) error {
 		_ = f.Close()
 	}
 	launch.Record.Pid = cmd.Process.Pid
+	// Told before it is saved, so the daemon can stop the command should saving hang. The daemon may already be gone,
+	// which the command is meant to survive.
+	_ = reply(commandRunnerReply{Pid: launch.Record.Pid})
 	if err := writeCommandFile(launch.Folder, commandRecordFile, launch.Record); err != nil {
 		_ = procgroup.Kill(cmd)
 		_ = cmd.Wait()
 		return reply(commandRunnerReply{Error: "save the command's pid: " + err.Error()})
 	}
-	// The daemon may already be gone, which the command is meant to survive.
-	_ = reply(commandRunnerReply{Pid: launch.Record.Pid})
+	// Whoever stops a command settles it and then looks for its pid, so one that looked before the save left this mark.
+	if commandSettled(launch.Folder) {
+		_ = procgroup.Kill(cmd)
+	}
+	_ = reply(commandRunnerReply{Saved: true})
 	return writeCommandFile(launch.Folder, commandExitFile, commandExit{Code: commandExitCode(cmd.Wait())})
 }
 
@@ -175,9 +196,9 @@ func commandRunnerPath() (string, error) {
 
 // startCommandRunner starts cmd, prepared but not started, under a runner that keeps it in folder. An error that is
 // errCommandNotStarted means cmd never ran; exited closes once the runner is gone.
-func startCommandRunner(ctx context.Context, folder string, record savedCommand, cmd *exec.Cmd) (started savedCommand, exited <-chan struct{}, err error) {
-	notStarted := func(err error) (savedCommand, <-chan struct{}, error) {
-		return savedCommand{}, nil, fmt.Errorf("%w: %w", errCommandNotStarted, err)
+func startCommandRunner(ctx context.Context, folder string, record savedCommand, cmd *exec.Cmd) (exited <-chan struct{}, err error) {
+	notStarted := func(err error) (<-chan struct{}, error) {
+		return nil, fmt.Errorf("%w: %w", errCommandNotStarted, err)
 	}
 	if cmd.Err != nil {
 		return notStarted(cmd.Err)
@@ -209,14 +230,18 @@ func startCommandRunner(ctx context.Context, folder string, record savedCommand,
 	if err := runner.Start(); err != nil {
 		return notStarted(err)
 	}
+	var pid atomic.Int64
 	replies := make(chan commandRunnerReply, 1)
 	gone := make(chan struct{})
 	go func() {
 		defer close(gone)
 		var reply commandRunnerReply
-		if err := json.NewDecoder(out).Decode(&reply); err != nil {
-			reply.Error = "the runner gave no answer"
-			_ = runner.Process.Kill()
+		for decoder := json.NewDecoder(out); !reply.Saved && reply.Error == ""; {
+			if err := decoder.Decode(&reply); err != nil {
+				reply.Error = "the runner gave no answer"
+				_ = runner.Process.Kill()
+			}
+			pid.Store(int64(reply.Pid))
 		}
 		replies <- reply
 		_ = runner.Wait() // Reaped, or the exited runner lingers as a zombie.
@@ -229,8 +254,7 @@ func startCommandRunner(ctx context.Context, folder string, record savedCommand,
 		select {
 		case reply := <-replies:
 			if reply.Error == "" {
-				record.Pid = reply.Pid
-				return record, gone, nil
+				return gone, nil
 			}
 			err = errors.New(reply.Error)
 		case <-time.After(commandRunnerStartTimeout):
@@ -242,23 +266,24 @@ func startCommandRunner(ctx context.Context, folder string, record savedCommand,
 	case <-gone:
 	case <-time.After(commandRunnerKillWait):
 	}
-	return savedCommand{}, nil, abandonStart(folder, err)
+	return nil, abandonStart(folder, int(pid.Load()), err)
 }
 
-// abandonStart cleans up in folder after a runner that failed with cause and is gone. The result is errCommandNotStarted
-// only when folder proves the command never ran.
-func abandonStart(folder string, cause error) error {
+// abandonStart cleans up in folder after a runner that failed with cause and is gone, having replied with pid if that is
+// set. The result is errCommandNotStarted only when folder proves the command never ran.
+func abandonStart(folder string, pid int, cause error) error {
+	settleCommand(folder)
 	record, err := readCommandFile[savedCommand](folder, commandRecordFile)
-	if errors.Is(err, os.ErrNotExist) {
+	if pid == 0 && errors.Is(err, os.ErrNotExist) {
 		_ = os.RemoveAll(folder)
 		return fmt.Errorf("%w: %w", errCommandNotStarted, cause)
 	}
-	// The runner saved this pid moments ago, so it is still the command's even though the runner's lock is gone.
-	if err == nil && record.Pid > 0 {
-		_ = procgroup.KillPID(record.Pid)
+	// The runner gave this pid moments ago, so it is still the command's even though the runner's lock is gone.
+	if pid = cmp.Or(pid, record.Pid); pid > 0 {
+		_ = procgroup.KillPID(pid)
+		return fmt.Errorf("the command was stopped as it started, so it may have partly run: %w", cause)
 	}
-	_ = os.WriteFile(filepath.Join(folder, commandSettledFile), nil, 0o600)
-	return fmt.Errorf("the command was stopped as it started, so it may have partly run: %w", cause)
+	return fmt.Errorf("the command may have started and may still be running, so check before running it again: %w", cause)
 }
 
 type savedCommandState int
@@ -293,9 +318,11 @@ func savedCommandStatus(folder string) (state savedCommandState, exitCode int, e
 
 // killSavedCommand stops the command kept in folder, whose runner then records the exit. The held lock is what says its
 // pid is still the command's, and only on the machine that started it.
-func killSavedCommand(folder string, record savedCommand) error {
-	if record.Machine != hostKey() {
-		return nil
+func killSavedCommand(folder string) error {
+	// Read now, as a command only just starting had no pid when it was listed.
+	record, err := readCommandFile[savedCommand](folder, commandRecordFile)
+	if err != nil || record.Machine != hostKey() {
+		return err
 	}
 	if state, _, err := savedCommandStatus(folder); err != nil || state != savedCommandRunning {
 		return err

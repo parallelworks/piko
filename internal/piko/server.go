@@ -1356,6 +1356,10 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	if root := agent.savedCommandsFolder(); resumeSession != nil && root != "" {
 		agent.shellTasks.clearSettledCommands(root)
 		commands := unreportedCommands(root)
+		if ls.refuseForeignOwner() != nil {
+			// A result would wake the session on another account's sign-in, so they stay saved for its owner.
+			commands = nil
+		}
 		if len(commands) > 0 && (!unloaded || prev.lastRemote) {
 			// With no record of who drove the session last, as after a crash, the turn a result wakes gets the narrower,
 			// remote permissions.
@@ -2857,8 +2861,7 @@ func (ls *liveSession) scheduleAutoWake() {
 // instant would strand it.
 func (ls *liveSession) autoWake(gen int64) {
 	defer ls.guardSession("the background-work wake")
-	// Under another account's sign-in the result waits for the owner's next turn.
-	if !ls.agent.PendingSubagentWork() || ls.refuseForeignOwner() != nil {
+	if !ls.agent.PendingSubagentWork() {
 		return
 	}
 	if ls.wakeNow(gen) {

@@ -148,7 +148,7 @@ func TestAnUnloadedSessionsCommandStopsWithIt(t *testing.T) {
 			t.Cleanup(task.saved.stop)
 			s.sweepIdle(time.Now().Add(commandIdleTimeout + time.Minute))
 			require.Nil(t, s.get(id))
-			command := foundCommand{folder: task.saved.folder, record: task.saved.record}
+			command := foundCommand{folder: task.saved.folder}
 			require.True(t, command.running(), "the unload stopped the command")
 
 			stop(t, s, id)
@@ -167,7 +167,7 @@ func unloadWithEndedCommand(t *testing.T) (s *appServer, id string) {
 	task := startBackgroundShell(t, ls, "sleep 300")
 	s.sweepIdle(time.Now().Add(commandIdleTimeout + time.Minute))
 	require.Nil(t, s.get(id))
-	require.NoError(t, killSavedCommand(task.saved.folder, task.saved.record))
+	require.NoError(t, killSavedCommand(task.saved.folder))
 	awaitSavedCommand(t, task.saved.folder, savedCommandExited)
 	return s, id
 }
@@ -182,6 +182,14 @@ func TestAResultWaitsForItsSessionsOwner(t *testing.T) {
 	subject = "user:bob@platform.test"
 	s.loadForEndedCommands(t.Context())
 	require.Nil(t, s.get(id), "a result loaded its session under another account's sign-in")
+
+	opened, err := s.ensureLive(id, "", false)
+	require.NoError(t, err)
+	require.Empty(t, opened.agent.shellTasks.List(), "opening the session on another account took up the owner's result")
+	require.False(t, opened.agent.busy(), "a result nobody may report yet keeps the session from ever unloading")
+	s.sweepIdle(time.Now().Add(2 * sessionIdleTimeout))
+	require.Nil(t, s.get(id))
+
 	subject = "user:alice@platform.test"
 	s.loadForEndedCommands(t.Context())
 	require.NotNil(t, s.get(id), "the result was given up on while another account was signed in")
@@ -198,6 +206,27 @@ func TestASessionHeldElsewhereIsLoadedOnceItIsFree(t *testing.T) {
 	require.NoError(t, os.Remove(path))
 	s.loadForEndedCommands(t.Context())
 	require.NotNil(t, s.get(id), "a session skipped once for its lease was never tried again")
+}
+
+func TestAnArchivedSessionsResultWaitsForItsRestore(t *testing.T) {
+	s, id := unloadWithEndedCommand(t)
+	require.NoError(t, s.archive(id, archiveAgent))
+	require.Empty(t, commandsToLoadFor(id), "each daemon start would try to load an archived session")
+	root, err := savedCommandsPath(id)
+	require.NoError(t, err)
+	require.Len(t, unreportedCommands(root), 1)
+}
+
+func TestACommandStoppedByAnotherProcessReportsNoExit(t *testing.T) {
+	setTestHome(t)
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), SessionId: NewSessionId()})
+	task, err := a.shellTasks.Start(t.Context(), t.TempDir(), "sleep 300", "", nil, nil)
+	require.NoError(t, err)
+	stopEverySavedCommand()
+	<-task.done
+	require.False(t, a.PendingSubagentWork(), "stopping the daemon would wake the session it is closing")
+	status, _ := task.snapshot()
+	require.Equal(t, shellKilled, status)
 }
 
 func TestAnotherMachinesResultLoadsNoSessionHere(t *testing.T) {

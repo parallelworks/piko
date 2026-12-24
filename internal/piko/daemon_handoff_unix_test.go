@@ -1230,6 +1230,30 @@ func TestHandoffToAnOlderSuccessorLeavesBackgroundTaskWaits(t *testing.T) {
 	require.False(t, ls.agent.limitWaitHandoff.Load(), "the handoff ended the main turn's wait beside a task that stays")
 }
 
+func TestDaemonStopStopsCommandsThoughTheDaemonIsSlowToExit(t *testing.T) {
+	setTestHome(t)
+	setShortStateDir(t)
+	wait := daemonExitWait
+	daemonExitWait = 200 * time.Millisecond
+	t.Cleanup(func() { daemonExitWait = wait })
+	main, err := DaemonSocketPath()
+	if err != nil {
+		t.Skipf("socket path unusable in this environment: %v", err)
+	}
+	mux := http.NewServeMux()
+	mux.Handle("GET /v1/status", daemonReporting(4242, currentHostname()))
+	mux.HandleFunc("POST /v1/shutdown", func(http.ResponseWriter, *http.Request) {})
+	serveUnix(t, main, mux)
+	root, err := savedCommandsPath(NewSessionId())
+	require.NoError(t, err)
+	folder := filepath.Join(root, "bash-1")
+	startSavedCommand(t, folder, "sleep 300")
+
+	_, err = stopDaemon(t.Context())
+	require.ErrorContains(t, err, "has not finished tearing its sessions down")
+	require.False(t, foundCommand{folder: folder}.running(), "a slow daemon kept `daemon stop` from stopping the command")
+}
+
 func TestHandoffToAnOlderSuccessorKeepsARunningCommand(t *testing.T) {
 	setTestHome(t)
 	s := newAppServer(t.Context(), parallelworks.NewClient("http://localhost:0"), "test")
