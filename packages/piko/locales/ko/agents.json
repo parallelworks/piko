@@ -70,6 +70,20 @@
     "noMatches": "일치하는 세션이 없습니다",
     "listSettings": "목록 설정"
   },
+  "peek": {
+    "action": "미리 보기",
+    "you": "나",
+    "reply": "답변",
+    "latest": "최근",
+    "asOf": "{time} 기준",
+    "wantsApproval": "승인 대기 중인 작업",
+    "asks": "질문",
+    "plan": "승인 대기 중인 계획",
+    "moreWaiting": "{count, number}개 더 대기 중",
+    "failed": "마지막 턴이 실패했습니다",
+    "loading": "대화를 읽는 중…",
+    "empty": "아직 메시지가 없습니다"
+  },
   "skills": {
     "title": "스킬",
     "description": "스킬을 켜거나 끄면 {machine}의 모든 세션에 적용됩니다.",
@@ -691,6 +705,7 @@
     "account": "{provider} · {name}",
     "chip": "{account}: {usage}",
     "providers": "내 AI 제공업체",
+    "sharedProviders": "조직의 AI 제공업체",
     "onHost": "{host}의 {provider}",
     "limits": "사용량 한도"
   },

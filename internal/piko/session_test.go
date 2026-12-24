@@ -33,6 +33,7 @@ func setTestHome(t testing.TB) string {
 	// in for the machine's administrator, who owns the file.
 	t.Cleanup(settings.UseSystemCode(filepath.Join(home, "etc", "pw", "code.json"), uint32(os.Getuid())))
 	resetOrgSettings(t)
+	t.Cleanup(stopEverySavedCommand) // Background commands outlive the server a test shuts down.
 	return home
 }
 

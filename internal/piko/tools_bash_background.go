@@ -17,8 +17,10 @@ import (
 
 	"github.com/parallelworks/piko/internal/env"
 	"github.com/parallelworks/piko/internal/textutil"
+	"github.com/parallelworks/piko/ossandbox"
 	"github.com/parallelworks/piko/procgroup"
 	"github.com/parallelworks/piko/serverapi"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/rs/zerolog"
 )
 
@@ -30,6 +32,8 @@ const (
 	shellRunning   shellTaskStatus = "running"
 	shellCompleted shellTaskStatus = "completed"
 	shellKilled    shellTaskStatus = "killed"
+	// shellLeft: still running, for whichever daemon hosts the session next.
+	shellLeft shellTaskStatus = "left running"
 )
 
 const shellTailBytes = 16 * 1024
@@ -80,6 +84,8 @@ type shellTask struct {
 	epoch       int
 	started     time.Time
 	out         shellBuffer
+	// saved is set for a command a runner keeps, which outlives this daemon.
+	saved *savedTask
 
 	sandboxHint      string
 	deniedBeforeMove bool // A promoted command's earlier output isn't in out.
@@ -89,7 +95,10 @@ type shellTask struct {
 	cancel   context.CancelFunc
 	status   shellTaskStatus
 	exitCode int
-	readPos  int
+	// readMu guards readPos apart from mu, which the idle sweep waits on: reading a saved command's output can hang on a
+	// dead mount.
+	readMu  sync.Mutex
+	readPos int
 	// reaped: the foreground waiter saw the command exit, so send now can no longer move it.
 	reaped bool
 	// done closes once finish has handled the exit.
@@ -118,9 +127,9 @@ func (t *shellTask) label() string {
 }
 
 func (t *shellTask) consume() (chunk string, dropped int) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	chunk, t.readPos, dropped = t.out.readFrom(t.readPos)
+	t.readMu.Lock()
+	defer t.readMu.Unlock()
+	chunk, t.readPos, dropped = t.output().readFrom(t.readPos)
 	return chunk, dropped
 }
 
@@ -169,6 +178,8 @@ type shellTaskRegistry struct {
 	launched func(*shellTask)
 	// entered runs between a foreground command's count and its launch, for tests.
 	entered func(*shellTask)
+	// folder is where the session's background commands are saved; unset or empty, they run under the daemon.
+	folder func() string
 }
 
 func newShellTaskRegistry(epoch func() int, onExit func(*shellTask), onChange func()) *shellTaskRegistry {
@@ -215,6 +226,11 @@ func (r *shellTaskRegistry) Start(ctx context.Context, workspace, command, descr
 	}
 	t := r.newTask(command, description)
 	t.sandboxHint = sb.deniedHint()
+	if started, err := r.startSaved(ctx, t, workspace, overrides, sb); err != nil {
+		return nil, err
+	} else if started {
+		return t, nil
+	}
 	if err := t.launch(ctx, workspace, "bash", overrides, sb, &t.out, &t.out); err != nil {
 		return nil, err
 	}
@@ -256,14 +272,12 @@ func (t *shellTask) launch(ctx context.Context, workspace, shell string, overrid
 	// The command outlives the turn that started it, so it hangs off a detached
 	// context that only Kill and session teardown cancel.
 	cmdCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	cmd, sandboxed, err := shellProcess(cmdCtx, sb, workspace, shell, t.command)
+	cmd, sandboxed, err := t.process(cmdCtx, workspace, shell, overrides, sb)
 	if err != nil {
 		cancel()
 		return err
 	}
 	defer sandboxed.Close()
-	cmd.Dir = workspace
-	cmd.Env = env.ChildWith(sb.withOverrides(overrides))
 	procgroup.Set(cmd)
 	// Kill the whole process group on cancel so backgrounded children don't outlive the command.
 	cmd.Cancel = func() error { return procgroup.Kill(cmd) }
@@ -283,6 +297,17 @@ func (t *shellTask) launch(ctx context.Context, workspace, shell string, overrid
 	return nil
 }
 
+// process is t's command in workspace with its environment, not yet prepared for its sandbox.
+func (t *shellTask) process(ctx context.Context, workspace, shell string, overrides map[string]string, sb *shellSandbox) (*exec.Cmd, ossandbox.Command, error) {
+	cmd, sandboxed, err := shellProcess(ctx, sb, workspace, shell, t.command)
+	if err != nil {
+		return nil, sandboxed, err
+	}
+	cmd.Dir = workspace
+	cmd.Env = env.ChildWith(sb.withOverrides(overrides))
+	return cmd, sandboxed, nil
+}
+
 func (r *shellTaskRegistry) isClosed() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -296,12 +321,14 @@ func (r *shellTaskRegistry) add(t *shellTask) bool {
 	if r.closed {
 		return false
 	}
-	r.seq++
-	prefix := "bash"
-	if t.monitor != nil {
-		prefix = "monitor"
+	if t.id == "" {
+		r.seq++
+		prefix := "bash"
+		if t.monitor != nil {
+			prefix = "monitor"
+		}
+		t.id = fmt.Sprintf("%s-%d", prefix, r.seq)
 	}
-	t.id = fmt.Sprintf("%s-%d", prefix, r.seq)
 	r.tasks[t.id] = t
 	r.order = append(r.order, t.id)
 	return true
@@ -374,16 +401,11 @@ func (r *shellTaskRegistry) reapForeground(t *shellTask, exited chan<- error) {
 func (r *shellTaskRegistry) finish(t *shellTask, err error) {
 	defer close(t.done)
 	t.cancel()
-	if errors.Is(err, exec.ErrWaitDelay) {
-		err = nil
-	}
-	exitCode := 0
-	if err != nil {
-		exitCode = -1
-		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
-			exitCode = exitErr.ExitCode()
-		}
-	}
+	r.settle(t, commandExitCode(err))
+}
+
+// settle records t's exit and reports it.
+func (r *shellTaskRegistry) settle(t *shellTask, exitCode int) {
 	t.mu.Lock()
 	if t.status == shellRunning {
 		t.status = shellCompleted
@@ -442,6 +464,32 @@ func (r *shellTaskRegistry) List() []*shellTask {
 }
 
 func (r *shellTaskRegistry) Running() int { return len(r.running()) }
+
+// unsettled reports whether a command still runs or has yet to queue its result, which happens after it stops counting
+// as running. A killed one queues none, so it doesn't count even while its process, stuck on a dead mount, can't exit.
+func (r *shellTaskRegistry) unsettled() bool {
+	return r.anyUnsettled(func(*shellTask) bool { return true })
+}
+
+// tiedToDaemon reports an unsettled command that would die with this daemon, as a monitor or one moved from the
+// foreground does. A saved one goes on, and its result waits in its folder, wherever the session is hosted next.
+func (r *shellTaskRegistry) tiedToDaemon() bool {
+	return r.anyUnsettled(func(t *shellTask) bool { return t.saved == nil })
+}
+
+func (r *shellTaskRegistry) anyUnsettled(counts func(*shellTask) bool) bool {
+	return slices.ContainsFunc(r.List(), func(t *shellTask) bool {
+		if !counts(t) || t.stoppedBy() == stoppedByKill {
+			return false
+		}
+		select {
+		case <-t.done:
+			return false
+		default:
+			return true
+		}
+	})
+}
 
 func (r *shellTaskRegistry) RunningCounts() (shells, monitors int) {
 	for _, t := range r.running() {
@@ -537,7 +585,7 @@ func (a *Agent) ShellOutput(id string) (serverapi.ShellOutput, bool) {
 	if t == nil {
 		return serverapi.ShellOutput{}, false
 	}
-	content, written := t.out.tail(shellTailBytes)
+	content, written := t.output().tail(shellTailBytes)
 	return serverapi.ShellOutput{Content: content, Bytes: written}, true
 }
 
@@ -554,22 +602,37 @@ func (a *Agent) StopShell(id string) (found, stopped bool) {
 	return true, true
 }
 
+// recordCommandsStoppedByUnload tells the model which commands an idle unload is about to stop, whose exits it won't hear of.
+func (a *Agent) recordCommandsStoppedByUnload() {
+	for _, t := range a.shellTasks.running() {
+		a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: fmt.Sprintf("[Background command %s (%s) was stopped because its session sat idle for %d hours]\n(its output is gone; run it again if you still need the result)", t.id, sanitizeNoticeField(t.label()), int(commandIdleTimeout.Hours()))})
+	}
+}
+
 func (a *Agent) queueShellExit(t *shellTask) {
 	if t.monitor != nil {
 		a.queueMonitorEnd(t)
 		return
 	}
 	status, exitCode := t.snapshot()
-	if status == shellKilled {
+	if status == shellKilled || status == shellLeft {
 		return
 	}
-	var hint string
+	outcome := subagentOutcome{id: t.id, description: t.label(), remote: t.remote, shellExit: &exitCode}
 	if t.sandboxHint != "" && exitCode != 0 {
-		if out, _ := t.out.tail(maxShellBufferBytes); t.deniedBeforeMove || likelySandboxDenied(out) {
-			hint = t.sandboxHint
+		if out, _ := t.output().tail(maxShellBufferBytes); t.deniedBeforeMove || likelySandboxDenied(out) {
+			outcome.hint = t.sandboxHint
 		}
 	}
-	a.queueSubagentOutcome(subagentOutcome{id: t.id, description: t.label(), remote: t.remote, shellExit: &exitCode, sandboxHint: hint}, t.epoch)
+	if t.saved != nil {
+		outcome.delivered = t.saved.settle
+		if t.saved.lost {
+			outcome.hint = "it was cut off before it recorded an exit code, as when the computer restarts, so check its output before relying on it"
+		}
+	}
+	if !a.queueSubagentOutcome(outcome, t.epoch) && t.saved != nil {
+		t.saved.settle() // The user cleared the conversation it belonged to.
+	}
 }
 
 type moveSignalKey struct{}

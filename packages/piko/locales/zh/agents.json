@@ -70,6 +70,20 @@
     "noMatches": "没有匹配的会话",
     "listSettings": "列表设置"
   },
+  "peek": {
+    "action": "速览",
+    "you": "你",
+    "reply": "回复",
+    "latest": "最新",
+    "asOf": "截至 {time}",
+    "wantsApproval": "等待批准的操作",
+    "asks": "提问",
+    "plan": "待批准的计划",
+    "moreWaiting": "还有 {count, number} 项等待中",
+    "failed": "上一轮失败",
+    "loading": "正在读取对话…",
+    "empty": "还没有消息"
+  },
   "skills": {
     "title": "技能",
     "description": "开启或关闭技能会应用到 {machine} 上的所有会话。",
@@ -691,6 +705,7 @@
     "account": "{provider} · {name}",
     "chip": "{account}：{usage}",
     "providers": "我的 AI 提供商",
+    "sharedProviders": "你组织的 AI 提供商",
     "onHost": "{host} 上的 {provider}",
     "limits": "用量限制"
   },

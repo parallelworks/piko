@@ -70,6 +70,20 @@
     "noMatches": "Ninguna sesión coincide",
     "listSettings": "Ajustes de la lista"
   },
+  "peek": {
+    "action": "Vistazo",
+    "you": "Tú",
+    "reply": "Respuesta",
+    "latest": "Lo último",
+    "asOf": "Leído: {time}",
+    "wantsApproval": "Pide aprobación para",
+    "asks": "Pregunta",
+    "plan": "Plan por aprobar",
+    "moreWaiting": "{count, number} más en espera",
+    "failed": "El último turno falló",
+    "loading": "Leyendo la conversación…",
+    "empty": "Aún no hay mensajes"
+  },
   "skills": {
     "title": "Habilidades",
     "description": "Activar o desactivar una habilidad se aplica a todas las sesiones en {machine}.",
@@ -691,6 +705,7 @@
     "account": "{provider} · {name}",
     "chip": "{account}: {usage}",
     "providers": "Tus proveedores de IA",
+    "sharedProviders": "Proveedores de IA de tu organización",
     "onHost": "{provider} en {host}",
     "limits": "Límites de uso"
   },

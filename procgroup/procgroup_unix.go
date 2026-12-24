@@ -23,6 +23,14 @@ func Kill(cmd *exec.Cmd) error {
 	return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 }
 
+// KillPID is Kill for a command another process started with Set, whose pid the caller knows is still that command's.
+func KillPID(pid int) error {
+	if pid <= 1 {
+		return syscall.EINVAL
+	}
+	return syscall.Kill(-pid, syscall.SIGKILL)
+}
+
 func Interrupt(cmd *exec.Cmd) error {
 	if cmd.Process == nil {
 		return nil

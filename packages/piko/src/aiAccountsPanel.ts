@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { billsAllocation } from './allocations'
 import {
   type ClaudeAccount,
   type ClaudeAccountCalls,
@@ -17,18 +18,20 @@ export type PwCodeAiAccountChoice =
 export interface PwCodeAiAccountSelection {
   connections: readonly AiConnection[]
   model: string | null | undefined
+  /** The allocation in use, remembered with a connection that bills one. */
+  allocation: string | null | undefined
   /** The model can't change now, such as while settings save. */
   disabled: boolean
   /** Switches the model, and the Claude Code account with it, at once. */
   switchAccount: (model: string, claudeAccount?: string) => void
   /** Remembers a model picked, as the model picker does. */
-  remember: (model: string, allocation: null) => void
+  remember: (model: string, allocation: string | null | undefined) => void
 }
 
 export interface PwCodeAiAccountsPanel {
   /** The Claude Code accounts' own steps: signing in, adding and removing. */
   accounts: ClaudeAccountPanelState
-  /** The accounts the list offers: the reader's connections, then the machine's Claude Code accounts. */
+  /** The accounts the list offers: the reader's connections, those their organization shares, then the machine's Claude Code accounts. */
   choices: PwCodeAiAccountChoice[]
   /** The Claude Code accounts are listed. */
   showsClaude: boolean
@@ -134,7 +137,7 @@ function useClaudeSwitch(
 const listTitle = (waitingAtLimit: boolean, t: PwCodeTranslator<'agents'>) =>
   waitingAtLimit ? t('aiAccounts.switch') : t('aiAccounts.title')
 
-/** The panel of AI accounts: the reader's connections that report usage with the machine's Claude Code accounts, to compare their usage and switch.
+/** The panel of AI accounts: the connections that report usage with the machine's Claude Code accounts, to compare their usage and switch.
  *  Picking a Claude Code account from another provider also picks one of its
  *  models, read for that account. */
 export function useAiAccountsPanel(
@@ -149,6 +152,7 @@ export function useAiAccountsPanel(
   {
     connections,
     model,
+    allocation,
     disabled,
     switchAccount,
     remember,
@@ -214,8 +218,11 @@ export function useAiAccountsPanel(
     const { selected, model: next, displayName } = choice.connection
     if (!selected) {
       switchAccount(next)
-      remember(next, null)
-      accounts.takeOthers(displayName, from => moveToModel(from, next))
+      remember(next, billsAllocation(next) ? allocation : null)
+      // Sessions on a subscription don't start billing an allocation because this one does.
+      accounts.takeOthers(displayName, from =>
+        billsAllocation(next) ? Promise.resolve([]) : moveToModel(from, next)
+      )
     }
     onClose()
   }

@@ -597,7 +597,8 @@ func copyPrivateTree(dst, src string, subagents map[string]bool) error {
 		}
 		target := filepath.Join(dst, rel)
 		if e.IsDir() {
-			if rel == filepath.Join("checkpoints", "timelines") {
+			// Commands stay the original session's, or both would report them.
+			if rel == filepath.Join("checkpoints", "timelines") || rel == savedCommandsDirName {
 				return filepath.SkipDir
 			}
 			return os.MkdirAll(target, 0o700)

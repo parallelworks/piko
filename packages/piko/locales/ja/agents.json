@@ -70,6 +70,20 @@
     "noMatches": "一致するセッションはありません",
     "listSettings": "一覧の設定"
   },
+  "peek": {
+    "action": "プレビュー",
+    "you": "あなた",
+    "reply": "返信",
+    "latest": "最新",
+    "asOf": "{time} 時点",
+    "wantsApproval": "承認待ちの操作",
+    "asks": "質問",
+    "plan": "承認待ちのプラン",
+    "moreWaiting": "ほかに {count, number} 件が待機中",
+    "failed": "前回のターンが失敗しました",
+    "loading": "会話を読み込み中…",
+    "empty": "メッセージはまだありません"
+  },
   "skills": {
     "title": "スキル",
     "description": "スキルのオン／オフは {machine} 上のすべてのセッションに適用されます。",
@@ -691,6 +705,7 @@
     "account": "{provider} · {name}",
     "chip": "{account}：{usage}",
     "providers": "自分の AI プロバイダー",
+    "sharedProviders": "組織の AI プロバイダー",
     "onHost": "{host} の {provider}",
     "limits": "使用量の上限"
   },

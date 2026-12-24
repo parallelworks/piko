@@ -89,7 +89,7 @@ func TestAgentShellsRefuseAPlantedBareRepository(t *testing.T) {
 		if _, err := os.Stat(marker); !os.IsNotExist(err) {
 			t.Fatalf("the planted fsmonitor ran: %v", err)
 		}
-		if out, _, _ := task.out.readFrom(0); !strings.Contains(out, "safe.bareRepository") {
+		if out, _, _ := task.output().readFrom(0); !strings.Contains(out, "safe.bareRepository") {
 			t.Errorf("output = %q, want git's refusal", out)
 		}
 	})
@@ -108,7 +108,7 @@ func TestAgentShellsRefuseAPlantedBareRepository(t *testing.T) {
 		if _, err := os.Stat(marker); !os.IsNotExist(err) {
 			t.Fatalf("the planted fsmonitor ran: %v", err)
 		}
-		if out, _, _ := task.out.readFrom(0); !strings.Contains(out, "safe.bareRepository") {
+		if out, _, _ := task.output().readFrom(0); !strings.Contains(out, "safe.bareRepository") {
 			t.Errorf("output = %q, want git's refusal", out)
 		}
 	})

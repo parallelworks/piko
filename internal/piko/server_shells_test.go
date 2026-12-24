@@ -13,6 +13,7 @@ import (
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
 // newShellsTestSession is a live session whose background commands are killed when the test ends.
@@ -54,7 +55,7 @@ func TestShellOutputLeavesBashOutputsNextRead(t *testing.T) {
 	ls, base := newShellsTestSession(t)
 	task := startBackgroundShell(t, ls, "printf 'one\\ntwo\\n'; sleep 30")
 	testwait.Within(t, 5*time.Second, "the command's output", func() bool {
-		_, written := task.out.tail(0)
+		_, written := task.output().tail(0)
 		return written == len("one\ntwo\n")
 	})
 
@@ -169,7 +170,7 @@ func TestAShellChangeBuildsOnTheStateLastRead(t *testing.T) {
 	}
 }
 
-// A background command keeps the machine up only until the session has been quiet as long as idle eviction waits.
+// A background command keeps the machine up only until the session has been quiet for sessionIdleTimeout.
 func TestDaemonStopsCountingABackgroundCommandOnceTheSessionIsQuiet(t *testing.T) {
 	ls, _ := newShellsTestSession(t)
 	startBackgroundShell(t, ls, "sleep 30")
@@ -181,6 +182,65 @@ func TestDaemonStopsCountingABackgroundCommandOnceTheSessionIsQuiet(t *testing.T
 	ls.mu.Unlock()
 	if ls.server.daemonStatus().Busy {
 		t.Fatal("a background command in a quiet session kept the daemon busy")
+	}
+}
+
+func TestIdleSweepKeepsASessionWhileItsCommandRuns(t *testing.T) {
+	ls, _ := newShellsTestSession(t)
+	s, id := ls.server, ls.currentId()
+	if err := AppendMessageAs(id, parallelworks.ChatMessage{Role: "user", Content: "run the tests"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	task := startBackgroundShell(t, ls, "sleep 300")
+
+	s.sweepIdle(time.Now().Add(2 * sessionIdleTimeout))
+	if s.get(id) != ls {
+		t.Fatal("the sweep unloaded a session whose command was still running")
+	}
+	if status, _ := task.snapshot(); status != shellRunning {
+		t.Fatalf("the command is %v after the sweep, want it still running", status)
+	}
+
+	ls.agent.StopShell(task.id)
+	<-task.done
+	s.sweepIdle(time.Now().Add(2 * sessionIdleTimeout))
+	if s.get(id) != nil {
+		t.Fatal("the sweep kept an idle session after its command ended")
+	}
+}
+
+func TestAKilledCommandThatCannotExitDoesNotHoldItsSession(t *testing.T) {
+	a := NewAgent(AgentConfig{Workspace: t.TempDir()})
+	stuck, _ := fakeBackgroundCommand(a, "cat /dead/mount/file")
+	if a.readyForHandoff() {
+		t.Fatal("a session moved while its command was still running")
+	}
+	a.StopShell(stuck.id)
+	if !a.readyForHandoff() {
+		t.Fatal("a killed command whose process never exits kept its session from moving")
+	}
+}
+
+func TestIdleSweepStopsAndReportsACommandTiedToTheDaemon(t *testing.T) {
+	ls, _ := newShellsTestSession(t)
+	s, id := ls.server, ls.currentId()
+	ls.agent.shellTasks.folder = nil
+	task := startBackgroundShell(t, ls, "sleep 300")
+
+	s.sweepIdle(time.Now().Add(commandIdleTimeout + time.Minute))
+	if s.get(id) != nil {
+		t.Fatal("a command nobody came back to kept its session loaded for good")
+	}
+	if status, _ := task.snapshot(); status != shellKilled {
+		t.Fatalf("the unloaded session left its command %v, want it killed", status)
+	}
+	_, messages, _, err := LoadSession(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "[Background command " + task.id + " (sleep 300) was stopped because its session sat idle for 24 hours]"
+	if len(messages) != 1 || !strings.HasPrefix(contentText(messages[0].Content), want) {
+		t.Fatalf("the conversation holds %+v, want one notice starting %q", messages, want)
 	}
 }
 

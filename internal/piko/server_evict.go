@@ -18,18 +18,24 @@ import (
 // message arriving in between refreshes lastActive and keeps the session
 // instead of starting a turn on one the sweep has already unloaded. The agent
 // is asked first, before the session lock, because a detached subagent keeps
-// working after the turn that spawned it ended; the caller holds the registry
-// lock across all of it, which is why the probe stays cheap.
+// working after the turn that spawned it ended, and so does a background
+// command, which keeps the session for commandIdleTimeout; the caller holds the
+// registry lock across all of it, which is why the probe stays cheap.
 func (ls *liveSession) claimIdle(now time.Time) bool {
 	if ls.schedules != nil && ls.schedules.active() {
 		return false
+	}
+	// Asked before busy, which counts a command's result from the moment the command settles.
+	timeout := sessionIdleTimeout
+	if ls.agent.shellTasks.unsettled() {
+		timeout = commandIdleTimeout
 	}
 	if ls.agent.busy() {
 		return false
 	}
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
-	if now.Sub(ls.lastActive) < sessionIdleTimeout {
+	if now.Sub(ls.lastActive) < timeout {
 		return false
 	}
 	return ls.claimEvictableLocked()
@@ -218,6 +224,10 @@ func (s *appServer) claimForUnload(ls *liveSession, claim func() bool) bool {
 const unloadedRecordTTL = 24 * time.Hour
 
 func (s *appServer) sweepIdleLoop(ctx context.Context) {
+	func() {
+		defer recoverDaemonGoroutine("loading sessions with background commands")
+		s.loadSessionsWithCommands(ctx)
+	}()
 	ticker := time.NewTicker(idleSweepInterval)
 	defer ticker.Stop()
 	for {
@@ -228,6 +238,7 @@ func (s *appServer) sweepIdleLoop(ctx context.Context) {
 			func() {
 				defer recoverDaemonGoroutine("idle sweep")
 				s.sweepIdle(now)
+				s.loadForEndedCommands(ctx)
 			}()
 		}
 	}

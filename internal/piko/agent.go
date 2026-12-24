@@ -591,6 +591,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		a.shellTasks = newShellTaskRegistry(a.currentSubagentEpoch, a.queueShellExit, a.shellsChanged)
 		a.shellTasks.remote = a.engine.RemoteTurn
 		a.shellTasks.onEvents = a.queueMonitorEvents
+		a.shellTasks.folder = a.savedCommandsFolder
 	}
 
 	// Servers connect later via ConnectMCP so startup never blocks; failures
@@ -5335,7 +5336,7 @@ func (a *Agent) readyForHandoff() bool {
 
 // waitingSubagents lists the background subagents waiting out a usage limit or an outage, and reports whether, beside the main turn, those waits are all that is at work.
 func (a *Agent) waitingSubagents() ([]*Agent, bool) {
-	if a.hasPendingNotes() || a.shellTasks.Running() != 0 {
+	if a.hasPendingNotes() || a.shellTasks.tiedToDaemon() {
 		return nil, false
 	}
 	a.subagentsMu.Lock()
