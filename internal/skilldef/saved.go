@@ -7,7 +7,7 @@ import (
 	"github.com/parallelworks/piko/settings"
 )
 
-// SavedTrust returns the skills the user trusted, as canonical dir → hash.
+// SavedTrust returns what the user trusted as canonical path → hash: a skill's directory and bundle hash, or a custom command's file and content hash.
 func SavedTrust() map[string]string {
 	saved := settings.LoadCode().TrustedSkills
 	trusted := make(map[string]string, len(saved))
@@ -19,8 +19,9 @@ func SavedTrust() map[string]string {
 	return trusted
 }
 
-// SaveTrust records trust for a skill directory at a specific
-// complete-bundle hash; re-trusting an edited skill replaces the old hash.
+// SaveTrust records trust for a skill's directory at its complete-bundle hash,
+// or for a custom command's file at its content hash; trusting an edited one
+// again replaces the old hash.
 func SaveTrust(dir, hash string) error {
 	if hash == "" {
 		return nil
@@ -32,7 +33,7 @@ func SaveTrust(dir, hash string) error {
 	})
 }
 
-// RemoveTrust forgets the trust saved for a skill directory.
+// RemoveTrust forgets the trust saved for a skill's directory or a custom command's file.
 func RemoveTrust(dir string) error {
 	dir = CanonicalDir(dir)
 	canonical := canonicalTrustedSkillDirs()

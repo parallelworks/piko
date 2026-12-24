@@ -381,9 +381,7 @@ func TestParseSkillFileValidationOrder(t *testing.T) {
 
 func TestLoadSkillsPrecedence(t *testing.T) {
 	ws := t.TempDir()
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", "")
+	home := setTestHome(t)
 
 	writeSkill(t, filepath.Join(ws, ".agents", "skills"), "dup", "---\ndescription: repo\n---\nrepo")
 	writeSkill(t, filepath.Join(home, ".agents", "skills"), "dup", "---\ndescription: user\n---\nuser")
@@ -404,8 +402,7 @@ func TestLoadSkillsPrecedence(t *testing.T) {
 func TestSkillLocationsUseOnlyAgentsDirectories(t *testing.T) {
 	repo := t.TempDir()
 	ws := filepath.Join(repo, "nested")
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+	home := setTestHome(t)
 	if err := os.MkdirAll(ws, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -426,8 +423,7 @@ func TestSkillLocationsUseOnlyAgentsDirectories(t *testing.T) {
 
 func TestLoadSkillsRejectsNonStandardAndInvalidFrontmatter(t *testing.T) {
 	ws := t.TempDir()
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", "")
+	setTestHome(t)
 	root := filepath.Join(ws, ".agents", "skills")
 	tests := map[string]string{
 		"missing-name":        "---\ndescription: d\n---\nbody",
@@ -466,9 +462,7 @@ func TestLoadSkillsRejectsNonStandardAndInvalidFrontmatter(t *testing.T) {
 // balloon startup memory; user skills load first and always survive the cap.
 func TestLoadSkillsCapped(t *testing.T) {
 	ws := t.TempDir()
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", "")
+	home := setTestHome(t)
 
 	writeSkill(t, filepath.Join(home, ".agents", "skills"), "mine", "---\ndescription: u\n---\nu")
 	for i := range maxLoadedSkills + 10 {
@@ -486,8 +480,7 @@ func TestLoadSkillsCapped(t *testing.T) {
 
 func TestLoadSkillsBoundsInvalidDirectoryEnumeration(t *testing.T) {
 	ws := t.TempDir()
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", "")
+	setTestHome(t)
 	root := filepath.Join(ws, ".agents", "skills")
 	for i := range maxSkillEntriesPerRoot + 1 {
 		if err := os.MkdirAll(filepath.Join(root, fmt.Sprintf("Bad_%04d", i)), 0o755); err != nil {
@@ -506,8 +499,7 @@ func TestLoadSkillsBoundsInvalidDirectoryEnumeration(t *testing.T) {
 
 func TestLoadSkillsCapsInvalidDiagnostics(t *testing.T) {
 	ws := t.TempDir()
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", "")
+	setTestHome(t)
 	root := filepath.Join(ws, ".agents", "skills")
 	for i := range maxSkillDiagnostics + 10 {
 		writeSkill(t, root, fmt.Sprintf("Bad_%04d", i), "body")
@@ -524,9 +516,7 @@ func TestLoadSkillsCapsInvalidDiagnostics(t *testing.T) {
 
 func TestLoadSkillsStandardUserDirectory(t *testing.T) {
 	ws := t.TempDir()
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", "")
+	home := setTestHome(t)
 
 	writeSkill(t, filepath.Join(home, ".agents", "skills"), "standard", "---\ndescription: standard user skill\n---\nbody")
 	skill, ok := loadSkills(ws)["standard"]
@@ -540,8 +530,7 @@ func TestLoadSkillsStandardUserDirectory(t *testing.T) {
 
 func TestLoadSkillsWalksUpToRepoRoot(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", "")
+	setTestHome(t)
 	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -567,8 +556,7 @@ func TestLoadSkillsWalksUpToRepoRoot(t *testing.T) {
 
 func TestLoadSkillsStopsAtProjectBoundary(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", "")
+	setTestHome(t)
 	// No .git anywhere: a skill above the workspace must not leak in.
 	writeSkill(t, filepath.Join(root, ".agents", "skills"), "above", "---\ndescription: x\n---\nb")
 	sub := filepath.Join(root, "nested")
@@ -583,8 +571,7 @@ func TestLoadSkillsStopsAtProjectBoundary(t *testing.T) {
 
 func TestLoadSkillsSkips(t *testing.T) {
 	ws := t.TempDir()
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", "")
+	setTestHome(t)
 	root := filepath.Join(ws, ".agents", "skills")
 
 	writeSkill(t, root, "good", "body")
@@ -645,8 +632,7 @@ func TestLoadSkillsFollowsSymlink(t *testing.T) {
 		t.Skip("symlinks")
 	}
 	ws := t.TempDir()
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", "")
+	setTestHome(t)
 	root := filepath.Join(ws, ".agents", "skills")
 
 	target := writeSkill(t, filepath.Join(ws, "elsewhere"), "real", "---\nname: linked\ndescription: linked\n---\nbody")
@@ -767,8 +753,7 @@ func TestAdvertisedDescription(t *testing.T) {
 
 func TestLoadSkillsSkipsOversizedSkillFile(t *testing.T) {
 	ws := t.TempDir()
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", "")
+	setTestHome(t)
 	root := filepath.Join(ws, ".agents", "skills")
 	writeSkill(t, root, "huge", "---\ndescription: d\n---\n"+strings.Repeat("x", maxSkillFileLen))
 	writeSkill(t, root, "ok", "---\ndescription: d\n---\nb")
@@ -784,8 +769,7 @@ func TestLoadSkillsSkipsOversizedSkillFile(t *testing.T) {
 
 func TestLoadSkillsComputesContentHash(t *testing.T) {
 	ws := t.TempDir()
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", "")
+	setTestHome(t)
 	root := filepath.Join(ws, ".agents", "skills")
 	writeSkill(t, root, "hashed", "---\ndescription: d\n---\nb")
 
@@ -801,8 +785,7 @@ func TestLoadSkillsComputesContentHash(t *testing.T) {
 
 func TestLoadSkillsRejectsProjectDirectorySymlinkOutsideRepository(t *testing.T) {
 	ws := t.TempDir()
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", "")
+	setTestHome(t)
 	outside := t.TempDir()
 	writeSkill(t, outside, "review", "---\nname: review\ndescription: review\n---\noutside body")
 	root := filepath.Join(ws, ".agents", "skills")
@@ -826,8 +809,7 @@ func TestLoadSkillsRejectsProjectDirectorySymlinkOutsideRepository(t *testing.T)
 
 func TestLoadSkillsRejectsProjectSkillFileSymlinkOutsideDirectory(t *testing.T) {
 	ws := t.TempDir()
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", "")
+	setTestHome(t)
 	skillDir := filepath.Join(ws, ".agents", "skills", "review")
 	if err := os.MkdirAll(skillDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -879,9 +861,7 @@ func TestReadSkillFileRejectsSymlinkSwapAfterResolution(t *testing.T) {
 
 func TestLoadSkillsKeepsUserDirectorySymlinkCompatibility(t *testing.T) {
 	ws := t.TempDir()
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", "")
+	home := setTestHome(t)
 	outside := t.TempDir()
 	target := writeSkill(t, outside, "review", "---\nname: review\ndescription: review\n---\nuser body")
 	root := filepath.Join(home, ".agents", "skills")
@@ -942,9 +922,7 @@ func TestLoadSkillsBuiltInLosesToDiskSkills(t *testing.T) {
 		{"project", func(_, ws string) string { return filepath.Join(ws, ".agents", "skills") }, SourceProject},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			home := t.TempDir()
-			t.Setenv("HOME", home)
-			t.Setenv("XDG_CONFIG_HOME", "")
+			home := setTestHome(t)
 			ws := t.TempDir()
 			root := tc.root(home, ws)
 			writeSkill(t, root, "activate", "---\nname: activate\ndescription: my own override\n---\noverride body")

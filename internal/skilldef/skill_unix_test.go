@@ -15,8 +15,7 @@ import (
 // would hang forever on the open.
 func TestLoadSkillsSkipsNonRegularSkillFile(t *testing.T) {
 	ws := t.TempDir()
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", "")
+	setTestHome(t)
 	root := filepath.Join(ws, ".agents", "skills", "fifo-skill")
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		t.Fatal(err)
@@ -42,7 +41,7 @@ func TestLoadSkillsSkipsNonRegularSkillFile(t *testing.T) {
 
 func TestLoadSkillsSkipsNonDirectorySkillRoot(t *testing.T) {
 	ws := t.TempDir()
-	t.Setenv("HOME", t.TempDir())
+	setTestHome(t)
 	root := filepath.Join(ws, ".agents", "skills")
 	if err := os.MkdirAll(filepath.Dir(root), 0o755); err != nil {
 		t.Fatal(err)

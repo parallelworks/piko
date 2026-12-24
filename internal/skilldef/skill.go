@@ -1,4 +1,4 @@
-// Package skilldef finds and parses skills and custom commands, remembers which skills the user trusts or turned off, and fills in the placeholders in their text. It finds the shell commands in that text but runs none; the caller supplies each one's output.
+// Package skilldef finds and parses skills and custom commands, remembers which of them the user trusts and which skills are turned off, and fills in the placeholders in their text. It finds the shell commands in that text but runs none; the caller supplies each one's output.
 package skilldef
 
 import (
@@ -25,7 +25,7 @@ import (
 	"github.com/parallelworks/piko/settings"
 )
 
-// Source says where a skill or custom command comes from. One from a project does nothing beyond its text until the user trusts it.
+// Source says where a skill or custom command comes from. Until the user trusts one from a project, its allowed-tools, shell commands, model and effort have no effect.
 type Source string
 
 const (
@@ -537,7 +537,7 @@ func CanonicalDir(dir string) string {
 
 var evalSymlinks = filepath.EvalSymlinks
 
-// ResourceRoot is the canonical directory the skill's files are read from: ResourceDir, or Dir's for a skill that discovery didn't load.
+// ResourceRoot is the canonical directory the skill's files are read from: ResourceDir, or Dir's for a skill that discovery didn't load. It is empty for a built-in skill, which has no files.
 func (s Skill) ResourceRoot() string {
 	if s.ResourceDir != "" {
 		return s.ResourceDir
