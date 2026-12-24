@@ -119,15 +119,12 @@ func antigravityAccountLines(row accountusage.Row[antigravityUsageRead], label, 
 	if label != "" {
 		title = label + " (" + account.Name + ")"
 	}
-	for _, fact := range []string{account.Email, account.Plan} {
-		if fact != "" {
-			title += " · " + fact
-		}
-	}
+	facts := []string{title, account.Email, account.Plan}
 	if sameAccount(account.Name, selected) {
-		title += " · in use"
+		facts = append(facts, "in use")
 	}
-	lines := []string{title}
+	facts = slices.DeleteFunc(facts, func(fact string) bool { return fact == "" })
+	lines := []string{strings.Join(facts, " · ")}
 	switch {
 	case account.SignInRequired:
 		lines = append(lines, "  Not signed in; run /antigravity login "+account.Name)

@@ -89,80 +89,84 @@ export interface PwCodeAiAccountsPanel {
   refresh: () => void
 }
 
+/** A switch under way, and what the account's models were read as once they have been. */
+interface CliSwitch {
+  machine: string
+  sessionId: string | undefined
+  account: string
+  answer?: { models?: readonly { id: string }[] | null; error?: unknown }
+}
+
 /** A switch to a CLI's account: once the account's models are read, picks the
  *  model in use where the account offers it, else the first it offers. */
 function useCliSwitch(
-  { useClaudeModels }: Pick<PwCodeApi, 'useClaudeModels'>,
+  { useRefreshClaudeModels }: Pick<PwCodeApi, 'useRefreshClaudeModels'>,
   {
     machine,
     sessionId,
-    allowed,
+    available,
+    disabled,
     model,
     runs,
     onSwitch,
+    onFailure,
   }: {
     machine: string
     sessionId: string | undefined
-    allowed: boolean
+    available: boolean
+    /** The settings can't change now, such as while they save, which the switch waits out. */
+    disabled: boolean
     model: string | null | undefined
     /** The model is one of the CLI's. */
     runs: (model: string) => boolean
     onSwitch: (model: string, account: string) => void
+    onFailure?: (account: string) => void
   }
 ) {
   const t = usePwCodeTranslations('agents')
-  const [target, setTarget] = useState<string>()
+  const readModels = useRefreshClaudeModels(machine, sessionId)
+  const [started, setStarted] = useState<CliSwitch>()
   const [failure, setFailure] = useState<{
     error?: unknown
     message?: string
   }>()
-  const catalog = useClaudeModels(
-    machine,
-    sessionId,
-    target,
-    target !== undefined && allowed
-  )
-  const settled =
-    !catalog.isLoading &&
-    !catalog.isValidating &&
-    (!!catalog.data || !!catalog.error)
+  const target =
+    available && started?.machine === machine && started.sessionId === sessionId
+      ? started
+      : undefined
   useEffect(() => {
-    if (target === undefined || (allowed && !settled)) {
+    if (!target?.answer || disabled) {
       return
     }
-    setTarget(undefined)
-    if (!allowed) {
-      return
-    }
+    setStarted(undefined)
+    const { account, answer } = target
     const next =
-      catalog.data?.find(m => m.id === model) ??
-      catalog.data?.find(m => runs(m.id))
-    if (catalog.error || !next) {
-      setFailure(
-        catalog.error
-          ? { error: catalog.error }
-          : { message: t('aiAccounts.noModels') }
-      )
+      answer.models?.find(m => m.id === model) ??
+      answer.models?.find(m => runs(m.id))
+    if (next) {
+      onSwitch(next.id, account)
       return
     }
-    onSwitch(next.id, target)
-  }, [
-    allowed,
-    settled,
-    catalog.data,
-    catalog.error,
-    target,
-    model,
-    runs,
-    onSwitch,
-    t,
-  ])
+    setFailure(
+      answer.error
+        ? { error: answer.error }
+        : { message: t('aiAccounts.noModels') }
+    )
+    onFailure?.(account)
+  }, [target, disabled, model, runs, onSwitch, onFailure, t])
   return {
     switching: target !== undefined,
     failure,
-    start: (name: string) => {
+    start: (account: string) => {
       setFailure(undefined)
-      setTarget(name)
+      const reading: CliSwitch = { machine, sessionId, account }
+      setStarted(reading)
+      const settle = (answer: NonNullable<CliSwitch['answer']>) =>
+        setStarted(now => (now === reading ? { ...reading, answer } : now))
+      readModels(account, false).then(
+        models => settle({ models }),
+        error => settle({ error })
+      )
     },
     forget: () => setFailure(undefined),
   }
@@ -184,6 +188,7 @@ function useCliAccounts<Account extends ClaudeAccount>(
     inUse,
     disabled,
     onSelect,
+    onSelectedRemoved,
     forget,
   }: {
     shown: boolean
@@ -192,6 +197,7 @@ function useCliAccounts<Account extends ClaudeAccount>(
     disabled: boolean
     /** Takes a pick over; without it, one changes only the account. */
     onSelect: ((name: string) => void) | undefined
+    onSelectedRemoved?: ((next: string) => void) | undefined
     forget: () => void
   }
 ) {
@@ -202,6 +208,7 @@ function useCliAccounts<Account extends ClaudeAccount>(
     account: { ...account, disabled: off },
     waitingAtLimit: inUse && options.waitingAtLimit,
     onSelect,
+    onSelectedRemoved,
   })
   return {
     accounts,
@@ -228,7 +235,6 @@ export function useAiAccountsPanel(
   api: ClaudeAccountCalls &
     Pick<
       PwCodeApi,
-      | 'useClaudeModels'
       | 'useMoveClaudeSessionsToModel'
       | 'useRefreshAiConnectionUsage'
       | 'antigravityAccounts'
@@ -263,7 +269,8 @@ export function useAiAccountsPanel(
   const toClaude = useCliSwitch(api, {
     machine,
     sessionId,
-    allowed: showsClaude && !disabled && !options.account.disabled,
+    available: showsClaude,
+    disabled: disabled || !!options.account.disabled,
     model,
     runs: isClaudeModel,
     onSwitch: (next, account) => {
@@ -272,11 +279,13 @@ export function useAiAccountsPanel(
     },
   })
   // Kept from the pick, since the switch it starts holds the accounts until it is done.
+  // A switch away from an account just removed has none, and leaves the panel open.
   const takeAlong = useRef<(account: string, next: string) => void>(undefined)
   const toAntigravity = useCliSwitch(api.antigravityAccounts, {
     machine,
     sessionId,
-    allowed: showsAntigravity && !disabled && !antigravityAccount.disabled,
+    available: showsAntigravity,
+    disabled: disabled || !!antigravityAccount.disabled,
     model,
     runs: isAntigravityModel,
     onSwitch: (next, account) => {
@@ -285,8 +294,15 @@ export function useAiAccountsPanel(
       } else {
         pick(next, account)
       }
-      takeAlong.current?.(account, next)
-      onClose()
+      if (takeAlong.current) {
+        takeAlong.current(account, next)
+        onClose()
+      }
+    },
+    onFailure: account => {
+      if (!takeAlong.current) {
+        antigravityAccount.onChange(account)
+      }
     },
   })
   const switching = toClaude.switching || toAntigravity.switching
@@ -336,6 +352,13 @@ export function useAiAccountsPanel(
         forget()
         toAntigravity.start(name)
       },
+      onSelectedRemoved: isAntigravityModel(model)
+        ? next => {
+            takeAlong.current = undefined
+            forget()
+            toAntigravity.start(next)
+          }
+        : undefined,
       forget,
     }
   )

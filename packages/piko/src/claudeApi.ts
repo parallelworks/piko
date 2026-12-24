@@ -222,20 +222,23 @@ export function cliAccountsApi<Account extends ClaudeAccount>(
   } = routes
   const useQuery = createQuery(client)
 
+  /** Reads an account's models again, past the answers kept, which it
+   *  replaces. `ask` has the CLI list them anew, rather than the machine
+   *  answer with the list it keeps. */
   function useRefreshClaudeModels(
     machine: string,
     sessionId: string | undefined
-  ): (account: string | undefined) => Promise<void> {
+  ): (account: string | undefined, ask?: boolean) => Promise<ClaudeModels> {
     const { mutate } = useSWRConfig()
-    return async (account: string | undefined) => {
+    return async (account, ask = true) => {
       const { data, error } = sessionId
         ? await client.GET(
             sessionModelsPath,
-            sessionModelOptions(machine, sessionId, account, true)
+            sessionModelOptions(machine, sessionId, account, ask)
           )
         : await client.GET(
             hostModelsPath,
-            hostModelOptions(machine, account, true)
+            hostModelOptions(machine, account, ask)
           )
       if (error) {
         throw error
@@ -266,6 +269,7 @@ export function cliAccountsApi<Account extends ClaudeAccount>(
           )
         }
       }
+      return data ?? null
     }
   }
 

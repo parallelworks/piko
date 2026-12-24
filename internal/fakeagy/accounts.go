@@ -28,7 +28,7 @@ type login struct {
 }
 
 // keepsLoginInFile reports the environment piko gives agy to run as an account of its own.
-func keepsLoginInFile() bool { return os.Getenv("AGY_CLI_FORCE_FILE_TOKEN_STORAGE") != "" }
+func keepsLoginInFile() bool { return environ()["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] != "" }
 
 func loginPath(geminiDir string) string {
 	return filepath.Join(geminiDir, "antigravity-cli", "antigravity-oauth-token-unified")
@@ -37,7 +37,7 @@ func loginPath(geminiDir string) string {
 // readLogin is who the fake is signed in as: the file under geminiDir where it keeps logins in files, else the user's own login.
 func readLogin(geminiDir string) (login, bool) {
 	if !keepsLoginInFile() {
-		return login{Email: OwnEmail, Plan: OwnPlan}, os.Getenv(SignedOutEnv) != "1"
+		return login{Email: OwnEmail, Plan: OwnPlan}, environ()[SignedOutEnv] != "1"
 	}
 	var l login
 	data, err := os.ReadFile(loginPath(geminiDir))
@@ -89,7 +89,7 @@ var accountCommands = map[string]func(args []string) int{
 	},
 	"logout": func([]string) int {
 		// A login agy can't delete stays signed in.
-		if os.Getenv(StuckLogoutEnv) == "1" {
+		if environ()[StuckLogoutEnv] == "1" {
 			fmt.Fprintln(os.Stderr, "Error: failed to remove saved credentials")
 			return 1
 		}

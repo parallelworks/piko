@@ -117,6 +117,8 @@ const allowed = antigravityOnMachine({
 
 interface PanelProps {
   model: string
+  disabled?: boolean
+  account?: string
   available?: boolean
   waitingAtLimit?: boolean
   session?: string
@@ -132,7 +134,14 @@ function renderPanel(props: PanelProps, fake = daemon()) {
     onMovedOthers: vi.fn(),
   }
   const hook = renderHook(
-    ({ model, available = true, waitingAtLimit, session }: PanelProps) =>
+    ({
+      model,
+      disabled = false,
+      account,
+      available = true,
+      waitingAtLimit,
+      session,
+    }: PanelProps) =>
       useAiAccountsPanel(
         fake.api,
         {
@@ -151,12 +160,12 @@ function renderPanel(props: PanelProps, fake = daemon()) {
           connections: [],
           model,
           allocation: undefined,
-          disabled: false,
+          disabled,
           switchAccount: spies.switchAccount,
           remember: spies.remember,
           antigravity: {
             ...(available ? allowed : antigravityOnMachine(undefined)),
-            account: { value: undefined, onChange: spies.pickAntigravity },
+            account: { value: account, onChange: spies.pickAntigravity },
           },
         }
       ),
@@ -415,6 +424,95 @@ describe('useAiAccountsPanel with Antigravity', () => {
       expect(panel.result.current.error).toMatchObject(signedOut)
     )
     expect(panel.result.current.notice).toBeNull()
+  })
+
+  it('reads the models of each pick anew, past an earlier refusal or list', async () => {
+    let answer: Reply = {
+      status: 409,
+      body: { code: 'agents_antigravity_sign_in_required' },
+    }
+    const panel = renderPanel(
+      { model: NEON },
+      daemon(call =>
+        call.path.endsWith('/antigravity/models') ? answer : undefined
+      )
+    )
+    await waitFor(() => expect(panel.result.current.choices).toHaveLength(4))
+    const pickWork = () =>
+      act(() =>
+        panel.result.current.choose(panel.choice('antigravity', 'work'))
+      )
+    pickWork()
+    await waitFor(() => expect(panel.result.current.error).toBeTruthy())
+
+    answer = { body: [{ id: NEON }] }
+    pickWork()
+    expect(panel.result.current.error).toBeFalsy()
+    await waitFor(() => expect(panel.onClose).toHaveBeenCalledOnce())
+    expect(panel.pickAntigravity).toHaveBeenCalledExactlyOnceWith('work')
+
+    answer = { body: [{ id: 'acp/antigravity/lite' }] }
+    pickWork()
+    await waitFor(() =>
+      expect(panel.switchAccount).toHaveBeenCalledExactlyOnceWith(
+        'acp/antigravity/lite',
+        'work'
+      )
+    )
+    expect(panel.pickAntigravity).toHaveBeenCalledOnce()
+  })
+
+  it('switches once settings that were saving as the models came can change again', async () => {
+    const panel = renderPanel({ model: 'claude-code/opus' })
+    await waitFor(() => expect(panel.result.current.choices).toHaveLength(4))
+    act(() => panel.result.current.choose(panel.choice('antigravity', 'work')))
+    panel.rerender({ model: 'claude-code/opus', disabled: true })
+    await waitFor(() =>
+      expect(
+        panel.calls.filter(c => c.path.endsWith('/antigravity/models'))
+      ).toHaveLength(1)
+    )
+    await act(() => new Promise(resolve => setTimeout(resolve, 20)))
+    expect(panel.result.current.notice).toBe('Loading Antigravity models…')
+    expect(panel.switchAccount).not.toHaveBeenCalled()
+    panel.rerender({ model: 'claude-code/opus' })
+    await waitFor(() =>
+      expect(panel.switchAccount).toHaveBeenCalledExactlyOnceWith(NEON, 'work')
+    )
+  })
+
+  it('falls back to a model the default account offers once the account in use is removed, leaving the panel open', async () => {
+    const panel = renderPanel({
+      model: 'acp/antigravity/ultra-only',
+      account: 'work',
+    })
+    await waitFor(() => expect(panel.result.current.choices).toHaveLength(4))
+    await act(() => panel.result.current.antigravity.removeAccount('work'))
+    await waitFor(() =>
+      expect(panel.switchAccount).toHaveBeenCalledExactlyOnceWith(
+        NEON,
+        'default'
+      )
+    )
+    expect(panel.pickAntigravity).not.toHaveBeenCalled()
+    expect(panel.onClose).not.toHaveBeenCalled()
+  })
+
+  it('leaves a removed account for default even when its models cannot be read', async () => {
+    const panel = renderPanel(
+      { model: NEON, account: 'work' },
+      daemon(call =>
+        call.path.endsWith('/antigravity/models')
+          ? { status: 502, body: { code: 'upstream_no_answer' } }
+          : undefined
+      )
+    )
+    await waitFor(() => expect(panel.result.current.choices).toHaveLength(4))
+    await act(() => panel.result.current.antigravity.removeAccount('work'))
+    await waitFor(() =>
+      expect(panel.pickAntigravity).toHaveBeenCalledExactlyOnceWith('default')
+    )
+    expect(panel.result.current.error).toBeTruthy()
   })
 
   it('returns to the list to switch to an account just signed in, where a failure shows', async () => {
