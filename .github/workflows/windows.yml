@@ -37,7 +37,39 @@ jobs:
         run: go test -v -p 2 -count=1 -run 'TestLoginTerminalWindows' ./internal/claudecode
       - name: Test the guards on paths as Git's bash spells them
         run: go test -v -p 2 -count=1 -run '^TestWindowsBashPaths' ./internal/fspath ./internal/piko
-      # core never ran piko's whole suite on Windows; run it, without blocking, to find out what it needs.
-      - name: Test everything else (informational)
+
+  # core never ran piko's whole suite on Windows; run it, without blocking, to find out what it needs. A failed
+  # check would mark every PR, so this job passes and reports the tests that failed in a warning and its summary.
+  suite:
+    name: Whole suite on Windows (informational)
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: windows-2022
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Test everything
+        id: test
         continue-on-error: true
-        run: go test -p 2 -count=1 ./...
+        # Shorter than the job's, so that a hang ends this step and not the job.
+        timeout-minutes: 20
+        run: go test -p 2 -count=1 ./... | Tee-Object -FilePath "$env:RUNNER_TEMP/suite.log"
+      - name: Report the result
+        shell: bash
+        env:
+          OUTCOME: ${{ steps.test.outcome }}
+        run: |
+          failed=$(grep -oE '^--- FAIL: [^ ]+' "$RUNNER_TEMP/suite.log" | cut -d' ' -f3 | sort -u || true)
+          count=$(grep -c . <<<"$failed" || true)
+          if [ "$OUTCOME" != success ]; then
+            echo "::warning title=Windows suite::go test ended with $OUTCOME; $count tests failed. The job's summary lists them."
+          fi
+          {
+            echo "go test ended with $OUTCOME; $count tests failed."
+            if [ -n "$failed" ]; then printf '\n```\n%s\n```\n' "$failed"; fi
+          } >> "$GITHUB_STEP_SUMMARY"
