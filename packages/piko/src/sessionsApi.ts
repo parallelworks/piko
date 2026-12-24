@@ -586,7 +586,12 @@ export function sessionsApi(
     preloadSessionDetail(machine, id)
     const sessionRead = ahead.peek(session)
     const init = subagentInit(machine, id, subId)
-    subagentAhead.start(subagentName(init), async signal => {
+    const name = subagentName(init)
+    // A read nothing comes to show goes with its session, as one shown does.
+    kept.open(`${machine}/${id}`, name, () =>
+      transcripts.forget(machine, id, subId)
+    )
+    subagentAhead.start(name, async signal => {
       const [read, sessionAt] = await Promise.all([
         readSubagent(init, true, signal),
         sessionRead?.then(

@@ -203,6 +203,36 @@ describe('the transcripts an API keeps', () => {
     expect(transcript().at(-1)?.query).not.toHaveProperty('since')
   })
 
+  it('go with the end of a subagent, whether it was shown or only read ahead', async () => {
+    const { api, calls, visit, wrapper } = host(
+      { subagentEndFirst: true },
+      { tail: 2, page: 2 }
+    )
+    const subagent = '/api/code/machines/m1/sessions/s1/subagents/task-1'
+    const asked = () => calls.filter(c => c.path === subagent).map(c => c.query)
+    const start = () => api.sessionHistory('m1', 's1', 'task-1').start()
+
+    api.preloadSubagentDetail('m1', 's1', 'task-1')
+    await waitFor(() => expect(start()).toBeDefined())
+    await visit(...ids(2, 12))
+    expect(start()).toBeUndefined()
+
+    api.preloadSubagentDetail('m1', 's1', 'task-1')
+    const sub = renderHook(() => api.useSubagentDetail('m1', 's1', 'task-1'), {
+      wrapper,
+    })
+    await waitFor(() => expect(sub.result.current.data).toBeDefined())
+    expect(asked()).toHaveLength(2)
+    await act(async () => sub.result.current.refresh())
+    await waitFor(() => expect(asked()).toHaveLength(3))
+    expect(asked()[1]).not.toHaveProperty('since')
+    expect(asked()[2]).toHaveProperty('since')
+    sub.unmount()
+    expect(start()).toBeDefined()
+    await visit(...ids(2, 12))
+    expect(start()).toBeUndefined()
+  })
+
   it('leave everything else read of a session they forget', async () => {
     const { api, cache, held, visit, wrapper } = host()
     const s1 = { machineId: 'm1', id: 's1' } as Session
