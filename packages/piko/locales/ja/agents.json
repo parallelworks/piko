@@ -164,6 +164,7 @@
     "heldCard": "ワークスペースの準備ができ次第、メッセージを送信します。",
     "waitingFor": "{machine} を待っています…",
     "heldCardMachine": "{machine} が戻り次第、メッセージを送信します。",
+    "awayCard": "{machine} が応答していません。メッセージ、フォルダー、画像は、復旧するまでここに残ります。別のマシンを選択することもできます。",
     "progressCreating": "{machine} でセッションを開始しています",
     "progressSaving": "{count, plural, one {画像} other {# 枚の画像}}をアップロードしています",
     "progressSavingOf": "{count, plural, one {画像} other {# 枚の画像}}をアップロードしています（{sent} / {total}）",
