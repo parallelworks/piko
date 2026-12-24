@@ -686,6 +686,7 @@ export function usePwCodeComposer({
   }, [api, machine, sessionId, showError])
   // A failed palette load must never turn a directory grant into a chat message.
   const runAddDir = async (args: string) => {
+    submitting.current += 1
     try {
       const outcome = await api.runSlashAction(
         machine,
@@ -704,6 +705,8 @@ export function usePwCodeComposer({
     } catch (error) {
       showError(error)
       return false
+    } finally {
+      submitting.current -= 1
     }
   }
   const background = api.useBackgroundCommands({

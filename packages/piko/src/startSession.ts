@@ -870,6 +870,7 @@ export function useStartSession(
           opening,
           prompt && {
             ...prompt,
+            addDirs: opening.addDirs?.map(dir => dir.path),
             start: job.draft && {
               ...job.draft,
               images: takenBackImages([prompt]).map(({ ref, preview }) => ({

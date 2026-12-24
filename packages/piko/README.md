@@ -176,7 +176,8 @@ showing a toast, wording an error. Types are exported beside each.
   With `startAgain` (a `PwCodeStartAgain`), stopping a new session before the
   model reads its first message shows the start screen again instead: when
   this window started the session and asked for the stop, nothing else shows
-  in it, and `drafting` says its composer holds nothing. `handedBack` then
+  in it, its permission mode and folders are those it was started with, and
+  `drafting` says its composer holds nothing. `handedBack` then
   stays 0. The session is deleted once a fresh read of it shows the machine
   has nothing in it either, such as a message another window sent. It stays
   listed otherwise, and on a machine whose pw does not list the messages
