@@ -28,6 +28,7 @@ import (
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/inference"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
@@ -40,10 +41,10 @@ import (
 func TestResolveSkill(t *testing.T) {
 	agent := NewAgent(AgentConfig{
 		Mode: permissions.ModeAcceptEdits,
-		Skills: map[string]Skill{
+		Skills: map[string]skilldef.Skill{
 			"deploy": {
 				Name: "deploy", UserInvocable: true, Body: "Deploy $ARGUMENTS", Dir: "/skills/deploy",
-				AllowedTools: []string{"Bash(kubectl get:*)"}, Source: SkillSourceUser,
+				AllowedTools: []string{"Bash(kubectl get:*)"}, Source: skilldef.SourceUser,
 			},
 			"tool-only":     {Name: "tool-only", UserInvocable: false, Body: "b"},
 			"model-collide": {Name: "model-collide", UserInvocable: false, Body: "model skill"},
@@ -51,7 +52,7 @@ func TestResolveSkill(t *testing.T) {
 			"clear":         {Name: "clear", UserInvocable: true, Body: "b"},
 			"permissions":   {Name: "permissions", UserInvocable: true, Body: "b"},
 		},
-		CustomCommands: map[string]CustomCommand{
+		CustomCommands: map[string]skilldef.Command{
 			"dup":           {Name: "dup", Body: "command body"},
 			"help":          {Name: "help", Body: "command body"},
 			"model-collide": {Name: "model-collide", Body: "command body"},
@@ -165,13 +166,13 @@ func TestRunTurnPersistsSlashSkillActivationProvenance(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	skill := Skill{
+	skill := skilldef.Skill{
 		Name: "deploy", UserInvocable: true, Body: "Deploy", Dir: "/skills/deploy",
-		ContentHash: "hash", Source: SkillSourceUser,
+		ContentHash: "hash", Source: skilldef.SourceUser,
 	}
 	agent := NewAgent(AgentConfig{
 		Client: parallelworks.NewClient(srv.URL), Model: "test", SessionId: NewSessionId(), DisableTools: true,
-		Skills: map[string]Skill{"deploy": skill},
+		Skills: map[string]skilldef.Skill{"deploy": skill},
 	})
 	prompt, ok := agent.ResolveSkill(t.Context(), skill.Name, "")
 	if !ok {
@@ -213,7 +214,7 @@ func TestRunTurnPersistsSlashSkillActivationProvenance(t *testing.T) {
 		t.Fatalf("LoadSession: %v", err)
 	}
 	restored := NewSkillRuntime("/repo", "restored", nil)
-	restored.RestoreActive(activations, map[string]Skill{skill.Name: skill}, messages)
+	restored.RestoreActive(activations, map[string]skilldef.Skill{skill.Name: skill}, messages)
 	if !restored.IsActive(skill.Name) {
 		t.Error("accepted slash activation was not restored from the uncompacted session")
 	}
@@ -233,14 +234,14 @@ func TestRunTurnPersistsSlashSkillActivationProvenance(t *testing.T) {
 func TestRunTurnRollsBackSlashSkillWhenRequestIsCanceledBeforeAcceptance(t *testing.T) {
 	setTestHome(t)
 	skillDir := t.TempDir()
-	skill := Skill{
+	skill := skilldef.Skill{
 		Name: "deploy", UserInvocable: true, Body: "Deploy", Dir: skillDir,
-		ContentHash: "hash", Source: SkillSourceUser, AllowedTools: []string{"Bash(git status:*)"},
+		ContentHash: "hash", Source: skilldef.SourceUser, AllowedTools: []string{"Bash(git status:*)"},
 	}
 	var notices []string
 	agent := NewAgent(AgentConfig{
 		Client: parallelworks.NewClient("http://127.0.0.1:1"), Model: "test", SessionId: NewSessionId(), DisableTools: true,
-		Mode: permissions.ModeAcceptEdits, Skills: map[string]Skill{"deploy": skill}, OnNotice: func(s string) { notices = append(notices, s) },
+		Mode: permissions.ModeAcceptEdits, Skills: map[string]skilldef.Skill{"deploy": skill}, OnNotice: func(s string) { notices = append(notices, s) },
 	})
 	bashArgs := json.RawMessage(`{"command":"git status"}`)
 	if decision := agent.engine.Decide("Bash", bashArgs); !decision.NeedsConfirm {
@@ -297,13 +298,13 @@ func TestRunTurnRollsBackSlashSkillWhenInterruptedDuringStream(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	skill := Skill{
+	skill := skilldef.Skill{
 		Name: "deploy", UserInvocable: true, Body: "Deploy", Dir: t.TempDir(),
-		ContentHash: "hash", Source: SkillSourceUser,
+		ContentHash: "hash", Source: skilldef.SourceUser,
 	}
 	agent := NewAgent(AgentConfig{
 		Client: parallelworks.NewClient(srv.URL), Model: "test", SessionId: NewSessionId(), DisableTools: true,
-		Skills: map[string]Skill{"deploy": skill},
+		Skills: map[string]skilldef.Skill{"deploy": skill},
 	})
 	suppressAutoName(agent)
 	prompt, ok := agent.ResolveSkill(t.Context(), skill.Name, "")
@@ -365,14 +366,14 @@ func TestRunTurnRetainsAcceptedSlashSkillWhenInterruptedDuringTool(t *testing.T)
 	}))
 	defer srv.Close()
 
-	skill := Skill{
+	skill := skilldef.Skill{
 		Name: "deploy", UserInvocable: true, Body: "Deploy", Dir: t.TempDir(),
-		ContentHash: "hash", Source: SkillSourceUser,
+		ContentHash: "hash", Source: skilldef.SourceUser,
 	}
 	waiter := &cancelWaitTool{started: make(chan struct{})}
 	agent := NewAgent(AgentConfig{
 		Client: parallelworks.NewClient(srv.URL), Model: "test", SessionId: NewSessionId(),
-		Skills: map[string]Skill{"deploy": skill},
+		Skills: map[string]skilldef.Skill{"deploy": skill},
 	})
 	agent.modelMetadataLoaded = true
 	agent.tools.AddTools([]ToolImpl{waiter})
@@ -570,10 +571,10 @@ func TestRunTurnReportsWhenTheModelReadsThePrompt(t *testing.T) {
 		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Done\"}}]}\n\ndata: [DONE]\n\n")
 	}))
 	defer srv.Close()
-	skill := Skill{Name: "deploy", UserInvocable: true, Body: "Deploy", Dir: t.TempDir(), ContentHash: "hash", Source: SkillSourceUser}
+	skill := skilldef.Skill{Name: "deploy", UserInvocable: true, Body: "Deploy", Dir: t.TempDir(), ContentHash: "hash", Source: skilldef.SourceUser}
 	agent := NewAgent(AgentConfig{
 		Client: parallelworks.NewClient(srv.URL), Model: "test", SessionId: NewSessionId(), DisableTools: true,
-		Skills: map[string]Skill{"deploy": skill},
+		Skills: map[string]skilldef.Skill{"deploy": skill},
 	})
 	agent.modelMetadataLoaded = true
 	suppressAutoName(agent)
@@ -602,7 +603,7 @@ func TestProjectSkillRequiresTrustForAllowedTools(t *testing.T) {
 	skill := loadSkills(workspace)["deploy"]
 	agent := NewAgent(AgentConfig{
 		Workspace: workspace, Mode: permissions.ModeAcceptEdits,
-		Skills: map[string]Skill{"deploy": skill},
+		Skills: map[string]skilldef.Skill{"deploy": skill},
 	})
 	prompt, ok := agent.ResolveSkill(t.Context(), "deploy", "")
 	if !ok || !strings.Contains(prompt, "untrusted") {
@@ -626,14 +627,14 @@ func TestProjectSkillRequiresTrustForAllowedTools(t *testing.T) {
 func TestProjectCommandRequiresTrustForAllowedTools(t *testing.T) {
 	setTestHome(t)
 	workspace := t.TempDir()
-	cmd := CustomCommand{
-		Name: "setup", Source: SkillSourceProject, Body: "Env: !`git status`",
+	cmd := skilldef.Command{
+		Name: "setup", Source: skilldef.SourceProject, Body: "Env: !`git status`",
 		Path:         filepath.Join(workspace, ".agents", "commands", "setup.md"),
 		AllowedTools: []string{"Bash(git status:*)"}, ContentHash: "hash-1",
 	}
 	agent := NewAgent(AgentConfig{
 		Workspace: workspace, Mode: permissions.ModeAcceptEdits,
-		CustomCommands: map[string]CustomCommand{"setup": cmd},
+		CustomCommands: map[string]skilldef.Command{"setup": cmd},
 	})
 	prompt, ok := agent.ResolveCustomCommand(t.Context(), "setup", "")
 	if !ok || !strings.Contains(prompt, "untrusted") {
@@ -668,14 +669,14 @@ func TestProjectCommandRequiresTrustForAllowedTools(t *testing.T) {
 func TestUnsavedCommandTrustGrantsNothing(t *testing.T) {
 	home := setTestHome(t)
 	workspace := t.TempDir()
-	cmd := CustomCommand{
-		Name: "setup", Source: SkillSourceProject, Body: "Env: !`git status`",
+	cmd := skilldef.Command{
+		Name: "setup", Source: skilldef.SourceProject, Body: "Env: !`git status`",
 		Path:         filepath.Join(workspace, ".agents", "commands", "setup.md"),
 		AllowedTools: []string{"Bash(git status:*)"}, ContentHash: "hash-1",
 	}
 	agent := NewAgent(AgentConfig{
 		Workspace: workspace, Mode: permissions.ModeAcceptEdits,
-		CustomCommands: map[string]CustomCommand{"setup": cmd},
+		CustomCommands: map[string]skilldef.Command{"setup": cmd},
 	})
 	codePath := filepath.Join(home, ".config", "pw", "code.json")
 	if err := os.MkdirAll(filepath.Dir(codePath), 0o700); err != nil {
@@ -702,9 +703,9 @@ func TestUserCommandImplicitlyTrusted(t *testing.T) {
 	workspace := t.TempDir()
 	agent := NewAgent(AgentConfig{
 		Workspace: workspace, Mode: permissions.ModeAcceptEdits,
-		CustomCommands: map[string]CustomCommand{
+		CustomCommands: map[string]skilldef.Command{
 			"mine": {
-				Name: "mine", Source: SkillSourceUser, Body: "Run it",
+				Name: "mine", Source: skilldef.SourceUser, Body: "Run it",
 				AllowedTools: []string{"Bash(git log:*)"}, ContentHash: "hash-1",
 			},
 		},
@@ -732,10 +733,10 @@ func TestProjectSettingsCannotTrustProjectSkills(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(workspace, ".agents", "settings.json"), []byte(settingsJSON), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	skill := Skill{Name: "deploy", Source: SkillSourceProject, UserInvocable: true, Body: "Deploy", Dir: dir, ContentHash: "h"}
+	skill := skilldef.Skill{Name: "deploy", Source: skilldef.SourceProject, UserInvocable: true, Body: "Deploy", Dir: dir, ContentHash: "h"}
 	agent := NewAgent(AgentConfig{
 		Workspace: workspace, Mode: permissions.ModeAcceptEdits,
-		Skills: map[string]Skill{"deploy": skill},
+		Skills: map[string]skilldef.Skill{"deploy": skill},
 	})
 	if agent.skillRuntime.IsTrusted(skill) {
 		t.Error("repository settings trusted a repository-controlled skill")
@@ -753,8 +754,8 @@ func TestSkillAllowedToolsExpireAtEndOfTurn(t *testing.T) {
 	agent := NewAgent(AgentConfig{
 		Client: parallelworks.NewClient(srv.URL), Model: "test-model",
 		Mode: permissions.ModeAcceptEdits, DisableTools: true,
-		Skills: map[string]Skill{"deploy": {
-			Name: "deploy", Source: SkillSourceUser, UserInvocable: true, Body: "Deploy",
+		Skills: map[string]skilldef.Skill{"deploy": {
+			Name: "deploy", Source: skilldef.SourceUser, UserInvocable: true, Body: "Deploy",
 			AllowedTools: []string{"Bash(git status:*)"},
 		}},
 	})
@@ -2340,15 +2341,15 @@ func TestContextLengthRetryDoesNotCommitFailedSkillActivation(t *testing.T) {
 	defer srv.Close()
 
 	var notices strings.Builder
-	skill := Skill{
+	skill := skilldef.Skill{
 		Name: "review", UserInvocable: true, Body: "Review the repository.", Dir: t.TempDir(),
-		ContentHash: "hash", Source: SkillSourceUser,
+		ContentHash: "hash", Source: skilldef.SourceUser,
 	}
 	sessionID := NewSessionId()
 	agent := NewAgent(AgentConfig{
 		Client: parallelworks.NewClient(srv.URL), Model: "me:test/model", DisableTools: true,
 		MaxTurns: 1, OnNotice: func(s string) { notices.WriteString(s) }, SessionId: sessionID,
-		Skills: map[string]Skill{skill.Name: skill},
+		Skills: map[string]skilldef.Skill{skill.Name: skill},
 	})
 	suppressAutoName(agent)
 	supportsResponses := true

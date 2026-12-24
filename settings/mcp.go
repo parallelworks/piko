@@ -535,7 +535,7 @@ func WorkspaceDefinitionPaths(workspace string) []string {
 		// commit `ln -s / .agents/commands` and make this pre-approval scan walk
 		// (and hash) the whole filesystem. WalkDir does not descend a symlinked
 		// root, and the loaders skip one too (agentdef.Load already uses WalkDir;
-		// LoadCustomCommands refuses a symlinked directory), so a symlinked
+		// skilldef.LoadCommands refuses a symlinked directory), so a symlinked
 		// definition dir is consistently ignored rather than trusted.
 		_ = filepath.WalkDir(dir, func(path string, e fs.DirEntry, err error) error {
 			if err != nil || e.IsDir() || !strings.HasSuffix(e.Name(), ".md") {

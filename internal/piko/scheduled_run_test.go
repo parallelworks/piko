@@ -13,6 +13,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/internal/tui"
 	"github.com/parallelworks/piko/serverapi"
@@ -240,8 +241,8 @@ func TestScheduledSlashPromptReadsAsTheScheduleSentIt(t *testing.T) {
 			require.NoError(t, err)
 			skipModelMetadata(ls.agent)
 			suppressAutoName(ls.agent)
-			ls.agent.replaceSkillState(map[string]Skill{
-				"deploy": {Name: "deploy", Description: "deploy safely", UserInvocable: true, Body: "Deploy $ARGUMENTS with care.", Source: SkillSourceUser},
+			ls.agent.replaceSkillState(map[string]skilldef.Skill{
+				"deploy": {Name: "deploy", Description: "deploy safely", UserInvocable: true, Body: "Deploy $ARGUMENTS with care.", Source: skilldef.SourceUser},
 			}, nil, nil, ls.agent.workspace)
 
 			require.True(t, ls.enqueueScheduled("a82adb24", sent, false))

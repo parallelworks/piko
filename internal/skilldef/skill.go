@@ -1,4 +1,5 @@
-package piko
+// Package skilldef finds and parses skills and custom commands, remembers which of them the user trusts and which skills are turned off, and fills in the placeholders in their text. It finds the shell commands in that text but runs none; the caller supplies each one's output.
+package skilldef
 
 import (
 	"crypto/sha256"
@@ -18,18 +19,19 @@ import (
 
 	"github.com/parallelworks/piko/internal/builtinskills"
 	"github.com/parallelworks/piko/internal/fspath"
-	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/skillmeta"
 	"github.com/parallelworks/piko/internal/textutil"
+	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 )
 
-type SkillSource string
+// Source says where a skill or custom command comes from. Until the user trusts one from a project, its allowed-tools, shell commands, model and effort have no effect.
+type Source string
 
 const (
-	SkillSourceProject SkillSource = "project"
-	SkillSourceUser    SkillSource = "user"
-	SkillSourceBuiltin SkillSource = "built-in"
+	SourceProject Source = "project"
+	SourceUser    Source = "user"
+	SourceBuiltin Source = "built-in"
 )
 
 // Skill is a user- or model-invocable instruction set loaded from a
@@ -56,19 +58,19 @@ type Skill struct {
 	Dir                    string   // discovered skill directory, shown to the user
 	ResourceDir            string   // canonical resource root fixed at discovery time
 	ContentHash            string   // sha256 of SKILL.md; identifies loaded instructions
-	Source                 SkillSource
+	Source                 Source
 	Shadowed               []string
 	InvalidReason          string
 }
 
-// modelInvocable excludes user-disabled and explicitly slash-only skills.
-func (s Skill) modelInvocable() bool {
+// ModelInvocable reports whether the model may run the skill, which excludes user-disabled and explicitly slash-only skills.
+func (s Skill) ModelInvocable() bool {
 	return !s.Disabled && !s.DisableModelInvocation && strings.TrimSpace(s.Description) != ""
 }
 
 type skillLocation struct {
 	dir    string
-	source SkillSource
+	source Source
 }
 
 // skillLocations returns skill roots in precedence order. Personal skills come
@@ -77,11 +79,11 @@ type skillLocation struct {
 func skillLocations(workspace string) []skillLocation {
 	var locations []skillLocation
 	if home, err := os.UserHomeDir(); err == nil {
-		locations = append(locations, skillLocation{dir: filepath.Join(home, ".agents", "skills"), source: SkillSourceUser})
+		locations = append(locations, skillLocation{dir: filepath.Join(home, ".agents", "skills"), source: SourceUser})
 	}
 	if workspace != "" {
 		for _, dir := range settings.WorkspaceSkillRoots(workspace) {
-			locations = append(locations, skillLocation{dir: dir, source: SkillSourceProject})
+			locations = append(locations, skillLocation{dir: dir, source: SourceProject})
 		}
 	}
 	return locations
@@ -104,29 +106,29 @@ const (
 	skillReadDirBatch        = 128
 )
 
-// SkillDiagnostic explains why a skill directory was skipped or degraded, so
+// Diagnostic explains why a skill directory was skipped or degraded, so
 // invalid skills surface in /skills instead of silently disappearing.
-type SkillDiagnostic struct {
+type Diagnostic struct {
 	Path   string
 	Reason string
 }
 
-// LoadSkillsWithDiagnostics keys <name>/SKILL.md skills by directory name, earlier dirs winning, and explains each one skipped or truncated.
-func LoadSkillsWithDiagnostics(workspace string) (map[string]Skill, []SkillDiagnostic) {
+// Load keys <name>/SKILL.md skills by directory name, earlier dirs winning, and explains each one skipped or truncated.
+func Load(workspace string) (map[string]Skill, []Diagnostic) {
 	skills := map[string]Skill{}
-	var diags []SkillDiagnostic
+	var diags []Diagnostic
 	omittedDiags := 0
 	addDiag := func(path, reason string) {
 		if len(diags) < maxSkillDiagnostics-1 {
-			diags = append(diags, SkillDiagnostic{Path: path, Reason: reason})
+			diags = append(diags, Diagnostic{Path: path, Reason: reason})
 			return
 		}
 		omittedDiags++
 	}
-	finish := func() (map[string]Skill, []SkillDiagnostic) {
+	finish := func() (map[string]Skill, []Diagnostic) {
 		addBuiltInSkills(skills, addDiag)
 		if omittedDiags > 0 {
-			diags = append(diags, SkillDiagnostic{
+			diags = append(diags, Diagnostic{
 				Path:   "skill discovery",
 				Reason: fmt.Sprintf("%d additional problem(s) omitted after the %d-diagnostic limit", omittedDiags, maxSkillDiagnostics),
 			})
@@ -145,7 +147,7 @@ func LoadSkillsWithDiagnostics(workspace string) (map[string]Skill, []SkillDiagn
 			addDiag("skill discovery", fmt.Sprintf("entry inspection limit (%d) reached; remaining roots were not inspected", maxSkillDiscoveryEntries))
 			return finish()
 		}
-		if location.source == SkillSourceProject {
+		if location.source == SourceProject {
 			if err := validateProjectSkillRoot(location.dir); err != nil {
 				addDiag(location.dir, err.Error())
 				continue
@@ -172,7 +174,7 @@ func LoadSkillsWithDiagnostics(workspace string) (map[string]Skill, []SkillDiagn
 				return finish()
 			}
 			name := e.Name()
-			if !validSkillName(name) {
+			if !ValidName(name) {
 				// Never inspect below an invalid entry: a project-controlled
 				// parent symlink could otherwise make even a metadata check
 				// escape the approved boundary before validation.
@@ -191,7 +193,7 @@ func LoadSkillsWithDiagnostics(workspace string) (map[string]Skill, []SkillDiagn
 				addDiag(skillDir, "resolve directory: "+err.Error())
 				continue
 			}
-			if location.source == SkillSourceProject {
+			if location.source == SourceProject {
 				boundary := projectSkillBoundary(location.dir)
 				if !fspath.Within(boundary, resolvedDir) {
 					addDiag(skillDir, fmt.Sprintf("project skill directory resolves outside its repository boundary: %s", resolvedDir))
@@ -218,7 +220,7 @@ func LoadSkillsWithDiagnostics(workspace string) (map[string]Skill, []SkillDiagn
 				addDiag(skillDir, "resolve SKILL.md: "+err.Error())
 				continue
 			}
-			if location.source == SkillSourceProject && !fspath.Within(resolvedDir, skillFile) {
+			if location.source == SourceProject && !fspath.Within(resolvedDir, skillFile) {
 				addDiag(skillDir, fmt.Sprintf("project SKILL.md resolves outside its skill directory: %s", skillFile))
 				continue
 			}
@@ -254,9 +256,9 @@ func LoadSkillsWithDiagnostics(workspace string) (map[string]Skill, []SkillDiagn
 	return finish()
 }
 
-// builtInSkillLocation stands in for the filesystem path a disk skill would
+// BuiltInLocation stands in for the filesystem path a disk skill would
 // have, in diagnostics and in the shadowed list of a skill that overrides one.
-const builtInSkillLocation = "built-in (compiled into the pw binary)"
+const BuiltInLocation = "built-in (compiled into the pw binary)"
 
 // addBuiltInSkills loads the first-party skills compiled into the binary
 // through the same parser as disk skills. They are added last and lose every
@@ -266,14 +268,14 @@ func addBuiltInSkills(skills map[string]Skill, addDiag func(path, reason string)
 	builtIn := builtinskills.Skills()
 	for _, name := range slices.Sorted(maps.Keys(builtIn)) {
 		if winner, taken := skills[name]; taken {
-			winner.Shadowed = append(winner.Shadowed, builtInSkillLocation)
+			winner.Shadowed = append(winner.Shadowed, BuiltInLocation)
 			skills[name] = winner
 			continue
 		}
 		content := builtIn[name]
 		skill, parseWarning := parseSkillFile(name, content, "")
 		skill.ContentHash = fmt.Sprintf("%x", sha256.Sum256([]byte(content)))
-		diagPath := builtInSkillLocation + " " + name
+		diagPath := BuiltInLocation + " " + name
 		if skill.InvalidReason != "" {
 			addDiag(diagPath, skill.InvalidReason)
 			continue
@@ -285,7 +287,7 @@ func addBuiltInSkills(skills map[string]Skill, addDiag func(path, reason string)
 		if parseWarning != "" {
 			addDiag(diagPath, parseWarning)
 		}
-		skill.Source = SkillSourceBuiltin
+		skill.Source = SourceBuiltin
 		skills[name] = skill
 	}
 }
@@ -394,7 +396,8 @@ func projectSkillBoundary(root string) string {
 	return filepath.Clean(boundary)
 }
 
-func validSkillName(name string) bool {
+// ValidName reports whether name can be a skill's: 1-64 characters of a-z, 0-9 and dashes that neither start, end nor double.
+func ValidName(name string) bool {
 	if len(name) == 0 || len(name) > 64 || name[0] == '-' || name[len(name)-1] == '-' || strings.Contains(name, "--") {
 		return false
 	}
@@ -405,10 +408,6 @@ func validSkillName(name string) bool {
 		}
 	}
 	return true
-}
-
-func validInvocableSkillName(name string) bool {
-	return validSkillName(name)
 }
 
 // cutFrontmatter splits a document into YAML frontmatter and body (ok=false
@@ -482,6 +481,31 @@ func parseSkillFile(dirName, content, dir string) (Skill, string) {
 	return s, ""
 }
 
+// applyExecutionFrontmatter reads the context, agent, background, model and effort fields; a non-empty result is why the skill is invalid.
+func applyExecutionFrontmatter(s *Skill, meta skillmeta.Frontmatter) string {
+	switch value := strings.TrimSpace(meta.Context); value {
+	case "":
+		if meta.HasContext {
+			return `frontmatter field "context" must be "fork" when provided`
+		}
+	case "fork":
+		s.Fork = true
+	default:
+		return fmt.Sprintf("frontmatter field \"context\" must be \"fork\", not %q", textutil.SanitizeMetadata(value))
+	}
+	s.Agent = textutil.SanitizeMetadata(strings.TrimSpace(meta.Agent))
+	s.ForegroundFork = meta.Background != nil && !*meta.Background
+	s.Model = textutil.SanitizeMetadata(strings.TrimSpace(meta.Model))
+	if raw := strings.TrimSpace(meta.Effort); raw != "" {
+		effort, ok := serverapi.ParseEffort(raw)
+		if !ok {
+			return fmt.Sprintf("frontmatter field \"effort\" must be one of %s, not %q", strings.Join(serverapi.EffortLevels(), ", "), textutil.SanitizeMetadata(raw))
+		}
+		s.Effort = effort
+	}
+	return ""
+}
+
 func sanitizeMetadataMap(metadata map[string]string) map[string]string {
 	if len(metadata) == 0 {
 		return nil
@@ -496,7 +520,8 @@ func sanitizeMetadataMap(metadata map[string]string) map[string]string {
 	return clean
 }
 
-func canonicalSkillDir(dir string) string {
+// CanonicalDir is dir made absolute, with its symbolic links resolved if they all do; an empty dir stays empty.
+func CanonicalDir(dir string) string {
 	if dir == "" {
 		return ""
 	}
@@ -512,11 +537,12 @@ func canonicalSkillDir(dir string) string {
 
 var evalSymlinks = filepath.EvalSymlinks
 
-func (s Skill) resourceDir() string {
+// ResourceRoot is the canonical directory the skill's files are read from: ResourceDir, or Dir's for a skill that discovery didn't load. It is empty for a built-in skill, which has no files.
+func (s Skill) ResourceRoot() string {
 	if s.ResourceDir != "" {
 		return s.ResourceDir
 	}
-	return canonicalSkillDir(s.Dir)
+	return CanonicalDir(s.Dir)
 }
 
 const (
@@ -524,11 +550,11 @@ const (
 	maxSkillBundleTrustBytes = 64 << 20
 )
 
-// skillBundleTrustHash fingerprints every regular file in a skill bundle.
+// BundleHash fingerprints every regular file in a skill bundle.
 // Internal symlinks are rejected because their target could change without
 // changing any covered byte. A symlinked top-level skill remains supported
 // because its directory is resolved before the walk.
-func skillBundleTrustHash(dir, expectedSkillHash string) (string, error) {
+func BundleHash(dir, expectedSkillHash string) (string, error) {
 	rootPath, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		return "", fmt.Errorf("resolve skill directory: %w", err)
@@ -626,10 +652,10 @@ func skillBundleTrustHash(dir, expectedSkillHash string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// resolveSkillPrompt appends ARGUMENTS: unless the body consumed the whole string, so indexed placeholders never drop the rest.
-func resolveSkillPrompt(s Skill, args string) string {
+// ResolvePrompt is the prompt that runs the skill with args. It appends ARGUMENTS: unless the body consumed the whole string, so indexed placeholders never drop the rest.
+func ResolvePrompt(s Skill, args string) string {
 	body := s.Body
-	body, fullArgsConsumed := skilldef.ResolveTemplate(body, args, s.Arguments)
+	body, fullArgsConsumed := ResolveTemplate(body, args, s.Arguments)
 	if args != "" && !fullArgsConsumed {
 		body += "\n\nARGUMENTS: " + args
 	}
@@ -637,13 +663,13 @@ func resolveSkillPrompt(s Skill, args string) string {
 	if s.Compatibility != "" {
 		compatibility = "\nCompatibility requirements: " + s.Compatibility
 	}
-	return fmt.Sprintf("<skill_content name=%q source=%q>\nSkill %q loaded from %s. Relative paths in these instructions resolve against that directory; open referenced files on demand with ReadFile, using absolute paths under it.%s\n\n%s\n</skill_content>", s.Name, s.Source, s.Name, strconv.Quote(s.resourceDir()), compatibility, body)
+	return fmt.Sprintf("<skill_content name=%q source=%q>\nSkill %q loaded from %s. Relative paths in these instructions resolve against that directory; open referenced files on demand with ReadFile, using absolute paths under it.%s\n\n%s\n</skill_content>", s.Name, s.Source, s.Name, strconv.Quote(s.ResourceRoot()), compatibility, body)
 }
 
 const maxSkillDescriptionLen = skillmeta.MaxDescriptionLen
 
-// advertisedDescription collapses newlines and truncates for the system prompt
+// AdvertisedDescription collapses newlines and truncates for the system prompt
 // so a multi-line description can't break the Skills bullet list.
-func (s Skill) advertisedDescription() string {
+func (s Skill) AdvertisedDescription() string {
 	return textutil.Ellipsize(strings.Join(strings.Fields(s.Description), " "), maxSkillDescriptionLen)
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -143,8 +144,8 @@ func TestDisplayHistoryShowsARejectedSkillTurnAsTyped(t *testing.T) {
 					ctx = withTurnLabel(ctx, turnLabel{text: typed, typed: true})
 				} else {
 					// An agent type that doesn't exist keeps the fork from starting a subagent; its turn still runs.
-					skill := Skill{Name: "code-review", UserInvocable: true, Description: "d", Body: "Review $ARGUMENTS.", Fork: kind == "forked", Agent: "missing", Source: SkillSourceUser, Dir: canonicalSkillDir(t.TempDir())}
-					a.replaceSkillState(map[string]Skill{skill.Name: skill}, nil, nil, a.workspace)
+					skill := skilldef.Skill{Name: "code-review", UserInvocable: true, Description: "d", Body: "Review $ARGUMENTS.", Fork: kind == "forked", Agent: "missing", Source: skilldef.SourceUser, Dir: skilldef.CanonicalDir(t.TempDir())}
+					a.replaceSkillState(map[string]skilldef.Skill{skill.Name: skill}, nil, nil, a.workspace)
 					var ok bool
 					prompt, ok = a.ResolveSkill(t.Context(), skill.Name, "xhigh pr107 --fix")
 					require.True(t, ok)

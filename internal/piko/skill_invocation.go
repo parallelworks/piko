@@ -15,9 +15,9 @@ import (
 
 // prepareSkillInvocation expands skill with args. invocation is what the user
 // typed to run it, empty for a model or scheduled call, which deduplicates.
-func prepareSkillInvocation(ctx context.Context, engine *permissions.Engine, workspace string, disableShell bool, runtime *SkillRuntime, skill Skill, args, invocation string, baseline *repositoryBaseline) (string, bool) {
+func prepareSkillInvocation(ctx context.Context, engine *permissions.Engine, workspace string, disableShell bool, runtime *SkillRuntime, skill skilldef.Skill, args, invocation string, baseline *repositoryBaseline) (string, bool) {
 	trusted := runtime.IsTrusted(skill)
-	prompt := resolveSkillPrompt(skill, args)
+	prompt := skilldef.ResolvePrompt(skill, args)
 	prompt = expandSkillInvocation(ctx, engine, workspace, disableShell, trusted, skill.AllowedTools, prompt, baseline)
 	if !trusted {
 		prompt = untrustedSkillNotice(skill) + prompt
@@ -27,7 +27,7 @@ func prepareSkillInvocation(ctx context.Context, engine *permissions.Engine, wor
 		return "", false
 	}
 	record := SessionSkillActivation{
-		Name: skill.Name, Prompt: prompt, Marker: newSkillActivationMarker(), Dir: skill.resourceDir(),
+		Name: skill.Name, Prompt: prompt, Marker: newSkillActivationMarker(), Dir: skill.ResourceRoot(),
 		ContentHash: skill.ContentHash, Source: skill.Source,
 		Feedback: skillActivationFeedback(skill, trusted),
 	}
@@ -48,7 +48,7 @@ func prepareSkillInvocation(ctx context.Context, engine *permissions.Engine, wor
 	return skillActivationEnvelope(record), true
 }
 
-func untrustedSkillNotice(skill Skill) string {
+func untrustedSkillNotice(skill skilldef.Skill) string {
 	disabled := "allowed-tools and dynamic shell execution are"
 	if skill.Model != "" || skill.Effort != "" {
 		disabled = "allowed-tools, dynamic shell execution, and its model and effort settings are"
@@ -56,9 +56,9 @@ func untrustedSkillNotice(skill Skill) string {
 	return fmt.Sprintf("[Skill %q (%s) is untrusted. Its instructions were loaded, but %s disabled. Run /skills trust %s to enable them.]\n\n", skill.Name, skill.Source, disabled, skill.Name)
 }
 
-func skillPreloadPrompt(ctx context.Context, engine *permissions.Engine, workspace string, disableShell bool, runtime *SkillRuntime, skill Skill, remote bool, ceiling permissions.Mode, baseline *repositoryBaseline) string {
+func skillPreloadPrompt(ctx context.Context, engine *permissions.Engine, workspace string, disableShell bool, runtime *SkillRuntime, skill skilldef.Skill, remote bool, ceiling permissions.Mode, baseline *repositoryBaseline) string {
 	trusted := runtime.IsTrusted(skill)
-	prompt := resolveSkillPrompt(skill, "")
+	prompt := skilldef.ResolvePrompt(skill, "")
 	prompt = renderShellInjections(ctx, workspace, prompt, newShellInjectionGateForOrigin(engine, workspace, disableShell, trusted, remote, ceiling, baseline))
 	if !trusted {
 		prompt = untrustedSkillNotice(skill) + prompt
@@ -66,8 +66,8 @@ func skillPreloadPrompt(ctx context.Context, engine *permissions.Engine, workspa
 	return prompt
 }
 
-// skillActivationFeedback's line is parsed by packages/code (SKILL_ACTIVATION in transcript.ts) to hang it under the /name message; change both together.
-func skillActivationFeedback(skill Skill, trusted bool) string {
+// skillActivationFeedback's line is parsed by packages/piko (SKILL_ACTIVATION in transcript.ts) to hang it under the /name message; change both together.
+func skillActivationFeedback(skill skilldef.Skill, trusted bool) string {
 	source := string(skill.Source)
 	if source == "" {
 		source = "unknown source"

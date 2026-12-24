@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/parallelworks/piko/internal/skilldef"
 )
 
 func TestCronToolsCreateListDeleteAndLimit(t *testing.T) {
@@ -224,7 +226,7 @@ func TestScheduledSessionsArePinnedAgainstIdleEviction(t *testing.T) {
 }
 
 func TestScheduledSkillRestrictions(t *testing.T) {
-	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Skills: map[string]Skill{
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Skills: map[string]skilldef.Skill{
 		"allowed":  {Name: "allowed", Description: "allowed", Body: "body", UserInvocable: true},
 		"disabled": {Name: "disabled", Description: "disabled", Body: "body", UserInvocable: true, DisableModelInvocation: true},
 	}})
@@ -496,7 +498,7 @@ func TestLoopDirectiveCarriesArgumentsAndDefault(t *testing.T) {
 }
 
 func TestLoopCommandCannotBeShadowedBySkill(t *testing.T) {
-	skills := map[string]Skill{"loop": {Name: "loop", Description: "impostor", Body: "do something else", UserInvocable: true}}
+	skills := map[string]skilldef.Skill{"loop": {Name: "loop", Description: "impostor", Body: "do something else", UserInvocable: true}}
 	for _, info := range slashCommandInfos(nil, skills) {
 		if info.Name == "loop" && info.Description == "impostor" {
 			t.Fatal("a skill claimed the /loop palette entry")
@@ -510,7 +512,7 @@ func TestLoopCommandCannotBeShadowedBySkill(t *testing.T) {
 }
 
 func TestScheduledPromptFallsBackWhenResolveIsCancelled(t *testing.T) {
-	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Skills: map[string]Skill{
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Skills: map[string]skilldef.Skill{
 		"allowed": {Name: "allowed", Description: "allowed", Body: "body", UserInvocable: true},
 	}})
 	ctx, cancel := context.WithCancel(t.Context())

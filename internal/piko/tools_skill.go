@@ -15,14 +15,14 @@ import (
 // SkillTool lets the model self-invoke a skill: the expansion is returned as
 // the tool result and trusted allowed-tools apply for the current turn.
 type SkillTool struct {
-	skills       map[string]Skill
+	skills       map[string]skilldef.Skill
 	engine       *permissions.Engine
 	workspace    string
 	disableShell bool
 	runtime      *SkillRuntime
 	effort       func() string
-	runFork      func(context.Context, Skill, string, bool) (string, error)
-	applyEffort  func(Skill, bool)
+	runFork      func(context.Context, skilldef.Skill, string, bool) (string, error)
+	applyEffort  func(skilldef.Skill, bool)
 	baseline     func() *repositoryBaseline
 }
 
@@ -85,7 +85,7 @@ func (t *SkillTool) ExecuteResult(ctx context.Context, rawArgs json.RawMessage) 
 	if !ok {
 		return TextResult(fmt.Sprintf("Error: unknown skill %q. Available: %s", args.Name, strings.Join(modelInvocableSkillNames(t.skills), ", "))), nil
 	}
-	if !s.modelInvocable() || isReservedSlashName(args.Name) {
+	if !s.ModelInvocable() || isReservedSlashName(args.Name) {
 		return TextResult(fmt.Sprintf("Error: skill %q cannot be invoked by the model", args.Name)), nil
 	}
 	if err := skilldef.ValidateTemplateArgs(s.Body, args.Args, s.Arguments); err != nil {
@@ -130,10 +130,10 @@ const maxModelInvocableSkills = 128
 // modelInvocableSkillNames returns the sorted model-invocable skill names.
 // Reserved built-in names are excluded so an untrusted repo can't advertise or
 // self-invoke a skill named e.g. "permissions".
-func modelInvocableSkillNames(skills map[string]Skill) []string {
+func modelInvocableSkillNames(skills map[string]skilldef.Skill) []string {
 	names := make([]string, 0, len(skills))
 	for name, s := range skills {
-		if s.modelInvocable() && !isReservedSlashName(name) {
+		if s.ModelInvocable() && !isReservedSlashName(name) {
 			names = append(names, name)
 		}
 	}
@@ -146,6 +146,6 @@ func modelInvocableSkillNames(skills map[string]Skill) []string {
 
 // hasModelInvocableSkill reports whether registering the Skill tool would
 // advertise anything.
-func hasModelInvocableSkill(skills map[string]Skill) bool {
+func hasModelInvocableSkill(skills map[string]skilldef.Skill) bool {
 	return len(modelInvocableSkillNames(skills)) > 0
 }

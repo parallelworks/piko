@@ -10,6 +10,8 @@ import (
 
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/skilldef"
+	"github.com/parallelworks/piko/internal/skillmeta"
 	"github.com/parallelworks/piko/settings"
 )
 
@@ -82,7 +84,7 @@ func TestBuildSystemPromptSkillsSection(t *testing.T) {
 	ws := t.TempDir()
 
 	t.Run("advertises-model-invocable", func(t *testing.T) {
-		skills := map[string]Skill{
+		skills := map[string]skilldef.Skill{
 			"deploy": {Name: "deploy", Description: "Deploy the app.", UserInvocable: true},
 			"secret": {Name: "secret", Description: "Hidden.", DisableModelInvocation: true, UserInvocable: true},
 		}
@@ -107,7 +109,7 @@ func TestBuildSystemPromptSkillsSection(t *testing.T) {
 		}
 	})
 	t.Run("absent-without-skills", func(t *testing.T) {
-		for name, skills := range map[string]map[string]Skill{
+		for name, skills := range map[string]map[string]skilldef.Skill{
 			"nil":     nil,
 			"all-dmi": {"secret": {Name: "secret", DisableModelInvocation: true}},
 		} {
@@ -117,21 +119,21 @@ func TestBuildSystemPromptSkillsSection(t *testing.T) {
 		}
 	})
 	t.Run("long-description-truncated", func(t *testing.T) {
-		long := strings.Repeat("x", maxSkillDescriptionLen+500)
-		skills := map[string]Skill{"big": {Name: "big", Description: long, UserInvocable: true}}
+		long := strings.Repeat("x", skillmeta.MaxDescriptionLen+500)
+		skills := map[string]skilldef.Skill{"big": {Name: "big", Description: long, UserInvocable: true}}
 		prompt := buildSystemPrompt(t.Context(), collectInstructionFiles(t.Context(), ws), ws, permissions.ModeReadOnly, "", newTestRegistry(ws), skills, false)
 		if strings.Contains(prompt, long) {
 			t.Error("description not truncated in system prompt")
 		}
-		if !strings.Contains(prompt, "**big**: "+strings.Repeat("x", maxSkillDescriptionLen)+"…") {
+		if !strings.Contains(prompt, "**big**: "+strings.Repeat("x", skillmeta.MaxDescriptionLen)+"…") {
 			t.Error("truncated description missing")
 		}
 	})
 	t.Run("catalog-has-aggregate-budget", func(t *testing.T) {
-		skills := map[string]Skill{}
+		skills := map[string]skilldef.Skill{}
 		for i := range 80 {
 			name := fmt.Sprintf("skill-%03d", i)
-			skills[name] = Skill{Name: name, Description: strings.Repeat("d", maxSkillDescriptionLen), UserInvocable: true}
+			skills[name] = skilldef.Skill{Name: name, Description: strings.Repeat("d", skillmeta.MaxDescriptionLen), UserInvocable: true}
 		}
 		section := skillsSection(skills)
 		if len(section) > maxSkillsCatalogLen {
@@ -329,7 +331,7 @@ func TestBuildSystemPromptChatOnlyAdvertisesNoTools(t *testing.T) {
 	setTestHome(t)
 
 	ws := t.TempDir()
-	skills := map[string]Skill{"deploy": {Name: "deploy", Description: "Deploy the app.", UserInvocable: true}}
+	skills := map[string]skilldef.Skill{"deploy": {Name: "deploy", Description: "Deploy the app.", UserInvocable: true}}
 
 	prompt := buildSystemPrompt(t.Context(), collectInstructionFiles(t.Context(), ws), ws, permissions.ModeReadOnly, "", newTestRegistry(ws), skills, true)
 	if !strings.Contains(prompt, "You are a coding agent") {

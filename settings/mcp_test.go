@@ -420,7 +420,7 @@ func TestWorkspaceTrustDigestIsRoleAware(t *testing.T) {
 // A symlinked definition directory must not be followed by the trust scan: a
 // hostile `ln -s / .agents/commands` would otherwise make it walk (and hash) the
 // whole filesystem before the user is asked anything. It is consistently ignored
-// (LoadCustomCommands refuses it too), so nothing is smuggled past approval.
+// (skilldef.LoadCommands refuses it too), so nothing is smuggled past approval.
 func TestWorkspaceTrustIgnoresSymlinkedDefinitionDir(t *testing.T) {
 	xdgHome(t)
 	ws := t.TempDir()

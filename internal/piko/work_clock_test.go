@@ -11,6 +11,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/inference"
+	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -210,8 +211,8 @@ func TestSessionTimeSplitsAForkedSkillItsTurnWaitsOn(t *testing.T) {
 	}, func(_ *clientTestRig, request *serverapi.CreateSessionRequest) {
 		request.PermissionMode = "accept-edits"
 	})
-	skill := Skill{Name: "touch-file", UserInvocable: true, Description: "d", Body: "Touch the file.", Fork: true, ForegroundFork: true, Source: SkillSourceUser}
-	ls.agent.replaceSkillState(map[string]Skill{skill.Name: skill}, nil, nil, ls.agent.workspace)
+	skill := skilldef.Skill{Name: "touch-file", UserInvocable: true, Description: "d", Body: "Touch the file.", Fork: true, ForegroundFork: true, Source: skilldef.SourceUser}
+	ls.agent.replaceSkillState(map[string]skilldef.Skill{skill.Name: skill}, nil, nil, ls.agent.workspace)
 	prompt, ok := ls.agent.ResolveSkill(t.Context(), skill.Name, "")
 	require.True(t, ok)
 	clock := useFakeWorkTime(&ls.agent.sessionClock)

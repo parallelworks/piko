@@ -704,7 +704,7 @@ func isReservedSlashName(name string) bool {
 
 // slashCommandInfos returns built-ins, skills, and custom commands as palette
 // entries, mirroring dispatch order so only the entry that actually runs is listed.
-func slashCommandInfos(custom map[string]CustomCommand, skills map[string]Skill) []serverapi.SlashCommand {
+func slashCommandInfos(custom map[string]skilldef.Command, skills map[string]skilldef.Skill) []serverapi.SlashCommand {
 	shadowedBySkill := func(name string) bool {
 		_, ok := skills[name]
 		return ok
@@ -761,7 +761,7 @@ func slashCommandInfos(custom map[string]CustomCommand, skills map[string]Skill)
 }
 
 // skillPaletteDescription flattens a skill's description to one short line, marking one that runs shell where it's invoked.
-func skillPaletteDescription(skill Skill) string {
+func skillPaletteDescription(skill skilldef.Skill) string {
 	desc := strings.Join(strings.Fields(skill.Description), " ")
 	if desc == "" {
 		desc = "Custom skill"
@@ -774,7 +774,7 @@ func skillPaletteDescription(skill Skill) string {
 }
 
 // commandPaletteDescription marks a custom command that runs shell, as skillPaletteDescription does a skill.
-func commandPaletteDescription(cmd CustomCommand) string {
+func commandPaletteDescription(cmd skilldef.Command) string {
 	if !commandNeedsTrust(cmd) {
 		return cmd.Description
 	}

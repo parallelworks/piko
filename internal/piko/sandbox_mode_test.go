@@ -12,6 +12,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/ossandbox"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -266,7 +267,7 @@ func TestSandboxModePreloadUsesExplicitOrigin(t *testing.T) {
 	engine := permissions.NewEngine(permissions.ModeAuto, nil)
 	engine.SetRemoteTurn(true)
 	engine.SetRemoteCeiling(permissions.ModeReadOnly)
-	skill := Skill{Name: "note", Source: SkillSourceUser, Body: "!`pwd`"}
+	skill := skilldef.Skill{Name: "note", Source: skilldef.SourceUser, Body: "!`pwd`"}
 	for _, tc := range []struct {
 		remote      bool
 		ceiling     permissions.Mode

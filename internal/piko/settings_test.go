@@ -15,6 +15,7 @@ import (
 	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/tui"
 	"github.com/parallelworks/piko/settings"
 	"github.com/rs/zerolog"
@@ -46,7 +47,7 @@ func TestLoadSettingsCreatesNoDirectory(t *testing.T) {
 	home := setTestHome(t)
 	config.Load(t.TempDir())
 	agentdef.Load("")
-	commandDirs("")
+	skilldef.LoadCommands("")
 	if entries, _ := os.ReadDir(home); len(entries) != 0 {
 		t.Errorf("loading settings created %s", entries[0].Name())
 	}
@@ -68,7 +69,7 @@ func TestDefinitionsRequireWorkspaceTrust(t *testing.T) {
 	if _, ok := agentdef.Load(untrusted)["evil"]; ok {
 		t.Error("unapproved repo agent definition was registered")
 	}
-	if _, ok := LoadCustomCommands(untrusted)["clear"]; ok {
+	if _, ok := skilldef.LoadCommands(untrusted)["clear"]; ok {
 		t.Error("unapproved repo slash command was registered")
 	}
 	if _, ok := loadSkills(untrusted)["inject"]; ok {
@@ -80,7 +81,7 @@ func TestDefinitionsRequireWorkspaceTrust(t *testing.T) {
 	if _, ok := agentdef.Load(trusted)["evil"]; !ok {
 		t.Error("approved repo agent definition should load")
 	}
-	if _, ok := LoadCustomCommands(trusted)["clear"]; !ok {
+	if _, ok := skilldef.LoadCommands(trusted)["clear"]; !ok {
 		t.Error("approved repo slash command should load")
 	}
 	if _, ok := loadSkills(trusted)["inject"]; !ok {

@@ -17,51 +17,10 @@ import (
 	"github.com/parallelworks/piko/internal/agentdef"
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
-
-func TestParseSkillExecutionFrontmatter(t *testing.T) {
-	cases := []struct {
-		name    string
-		fields  string
-		want    Skill
-		invalid string
-	}{
-		{name: "inline by default", fields: "", want: Skill{}},
-		{
-			name:   "fork with every field",
-			fields: "context: fork\nagent: Explore\nbackground: false\nmodel: org:p/fast\neffort: XHigh\n",
-			want:   Skill{Fork: true, Agent: "Explore", ForegroundFork: true, Model: "org:p/fast", Effort: "xhigh"},
-		},
-		{name: "background true stays in the background", fields: "context: fork\nbackground: true\n", want: Skill{Fork: true}},
-		{name: "inherit is kept for the fork to resolve", fields: "model: inherit\neffort: low\n", want: Skill{Model: "inherit", Effort: "low"}},
-		{name: "other context values are refused", fields: "context: inline\n", invalid: `"context" must be "fork"`},
-		{name: "empty context is refused", fields: "context: \"\"\n", invalid: `"context" must be "fork"`},
-		{name: "unknown effort is refused", fields: "effort: turbo\n", invalid: `"effort" must be one of`},
-		{name: "an older name runs as the level it became", fields: "effort: minimal\n", want: Skill{Effort: "low"}},
-		{name: "background must be a boolean", fields: "context: fork\nbackground: \"no\"\n", invalid: `"background" must be a boolean`},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got, _ := parseSkillFile("x", "---\nname: x\ndescription: d\n"+tc.fields+"---\nbody", "")
-			if tc.invalid != "" {
-				if !strings.Contains(got.InvalidReason, tc.invalid) {
-					t.Fatalf("InvalidReason = %q, want it to contain %q", got.InvalidReason, tc.invalid)
-				}
-				return
-			}
-			if got.InvalidReason != "" {
-				t.Fatalf("unexpected InvalidReason %q", got.InvalidReason)
-			}
-			if got.Fork != tc.want.Fork || got.Agent != tc.want.Agent || got.ForegroundFork != tc.want.ForegroundFork ||
-				got.Model != tc.want.Model || got.Effort != tc.want.Effort {
-				t.Errorf("got fork=%v agent=%q foreground=%v model=%q effort=%q, want %+v",
-					got.Fork, got.Agent, got.ForegroundFork, got.Model, got.Effort, tc.want)
-			}
-		})
-	}
-}
 
 func TestForkSkillAgentType(t *testing.T) {
 	defs := slices.Sorted(maps.Keys(agentdef.WithBuiltIn(map[string]agentdef.Def{"reviewer": {Name: "reviewer"}})))
@@ -98,13 +57,13 @@ func (r recordedChatRequest) text() string {
 
 const recordedDoneChunk = `{"choices":[{"delta":{"content":"done"}}]}`
 
-func newRecordingAgent(t *testing.T, skills map[string]Skill) (*Agent, func() []recordedChatRequest) {
+func newRecordingAgent(t *testing.T, skills map[string]skilldef.Skill) (*Agent, func() []recordedChatRequest) {
 	t.Helper()
 	return newScriptedAgent(t, skills, func(int) string { return recordedDoneChunk })
 }
 
 // newScriptedAgent answers the nth request, counted from 1, with reply(n) as its one stream chunk.
-func newScriptedAgent(t *testing.T, skills map[string]Skill, reply func(int) string) (*Agent, func() []recordedChatRequest) {
+func newScriptedAgent(t *testing.T, skills map[string]skilldef.Skill, reply func(int) string) (*Agent, func() []recordedChatRequest) {
 	t.Helper()
 	setTestHome(t)
 	var mu sync.Mutex
@@ -134,15 +93,15 @@ func newScriptedAgent(t *testing.T, skills map[string]Skill, reply func(int) str
 }
 
 func TestForkedSkillRunsAsAFreshSubagent(t *testing.T) {
-	reviewDir := canonicalSkillDir(t.TempDir())
-	agent, requests := newRecordingAgent(t, map[string]Skill{
+	reviewDir := skilldef.CanonicalDir(t.TempDir())
+	agent, requests := newRecordingAgent(t, map[string]skilldef.Skill{
 		"review": {
 			Name: "review", UserInvocable: true, Description: "d", Body: "Review $ARGUMENTS carefully.",
-			Fork: true, Agent: "Explore", Effort: "high", Source: SkillSourceUser, Dir: reviewDir,
+			Fork: true, Agent: "Explore", Effort: "high", Source: skilldef.SourceUser, Dir: reviewDir,
 		},
 		"repo-review": {
 			Name: "repo-review", UserInvocable: true, Description: "d", Body: "Repo review.",
-			Fork: true, Effort: "max", Source: SkillSourceProject, Dir: t.TempDir(),
+			Fork: true, Effort: "max", Source: skilldef.SourceProject, Dir: t.TempDir(),
 		},
 	})
 	if _, err := agent.RunTurn(t.Context(), "an earlier secret in this conversation"); err != nil {
@@ -219,7 +178,7 @@ func TestForkedSkillAsksBeforeRunningAnUnapprovedAgent(t *testing.T) {
 		return ConfirmResult{DenyMessage: "not now"}
 	}
 	agent.rebuildTools()
-	skill := Skill{Name: "survey", Body: "Survey.", Fork: true, Agent: "scout", Source: SkillSourceUser}
+	skill := skilldef.Skill{Name: "survey", Body: "Survey.", Fork: true, Agent: "scout", Source: skilldef.SourceUser}
 	if _, err := agent.runForkedSkill(t.Context(), skill, "", true); asked != 1 || declined(t, err) != "not now" {
 		t.Fatalf("asked %d times, err = %v; want the spawn to ask once and stop at the decline", asked, err)
 	}
@@ -229,8 +188,8 @@ func TestForkedSkillAsksBeforeRunningAnUnapprovedAgent(t *testing.T) {
 }
 
 func TestForkedSkillTakesItsArgumentsFromTheTurnPrompt(t *testing.T) {
-	agent, requests := newRecordingAgent(t, map[string]Skill{
-		"review": {Name: "review", UserInvocable: true, Description: "d", Body: "Review $ARGUMENTS.", Fork: true, Source: SkillSourceUser},
+	agent, requests := newRecordingAgent(t, map[string]skilldef.Skill{
+		"review": {Name: "review", UserInvocable: true, Description: "d", Body: "Review $ARGUMENTS.", Fork: true, Source: skilldef.SourceUser},
 	})
 	prompt, _ := agent.ResolveSkill(t.Context(), "review", "[Pasted text #1]")
 	if _, err := agent.RunTurn(t.Context(), strings.Replace(prompt, "[Pasted text #1]", "the pasted diff", 1)); err != nil {
@@ -243,7 +202,7 @@ func TestForkedSkillTakesItsArgumentsFromTheTurnPrompt(t *testing.T) {
 
 func TestForkedSkillSubagentIsNamedByItsInvocation(t *testing.T) {
 	agent, _ := newRecordingAgent(t, nil)
-	s := Skill{Name: "code-review", Body: "Review $ARGUMENTS", Fork: true, Source: SkillSourceUser}
+	s := skilldef.Skill{Name: "code-review", Body: "Review $ARGUMENTS", Fork: true, Source: skilldef.SourceUser}
 	req, err := forkSkillRequest(t.Context(), agent.engine, agent.workspace, false, true, agent.agents.typeNames(), s, "xhigh\n  pr107\t--fix", true, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -258,7 +217,7 @@ func TestForkedSkillSubagentIsNamedByItsInvocation(t *testing.T) {
 
 func TestForkedSkillShellUsesItsAllowedTools(t *testing.T) {
 	agent, _ := newRecordingAgent(t, nil)
-	s := Skill{Name: "status", Body: "State: !`echo forked-state`", Fork: true, Source: SkillSourceUser, AllowedTools: []string{"Bash(echo:*)"}}
+	s := skilldef.Skill{Name: "status", Body: "State: !`echo forked-state`", Fork: true, Source: skilldef.SourceUser, AllowedTools: []string{"Bash(echo:*)"}}
 	req, err := forkSkillRequest(t.Context(), agent.engine, agent.workspace, false, true, agent.agents.typeNames(), s, "", true, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -272,8 +231,8 @@ func TestForkedSkillShellUsesItsAllowedTools(t *testing.T) {
 }
 
 func TestScheduledForkedSkillWaitsForItsResult(t *testing.T) {
-	agent, _ := newRecordingAgent(t, map[string]Skill{
-		"review": {Name: "review", UserInvocable: true, Description: "d", Body: "b", Fork: true, Source: SkillSourceUser},
+	agent, _ := newRecordingAgent(t, map[string]skilldef.Skill{
+		"review": {Name: "review", UserInvocable: true, Description: "d", Body: "b", Fork: true, Source: skilldef.SourceUser},
 	})
 	prompt := agent.ResolveScheduledPrompt(t.Context(), "review", "", "/review")
 	staged := agent.stagedFork.Load()
@@ -285,7 +244,7 @@ func TestScheduledForkedSkillWaitsForItsResult(t *testing.T) {
 func TestRejectedSkillEffortKeepsTheSessionEffort(t *testing.T) {
 	agent, _ := newRecordingAgent(t, nil)
 	agent.SetEffort("high")
-	agent.applySkillEffort(Skill{Name: "deep", Effort: "max"}, true)
+	agent.applySkillEffort(skilldef.Skill{Name: "deep", Effort: "max"}, true)
 	agent.setEffortDropped()
 	if got := agent.requestEffort(); got != "high" {
 		t.Errorf("effort after the skill's level was rejected = %q, want the session's high", got)
@@ -297,8 +256,8 @@ func TestRejectedSkillEffortKeepsTheSessionEffort(t *testing.T) {
 }
 
 func TestSkillEffortLastsForTheInvokingTurn(t *testing.T) {
-	agent, requests := newRecordingAgent(t, map[string]Skill{
-		"deep": {Name: "deep", UserInvocable: true, Description: "d", Body: "Think it through.", Effort: "xhigh", Source: SkillSourceUser},
+	agent, requests := newRecordingAgent(t, map[string]skilldef.Skill{
+		"deep": {Name: "deep", UserInvocable: true, Description: "d", Body: "Think it through.", Effort: "xhigh", Source: skilldef.SourceUser},
 	})
 	prompt, ok := agent.ResolveSkill(t.Context(), "deep", "")
 	if !ok {
@@ -327,8 +286,8 @@ func TestSkillEffortLastsForTheInvokingTurn(t *testing.T) {
 
 func TestSkillEffortAppliesEachTimeTheModelInvokesTheSkill(t *testing.T) {
 	const invoke = `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-%d","type":"function","function":{"name":"Skill","arguments":"{\"name\":\"deep\"}"}}]},"finish_reason":"tool_calls"}]}`
-	agent, requests := newScriptedAgent(t, map[string]Skill{
-		"deep": {Name: "deep", UserInvocable: true, Description: "d", Body: "Think it through.", Effort: "xhigh", Source: SkillSourceUser},
+	agent, requests := newScriptedAgent(t, map[string]skilldef.Skill{
+		"deep": {Name: "deep", UserInvocable: true, Description: "d", Body: "Think it through.", Effort: "xhigh", Source: skilldef.SourceUser},
 	}, func(n int) string {
 		if n == 1 || n == 3 {
 			return fmt.Sprintf(invoke, n)
@@ -355,8 +314,8 @@ func TestSkillEffortAppliesEachTimeTheModelInvokesTheSkill(t *testing.T) {
 }
 
 func TestForkedSkillRunsWhereSubagentsAreOff(t *testing.T) {
-	agent, requests := newRecordingAgent(t, map[string]Skill{
-		"review": {Name: "review", UserInvocable: true, Description: "d", Body: "Review the change.", Fork: true, Source: SkillSourceUser},
+	agent, requests := newRecordingAgent(t, map[string]skilldef.Skill{
+		"review": {Name: "review", UserInvocable: true, Description: "d", Body: "Review the change.", Fork: true, Source: skilldef.SourceUser},
 	})
 	agent.disableTask = true
 	if err := agent.ValidateSlashPrompt("review", ""); err != nil {
@@ -376,8 +335,8 @@ func TestForkedSkillRunsWhereSubagentsAreOff(t *testing.T) {
 }
 
 func TestForkedSkillRefusesOnlyItsOwnSubagentAndRunawayNesting(t *testing.T) {
-	skill := Skill{Name: "review", UserInvocable: true, Description: "d", Body: "b", Fork: true, Source: SkillSourceUser}
-	agent, requests := newRecordingAgent(t, map[string]Skill{"review": skill})
+	skill := skilldef.Skill{Name: "review", UserInvocable: true, Description: "d", Body: "b", Fork: true, Source: skilldef.SourceUser}
+	agent, requests := newRecordingAgent(t, map[string]skilldef.Skill{"review": skill})
 
 	agent.forkedSkill = "review"
 	if _, err := agent.runForkedSkill(t.Context(), skill, "", false); err == nil || !strings.Contains(err.Error(), "already executing in this forked context") {
@@ -414,8 +373,8 @@ func TestForkedSkillRunningSeesALiveSubagentOnTheSameSkill(t *testing.T) {
 }
 
 func TestSkillToolRunsForkedSkillsAsSubagents(t *testing.T) {
-	skills := map[string]Skill{
-		"review": {Name: "review", UserInvocable: true, Description: "d", Body: "Review $ARGUMENTS.", Fork: true, Source: SkillSourceUser},
+	skills := map[string]skilldef.Skill{
+		"review": {Name: "review", UserInvocable: true, Description: "d", Body: "Review $ARGUMENTS.", Fork: true, Source: skilldef.SourceUser},
 	}
 	agent, requests := newRecordingAgent(t, skills)
 	tool := &SkillTool{skills: skills, engine: agent.engine, runtime: agent.skillRuntime, runFork: agent.runForkedSkill}
@@ -435,8 +394,8 @@ func TestSkillToolRunsForkedSkillsAsSubagents(t *testing.T) {
 }
 
 func TestForkedSkillSubagentCanStartSubagents(t *testing.T) {
-	skill := Skill{Name: "review", UserInvocable: true, Description: "d", Body: "Review.", Fork: true, Source: SkillSourceUser}
-	agent, _ := newRecordingAgent(t, map[string]Skill{"review": skill})
+	skill := skilldef.Skill{Name: "review", UserInvocable: true, Description: "d", Body: "Review.", Fork: true, Source: skilldef.SourceUser}
+	agent, _ := newRecordingAgent(t, map[string]skilldef.Skill{"review": skill})
 	if _, err := agent.runForkedSkill(t.Context(), skill, "", false); err != nil {
 		t.Fatal(err)
 	}

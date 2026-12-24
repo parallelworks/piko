@@ -11,6 +11,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/ossandbox"
 	"github.com/parallelworks/piko/settings"
 )
@@ -147,7 +148,7 @@ func TestRequiredSandboxRefusesBeforeStartingWork(t *testing.T) {
 		}
 	}
 	a.engine.SetMode(permissions.ModeReadOnly) // pwd needs no shell grant in this mode.
-	skill := Skill{Name: "note", Source: SkillSourceUser, Body: "!`pwd`"}
+	skill := skilldef.Skill{Name: "note", Source: skilldef.SourceUser, Body: "!`pwd`"}
 	if got := skillPreloadPrompt(t.Context(), a.engine, ws, false, nil, skill, true, permissions.ModeAcceptEdits, nil); !strings.Contains(got, "only partial") {
 		t.Errorf("remote preload: %q", got)
 	}

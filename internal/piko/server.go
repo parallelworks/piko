@@ -1050,9 +1050,9 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 			return nil, leaseHeld("session changed during handoff; try again")
 		}
 	}
-	customCmds := LoadCustomCommands(defsWorkspace)
-	skills, skillDiags := LoadSkillsWithDiagnostics(defsWorkspace)
-	applySavedDisabledSkills(skills)
+	customCmds := skilldef.LoadCommands(defsWorkspace)
+	skills, skillDiags := skilldef.Load(defsWorkspace)
+	skilldef.ApplyDisabled(skills)
 
 	schedules := newScheduleManager(nil)
 	agentCfg := AgentConfig{

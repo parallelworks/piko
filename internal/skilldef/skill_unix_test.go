@@ -1,6 +1,6 @@
 //go:build !windows
 
-package piko
+package skilldef
 
 import (
 	"os"
@@ -15,8 +15,7 @@ import (
 // would hang forever on the open.
 func TestLoadSkillsSkipsNonRegularSkillFile(t *testing.T) {
 	ws := t.TempDir()
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", "")
+	setTestHome(t)
 	root := filepath.Join(ws, ".agents", "skills", "fifo-skill")
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		t.Fatal(err)
@@ -25,7 +24,7 @@ func TestLoadSkillsSkipsNonRegularSkillFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	skills, diags := LoadSkillsWithDiagnostics(ws)
+	skills, diags := Load(ws)
 	if _, ok := skills["fifo-skill"]; ok {
 		t.Error("non-regular SKILL.md was loaded")
 	}
@@ -42,7 +41,7 @@ func TestLoadSkillsSkipsNonRegularSkillFile(t *testing.T) {
 
 func TestLoadSkillsSkipsNonDirectorySkillRoot(t *testing.T) {
 	ws := t.TempDir()
-	t.Setenv("HOME", t.TempDir())
+	setTestHome(t)
 	root := filepath.Join(ws, ".agents", "skills")
 	if err := os.MkdirAll(filepath.Dir(root), 0o755); err != nil {
 		t.Fatal(err)
@@ -51,7 +50,7 @@ func TestLoadSkillsSkipsNonDirectorySkillRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	skills, diags := LoadSkillsWithDiagnostics(ws)
+	skills, diags := Load(ws)
 	if discovered := discoveredSkills(skills); len(discovered) != 0 {
 		t.Fatalf("skills loaded from a non-directory root: %+v", discovered)
 	}

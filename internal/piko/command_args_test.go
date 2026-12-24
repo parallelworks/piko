@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/stretchr/testify/require"
 )
 
@@ -13,12 +14,12 @@ func TestSlashPromptPreservesFreeformArguments(t *testing.T) {
 			t.Run(kind+"/"+body, func(t *testing.T) {
 				config := AgentConfig{Mode: permissions.ModeAcceptEdits}
 				if kind == "skill" {
-					config.Skills = map[string]Skill{
-						"impeccable": {Name: "impeccable", Body: body, UserInvocable: true, Source: SkillSourceUser},
+					config.Skills = map[string]skilldef.Skill{
+						"impeccable": {Name: "impeccable", Body: body, UserInvocable: true, Source: skilldef.SourceUser},
 					}
 				} else {
-					config.CustomCommands = map[string]CustomCommand{
-						"impeccable": {Name: "impeccable", Body: body, Source: SkillSourceUser},
+					config.CustomCommands = map[string]skilldef.Command{
+						"impeccable": {Name: "impeccable", Body: body, Source: skilldef.SourceUser},
 					}
 				}
 				agent := NewAgent(config)
@@ -40,12 +41,12 @@ func TestSlashPromptPreservesFreeformArguments(t *testing.T) {
 
 func TestValidateSlashPromptStructuredArguments(t *testing.T) {
 	agent := NewAgent(AgentConfig{
-		Skills: map[string]Skill{
+		Skills: map[string]skilldef.Skill{
 			"positional": {Name: "positional", UserInvocable: true, Body: "Review $0"},
 			"indexed":    {Name: "indexed", UserInvocable: true, Body: "Review $ARGUMENTS[0]"},
 			"named":      {Name: "named", UserInvocable: true, Body: "Review $target", Arguments: []string{"target"}},
 		},
-		CustomCommands: map[string]CustomCommand{
+		CustomCommands: map[string]skilldef.Command{
 			"custom": {Name: "custom", Body: "Review $0"},
 		},
 	})

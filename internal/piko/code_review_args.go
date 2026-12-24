@@ -2,6 +2,7 @@ package piko
 
 import (
 	"github.com/parallelworks/piko/internal/reviewargs"
+	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/settings"
 )
 
@@ -12,8 +13,8 @@ type codeReviewUpdate func(settings.CodeReviewSettings) settings.CodeReviewSetti
 // withCodeReviewDefaults sets the built-in code-review skill's arguments and
 // effort and returns what to change in the saved defaults, or nil when there
 // is nothing to change. Any other skill passes through.
-func withCodeReviewDefaults(skill Skill, args, sessionEffort string) (Skill, string, codeReviewUpdate) {
-	if skill.Source != SkillSourceBuiltin || skill.Name != codeReviewSkillName {
+func withCodeReviewDefaults(skill skilldef.Skill, args, sessionEffort string) (skilldef.Skill, string, codeReviewUpdate) {
+	if skill.Source != skilldef.SourceBuiltin || skill.Name != codeReviewSkillName {
 		return skill, args, nil
 	}
 	saved := settings.CodeReviewSettings{}

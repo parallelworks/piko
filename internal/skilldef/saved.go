@@ -1,4 +1,4 @@
-package piko
+package skilldef
 
 import (
 	"slices"
@@ -7,33 +7,35 @@ import (
 	"github.com/parallelworks/piko/settings"
 )
 
-// SavedTrustedSkills returns persisted trust decisions as canonical dir → hash.
-func SavedTrustedSkills() map[string]string {
+// SavedTrust returns what the user trusted as canonical path → hash: a skill's directory and bundle hash, or a custom command's file and content hash.
+func SavedTrust() map[string]string {
 	saved := settings.LoadCode().TrustedSkills
 	trusted := make(map[string]string, len(saved))
 	for _, s := range saved {
-		if dir := canonicalSkillDir(s.Directory); dir != "" && s.SHA256 != "" {
+		if dir := CanonicalDir(s.Directory); dir != "" && s.SHA256 != "" {
 			trusted[dir] = s.SHA256
 		}
 	}
 	return trusted
 }
 
-// AddSavedTrustedSkill records trust for a skill directory at a specific
-// complete-bundle hash; re-trusting an edited skill replaces the old hash.
-func AddSavedTrustedSkill(dir, hash string) error {
+// SaveTrust records trust for a skill's directory at its complete-bundle hash,
+// or for a custom command's file at its content hash; trusting an edited one
+// again replaces the old hash.
+func SaveTrust(dir, hash string) error {
 	if hash == "" {
 		return nil
 	}
-	dir = canonicalSkillDir(dir)
+	dir = CanonicalDir(dir)
 	canonical := canonicalTrustedSkillDirs()
 	return settings.UpdateCodeTrustedSkills(func(saved []settings.TrustedSkill) []settings.TrustedSkill {
 		return append(withoutTrustedSkillDir(saved, dir, canonical), settings.TrustedSkill{Directory: dir, SHA256: hash})
 	})
 }
 
-func RemoveSavedTrustedSkillDir(dir string) error {
-	dir = canonicalSkillDir(dir)
+// RemoveTrust forgets the trust saved for a skill's directory or a custom command's file.
+func RemoveTrust(dir string) error {
+	dir = CanonicalDir(dir)
 	canonical := canonicalTrustedSkillDirs()
 	return settings.UpdateCodeTrustedSkills(func(saved []settings.TrustedSkill) []settings.TrustedSkill {
 		return withoutTrustedSkillDir(saved, dir, canonical)
@@ -54,7 +56,7 @@ func withoutTrustedSkillDir(saved []settings.TrustedSkill, dir string, canonical
 func canonicalSkillDirs[T any](saved []T, dir func(T) string) map[string]string {
 	canonical := make(map[string]string, len(saved))
 	for _, s := range saved {
-		canonical[dir(s)] = canonicalSkillDir(dir(s))
+		canonical[dir(s)] = CanonicalDir(dir(s))
 	}
 	return canonical
 }
@@ -65,20 +67,22 @@ func sameSkillDir(canonical map[string]string, saved, dir string) bool {
 	return saved == dir || (ok && c == dir)
 }
 
-func applySavedDisabledSkills(skills map[string]Skill) {
+// ApplyDisabled marks the skills the user turned off.
+func ApplyDisabled(skills map[string]Skill) {
 	disabled := settings.LoadCode().DisabledSkills
 	for name, skill := range skills {
 		skill.Disabled = slices.ContainsFunc(disabled, func(saved settings.DisabledSkill) bool {
 			return saved.Name == skill.Name &&
 				saved.Source == string(skill.Source) &&
-				canonicalSkillDir(saved.Directory) == skill.resourceDir()
+				CanonicalDir(saved.Directory) == skill.ResourceRoot()
 		})
 		skills[name] = skill
 	}
 }
 
-func setSavedSkillDisabled(skill Skill, disabled bool) error {
-	dir := skill.resourceDir()
+// SetDisabled saves whether the user turned skill off. The entry holds the skill's name, source and directory, so another of the same name stays as it is.
+func SetDisabled(skill Skill, disabled bool) error {
+	dir := skill.ResourceRoot()
 	canonical := canonicalSkillDirs(settings.LoadCode().DisabledSkills, func(s settings.DisabledSkill) string { return s.Directory })
 	return settings.UpdateCodeDisabledSkills(func(saved []settings.DisabledSkill) []settings.DisabledSkill {
 		saved = slices.DeleteFunc(saved, func(entry settings.DisabledSkill) bool {

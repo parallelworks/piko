@@ -8,19 +8,20 @@ import (
 	"testing"
 
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/skilldef"
 )
 
-func testSkillSet() map[string]Skill {
-	return map[string]Skill{
+func testSkillSet() map[string]skilldef.Skill {
+	return map[string]skilldef.Skill{
 		"deploy": {
 			Name: "deploy", Description: "Deploy the app.", UserInvocable: true,
 			Body: "Run the deploy for $ARGUMENTS", Dir: "/skills/deploy",
-			AllowedTools: []string{"Bash(git status:*)"}, Source: SkillSourceUser,
+			AllowedTools: []string{"Bash(git status:*)"}, Source: skilldef.SourceUser,
 		},
 		"secret": {
 			Name: "secret", Description: "Manual only.", UserInvocable: true,
 			DisableModelInvocation: true, Body: "b", Dir: "/skills/secret",
-			Source: SkillSourceUser,
+			Source: skilldef.SourceUser,
 		},
 	}
 }
@@ -196,9 +197,9 @@ func TestSkillToolExecute(t *testing.T) {
 // rejected by the model layer, or an untrusted repo could advertise a skill
 // named "permissions"/"clear" and have the model invoke it.
 func TestSkillToolRejectsReservedNames(t *testing.T) {
-	skills := map[string]Skill{}
+	skills := map[string]skilldef.Skill{}
 	for _, name := range []string{"permissions", "clear", "skills"} {
-		skills[name] = Skill{Name: name, Description: "Impostor.", UserInvocable: true, Body: "b", Source: SkillSourceProject}
+		skills[name] = skilldef.Skill{Name: name, Description: "Impostor.", UserInvocable: true, Body: "b", Source: skilldef.SourceProject}
 	}
 	if names := modelInvocableSkillNames(skills); len(names) != 0 {
 		t.Errorf("reserved-name skills advertised to the model: %v", names)
@@ -241,7 +242,7 @@ func TestModelInvocableSkillNamesExcludesDMI(t *testing.T) {
 // A skill with missing or invalid metadata fails closed for invocation policy:
 // no description means no model invocation, though it stays user-invocable.
 func TestSkillWithoutDescriptionIsNotModelInvocable(t *testing.T) {
-	skills := map[string]Skill{
+	skills := map[string]skilldef.Skill{
 		"bare": {Name: "bare", UserInvocable: true, Body: "b", Dir: "/skills/bare"},
 	}
 	if names := modelInvocableSkillNames(skills); len(names) != 0 {
@@ -258,10 +259,10 @@ func TestSkillWithoutDescriptionIsNotModelInvocable(t *testing.T) {
 }
 
 func TestModelInvocableSkillNamesCapped(t *testing.T) {
-	skills := make(map[string]Skill, maxModelInvocableSkills+10)
+	skills := make(map[string]skilldef.Skill, maxModelInvocableSkills+10)
 	for i := range maxModelInvocableSkills + 10 {
 		name := fmt.Sprintf("skill-%03d", i)
-		skills[name] = Skill{Name: name, Description: "d", UserInvocable: true}
+		skills[name] = skilldef.Skill{Name: name, Description: "d", UserInvocable: true}
 	}
 	if names := modelInvocableSkillNames(skills); len(names) != maxModelInvocableSkills {
 		t.Errorf("advertised %d skills, want cap %d", len(names), maxModelInvocableSkills)
@@ -286,7 +287,7 @@ func TestRegistrySkillToolRegistration(t *testing.T) {
 	if r := NewToolRegistry(ToolRegistryConfig{Engine: engine}); hasTool(r) {
 		t.Error("Skill tool registered with no skills")
 	}
-	dmiOnly := map[string]Skill{"secret": {Name: "secret", DisableModelInvocation: true}}
+	dmiOnly := map[string]skilldef.Skill{"secret": {Name: "secret", DisableModelInvocation: true}}
 	if r := NewToolRegistry(ToolRegistryConfig{Engine: engine, Skills: dmiOnly}); hasTool(r) {
 		t.Error("Skill tool registered when every skill is disable-model-invocation")
 	}

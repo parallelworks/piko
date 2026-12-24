@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -16,14 +17,14 @@ func TestWithCodeReviewDefaultsOnlyTouchesBuiltInCodeReview(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	builtIn := Skill{Name: codeReviewSkillName, Source: SkillSourceBuiltin}
+	builtIn := skilldef.Skill{Name: codeReviewSkillName, Source: skilldef.SourceBuiltin}
 	if _, got, remember := withCodeReviewDefaults(builtIn, "123", ""); !strings.HasPrefix(got, "high 123\n\n") || remember != nil {
 		t.Errorf("built-in = %q, remember = %t; want saved level and nothing new to remember", got, remember != nil)
 	}
 	if _, _, remember := withCodeReviewDefaults(builtIn, "low", ""); remember == nil || remember(settings.CodeReviewSettings{}).Level != "low" {
 		t.Error("typed level was not remembered as low")
 	}
-	override := Skill{Name: codeReviewSkillName, Source: SkillSourceUser}
+	override := skilldef.Skill{Name: codeReviewSkillName, Source: skilldef.SourceUser}
 	if _, got, remember := withCodeReviewDefaults(override, "123", ""); got != "123" || remember != nil {
 		t.Errorf("user override = %q, remember = %t; want args unchanged", got, remember != nil)
 	}
@@ -31,7 +32,7 @@ func TestWithCodeReviewDefaultsOnlyTouchesBuiltInCodeReview(t *testing.T) {
 
 func TestSaveCodeReviewKeepsTheFieldItLeavesAlone(t *testing.T) {
 	setTestHome(t)
-	builtIn := Skill{Name: codeReviewSkillName, Source: SkillSourceBuiltin}
+	builtIn := skilldef.Skill{Name: codeReviewSkillName, Source: skilldef.SourceBuiltin}
 	_, _, setLevel := withCodeReviewDefaults(builtIn, "low", "")
 	_, _, setBoth := withCodeReviewDefaults(builtIn, "xhigh --max-findings all", "")
 	if setLevel == nil || setBoth == nil {
@@ -59,10 +60,10 @@ func TestSaveCodeReviewKeepsTheFieldItLeavesAlone(t *testing.T) {
 
 func TestResolveSkillRemembersTheTypedLevelAndRecordsWhatWasTyped(t *testing.T) {
 	setTestHome(t)
-	skill := Skill{Name: codeReviewSkillName, Source: SkillSourceBuiltin, UserInvocable: true, Body: "Review.", ContentHash: "hash"}
+	skill := skilldef.Skill{Name: codeReviewSkillName, Source: skilldef.SourceBuiltin, UserInvocable: true, Body: "Review.", ContentHash: "hash"}
 	agent := NewAgent(AgentConfig{
 		Client: parallelworks.NewClient("http://127.0.0.1:0"), Model: "test", SessionId: NewSessionId(), DisableTools: true,
-		Skills: map[string]Skill{skill.Name: skill},
+		Skills: map[string]skilldef.Skill{skill.Name: skill},
 	})
 	if _, ok := agent.ResolveSkill(t.Context(), skill.Name, "high 123"); !ok {
 		t.Fatal("ResolveSkill did not resolve the built-in code-review")
@@ -81,8 +82,8 @@ func TestResolveSkillRemembersTheTypedLevelAndRecordsWhatWasTyped(t *testing.T) 
 }
 
 func TestCodeReviewNonUserInvocationsDoNotSaveDefaults(t *testing.T) {
-	skill := Skill{Name: codeReviewSkillName, Source: SkillSourceBuiltin, Description: "Review.", Body: "Review $ARGUMENTS.", Fork: true}
-	skills := map[string]Skill{skill.Name: skill}
+	skill := skilldef.Skill{Name: codeReviewSkillName, Source: skilldef.SourceBuiltin, Description: "Review.", Body: "Review $ARGUMENTS.", Fork: true}
+	skills := map[string]skilldef.Skill{skill.Name: skill}
 	agent, requests := newRecordingAgent(t, skills)
 	saved := settings.CodeReviewSettings{Level: "high"}
 	if err := settings.SaveCodeReview(func(settings.CodeReviewSettings) settings.CodeReviewSettings { return saved }); err != nil {
@@ -106,12 +107,12 @@ func TestCodeReviewNonUserInvocationsDoNotSaveDefaults(t *testing.T) {
 
 func TestCodeReviewRunsAsAForkAtTheTypedLevel(t *testing.T) {
 	setTestHome(t)
-	skills, _ := LoadSkillsWithDiagnostics(t.TempDir())
+	skills, _ := skilldef.Load(t.TempDir())
 	review := skills[codeReviewSkillName]
 	if !review.Fork {
 		t.Fatal("the built-in code-review does not run as a fork")
 	}
-	agent, requests := newRecordingAgent(t, map[string]Skill{codeReviewSkillName: review})
+	agent, requests := newRecordingAgent(t, map[string]skilldef.Skill{codeReviewSkillName: review})
 	prompt, ok := agent.ResolveSkill(t.Context(), codeReviewSkillName, "xhigh 123")
 	if !ok {
 		t.Fatal("code-review did not resolve")

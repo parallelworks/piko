@@ -11,35 +11,10 @@ import (
 	"strings"
 
 	"github.com/parallelworks/piko/internal/permissions"
-	"github.com/parallelworks/piko/internal/skillmeta"
+	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/serverapi"
 )
-
-// applyExecutionFrontmatter reads the context, agent, background, model and effort fields; a non-empty result is why the skill is invalid.
-func applyExecutionFrontmatter(s *Skill, meta skillmeta.Frontmatter) string {
-	switch value := strings.TrimSpace(meta.Context); value {
-	case "":
-		if meta.HasContext {
-			return `frontmatter field "context" must be "fork" when provided`
-		}
-	case "fork":
-		s.Fork = true
-	default:
-		return fmt.Sprintf("frontmatter field \"context\" must be \"fork\", not %q", textutil.SanitizeMetadata(value))
-	}
-	s.Agent = textutil.SanitizeMetadata(strings.TrimSpace(meta.Agent))
-	s.ForegroundFork = meta.Background != nil && !*meta.Background
-	s.Model = textutil.SanitizeMetadata(strings.TrimSpace(meta.Model))
-	if raw := strings.TrimSpace(meta.Effort); raw != "" {
-		effort, ok := serverapi.ParseEffort(raw)
-		if !ok {
-			return fmt.Sprintf("frontmatter field \"effort\" must be one of %s, not %q", strings.Join(serverapi.EffortLevels(), ", "), textutil.SanitizeMetadata(raw))
-		}
-		s.Effort = effort
-	}
-	return ""
-}
 
 // forkSkillAgentType maps a skill's agent field to a subagent type, accepting Claude Code's built-in names.
 func forkSkillAgentType(agent string, types []string) (string, error) {
@@ -70,7 +45,7 @@ func skillGrantGate(engine *permissions.Engine, allowed []string) *permissions.E
 }
 
 // forkSkillRequest renders a context: fork skill as the whole task of a fresh subagent.
-func forkSkillRequest(ctx context.Context, engine *permissions.Engine, workspace string, disableShell, trusted bool, types []string, s Skill, args string, fromUser bool, baseline *repositoryBaseline) (SubagentRequest, error) {
+func forkSkillRequest(ctx context.Context, engine *permissions.Engine, workspace string, disableShell, trusted bool, types []string, s skilldef.Skill, args string, fromUser bool, baseline *repositoryBaseline) (SubagentRequest, error) {
 	agentType, err := forkSkillAgentType(s.Agent, types)
 	if err != nil {
 		return SubagentRequest{}, err
@@ -80,7 +55,7 @@ func forkSkillRequest(ctx context.Context, engine *permissions.Engine, workspace
 	if grants && len(s.AllowedTools) > 0 {
 		gate = skillGrantGate(engine, s.AllowedTools)
 	}
-	prompt := resolveSkillPrompt(s, args)
+	prompt := skilldef.ResolvePrompt(s, args)
 	remote, ceiling := skillOrigin(ctx, engine)
 	prompt = renderShellInjections(ctx, workspace, prompt, newShellInjectionGateForOrigin(gate, workspace, disableShell, trusted, remote, ceiling, baseline))
 	if !trusted {
@@ -94,7 +69,7 @@ func forkSkillRequest(ctx context.Context, engine *permissions.Engine, workspace
 		Background:  !s.ForegroundFork,
 		FromUser:    fromUser,
 		skillActivation: &SessionSkillActivation{
-			Name: s.Name, Prompt: prompt, Dir: s.resourceDir(), ContentHash: s.ContentHash, Source: s.Source,
+			Name: s.Name, Prompt: prompt, Dir: s.ResourceRoot(), ContentHash: s.ContentHash, Source: s.Source,
 		},
 	}
 	if trusted {
@@ -112,7 +87,7 @@ func forkedSkillLabel(name, args string) string {
 }
 
 // runForkedSkill starts a context: fork skill's subagent, returning its detachment notice or, when it ran inline, its report.
-func (a *Agent) runForkedSkill(ctx context.Context, s Skill, args string, fromUser bool) (string, error) {
+func (a *Agent) runForkedSkill(ctx context.Context, s skilldef.Skill, args string, fromUser bool) (string, error) {
 	if a.forkedSkill == s.Name {
 		return "", fmt.Errorf("skill %q is already executing in this forked context, and you are its subagent. Follow the skill body's instructions yourself rather than calling the skill again", s.Name)
 	}
@@ -165,12 +140,12 @@ const (
 // stagedForkedSkill is a forked skill invoked by prompt, held until its turn's prompt hooks have passed.
 type stagedForkedSkill struct {
 	marker   string
-	skill    Skill
+	skill    skilldef.Skill
 	fromUser bool
 }
 
 // stageForkedSkill returns the envelope the turn's prompt carries in the skill's place, around its arguments so pastes in them expand.
-func (a *Agent) stageForkedSkill(s Skill, args string, fromUser bool) string {
+func (a *Agent) stageForkedSkill(s skilldef.Skill, args string, fromUser bool) string {
 	staged := &stagedForkedSkill{marker: newSkillActivationMarker(), skill: s, fromUser: fromUser}
 	a.stagedFork.Store(staged)
 	return forkedSkillOpen + strconv.Quote(staged.marker) + ">" + args + forkedSkillClose
@@ -199,7 +174,7 @@ func (a *Agent) runStagedFork(ctx context.Context, prompt string) (string, bool)
 }
 
 // applySkillEffort holds a trusted inline skill's effort for the rest of the turn; a forked skill's goes to its subagent.
-func (a *Agent) applySkillEffort(s Skill, trusted bool) {
+func (a *Agent) applySkillEffort(s skilldef.Skill, trusted bool) {
 	if s.Fork || s.Effort == "" || !trusted {
 		return
 	}

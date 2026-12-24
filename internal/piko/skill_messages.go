@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/parallelworks/piko/internal/chatcontent"
+	"github.com/parallelworks/piko/internal/skilldef"
 )
 
 const skillActivationMessageProperty = "pw_skill_activation"
@@ -124,7 +125,7 @@ func activationRecordForEnvelope(records []SessionSkillActivation, content strin
 	return SessionSkillActivation{}, false
 }
 
-func sanitizeInactiveSkillMessages(messages []ChatMessageAlias, records []SessionSkillActivation, skills map[string]Skill) []ChatMessageAlias {
+func sanitizeInactiveSkillMessages(messages []ChatMessageAlias, records []SessionSkillActivation, skills map[string]skilldef.Skill) []ChatMessageAlias {
 	invalidNames := map[string]bool{}
 	var invalidRecords []SessionSkillActivation
 	for _, rec := range records {
@@ -217,7 +218,7 @@ func skillInvocationName(invocation string) string {
 	if i := strings.IndexAny(invocation, " \t\r\n"); i >= 0 {
 		invocation = invocation[:i]
 	}
-	if !validInvocableSkillName(invocation) {
+	if !skilldef.ValidName(invocation) {
 		return ""
 	}
 	return invocation

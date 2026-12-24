@@ -1952,7 +1952,7 @@ export interface SkillActivation {
   line: string
 }
 
-// The line skillActivationFeedback in cmd/cli/cmd/code/skills.go writes.
+// The line skillActivationFeedback in internal/piko/skill_invocation.go writes.
 const SKILL_ACTIVATION =
   /^⚡ activated skill \/(\S+) · (?:(project|user|built-in) skill|unknown source)( · shell and grants disabled until trusted \(\/skills trust \S+\))?$/
 
