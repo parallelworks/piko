@@ -1,14 +1,17 @@
 package piko
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/ossandbox"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -44,15 +47,25 @@ func readCache(t *testing.T, dir string) map[string]cachedFile {
 	return files
 }
 
-// A sandboxed go command builds from the user's cache and can do nothing to it.
+func contents(files map[string]cachedFile) map[string]string {
+	out := map[string]string{}
+	for path, f := range files {
+		out[path] = f.content
+	}
+	return out
+}
+
+// A sandboxed go command builds from the user's cache without changing it, and other sandboxed commands can do to it only what the sandbox in use can't refuse.
 func TestSandboxedGoReadsTheUsersCache(t *testing.T) {
 	_, err := exec.LookPath("go")
 	require.NoError(t, err)
 	home := setTestHome(t)
-	// CI prints no skips, and both its systems have a sandbox that protects paths.
-	if os.Getenv("CI") == "" {
-		requireProtectedPaths(t)
+	method, err := ossandbox.Available(t.Context())
+	// CI's log doesn't show skips, so a macOS or Linux runner without a sandbox fails there instead.
+	if errors.Is(err, ossandbox.ErrUnsupported) || errors.Is(err, ossandbox.ErrUnavailable) && os.Getenv("CI") == "" {
+		t.Skip(err)
 	}
+	require.NoError(t, err)
 	// Sandboxed commands write in the folders t.TempDir uses.
 	outside, err := os.MkdirTemp("/var/tmp", "pw go cache ")
 	require.NoError(t, err)
@@ -85,25 +98,47 @@ func TestSandboxedGoReadsTheUsersCache(t *testing.T) {
 	ok, output = runSandboxed(t, p, ws, "go build -buildvcs=false -v ./...")
 	assert.True(t, ok, output)
 	assert.Equal(t, "example.com/m/b\n", output)
+	assert.Equal(t, before, readCache(t, user), "a sandboxed build changed the user's cache")
 
 	outputs, err := filepath.Glob(filepath.Join(user, "??", "*-d"))
 	require.NoError(t, err)
 	require.NotEmpty(t, outputs)
 	t.Setenv("ENTRY", outputs[0])
-	for _, command := range []string{
+	writes := []string{
 		`echo x >> "$ENTRY"`,
-		`touch "$ENTRY"`,
-		`chmod 777 "$ENTRY"`,
 		`rm -f "$ENTRY"`,
 		`mv "$ENTRY" moved`,
 		`echo x > mine && mv -f mine "$ENTRY"`,
 		`echo x > "$ENTRY-new"`,
 		`ln "$ENTRY" linked`,
-	} {
-		ok, output := runSandboxed(t, p, ws, command)
-		assert.False(t, ok, "%s: %s", command, output)
 	}
-	assert.Equal(t, before, readCache(t, user), "the user's cache changed")
+	metadata := []string{`touch -t 200001010000 "$ENTRY"`, `chmod 777 "$ENTRY"`}
+	run := func(command string) bool {
+		ok, output := runSandboxed(t, p, ws, command)
+		t.Logf("%s: %s: ran=%v %s", method, command, ok, output)
+		return ok
+	}
+	switch method {
+	case ossandbox.MethodSeatbelt, ossandbox.MethodBwrap:
+		for _, command := range slices.Concat(writes, metadata) {
+			assert.False(t, run(command), command)
+		}
+		assert.Equal(t, before, readCache(t, user), "a refused command changed the user's cache")
+	case ossandbox.MethodLandlock:
+		for _, command := range writes {
+			assert.False(t, run(command), command)
+		}
+		assert.Equal(t, before, readCache(t, user), "a refused command changed the user's cache")
+		// Landlock has no right for a file's times or mode, so it can't refuse these for any file the user owns.
+		for _, command := range metadata {
+			assert.True(t, run(command), "Landlock refuses %s now: move it to the refused commands", command)
+		}
+		assert.Equal(t, contents(before), contents(readCache(t, user)), "the content of the user's cache changed")
+	case ossandbox.MethodSeccomp:
+		// It protects no files, so only the builds above say anything about the cache.
+	default:
+		t.Errorf("no expectations for sandbox method %q", method)
+	}
 
 	t.Setenv("GOCACHEPROG", "other-program")
 	p, err = shellSandboxPolicy(t.Context(), ws, nil, false)
