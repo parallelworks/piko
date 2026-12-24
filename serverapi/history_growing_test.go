@@ -1,6 +1,7 @@
 package serverapi
 
 import (
+	"slices"
 	"strconv"
 	"testing"
 
@@ -55,7 +56,7 @@ func TestSettledStopsAtTheEarliestCallWithNoResult(t *testing.T) {
 		"a batch's first call waits":   {[]HistoryItem{text, call("a"), call("b"), result("b"), text}, 1},
 		"a batch's last call waits":    {[]HistoryItem{text, call("a"), call("b"), result("a"), text}, 1},
 		"a call long past waits":       {long, 1},
-		"that call has its result":     {append(long[:len(long):len(long)], result("slow"), text), len(long) + 1},
+		"that call has its result":     {append(slices.Clip(long), result("slow"), text), len(long) + 1},
 		"another's result is not its":  {[]HistoryItem{text, call("a"), result("gone"), text, text}, 1},
 		"an older pw names no calls":   {[]HistoryItem{text, {Kind: "tool_call"}, {Kind: "tool_result"}, text, text}, 4},
 		"one unnamed waits":            {[]HistoryItem{text, {Kind: "tool_call"}, text, text}, 1},
