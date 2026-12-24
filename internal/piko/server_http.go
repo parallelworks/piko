@@ -904,6 +904,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 		}
 		if restored {
 			s.announceRestored(input.Id, input.RemoteUser != "")
+			s.awaitCommands(input.Id)
 		}
 		s.lists.notify(input.Id)
 		return &struct{}{}, nil

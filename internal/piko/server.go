@@ -1356,18 +1356,17 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	if root := agent.savedCommandsFolder(); resumeSession != nil && root != "" {
 		agent.shellTasks.clearSettledCommands(root)
 		commands := unreportedCommands(root)
-		if ls.refuseForeignOwner() != nil {
-			// A result would wake the session on another account's sign-in, so they stay saved for its owner.
-			commands = nil
-		}
 		if len(commands) > 0 && (!unloaded || prev.lastRemote) {
 			// With no record of who drove the session last, as after a crash, the turn a result wakes gets the narrower,
-			// remote permissions.
+			// remote permissions. Set even when the commands aren't taken up here, as the next unload records it.
 			ls.mu.Lock()
 			ls.lastRemote = true
 			ls.mu.Unlock()
 		}
-		agent.resumeSavedCommands(commands)
+		// A result would wake the session on another account's sign-in, so there they stay saved for its owner.
+		if ls.refuseForeignOwner() == nil {
+			agent.resumeSavedCommands(commands)
+		}
 	}
 	// The first state snapshot lands in the replay buffer, so every watcher —
 	// parked ones just handed over included — starts with the control surface

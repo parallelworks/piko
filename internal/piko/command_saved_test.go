@@ -1,6 +1,8 @@
 package piko
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -178,6 +180,11 @@ func TestAResultWaitsForItsSessionsOwner(t *testing.T) {
 	currentPlatformSubject = func() string { return subject }
 	t.Cleanup(func() { currentPlatformSubject = previous })
 	s, id := unloadWithEndedCommand(t)
+	s.mu.Lock()
+	unload := s.unloaded[id]
+	unload.lastRemote = true
+	s.unloaded[id] = unload
+	s.mu.Unlock()
 
 	subject = "user:bob@platform.test"
 	s.loadForEndedCommands(t.Context())
@@ -189,6 +196,9 @@ func TestAResultWaitsForItsSessionsOwner(t *testing.T) {
 	require.False(t, opened.agent.busy(), "a result nobody may report yet keeps the session from ever unloading")
 	s.sweepIdle(time.Now().Add(2 * sessionIdleTimeout))
 	require.Nil(t, s.get(id))
+	unloaded, ok := s.peekUnload(id)
+	require.True(t, ok)
+	require.True(t, unloaded.lastRemote, "a look from another account widened the permissions the result wakes the session with")
 
 	subject = "user:alice@platform.test"
 	s.loadForEndedCommands(t.Context())
@@ -212,9 +222,15 @@ func TestAnArchivedSessionsResultWaitsForItsRestore(t *testing.T) {
 	s, id := unloadWithEndedCommand(t)
 	require.NoError(t, s.archive(id, archiveAgent))
 	require.Empty(t, commandsToLoadFor(id), "each daemon start would try to load an archived session")
-	root, err := savedCommandsPath(id)
-	require.NoError(t, err)
-	require.Len(t, unreportedCommands(root), 1)
+	s.loadForEndedCommands(t.Context())
+	require.Nil(t, s.get(id))
+
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/v1/sessions/"+id+"/archive", nil)
+	response := httptest.NewRecorder()
+	s.handler().ServeHTTP(response, request)
+	require.Equal(t, http.StatusNoContent, response.Code, response.Body.String())
+	s.loadForEndedCommands(t.Context())
+	require.NotNil(t, s.get(id), "a restored session's result waited for someone to open it")
 }
 
 func TestACommandStoppedByAnotherProcessReportsNoExit(t *testing.T) {
