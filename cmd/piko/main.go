@@ -11,10 +11,12 @@ import (
 	"github.com/parallelworks/piko"
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/ossandbox"
 	"github.com/spf13/cobra"
 )
 
 func main() {
+	ossandbox.DispatchHelper()
 	appdirs.UseStandalone()
 	root := configureRoot()
 	os.Exit(exitCode(root.Execute(), root.ErrOrStderr()))

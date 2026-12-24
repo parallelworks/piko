@@ -18,13 +18,14 @@ import (
 	"github.com/parallelworks/piko/internal/env"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitguard"
+	"github.com/parallelworks/piko/internal/gocache"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/ossandbox"
 	"github.com/parallelworks/piko/owngit"
 	"github.com/parallelworks/piko/settings"
 )
 
-// sandboxCacheDir holds the build caches sandboxed commands write instead of the user's, so a command can't leave something the user's own builds pick up.
+// sandboxCacheDir holds the build caches sandboxed commands write instead of the user's, so a command can't leave something the user's own builds pick up. A go command also reads the user's.
 const sandboxCacheDir = "code-sandbox"
 
 // shellSandboxPolicy describes the requested protection; not every backend can enforce it for paths that don't exist yet.
@@ -57,6 +58,11 @@ func shellSandboxPolicy(ctx context.Context, workspace string, writable []string
 		OtherStateDir: fspath.CanonicalizeAncestor(otherState),
 		Localhost:     localhost,
 		Env:           map[string]string{"GOCACHE": goCache, "npm_config_cache": npmCache},
+	}
+	if from := gocache.UserDir(); from != "" && from != goCache {
+		if program := p.GoCacheProgram(goCache, from); program != "" {
+			p.Env["GOCACHEPROG"] = program
+		}
 	}
 	add := func(list *[]string, path string) {
 		if path != "" && !slices.Contains(*list, path) {
