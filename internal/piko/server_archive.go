@@ -34,6 +34,9 @@ func (s *appServer) archive(id string, origin archiveOrigin) error {
 	s.closePending(id)
 	// An archived session is shut down, not just hidden, so nothing keeps running where nobody sees it.
 	s.dropHoldingClaim(id, reasonArchive)
+	if root, err := savedCommandsPath(id); err == nil {
+		stopSavedCommands(root)
+	}
 	s.lists.notify(id)
 	return nil
 }

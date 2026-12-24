@@ -193,7 +193,10 @@ type subagentOutcome struct {
 	err         error
 	interim     bool // a SendMessage from a still-running child, not a completion
 	shellExit   *int
-	sandboxHint string
+	// hint is what the model should know about shellExit, such as that the sandbox likely caused it.
+	hint string
+	// delivered runs once the conversation holds shellExit's notice.
+	delivered func()
 	// shellStopped: the user stopped this background command; err is context.Canceled, so it wakes nothing.
 	shellStopped bool
 	detached     bool // the result of a tool call send now left running; id is the call's
@@ -352,10 +355,18 @@ func (a *Agent) subagentHandovers(pending []subagentOutcome) []handover {
 		}
 		if r.shellExit != nil {
 			content := fmt.Sprintf("[Background command %s (%s) exited with code %d]\n(use BashOutput with bash_id %s to read its output)", r.id, desc, *r.shellExit, r.id)
-			if r.sandboxHint != "" {
-				content += "\n(" + r.sandboxHint + ")"
+			if r.hint != "" {
+				content += "\n(" + r.hint + ")"
 			}
 			notice(content, &AgentStreamEvent{Type: "subagent_delivered", ID: r.id, Result: fmt.Sprintf("exited with code %d", *r.shellExit), Notice: content})
+			if r.delivered != nil {
+				last := &handovers[len(handovers)-1]
+				show := last.joined
+				last.joined = func() {
+					show()
+					r.delivered()
+				}
+			}
 			continue
 		}
 		if r.detached {
@@ -2472,6 +2483,7 @@ func (a *Agent) ClearSubagents(ctx context.Context) {
 	cancels := a.stopCancelsLocked()
 	children := slices.Collect(maps.Values(a.subagents))
 	worktrees := a.subagentWorktrees
+	dropped := a.pendingResults
 	a.subagents = nil
 	a.subagentCancels = nil
 	a.promptedCancels = nil
@@ -2485,6 +2497,12 @@ func (a *Agent) ClearSubagents(ctx context.Context) {
 	a.subagentWorktrees = nil
 	a.subagentEpoch++
 	a.subagentsMu.Unlock()
+	// A saved command's result left unmarked would load the conversation the user just cleared to report it.
+	for _, r := range dropped {
+		if r.delivered != nil {
+			r.delivered()
+		}
+	}
 	// Detach before cancelling: a child whose final request is already in flight
 	// still reports its usage, and the session it belonged to is gone — those
 	// tokens must not land on the freshly reset totals.

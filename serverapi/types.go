@@ -59,7 +59,7 @@ type Status struct {
 	Os       string `json:"os,omitempty"`
 	Sessions int    `json:"sessions"`
 	// Busy reports work that stopping the machine would cut off: a turn, queued message, goal, schedule, subagent or
-	// detached call, a background command in a session active within the idle timeout, or an approval or question
+	// detached call, a background command in a session active within the last 30 minutes, or an approval or question
 	// asked in the last day.
 	Busy bool `json:"busy"`
 	// LastActivityAt is when a hosted session last did or took anything, a window opening it included, or when the
@@ -132,6 +132,8 @@ type Status struct {
 	Upgrade bool `json:"upgrade,omitempty"`
 	// HandoffTaskWaits reports that a session handed to this daemon goes on with its background tasks' handed-over waits.
 	HandoffTaskWaits bool `json:"handoffTaskWaits,omitempty"`
+	// HandoffCommands reports that this daemon picks up background commands another daemon left running.
+	HandoffCommands bool `json:"handoffCommands,omitempty"`
 }
 
 func (s *Status) HasBackend(name string) bool {

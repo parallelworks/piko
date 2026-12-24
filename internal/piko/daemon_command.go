@@ -53,7 +53,7 @@ func newDaemonCmd() *cobra.Command {
 			pw piko daemon stop
 		`),
 	}
-	cmd.AddCommand(newDaemonRunCmd(), newDaemonStartCmd(), newDaemonStopCmd(), newDaemonStatusCmd(), newDaemonProxyCmd(), newDaemonEnsureCmd(), newDaemonBusyCmd(), newDaemonBackendsCmd())
+	cmd.AddCommand(newDaemonRunCmd(), newDaemonStartCmd(), newDaemonStopCmd(), newDaemonStatusCmd(), newDaemonProxyCmd(), newDaemonEnsureCmd(), newDaemonBusyCmd(), newDaemonBackendsCmd(), newDaemonRunCommandCmd())
 	return cmd
 }
 
@@ -349,11 +349,12 @@ func newDaemonStopCmd() *cobra.Command {
 		Use:   "stop",
 		Short: "Stop the daemon",
 		Long: templates.LongDesc(`
-			Stop the daemon. Running turns end and every hosted session closes;
-			the sessions stay saved and can be resumed with **pw piko --resume**.
+			Stop the daemon. Running turns and background commands end and every
+			hosted session closes; the sessions stay saved and can be resumed with
+			**pw piko --resume**.
 		`),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			stopped, err := shutdownDaemon(cmd.Context())
+			stopped, err := stopDaemon(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -366,6 +367,20 @@ func newDaemonStopCmd() *cobra.Command {
 		},
 	}
 }
+
+// stopDaemon is shutdownDaemon for good: with no daemon to follow, it stops the background commands left running too.
+func stopDaemon(ctx context.Context) (bool, error) {
+	stopped, err := shutdownDaemon(ctx)
+	if _, stopping := errors.AsType[daemonStoppingError](err); err == nil || stopping {
+		stopEverySavedCommand()
+	}
+	return stopped, err
+}
+
+// daemonStoppingError is a daemon that accepted the shutdown but was not seen to finish it.
+type daemonStoppingError struct{ error }
+
+func (e daemonStoppingError) Unwrap() error { return e.error }
 
 // shutdownDaemon asks the running daemon to exit and waits until the socket
 // and its teardown lock are free; false means nothing was listening.
@@ -396,7 +411,7 @@ func shutdownDaemon(ctx context.Context) (bool, error) {
 	// Shutdown is asynchronous, so returning here would let a follow-up start
 	// race the daemon that still owns the socket.
 	if err := awaitDaemonExit(ctx); err != nil {
-		return false, err
+		return false, daemonStoppingError{err}
 	}
 	return true, nil
 }
