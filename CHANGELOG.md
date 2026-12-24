@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.16.0](https://github.com/parallelworks/piko/compare/v0.15.0...v0.16.0) (2026-12-24)
+
+
+### Features
+
+* **client:** messages with images show as you send them, while the images upload ([#181](https://github.com/parallelworks/piko/issues/181)) ([8ba7b83](https://github.com/parallelworks/piko/commit/8ba7b83a34834ca49350325e1e3127cf253a6664))
+
+
+### Bug Fixes
+
+* a message runs twice when the computer is slow to answer and it is sent again ([#179](https://github.com/parallelworks/piko/issues/179)) ([7c3dce5](https://github.com/parallelworks/piko/commit/7c3dce5dd91a09a35a2e62dd942a26d7827ad69d))
+* on Windows, a remote turn can change your settings through a path spelled as Git's bash spells it ([#180](https://github.com/parallelworks/piko/issues/180)) ([e604301](https://github.com/parallelworks/piko/commit/e604301ec61e9a3f3d4f0a35901120911dadc6a5))
+
 ## [0.15.0](https://github.com/parallelworks/piko/compare/v0.14.0...v0.15.0) (2026-12-23)
 
 
