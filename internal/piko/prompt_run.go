@@ -35,7 +35,9 @@ func (r *promptRun) leave() (last bool) { return r.ls.agent.shellTasks.promptRun
 // going, which may be using them, so they last until it ends.
 func (r *promptRun) end(conn *websocket.Conn, exited bool) {
 	if !exited {
-		r.ls.awaitTurnEnd()
+		// A run whose feed was dropped while it lives, as when it stopped reading, has to learn that now.
+		_ = conn.Close()
+		r.ls.awaitAbandonedTurn()
 	}
 	var stopped []string
 	if r.leave() {
@@ -50,14 +52,18 @@ func (r *promptRun) end(conn *websocket.Conn, exited bool) {
 	}
 }
 
-func (ls *liveSession) awaitTurnEnd() {
+// awaitAbandonedTurn waits for the turn running now to end, or to ask for an approval nobody is there to give, which
+// the run would have refused. A turn queued behind it is someone else's.
+func (ls *liveSession) awaitAbandonedTurn() {
+	started, _ := ls.turnStarted()
 	poll := time.NewTicker(100 * time.Millisecond)
 	defer poll.Stop()
 	for {
 		ls.mu.Lock()
-		active := ls.turnActive
+		running := ls.turnActive && ls.turnStartedAt.Equal(started)
+		stuck := len(ls.watchers) == 0 && ls.awaitingAnswerLocked(time.Time{})
 		ls.mu.Unlock()
-		if !active {
+		if !running || stuck {
 			return
 		}
 		select {

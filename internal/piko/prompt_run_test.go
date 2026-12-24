@@ -2,6 +2,10 @@ package piko
 
 import (
 	"context"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/stretchr/testify/assert"
@@ -131,6 +136,91 @@ func TestAKilledPromptRunsCommandsLastUntilItsTurnEnds(t *testing.T) {
 	close(release)
 	testwait.Within(t, 15*time.Second, "the command to stop once the turn ended", func() bool { return ls.agent.shellTasks.Running() == 0 })
 	require.Zero(t, ls.agent.shellTasks.promptRuns.Load())
+}
+
+// followTurn opens a prompt run's feed on a session in the middle of a turn that started a command.
+func followTurn(t *testing.T) (ls *liveSession, feed *websocket.Conn, task *shellTask) {
+	t.Helper()
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	ls = rig.server.get(id)
+	feed, err := newDaemonConn(rig.dial).dialPromptRunEvents(t.Context(), id, 0)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = feed.Close() })
+	testwait.Within(t, 15*time.Second, "the run to be followed", ls.watched)
+	ls.mu.Lock()
+	ls.turnActive, ls.turnStartedAt = true, time.Now()
+	ls.mu.Unlock()
+	t.Cleanup(func() { setTurnActive(ls, false) })
+	task = startBackgroundShell(t, ls, "sleep 300")
+	require.True(t, task.ofPromptRun)
+	return ls, feed, task
+}
+
+func requireStopsDuringTheTurn(t *testing.T, ls *liveSession, task *shellTask) {
+	t.Helper()
+	testwait.Within(t, 15*time.Second, "the command to stop", func() bool {
+		status, _ := task.snapshot()
+		return status == shellKilled && ls.agent.shellTasks.promptRuns.Load() == 0
+	})
+	_, active := ls.turnStarted()
+	require.True(t, active, "the command stopped only because the turn ended")
+}
+
+func TestAKilledPromptRunsCommandsDoNotWaitForAnApprovalNobodyGives(t *testing.T) {
+	ls, feed, task := followTurn(t)
+	ls.mu.Lock()
+	ls.approvals["approval"] = &pendingApproval{req: serverapi.ApprovalRequest{Id: "approval", CreatedAt: time.Now()}, cancelled: make(chan struct{})}
+	ls.mu.Unlock()
+	require.NoError(t, feed.Close())
+	requireStopsDuringTheTurn(t, ls, task)
+}
+
+func TestAKilledPromptRunDoesNotClaimTheNextTurnsCommands(t *testing.T) {
+	ls, feed, task := followTurn(t)
+	require.NoError(t, feed.Close())
+	testwait.Within(t, 15*time.Second, "the daemon to notice", func() bool { return !ls.watched() })
+	testwait.Never(t, 300*time.Millisecond, "the command stopping under the turn using it", func() bool {
+		status, _ := task.snapshot()
+		return status != shellRunning
+	})
+	ls.mu.Lock()
+	ls.turnStartedAt = ls.turnStartedAt.Add(time.Minute) // The turn queued behind it took the slot over.
+	ls.mu.Unlock()
+	requireStopsDuringTheTurn(t, ls, task)
+	require.False(t, startBackgroundShell(t, ls, "sleep 300").ofPromptRun)
+}
+
+func TestAPromptRunWhoseFeedIsDroppedLearnsItAtOnce(t *testing.T) {
+	ls, feed, task := followTurn(t)
+	for watcher := range ls.takeWatchers() {
+		close(watcher)
+	}
+	require.NoError(t, feed.SetReadDeadline(time.Now().Add(10*time.Second)))
+	for {
+		_, _, err := feed.ReadMessage()
+		if err == nil {
+			continue
+		}
+		timeout, ok := errors.AsType[net.Error](err)
+		require.False(t, ok && timeout.Timeout(), "the run was left waiting on a dead feed")
+		break
+	}
+	status, _ := task.snapshot()
+	require.Equal(t, shellRunning, status, "the turn still using the command lost it")
+	_, active := ls.turnStarted()
+	require.True(t, active)
+}
+
+func TestARemoteCallerFollowsNoPromptRun(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/sessions/"+id+"/events?run="+serverapi.FeedOfPromptRun, nil)
+	run := rig.server.followPromptRun(id, request)
+	require.NotNil(t, run)
+	run.leave()
+	request.Header.Set(serverapi.UserHeader, "someone")
+	require.Nil(t, rig.server.followPromptRun(id, request))
 }
 
 func TestAnotherFeedsCommandsOutliveIt(t *testing.T) {

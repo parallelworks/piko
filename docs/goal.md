@@ -173,5 +173,10 @@ long the work runs.
 
 Background commands a `--prompt` run started, with or without a goal, are stopped when it exits,
 including when it is interrupted or killed. If it is killed in the middle of a turn, that turn
-finishes in the daemon first. Commands that were already running in a session resumed with `-r`
-are left alone.
+goes on in the daemon, and the commands are stopped once it ends or needs an approval.
+
+Other work a run leaves in the daemon keeps going without those commands: a background agent still
+running, or a goal whose run was killed. Commands that work starts later aren't tied to the run.
+
+Commands that were already running in a session resumed with `-r` are left alone, unless a goal
+reaches the wait limit above, which stops everything still running.
