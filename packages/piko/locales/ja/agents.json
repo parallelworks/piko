@@ -691,6 +691,7 @@
     "account": "{provider} · {name}",
     "chip": "{account}：{usage}",
     "providers": "自分の AI プロバイダー",
+    "sharedProviders": "組織の AI プロバイダー",
     "onHost": "{host} の {provider}",
     "limits": "使用量の上限"
   },
