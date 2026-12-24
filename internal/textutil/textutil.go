@@ -4,6 +4,7 @@ package textutil
 
 import (
 	"fmt"
+	"strings"
 	"time"
 	"unicode/utf8"
 )
@@ -40,6 +41,16 @@ func TruncateBytes(value string, limit int) string {
 	return value[:cut]
 }
 
+// Ellipsize caps s at max bytes without splitting a UTF-8 rune, appending an
+// ellipsis when it shortens. The ellipsis comes on top of max, where Clip counts
+// runes and fits its "..." within them.
+func Ellipsize(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	return TruncateBytes(s, max) + "…"
+}
+
 // Clip shortens s to at most max runes, ending in "..." when cut, without splitting a multi-byte rune.
 func Clip(s string, max int) string {
 	r := []rune(s)
@@ -63,4 +74,34 @@ func FormatDuration(d time.Duration) string {
 	default:
 		return fmt.Sprintf("%dh %dm", int(d.Hours()), int(d.Minutes())%60)
 	}
+}
+
+// SanitizeMetadata strips terminal control characters from skill/command
+// metadata before it can reach the terminal: C0/C1 controls and DEL are
+// dropped (whitespace controls become spaces), so a hostile description can't
+// emit ANSI/OSC escapes into the palette or /skills. Bidi and zero-width
+// format characters are dropped too — RLO could visually reorder the trust
+// labels the display carries.
+func SanitizeMetadata(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\t' || r == '\n' || r == '\r':
+			return ' '
+		case r < 0x20 || r == 0x7f || (0x80 <= r && r <= 0x9f):
+			return -1
+		case (0x202a <= r && r <= 0x202e) || (0x2066 <= r && r <= 0x2069) ||
+			(0x200b <= r && r <= 0x200f) || r == 0xfeff:
+			return -1
+		}
+		return r
+	}, s)
+}
+
+// SanitizeMetadataList runs SanitizeMetadata on each item, changing items in
+// place, and returns it.
+func SanitizeMetadataList(items []string) []string {
+	for i, item := range items {
+		items[i] = SanitizeMetadata(item)
+	}
+	return items
 }

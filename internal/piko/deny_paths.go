@@ -253,7 +253,7 @@ func (ds pathRules) searchNote(root string) string {
 		if slices.ContainsFunc(d.patterns, func(p string) bool {
 			dir, _ := literalDir(p)
 			dir = filepath.FromSlash(dir)
-			return pathWithin(dir, root) || pathWithin(root, dir)
+			return fspath.Within(dir, root) || fspath.Within(root, dir)
 		}) {
 			rules = append(rules, d.rule)
 		}

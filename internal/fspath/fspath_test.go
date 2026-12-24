@@ -3,6 +3,7 @@ package fspath
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -176,5 +177,92 @@ func TestWalkFollowsLinksBeforeDotDot(t *testing.T) {
 	}
 	if got := Abs(root, "s/.."); got != root {
 		t.Errorf("Abs(%s, s/..) = %s, want %s", root, got, root)
+	}
+}
+
+func TestWithin(t *testing.T) {
+	root := t.TempDir()
+	sep := string(filepath.Separator)
+	top := filepath.VolumeName(root) + sep
+	for _, c := range []struct {
+		name, root, path  string
+		within, underRoot bool
+	}{
+		{"root itself", root, root, true, true},
+		{"inside", root, filepath.Join(root, "a", "b"), true, true},
+		{"arguments swapped", filepath.Join(root, "a"), root, false, false},
+		{"sibling sharing a prefix", root, root + "-other", false, false},
+		{"name starting with two dots", root, filepath.Join(root, "..a"), true, true},
+		{"different case", filepath.Join(root, "Dir"), filepath.Join(root, "dir", "a"), runtime.GOOS == "windows", true},
+		{"path climbs out", root, root + sep + ".." + sep + "x", false, true},
+		{"path climbs back in", root, root + sep + ".." + sep + filepath.Base(root) + sep + "a", true, true},
+		{"root not clean", root + sep + "a" + sep + "..", filepath.Join(root, "b"), true, false},
+		{"filesystem root", top, root, true, false},
+		{"relative path, absolute root", root, "a", false, false},
+		{"both relative", "a", filepath.Join("a", "b"), true, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := Within(c.root, c.path); got != c.within {
+				t.Errorf("Within(%q, %q) = %v, want %v", c.root, c.path, got, c.within)
+			}
+			if got := UnderRoot(c.path, c.root); got != c.underRoot {
+				t.Errorf("UnderRoot(%q, %q) = %v, want %v", c.path, c.root, got, c.underRoot)
+			}
+		})
+	}
+}
+
+// setHome sets the variables os.UserHomeDir reads: USERPROFILE on Windows, HOME elsewhere.
+func setHome(t *testing.T, home string) {
+	t.Helper()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+}
+
+func TestExpandTilde(t *testing.T) {
+	home := t.TempDir()
+	setHome(t, home)
+	for p, want := range map[string]string{
+		"~":              home,
+		"~/":             home,
+		"~/a/../b":       filepath.Join(home, "b"),
+		"~user/a":        "~user/a",
+		`~\a`:            `~\a`,
+		"a/~/b":          "a/~/b",
+		"":               "",
+		home + "/a/../b": home + "/a/../b",
+	} {
+		if got := ExpandTilde(p); got != want {
+			t.Errorf("ExpandTilde(%q) = %q, want %q", p, got, want)
+		}
+	}
+	setHome(t, "")
+	for _, p := range []string{"~", "~/a"} {
+		if got := ExpandTilde(p); got != p {
+			t.Errorf("with no home directory, ExpandTilde(%q) = %q, want it as given", p, got)
+		}
+	}
+}
+
+func TestExpandFrom(t *testing.T) {
+	home, dir := t.TempDir(), t.TempDir()
+	setHome(t, home)
+	sep := string(filepath.Separator)
+	unclean := dir + sep + "a" + sep + ".." + sep + "b"
+	for _, c := range []struct{ name, p, want, abs string }{
+		{"relative", "a/../b", filepath.Join(dir, "b"), filepath.Join(dir, "b")},
+		{"empty", "", dir, dir},
+		{"home", "~", home, filepath.Join(dir, "~")},
+		{"under home", "~/a", filepath.Join(home, "a"), filepath.Join(dir, "~", "a")},
+		{"absolute, not clean", unclean, unclean, filepath.Join(dir, "b")},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := ExpandFrom(dir, c.p); got != c.want {
+				t.Errorf("ExpandFrom(%q, %q) = %q, want %q", dir, c.p, got, c.want)
+			}
+			if got := Abs(dir, c.p); got != c.abs {
+				t.Errorf("Abs(%q, %q) = %q, want %q", dir, c.p, got, c.abs)
+			}
+		})
 	}
 }

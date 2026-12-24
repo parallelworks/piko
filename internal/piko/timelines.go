@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
@@ -112,7 +113,7 @@ func (t *savedTimeline) save(dir string) (string, error) {
 	id := fmt.Sprintf("%s%d-%s", timelinePrefix, now.UnixNano(), rand.Text())
 	cp := serverapi.RewindCheckpoint{ID: id, Timeline: true, CreatedAt: now, HasChanges: len(t.Files) > 0}
 	if n := len(t.Checkpoints); n > 0 {
-		cp.Prompt = truncateRunes(t.Checkpoints[n-1].Prompt, 240)
+		cp.Prompt = textutil.Ellipsize(t.Checkpoints[n-1].Prompt, 240)
 	}
 	for name, value := range map[string]any{"summary.json": cp, "state.json": t} {
 		data, err := json.Marshal(value)

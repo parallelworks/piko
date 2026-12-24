@@ -187,10 +187,10 @@ func openReadFile(workspace, resourceRoot, resolved string) (*os.File, error) {
 
 func openReadFileFlags(workspace, resourceRoot, resolved string, flags int) (*os.File, error) {
 	rootPath := fspath.Canonicalize(workspace)
-	if workspace == "" || !pathWithin(rootPath, resolved) {
+	if workspace == "" || !fspath.Within(rootPath, resolved) {
 		rootPath = fspath.Canonicalize(resourceRoot)
 	}
-	if rootPath != "" && pathWithin(rootPath, resolved) {
+	if rootPath != "" && fspath.Within(rootPath, resolved) {
 		root, err := os.OpenRoot(rootPath)
 		if err != nil {
 			return nil, err

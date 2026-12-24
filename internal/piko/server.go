@@ -28,6 +28,7 @@ import (
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/prstatus"
+	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -2018,7 +2019,7 @@ func (ls *liveSession) resolveUserPrompt(ctx context.Context, text string, remot
 		}
 		if diagnostic, found := skillDiagnosticForName(agent.skillDiagnostics, slashName); found {
 			return turnPrompt{}, invalid(problems.SkillUnavailable, "skill /%s is unavailable: %s (%s); fix the definition and retry",
-				slashName, sanitizeMetadataText(diagnostic.Reason), sanitizeMetadataText(diagnostic.Path))
+				slashName, textutil.SanitizeMetadata(diagnostic.Reason), textutil.SanitizeMetadata(diagnostic.Path))
 		}
 		return turnPrompt{}, invalid(problems.CommandUnknown, "unknown command /%s: no such skill or custom command in this workspace", slashName)
 	}

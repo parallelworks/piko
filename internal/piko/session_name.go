@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/rs/zerolog"
@@ -179,7 +180,7 @@ func (a *Agent) generateName(ctx context.Context, request string, recorder usage
 	defer cancel()
 	messages := []parallelworks.ChatMessage{
 		{Role: "system", Content: autoNamePrompt},
-		{Role: "user", Content: fmt.Sprintf("<request>\n%s\n</request>", truncateRunes(request, autoNameMaxInput))},
+		{Role: "user", Content: fmt.Sprintf("<request>\n%s\n</request>", textutil.Ellipsize(request, autoNameMaxInput))},
 	}
 	content, err := a.completeAtCheapestEffort(ctx, helperBackendFor(a.Model()).namingModel(ctx, a), messages, recorder)
 	if err != nil {
@@ -334,7 +335,7 @@ func sanitizeAutoName(s string) string {
 	// spoof a picker row.
 	line = strings.Join(strings.Fields(stripControl(line)), " ")
 	line = strings.Trim(cutLabelPrefix(strings.Trim(line, labelDecoration)), labelDecoration)
-	return truncateRunes(line, autoNameMaxLen)
+	return textutil.Ellipsize(line, autoNameMaxLen)
 }
 
 func stripControl(s string) string {

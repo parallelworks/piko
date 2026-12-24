@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/mcpclient"
+	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 )
@@ -26,7 +27,7 @@ func (a *Agent) MCPPromptCommands() []serverapi.SlashCommand {
 			// The name is the dispatch key: one a misbehaving server laces with
 			// control bytes could never dispatch, so skip it instead of
 			// rendering its escapes in the palette.
-			if sanitizeMetadataText(p.Name) != p.Name || strings.ContainsAny(p.Name, " \t") {
+			if textutil.SanitizeMetadata(p.Name) != p.Name || strings.ContainsAny(p.Name, " \t") {
 				continue
 			}
 			name := "mcp__" + server + "__" + p.Name
@@ -34,13 +35,13 @@ func (a *Agent) MCPPromptCommands() []serverapi.SlashCommand {
 			usage.WriteString("/" + name)
 			for _, arg := range p.Arguments {
 				if arg.Required {
-					usage.WriteString(" <" + sanitizeMetadataText(arg.Name) + ">")
+					usage.WriteString(" <" + textutil.SanitizeMetadata(arg.Name) + ">")
 				} else {
-					usage.WriteString(" [" + sanitizeMetadataText(arg.Name) + "]")
+					usage.WriteString(" [" + textutil.SanitizeMetadata(arg.Name) + "]")
 				}
 			}
 			// Server-supplied text is untrusted terminal-facing metadata.
-			desc := sanitizeMetadataText(p.Description)
+			desc := textutil.SanitizeMetadata(p.Description)
 			if desc == "" {
 				desc = "MCP prompt from " + server
 			}
