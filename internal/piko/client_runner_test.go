@@ -27,6 +27,7 @@ import (
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/host"
 	"github.com/parallelworks/piko/host/hosttest"
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/mcpclient"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testwait"
@@ -1896,7 +1897,7 @@ func TestDeferredCommandRecordReachesPeerWindowsAtTheTurnBoundary(t *testing.T) 
 
 func conversationCarries(a *Agent, want string) bool {
 	for _, m := range a.snapshotMessages() {
-		if strings.Contains(contentText(m.Content), want) {
+		if strings.Contains(chatcontent.Text(m.Content), want) {
 			return true
 		}
 	}

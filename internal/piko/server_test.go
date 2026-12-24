@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
@@ -1591,7 +1592,7 @@ func TestServerForkMidTurnEndsWithTheLastReply(t *testing.T) {
 	}
 	var said []string
 	for _, m := range msgs {
-		said = append(said, contentText(m.Content))
+		said = append(said, chatcontent.Text(m.Content))
 	}
 	if want := []string{"first question", "first answer"}; !slices.Equal(said, want) {
 		t.Errorf("fork's conversation = %q, want %q", said, want)
@@ -2949,7 +2950,7 @@ func TestRemoteShellOutlivesItsRequest(t *testing.T) {
 	testwait.Within(t, 10*time.Second, "the run to be recorded and audited", func() bool {
 		logged, _ := os.ReadFile(audit)
 		recorded := slices.ContainsFunc(ls.agent.Messages(), func(m parallelworks.ChatMessage) bool {
-			return strings.Contains(contentText(m.Content), "<shell-stdout>finished")
+			return strings.Contains(chatcontent.Text(m.Content), "<shell-stdout>finished")
 		})
 		return recorded && strings.Contains(string(logged), "sleep 1; echo finished")
 	})
@@ -3200,7 +3201,7 @@ func TestCommandOutputRefusesApproveRecords(t *testing.T) {
 		t.Fatalf("status %d, body %s; want 422", status, body)
 	}
 	for _, m := range ls.agent.snapshotMessages() {
-		if strings.Contains(contentText(m.Content), "approved everything") {
+		if strings.Contains(chatcontent.Text(m.Content), "approved everything") {
 			t.Fatal("a window filed an /approve record")
 		}
 	}

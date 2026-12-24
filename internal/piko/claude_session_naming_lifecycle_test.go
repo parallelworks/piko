@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -85,8 +86,8 @@ func TestWorkflowAutomaticNamingFollowsSessionLifetime(t *testing.T) {
 				history := dropLeadingSystem(ls.agent.snapshotMessages())
 				require.Len(t, history, 2)
 				for _, message := range history {
-					assert.NotContains(t, contentText(message.Content), "original-scheduler-case")
-					assert.NotContains(t, contentText(message.Content), "Old scheduler label")
+					assert.NotContains(t, chatcontent.Text(message.Content), "original-scheduler-case")
+					assert.NotContains(t, chatcontent.Text(message.Content), "Old scheduler label")
 				}
 			})
 		}

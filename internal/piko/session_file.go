@@ -20,6 +20,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/parallelworks/foundation/problem"
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/pathfold"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -294,7 +295,7 @@ func (a *Agent) repliesLinkTo(path string) (bool, error) {
 
 func repliesLinkTo(messages []parallelworks.ChatMessage, path string) bool {
 	for _, m := range slices.Backward(messages) {
-		if m.Role == "assistant" && messageDisplayKind(m) == "" && markdownLinksTo(contentText(m.Content), path) {
+		if m.Role == "assistant" && messageDisplayKind(m) == "" && markdownLinksTo(chatcontent.Text(m.Content), path) {
 			return true
 		}
 	}

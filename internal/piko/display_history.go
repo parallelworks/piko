@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/rs/zerolog"
@@ -201,7 +202,7 @@ func (a *Agent) endsWithNotice(kind, text string) bool {
 		if !noticeKind(filed) {
 			return false
 		}
-		if filed == kind && contentText(m.Content) == text {
+		if filed == kind && chatcontent.Text(m.Content) == text {
 			return true
 		}
 	}

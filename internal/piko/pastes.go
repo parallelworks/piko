@@ -20,6 +20,7 @@ import (
 	"github.com/parallelworks/foundation/problem"
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/atomicfile"
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/tui"
 	"github.com/parallelworks/piko/serverapi"
@@ -437,7 +438,7 @@ func messagePasteRecords(message ChatMessageAlias) []pasteRecord {
 
 // promptText is the first text part, which a user message's paste records index into.
 func promptText(msg parallelworks.ChatMessage) string {
-	if parts := textParts(msg.Content); len(parts) > 0 {
+	if parts := chatcontent.TextParts(msg.Content); len(parts) > 0 {
 		return parts[0]
 	}
 	return ""
@@ -463,7 +464,7 @@ func mapTextParts(msg parallelworks.ChatMessage, fn func(text string, prompt boo
 	switch c := msg.Content.(type) {
 	case string:
 		msg.Content = fn(c, true)
-	case []contentPart:
+	case []chatcontent.Part:
 		parts := slices.Clone(c)
 		prompt := true
 		for i := range parts {

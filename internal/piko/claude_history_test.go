@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -162,8 +163,8 @@ func TestClaudeExchangeInputExplainsTheReplyClaudeCodeAddsOnResume(t *testing.T)
 
 func TestClaudeHistoryRejectsUnrepresentableContent(t *testing.T) {
 	for _, message := range []parallelworks.ChatMessage{
-		{Role: "user", Content: []contentPart{{Type: "unknown", Text: "must survive"}}},
-		{Role: "user", Content: []contentPart{{Type: "image_url", ImageURL: &imageURLPart{URL: "https://example.test/image.png"}}}},
+		{Role: "user", Content: []chatcontent.Part{{Type: "unknown", Text: "must survive"}}},
+		{Role: "user", Content: []chatcontent.Part{{Type: "image_url", ImageURL: &chatcontent.ImageURL{URL: "https://example.test/image.png"}}}},
 		{Role: "assistant", ToolCalls: []parallelworks.ToolCall{{ID: new("bad"), Function: parallelworks.FunctionCall{Name: "Bash", Arguments: "broken"}}}},
 		{Role: "assistant", ToolCalls: []parallelworks.ToolCall{{ID: new("bad"), Function: parallelworks.FunctionCall{Name: "Bash", Arguments: "{} {}"}}}},
 	} {

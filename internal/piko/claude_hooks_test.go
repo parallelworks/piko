@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/internal/fakeclaude"
 	"github.com/stretchr/testify/require"
@@ -30,7 +31,7 @@ func claudeHookTurn(t *testing.T, a *Agent, command string) (map[string]string, 
 	result := ""
 	for _, message := range a.snapshotMessages()[before:] {
 		if message.Role == "tool" {
-			result = contentText(message.Content)
+			result = chatcontent.Text(message.Content)
 		}
 	}
 	file, err := os.Open(policies)

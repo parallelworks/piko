@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/process"
 	"github.com/parallelworks/piko/internal/testwait"
@@ -122,7 +123,7 @@ func TestNativeClaudeAgentTaskTiming(t *testing.T) {
 				require.Empty(t, pending, "a stopped task must resume without orphaned tool calls")
 				_, saved, _, loadErr := LoadSession(child.SessionId())
 				require.NoError(t, loadErr)
-				require.Contains(t, contentText(saved[len(saved)-1].Content), "stopped making progress")
+				require.Contains(t, chatcontent.Text(saved[len(saved)-1].Content), "stopped making progress")
 				reply, resumeErr := runChildTurn(root, child, ctx, SubagentRequest{ID: "timed-task", Prompt: "resume and verify the interruption"}, taskFromMainMarker, nil)
 				require.NoError(t, resumeErr)
 				require.Equal(t, "resumed", reply)

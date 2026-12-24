@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/parallelworks/piko/internal/agentdef"
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -89,7 +90,7 @@ type recordedChatRequest struct {
 func (r recordedChatRequest) text() string {
 	var b strings.Builder
 	for _, m := range r.Messages {
-		b.WriteString(contentText(m.Content))
+		b.WriteString(chatcontent.Text(m.Content))
 		b.WriteString("\n")
 	}
 	return b.String()

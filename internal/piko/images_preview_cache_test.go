@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/stretchr/testify/require"
@@ -95,9 +96,9 @@ func sessionWithScreenshots(tb testing.TB, s *appServer, count int) string {
 				Function: parallelworks.FunctionCall{Name: "ReadFile", Arguments: fmt.Sprintf(`{"path":"shots/page-%d.png"}`, i)},
 			}},
 		})
-		ls.agent.appendMessage(parallelworks.ChatMessage{Role: "tool", ToolCallID: &call, Content: []contentPart{
+		ls.agent.appendMessage(parallelworks.ChatMessage{Role: "tool", ToolCallID: &call, Content: []chatcontent.Part{
 			{Type: "text", Text: "Read image"},
-			{Type: "image_url", ImageURL: &imageURLPart{URL: "data:image/png;base64," + base64.StdEncoding.EncodeToString(shots[i])}},
+			{Type: "image_url", ImageURL: &chatcontent.ImageURL{URL: "data:image/png;base64," + base64.StdEncoding.EncodeToString(shots[i])}},
 		}})
 	}
 	return id

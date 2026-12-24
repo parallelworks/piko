@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/toolcalls"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/rs/zerolog/log"
@@ -116,18 +117,6 @@ type agentChatMessage struct {
 	ResponsesOutput  []any                    `json:"responses_output,omitempty"`
 }
 
-// contentPart is one element of a multimodal message content array, in
-// OpenAI-compatible form.
-type contentPart struct {
-	Type     string        `json:"type"`
-	Text     string        `json:"text,omitempty"`
-	ImageURL *imageURLPart `json:"image_url,omitempty"`
-}
-
-type imageURLPart struct {
-	URL string `json:"url"`
-}
-
 // toAgentChatMessages converts SDK messages to the simplified serialization
 // format, passing multimodal content arrays through.
 func toAgentChatMessages(messages []parallelworks.ChatMessage) []agentChatMessage {
@@ -140,7 +129,7 @@ func toAgentChatMessages(messages []parallelworks.ChatMessage) []agentChatMessag
 			if v != "" {
 				content = v
 			}
-		case []contentPart:
+		case []chatcontent.Part:
 			if len(v) > 0 {
 				content = v
 			}

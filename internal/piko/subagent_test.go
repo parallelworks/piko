@@ -21,6 +21,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/parallelworks/piko/internal/agentdef"
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -208,7 +209,7 @@ func TestDeliverEmitsSubagentDelivered(t *testing.T) {
 		t.Errorf("interim event = %+v", delivered[1])
 	}
 	for i, ev := range delivered {
-		if recorded := contentText(a.messages[i].Content); ev.Notice != recorded {
+		if recorded := chatcontent.Text(a.messages[i].Content); ev.Notice != recorded {
 			t.Errorf("event %d notice = %q, want the recorded %q", i, ev.Notice, recorded)
 		}
 	}
@@ -232,7 +233,7 @@ func TestDeliveredNoticeRecordsRunTime(t *testing.T) {
 			tt.outcome.id, tt.outcome.description = "task-1", "probe"
 			a.queueSubagentOutcome(tt.outcome, a.currentSubagentEpoch())
 			a.deliverPendingSubagentResults()
-			head, _, _ := strings.Cut(contentText(a.messages[0].Content), "\n")
+			head, _, _ := strings.Cut(chatcontent.Text(a.messages[0].Content), "\n")
 			if head != tt.head {
 				t.Errorf("notice head = %q, want %q", head, tt.head)
 			}
@@ -257,7 +258,7 @@ func TestFailureNoticeSaysASubagentNeverReadItsTask(t *testing.T) {
 			a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
 			a.queueSubagentOutcome(subagentOutcome{id: "task-1", description: "/code-review xhigh pr107 --fix", err: tt.err, elapsed: 17 * time.Second}, a.currentSubagentEpoch())
 			a.deliverPendingSubagentResults()
-			require.Equal(t, "[Background subagent task-1 (/code-review xhigh pr107 --fix) failed after 17s]\nError: "+signIn.Error()+"\n"+tt.footer, contentText(a.messages[0].Content))
+			require.Equal(t, "[Background subagent task-1 (/code-review xhigh pr107 --fix) failed after 17s]\nError: "+signIn.Error()+"\n"+tt.footer, chatcontent.Text(a.messages[0].Content))
 		})
 	}
 }
@@ -267,7 +268,7 @@ func TestLimitNoticeOffersNoSubagentToResume(t *testing.T) {
 	refused := subagentLimitError{limit: 200, wait: 3 * time.Hour}
 	a.queueSubagentOutcome(subagentOutcome{id: "task-201", description: "probe", err: refused}, a.currentSubagentEpoch())
 	a.deliverPendingSubagentResults()
-	require.Equal(t, "[Background subagent task-201 (probe) failed]\nError: "+refused.Error(), contentText(a.messages[0].Content))
+	require.Equal(t, "[Background subagent task-201 (probe) failed]\nError: "+refused.Error(), chatcontent.Text(a.messages[0].Content))
 }
 
 func TestResumingASubagentThatNeverReadItsTaskSendsTheTaskAgain(t *testing.T) {
@@ -651,7 +652,7 @@ func TestRebuildSystemPromptKeepsChildSuffix(t *testing.T) {
 	a.SetSystemPrompt(buildSystemPrompt(t.Context(), collectInstructionFiles(t.Context(), a.workspace), a.workspace, permissions.ModeBypass, "", a.tools, a.skillsSnapshot(), false) + a.systemPromptSuffix)
 	a.rebuildSystemPrompt(t.Context())
 	a.messagesMu.Lock()
-	prompt := contentText(a.messages[0].Content)
+	prompt := chatcontent.Text(a.messages[0].Content)
 	a.messagesMu.Unlock()
 	if !strings.Contains(prompt, "audit things") {
 		t.Fatal("rebuild dropped the child's specialization suffix")
@@ -765,7 +766,7 @@ func TestBackgroundSpawnFailureDelivers(t *testing.T) {
 	if a.deliverPendingSubagentResults() != 1 {
 		t.Fatal("spawn failure not delivered")
 	}
-	text := contentText(a.messages[len(a.messages)-1].Content)
+	text := chatcontent.Text(a.messages[len(a.messages)-1].Content)
 	if !strings.Contains(text, "failed]") || !strings.Contains(text, "unknown subagent_type") {
 		t.Fatalf("delivered note = %q, want a failure note naming the error", text)
 	}
@@ -788,7 +789,7 @@ func TestBackgroundFailureDeliveryIncludesPartialOutput(t *testing.T) {
 	if n := a.deliverPendingSubagentResults(); n != 1 {
 		t.Fatalf("delivered %d results, want 1", n)
 	}
-	text := contentText(a.messages[len(a.messages)-1].Content)
+	text := chatcontent.Text(a.messages[len(a.messages)-1].Content)
 	for _, want := range []string{"failed]", "provider overloaded", "Partial output:", "found the unsafe call in parser.go"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("failure delivery = %q, want %q", text, want)
@@ -896,7 +897,7 @@ func TestDeliverCanceledChildSkipsNotice(t *testing.T) {
 		}
 	}
 	last := a.messages[len(a.messages)-1]
-	text := contentText(last.Content)
+	text := chatcontent.Text(last.Content)
 	if !strings.Contains(text, "interrupted by the user") || strings.Contains(text, "stream error") {
 		t.Fatalf("model note = %q, want a clean interruption note without the raw cancel error", text)
 	}
@@ -1417,7 +1418,7 @@ func TestRehydrateOnlyTreatsTempWorktreesAsIsolated(t *testing.T) {
 	systemPrompt := func(child *Agent) string {
 		child.messagesMu.Lock()
 		defer child.messagesMu.Unlock()
-		return contentText(child.messages[0].Content)
+		return chatcontent.Text(child.messages[0].Content)
 	}
 
 	plain := a.subagents["task-1"]
@@ -1758,8 +1759,8 @@ func TestForkSeedDropsSpawningTurnLeftovers(t *testing.T) {
 		t.Fatal("fork sent no messages")
 	}
 	last := req.Messages[len(req.Messages)-1]
-	if last.Role != "user" || !strings.Contains(contentText(last.Content), "carry on separately") {
-		t.Errorf("fork's first request ends with %s %q, want the fork prompt", last.Role, contentText(last.Content))
+	if last.Role != "user" || !strings.Contains(chatcontent.Text(last.Content), "carry on separately") {
+		t.Errorf("fork's first request ends with %s %q, want the fork prompt", last.Role, chatcontent.Text(last.Content))
 	}
 	for i, m := range req.Messages {
 		if len(m.ResponsesOutput) > 0 {
@@ -1814,7 +1815,7 @@ func TestChildTurnDeliversNoteQueuedMidTurn(t *testing.T) {
 	}
 	var delivered bool
 	for _, m := range child.Messages() {
-		if strings.Contains(contentText(m.Content), "focus on cmd/cli") {
+		if strings.Contains(chatcontent.Text(m.Content), "focus on cmd/cli") {
 			delivered = true
 		}
 	}
@@ -2150,7 +2151,7 @@ func TestDirectSubagentMidTurnQueuesDirection(t *testing.T) {
 	}
 	var found bool
 	for _, m := range child.Messages() {
-		if strings.Contains(contentText(m.Content), "focus on cmd/cli") {
+		if strings.Contains(chatcontent.Text(m.Content), "focus on cmd/cli") {
 			found = true
 		}
 	}
@@ -2200,7 +2201,7 @@ func TestSpawnPreloadsDefinitionSkills(t *testing.T) {
 	}
 	child.rebuildSystemPrompt(t.Context())
 	child.messagesMu.Lock()
-	prompt := contentText(child.messages[0].Content)
+	prompt := chatcontent.Text(child.messages[0].Content)
 	child.messagesMu.Unlock()
 	if !strings.Contains(prompt, "# Preloaded skills") || !strings.Contains(prompt, `<skill_content name="deploy"`) || !strings.Contains(prompt, "Deploy steps body.") {
 		t.Errorf("preloaded skill missing from the child's system prompt: %q", prompt)

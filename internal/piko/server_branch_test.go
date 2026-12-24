@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -89,7 +90,7 @@ func TestBranchAtDisplayedMessage(t *testing.T) {
 	store := newCheckpointStore(id, workspace)
 	for _, i := range []int{0, 6} {
 		markMessageId(&messages[i])
-		if err := store.begin(contentText(messages[i].Content), "", i, messageId(messages[i]), nil, i); err != nil {
+		if err := store.begin(chatcontent.Text(messages[i].Content), "", i, messageId(messages[i]), nil, i); err != nil {
 			t.Fatal(err)
 		}
 		if i == 0 {
@@ -264,7 +265,7 @@ func TestBranchCompactedHistory(t *testing.T) {
 		}
 		var provider []string
 		for _, m := range msgs {
-			provider = append(provider, contentText(m.Content))
+			provider = append(provider, chatcontent.Text(m.Content))
 		}
 		if !reflect.DeepEqual(provider, tc.provider) {
 			t.Fatalf("at %d: provider = %v", tc.index, provider)

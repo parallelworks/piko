@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/stretchr/testify/require"
 )
@@ -135,7 +136,7 @@ func TestSkillInvocationWithFileReferenceRestoresOnResume(t *testing.T) {
 			_, messages, activations, err := LoadSession(env.agent.sessionId)
 			require.NoError(t, err)
 			require.Len(t, activations, 1)
-			require.Contains(t, contentText(messages[0].Content), "referenced notes")
+			require.Contains(t, chatcontent.Text(messages[0].Content), "referenced notes")
 			require.True(t, messageHasSkillActivation(messages[0], activations[0]))
 			restored := NewSkillRuntime(env.ws, env.agent.sessionId, nil)
 			restored.RestoreActive(activations, env.agent.skillsSnapshot(), messages)
@@ -167,7 +168,7 @@ func TestPromptExpansionRunsBeforeSubmit(t *testing.T) {
 			require.Contains(t, expansion["prompt"], "inspect current branch")
 			require.Equal(t, "UserPromptSubmit", submit["hook_event_name"])
 			require.Equal(t, "rewritten directive", submit["prompt"])
-			require.Contains(t, contentText(env.agent.snapshotMessages()[0].Content), "expansion context")
+			require.Contains(t, chatcontent.Text(env.agent.snapshotMessages()[0].Content), "expansion context")
 		})
 	}
 }
@@ -184,8 +185,8 @@ func TestPromptHookRewriteDropsSkillAuthorityAndExpandsReferences(t *testing.T) 
 			require.True(t, env.agent.engine.Decide("Bash", json.RawMessage(`{"command":"git status"}`)).NeedsConfirm)
 			messages := env.agent.snapshotMessages()
 			require.NotEmpty(t, messages)
-			require.Contains(t, contentText(messages[0].Content), "reference content")
-			require.Contains(t, contentText(messages[0].Content), "rewrite context")
+			require.Contains(t, chatcontent.Text(messages[0].Content), "reference content")
+			require.Contains(t, chatcontent.Text(messages[0].Content), "rewrite context")
 			require.Empty(t, skillActivationMessageMarker(messages[0]))
 			if backend == "claude" {
 				wire, err := os.ReadFile(input)
@@ -210,7 +211,7 @@ func TestSkillAcceptancePreservesInjectedContext(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, activations, 1)
 			require.True(t, messageHasSkillActivation(messages[0], activations[0]))
-			require.Contains(t, contentText(messages[0].Content), "session-hook-context")
+			require.Contains(t, chatcontent.Text(messages[0].Content), "session-hook-context")
 			restored := NewSkillRuntime(env.ws, env.agent.sessionId, nil)
 			restored.RestoreActive(activations, env.agent.skillsSnapshot(), messages)
 			require.True(t, restored.IsActive(skill.Name))

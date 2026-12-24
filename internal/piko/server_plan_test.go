@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/internal/tui"
@@ -17,7 +18,7 @@ import (
 func planRecords(ls *liveSession, invocation string) int {
 	n := 0
 	for _, m := range ls.agent.Messages() {
-		if m.Role == "user" && strings.Contains(contentText(m.Content), "<command-input>"+invocation+"</command-input>") {
+		if m.Role == "user" && strings.Contains(chatcontent.Text(m.Content), "<command-input>"+invocation+"</command-input>") {
 			n++
 		}
 	}

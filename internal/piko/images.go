@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/clipimage"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -178,7 +179,7 @@ func contentImagePreviews(content any) []serverapi.ImageContent {
 func contentImages(content any) []ImageAttachment {
 	var urls []string
 	switch parts := content.(type) {
-	case []contentPart:
+	case []chatcontent.Part:
 		for _, p := range parts {
 			if p.Type == "image_url" && p.ImageURL != nil {
 				urls = append(urls, p.ImageURL.URL)
@@ -217,20 +218,20 @@ func imageFromURL(url string) (ImageAttachment, bool) {
 	return ImageAttachment{Mime: strings.TrimSuffix(strings.TrimPrefix(header, "data:"), ";base64"), Data: data}, true
 }
 
-func imagePart(mime string, data []byte) contentPart {
-	return contentPart{Type: "image_url", ImageURL: &imageURLPart{URL: "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data)}}
+func imagePart(mime string, data []byte) chatcontent.Part {
+	return chatcontent.Part{Type: "image_url", ImageURL: &chatcontent.ImageURL{URL: "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data)}}
 }
 
 // withImageParts replaces each image in content with part(url), keeping a tool result a parts array.
-func withImageParts(content any, part func(url string) contentPart) any {
-	if !hasImagePart(content) {
+func withImageParts(content any, part func(url string) chatcontent.Part) any {
+	if !chatcontent.HasImage(content) {
 		return content
 	}
-	var parts []contentPart
-	forEachChatContentPart(content,
+	var parts []chatcontent.Part
+	chatcontent.EachPart(content,
 		func(text string) {
 			if text != "" {
-				parts = append(parts, contentPart{Type: "text", Text: text})
+				parts = append(parts, chatcontent.Part{Type: "text", Text: text})
 			}
 		},
 		func(url string) {
@@ -245,8 +246,8 @@ func withImageParts(content any, part func(url string) contentPart) any {
 }
 
 func withImageNotes(content any, note func(url string) string) any {
-	return withImageParts(content, func(url string) contentPart {
-		return contentPart{Type: "text", Text: note(url)}
+	return withImageParts(content, func(url string) chatcontent.Part {
+		return chatcontent.Part{Type: "text", Text: note(url)}
 	})
 }
 
@@ -261,7 +262,7 @@ func (a *Agent) withinRequestLimit(messages []parallelworks.ChatMessage, tools [
 	size := jsonBytes([]any{messages, tools})
 	var carrying []int
 	for i := range messages {
-		if hasImagePart(messages[i].Content) {
+		if chatcontent.HasImage(messages[i].Content) {
 			carrying = append(carrying, i)
 		}
 	}
@@ -284,7 +285,7 @@ func (a *Agent) withinRequestLimit(messages []parallelworks.ChatMessage, tools [
 // withImagesShrunk shrinks content's images to share room bytes with its text, or notes them when that leaves too little to read.
 func (a *Agent) withImagesShrunk(content any, room int64, shrunk map[string]string) any {
 	var images, imageBytes int64
-	forEachChatContentPart(content, func(string) {}, func(url string) {
+	chatcontent.EachPart(content, func(string) {}, func(url string) {
 		images++
 		imageBytes += int64(len(url))
 	})
@@ -297,17 +298,17 @@ func (a *Agent) withImagesShrunk(content any, room int64, shrunk map[string]stri
 	if maxBytes < minShrunkImageBytes {
 		return withImageNotes(content, a.imageNote)
 	}
-	return withImageParts(content, func(url string) contentPart {
+	return withImageParts(content, func(url string) chatcontent.Part {
 		if kept, ok := shrunk[url]; ok && int64(len(kept)) <= share {
-			return contentPart{Type: "image_url", ImageURL: &imageURLPart{URL: kept}}
+			return chatcontent.Part{Type: "image_url", ImageURL: &chatcontent.ImageURL{URL: kept}}
 		}
 		img, ok := imageFromURL(url)
 		if !ok {
-			return contentPart{Type: "text", Text: a.imageNote(url)}
+			return chatcontent.Part{Type: "text", Text: a.imageNote(url)}
 		}
 		data, err := clipimage.Fit(img.Data, maxBytes, maxModelImageDim)
 		if err != nil {
-			return contentPart{Type: "text", Text: a.imageNote(url)}
+			return chatcontent.Part{Type: "text", Text: a.imageNote(url)}
 		}
 		part := imagePart(http.DetectContentType(data), data)
 		shrunk[url] = part.ImageURL.URL

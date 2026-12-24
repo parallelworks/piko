@@ -21,6 +21,7 @@ import (
 
 	"github.com/parallelworks/piko/host"
 	"github.com/parallelworks/piko/host/hosttest"
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
@@ -334,7 +335,7 @@ func TestNativeClaudeAgentPromptLifecycle(t *testing.T) {
 	require.Len(t, activations, 1)
 	require.True(t, messageHasSkillActivation(messages[0], activations[0]))
 	require.Len(t, messages, 4)
-	require.Equal(t, "answer 2", contentText(messages[3].Content))
+	require.Equal(t, "answer 2", chatcontent.Text(messages[3].Content))
 }
 
 func TestNativeClaudeAgentSteering(t *testing.T) {

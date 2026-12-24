@@ -21,6 +21,7 @@ import (
 	"github.com/parallelworks/piko/host"
 	"github.com/parallelworks/piko/internal/backend"
 	"github.com/parallelworks/piko/internal/bridgetool"
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/problems"
@@ -224,7 +225,7 @@ func (a *Agent) externalSystemPrompt(ctx context.Context) string {
 		a.messagesMu.Lock()
 		a.wakeLocked()
 		if len(a.messages) > 0 && a.messages[0].Role == "system" {
-			systemPrompt = contentText(a.messages[0].Content)
+			systemPrompt = chatcontent.Text(a.messages[0].Content)
 		}
 		a.messagesMu.Unlock()
 		if systemPrompt == "" {

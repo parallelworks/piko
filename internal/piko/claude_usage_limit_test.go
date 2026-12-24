@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
@@ -110,7 +111,7 @@ func TestClaudeUsageLimitUsesTheQueuedAccount(t *testing.T) {
 					}
 					prompts := 0
 					for _, message := range a.snapshotMessages() {
-						if message.Role == "user" && strings.Contains(contentText(message.Content), "keep working marker") {
+						if message.Role == "user" && strings.Contains(chatcontent.Text(message.Content), "keep working marker") {
 							prompts++
 						}
 					}
@@ -235,7 +236,7 @@ func TestClaudeTurnWaitsOutAUsageLimit(t *testing.T) {
 			require.Len(t, strings.Split(strings.TrimSpace(string(data)), "\n"), 2, "the turn did not continue after the window reset")
 			prompts := 0
 			for _, message := range a.snapshotMessages() {
-				if message.Role == "user" && strings.Contains(contentText(message.Content), "keep working") {
+				if message.Role == "user" && strings.Contains(chatcontent.Text(message.Content), "keep working") {
 					prompts++
 				}
 			}
@@ -392,7 +393,7 @@ func TestClaudeHandedOverTurnReviewsItsCallsWithoutItsLimitWait(t *testing.T) {
 	var results []string
 	for _, message := range a.snapshotMessages() {
 		if message.Role == "tool" {
-			results = append(results, contentText(message.Content))
+			results = append(results, chatcontent.Text(message.Content))
 		}
 	}
 	require.Len(t, results, 1)
@@ -403,7 +404,7 @@ func TestClaudeHandedOverTurnReviewsItsCallsWithoutItsLimitWait(t *testing.T) {
 func promptCountIn(messages []parallelworks.ChatMessage, prompt string) int {
 	count := 0
 	for _, message := range messages {
-		if message.Role == "user" && strings.Contains(contentText(message.Content), prompt) {
+		if message.Role == "user" && strings.Contains(chatcontent.Text(message.Content), prompt) {
 			count++
 		}
 	}

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testwait"
@@ -306,7 +307,7 @@ func TestWorkflowBackgroundTaskCompletionWakesDetachedSessionOnce(t *testing.T) 
 			require.EqualValues(t, 4, parents.Load())
 			var reports int
 			for _, message := range ls.agent.snapshotMessages() {
-				if message.Role == "user" && strings.HasPrefix(contentText(message.Content), "[Background subagent ") {
+				if message.Role == "user" && strings.HasPrefix(chatcontent.Text(message.Content), "[Background subagent ") {
 					reports++
 				}
 			}
@@ -386,7 +387,7 @@ func TestWorkflowBackgroundTaskMessagesAndParentDirection(t *testing.T) {
 			require.EqualValues(t, 3, children.Load())
 			var interim, completed int
 			for _, message := range ls.agent.snapshotMessages() {
-				text := contentText(message.Content)
+				text := chatcontent.Text(message.Content)
 				if message.Role == "user" && strings.HasPrefix(text, "[Message from subagent ") {
 					interim++
 				}

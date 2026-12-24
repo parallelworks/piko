@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/clipimage"
 
 	"github.com/parallelworks/piko/appdirs"
@@ -1807,26 +1808,8 @@ func (a *Agent) retryDowngrades(ctx context.Context, failed StreamResult, outgoi
 
 func messagesHaveImages(msgs []parallelworks.ChatMessage) bool {
 	for i := range msgs {
-		if hasImagePart(msgs[i].Content) {
+		if chatcontent.HasImage(msgs[i].Content) {
 			return true
-		}
-	}
-	return false
-}
-
-func hasImagePart(c any) bool {
-	switch v := c.(type) {
-	case []contentPart:
-		for _, p := range v {
-			if p.Type == "image_url" {
-				return true
-			}
-		}
-	case []any:
-		for _, part := range v {
-			if pm, ok := part.(map[string]any); ok && pm["type"] == "image_url" {
-				return true
-			}
 		}
 	}
 	return false
@@ -2530,7 +2513,7 @@ const emptyTurnNudge = `[Your previous message was empty and made no tool calls,
 func withLimitSummaryInstruction(messages []parallelworks.ChatMessage) []parallelworks.ChatMessage {
 	for i := range messages {
 		if messages[i].Role == "system" {
-			messages[i].Content = contentText(messages[i].Content) + "\n\n" + limitSummaryInstruction
+			messages[i].Content = chatcontent.Text(messages[i].Content) + "\n\n" + limitSummaryInstruction
 			return messages
 		}
 	}
@@ -2946,7 +2929,7 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 				a.appendMessage(assistantMsg)
 				emit.notice(fmt.Sprintf("\n*Response interrupted (%v). The partial output was kept and marked incomplete. Send a message to continue once the connection is stable.*\n", result.Err))
 				a.compactAndSave(ctx, emit)
-				return contentText(assistantMsg.Content), fmt.Errorf("stream error after partial output: %w", result.Err)
+				return chatcontent.Text(assistantMsg.Content), fmt.Errorf("stream error after partial output: %w", result.Err)
 			}
 			namedLimit, tooLarge := requestTooLarge(result.Err)
 			if tooLarge && ctx.Err() == nil && !streamResultHasOutput(result) && tooLargeRetries < maxTooLargeRetries && messagesHaveImages(outgoing) {
@@ -3172,10 +3155,10 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 
 		if len(result.ToolCalls) == 0 || finalizing {
 			if a.stopAtTokenBudget(work, emit) != "" {
-				return contentText(assistantMsg.Content), ctx.Err()
+				return chatcontent.Text(assistantMsg.Content), ctx.Err()
 			}
 			if !finalizing && !emptyNudgeSent && a.iterations > 1 && len(toolDefs) > 0 &&
-				len(assistantMsg.ResponsesOutput) == 0 && strings.TrimSpace(contentText(assistantMsg.Content)) == "" {
+				len(assistantMsg.ResponsesOutput) == 0 && strings.TrimSpace(chatcontent.Text(assistantMsg.Content)) == "" {
 				emptyNudgeSent = true
 				a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: emptyTurnNudge})
 				continue
@@ -3193,7 +3176,7 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 				}
 			}
 			a.compactAndSave(ctx, emit)
-			return contentText(assistantMsg.Content), nil
+			return chatcontent.Text(assistantMsg.Content), nil
 		}
 
 		endReason, end, pendingTokens := a.dispatchBatch(ctx, result.ToolCalls, emit, calls)
@@ -6062,7 +6045,7 @@ func (a *Agent) persistUserMessage(msg parallelworks.ChatMessage) {
 // messageAuthor attributes a user-role message to the authenticated person
 // unless the harness or the main session's model wrote it.
 func (a *Agent) messageAuthor(msg parallelworks.ChatMessage) string {
-	if msg.Role != "user" || isSyntheticUserMessage(contentText(msg.Content)) {
+	if msg.Role != "user" || isSyntheticUserMessage(chatcontent.Text(msg.Content)) {
 		return ""
 	}
 	return a.Username()
@@ -6758,13 +6741,13 @@ func appendMessageHistory(items []serverapi.HistoryItem, msg parallelworks.ChatM
 func messageHistory(msg parallelworks.ChatMessage, decisions map[string]serverapi.ToolDecision, toolNames map[string]string) []serverapi.HistoryItem {
 	switch kind := messageDisplayKind(msg); kind {
 	case "error":
-		return []serverapi.HistoryItem{{Kind: "error", Text: contentText(msg.Content), TurnId: messageTerminalTurnId(msg)}}
+		return []serverapi.HistoryItem{{Kind: "error", Text: chatcontent.Text(msg.Content), TurnId: messageTerminalTurnId(msg)}}
 	case "notice", "warning":
-		return []serverapi.HistoryItem{{Kind: kind, Text: contentText(msg.Content)}}
+		return []serverapi.HistoryItem{{Kind: kind, Text: chatcontent.Text(msg.Content)}}
 	}
 	switch msg.Role {
 	case "user":
-		raw := contentText(displayMessage(msg).Content)
+		raw := chatcontent.Text(displayMessage(msg).Content)
 		if isCompactSummaryMessage(msg) || strings.TrimSpace(raw) == emptyTurnNudge || isInjectedContext(raw) {
 			// The loop's own messages and added context, which a live watcher never sees either.
 			return nil
@@ -6797,7 +6780,7 @@ func messageHistory(msg parallelworks.ChatMessage, decisions map[string]serverap
 		if msg.ReasoningContent != nil && strings.TrimSpace(*msg.ReasoningContent) != "" {
 			items = append(items, serverapi.HistoryItem{Kind: "thinking", Text: *msg.ReasoningContent, DurationMs: messageReasoningMs(msg)})
 		}
-		if text := contentText(msg.Content); strings.TrimSpace(text) != "" {
+		if text := chatcontent.Text(msg.Content); strings.TrimSpace(text) != "" {
 			items = append(items, serverapi.HistoryItem{Kind: "assistant", Text: text, TurnId: messageTerminalTurnId(msg)})
 		}
 		for _, tc := range msg.ToolCalls {
@@ -6809,7 +6792,7 @@ func messageHistory(msg parallelworks.ChatMessage, decisions map[string]serverap
 		}
 		return items
 	case "tool":
-		text := contentText(msg.Content)
+		text := chatcontent.Text(msg.Content)
 		item := serverapi.HistoryItem{Kind: "tool_result", Images: contentImagePreviews(msg.Content)}
 		if msg.ToolCallID != nil {
 			text = shownToolResult(toolNames[*msg.ToolCallID], text)
@@ -6872,7 +6855,7 @@ func isInjectedContext(text string) bool {
 // them onto the prompt, so every part is cut rather than dropped whole.
 func userVisibleText(msg parallelworks.ChatMessage) string {
 	var b strings.Builder
-	for _, p := range textParts(displayMessage(msg).Content) {
+	for _, p := range chatcontent.TextParts(displayMessage(msg).Content) {
 		b.WriteString(cutTrailingInjectedBlocks(p))
 	}
 	return strings.TrimSpace(b.String())
@@ -7291,12 +7274,6 @@ func (a *Agent) syncHeader() error {
 	return a.saveHeaderPreservingUpdatedAtLocked()
 }
 
-// contentText extracts the concatenated text parts of a message Content, which
-// may be a plain string, []contentPart, or the []any shape after JSONL reload.
-func contentText(c any) string {
-	return strings.Join(textParts(c), "")
-}
-
 // setMessageProperty copies the properties before it writes: a snapshot of the conversation shares the map.
 func setMessageProperty(m *parallelworks.ChatMessage, key string, value any) {
 	properties := maps.Clone(m.AdditionalProperties)
@@ -7305,36 +7282,6 @@ func setMessageProperty(m *parallelworks.ChatMessage, key string, value any) {
 	}
 	properties[key] = value
 	m.AdditionalProperties = properties
-}
-
-// textParts returns a message Content's text segments, one per part, in either
-// content shape.
-func textParts(c any) []string {
-	switch v := c.(type) {
-	case string:
-		return []string{v}
-	case []contentPart:
-		var out []string
-		for _, p := range v {
-			if p.Type == "text" {
-				out = append(out, p.Text)
-			}
-		}
-		return out
-	case []any:
-		var out []string
-		for _, part := range v {
-			pm, ok := part.(map[string]any)
-			if !ok || pm["type"] != "text" {
-				continue
-			}
-			if s, ok := pm["text"].(string); ok {
-				out = append(out, s)
-			}
-		}
-		return out
-	}
-	return nil
 }
 
 const maxRefImageReadBytes = serverapi.MaxOriginalImageBytes // refuse to slurp an absurd file for an @image ref
@@ -7486,11 +7433,11 @@ func multimodalContent(text string, images []ImageAttachment, injected ...string
 	if len(images) == 0 && len(injected) == 0 {
 		return text
 	}
-	parts := []contentPart{{Type: "text", Text: text}}
+	parts := []chatcontent.Part{{Type: "text", Text: text}}
 	for _, s := range injected {
 		// Blank line ahead of each block, so a provider that flattens the parts
 		// back into one string sees exactly what a concatenated prompt sent.
-		parts = append(parts, contentPart{Type: "text", Text: "\n\n" + s})
+		parts = append(parts, chatcontent.Part{Type: "text", Text: "\n\n" + s})
 	}
 	for _, img := range images {
 		parts = append(parts, imagePart(img.Mime, img.Data))

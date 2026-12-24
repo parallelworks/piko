@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -263,7 +264,7 @@ func TestTurnLineStaysOnTheReplyWhenARecordArrivesAtTheTurnsEnd(t *testing.T) {
 		var marked []string
 		for _, msg := range conversation {
 			if messageTurnEnd(msg) != nil {
-				marked = append(marked, msg.Role+":"+contentText(msg.Content))
+				marked = append(marked, msg.Role+":"+chatcontent.Text(msg.Content))
 			}
 		}
 		if !slices.Equal(marked, []string{"assistant:on it"}) {

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/textutil"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
@@ -369,7 +370,7 @@ func estimateMessagesTokens(messages []parallelworks.ChatMessage) int64 {
 				}
 			}
 		}
-		total += estimateTextTokens(contentText(msg.Content))
+		total += estimateTextTokens(chatcontent.Text(msg.Content))
 		if msg.ReasoningContent != nil {
 			total += estimateTextTokens(*msg.ReasoningContent)
 		}
@@ -403,12 +404,12 @@ func latestUserTurnStart(messages []parallelworks.ChatMessage) int {
 }
 
 func isUserPrompt(m parallelworks.ChatMessage) bool {
-	return m.Role == "user" && !strings.HasPrefix(strings.TrimSpace(contentText(m.Content)), "<system-reminder>")
+	return m.Role == "user" && !strings.HasPrefix(strings.TrimSpace(chatcontent.Text(m.Content)), "<system-reminder>")
 }
 
 func countImageParts(content any) int64 {
 	var count int64
-	forEachChatContentPart(content, func(string) {}, func(string) { count++ })
+	chatcontent.EachPart(content, func(string) {}, func(string) { count++ })
 	return count
 }
 
@@ -424,7 +425,7 @@ func skillSafeSummaryMessages(messages []parallelworks.ChatMessage, records []Se
 			}
 			continue
 		}
-		content := contentText(message.Content)
+		content := chatcontent.Text(message.Content)
 		messageRecords := append(slices.Clone(records), skillActivationMessageRecords(*message)...)
 		for _, rec := range messageRecords {
 			if rec.Marker == "" || rec.Prompt == "" {
@@ -625,7 +626,7 @@ func prunedToolOutput(text string, edgeBytes int) string {
 // it carries nothing worth summarizing.
 func summaryMessageText(msg parallelworks.ChatMessage) string {
 	var content strings.Builder
-	content.WriteString(contentText(msg.Content))
+	content.WriteString(chatcontent.Text(msg.Content))
 	for _, call := range msg.ToolCalls {
 		if content.Len() > 0 {
 			content.WriteByte('\n')

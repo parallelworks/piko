@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/agentdef"
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -103,7 +104,7 @@ func TestDispatchParallelTaskCalls(t *testing.T) {
 		if msg.ToolCallID == nil || *msg.ToolCallID != want.id {
 			t.Errorf("message %d tool_call_id = %v, want %s", i, msg.ToolCallID, want.id)
 		}
-		if text := contentText(msg.Content); !strings.HasPrefix(text, want.text) {
+		if text := chatcontent.Text(msg.Content); !strings.HasPrefix(text, want.text) {
 			t.Errorf("message %d content = %q, want prefix %q", i, text, want.text)
 		}
 	}
@@ -138,8 +139,8 @@ func TestDispatchSequentialNonTask(t *testing.T) {
 	if len(a.messages) != 1 || a.messages[0].ToolCallID == nil || *a.messages[0].ToolCallID != "call_e" {
 		t.Fatalf("expected one tool message for call_e, got %+v", a.messages)
 	}
-	if contentText(a.messages[0].Content) != "echoed" {
-		t.Errorf("content = %q, want echoed", contentText(a.messages[0].Content))
+	if chatcontent.Text(a.messages[0].Content) != "echoed" {
+		t.Errorf("content = %q, want echoed", chatcontent.Text(a.messages[0].Content))
 	}
 }
 
@@ -324,7 +325,7 @@ func TestDispatchTaskPanicRecovered(t *testing.T) {
 	if len(a.messages) != 1 {
 		t.Fatalf("appended %d messages, want 1", len(a.messages))
 	}
-	if text := contentText(a.messages[0].Content); !strings.Contains(text, "panicked") {
+	if text := chatcontent.Text(a.messages[0].Content); !strings.Contains(text, "panicked") {
 		t.Errorf("tool result = %q, want a recovered-panic error", text)
 	}
 }
@@ -462,7 +463,7 @@ func TestBackgroundResultQueueDeliversOnce(t *testing.T) {
 	if len(a.messages) != 1 {
 		t.Fatalf("delivered %d messages, want 1 (stale-epoch outcome dropped)", len(a.messages))
 	}
-	text := contentText(a.messages[0].Content)
+	text := chatcontent.Text(a.messages[0].Content)
 	if !strings.Contains(text, "task-1") || !strings.Contains(text, "found 3 issues") {
 		t.Errorf("delivery = %q, want id and content", text)
 	}

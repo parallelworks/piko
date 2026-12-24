@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
@@ -111,7 +112,7 @@ func TestBareRejectionStopsTheTurn(t *testing.T) {
 			var results []string
 			for _, m := range agent.messages {
 				if m.Role == "tool" {
-					results = append(results, contentText(m.Content))
+					results = append(results, chatcontent.Text(m.Content))
 				}
 			}
 			if len(results) != 2 || results[0] != want || results[1] != want {
@@ -289,7 +290,7 @@ func TestUnattendedDenialKeepsTheTurnGoing(t *testing.T) {
 	var results []string
 	for _, m := range agent.messages {
 		if m.Role == "tool" {
-			results = append(results, contentText(m.Content))
+			results = append(results, chatcontent.Text(m.Content))
 		}
 	}
 	want := []string{serverapi.UnattendedToolUse("rm -rf build (recursive or forced deletion with rm)"), serverapi.UnattendedToolUse("rm -rf dist (recursive or forced deletion with rm)")}

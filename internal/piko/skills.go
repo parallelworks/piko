@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/builtinskills"
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/permissions"
@@ -1213,7 +1214,7 @@ func skillActivationMessageRecords(message ChatMessageAlias) []SessionSkillActiv
 }
 
 func messageHasSkillActivation(message ChatMessageAlias, rec SessionSkillActivation) bool {
-	content := contentText(message.Content)
+	content := chatcontent.Text(message.Content)
 	if message.Role == "tool" {
 		return content == skillActivationEnvelope(rec)
 	}
@@ -1287,7 +1288,7 @@ func sanitizeInactiveSkillMessages(messages []ChatMessageAlias, records []Sessio
 	cleaned := slices.Clone(messages)
 	for i := range cleaned {
 		message := &cleaned[i]
-		content := contentText(message.Content)
+		content := chatcontent.Text(message.Content)
 		replaced := false
 		embedded := skillActivationMessageRecords(*message)
 		keptEmbedded := embedded[:0]

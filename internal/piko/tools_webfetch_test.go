@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -459,7 +460,7 @@ func TestDetachedWebFetchShowsWithoutTheFence(t *testing.T) {
 	agent.queueSubagentOutcome(subagentOutcome{id: "call_1", description: "WebFetch", content: fenced, detached: true}, agent.currentSubagentEpoch())
 	agent.deliverPendingSubagentResults()
 
-	if sent := contentText(agent.Messages()[0].Content); !strings.Contains(sent, "<"+untrustedContentTag+` id="`) {
+	if sent := chatcontent.Text(agent.Messages()[0].Content); !strings.Contains(sent, "<"+untrustedContentTag+` id="`) {
 		t.Fatalf("the model got the detached fetch without its fence: %q", sent)
 	}
 	items := agent.ConversationHistory()

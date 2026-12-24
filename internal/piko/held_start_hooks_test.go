@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
@@ -176,7 +177,7 @@ const heldStartConfig = `{"SessionStart":[{"matcher":"startup","hooks":[{"comman
 func promptsHolding(agent *Agent, text string) []string {
 	var found []string
 	for _, m := range agent.snapshotMessages() {
-		if content := contentText(m.Content); m.Role == "user" && strings.Contains(content, text) {
+		if content := chatcontent.Text(m.Content); m.Role == "user" && strings.Contains(content, text) {
 			found = append(found, content)
 		}
 	}

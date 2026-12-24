@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/internal/tui"
@@ -161,7 +162,7 @@ func TestStoppedScheduledPromptStaysWithItsStop(t *testing.T) {
 	require.NoError(t, err)
 	requireKept(t, messagesToHistory(mergeDisplayHistory(messages, session.displayHistory, 0), nil))
 	assert.False(t, slices.ContainsFunc(ls.agent.Messages(), func(m parallelworks.ChatMessage) bool {
-		text := contentText(m.Content)
+		text := chatcontent.Text(m.Content)
 		return strings.Contains(text, "check the open PRs") || strings.Contains(text, serverapi.InterruptedMarker)
 	}), "the model never read the prompt, so its conversation holds neither it nor the stop")
 }
@@ -248,7 +249,7 @@ func TestScheduledSlashPromptReadsAsTheScheduleSentIt(t *testing.T) {
 			awaitTurnsSettled(t, ls)
 			require.NotContains(t, slices.Collect(func(yield func(string) bool) {
 				for _, m := range ls.agent.Messages() {
-					if m.Role == "user" && !yield(contentText(m.Content)) {
+					if m.Role == "user" && !yield(chatcontent.Text(m.Content)) {
 						return
 					}
 				}

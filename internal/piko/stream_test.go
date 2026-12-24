@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/stretchr/testify/require"
 )
@@ -158,9 +159,9 @@ func TestToAgentChatMessagesEmptyContentOmitted(t *testing.T) {
 }
 
 func TestToAgentChatMessagesMultimodalContent(t *testing.T) {
-	content := []contentPart{
+	content := []chatcontent.Part{
 		{Type: "text", Text: "what is this? [Image #1]"},
-		{Type: "image_url", ImageURL: &imageURLPart{URL: "data:image/png;base64,aGk="}},
+		{Type: "image_url", ImageURL: &chatcontent.ImageURL{URL: "data:image/png;base64,aGk="}},
 	}
 	got := marshalMessages(t, []parallelworks.ChatMessage{{Role: "user", Content: content}})
 	want := `[{"role":"user","content":[{"type":"text","text":"what is this? [Image #1]"},{"type":"image_url","image_url":{"url":"data:image/png;base64,aGk="}}]}]`
@@ -187,33 +188,6 @@ func TestToAgentChatMessagesUnknownContentDropped(t *testing.T) {
 	want := `[{"role":"user"}]`
 	if got != want {
 		t.Fatalf("got %s, want %s", got, want)
-	}
-}
-
-func TestContentText(t *testing.T) {
-	cases := []struct {
-		name    string
-		content any
-		want    string
-	}{
-		{"string", "plain", "plain"},
-		{"parts", []contentPart{
-			{Type: "text", Text: "a"},
-			{Type: "image_url", ImageURL: &imageURLPart{URL: "data:image/png;base64,x"}},
-			{Type: "text", Text: "b"},
-		}, "ab"},
-		{"reloaded", []any{
-			map[string]any{"type": "text", "text": "hello"},
-			map[string]any{"type": "image_url", "image_url": map[string]any{"url": "u"}},
-		}, "hello"},
-		{"nil", nil, ""},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := contentText(tc.content); got != tc.want {
-				t.Fatalf("got %q, want %q", got, tc.want)
-			}
-		})
 	}
 }
 

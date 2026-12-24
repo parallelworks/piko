@@ -12,6 +12,7 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/textutil"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
@@ -117,7 +118,7 @@ const antigravityMissedImages = 20
 func antigravityMissed(messages []parallelworks.ChatMessage, images bool) []acp.ContentBlock {
 	older := -antigravityMissedImages
 	for _, message := range messages {
-		forEachChatContentPart(message.Content, func(string) {}, func(string) { older++ })
+		chatcontent.EachPart(message.Content, func(string) {}, func(string) { older++ })
 	}
 	var attached []acp.ContentBlock
 	seen := 0
@@ -133,12 +134,12 @@ func antigravityMissed(messages []parallelworks.ChatMessage, images bool) []acp.
 	}
 	// missedText is content's text, capped, with a note where each image was, which the cap leaves in: without it an image shown after the conversation would belong to no message.
 	missedText := func(content any) string {
-		if !hasImagePart(content) {
-			return capMissed(contentText(content))
+		if !chatcontent.HasImage(content) {
+			return capMissed(chatcontent.Text(content))
 		}
 		var text strings.Builder
 		room, left := antigravityMissedLimit, 0
-		forEachChatContentPart(content, func(part string) {
+		chatcontent.EachPart(content, func(part string) {
 			kept := textutil.TruncateBytes(part, room)
 			room -= len(kept)
 			left += len(part) - len(kept)

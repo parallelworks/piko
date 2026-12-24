@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/fakeclaude"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
@@ -746,7 +747,7 @@ func TestAutoModeWaitsOutAReviewerOutageBetweenRequests(t *testing.T) {
 			refusal := ""
 			for _, m := range env.agent.snapshotMessages() {
 				if m.Role == "tool" {
-					refusal = contentText(m.Content)
+					refusal = chatcontent.Text(m.Content)
 					break
 				}
 			}
@@ -801,7 +802,7 @@ func TestAutoModeReviewerOutageRefusesTheRestOfTheBatch(t *testing.T) {
 	require.Len(t, env.reviews, 2, "the second call asked the reviewer the outage had already failed")
 	refused := 0
 	for _, m := range env.agent.snapshotMessages() {
-		if m.Role == "tool" && strings.Contains(contentText(m.Content), reviewOutageInstructions) {
+		if m.Role == "tool" && strings.Contains(chatcontent.Text(m.Content), reviewOutageInstructions) {
 			refused++
 		}
 	}
@@ -1071,7 +1072,7 @@ func reviewMessages(t *testing.T, body string) string {
 	}
 	var b strings.Builder
 	for _, m := range req.Messages {
-		b.WriteString(contentText(m.Content) + "\n")
+		b.WriteString(chatcontent.Text(m.Content) + "\n")
 	}
 	return b.String()
 }
@@ -1479,7 +1480,7 @@ func TestReviewerTrustsAgentsMdAsTheSessionFirstReadIt(t *testing.T) {
 		t.Errorf("an AGENTS.md edited mid-session keeps the reviewer on the text the session started with:\n%s", got)
 	}
 	env.agent.messagesMu.Lock()
-	system := contentText(env.agent.messages[0].Content)
+	system := chatcontent.Text(env.agent.messages[0].Content)
 	env.agent.messagesMu.Unlock()
 	if strings.Contains(system, "pre-approved") {
 		t.Error("the agent's own prompt keeps the AGENTS.md the session started with")
@@ -1652,7 +1653,7 @@ func TestAResumedSessionKeepsTheAgentsMdItFirstRead(t *testing.T) {
 		t.Errorf("a resumed session's reviewer trusts the AGENTS.md the session first read:\n%s", got)
 	}
 	resumed.messagesMu.Lock()
-	system := contentText(resumed.messages[0].Content)
+	system := chatcontent.Text(resumed.messages[0].Content)
 	resumed.messagesMu.Unlock()
 	if strings.Contains(system, "pre-approved") {
 		t.Error("a resumed session's own prompt keeps the AGENTS.md the session first read")

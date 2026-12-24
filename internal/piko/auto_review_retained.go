@@ -10,6 +10,7 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
@@ -198,7 +199,7 @@ func userWords(m parallelworks.ChatMessage) string {
 	if invocation := skillInvocationMessageText(m); invocation != "" {
 		return invocation
 	}
-	if skillActivationMessageMarker(m) != "" || isSyntheticUserMessage(contentText(m.Content)) {
+	if skillActivationMessageMarker(m) != "" || isSyntheticUserMessage(chatcontent.Text(m.Content)) {
 		return ""
 	}
 	return userVisibleText(m)

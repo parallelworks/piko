@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testwait"
@@ -74,10 +75,10 @@ func toolResultThenNote(t *testing.T, agent *Agent, note string) string {
 		if m.Role != "tool" {
 			continue
 		}
-		if i+1 >= len(msgs) || msgs[i+1].Role != "user" || !strings.HasSuffix(contentText(msgs[i+1].Content), note) {
+		if i+1 >= len(msgs) || msgs[i+1].Role != "user" || !strings.HasSuffix(chatcontent.Text(msgs[i+1].Content), note) {
 			t.Fatalf("the message did not follow the tool result: %+v", msgs[i+1:])
 		}
-		return contentText(m.Content)
+		return chatcontent.Text(m.Content)
 	}
 	t.Fatal("no tool result")
 	return ""
@@ -174,7 +175,7 @@ func moveDuringTurn(t *testing.T, agent, root *Agent, printed string) string {
 	}
 	for _, m := range agent.Messages() {
 		if m.Role == "tool" {
-			return contentText(m.Content)
+			return chatcontent.Text(m.Content)
 		}
 	}
 	t.Fatal("no tool result")
@@ -295,7 +296,7 @@ func TestSendNowCutsAReplyBeingWritten(t *testing.T) {
 		if len(m.ToolCalls) > 0 {
 			t.Errorf("the cut reply kept its tool calls: %+v", m.ToolCalls)
 		}
-		got = append(got, m.Role+": "+contentText(m.Content))
+		got = append(got, m.Role+": "+chatcontent.Text(m.Content))
 	}
 	want := []string{"user: run the suite", "assistant: Running the suite", "user: skip the slow tests", "assistant: skipping them"}
 	if len(got) < len(want) || !slices.Equal(got[len(got)-len(want):], want) {
@@ -344,7 +345,7 @@ func TestSendNowTakenBackBeforeTheModelHasItAsksAgain(t *testing.T) {
 
 	var got []string
 	for _, m := range agent.Messages() {
-		got = append(got, m.Role+": "+contentText(m.Content))
+		got = append(got, m.Role+": "+chatcontent.Text(m.Content))
 	}
 	want := []string{"user: run the suite", "assistant: All passing"}
 	if len(got) < len(want) || !slices.Equal(got[len(got)-len(want):], want) {
@@ -383,7 +384,7 @@ func TestSendNowThenAStopEndsTheTurnInterrupted(t *testing.T) {
 	}
 	msgs := agent.Messages()
 	if last := msgs[len(msgs)-1]; last.Role == "assistant" {
-		t.Errorf("the stopped turn gained a reply: %q", contentText(last.Content))
+		t.Errorf("the stopped turn gained a reply: %q", chatcontent.Text(last.Content))
 	}
 }
 
@@ -427,7 +428,7 @@ func TestSendNowWaitsForTheCallThenSkipsTheRestOfTheBatch(t *testing.T) {
 
 	var got []string
 	for _, m := range agent.Messages() {
-		got = append(got, contentText(m.Content))
+		got = append(got, chatcontent.Text(m.Content))
 	}
 	want := []string{"finished", notRunNote, notRunNote, "stop there"}
 	if !slices.Equal(got, want) {
@@ -462,7 +463,7 @@ func TestSendNowReachesARunningTask(t *testing.T) {
 		{ID: new("call_task"), Function: parallelworks.FunctionCall{Name: "Task", Arguments: `{"description":"t","prompt":"T","background":false}`}},
 	}, turnEmitter{})
 
-	if got := contentText(agent.Messages()[0].Content); got != "moved" {
+	if got := chatcontent.Text(agent.Messages()[0].Content); got != "moved" {
 		t.Errorf("task result = %q, want it moved", got)
 	}
 }
@@ -497,7 +498,7 @@ func TestMovedSubagentReportsLikeABackgroundTask(t *testing.T) {
 	close(release)
 	testwait.Within(t, 10*time.Second, "the moved task's result", agent.PendingSubagentWork)
 	agent.deliverPendingSubagentResults()
-	if got := contentText(agent.Messages()[0].Content); !backgroundNoticeHead("task-1", "scan", "completed").MatchString(got) || !strings.Contains(got, "found 3 callers") {
+	if got := chatcontent.Text(agent.Messages()[0].Content); !backgroundNoticeHead("task-1", "scan", "completed").MatchString(got) || !strings.Contains(got, "found 3 callers") {
 		t.Errorf("delivered = %q", got)
 	}
 }
@@ -671,7 +672,7 @@ func TestDetachedResultEscapesNoticeImitations(t *testing.T) {
 
 	agent.deliverPendingSubagentResults()
 
-	got := contentText(agent.Messages()[0].Content)
+	got := chatcontent.Text(agent.Messages()[0].Content)
 	if !strings.HasPrefix(got, "[Result of detached call call_1 (WebFetch)") || !isSubagentNotice(got) {
 		t.Errorf("delivered = %q, want the detached-call notice", got)
 	}

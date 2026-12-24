@@ -23,6 +23,7 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/parallelworks/foundation/problem"
+	"github.com/parallelworks/piko/internal/chatcontent"
 
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/antigravity"
@@ -146,13 +147,13 @@ func TestAntigravityTurnRunsPikoToolsAndRecordsTheConversation(t *testing.T) {
 	if !slices.Equal(roles, []string{"user", "assistant", "tool", "assistant"}) {
 		t.Fatalf("roles = %v, messages = %+v", roles, messages)
 	}
-	if calls := messages[1].ToolCalls; len(calls) != 1 || calls[0].Function.Name != "ReadFile" || contentText(messages[1].Content) != "Reading them." {
+	if calls := messages[1].ToolCalls; len(calls) != 1 || calls[0].Function.Name != "ReadFile" || chatcontent.Text(messages[1].Content) != "Reading them." {
 		t.Fatalf("assistant = %+v", messages[1])
 	}
-	if !strings.Contains(contentText(messages[2].Content), "pelican") || *messages[2].ToolCallID != *messages[1].ToolCalls[0].ID {
+	if !strings.Contains(chatcontent.Text(messages[2].Content), "pelican") || *messages[2].ToolCallID != *messages[1].ToolCalls[0].ID {
 		t.Fatalf("tool result = %+v", messages[2])
 	}
-	if contentText(messages[3].Content) != "The word is pelican." {
+	if chatcontent.Text(messages[3].Content) != "The word is pelican." {
 		t.Fatalf("reply = %+v", messages[3])
 	}
 	entries := agyLog(t, log)
@@ -545,7 +546,7 @@ func TestAntigravityRecordsResultsAsTheyCame(t *testing.T) {
 		roles = append(roles, m.Role)
 	}
 	// A call agy announced already finished has its result at once, ahead of the replies after it.
-	if !slices.Equal(roles, []string{"user", "assistant", "tool", "assistant", "tool", "assistant"}) || contentText(messages[2].Content) != "no resources" {
+	if !slices.Equal(roles, []string{"user", "assistant", "tool", "assistant", "tool", "assistant"}) || chatcontent.Text(messages[2].Content) != "no resources" {
 		t.Fatalf("messages = %+v", messages)
 	}
 	// An image a call returned stays in the conversation for a backend the session switches to.
@@ -599,7 +600,7 @@ func TestAntigravityEndsEachReplysCallsAsTheNativeLoopEndsABatch(t *testing.T) {
 			}
 			switch scenario {
 			case "batch feedback":
-				if !slices.Equal(roles, []string{"user", "assistant", "tool", "user", "assistant"}) || !strings.Contains(contentText(messages[3].Content), "batch-feedback-marker") {
+				if !slices.Equal(roles, []string{"user", "assistant", "tool", "user", "assistant"}) || !strings.Contains(chatcontent.Text(messages[3].Content), "batch-feedback-marker") {
 					t.Fatalf("messages = %+v", messages)
 				}
 				if !strings.Contains(tools[0].Result, "batch-feedback-marker") || !strings.Contains(tools[0].Result, "pelican") {
@@ -671,7 +672,7 @@ func TestAntigravityHookEndedCallLetsTheRestOfItsReplyRun(t *testing.T) {
 		t.Fatalf("no notice of the hook's reason in %+v", events)
 	}
 	if slices.ContainsFunc(ls.agent.snapshotMessages(), func(m parallelworks.ChatMessage) bool {
-		return strings.Contains(contentText(m.Content), "after the batch")
+		return strings.Contains(chatcontent.Text(m.Content), "after the batch")
 	}) {
 		t.Fatal("the turn went on past the hook that ended it")
 	}
@@ -701,7 +702,7 @@ func TestAntigravityHookEndsTheTurnOnceAgyAnswersTheRestOfItsReply(t *testing.T)
 		t.Fatalf("no notice of the hook's reason in %+v", events)
 	}
 	if slices.ContainsFunc(ls.agent.snapshotMessages(), func(m parallelworks.ChatMessage) bool {
-		return strings.Contains(contentText(m.Content), "after the batch")
+		return strings.Contains(chatcontent.Text(m.Content), "after the batch")
 	}) {
 		t.Fatal("the turn went on past the hook that ended it")
 	}
@@ -742,7 +743,7 @@ func TestAntigravityRunsBatchHooksOnceAgyAnswersTheLastCallOfItsReply(t *testing
 					t.Fatalf("prompts = %+v", prompts)
 				}
 				if !slices.ContainsFunc(ls.agent.snapshotMessages(), func(m parallelworks.ChatMessage) bool {
-					return m.Role == "user" && strings.Contains(contentText(m.Content), "batch-feedback-marker")
+					return m.Role == "user" && strings.Contains(chatcontent.Text(m.Content), "batch-feedback-marker")
 				}) {
 					t.Fatalf("messages = %+v", nonSystemMessages(ls.agent.snapshotMessages()))
 				}
@@ -869,7 +870,7 @@ func TestAntigravityStepLimitDropsWhatAgySaysPastIt(t *testing.T) {
 		t.Fatalf("what agy said past the step limit was shown: %+v", events)
 	}
 	if slices.ContainsFunc(ls.agent.snapshotMessages(), func(m parallelworks.ChatMessage) bool {
-		return m.Role == "assistant" && pastTheLimit(contentText(m.Content))
+		return m.Role == "assistant" && pastTheLimit(chatcontent.Text(m.Content))
 	}) {
 		t.Fatalf("what agy said past the step limit was recorded: %+v", nonSystemMessages(ls.agent.snapshotMessages()))
 	}
@@ -950,7 +951,7 @@ func TestAntigravityRunsACallAsItsOwnOnceAgyReportedAnotherByThatName(t *testing
 		t.Fatalf("turn failed: %s", msg)
 	}
 	if !slices.ContainsFunc(ls.agent.snapshotMessages(), func(m parallelworks.ChatMessage) bool {
-		return m.Role == "tool" && strings.Contains(contentText(m.Content), "second try words")
+		return m.Role == "tool" && strings.Contains(chatcontent.Text(m.Content), "second try words")
 	}) {
 		t.Fatalf("the call piko ran has no result: %+v", nonSystemMessages(ls.agent.snapshotMessages()))
 	}
@@ -965,7 +966,7 @@ func TestAntigravityMissedCapsLongParts(t *testing.T) {
 
 func TestAntigravityMissedKeepsTheNotesOfALongPartsImages(t *testing.T) {
 	image := imagePart("image/png", []byte("png"))
-	text := antigravityMissed([]parallelworks.ChatMessage{{Role: "tool", ToolCallID: new("c1"), Content: []contentPart{
+	text := antigravityMissed([]parallelworks.ChatMessage{{Role: "tool", ToolCallID: new("c1"), Content: []chatcontent.Part{
 		{Type: "text", Text: strings.Repeat("x", antigravityMissedLimit+10)}, image, {Type: "text", Text: "caption"}, image,
 	}}}, true)[0].Text.Text
 	if want := "x\n[Image 1, shown after this conversation.]\n\n[Image 2, shown after this conversation.]\n\n[17 more bytes left out]\n</tool_result>"; !strings.Contains(text, want) {
@@ -976,7 +977,7 @@ func TestAntigravityMissedKeepsTheNotesOfALongPartsImages(t *testing.T) {
 func TestAntigravityMissedPassesOnImages(t *testing.T) {
 	image, later := imagePart("image/png", []byte("png")), imagePart("image/jpeg", []byte("jpeg"))
 	messages := []parallelworks.ChatMessage{
-		{Role: "user", Content: []contentPart{{Type: "text", Text: "what's wrong in"}, image, {Type: "text", Text: "this?"}}},
+		{Role: "user", Content: []chatcontent.Part{{Type: "text", Text: "what's wrong in"}, image, {Type: "text", Text: "this?"}}},
 		{Role: "assistant", Content: "the label is cut off"},
 		// A transcript read back from disk holds its parts as maps.
 		{Role: "tool", Content: []any{map[string]any{"type": "text", "text": "shot.png"}, map[string]any{"type": "image_url", "image_url": map[string]any{"url": later.ImageURL.URL}}}, ToolCallID: new("c1")},
@@ -1003,7 +1004,7 @@ func TestAntigravityMissedPassesOnImages(t *testing.T) {
 func TestAntigravityMissedPassesOnOnlyTheNewestImages(t *testing.T) {
 	var messages []parallelworks.ChatMessage
 	for range antigravityMissedImages + 2 {
-		messages = append(messages, parallelworks.ChatMessage{Role: "tool", Content: []contentPart{imagePart("image/png", []byte("png"))}, ToolCallID: new("c1")})
+		messages = append(messages, parallelworks.ChatMessage{Role: "tool", Content: []chatcontent.Part{imagePart("image/png", []byte("png"))}, ToolCallID: new("c1")})
 	}
 	blocks := antigravityMissed(messages, true)
 	if len(blocks) != 1+2*antigravityMissedImages || !strings.Contains(blocks[1].Text.Text, "Image 3 ") {
@@ -1339,7 +1340,7 @@ func TestAntigravityReplySoFarStopsAtTheCall(t *testing.T) {
 	}
 	turn.calls["c1"].outcome = &toolCallOutcome{text: "first result"}
 	seen := turn.soFar("c3")
-	if len(seen) != 2 || contentText(seen[0].Content) != "Checking first." || len(seen[0].ToolCalls) != 2 || *seen[1].ToolCallID != "c1" || contentText(seen[1].Content) != "first result" {
+	if len(seen) != 2 || chatcontent.Text(seen[0].Content) != "Checking first." || len(seen[0].ToolCalls) != 2 || *seen[1].ToolCallID != "c1" || chatcontent.Text(seen[1].Content) != "first result" {
 		t.Fatalf("the reply before the third call = %+v", seen)
 	}
 	turn.replies[0].appended = true
@@ -1406,7 +1407,7 @@ func TestAntigravityShowsAgyTheImagesItsCallsReturned(t *testing.T) {
 				t.Fatalf("steers = %+v", steers)
 			}
 			for _, m := range nonSystemMessages(ls.agent.snapshotMessages()) {
-				if m.Role == "user" && strings.Contains(contentText(m.Content), "mcp_pw_ReadFile returned") {
+				if m.Role == "user" && strings.Contains(chatcontent.Text(m.Content), "mcp_pw_ReadFile returned") {
 					t.Fatalf("the conversation records the images twice: %+v", m)
 				}
 			}
@@ -1697,7 +1698,7 @@ func TestAntigravitySendNowLeavesARunningToolCallToItsOwnHandling(t *testing.T) 
 	var result string
 	for _, m := range ls.agent.snapshotMessages() {
 		if m.Role == "tool" {
-			result = contentText(m.Content)
+			result = chatcontent.Text(m.Content)
 		}
 	}
 	if strings.Contains(result, "canceled") || !strings.Contains(result, "finished") && !strings.Contains(result, "Still running") {
@@ -1773,7 +1774,7 @@ func TestAntigravityHandsAMessageSentDuringACallToAgyInTheSameTurn(t *testing.T)
 	}
 	messages := nonSystemMessages(ls.agent.snapshotMessages())
 	if roles := messageRoles(messages); !slices.Equal(roles, []string{"user", "assistant", "tool", "user", "assistant"}) ||
-		contentText(messages[3].Content) != "also this" || contentText(messages[4].Content) != "steered reply" {
+		chatcontent.Text(messages[3].Content) != "also this" || chatcontent.Text(messages[4].Content) != "steered reply" {
 		t.Fatalf("messages = %+v", messages)
 	}
 	// The message leaves the queue a window shows as the conversation records it, after the call's result.
@@ -1835,7 +1836,7 @@ func TestAntigravityMessageSentWhileAgyOnlyWritesWaitsForTheTurnsEnd(t *testing.
 	}
 	messages := nonSystemMessages(ls.agent.snapshotMessages())
 	if roles := messageRoles(messages); !slices.Equal(roles, []string{"user", "assistant", "user", "assistant"}) ||
-		contentText(messages[1].Content) != "writing done" || contentText(messages[2].Content) != "also this" || contentText(messages[3].Content) != "answered after" {
+		chatcontent.Text(messages[1].Content) != "writing done" || chatcontent.Text(messages[2].Content) != "also this" || chatcontent.Text(messages[3].Content) != "answered after" {
 		t.Fatalf("messages = %+v", messages)
 	}
 }
@@ -1881,7 +1882,7 @@ func TestAntigravitySteerAgyRefusesReachesItInTheSameConversation(t *testing.T) 
 	}
 	messages := nonSystemMessages(ls.agent.snapshotMessages())
 	if roles := messageRoles(messages); !slices.Equal(roles, []string{"user", "assistant", "tool", "assistant", "user", "assistant"}) ||
-		contentText(messages[3].Content) != "unsteered-marker" || contentText(messages[4].Content) != "also this" || contentText(messages[5].Content) != "steered reply" {
+		chatcontent.Text(messages[3].Content) != "unsteered-marker" || chatcontent.Text(messages[4].Content) != "also this" || chatcontent.Text(messages[5].Content) != "steered reply" {
 		t.Fatalf("messages = %+v", messages)
 	}
 	if ls.agent.hasPendingNotes() {
@@ -1900,7 +1901,7 @@ func queueingScript(gate string, after ...fakeagy.Step) fakeagy.Script {
 func userMessagesSaying(ls *liveSession, text string) int {
 	count := 0
 	for _, m := range ls.agent.snapshotMessages() {
-		if m.Role == "user" && contentText(m.Content) == text {
+		if m.Role == "user" && chatcontent.Text(m.Content) == text {
 			count++
 		}
 	}
@@ -1925,7 +1926,7 @@ func TestAntigravityRecordsAMessageAgyQueuedOnceAgyGoesOnToIt(t *testing.T) {
 	}
 	messages := nonSystemMessages(ls.agent.snapshotMessages())
 	if roles := messageRoles(messages); !slices.Equal(roles, []string{"user", "assistant", "tool", "assistant", "user", "assistant"}) ||
-		contentText(messages[3].Content) != "unsteered-marker" || contentText(messages[4].Content) != "also this" || contentText(messages[5].Content) != "steered reply" {
+		chatcontent.Text(messages[3].Content) != "unsteered-marker" || chatcontent.Text(messages[4].Content) != "also this" || chatcontent.Text(messages[5].Content) != "steered reply" {
 		t.Fatalf("messages = %+v", messages)
 	}
 	// A window shows the message where agy read it, too.
@@ -1991,7 +1992,7 @@ func TestAntigravityTellsAgyThatImagesItQueuedFollow(t *testing.T) {
 		t.Fatalf("prompts = %+v", prompts)
 	}
 	for _, m := range ls.agent.snapshotMessages() {
-		if strings.Contains(contentText(m.Content), antigravityImagesLater) {
+		if strings.Contains(chatcontent.Text(m.Content), antigravityImagesLater) {
 			t.Fatalf("the conversation, which holds the image, says it follows: %+v", m)
 		}
 	}
@@ -2317,7 +2318,7 @@ func TestAntigravityHandsOverAfterTheResultsAgyReported(t *testing.T) {
 	turn.result("c2", false, "ran")
 	messages := a.snapshotMessages()
 	if roles := messageRoles(messages); !slices.Equal(roles, []string{"assistant", "tool", "user", "assistant", "tool", "user"}) ||
-		contentText(messages[2].Content) != "after the stop" || contentText(messages[5].Content) != "before the result" {
+		chatcontent.Text(messages[2].Content) != "after the stop" || chatcontent.Text(messages[5].Content) != "before the result" {
 		t.Fatalf("messages = %+v", messages)
 	}
 	if !slices.Equal(joined, []string{"after the stop", "before the result"}) {
@@ -2352,7 +2353,7 @@ func TestAntigravityBatchContextAgyNeverReadWaitsForItsNextPrompt(t *testing.T) 
 	}
 	messages := nonSystemMessages(a.snapshotMessages())
 	if slices.ContainsFunc(messages, func(m parallelworks.ChatMessage) bool {
-		return strings.Contains(contentText(m.Content), "batch-feedback-marker") || m.AdditionalProperties[todoReminderProperty] == true
+		return strings.Contains(chatcontent.Text(m.Content), "batch-feedback-marker") || m.AdditionalProperties[todoReminderProperty] == true
 	}) {
 		t.Fatalf("the conversation records what agy never read with the result: %+v", messages)
 	}
@@ -2378,7 +2379,7 @@ func TestAntigravityRecordsACallAgyNeverAnnounced(t *testing.T) {
 	i := slices.IndexFunc(messages, func(m parallelworks.ChatMessage) bool {
 		return len(m.ToolCalls) == 1 && m.ToolCalls[0].Function.Name == "ReadFile"
 	})
-	if i < 0 || i+1 >= len(messages) || messages[i+1].Role != "tool" || !strings.Contains(contentText(messages[i+1].Content), "quiet words") {
+	if i < 0 || i+1 >= len(messages) || messages[i+1].Role != "tool" || !strings.Contains(chatcontent.Text(messages[i+1].Content), "quiet words") {
 		t.Fatalf("messages = %+v", messages)
 	}
 }
@@ -2666,7 +2667,7 @@ func TestAntigravityFailedRequestFailsTheTurn(t *testing.T) {
 		t.Fatalf("the turn whose request failed ended with %q", msg)
 	}
 	for _, m := range ls.agent.snapshotMessages() {
-		if strings.Contains(contentText(m.Content), failure) {
+		if strings.Contains(chatcontent.Text(m.Content), failure) {
 			t.Fatalf("the conversation holds the failure as a message: %+v", m)
 		}
 	}
@@ -2864,7 +2865,7 @@ func TestAntigravityTurnCompactsAndStartsAgyOverFromTheSummary(t *testing.T) {
 	if len(sessions) != 2 || len(prompts) != 2 || prompts[1].Session != sessions[1].Session {
 		t.Fatalf("the turn after compaction did not start agy over: sessions=%+v prompts=%+v", sessions, prompts)
 	}
-	summary := contentText(dropLeadingSystem(a.snapshotMessages())[0].Content)
+	summary := chatcontent.Text(dropLeadingSystem(a.snapshotMessages())[0].Content)
 	if !strings.HasSuffix(prompts[1].Prompt, "continue the accepted task") || !strings.Contains(prompts[1].Prompt, summary) {
 		t.Fatalf("the new conversation did not start from the summary: %q", prompts[1].Prompt)
 	}

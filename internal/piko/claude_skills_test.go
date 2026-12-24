@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/stretchr/testify/require"
@@ -166,7 +167,7 @@ func TestClaudeModelSkillToolPreservesActivationMetadata(t *testing.T) {
 	require.Len(t, activations, 1)
 	require.True(t, messageHasSkillActivation(messages[2], activations[0]))
 	require.Equal(t, "tool", messages[2].Role)
-	require.Contains(t, contentText(messages[2].Content), "inspection instructions")
+	require.Contains(t, chatcontent.Text(messages[2].Content), "inspection instructions")
 }
 
 func TestClaudeSkillInvocationThroughDaemonClient(t *testing.T) {

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
@@ -122,7 +123,7 @@ func todoReminderFor(messages []parallelworks.ChatMessage) string {
 		switch {
 		case m.Role == "assistant":
 			blocks := len(m.ToolCalls)
-			if contentText(m.Content) != "" {
+			if chatcontent.Text(m.Content) != "" {
 				blocks++
 			}
 			if !wrote {

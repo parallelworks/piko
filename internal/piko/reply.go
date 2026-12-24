@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"strings"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
@@ -27,7 +28,7 @@ func closesReply(m parallelworks.ChatMessage) bool {
 	if m.Role != "user" {
 		return false
 	}
-	parts := textParts(m.Content)
+	parts := chatcontent.TextParts(m.Content)
 	return len(parts) > 0 && strings.HasPrefix(strings.TrimSpace(parts[0]), "<command-input>")
 }
 

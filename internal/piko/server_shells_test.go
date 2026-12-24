@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -89,7 +90,7 @@ func TestStoppingAShellTellsTheModelAtItsNextTurn(t *testing.T) {
 	ls.agent.deliverPendingSubagentResults()
 	msgs := ls.agent.Messages()
 	want := "[Background command " + task.id + " (sleep 30) was stopped by the user]"
-	if got := contentText(msgs[len(msgs)-1].Content); !strings.HasPrefix(got, want) {
+	if got := chatcontent.Text(msgs[len(msgs)-1].Content); !strings.HasPrefix(got, want) {
 		t.Errorf("model reads %q, want it to start %q", got, want)
 	}
 }
@@ -239,7 +240,7 @@ func TestIdleSweepStopsAndReportsACommandTiedToTheDaemon(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := "[Background command " + task.id + " (sleep 300) was stopped because its session sat idle for 24 hours]"
-	if len(messages) != 1 || !strings.HasPrefix(contentText(messages[0].Content), want) {
+	if len(messages) != 1 || !strings.HasPrefix(chatcontent.Text(messages[0].Content), want) {
 		t.Fatalf("the conversation holds %+v, want one notice starting %q", messages, want)
 	}
 }
