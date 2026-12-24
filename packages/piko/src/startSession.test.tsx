@@ -1123,7 +1123,12 @@ describe('useStartSession', () => {
     const first = { kind: 'user', text: 'run the tests' }
     await act(async () =>
       held.release({
-        body: { ...session({ id: 'new-id' }), history: [first], turnId: 't1' },
+        body: {
+          ...session({ id: 'new-id' }),
+          history: [first],
+          turnId: 't1',
+          addDirs: [{ path: '/private/shared' }],
+        },
       })
     )
     expect(await started).toBe(true)
@@ -1134,6 +1139,7 @@ describe('useStartSession', () => {
       {
         turnId: 't1',
         text: 'run the tests',
+        addDirs: ['/private/shared'],
         start: {
           prompt: 'run the tests',
           machine: 'm1',

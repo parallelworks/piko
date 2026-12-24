@@ -88,6 +88,9 @@ export interface PwCodeTakenBack {
 export interface PwCodeOpeningPrompt extends PwCodeTakenBack {
   turnId: string
   start?: PwCodeStartDraft | undefined
+  /** The folders open beside the session's own as the machine made it, by the
+   *  paths it resolved them to. */
+  addDirs?: readonly string[] | undefined
 }
 
 interface Unechoed {
