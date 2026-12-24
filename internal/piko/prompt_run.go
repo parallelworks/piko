@@ -3,6 +3,7 @@ package piko
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -52,18 +53,20 @@ func (r *promptRun) end(conn *websocket.Conn, exited bool) {
 	}
 }
 
-// awaitAbandonedTurn waits for the turn running now to end, or to ask for an approval nobody is there to give, which
-// the run would have refused. A turn queued behind it is someone else's.
+// awaitAbandonedTurn waits for the turn running now to end, and for the run's own, whose prompt may still be queued
+// behind it. An approval nobody is there to give, which the run would have refused, ends the wait too, unless that
+// prompt has yet to start. Any other turn is someone else's.
 func (ls *liveSession) awaitAbandonedTurn() {
 	started, _ := ls.turnStarted()
 	poll := time.NewTicker(100 * time.Millisecond)
 	defer poll.Stop()
 	for {
 		ls.mu.Lock()
-		running := ls.turnActive && ls.turnStartedAt.Equal(started)
+		queued := slices.ContainsFunc(ls.queued, func(p turnPrompt) bool { return p.unattended })
+		running := ls.turnActive && (ls.turnUnattended || ls.turnStartedAt.Equal(started))
 		stuck := len(ls.watchers) == 0 && ls.awaitingAnswerLocked(time.Time{})
 		ls.mu.Unlock()
-		if !running || stuck {
+		if !queued && (!running || stuck) {
 			return
 		}
 		select {

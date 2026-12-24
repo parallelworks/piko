@@ -172,8 +172,9 @@ Set `promptBackgroundWaitMinutes` in `code.json` to wait longer, or to `-1` to w
 long the work runs.
 
 Background commands a `--prompt` run started, with or without a goal, are stopped when it exits,
-including when it is interrupted or killed. If it is killed in the middle of a turn, that turn
-goes on in the daemon, and the commands are stopped once it ends or needs an approval.
+including when it is interrupted or killed. If it is killed while its prompt is queued or its turn
+is running, the daemon still runs that turn, and the commands are stopped once it ends, or once
+anything in the session needs an approval.
 
 Other work a run leaves in the daemon keeps going without those commands: a background agent still
 running, or a goal whose run was killed. Commands that work starts later aren't tied to the run.
