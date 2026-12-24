@@ -111,6 +111,11 @@ func TestBashLinksOnlyThePullRequestACreateOpened(t *testing.T) {
 	if got := bash(batch); !slices.Equal(got, want) {
 		t.Fatalf("labeled creates linked %q, want %q", got, want)
 	}
+	const beforeFailure = "https://github.com/example/repo/pull/24358"
+	want = append(want, beforeFailure)
+	if got := bash("gh() { echo " + beforeFailure + "; }; gh pr create --fill; grep -c checks /dev/null"); !slices.Equal(got, want) {
+		t.Fatalf("a create before a failing step linked %q, want it to add %q", got, beforeFailure)
+	}
 }
 
 // A create gh reports failed, as on a timeout, can still open the pull request, which the retry then names as the
