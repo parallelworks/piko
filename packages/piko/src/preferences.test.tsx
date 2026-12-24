@@ -11,12 +11,14 @@ import {
   sessionGroupsPreference,
   startAccountPreference,
   startEffortPreference,
+  startFoldersPreference,
   startMachinePreference,
   startModePreference,
   useLastModelPreference,
   useStartAccountPreference,
   useStartDefaultsFromSession,
   useStartEffortPreference,
+  useStartFoldersPreference,
   useStartMachinePreference,
   useStartModePreference,
 } from './preferences'
@@ -28,6 +30,7 @@ describe('the keys every client keeps piko choices under', () => {
         startModePreference,
         startEffortPreference,
         startMachinePreference,
+        startFoldersPreference,
         startAccountPreference,
         lastModelPreference,
         chatModelPreference,
@@ -38,6 +41,7 @@ describe('the keys every client keeps piko choices under', () => {
       ['agents:startMode', 'auto'],
       ['agents:startEffort', ''],
       ['agents:startMachine', ''],
+      ['agents:startFolders', {}],
       ['agents:startAccount', {}],
       ['agents:lastModel', {}],
       ['aiChat:model', null],
@@ -85,6 +89,35 @@ describe('useStartMachinePreference', () => {
     expect(result.current.saved).toBeUndefined()
     act(() => result.current.remember('m2'))
     expect(result.current.saved).toBe('m2')
+  })
+})
+
+describe('useStartFoldersPreference', () => {
+  it('keeps the folders last started in per machine', () => {
+    const core = { directory: '/home/carol/core', addDirs: ['/home/carol/ui'] }
+    const app = { directory: '/srv/app', addDirs: [] }
+    const { result } = renderHook(() =>
+      useStartFoldersPreference(useState(startFoldersPreference.fallback))
+    )
+    expect(result.current.saved('m1')).toBeUndefined()
+    act(() => {
+      result.current.remember('m1', app)
+      result.current.remember('m2', app)
+      result.current.remember('m1', core)
+    })
+    expect(result.current.saved('m1')).toEqual(core)
+    expect(result.current.saved('m2')).toEqual(app)
+  })
+
+  it.each([
+    ['text', '/home/carol/core'],
+    ['no directory', { addDirs: [] }],
+    ['no list of added ones', { directory: '/home/carol/core' }],
+  ])('reads a value with %s as none', (_case, value) => {
+    const { result } = renderHook(() =>
+      useStartFoldersPreference([{ m1: value as never }, () => {}])
+    )
+    expect(result.current.saved('m1')).toBeUndefined()
   })
 })
 
