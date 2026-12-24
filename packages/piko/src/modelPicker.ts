@@ -203,6 +203,7 @@ export function useModelPicker(
     antigravityReady,
     canStart,
     account,
+    antigravityAccount,
     open,
     model,
     toolsDisabled = false,
@@ -224,6 +225,8 @@ export function useModelPicker(
     /** A session can start on the machine. */
     canStart: boolean
     account: string | undefined
+    /** The Antigravity account whose models to list, the machine's preferred one without it. */
+    antigravityAccount?: string | undefined
     /** The picker is showing. */
     open: boolean
     model: BoundSetting
@@ -258,6 +261,7 @@ export function useModelPicker(
     antigravityReady,
     canStart,
     model: model.value,
+    account: antigravityAccount,
     open,
   })
   const groups = modelGroups(

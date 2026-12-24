@@ -47,7 +47,7 @@ func TestManagedAntigravityRestrictionBlocksUseAndRefreshesBeforeTheNextTurn(t *
 	requireAntigravityDisabled(t, err)
 	_, err = session.agent.RunTurn(t.Context(), "must not run")
 	requireAntigravityDisabled(t, err)
-	result := antigravityCompletion(t.Context(), rig.sdk, antigravityTestModel, "", nil, nil)
+	result := antigravityCompletion(t.Context(), rig.sdk, "", antigravityTestModel, "", nil, nil)
 	requireAntigravityDisabled(t, result.Err)
 	recorder := httptest.NewRecorder()
 	rig.server.handler().ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/antigravity/models", nil))

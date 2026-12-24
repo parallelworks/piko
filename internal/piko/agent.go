@@ -25,7 +25,6 @@ import (
 
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/host"
-	"github.com/parallelworks/piko/internal/antigravity"
 	"github.com/parallelworks/piko/internal/backend"
 	"github.com/parallelworks/piko/internal/env"
 	"github.com/parallelworks/piko/internal/fspath"
@@ -53,29 +52,33 @@ type Agent struct {
 	antigravityMu sync.Mutex
 	antigravity   *antigravityRuntime
 	claudeUsage   *claudeUsageCache
-	client        *parallelworks.Client
-	username      string     // authenticated platform username, resolved lazily by FetchUsername
-	usernameMu    sync.Mutex // guards username: the fetch runs off the UI goroutine
-	model         string
-	claudeAccount string
-	modelMu       sync.Mutex // guards model, effort, and disableTools: the TUI and task_id resumes write them while a turn goroutine reads
-	effort        string     // the level on piko's scale; requests carry the nearest one the model takes
-	effortDropped bool       // the current model rejected the configured effort; stop sending it
-	skillEffort   string     // a skill's effort for the rest of the running turn; wins over effort
-	appliedEffort string     // the gateway's applied-effort report for the last turn
-	summaryDenied bool
-	allocation    string
-	workspace     string // where the session launched; cwd() is where it works
-	addDirsMu     sync.RWMutex
-	addDirs       []string // --add-dir, the settings, then /add-dir; read through AddedDirs
-	dirNoticeMu   sync.Mutex
-	dirNotice     []string // directories /add-dir opened since the last user message, which it announces
-	notebook      *serverapi.NotebookPairing
-	mainAgent     string
-	agentsJSON    string
-	messages      []parallelworks.ChatMessage
-	tools         *ToolRegistry
-	engine        *permissions.Engine
+	// antigravityUsage is the daemon's, which /usage shares with the account panel; nil reads usage on each /usage.
+	antigravityUsage *antigravityUsageCache
+	client           *parallelworks.Client
+	username         string     // authenticated platform username, resolved lazily by FetchUsername
+	usernameMu       sync.Mutex // guards username: the fetch runs off the UI goroutine
+	model            string
+	claudeAccount    string
+	// antigravityAccount is the Antigravity login its Antigravity models run as.
+	antigravityAccount string
+	modelMu            sync.Mutex // guards model, effort, and disableTools: the TUI and task_id resumes write them while a turn goroutine reads
+	effort             string     // the level on piko's scale; requests carry the nearest one the model takes
+	effortDropped      bool       // the current model rejected the configured effort; stop sending it
+	skillEffort        string     // a skill's effort for the rest of the running turn; wins over effort
+	appliedEffort      string     // the gateway's applied-effort report for the last turn
+	summaryDenied      bool
+	allocation         string
+	workspace          string // where the session launched; cwd() is where it works
+	addDirsMu          sync.RWMutex
+	addDirs            []string // --add-dir, the settings, then /add-dir; read through AddedDirs
+	dirNoticeMu        sync.Mutex
+	dirNotice          []string // directories /add-dir opened since the last user message, which it announces
+	notebook           *serverapi.NotebookPairing
+	mainAgent          string
+	agentsJSON         string
+	messages           []parallelworks.ChatMessage
+	tools              *ToolRegistry
+	engine             *permissions.Engine
 	// worktree is the worktree the agent entered, read without a lock by request and UI goroutines; worktreeMu serializes entering and leaving it.
 	worktree   atomic.Pointer[activeWorktree]
 	worktreeMu sync.Mutex
@@ -420,38 +423,40 @@ type providerUsageTarget struct {
 
 // AgentConfig holds initialization parameters for a new Agent.
 type AgentConfig struct {
-	ClaudeAccount     string
-	ClaudeModels      *claudeModelCache // the daemon's, so a catalog loaded before the session names its model; nil gives the agent its own
-	ClaudeUsage       *claudeUsageCache // the daemon's, which /usage shares with the account panel; nil reads usage on each /usage
-	Client            *parallelworks.Client
-	Model             string
-	Effort            string // the level on piko's scale; empty is the default level
-	Allocation        string
-	Workspace         string
-	Mode              permissions.Mode
-	Rules             []permissions.Rule
-	AddDirs           []string // extra directories the file tools may read, search, and edit without prompting
-	Notebook          *serverapi.NotebookPairing
-	MainAgent         string
-	AgentsJSON        string
-	RemoteControl     bool // the session may be driven from a remote origin
-	SessionId         string
-	DisableTools      bool // chat-only mode, no function calling
-	DisableTask       bool // omit the Task tool regardless of depth
-	SubagentDepth     int  // this agent's depth (0 = root)
-	MaxSubagentDepth  int  // Task nesting limit; <= 0 means the default of 1
-	Agents            *agentCatalog
-	OnlyTools         []string      // restrict the agent to these tool names (agent-type scoping)
-	DenyTools         []string      // remove these tool names (agent-type denylist)
-	MaxTurns          int           // agentic iteration cap per turn; 0 = unlimited
-	StallTimeout      time.Duration // delegated-turn no-progress limit; 0 = unlimited
-	Color             string        // agent-type display color (switcher/task dots)
-	CompactAt         int64         // auto-compaction token threshold (0 = size from the model's context window)
-	AutoCompactWindow int64         // user cap on the window auto-compaction sizes against (0 = model window)
-	MaxTurnTokens     int64         // per-turn token budget (0 = unlimited)
-	DisableSkillShell bool          // policy: skip dynamic-context shell placeholders
-	Schedules         *scheduleManager
-	LogCtx            context.Context // carries the logger for what the agent cannot hand to a daemon
+	ClaudeAccount      string
+	AntigravityAccount string
+	AntigravityUsage   *antigravityUsageCache
+	ClaudeModels       *claudeModelCache // the daemon's, so a catalog loaded before the session names its model; nil gives the agent its own
+	ClaudeUsage        *claudeUsageCache // the daemon's, which /usage shares with the account panel; nil reads usage on each /usage
+	Client             *parallelworks.Client
+	Model              string
+	Effort             string // the level on piko's scale; empty is the default level
+	Allocation         string
+	Workspace          string
+	Mode               permissions.Mode
+	Rules              []permissions.Rule
+	AddDirs            []string // extra directories the file tools may read, search, and edit without prompting
+	Notebook           *serverapi.NotebookPairing
+	MainAgent          string
+	AgentsJSON         string
+	RemoteControl      bool // the session may be driven from a remote origin
+	SessionId          string
+	DisableTools       bool // chat-only mode, no function calling
+	DisableTask        bool // omit the Task tool regardless of depth
+	SubagentDepth      int  // this agent's depth (0 = root)
+	MaxSubagentDepth   int  // Task nesting limit; <= 0 means the default of 1
+	Agents             *agentCatalog
+	OnlyTools          []string      // restrict the agent to these tool names (agent-type scoping)
+	DenyTools          []string      // remove these tool names (agent-type denylist)
+	MaxTurns           int           // agentic iteration cap per turn; 0 = unlimited
+	StallTimeout       time.Duration // delegated-turn no-progress limit; 0 = unlimited
+	Color              string        // agent-type display color (switcher/task dots)
+	CompactAt          int64         // auto-compaction token threshold (0 = size from the model's context window)
+	AutoCompactWindow  int64         // user cap on the window auto-compaction sizes against (0 = model window)
+	MaxTurnTokens      int64         // per-turn token budget (0 = unlimited)
+	DisableSkillShell  bool          // policy: skip dynamic-context shell placeholders
+	Schedules          *scheduleManager
+	LogCtx             context.Context // carries the logger for what the agent cannot hand to a daemon
 
 	sharedBaseline   *repositoryBaseline
 	resuming         bool // restore the baseline and worktree before taking any initial snapshot
@@ -510,8 +515,10 @@ func NewAgent(cfg AgentConfig) *Agent {
 		agentsJSON:             cfg.AgentsJSON,
 		engine:                 permissions.NewEngine(cfg.Mode, nil),
 		claudeAccount:          cfg.ClaudeAccount,
+		antigravityAccount:     cfg.AntigravityAccount,
 		claudeModels:           cmp.Or(cfg.ClaudeModels, &claudeModelCache{}),
 		claudeUsage:            cfg.ClaudeUsage,
+		antigravityUsage:       cfg.AntigravityUsage,
 		usage:                  &UsageTracker{sessionID: cfg.SessionId},
 		sessionClock:           workClock{sessionID: cfg.SessionId},
 		sessionId:              cfg.SessionId,
@@ -3920,7 +3927,7 @@ func (a *Agent) effortsFor(model string) []string {
 		return nil
 	}
 	if runsOnAntigravity(model) {
-		return antigravityModels.effortsOf(model)
+		return a.antigravityModels().effortsOf(model)
 	}
 	a.modelMetadataMu.RLock()
 	defer a.modelMetadataMu.RUnlock()
@@ -4234,6 +4241,12 @@ func (a *Agent) applyTurnSettings(p serverapi.SessionSettingsPatch) {
 			a.persistGlobal(func() error { return settings.SaveCodeClaudeAccount(*p.ClaudeAccount) })
 		}
 	}
+	if p.AntigravityAccount != nil {
+		a.setAntigravityAccount(*p.AntigravityAccount)
+		if p.PersistAntigravityAccount {
+			a.persistGlobal(func() error { return settings.SaveCodeAntigravityAccount(*p.AntigravityAccount) })
+		}
+	}
 	if p.Model != nil {
 		a.SetModel(*p.Model)
 		if p.PersistModel {
@@ -4252,7 +4265,7 @@ func (a *Agent) applyTurnSettings(p serverapi.SessionSettingsPatch) {
 			a.SaveAllocationPreference(*p.Allocation)
 		}
 	}
-	if p.Model != nil || p.ClaudeAccount != nil {
+	if p.Model != nil || p.ClaudeAccount != nil || p.AntigravityAccount != nil {
 		a.reportUnsaved(a.saveHeader())
 	}
 }
@@ -4280,16 +4293,24 @@ func mergeHeld(prev *serverapi.SessionSettingsPatch, p serverapi.SessionSettings
 	if p.ClaudeAccount != nil {
 		held.ClaudeAccount, held.PersistClaudeAccount = p.ClaudeAccount, p.PersistClaudeAccount
 	}
+	if p.AntigravityAccount != nil {
+		held.AntigravityAccount, held.PersistAntigravityAccount = p.AntigravityAccount, p.PersistAntigravityAccount
+	}
 	if p.Allocation != nil {
 		held.Allocation, held.PersistAllocation = p.Allocation, p.PersistAllocation
 	}
 	return &held
 }
 
+// holdable reports a patch with a setting that waits for the running turn's end.
+func holdable(p serverapi.SessionSettingsPatch) bool {
+	return p.Model != nil || p.Effort != nil || p.Allocation != nil || p.ClaudeAccount != nil || p.AntigravityAccount != nil
+}
+
 // holdForTurn keeps p while this agent's own turn holds its slot: a subagent's
 // task, a compaction or a `!` command, none of which the daemon's hold sees.
 func (a *Agent) holdForTurn(p serverapi.SessionSettingsPatch) bool {
-	if p.Model == nil && p.Effort == nil && p.Allocation == nil && p.ClaudeAccount == nil {
+	if !holdable(p) {
 		return false
 	}
 	a.turnMu.Lock()
@@ -5233,8 +5254,8 @@ type AgentStreamEvent struct {
 	InReply bool
 	// Recorded marks a "notice" or "warning" the session's history also holds.
 	Recorded bool
-	// SignedOut marks the "error" ending a main-conversation turn that failed, its prompt unread, because its Claude account was signed out.
-	SignedOut bool
+	// SignedOut names the backend whose account was signed out on the "error" ending a main-conversation turn that failed for it, its prompt unread.
+	SignedOut string
 }
 
 // beginTurn chains this turn onto the per-agent turn queue so turns on the same
@@ -5859,7 +5880,10 @@ func (a *Agent) runTurnStreamingForOrigin(ctx context.Context, userPrompt string
 				a.recordTurnError(ctx, userPrompt, invocation, pastes, images, err)
 			}
 			a.releaseNotices(!a.promptDropped)
-			signedOut := !interrupted && a.promptDropped && backend.IsSignInRequired(err) && !errors.Is(err, antigravity.ErrSignInRequired)
+			signedOut := ""
+			if !interrupted && a.promptDropped {
+				signedOut = signedOutBackend(err)
+			}
 			closing := a.withTurnEnd(AgentStreamEvent{Type: "error", Content: turnErrorText(err), Interrupted: interrupted, SignedOut: signedOut})
 			// A prompt handed back takes its turn's stop with it, which a reader removes along with the prompt.
 			if a.promptDropped {
@@ -6304,6 +6328,7 @@ func (a *Agent) sessionHeaderLocked() *Session {
 	a.session.Name, a.session.AutoName = a.sessionLabels()
 	a.session.Model = a.Model()
 	a.session.ClaudeAccount = a.ClaudeAccount()
+	a.session.AntigravityAccount = a.AntigravityAccount()
 	a.session.Workspace = a.workspace
 	a.session.Worktree = a.worktreeRecord()
 	a.session.NoTools = a.disableToolsCfg
@@ -6492,6 +6517,7 @@ func (a *Agent) resumeLoadedSession(ctx context.Context, session *Session, messa
 	a.sessionClock.reset(session.Id)
 	a.sessionClock.restore(session)
 	a.setClaudeAccount(session.ClaudeAccount)
+	a.setAntigravityAccount(session.AntigravityAccount)
 	if session.Model != "" {
 		a.SetModel(session.Model)
 	}

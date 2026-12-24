@@ -26,6 +26,7 @@ import (
 
 	"github.com/parallelworks/foundation/fsutil"
 	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/cliaccount"
 	"github.com/parallelworks/piko/internal/configdirs"
 	"github.com/parallelworks/piko/internal/jsonkeep"
 )
@@ -52,8 +53,10 @@ type CodeSettings struct {
 	// Backend is the backend new sessions start on: "claude-code", "acp", or empty for native.
 	Backend       string `json:"backend,omitempty"`
 	ClaudeAccount string `json:"claudeAccount,omitempty"`
-	Model         string `json:"model,omitempty"`
-	Allocation    string `json:"allocation,omitempty"`
+	// AntigravityAccount is the Antigravity login new sessions run as; empty is the user's own.
+	AntigravityAccount string `json:"antigravityAccount,omitempty"`
+	Model              string `json:"model,omitempty"`
+	Allocation         string `json:"allocation,omitempty"`
 	// Effort is the reasoning effort sent with requests (e.g. low/medium/high);
 	// empty leaves the provider default.
 	Effort         string `json:"effort,omitempty"`
@@ -1023,6 +1026,21 @@ func ForgetCodeClaudeAccount(account string) error {
 			return false
 		}
 		c.ClaudeAccount = ""
+		return true
+	})
+}
+
+func SaveCodeAntigravityAccount(account string) error {
+	return updateCode(func(c *CodeSettings) { c.AntigravityAccount = account })
+}
+
+// ForgetCodeAntigravityAccount returns new sessions to the user's own login when account was the preferred one, in any spelling.
+func ForgetCodeAntigravityAccount(account string) error {
+	return updateCodeIf(func(c *CodeSettings) bool {
+		if c.AntigravityAccount == "" || cliaccount.Key(c.AntigravityAccount) != cliaccount.Key(account) {
+			return false
+		}
+		c.AntigravityAccount = ""
 		return true
 	})
 }

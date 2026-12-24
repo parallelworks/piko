@@ -1,6 +1,6 @@
 //go:build !windows
 
-package claudecode
+package logincli
 
 import (
 	"context"
@@ -13,14 +13,15 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func LoginTerminalSupported() bool { return true }
+// Supported reports whether this computer can open a sign-in terminal.
+func Supported() bool { return true }
 
 type ptyLogin struct {
 	cmd      *exec.Cmd
 	terminal *os.File
 }
 
-func startLoginProcess(_ context.Context, cmd *exec.Cmd, columns, rows uint16) (loginProcess, error) {
+func startProcess(_ context.Context, cmd *exec.Cmd, columns, rows uint16) (process, error) {
 	// The PTY creates the process group; another Setpgid request would conflict with Setsid.
 	cmd.Cancel = func() error { return procgroup.Kill(cmd) }
 	cmd.WaitDelay = 2 * time.Second

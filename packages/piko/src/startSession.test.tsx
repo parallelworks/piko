@@ -975,6 +975,13 @@ const claude = machine({ claudeInstalled: true, claudeCodeAllowed: true })
 const hostModels = '/api/code/machines/m1/claude-code/models'
 const hostAccounts = '/api/code/machines/m1/claude-code/accounts'
 const agyModels = '/api/code/machines/m1/antigravity/models'
+const agyAccounts = '/api/code/machines/m1/antigravity/accounts'
+const NEON = 'acp/antigravity/gemini-4-neon'
+const antigravity = machine({
+  antigravityAllowed: true,
+  antigravityInstalled: true,
+  antigravityAccounts: true,
+})
 
 describe('useStartModel', () => {
   const gpt = { id: 'org:openai/gpt-5', name: 'GPT 5' }
@@ -985,14 +992,22 @@ describe('useStartModel', () => {
       claudeModels?: { id: string }[]
       accounts?: { name: string }[] | null
       antigravityModels?: { id: string }[]
+      antigravityAccounts?: { name: string }[]
     } = {}
   ) {
-    const { claudeModels, accounts, antigravityModels, ...rest } = props
+    const {
+      claudeModels,
+      accounts,
+      antigravityModels,
+      antigravityAccounts,
+      ...rest
+    } = props
     const remember = vi.fn()
     const lists: Record<string, unknown[] | null | undefined> = {
       [hostModels]: claudeModels,
       [hostAccounts]: accounts,
       [agyModels]: antigravityModels,
+      [agyAccounts]: antigravityAccounts,
     }
     const fake = fakeApi(call => {
       if (!(call.path in lists)) {
@@ -1056,6 +1071,140 @@ describe('useStartModel', () => {
     act(() => result.current.switchAccount(gpt.id))
     expect(result.current.allocation).toBe('research')
     expect(remember).toHaveBeenCalledExactlyOnceWith('work')
+  })
+
+  it('picks an Antigravity model with its own account, remembered apart from Claude Code’s', () => {
+    const rememberAntigravity = vi.fn()
+    const { result, remember } = renderModel({
+      machine: { ...antigravity, claudeInstalled: true },
+      antigravityAccount: { saved: undefined, remember: rememberAntigravity },
+    })
+    act(() => result.current.switchAccount(NEON, 'work'))
+    expect(result.current).toMatchObject({
+      model: NEON,
+      account: undefined,
+      antigravityAccount: 'work',
+      allocation: null,
+    })
+    act(() => result.current.pickAntigravityAccount('home'))
+    expect(result.current.antigravityAccount).toBe('home')
+    expect(rememberAntigravity.mock.calls).toEqual([['work'], ['home']])
+    expect(remember).not.toHaveBeenCalled()
+  })
+
+  it('starts on the Antigravity account saved for the machine, reading its models', async () => {
+    const { result, calls } = renderModel({
+      machine: antigravity,
+      last: { model: NEON },
+      antigravityModels: [{ id: NEON }],
+      antigravityAccount: { saved: 'work', remember: vi.fn() },
+      antigravityAccounts: [{ name: 'default' }, { name: 'work' }],
+    })
+    await waitFor(() => expect(result.current.antigravityAccount).toBe('work'))
+    await waitFor(() =>
+      expect(calls).toContainEqual(
+        expect.objectContaining({
+          path: agyModels,
+          query: expect.objectContaining({ account: 'work' }),
+        })
+      )
+    )
+    expect(result.current.model).toBe(NEON)
+  })
+
+  it('stays on Antigravity when the account changes to one whose plan leaves the model out', async () => {
+    const ultra = 'acp/antigravity/ultra-only'
+    const { result } = renderModel({
+      machine: antigravity,
+      platform: { models: [gpt], model: gpt.id, allocation: 'research' },
+      antigravityModels: [{ id: NEON }],
+    })
+    act(() => result.current.switchAccount(ultra, 'work'))
+    expect(result.current.model).toBe(ultra)
+    act(() => result.current.pickAntigravityAccount('default'))
+    await waitFor(() => expect(result.current.model).toBe(NEON))
+    expect(result.current.allocation).toBeNull()
+  })
+
+  it('keeps what was picked while an account was being removed, here or for another target', () => {
+    const remember = vi.fn()
+    const { result, rerender } = renderModel({
+      machine: antigravity,
+      antigravityAccount: { saved: undefined, remember },
+    })
+    const fallBack = result.current.pickAntigravityAccount
+    act(() => result.current.pickModel('user:mine/codex'))
+    act(() => fallBack('default'))
+    expect(result.current).toMatchObject({
+      model: 'user:mine/codex',
+      antigravityAccount: 'default',
+    })
+
+    const later = result.current.pickAntigravityAccount
+    rerender({ target: 'elsewhere' })
+    act(() => result.current.pickModel(gpt.id))
+    act(() => later('default'))
+    expect(result.current.model).toBe(gpt.id)
+    expect(remember).toHaveBeenCalledTimes(2)
+  })
+
+  it('leaves a removed account once its removal ends, though another target showed meanwhile', () => {
+    const { result, rerender } = renderModel({
+      machine: antigravity,
+      target: 'one',
+    })
+    act(() => result.current.switchAccount(NEON, 'work'))
+    const fallBack = result.current.pickAntigravityAccount
+    rerender({ target: 'two' })
+    act(() => fallBack('default'))
+    expect(result.current.antigravityAccount).toBeUndefined()
+    rerender({ target: 'one' })
+    expect(result.current).toMatchObject({
+      model: NEON,
+      antigravityAccount: 'default',
+    })
+  })
+
+  it('stays on Antigravity when the plan leaves out the model last picked', async () => {
+    const { result } = renderModel({
+      machine: antigravity,
+      last: { model: 'acp/antigravity/ultra-only', allocation: 'research' },
+      platform: { models: [gpt], model: gpt.id, allocation: 'research' },
+      antigravityModels: [{ id: NEON }],
+    })
+    await waitFor(() => expect(result.current.model).toBe(NEON))
+    expect(result.current.allocation).toBeNull()
+  })
+
+  it('keeps a model picked on the account in use, which the picker may have read from a newer list', async () => {
+    const { result, calls } = renderModel({
+      machine: antigravity,
+      antigravityModels: [{ id: NEON }],
+    })
+    act(() => result.current.pickModel('acp/antigravity/just-out'))
+    await waitFor(() =>
+      expect(calls.filter(c => c.path === agyModels)).toHaveLength(1)
+    )
+    await act(() => new Promise(resolve => setTimeout(resolve, 20)))
+    expect(result.current.model).toBe('acp/antigravity/just-out')
+  })
+
+  it('leaves out a saved Antigravity account the machine no longer lists, or cannot list', async () => {
+    const saved = { saved: 'gone', remember: vi.fn() }
+    const gone = renderModel({
+      machine: antigravity,
+      antigravityAccount: saved,
+      antigravityAccounts: [{ name: 'default' }],
+    })
+    await waitFor(() =>
+      expect(gone.result.current.antigravityAccount).toBeUndefined()
+    )
+    const older = renderModel({
+      machine: { ...antigravity, antigravityAccounts: false },
+      antigravityAccount: saved,
+    })
+    expect(older.result.current.antigravityAccount).toBeUndefined()
+    expect(older.calls.filter(c => c.path === agyAccounts)).toEqual([])
   })
 
   it('gives way when the platform no longer offers it', () => {
@@ -1579,6 +1728,25 @@ describe('useStartSession', () => {
       claudeAccount: 'work',
       permissionMode: 'accept-edits',
     })
+  })
+
+  it('names the Antigravity account only to a machine that takes one', async () => {
+    const start = async (on: typeof antigravity) => {
+      const { result, posts } = renderStart({
+        machine: on,
+        model: NEON,
+        antigravityAccount: 'work',
+      })
+      await act(() => result.current.start(''))
+      return posts()[0]?.body
+    }
+    expect(await start(antigravity)).toMatchObject({
+      model: NEON,
+      antigravityAccount: 'work',
+    })
+    expect(
+      await start({ ...antigravity, antigravityAccounts: false })
+    ).not.toHaveProperty('antigravityAccount')
   })
 
   it("bills no allocation to the reader's own provider", async () => {

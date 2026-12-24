@@ -962,9 +962,9 @@ func (s *appServer) watchForUpdate(ctx context.Context, server *http.Server, mai
 			continue
 		case <-ticker.C:
 		}
-		// A Claude Code sign-in polls this daemon by an id only it knows, so
+		// An account sign-in polls this daemon by an id only it knows, so
 		// one in progress finishes here first.
-		if s.handoff.Load() != nil || !s.executableReplaced() || s.refusedBinary() || s.claudeLogins.running() || loginSessionEnded() {
+		if s.handoff.Load() != nil || !s.executableReplaced() || s.refusedBinary() || s.signingIn() || loginSessionEnded() {
 			continue
 		}
 		if !s.beginHandoff() {
@@ -984,8 +984,8 @@ func (s *appServer) watchForUpdate(ctx context.Context, server *http.Server, mai
 }
 
 func (s *appServer) handOverToClient(ctx context.Context, server *http.Server, main *mainListener, req *successorRequest) error {
-	if s.handoff.Load() != nil || s.claudeLogins.running() || !s.beginHandoff() {
-		return problem.Status(http.StatusConflict, "the daemon is handing over already, or is waiting on a Claude Code sign-in or a background task; try again once it finishes")
+	if s.handoff.Load() != nil || s.signingIn() || !s.beginHandoff() {
+		return problem.Status(http.StatusConflict, "the daemon is handing over already, or is waiting on an account sign-in or a background task; try again once it finishes")
 	}
 	if missing := missingBackends(s.backendNeeds(), serverapi.Status{Backends: req.backends}); len(missing) > 0 {
 		s.handingOver.Store(false)
@@ -1143,6 +1143,9 @@ func (s *appServer) backendNeeds() map[string]int {
 	}
 	if _, counted := needs[backendClaudeCode]; !counted && s.claudeLogins.running() {
 		needs[backendClaudeCode] = 0
+	}
+	if _, counted := needs[backendACP]; !counted && s.antigravityLogins.running() {
+		needs[backendACP] = 0
 	}
 	return needs
 }

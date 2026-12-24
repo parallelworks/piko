@@ -10,6 +10,7 @@ import {
   preferenceKey,
   sessionGroupsPreference,
   startAccountPreference,
+  startAntigravityAccountPreference,
   startEffortPreference,
   startMachinePreference,
   startModePreference,
@@ -29,6 +30,7 @@ describe('the keys every client keeps piko choices under', () => {
         startEffortPreference,
         startMachinePreference,
         startAccountPreference,
+        startAntigravityAccountPreference,
         lastModelPreference,
         chatModelPreference,
         foldedGroupsPreference,
@@ -39,6 +41,7 @@ describe('the keys every client keeps piko choices under', () => {
       ['agents:startEffort', ''],
       ['agents:startMachine', ''],
       ['agents:startAccount', {}],
+      ['agents:startAntigravityAccount', {}],
       ['agents:lastModel', {}],
       ['aiChat:model', null],
       ['aiChatSidebarCollapsedGroups', []],
@@ -127,6 +130,7 @@ describe('useStartDefaultsFromSession', () => {
       const mode = useState(startModePreference.fallback)
       const effort = useState(startEffortPreference.fallback)
       const account = useState<Record<string, string>>({ m2: 'home' })
+      const agy = useState<Record<string, string>>({})
       const settings = api.useSessionSettings({
         machine: 'm1',
         sessionId: 's1',
@@ -136,9 +140,18 @@ describe('useStartDefaultsFromSession', () => {
         live: true,
         onPatched: () => {},
         onError: () => {},
-        ...useStartDefaultsFromSession({ mode, effort, account }, 'm1'),
+        ...useStartDefaultsFromSession(
+          { mode, effort, account, antigravityAccount: agy },
+          'm1'
+        ),
       })
-      return { settings, mode: mode[0], effort: effort[0], account: account[0] }
+      return {
+        settings,
+        mode: mode[0],
+        effort: effort[0],
+        account: account[0],
+        antigravityAccount: agy[0],
+      }
     })
     return { ...fake, ...view }
   }
@@ -151,6 +164,15 @@ describe('useStartDefaultsFromSession', () => {
     expect(result.current.effort).toBe('high')
     act(() => result.current.settings.setMode('bypass-permissions'))
     expect(result.current.mode).toBe('read-only')
+  })
+
+  it("keeps an Antigravity account apart from the machine's Claude Code one", async () => {
+    const { result } = render()
+    act(() => result.current.settings.antigravityAccount.onChange('work'))
+    await waitFor(() =>
+      expect(result.current.antigravityAccount).toEqual({ m1: 'work' })
+    )
+    expect(result.current.account).toEqual({ m2: 'home' })
   })
 
   it("keeps an account for the session's machine once the machine takes it", async () => {

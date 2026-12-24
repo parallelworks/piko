@@ -229,6 +229,36 @@ it('offers the sign-in page only while the sign-in runs, and words the view unti
   })
 })
 
+it('signs in to Antigravity through its own routes, with Google’s address and its own words', async () => {
+  const google =
+    'https://accounts.google.com/o/oauth2/auth?access_type=offline&state=q_An'
+  const event = { body: frame('running', `${address}\r\n  ${google}\r\n`) }
+  const fake = fakeApi(call =>
+    call.method === 'POST' ? event : new Promise<Reply>(() => {})
+  )
+  const { terminal } = fakeTerminal()
+  const { result } = renderHook(
+    () =>
+      useClaudeSignIn(createPwCodeApi(fake.client).antigravityAccounts, {
+        cli: 'antigravity',
+        machine,
+        machineName: 'My computer',
+        sessionId,
+        account: 'work',
+        terminal,
+      }),
+    { wrapper }
+  )
+  await waitFor(() => expect(result.current.signInPage).toBe(google))
+  expect(result.current.instructions).toBe(
+    en.antigravity.signInInstructions.replace('{host}', 'My computer')
+  )
+  expect(fake.calls.length).toBeGreaterThan(0)
+  expect(fake.calls.every(c => c.path.includes('/antigravity/logins'))).toBe(
+    true
+  )
+})
+
 it('opens only web links from the sign-in’s output', () => {
   expect(canOpenSignInLink(address)).toBe(true)
   expect(canOpenSignInLink('HTTP://example.test/')).toBe(true)

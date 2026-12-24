@@ -46,11 +46,12 @@ func (b claudeCodeBackend) compactionCompleter(a *Agent, req helperRequest) func
 }
 
 type completionSettings struct {
-	client     *parallelworks.Client
-	model      string
-	account    string
-	allocation string
-	workspace  string
+	client             *parallelworks.Client
+	model              string
+	account            string
+	antigravityAccount string
+	allocation         string
+	workspace          string
 }
 
 func (a *Agent) completionSettings(model string) completionSettings {
@@ -58,7 +59,7 @@ func (a *Agent) completionSettings(model string) completionSettings {
 	model = cmp.Or(serverapi.BesideModel(a.model, model), a.model)
 	settings := completionSettings{model: model, account: a.claudeAccount, allocation: a.allocation, workspace: a.cwd()}
 	a.modelMu.Unlock()
-	settings.client = a.currentClient()
+	settings.client, settings.antigravityAccount = a.currentClient(), a.AntigravityAccount()
 	if a.parentRoot != nil {
 		settings.account = a.ClaudeAccount()
 	}

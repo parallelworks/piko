@@ -7,9 +7,10 @@ import {
   type claudeApi,
   claudeLoginFinished,
 } from './claudeApi'
+import type { PwCodeAccountCli } from './claudeAccounts'
 import { usePwCodeTranslations } from './messages'
 
-/** The sign-in calls of `createPwCodeApi`. */
+/** The sign-in calls of `createPwCodeApi`, or of its `antigravityAccounts`. */
 export type ClaudeSignInCalls = Pick<
   ReturnType<typeof claudeApi>,
   | 'startClaudeLogin'
@@ -91,8 +92,12 @@ interface Running {
 const pendingStops = new Map<string, Promise<void>>()
 
 // Output can end partway through the address, so a match must be followed by a non-URL character.
-const signInUrl =
-  /https:\/\/claude\.(?:ai|com)\/[\w\-.~:/?#[\]@!$&'()*+,;=%]+(?=[^\w\-.~:/?#[\]@!$&'()*+,;=%])/g
+const signInUrls: Record<PwCodeAccountCli, RegExp> = {
+  claude:
+    /https:\/\/claude\.(?:ai|com)\/[\w\-.~:/?#[\]@!$&'()*+,;=%]+(?=[^\w\-.~:/?#[\]@!$&'()*+,;=%])/g,
+  antigravity:
+    /https:\/\/accounts\.google\.com\/[\w\-.~:/?#[\]@!$&'()*+,;=%]+(?=[^\w\-.~:/?#[\]@!$&'()*+,;=%])/g,
+}
 
 const keptOutput = 8192
 const maxQueuedInput = 16_384
@@ -105,12 +110,13 @@ export function canOpenSignInLink(uri: string): boolean {
   return /^https?:\/\//i.test(uri)
 }
 
-/** Runs Claude Code's sign-in for `account` on a machine: starts it at the
- *  terminal's size, follows its output into the terminal, sends what is typed,
+/** Runs the sign-in of `cli`, Claude Code by default, for `account` on a
+ *  machine: starts it at the terminal's size, follows its output into the terminal, sends what is typed,
  *  and cancels it when the host leaves before it finishes. */
 export function useClaudeSignIn(
   calls: ClaudeSignInCalls,
   {
+    cli = 'claude',
     machine,
     machineName,
     sessionId,
@@ -119,6 +125,7 @@ export function useClaudeSignIn(
     onSignedIn,
     onUse,
   }: {
+    cli?: PwCodeAccountCli | undefined
     machine: string
     machineName: string
     sessionId: string | undefined
@@ -176,7 +183,7 @@ export function useClaudeSignIn(
     }
     const findLink = (bytes: Uint8Array) => {
       tail = (tail + decoder.decode(bytes, { stream: true })).slice(-keptOutput)
-      const found = tail.match(signInUrl)?.at(-1)
+      const found = tail.match(signInUrls[cli])?.at(-1)
       if (found) {
         setLink(found)
       }
@@ -320,7 +327,7 @@ export function useClaudeSignIn(
       },
     }
 
-    const key = JSON.stringify([machine, sessionId, account])
+    const key = JSON.stringify([cli, machine, sessionId, account])
     const previousStop = pendingStops.get(key)
     const started = Promise.resolve().then(async () => {
       await previousStop
@@ -369,7 +376,7 @@ export function useClaudeSignIn(
         }
       })
     }
-  }, [machine, account, sessionId, attempt])
+  }, [cli, machine, account, sessionId, attempt])
 
   const input = useCallback(
     (data: string) => running.current?.input(data) ?? false,
@@ -391,7 +398,7 @@ export function useClaudeSignIn(
     signInPage: login?.status === 'running' ? link : null,
     instructions: signedIn
       ? null
-      : t('claude.signInInstructions', { host: machineName }),
+      : t(`${cli}.signInInstructions`, { host: machineName }),
     truncatedNote:
       truncated && !signedIn ? t('claude.terminalTruncated') : null,
     closeLabel: finished

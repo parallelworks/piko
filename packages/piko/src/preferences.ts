@@ -46,6 +46,14 @@ export const startAccountPreference: PwCodePreference<Record<string, string>> =
     fallback: {},
   }
 
+/** Each machine's Antigravity account, by machine id. */
+export const startAntigravityAccountPreference: PwCodePreference<
+  Record<string, string>
+> = {
+  key: 'agents:startAntigravityAccount',
+  fallback: {},
+}
+
 export const lastModelPreference: PwCodePreference<PwCodeLastModel> = {
   key: 'agents:lastModel',
   fallback: {},
@@ -167,8 +175,8 @@ export function useStartMachinePreference([
   }
 }
 
-/** The Claude Code account new sessions on `machine` start on. Kept per
- *  machine, whose accounts are its own, so a pick here never changes the one
+/** The Claude Code account new sessions on `machine` start on, or the
+ *  Antigravity one, by the preference given. Kept per machine, whose accounts are its own, so a pick here never changes the one
  *  pw code starts on there. */
 export function useStartAccountPreference(
   [accounts, save]: PwCodePreferenceState<Record<string, string>>,
@@ -186,6 +194,8 @@ export function useStartAccountPreference(
   return { saved: typeof saved === 'string' ? saved : undefined, remember }
 }
 
+const noAccounts: PwCodePreferenceState<Record<string, string>> = [{}, () => {}]
+
 /** What an open session's settings report, so new sessions start where the
  *  reader last set one: the mode and effort as they are picked, and the
  *  account once the machine takes it, kept for that machine. Each follows
@@ -195,12 +205,17 @@ export function useStartDefaultsFromSession(
     mode: PwCodePreferenceState<PermissionMode>
     effort: PwCodePreferenceState<string>
     account: PwCodePreferenceState<Record<string, string>>
+    /** A host that keeps no Antigravity account leaves it out. */
+    antigravityAccount?:
+      | PwCodePreferenceState<Record<string, string>>
+      | undefined
   },
   machine: string
 ): {
   onModePicked: (mode: PermissionMode) => void
   onEffortPicked: (effort: string) => void
   onAccountSaved: (account: string) => void
+  onAntigravityAccountSaved: (account: string) => void
 } {
   const { remember: onModePicked } = useStartModePreference(preferences.mode)
   const { remember: onEffortPicked } = useStartEffortPreference(
@@ -210,7 +225,16 @@ export function useStartDefaultsFromSession(
     preferences.account,
     machine
   )
-  return { onModePicked, onEffortPicked, onAccountSaved }
+  const { remember: onAntigravityAccountSaved } = useStartAccountPreference(
+    preferences.antigravityAccount ?? noAccounts,
+    machine
+  )
+  return {
+    onModePicked,
+    onEffortPicked,
+    onAccountSaved,
+    onAntigravityAccountSaved,
+  }
 }
 
 /** The model last picked for a session, and the allocation it billed. Kept

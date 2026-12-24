@@ -11,6 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/parallelworks/piko/internal/accountusage"
 	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/serverapi"
 )
@@ -181,7 +182,7 @@ func TestClaudeUsageCacheReadsAccountsTogether(t *testing.T) {
 		start = time.Now()
 		cache.Accounts(t.Context(), many, true, false)
 		if took := time.Since(start); took != 8*time.Second {
-			t.Fatalf("%d accounts took %s, want a second round past %d reads at once", len(many), took, maxReads)
+			t.Fatalf("%d accounts took %s, want a second round past %d reads at once", len(many), took, accountusage.MaxReads)
 		}
 	})
 }
@@ -193,11 +194,8 @@ func TestClaudeUsageCacheForgetsRemovedAndSignedInAccounts(t *testing.T) {
 		cache.Accounts(t.Context(), []string{"default", "work"}, true, false)
 
 		cache.Accounts(t.Context(), []string{"default"}, true, false)
-		cache.mu.Lock()
-		_, kept := cache.entries["work"]
-		cache.mu.Unlock()
-		if kept {
-			t.Fatal("a removed account kept its usage")
+		if back := cache.Accounts(t.Context(), []string{"default", "work"}, false, false); back[1].Account.FetchedAt != nil || back[1].Err != nil {
+			t.Fatalf("a removed account kept its usage: %+v", back[1])
 		}
 
 		cache.Accounts(t.Context(), []string{"default", "work"}, true, false)

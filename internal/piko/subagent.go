@@ -1169,8 +1169,10 @@ func (a *Agent) newChildAgent(root *Agent, spec childSpec) *Agent {
 		Client:                 a.currentClient(),
 		Model:                  spec.model,
 		ClaudeAccount:          a.ClaudeAccount(),
+		AntigravityAccount:     a.AntigravityAccount(),
 		ClaudeModels:           a.claudeModels,
 		ClaudeUsage:            a.claudeUsage,
+		AntigravityUsage:       a.antigravityUsage,
 		Effort:                 cmp.Or(spec.effort, a.Effort()),
 		Allocation:             allocation,
 		Workspace:              spec.workspace,
@@ -1529,7 +1531,7 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 	if req.Model != "" {
 		model = req.Model
 	}
-	model, err := replaceAntigravityOldDefault(ctx, a.currentClient(), model)
+	model, err := replaceAntigravityOldDefault(ctx, a.currentClient(), a.AntigravityAccount(), model)
 	if err != nil {
 		return "", err
 	}
@@ -1539,7 +1541,7 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 		return "", fmt.Errorf("subagent_type %q is unusable from this agent: %w", req.Type, err)
 	}
 	inlineMCP, mcpSkipNote := resolveAgentMCPServers(root.hasMCPServer, def.MCPServers)
-	if err := requireOfferedModel(ctx, a.currentClient(), model); err != nil {
+	if err := requireOfferedModel(ctx, a.currentClient(), model, a.AntigravityAccount()); err != nil {
 		return "", err
 	}
 
@@ -1823,7 +1825,7 @@ func (a *Agent) rehydrateSubagents(ctx context.Context, waits ...handedOffTaskWa
 				model = m
 			}
 		}
-		if started, err := replaceAntigravityOldDefault(ctx, a.currentClient(), model); err == nil {
+		if started, err := replaceAntigravityOldDefault(ctx, a.currentClient(), a.AntigravityAccount(), model); err == nil {
 			model = started
 		}
 		revivedOnly, revivedDeny, scopeErr := childToolScope(a.onlyTools, a.denyTools, def.Tools, def.Disallowed)

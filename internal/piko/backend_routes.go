@@ -25,7 +25,7 @@ func (s *appServer) registerBackendRoutes(api huma.API, router chi.Router) {
 		case backendClaudeCode:
 			s.registerClaudeCodeRoutes(api, router)
 		case backendACP:
-			s.registerAntigravityRoutes(api)
+			s.registerAntigravityRoutes(api, router)
 		}
 	}
 }
