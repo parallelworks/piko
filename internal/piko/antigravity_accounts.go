@@ -31,6 +31,9 @@ var antigravityAccountUse = accountClaims{
 	},
 }
 
+// antigravityReads is process-wide too.
+var antigravityReads accountReads
+
 // AntigravityAccount is the Antigravity login the session's Antigravity models run as, which its subagents share.
 func (a *Agent) AntigravityAccount() string {
 	if a.parentRoot != nil {
@@ -145,6 +148,19 @@ func (s *appServer) antigravitySignedIn(account string) {
 	antigravitySignIns.add(account)
 	s.antigravityUsage.rows.Forget(account)
 	antigravityModels.forget(account)
+}
+
+// pauseAntigravityAccount keeps reads of the account from running while it signs in. What signed in counts from the start as well, as a terminal goes on from its own sign-in without waiting for the end to be seen here.
+func (s *appServer) pauseAntigravityAccount(ctx context.Context, account string) (func(), error) {
+	resume, err := antigravityReads.stop(ctx, account)
+	if err != nil {
+		return nil, err
+	}
+	s.antigravitySignedIn(account)
+	return func() {
+		resume()
+		s.antigravitySignedIn(account)
+	}, nil
 }
 
 func (s *appServer) authorizeAntigravityAccounts(ctx context.Context, session, actor string) (string, error) {
@@ -289,6 +305,14 @@ func (s *appServer) registerAntigravityAccountRoutes(api huma.API) {
 			return nil, err
 		}
 		defer release()
+		resume, err := antigravityReads.stop(ctx, in.Name)
+		if err != nil {
+			return nil, err
+		}
+		defer func() {
+			resume()
+			s.antigravityUsage.rows.Forget(in.Name)
+		}()
 		free := func() error {
 			if inUse() {
 				return antigravityAccountUse.errInUse(in.Name)
@@ -342,5 +366,5 @@ func (s *appServer) registerAntigravityAccountRoutes(api huma.API) {
 
 // handleAntigravityAccountHold claims an account until the request ends, for a sign-in a terminal runs itself.
 func (s *appServer) handleAntigravityAccountHold(w http.ResponseWriter, r *http.Request) {
-	s.holdAccount(w, r, "Antigravity", &antigravityAccountUse, s.antigravitySignedIn)
+	s.holdAccount(w, r, "Antigravity", &antigravityAccountUse, s.pauseAntigravityAccount)
 }

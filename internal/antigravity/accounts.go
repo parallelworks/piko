@@ -189,8 +189,8 @@ func (h Home) holdLogin(ctx context.Context, cfg Config) (func(), error) {
 // sweepWait is how long a sweep waits for a folder's lock, which an agy that uses the login keeps.
 const sweepWait = 100 * time.Millisecond
 
-// SweepLogins removes the logins left in the session folders under root by processes that died before they could.
-func SweepLogins(ctx context.Context, root string) error {
+// SweepLogins removes the logins left in the session folders under root by processes that died before they could, passing over the folders skip reports.
+func SweepLogins(ctx context.Context, root string, skip func(dir string) bool) error {
 	var errs []error
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
@@ -199,6 +199,9 @@ func SweepLogins(ctx context.Context, root string) error {
 		}
 		if !entry.IsDir() {
 			return nil
+		}
+		if skip(path) {
+			return fs.SkipDir
 		}
 		switch path {
 		case Home(filepath.Dir(path)).cliDir():

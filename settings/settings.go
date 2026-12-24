@@ -26,6 +26,7 @@ import (
 
 	"github.com/parallelworks/foundation/fsutil"
 	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/cliaccount"
 	"github.com/parallelworks/piko/internal/configdirs"
 	"github.com/parallelworks/piko/internal/jsonkeep"
 )
@@ -1033,10 +1034,10 @@ func SaveCodeAntigravityAccount(account string) error {
 	return updateCode(func(c *CodeSettings) { c.AntigravityAccount = account })
 }
 
-// ForgetCodeAntigravityAccount returns new sessions to the user's own login when account was the preferred one.
+// ForgetCodeAntigravityAccount returns new sessions to the user's own login when account was the preferred one, in any spelling.
 func ForgetCodeAntigravityAccount(account string) error {
 	return updateCodeIf(func(c *CodeSettings) bool {
-		if c.AntigravityAccount != account {
+		if c.AntigravityAccount == "" || cliaccount.Key(c.AntigravityAccount) != cliaccount.Key(account) {
 			return false
 		}
 		c.AntigravityAccount = ""

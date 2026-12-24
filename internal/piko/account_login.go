@@ -108,13 +108,14 @@ type loginService struct {
 	mu        sync.Mutex
 	ctx       context.Context
 	authorize func(context.Context, string, string) (string, error)
-	exited    func(account string)
-	logins    map[string]*loginRecord
-	closed    bool
+	// pause readies an account's login for a change, which is over at resume.
+	pause  func(ctx context.Context, account string) (resume func(), err error)
+	logins map[string]*loginRecord
+	closed bool
 }
 
-func newLoginService(ctx context.Context, cli loginCLI, authorize func(context.Context, string, string) (string, error), exited func(account string)) *loginService {
-	return &loginService{ctx: ctx, cli: cli, authorize: authorize, exited: exited, logins: map[string]*loginRecord{}}
+func newLoginService(ctx context.Context, cli loginCLI, authorize func(context.Context, string, string) (string, error), pause func(context.Context, string) (func(), error)) *loginService {
+	return &loginService{ctx: ctx, cli: cli, authorize: authorize, pause: pause, logins: map[string]*loginRecord{}}
 }
 
 func (s *loginService) start(ctx context.Context, session, actor, account string, columns, rows uint16) (*loginRecord, error) {
@@ -173,17 +174,22 @@ func (s *loginService) start(ctx context.Context, session, actor, account string
 		}
 		delete(s.logins, oldest)
 	}
+	resume, err := s.pause(ctx, account)
+	if err != nil {
+		return nil, err
+	}
 	ctx, cancel := context.WithTimeout(s.ctx, loginLifetime)
 	expiresAt, _ := ctx.Deadline()
 	terminal, signedIn, err := s.cli.start(ctx, account, columns, rows)
 	if err != nil {
 		cancel()
+		resume()
 		return nil, err
 	}
 	login := &loginRecord{
 		info:  serverapi.ClaudeLogin{Id: randomHex(16), Account: account, Status: "running", ExpiresAt: expiresAt},
 		actor: actor, subject: subject, session: session, terminal: terminal, cancel: cancel,
-		exited: func() { s.exited(account) },
+		exited: resume,
 		done:   make(chan struct{}), changed: make(chan struct{}),
 	}
 	s.logins[login.info.Id] = login

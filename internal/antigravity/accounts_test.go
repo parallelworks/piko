@@ -240,7 +240,12 @@ func TestSweepLoginsRemovesOnlyWhatNoAgyUses(t *testing.T) {
 		require.NoError(t, os.WriteFile(left[len(left)-1], []byte("refreshed"), 0o600))
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "settings.json"), []byte("{}"), 0o600))
 	}
-	require.NoError(t, antigravity.SweepLogins(t.Context(), state))
+	elsewhere := filepath.Join(state, "sessions", "elsewhere")
+	kept := filepath.Join(elsewhere, "antigravity-cli", "antigravity-oauth-token-unified")
+	require.NoError(t, os.MkdirAll(filepath.Dir(kept), 0o700))
+	require.NoError(t, os.WriteFile(kept, []byte("in use"), 0o600))
+	require.NoError(t, antigravity.SweepLogins(t.Context(), state, func(dir string) bool { return dir == elsewhere }))
+	require.FileExists(t, kept)
 	for _, path := range left {
 		require.NoFileExists(t, path)
 		require.FileExists(t, filepath.Join(filepath.Dir(path), "settings.json"))
@@ -249,7 +254,7 @@ func TestSweepLoginsRemovesOnlyWhatNoAgyUses(t *testing.T) {
 	require.FileExists(t, live, "the sweep took the login of an agy still running")
 	p.Shutdown()
 	require.NoFileExists(t, live)
-	require.NoError(t, antigravity.SweepLogins(t.Context(), filepath.Join(state, "missing")))
+	require.NoError(t, antigravity.SweepLogins(t.Context(), filepath.Join(state, "missing"), func(string) bool { return false }))
 }
 
 func TestALoginIsFoundUnderAFolderWithGlobCharacters(t *testing.T) {

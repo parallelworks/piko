@@ -137,11 +137,18 @@ func (a *Agent) AntigravityModels(ctx context.Context, refresh bool) ([]parallel
 // AntigravityModels asks the daemon, which runs agy, for its models; a daemon that predates Antigravity sessions has none.
 func (r *ClientRunner) AntigravityModels(ctx context.Context, refresh bool) ([]parallelworks.ModelEntry, error) {
 	var models []parallelworks.ModelEntry
-	path := "/v1/antigravity/models?refresh=" + strconv.FormatBool(refresh)
-	if !r.Remote() {
+	query := "/antigravity/models?refresh=" + strconv.FormatBool(refresh)
+	path := "/v1" + query
+	if session := r.SessionId(); r.Remote() && session != "" {
+		// The session's account is not this computer's to name, nor its host's preferred one.
+		path = "/v1/sessions/" + url.PathEscape(session) + query
+	} else if !r.Remote() {
 		path += "&account=" + url.QueryEscape(r.AntigravityAccount())
 	}
 	err := r.conn.call(ctx, http.MethodGet, path, nil, &models)
+	if daemonRouteMissing(err) && path != "/v1"+query {
+		err = r.conn.call(ctx, http.MethodGet, "/v1"+query, nil, &models)
+	}
 	if daemonRouteMissing(err) {
 		return nil, nil
 	}

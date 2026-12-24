@@ -73,6 +73,12 @@ func readAntigravityAccountUsage(ctx context.Context, policy func(context.Contex
 		read.err = err
 		return read
 	}
+	ctx, end, ok := antigravityReads.start(ctx, name)
+	if !ok {
+		read.err = problems.AntigravityAccountInUse.New("Antigravity account " + name + " is signing in or being removed; try again once that is done")
+		return read
+	}
+	defer end()
 	read.account.Email, read.err = antigravity.SignedIn(ctx, cfg)
 	if read.err != nil {
 		read.account.SignInRequired = errors.Is(read.err, antigravity.ErrSignInRequired)

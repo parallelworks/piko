@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // The user's own login, which agy keeps in the system keyring.
@@ -97,14 +98,29 @@ var accountCommands = map[string]func(args []string) int{
 		return 0
 	},
 	"usage": func([]string) int {
-		if _, ok := readLogin(ownGeminiDir()); !ok {
+		l, ok := readLogin(ownGeminiDir())
+		if !ok {
 			fmt.Fprintln(os.Stderr, "Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.")
 			return 1
+		}
+		if gate := environ()[UsageGateEnv]; gate != "" {
+			_ = os.WriteFile(gate+".reached", nil, 0o600)
+			for {
+				if _, err := os.Stat(gate); err == nil {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			home, _ := os.UserHomeDir()
+			_ = SignIn(home, l.Email)
 		}
 		fmt.Println(UsageOutput)
 		return 0
 	},
 }
+
+// UsageGateEnv holds `agy usage` until a file exists at its path, having made one named .reached beside it, then saves the login it started with, as agy does once it refreshes one.
+const UsageGateEnv = "PW_FAKE_AGY_USAGE_GATE"
 
 // StuckLogoutEnv makes `agy logout` fail.
 const StuckLogoutEnv = "PW_FAKE_AGY_STUCK_LOGOUT"

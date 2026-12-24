@@ -64,6 +64,7 @@ var daemonRoutes = []string{
 	"GET /v1/sessions list-v1-sessions",
 	"GET /v1/sessions/{id} get-v1-sessions-by-id",
 	"GET /v1/sessions/{id}/antigravity/accounts list-v1-sessions-by-id-antigravity-accounts",
+	"GET /v1/sessions/{id}/antigravity/models list-v1-sessions-by-id-antigravity-models",
 	"GET /v1/sessions/{id}/checkpoints list-v1-sessions-by-id-checkpoints",
 	"GET /v1/sessions/{id}/checkpoints/{checkpointId}/files get-v1-sessions-by-id-checkpoints-by-checkpoint-id-files",
 	"GET /v1/sessions/{id}/claude-code/accounts list-v1-sessions-by-id-claude-code-accounts",

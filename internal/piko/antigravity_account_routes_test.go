@@ -8,8 +8,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -296,4 +298,87 @@ func TestHoldingAnAntigravityAccountForASignInDropsWhatWasReadOfIt(t *testing.T)
 	end()
 	<-held
 	require.Equal(t, "other@example.com", rig.accounts("", "?account=work")[0].Email)
+}
+
+// holdUsageRead has the account panel read work's usage with an agy that saves its login again once the gate opens.
+func holdUsageRead(t *testing.T, rig antigravityAccountRig) (gate string) {
+	t.Helper()
+	gate = filepath.Join(t.TempDir(), "gate")
+	t.Setenv(fakeagy.UsageGateEnv, gate)
+	rig.accounts("", "?account=work&cached=true")
+	testwait.For(t, "agy to read the account's usage", func() bool {
+		_, err := os.Stat(gate + ".reached")
+		return err == nil
+	})
+	return gate
+}
+
+func TestAUsageReadUnderWayDoesNotBringARemovedAntigravityAccountBack(t *testing.T) {
+	rig := newAntigravityAccountRig(t)
+	gate := holdUsageRead(t, rig)
+	rig.call("owner", http.MethodDelete, "/v1/antigravity/accounts/work", "", http.StatusNoContent)
+	require.NoError(t, os.WriteFile(gate, nil, 0o600))
+	require.Never(t, func() bool {
+		return slices.ContainsFunc(rig.accounts("", "?namesOnly=true"), func(a serverapi.AntigravityAccount) bool { return a.Name == "work" })
+	}, 300*time.Millisecond, 20*time.Millisecond, "the read saved the removed account's login")
+}
+
+func TestNoUsageIsReadOfAnAntigravityAccountWhileItSignsIn(t *testing.T) {
+	rig := newAntigravityAccountRig(t)
+	gate := holdUsageRead(t, rig)
+	resume, err := rig.server.pauseAntigravityAccount(t.Context(), "work")
+	require.NoError(t, err)
+	addAntigravityAccount(t, "work", "other@example.com")
+	require.NoError(t, os.WriteFile(gate, nil, 0o600))
+	during := rig.accounts("", "?account=work")[0]
+	require.Equal(t, string(problems.AntigravityAccountInUse.Code), during.ErrorCode)
+	resume()
+	require.Equal(t, "other@example.com", rig.accounts("", "?account=work")[0].Email)
+}
+
+func TestRemovingAnAntigravityAccountInAnotherSpellingForgetsItAsTheDefault(t *testing.T) {
+	setTestHome(t)
+	require.NoError(t, settings.SaveCodeAntigravityAccount("work"))
+	require.NoError(t, settings.ForgetCodeAntigravityAccount("home"))
+	require.Equal(t, "work", settings.LoadCode().AntigravityAccount)
+	require.NoError(t, settings.ForgetCodeAntigravityAccount("WORK"))
+	require.Empty(t, settings.LoadCode().AntigravityAccount)
+}
+
+func TestARemoteTerminalListsTheModelsOfTheSessionsAntigravityAccount(t *testing.T) {
+	rig := newAntigravityAccountRig(t)
+	addAntigravityAccount(t, "lapsed", "")
+	ls := antigravitySessionAs(t, rig.clientTestRig, "work")
+	require.NoError(t, settings.SaveCodeAntigravityAccount("lapsed"))
+	runner := rig.runner(t, ls.id)
+	runner.remote = true
+	models, err := runner.AntigravityModels(t.Context(), false)
+	require.NoError(t, err)
+	require.NotEmpty(t, models)
+}
+
+func TestTheSweepLeavesASessionAnotherProcessHolds(t *testing.T) {
+	setTestHome(t)
+	var logins []string
+	for _, session := range []string{"held", "stale"} {
+		home, _, err := antigravityHome(session)
+		require.NoError(t, err)
+		login := filepath.Join(string(home), "antigravity-cli", "antigravity-oauth-token-unified")
+		require.NoError(t, os.MkdirAll(filepath.Dir(login), 0o700))
+		require.NoError(t, os.WriteFile(login, []byte("refreshed"), 0o600))
+		logins = append(logins, login)
+		path, err := leaseFilePath(session)
+		require.NoError(t, err)
+		lease := SessionLease{Proc: "another", HeartbeatAt: time.Now()}
+		if session == "stale" {
+			lease.HeartbeatAt = time.Now().Add(-24 * time.Hour)
+		}
+		data, err := json.Marshal(lease)
+		require.NoError(t, err)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+		require.NoError(t, os.WriteFile(path, data, 0o600))
+	}
+	sweepAntigravityLogins(t.Context())
+	require.FileExists(t, logins[0])
+	require.NoFileExists(t, logins[1])
 }

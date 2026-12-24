@@ -95,7 +95,11 @@ func sweepAntigravityLogins(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	if err := antigravity.SweepLogins(ctx, root); err != nil && ctx.Err() == nil {
+	sessions := filepath.Join(root, "sessions")
+	elsewhere := func(dir string) bool {
+		return filepath.Dir(dir) == sessions && leaseHeldElsewhere(filepath.Base(dir))
+	}
+	if err := antigravity.SweepLogins(ctx, root, elsewhere); err != nil && ctx.Err() == nil {
 		zerolog.Ctx(ctx).Warn().Err(err).Msg("Could not remove the Antigravity logins an earlier daemon left")
 	}
 }

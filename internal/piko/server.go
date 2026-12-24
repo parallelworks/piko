@@ -309,10 +309,10 @@ func newAppServerWithPullRequestLookup(ctx context.Context, client *parallelwork
 	s.claudeUsage = &claudeUsageCache{cache: claudeusage.New(ctx, func(ctx context.Context, name string) claudeusage.Read {
 		return readClaudeAccountUsage(ctx, s.claudeUsagePolicy.allow, name)
 	}, formatClaudeAccountUsage, time.Now)}
-	s.claudeLogins = newLoginService(ctx, claudeLoginCLI(s.claudePolicy), s.authorizeClaudeAccounts, s.claudeUsage.cache.Forget)
+	s.claudeLogins = newLoginService(ctx, claudeLoginCLI(s.claudePolicy), s.authorizeClaudeAccounts, s.pauseClaudeAccount)
 	s.antigravityUsagePolicy = newAccountPolicy(func(ctx context.Context) error { return requireAntigravityPolicy(ctx, s.sdkClient()) }, antigravityLocallyDisabled)
 	s.antigravityUsage = newAntigravityUsageCache(ctx, s.antigravityUsagePolicy.allow)
-	s.antigravityLogins = newLoginService(ctx, antigravityLoginCLI(), s.authorizeAntigravityAccounts, s.antigravitySignedIn)
+	s.antigravityLogins = newLoginService(ctx, antigravityLoginCLI(), s.authorizeAntigravityAccounts, s.pauseAntigravityAccount)
 	s.tunnel = newAgentdTunnel(s)
 	if path, err := host.Current().Executable(); err == nil {
 		s.execPath = path
