@@ -54,7 +54,7 @@ func TestWindowsBashPathsFromAFolder(t *testing.T) {
 	}
 }
 
-func TestExpandFromKeepsBashDrivesUnread(t *testing.T) {
+func TestWindowsBashPathsAreNotDrivesToExpandFrom(t *testing.T) {
 	const dir, p = `C:\Users\me`, "/d/x"
 	if got, want := ExpandFrom(dir, p), `C:\Users\me\d\x`; got != want {
 		t.Errorf("ExpandFrom(%q, %q) = %q, want %q", dir, p, got, want)
