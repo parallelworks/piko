@@ -68,7 +68,7 @@ var claudeCodeOnly = map[string]string{
 
 // Code outside the Claude Code backend's own files asks the backend registry which backend a model or name belongs to,
 // asks a model's backend to answer a helper request and which slash commands it runs, lets every backend report its
-// own status fields, and adds a backend's daemon routes only through registerBackendRoutes.
+// own status fields, and leaves adding the Claude Code backend's daemon routes to registerClaudeCodeRoutes.
 func TestHostCodeAsksBackendRegistry(t *testing.T) {
 	paths, err := filepath.Glob("*.go")
 	require.NoError(t, err)
