@@ -32,9 +32,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
+      - uses: ./.github/actions/setup-go
+        id: go
       - name: Install ripgrep on macOS
         if: runner.os == 'macOS'
         run: brew install ripgrep
@@ -84,6 +83,14 @@ jobs:
           fi
           echo "internal/piko shard $SHARD of $shards runs $(tr '|' '\n' <<<"$tests" | wc -l | tr -d ' ') of $(wc -l < "$RUNNER_TEMP/piko-tests" | tr -d ' ') tests"
           go test -race -count=1 -timeout 40m -run "^($tests)\$" ./internal/piko
+      # Shard 0 builds everything the other shards need except internal/piko's own tests. Only canary saves: every PR
+      # can read its caches, while a PR's are visible to no other branch and crowd canary's out of the quota.
+      - name: Save the Go cache
+        if: github.event_name == 'push' && matrix.shard == 0 && steps.go.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.go.outputs.cache-path }}
+          key: ${{ steps.go.outputs.cache-key }}
 
   test-macos:
     name: Test (macos-15, ${{ matrix.shard == 0 && 'packages' || format('internal/piko shard {0}', matrix.shard) }})
@@ -146,9 +153,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Uncached: each target needs a cache of its own, about 1 GB for all four, and nothing waits on these jobs.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          cache: false
       - run: go build ./...
       - run: go vet ./...
 
@@ -163,6 +172,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          cache: false
       - name: go.mod and go.sum are tidy
         run: go mod tidy -diff
       - name: Go files are formatted

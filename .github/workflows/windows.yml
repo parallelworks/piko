@@ -22,9 +22,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
+      - uses: ./.github/actions/setup-go
+        id: go
       - name: Vet
         run: go vet ./...
       - name: Test pseudo console shutdown and draining
@@ -37,6 +36,12 @@ jobs:
         run: go test -v -p 2 -count=1 -run 'TestLoginTerminalWindows' ./internal/claudecode
       - name: Test the guards on paths as Git's bash spells them
         run: go test -v -p 2 -count=1 -run '^TestWindowsBashPaths' ./internal/fspath ./internal/piko
+      - name: Save the Go cache
+        if: github.event_name == 'push' && steps.go.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.go.outputs.cache-path }}
+          key: ${{ steps.go.outputs.cache-key }}
 
   # core never ran piko's whole suite on Windows; run it, without blocking, to find out what it needs. A failed
   # check would mark every PR, so this job passes and reports the tests that failed in a warning and its summary.
@@ -50,9 +55,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
+      - uses: ./.github/actions/setup-go
       - name: Test everything
         id: test
         continue-on-error: true
