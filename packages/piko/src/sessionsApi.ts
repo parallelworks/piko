@@ -588,7 +588,7 @@ export function sessionsApi(
     const init = subagentInit(machine, id, subId)
     const name = subagentName(init)
     // A read nothing comes to show goes with its session, as one shown does.
-    kept.open(`${machine}/${id}`, name, () =>
+    kept.open(`${machine}/${id}`, `ahead:${name}`, () =>
       transcripts.forget(machine, id, subId)
     )
     subagentAhead.start(name, async signal => {

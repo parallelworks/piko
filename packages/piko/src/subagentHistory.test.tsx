@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, waitFor } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
 import createClient from 'openapi-fetch'
 import { fakeApi, type PagedHistory } from '../test/fakeApi'
 import {
@@ -326,6 +326,22 @@ describe('the view of a long subagent', () => {
     expect(texts(open)[0]).toBe('the task')
     expect(view(open).earlier.onReachStart).toBeUndefined()
     expect(view(open).showAuthor).toBe(true)
+  })
+
+  it('keeps what it drew when another view opens on the same subagent', async () => {
+    const { host, open, asked } = await shown(talk(14), { tail: 4, page: 6 })
+    act(() => view(open).earlier.onReachStart?.())
+    await waitFor(() => expect(texts(open)).toHaveLength(10))
+    host.state.subagent = subagentDetail({
+      status: 'running',
+      history: talk(40),
+    })
+    renderHook(() => host.api.useSubagentDetail('m1', 's1', 'task-1'), {
+      wrapper: open.wrapper,
+    })
+    await waitFor(() => expect(texts(open)).toHaveLength(36))
+    expect(texts(open)[0]).toBe('ask 4')
+    expect(asked().at(-1)).toMatchObject({ since: '13' })
   })
 
   it('finds a match only its oldest page holds, by reading back to it', async () => {

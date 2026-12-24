@@ -204,11 +204,15 @@ describe('the transcripts an API keeps', () => {
   })
 
   it('go with the end of a subagent, whether it was shown or only read ahead', async () => {
-    const { api, calls, visit, wrapper } = host(
+    const { api, cache, calls, visit, wrapper } = host(
       { subagentEndFirst: true },
       { tail: 2, page: 2 }
     )
     const subagent = '/api/code/machines/m1/sessions/s1/subagents/task-1'
+    const cached = () =>
+      cache.get(
+        key(`${SESSION}/subagents/{subId}`, { id: 's1', subId: 'task-1' })
+      )?.data
     const asked = () => calls.filter(c => c.path === subagent).map(c => c.query)
     const start = () => api.sessionHistory('m1', 's1', 'task-1').start()
 
@@ -229,8 +233,13 @@ describe('the transcripts an API keeps', () => {
     expect(asked()[2]).toHaveProperty('since')
     sub.unmount()
     expect(start()).toBeDefined()
+    expect(cached()).toBeDefined()
+
+    api.preloadSubagentDetail('m1', 's1', 'task-1')
+    await waitFor(() => expect(asked()).toHaveLength(4))
     await visit(...ids(2, 12))
     expect(start()).toBeUndefined()
+    expect(cached()).toBeUndefined()
   })
 
   it('leave everything else read of a session they forget', async () => {
