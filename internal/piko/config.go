@@ -420,58 +420,6 @@ func mcpServersAt(dir, launch string) (map[string]settings.MCPServerConfig, map[
 	return loadSettings(user, dir, trusted).MCPServers, mcpConfigPaths(dir, trusted), true
 }
 
-// SaveLastModel persists the last-used model via the shared settings package.
-func SaveLastModel(model string) error {
-	switch backends.ForModel(model).Name() {
-	case backendClaudeCode:
-		return settings.SaveCodeClaudeModel(model)
-	case backendACP:
-		return settings.SaveCodeAntigravityModel(model)
-	}
-	return settings.SaveCodeModel(model)
-}
-
-// SaveLastAllocation persists the last-used allocation via the shared settings package.
-func SaveLastAllocation(allocation string) error {
-	return settings.SaveCodeAllocation(allocation)
-}
-
-// SaveLastEffort persists the last-chosen reasoning effort via the shared settings package.
-func SaveLastEffort(effort string) error {
-	return settings.SaveCodeEffort(effort)
-}
-
-// SaveLastPermissionMode persists the last-chosen permission mode via the shared
-// settings package.
-func SaveLastPermissionMode(mode string) error {
-	return settings.SaveCodePermissionMode(mode)
-}
-
-// SaveLastIncludeCoAuthoredBy persists the co-authored-by trailer preference.
-func SaveLastIncludeCoAuthoredBy(enabled bool) error {
-	return settings.SaveCodeIncludeCoAuthoredBy(enabled)
-}
-
-// SaveLastAutoScroll persists the full-screen auto-scroll preference.
-func SaveLastAutoScroll(enabled bool) error {
-	return settings.SaveCodeAutoScroll(enabled)
-}
-
-// SaveLastSubagentModel persists the default model for delegated tasks.
-func SaveLastSubagentModel(model string) error {
-	return settings.SaveCodeSubagentModel(model)
-}
-
-// SaveLastMouseClicks persists the mouse-click preference.
-func SaveLastMouseClicks(enabled bool) error {
-	return settings.SaveCodeMouseClicks(enabled)
-}
-
-// SaveLastReduceMotion persists the reduce-motion preference.
-func SaveLastReduceMotion(enabled bool) error {
-	return settings.SaveCodeReduceMotion(enabled)
-}
-
 // A --allowedTools rule has no file, so a cli source is a no-op here.
 // updateSavedRules edits permissions.<key> (allow, deny or additionalDirectories) in source's settings file.
 func updateSavedRules(ctx context.Context, workspace string, source permissions.RuleSource, key string, mutate func(rules []string) []string) error {

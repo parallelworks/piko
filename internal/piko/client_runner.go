@@ -822,19 +822,25 @@ func (r *ClientRunner) AutoScrollEnabled() bool {
 	return LoadSettings(r.currentWorkspace()).AutoScrollEnabled()
 }
 
-func (r *ClientRunner) SetAutoScroll(enabled bool) { r.warnUnsaved(SaveLastAutoScroll(enabled)) }
+func (r *ClientRunner) SetAutoScroll(enabled bool) {
+	r.warnUnsaved(settings.SaveCodeAutoScroll(enabled))
+}
 
 func (r *ClientRunner) ReduceMotionEnabled() bool {
 	return LoadSettings(r.currentWorkspace()).ReduceMotionEnabled()
 }
 
-func (r *ClientRunner) SetReduceMotion(enabled bool) { r.warnUnsaved(SaveLastReduceMotion(enabled)) }
+func (r *ClientRunner) SetReduceMotion(enabled bool) {
+	r.warnUnsaved(settings.SaveCodeReduceMotion(enabled))
+}
 
 func (r *ClientRunner) MouseClicksEnabled() bool {
 	return LoadSettings(r.currentWorkspace()).MouseClicksEnabled()
 }
 
-func (r *ClientRunner) SetMouseClicks(enabled bool) { r.warnUnsaved(SaveLastMouseClicks(enabled)) }
+func (r *ClientRunner) SetMouseClicks(enabled bool) {
+	r.warnUnsaved(settings.SaveCodeMouseClicks(enabled))
+}
 
 func (r *ClientRunner) RecapEnabled() bool {
 	return LoadSettings(r.currentWorkspace()).RecapEnabled()
