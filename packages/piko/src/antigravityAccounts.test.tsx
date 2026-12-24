@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { DateTime } from 'luxon'
-import type { ReactNode } from 'react'
+import { type ReactNode, useState } from 'react'
 import { SWRConfig } from 'swr'
 import { IntlProvider } from 'use-intl'
 import agents from '../locales/en/agents.json'
@@ -76,6 +76,15 @@ const claudeAccounts = [
   { name: 'work', sessions: [sessionId, 'sess-2'] },
 ]
 
+let closePanel = () => {}
+
+/** Keeps the page's cache once the panel in it has closed, as the app does. */
+function PageThatCloses({ children }: { children: ReactNode }) {
+  const [open, setOpen] = useState(true)
+  closePanel = () => setOpen(false)
+  return wrapper({ children: open && children })
+}
+
 function daemon(
   overrides: (call: Call) => Reply | undefined = () => undefined
 ) {
@@ -124,7 +133,7 @@ interface PanelProps {
   session?: string
 }
 
-function renderPanel(props: PanelProps, fake = daemon()) {
+function renderPanel(props: PanelProps, fake = daemon(), inside = wrapper) {
   const spies = {
     switchAccount: vi.fn(),
     remember: vi.fn(),
@@ -169,7 +178,7 @@ function renderPanel(props: PanelProps, fake = daemon()) {
           },
         }
       ),
-    { wrapper, initialProps: props }
+    { wrapper: inside, initialProps: props }
   )
   const choice = (kind: 'claude' | 'antigravity', name: string) => {
     const found = hook.result.current.choices.find(
@@ -481,38 +490,35 @@ describe('useAiAccountsPanel with Antigravity', () => {
     )
   })
 
-  it('falls back to a model the default account offers once the account in use is removed, leaving the panel open', async () => {
-    const panel = renderPanel({
-      model: 'acp/antigravity/ultra-only',
-      account: 'work',
-    })
-    await waitFor(() => expect(panel.result.current.choices).toHaveLength(4))
-    await act(() => panel.result.current.antigravity.removeAccount('work'))
-    await waitFor(() =>
-      expect(panel.switchAccount).toHaveBeenCalledExactlyOnceWith(
-        NEON,
-        'default'
-      )
-    )
-    expect(panel.pickAntigravity).not.toHaveBeenCalled()
-    expect(panel.onClose).not.toHaveBeenCalled()
-  })
-
-  it('leaves a removed account for default even when its models cannot be read', async () => {
+  it('leaves a removed account for default even once the panel has closed', async () => {
     const panel = renderPanel(
       { model: NEON, account: 'work' },
-      daemon(call =>
-        call.path.endsWith('/antigravity/models')
-          ? { status: 502, body: { code: 'upstream_no_answer' } }
-          : undefined
-      )
+      daemon(),
+      PageThatCloses
     )
     await waitFor(() => expect(panel.result.current.choices).toHaveLength(4))
-    await act(() => panel.result.current.antigravity.removeAccount('work'))
+    const removal = panel.result.current.antigravity.removeAccount('work')
+    act(() => closePanel())
+    await act(() => removal)
+    expect(panel.pickAntigravity).toHaveBeenCalledExactlyOnceWith('default')
+    expect(panel.switchAccount).not.toHaveBeenCalled()
+  })
+
+  it('ends a pick as Antigravity goes away, rather than making it once it is back', async () => {
+    const panel = renderPanel({ model: 'claude-code/opus' })
+    await waitFor(() => expect(panel.result.current.choices).toHaveLength(4))
+    act(() => panel.result.current.choose(panel.choice('antigravity', 'work')))
+    panel.rerender({ model: 'claude-code/opus', available: false })
+    expect(panel.result.current.notice).toBeNull()
+    panel.rerender({ model: 'claude-code/opus' })
     await waitFor(() =>
-      expect(panel.pickAntigravity).toHaveBeenCalledExactlyOnceWith('default')
+      expect(
+        panel.calls.filter(c => c.path.endsWith('/antigravity/models'))
+      ).toHaveLength(1)
     )
-    expect(panel.result.current.error).toBeTruthy()
+    await act(() => new Promise(resolve => setTimeout(resolve, 20)))
+    expect(panel.switchAccount).not.toHaveBeenCalled()
+    expect(panel.onClose).not.toHaveBeenCalled()
   })
 
   it('returns to the list to switch to an account just signed in, where a failure shows', async () => {

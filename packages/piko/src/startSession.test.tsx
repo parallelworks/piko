@@ -1112,6 +1112,44 @@ describe('useStartModel', () => {
     expect(result.current.model).toBe(NEON)
   })
 
+  it('stays on Antigravity when the account changes to one whose plan leaves the model out', async () => {
+    const ultra = 'acp/antigravity/ultra-only'
+    const { result } = renderModel({
+      machine: antigravity,
+      platform: { models: [gpt], model: gpt.id, allocation: 'research' },
+      antigravityModels: [{ id: NEON }],
+    })
+    act(() => result.current.switchAccount(ultra, 'work'))
+    expect(result.current.model).toBe(ultra)
+    act(() => result.current.pickAntigravityAccount('default'))
+    await waitFor(() => expect(result.current.model).toBe(NEON))
+    expect(result.current.allocation).toBeNull()
+  })
+
+  it('stays on Antigravity when the plan leaves out the model last picked', async () => {
+    const { result } = renderModel({
+      machine: antigravity,
+      last: { model: 'acp/antigravity/ultra-only', allocation: 'research' },
+      platform: { models: [gpt], model: gpt.id, allocation: 'research' },
+      antigravityModels: [{ id: NEON }],
+    })
+    await waitFor(() => expect(result.current.model).toBe(NEON))
+    expect(result.current.allocation).toBeNull()
+  })
+
+  it('keeps a model picked on the account in use, which the picker may have read from a newer list', async () => {
+    const { result, calls } = renderModel({
+      machine: antigravity,
+      antigravityModels: [{ id: NEON }],
+    })
+    act(() => result.current.pickModel('acp/antigravity/just-out'))
+    await waitFor(() =>
+      expect(calls.filter(c => c.path === agyModels)).toHaveLength(1)
+    )
+    await act(() => new Promise(resolve => setTimeout(resolve, 20)))
+    expect(result.current.model).toBe('acp/antigravity/just-out')
+  })
+
   it('leaves out a saved Antigravity account the machine no longer lists, or cannot list', async () => {
     const saved = { saved: 'gone', remember: vi.fn() }
     const gone = renderModel({

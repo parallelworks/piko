@@ -560,12 +560,26 @@ function useRememberedAccount(
   return ready && listed ? saved : undefined
 }
 
+/** `model`, or the first the Antigravity account's plan offers where it leaves
+ *  that one out, so a change of account never lands on another provider. */
+function onAntigravityPlan(
+  model: string,
+  offered: readonly { id: string }[] | undefined
+): string {
+  const first = offered?.[0]?.id
+  return !first ||
+    !isAntigravityModel(model) ||
+    offered?.some(m => m.id === model)
+    ? model
+    : first
+}
+
 // A chat handed off carries on with the model it was talking to.
 function useRememberedModel(
-  api: Pick<StartApi, 'useClaudeModels' | 'useAntigravityModels'>,
+  api: Pick<StartApi, 'useClaudeModels'>,
   machine: ModelMachine | undefined,
   account: string | undefined,
-  antigravityAccount: string | undefined,
+  antigravityModels: readonly { id: string }[] | undefined,
   last: PwCodeLastModel,
   platformModels: readonly { id: string }[] | undefined,
   handedOff: boolean
@@ -579,17 +593,6 @@ function useRememberedModel(
     account,
     claudeReady && !handedOff && isClaudeModel(last.model)
   )
-  const antigravity = api.useAntigravityModels(
-    machine?.id ?? '',
-    antigravityReady && !handedOff && isAntigravityModel(last.model),
-    false,
-    antigravityAccount
-  )
-  // A platform that predates the route answers not_found; the machine runs none it can check.
-  const antigravityModels =
-    antigravity.error?.code === 'not_found'
-      ? []
-      : (antigravity.data ?? undefined)
   const runs = canRunModel(
     last.model,
     claudeReady,
@@ -691,6 +694,8 @@ export function useStartModel(
   const [picked, setPicked] = useState<{
     target: string | undefined
     model?: string
+    /** The Antigravity account in use as the model was picked. */
+    pickedOn?: string | undefined
     allocation?: string
     account?: string
     antigravityAccount?: string
@@ -710,12 +715,28 @@ export function useStartModel(
     antigravityPreference?.saved
   )
   const antigravityAccount = choice?.antigravityAccount ?? rememberedAntigravity
+  // The picker asks for the same list, so this adds no request of its own.
+  const antigravity = api.useAntigravityModels(
+    machine?.id ?? '',
+    runsAntigravity(machine) &&
+      (isAntigravityModel(choice?.model) ||
+        (!handedOff && isAntigravityModel(last.model))),
+    false,
+    antigravityAccount
+  )
+  // A platform that predates the route answers not_found; the machine runs none it can check.
+  const antigravityModels =
+    antigravity.error?.code === 'not_found'
+      ? []
+      : (antigravity.data ?? undefined)
   const lastModel = useRememberedModel(
     api,
     machine,
     account,
-    antigravityAccount,
-    last,
+    antigravityModels,
+    last.model
+      ? { ...last, model: onAntigravityPlan(last.model, antigravityModels) }
+      : last,
     platform.models,
     handedOff
   )
@@ -725,7 +746,14 @@ export function useStartModel(
     account?: string
     antigravityAccount?: string
   }) => {
-    setPicked({ ...choice, ...change, target })
+    setPicked({
+      ...choice,
+      ...change,
+      ...(change.model !== undefined && {
+        pickedOn: change.antigravityAccount ?? antigravityAccount,
+      }),
+      target,
+    })
     if (change.antigravityAccount !== undefined) {
       antigravityPreference?.remember(change.antigravityAccount)
     }
@@ -733,7 +761,12 @@ export function useStartModel(
       accountPreference.remember(change.account)
     }
   }
-  const model = choice?.model ?? lastModel?.model ?? platform.model
+  // A model picked on the account in use stands, as the picker may have read a newer list.
+  const pickedModel =
+    choice?.model && choice.pickedOn !== antigravityAccount
+      ? onAntigravityPlan(choice.model, antigravityModels)
+      : choice?.model
+  const model = pickedModel ?? lastModel?.model ?? platform.model
   return {
     model,
     allocation: takesAllocation(model)

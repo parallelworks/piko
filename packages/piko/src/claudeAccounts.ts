@@ -501,7 +501,6 @@ export function useClaudeAccountPanel<
     account,
     onClose,
     onSelect,
-    onSelectedRemoved,
     onMovedOthers,
     onMoveError,
   }: {
@@ -523,8 +522,6 @@ export function useClaudeAccountPanel<
     onClose: () => void
     /** Crossing from another provider must also choose a Claude model before closing. */
     onSelect?: ((name: string) => void) | undefined
-    /** Takes over the fall back to `default` once the selected account is removed. */
-    onSelectedRemoved?: ((next: string) => void) | undefined
     /** Called once a pick has taken other sessions along, with the words to
      *  tell the reader, how many moved and the account they moved to. */
     onMovedOthers?:
@@ -761,8 +758,7 @@ export function useClaudeAccountPanel<
     removeAccount: async name => {
       await deleteAccount(name)
       if (account.value === name && !account.disabled) {
-        const fallBack = onSelectedRemoved ?? account.onChange
-        fallBack('default')
+        account.onChange('default')
       }
       setRemoving(null)
     },

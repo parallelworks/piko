@@ -109,7 +109,6 @@ function useCliSwitch(
     model,
     runs,
     onSwitch,
-    onFailure,
   }: {
     machine: string
     sessionId: string | undefined
@@ -120,7 +119,6 @@ function useCliSwitch(
     /** The model is one of the CLI's. */
     runs: (model: string) => boolean
     onSwitch: (model: string, account: string) => void
-    onFailure?: (account: string) => void
   }
 ) {
   const t = usePwCodeTranslations('agents')
@@ -134,6 +132,12 @@ function useCliSwitch(
     available && started?.machine === machine && started.sessionId === sessionId
       ? started
       : undefined
+  useEffect(() => {
+    // Ended for good, so it doesn't go on once the CLI is back.
+    if (started && !target) {
+      setStarted(undefined)
+    }
+  }, [started, target])
   useEffect(() => {
     if (!target?.answer || disabled) {
       return
@@ -152,8 +156,7 @@ function useCliSwitch(
         ? { error: answer.error }
         : { message: t('aiAccounts.noModels') }
     )
-    onFailure?.(account)
-  }, [target, disabled, model, runs, onSwitch, onFailure, t])
+  }, [target, disabled, model, runs, onSwitch, t])
   return {
     switching: target !== undefined,
     failure,
@@ -188,7 +191,6 @@ function useCliAccounts<Account extends ClaudeAccount>(
     inUse,
     disabled,
     onSelect,
-    onSelectedRemoved,
     forget,
   }: {
     shown: boolean
@@ -197,7 +199,6 @@ function useCliAccounts<Account extends ClaudeAccount>(
     disabled: boolean
     /** Takes a pick over; without it, one changes only the account. */
     onSelect: ((name: string) => void) | undefined
-    onSelectedRemoved?: ((next: string) => void) | undefined
     forget: () => void
   }
 ) {
@@ -208,7 +209,6 @@ function useCliAccounts<Account extends ClaudeAccount>(
     account: { ...account, disabled: off },
     waitingAtLimit: inUse && options.waitingAtLimit,
     onSelect,
-    onSelectedRemoved,
   })
   return {
     accounts,
@@ -279,7 +279,6 @@ export function useAiAccountsPanel(
     },
   })
   // Kept from the pick, since the switch it starts holds the accounts until it is done.
-  // A switch away from an account just removed has none, and leaves the panel open.
   const takeAlong = useRef<(account: string, next: string) => void>(undefined)
   const toAntigravity = useCliSwitch(api.antigravityAccounts, {
     machine,
@@ -294,15 +293,8 @@ export function useAiAccountsPanel(
       } else {
         pick(next, account)
       }
-      if (takeAlong.current) {
-        takeAlong.current(account, next)
-        onClose()
-      }
-    },
-    onFailure: account => {
-      if (!takeAlong.current) {
-        antigravityAccount.onChange(account)
-      }
+      takeAlong.current?.(account, next)
+      onClose()
     },
   })
   const switching = toClaude.switching || toAntigravity.switching
@@ -352,13 +344,6 @@ export function useAiAccountsPanel(
         forget()
         toAntigravity.start(name)
       },
-      onSelectedRemoved: isAntigravityModel(model)
-        ? next => {
-            takeAlong.current = undefined
-            forget()
-            toAntigravity.start(next)
-          }
-        : undefined,
       forget,
     }
   )
