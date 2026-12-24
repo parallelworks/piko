@@ -26,13 +26,21 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # go.yml runs the whole suite. These shards run only the tests that take another path here: those
+        # PW_TEST_CLAUDE_PROTOCOL turns on, all named TestWorkflow or TestNativeClaude, and in the last shard those
+        # that look up the installed claude. This job installs neither bubblewrap nor ripgrep, so the last shard
+        # also covers the Landlock sandbox and the search without ripgrep.
         shard:
           - name: workflows
-            filter: -run=^TestWorkflow
+            packages: ./internal/piko
+            run: ^TestWorkflow
           - name: native-claude
-            filter: -run=^TestNativeClaude
+            packages: ./internal/claudecode ./internal/piko
+            run: ^TestNativeClaude
           - name: other
-            filter: -skip=^Test(Workflow|NativeClaude)
+            packages: ./internal/claudecode ./internal/piko ./ossandbox
+            run: Claude|SignedOut|HeldSwitch|Handoff|UpdatedDaemon|DaemonRefuses|MCPChange|Sandbox|Landlock|BashConfi|BashRefused|AskRule|SecurityReview|RewindNamesASlash|Grep|Search|SavedPaste
+            skip: ^Test(Workflow|NativeClaude)
     timeout-minutes: 20
     env:
       CLAUDE_CODE_VERSION: 2.1.312
@@ -61,13 +69,26 @@ jobs:
       - name: Run native and installed-Claude workflows with the race detector
         env:
           PW_TEST_CLAUDE_PROTOCOL: '1'
-          TEST_FILTER: ${{ matrix.shard.filter }}
+          PACKAGES: ${{ matrix.shard.packages }}
+          RUN: ${{ matrix.shard.run }}
+          SKIP: ${{ matrix.shard.skip }}
         run: |
           set -o pipefail
           status=0
-          go test -p 2 -trimpath -race -count=1 -json "$TEST_FILTER" ./... \
+          read -ra packages <<<"$PACKAGES"
+          go test -p 2 -trimpath -race -count=1 -json -run "$RUN" -skip "$SKIP" "${packages[@]}" \
             2>"$RUNNER_TEMP/claude-protocol.stderr.log" | tee "$RUNNER_TEMP/claude-protocol.jsonl" || status=$?
           cat "$RUNNER_TEMP/claude-protocol.stderr.log" >&2
+          if [ "$status" -ne 0 ]; then exit "$status"; fi
+          # go test succeeds when no test matches or every match skips.
+          for package in "${packages[@]}"; do
+            if ! jq -en --arg package "${package#.}" \
+              'any(inputs; .Action == "pass" and .Test and (.Package | endswith($package)))' \
+              "$RUNNER_TEMP/claude-protocol.jsonl" >/dev/null; then
+              echo "::error::No test in $package passed: $RUN matches none, or each one skipped"
+              status=1
+            fi
+          done
           exit "$status"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
