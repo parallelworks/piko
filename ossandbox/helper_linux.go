@@ -122,8 +122,8 @@ func (r launchRecord) prepare(path string) func(*Command, *exec.Cmd) error {
 	}
 }
 
-// DispatchHelper returns only for normal CLI invocations; the disposable helper execs or exits on its locked thread.
-func DispatchHelper() {
+// dispatchLaunch returns unless this process is to launch a sandboxed command; the disposable helper execs or exits on its locked thread.
+func dispatchLaunch() {
 	if !slices.Equal(os.Args[1:], []string{"__sandbox", "exec"}) {
 		return
 	}
