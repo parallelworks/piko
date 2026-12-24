@@ -1051,6 +1051,13 @@ const (
 	// EventShellProgress is ephemeral, as the `!`'s response carries its whole output; Client and TurnId name its window and reply.
 	EventShellProgress = "shell_progress"
 
+	// FeedOfPromptRun is the value of an event feed's run query from a `piko -p` run, which holds the feed open for as
+	// long as it runs. The background commands started meanwhile are stopped once it closes.
+	FeedOfPromptRun = "prompt"
+	// EventRunEnded (Seq 0) is the last event of a FeedOfPromptRun, once the run closed it and the background commands it
+	// started are stopped; Content names them.
+	EventRunEnded = "run_ended"
+
 	// EventArchived (Seq 0) leads a feed opened on an archived session, the redial after an archive included.
 	EventArchived = "archived"
 	// EventRestored (Seq 0) tells a feed parked on an archived session that it was restored.

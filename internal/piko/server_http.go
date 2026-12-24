@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -1893,11 +1894,21 @@ func (s *appServer) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	run := s.followPromptRun(id, r)
 	conn, err := feedUpgrader.Upgrade(w, r, nil)
 	if err != nil {
+		if run != nil {
+			run.leave()
+		}
 		return
 	}
 	defer conn.Close()
+	var exited atomic.Bool
+	if run != nil {
+		// The default handler answers the run's close at once, and it would exit before its commands were stopped.
+		conn.SetCloseHandler(func(int, string) error { return nil })
+		defer func() { run.end(conn, exited.Load()) }()
+	}
 
 	events, replay, unwatch := s.watchSession(id, after)
 	defer unwatch()
@@ -2001,6 +2012,7 @@ func (s *appServer) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 			// that inflates to a thousand times the limit on what it sends.
 			_, frame, err := conn.NextReader()
 			if err != nil {
+				exited.Store(websocket.IsCloseError(err, websocket.CloseNormalClosure))
 				return
 			}
 			if _, err := io.Copy(io.Discard, io.LimitReader(frame, wsReadLimit)); err != nil {
