@@ -42,6 +42,35 @@ func workspacePalette(ws, model string) serverapi.Palette {
 	}
 }
 
+// loadingPalette lists what a remote client can run in a session still being loaded, read from disk as the load reads
+// it: attaching instead would wait for its hooks. MCP prompts follow over the feed as their servers connect. ok is
+// false for a session nothing is loading.
+func (s *appServer) loadingPalette(ctx context.Context, id string) (_ serverapi.Palette, ok bool) {
+	if !s.isCreating(id) {
+		return serverapi.Palette{}, false
+	}
+	header, err := lastSessionHeader(id)
+	if err != nil || header == nil || header.Workspace == "" {
+		return serverapi.Palette{}, false
+	}
+	ws, err := resolveWorkspace(header.Workspace)
+	if err != nil {
+		return serverapi.Palette{}, false
+	}
+	skillsDir := definitionWorkspace(ws)
+	commandsDir := skillsDir
+	if wt := header.Worktree; wt != nil && lostWorktree(ctx, *wt, ws) == "" {
+		skillsDir, commandsDir = worktreeDefinitionDirs(skillsDir, *wt)
+	}
+	skills, _ := LoadSkillsWithDiagnostics(skillsDir)
+	applySavedDisabledSkills(skills)
+	commands := LoadCustomCommands(commandsDir)
+	return serverapi.Palette{
+		Commands: backendPalette(ctx, s.client, true, paletteCommands(skills, commands, header.Model)),
+		Prompts:  slashPromptNames(skills, commands, header.Model),
+	}, true
+}
+
 type attachInput struct {
 	Id         string `path:"id"`
 	RemoteUser string `header:"X-PW-User"`
@@ -221,13 +250,20 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 	})
 
 	huma.Get(api, "/v1/sessions/{id}/palette", func(ctx context.Context, input *paletteInput) (*paletteOutput, error) {
+		remote := input.RemoteUser != ""
 		ls, err := s.liveOnly(input.Id)
 		if err != nil {
+			// A terminal keeps the palette for its tool headers, which only a live session has.
+			if remote {
+				if palette, ok := s.loadingPalette(ctx, input.Id); ok {
+					return &paletteOutput{Body: palette}, nil
+				}
+			}
 			return nil, err
 		}
 		agent := ls.agent
 		return &paletteOutput{Body: serverapi.Palette{
-			Commands:    backendPalette(ctx, agent.currentClient(), input.RemoteUser != "", agent.PaletteCommands()),
+			Commands:    backendPalette(ctx, agent.currentClient(), remote, agent.PaletteCommands()),
 			MCPPrompts:  agent.MCPPromptCommands(),
 			Prompts:     agent.SlashPromptNames(),
 			ToolHeaders: agent.tools.ToolHeaders(),
