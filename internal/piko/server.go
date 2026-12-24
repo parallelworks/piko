@@ -426,11 +426,13 @@ type liveSession struct {
 
 	loginSessionWarned atomic.Bool
 
-	taskControls  sync.RWMutex // Acknowledged stops and direction must precede the handoff snapshot.
-	mu            sync.Mutex
-	turnCancel    context.CancelCauseFunc
-	turnActive    bool
-	turnStartedAt time.Time
+	taskControls sync.RWMutex // Acknowledged stops and direction must precede the handoff snapshot.
+	mu           sync.Mutex
+	turnCancel   context.CancelCauseFunc
+	// turnUnattended marks the latest turn as a `piko -p` run's prompt.
+	turnUnattended bool
+	turnActive     bool
+	turnStartedAt  time.Time
 	// turnEnded is set once the running turn's last event is out, while finishTurn has yet to free the slot.
 	turnEnded            bool
 	waitingForUsageLimit bool
@@ -2382,6 +2384,7 @@ func (ls *liveSession) startTurnLocked(p turnPrompt) {
 	turnCtx, cancel := context.WithCancelCause(ls.ctx)
 	ls.turnCancel = cancel
 	ls.turnActive, ls.turnEnded = true, false
+	ls.turnUnattended = p.unattended
 	ls.turnStartedAt = time.Now()
 	ls.waitingForUsageLimit, ls.usageLimitResumeAt = false, nil
 	ls.timing.begin(ls.turnStartedAt, ls.agent.pendingBackgroundAgents(), p.wake)

@@ -138,6 +138,67 @@ func TestAKilledPromptRunsCommandsLastUntilItsTurnEnds(t *testing.T) {
 	require.Zero(t, ls.agent.shellTasks.promptRuns.Load())
 }
 
+func TestAPromptRunKilledWhileItsPromptIsQueuedStillOwnsItsCommands(t *testing.T) {
+	ahead, finish := make(chan struct{}), make(chan struct{})
+	hold := func(request workflowRequest, until <-chan struct{}) {
+		select {
+		case <-until:
+		case <-request.Context.Done():
+		}
+	}
+	rig, ls := workflowRig(t, "native", func(request workflowRequest) workflowReply {
+		switch {
+		case !strings.Contains(request.Body, "start the dev server"):
+			hold(request, ahead)
+			return workflowReply{Text: "looked around"}
+		case !strings.Contains(request.Body, "Command running in background with ID"):
+			return workflowReply{Tool: "Bash", Arguments: promptRunServer}
+		}
+		hold(request, finish)
+		return workflowReply{Text: "the server is up"}
+	})
+	conn := newDaemonConn(rig.dial)
+	_, err := conn.sendMessage(t.Context(), ls.id, serverapi.MessageRequest{Text: "look around"})
+	require.NoError(t, err)
+	feed, err := conn.dialPromptRunEvents(t.Context(), ls.id, 0)
+	require.NoError(t, err)
+	sent, err := conn.sendMessage(t.Context(), ls.id, serverapi.MessageRequest{Text: "start the dev server", Unattended: true})
+	require.NoError(t, err)
+	require.True(t, sent.Queued)
+	require.NoError(t, feed.Close())
+	testwait.Within(t, 15*time.Second, "the daemon to notice", func() bool { return !ls.watched() })
+
+	close(ahead)
+	testwait.Within(t, 15*time.Second, "the queued prompt to start its command", func() bool { return ls.agent.shellTasks.Running() == 1 })
+	tasks := promptRunCommands(rig)
+	require.Len(t, tasks, 1, "the killed run's command isn't tied to it, so nothing would stop it")
+	testwait.Never(t, 300*time.Millisecond, "the command stopping under the turn using it", func() bool { return ls.agent.shellTasks.Running() == 0 })
+	close(finish)
+	select {
+	case <-tasks[0].done:
+	case <-time.After(15 * time.Second):
+		t.Fatal("the command went on after the run's turn ended")
+	}
+	requireStopped(t, tasks)
+	require.Zero(t, ls.agent.shellTasks.promptRuns.Load())
+}
+
+func TestAnApprovalAheadOfAKilledRunsQueuedPromptDoesNotEndTheWait(t *testing.T) {
+	ls, feed, task := followTurn(t)
+	ls.mu.Lock()
+	ls.approvals["approval"] = &pendingApproval{req: serverapi.ApprovalRequest{Id: "approval", CreatedAt: time.Now()}, cancelled: make(chan struct{})}
+	ls.queued = append(ls.queued, turnPrompt{text: "start the dev server", unattended: true})
+	ls.mu.Unlock()
+	require.NoError(t, feed.Close())
+	testwait.Within(t, 15*time.Second, "the daemon to notice", func() bool { return !ls.watched() })
+	testwait.Never(t, 300*time.Millisecond, "the run losing its tie before its prompt started", func() bool { return ls.agent.shellTasks.promptRuns.Load() == 0 })
+
+	ls.mu.Lock()
+	ls.queued = nil
+	ls.mu.Unlock()
+	requireStopsDuringTheTurn(t, ls, task)
+}
+
 // followTurn opens a prompt run's feed on a session in the middle of a turn that started a command.
 func followTurn(t *testing.T) (ls *liveSession, feed *websocket.Conn, task *shellTask) {
 	t.Helper()
