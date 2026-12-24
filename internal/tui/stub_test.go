@@ -567,6 +567,10 @@ func (s *stubAgent) NewSession(workspace string) (SessionInfo, error) {
 	s.centerActions = append(s.centerActions, "new "+workspace)
 	return SessionInfo{Id: "blank", Workspace: workspace}, nil
 }
+func (s *stubAgent) NewBlankSession(workspace string) (SessionInfo, error) {
+	s.centerActions = append(s.centerActions, "blank "+workspace)
+	return SessionInfo{Id: "blank", Workspace: workspace}, nil
+}
 func (s *stubAgent) NewWorktreeSession(string, string) (SessionInfo, error) {
 	return SessionInfo{}, nil
 }

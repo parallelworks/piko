@@ -116,6 +116,9 @@ func (s *stubSessions) NewSession(workspace string) (SessionInfo, error) {
 	s.actions = append(s.actions, "new "+workspace)
 	return SessionInfo{Id: "new", Workspace: workspace}, nil
 }
+func (s *stubSessions) NewBlankSession(workspace string) (SessionInfo, error) {
+	return s.NewSession(workspace)
+}
 
 func (s *stubSessions) NewWorktreeSession(workspace, name string) (SessionInfo, error) {
 	s.actions = append(s.actions, fmt.Sprintf("worktree %s %q", workspace, name))

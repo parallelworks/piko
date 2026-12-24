@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/parallelworks/piko/internal/hooks"
@@ -31,7 +32,6 @@ type hookStatusMsg struct{ Text string }
 func newHookEngine(ctx context.Context, workspace string, agent *Agent) (*hooks.Engine, []hooks.Warning) {
 	cfg, warns := loadHookConfig(workspace, workspace)
 	transcript, _ := sessionFilePath(agent.sessionId)
-	var status hookStatus
 	engine := hooks.NewEngine(ctx, cfg, hooks.Deps{
 		Workspace:      workspace,
 		SessionID:      agent.sessionId,
@@ -42,19 +42,24 @@ func newHookEngine(ctx context.Context, workspace string, agent *Agent) (*hooks.
 		MCP:            mcpHookCaller{agent},
 		Env:            agent.terminalEnv.apply,
 		OnHookStart: func(event string, displays []string) func() {
-			if agent.uiSend == nil {
-				return nil
-			}
 			label := "Running " + event + " hook"
 			if len(displays) > 1 {
 				label = fmt.Sprintf("Running %d %s hooks", len(displays), event)
 			} else if len(displays) == 1 {
 				label += ": " + truncateHookLabel(displays[0])
 			}
-			return status.start(agent.uiSend, label)
+			return agent.showHookStatus(label)
 		},
 	})
 	return agent.checkerHooks(engine), warns
+}
+
+// showHookStatus names a hook run in the status line until end is called.
+func (a *Agent) showHookStatus(label string) (end func()) {
+	if a.uiSend == nil {
+		return func() {}
+	}
+	return a.hookStatus.start(a.uiSend, label)
 }
 
 // hookStatusDelay is how long a hook runs before the status line names it, so a quick one doesn't flash.
@@ -266,24 +271,39 @@ func (a *Agent) dispatchHook(ctx context.Context, ev hooks.Event, in hooks.Input
 // compact) off-thread, queueing its context and notices for the next turn
 // instead of dropping them.
 func (a *Agent) fireSessionStartAsync(source string) {
-	if a.hooks == nil {
-		return
+	if !a.startHooksHeld.Load() {
+		a.dispatchSessionStart(source)
 	}
-	a.hooks.DispatchAsyncOutcome(hooks.SessionStart, hooks.SessionStartInput(source, a.model), func(out hooks.Outcome) {
+}
+
+// dispatchSessionStart runs SessionStart off-thread, closing the channel once its context and notices are queued.
+func (a *Agent) dispatchSessionStart(source string) <-chan struct{} {
+	done := make(chan struct{})
+	dispatched := a.hooks.DispatchAsyncOutcome(hooks.SessionStart, hooks.SessionStartInput(source, a.Model()), func(out hooks.Outcome) {
 		a.queueHookContext(out.AdditionalContext...)
 		a.queueHookNotices(hookNotices(out)...)
+		close(done)
 	})
+	if !dispatched {
+		close(done)
+	}
+	return done
+}
+
+func fireInstructionsLoaded(ctx context.Context, agent *Agent) {
+	if !agent.hooks.HasHooks(hooks.InstructionsLoaded) {
+		return
+	}
+	for _, f := range CollectInstructionPaths(ctx, agent.cwd()) {
+		agent.hooks.DispatchAsync(hooks.InstructionsLoaded, hooks.InstructionsLoadedInput(f, "startup"))
+	}
 }
 
 // startHooks fires InstructionsLoaded/SessionStart before the first turn,
 // queueing hook context for injection into it. Returned notices are shown at
 // startup (printed directly in one-shot text mode).
 func startHooks(ctx context.Context, agent *Agent, resumeSession *Session, printText bool) []string {
-	if agent.hooks.HasHooks(hooks.InstructionsLoaded) {
-		for _, f := range CollectInstructionPaths(ctx, agent.cwd()) {
-			agent.hooks.DispatchAsync(hooks.InstructionsLoaded, hooks.InstructionsLoadedInput(f, "startup"))
-		}
-	}
+	fireInstructionsLoaded(ctx, agent)
 	if !agent.hooks.HasHooks(hooks.SessionStart) {
 		return nil
 	}
@@ -305,10 +325,41 @@ func startHooks(ctx context.Context, agent *Agent, resumeSession *Session, print
 	return notices
 }
 
+// awaitHeldStartHooks starts, at its first turn, a session created with its start hooks held, and waits for them.
+// They run on the engine's context, so an interrupted turn stops waiting without cutting them short, and the next
+// turn waits for the same run rather than starting another. An error is the interruption: the prompt must not go on
+// to take the context the next one is owed.
+func (a *Agent) awaitHeldStartHooks(ctx context.Context, emit turnEmitter) error {
+	if !a.startHooksHeld.Load() && a.heldStartHooksDone == nil {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if a.startHooksHeld.CompareAndSwap(true, false) {
+		fireInstructionsLoaded(context.WithoutCancel(ctx), a)
+		a.heldStartHooksDone = a.dispatchSessionStart("startup")
+	}
+	_, end := a.timeAsTools(ctx)
+	defer end()
+	defer a.showHookStatus("Running SessionStart hooks")()
+	select {
+	case <-a.heldStartHooksDone:
+		a.heldStartHooksDone = nil
+		for _, n := range a.drainHookNotices() {
+			emit.notice("\n*" + n + "*\n")
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // fireSessionEnd runs SessionEnd hooks at CLI exit; WithoutCancel lets them
 // run even when the run context was interrupted, bounded by hook timeouts.
+// A session whose start hooks are still held never started, so it has no end.
 func fireSessionEnd(ctx context.Context, agent *Agent, reason string) {
-	if !agent.hooks.HasHooks(hooks.SessionEnd) {
+	if agent.startHooksHeld.Load() || !agent.hooks.HasHooks(hooks.SessionEnd) {
 		return
 	}
 	// The alt-screen is already torn down here; without this line a slow hook
@@ -421,12 +472,17 @@ type pendingCommand struct {
 // hookAgentState is the Agent's hook engine plus per-turn hook state.
 type hookAgentState struct {
 	hooks              *hooks.Engine
+	hookStatus         hookStatus
 	hookCtxMu          sync.Mutex
 	pendingHookContext []string
 	pendingHookNotices []string
 	pendingCommand     *pendingCommand
 	stopHookActive     bool
 	consecStopBlocks   int
+	// startHooksHeld marks a session whose start hooks wait for its first turn.
+	startHooksHeld atomic.Bool
+	// heldStartHooksDone closes once those hooks finish; nil when no turn has to wait for them. Turn goroutine only.
+	heldStartHooksDone <-chan struct{}
 	// reviewedHooksMu guards reviewedHooksFp: the /hooks route and the /hooks commands answer separate requests.
 	reviewedHooksMu sync.Mutex
 	// reviewedHooksFp is the project-hooks fingerprint /hooks last displayed, the only one /hooks trust accepts.

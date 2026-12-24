@@ -1268,15 +1268,19 @@ func (r *ClientRunner) AgentsKeymap() map[string][]string {
 }
 
 func (r *ClientRunner) NewSession(workspace string) (tui.SessionInfo, error) {
-	detail, err := r.conn.createSession(r.ctx, serverapi.CreateSessionRequest{Workspace: workspace})
-	if err != nil {
-		return tui.SessionInfo{}, err
-	}
-	return sessionInfoFromWire(detail.Session, r.currentSession()), nil
+	return r.newSession(serverapi.CreateSessionRequest{Workspace: workspace})
+}
+
+func (r *ClientRunner) NewBlankSession(workspace string) (tui.SessionInfo, error) {
+	return r.newSession(serverapi.CreateSessionRequest{Workspace: workspace, HoldStartHooks: true})
 }
 
 func (r *ClientRunner) NewWorktreeSession(workspace, name string) (tui.SessionInfo, error) {
-	detail, err := r.conn.createSession(r.ctx, serverapi.CreateSessionRequest{Workspace: workspace, Worktree: true, WorktreeName: name})
+	return r.newSession(serverapi.CreateSessionRequest{Workspace: workspace, Worktree: true, WorktreeName: name})
+}
+
+func (r *ClientRunner) newSession(create serverapi.CreateSessionRequest) (tui.SessionInfo, error) {
+	detail, err := r.conn.createSession(r.ctx, create)
 	if err != nil {
 		return tui.SessionInfo{}, err
 	}

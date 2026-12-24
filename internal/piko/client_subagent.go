@@ -249,6 +249,9 @@ func (c *childRunner) ForkSavedSession(id string) (string, error) {
 func (c *childRunner) NewSession(workspace string) (tui.SessionInfo, error) {
 	return c.root.NewSession(workspace)
 }
+func (c *childRunner) NewBlankSession(workspace string) (tui.SessionInfo, error) {
+	return c.root.NewBlankSession(workspace)
+}
 func (c *childRunner) NewWorktreeSession(workspace, name string) (tui.SessionInfo, error) {
 	return c.root.NewWorktreeSession(workspace, name)
 }

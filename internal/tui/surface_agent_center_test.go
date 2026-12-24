@@ -356,7 +356,7 @@ func TestDetachDeletesTheWorktreeItWasAskedTo(t *testing.T) {
 		}
 	}
 	m.Update(result)
-	if !slices.Equal(agent.centerActions, []string{"new /w", "delete old /w/.agents/worktrees/fix"}) {
+	if !slices.Equal(agent.centerActions, []string{"blank /w", "delete old /w/.agents/worktrees/fix"}) {
 		t.Fatalf("actions = %v", agent.centerActions)
 	}
 }
@@ -417,7 +417,7 @@ func TestDetachSwitchesToABlankSessionThenArchives(t *testing.T) {
 	m = sizedFS(t, m, 100, 30)
 	updated, cmd := m.Update(agentCenterDetachMsg{action: "archive", sel: SessionInfo{Id: "old", Workspace: "/w"}})
 	m = updated.(FSModel)
-	if _, ok := m.host.owner().(*switchSpinner); !ok || !slices.Equal(agent.centerActions, []string{"new /w"}) {
+	if _, ok := m.host.owner().(*switchSpinner); !ok || !slices.Equal(agent.centerActions, []string{"blank /w"}) {
 		t.Fatalf("detach should start switching to a blank session first: owner %T, actions %v", m.host.owner(), agent.centerActions)
 	}
 	var result resumeSessionResultMsg
@@ -431,7 +431,7 @@ func TestDetachSwitchesToABlankSessionThenArchives(t *testing.T) {
 	}
 	updated, _ = m.Update(result)
 	m = updated.(FSModel)
-	if !slices.Equal(agent.centerActions, []string{"new /w", "archive old"}) {
+	if !slices.Equal(agent.centerActions, []string{"blank /w", "archive old"}) {
 		t.Fatalf("actions = %v", agent.centerActions)
 	}
 	if _, ok := m.host.owner().(*agentCenterSurface); !ok {
@@ -446,7 +446,7 @@ func TestArchiveCommandLeavesTheChatOnABlankSession(t *testing.T) {
 	m.composer.textarea.SetValue("/archive")
 	updated, cmd := m.submitComposer()
 	m = updated.(FSModel)
-	if _, ok := m.host.owner().(*switchSpinner); !ok || !slices.Equal(agent.centerActions, []string{"new /w"}) {
+	if _, ok := m.host.owner().(*switchSpinner); !ok || !slices.Equal(agent.centerActions, []string{"blank /w"}) {
 		t.Fatalf("/archive should switch to a blank session in its project first: owner %T, actions %v", m.host.owner(), agent.centerActions)
 	}
 	var result resumeSessionResultMsg
@@ -457,7 +457,7 @@ func TestArchiveCommandLeavesTheChatOnABlankSession(t *testing.T) {
 	}
 	updated, _ = m.Update(result)
 	m = updated.(FSModel)
-	if !slices.Equal(agent.centerActions, []string{"new /w", "archive old"}) {
+	if !slices.Equal(agent.centerActions, []string{"blank /w", "archive old"}) {
 		t.Fatalf("actions = %v", agent.centerActions)
 	}
 	if m.host.owner() != nil {

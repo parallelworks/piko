@@ -116,6 +116,8 @@ type Status struct {
 	// SendIds reports that a message and direction take a SendId, so one whose answer was lost is safe to send again; an
 	// older daemon refuses the unknown field, as does one still running a session after this one took over.
 	SendIds bool `json:"sendIds,omitempty"`
+	// HoldStartHooks reports that a new session takes HoldStartHooks; an older daemon refuses the unknown field.
+	HoldStartHooks bool `json:"holdStartHooks,omitempty"`
 	// SessionGroups reports that /v1/sessions/{id}/group stores a session's group.
 	SessionGroups bool `json:"sessionGroups,omitempty"`
 	// Directories reports that /v1/directories lists the machine's folders.
@@ -326,6 +328,9 @@ type CreateSessionRequest struct {
 	// makes a new one with a random name.
 	Worktree     bool   `json:"worktree,omitempty"`
 	WorktreeName string `json:"worktreeName,omitempty"`
+	// HoldStartHooks keeps the SessionStart hooks back until the session's first turn, for one a window opened only to
+	// leave another. One nothing runs in fires neither SessionStart nor SessionEnd.
+	HoldStartHooks bool `json:"holdStartHooks,omitempty"`
 	// MoveWorkspace adopts a saved session in Workspace instead of the one its
 	// transcript records. Only an attach that asks for it sets it; a create
 	// request cannot.
