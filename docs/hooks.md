@@ -125,7 +125,7 @@ piko — and light up automatically when it lands. Every other event fires today
 
 | Event | When it fires | Matcher | Blockable | Status |
 |---|---|---|---|---|
-| `SessionStart` | A new session is started | `source` | | active |
+| `SessionStart` | A new session is started (see [Blank sessions](#blank-sessions)) | `source` | | active |
 | `SessionEnd` | The session ends | `reason` | | active |
 | `Setup` | piko runs an init/maintenance mode | `trigger` | | **dormant** — needs an init/maintenance mode |
 | `UserPromptSubmit` | The user submits a prompt | | ✅ | active |
@@ -161,6 +161,14 @@ Nine events are dormant: `Setup`, `TeammateIdle`, `TaskCreated`, `TaskCompleted`
 `WorktreeCreate`, `WorktreeRemove`, `Elicitation`, and `ElicitationResult`.
 This list matches Claude Code's event registry exactly. Configuring a dormant event warns at
 startup so a guard that can never fire is never silently mistaken for an armed one.
+
+### Blank sessions
+
+`/archive`, and archiving or deleting the open session from the agents list, leave the window on a
+blank session. Its `SessionStart` and `InstructionsLoaded` hooks wait for its first turn, and the
+`SessionStart` context joins the first prompt. A blank session closed before it runs a turn fires
+neither `SessionStart` nor `SessionEnd`. If the daemon stops first, opening the session again fires
+`SessionStart` with source `resume`, as for any saved session.
 
 ## Reviewing hooks
 
