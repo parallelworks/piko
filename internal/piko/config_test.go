@@ -15,6 +15,7 @@ import (
 
 	"github.com/gofrs/flock"
 	"github.com/parallelworks/piko/internal/agentdef"
+	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/tui"
 	"github.com/parallelworks/piko/settings"
@@ -920,7 +921,7 @@ func TestReadingStateCreatesNoDirectory(t *testing.T) {
 	home := setTestHome(t)
 	setShortStateDir(t)
 	ws := t.TempDir()
-	loadHooksTrust()
+	hooks.TrustedFingerprint(ws)
 	LoadInputHistory(ws)
 	planBody(filepath.Join(ws, "plan.md"))
 	if _, err := PlanDir(); err != nil {
@@ -935,13 +936,13 @@ func TestReadingStateCreatesNoDirectory(t *testing.T) {
 			t.Errorf("reading state created %s in %s", entries[0].Name(), dir)
 		}
 	}
-	if err := saveTrustedHooksFingerprint(ws, "fingerprint"); err != nil {
+	if err := hooks.SaveTrustedFingerprint(ws, "fingerprint"); err != nil {
 		t.Fatal(err)
 	}
 	if err := AppendInputHistory(ws, tui.InputEntry{Text: "hello"}); err != nil {
 		t.Fatal(err)
 	}
-	if got := loadHooksTrust().Workspaces[ws]; got != "fingerprint" {
+	if got := hooks.TrustedFingerprint(ws); got != "fingerprint" {
 		t.Errorf("trusted fingerprint after a save = %q, want fingerprint", got)
 	}
 	if got := LoadInputHistory(ws); len(got) != 1 || got[0].Text != "hello" {

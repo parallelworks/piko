@@ -283,7 +283,7 @@ esac
 				}
 				writeJSON(t, filepath.Join(dir, "settings.json"), map[string]any{"hooks": events})
 				workspace := fspath.Canonicalize(rig.ws)
-				require.NoError(t, saveTrustedHooksFingerprint(workspace, projectHooksFingerprint(LoadHookLayers(workspace))))
+				require.NoError(t, hooks.SaveTrustedFingerprint(workspace, hooks.ProjectFingerprint(LoadHookLayers(workspace))))
 			})
 			runner := rig.runner(t, ls.id)
 			drainTurn(t, runner.RunTurnStreaming(t.Context(), "Delegate the shared-hook check", nil))
