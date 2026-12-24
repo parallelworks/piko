@@ -7,11 +7,13 @@ import (
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/go-chi/chi/v5"
 
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/host"
 	"github.com/parallelworks/piko/internal/antigravity"
 	"github.com/parallelworks/piko/internal/backend"
+	"github.com/parallelworks/piko/internal/logincli"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -81,15 +83,8 @@ func (antigravityBackend) statusLines(r serverapi.StatusReport) []string {
 	return []string{"Plan:        " + r.AntigravityPlan}
 }
 
-func (antigravityBackend) usage(ctx context.Context, a *Agent, _ bool) (string, error) {
-	if err := requireAntigravity(ctx, a.currentClient()); err != nil {
-		return "", err
-	}
-	plan := a.antigravityPlan()
-	if plan == "" {
-		plan = "your Google AI plan"
-	}
-	return "Antigravity doesn't report " + plan + "'s usage to piko. Run /usage in agy to see it.", nil
+func (antigravityBackend) usage(ctx context.Context, a *Agent, refresh bool) (string, error) {
+	return handleAntigravityUsage(ctx, a, refresh)
 }
 
 func (antigravityBackend) namingModel(context.Context, *Agent) string { return "" }
@@ -129,7 +124,10 @@ func antigravityCompletion(ctx context.Context, client *parallelworks.Client, ac
 	return StreamResult{Content: completion.Text, Usage: antigravityUsage(completion.Usage), Err: err}
 }
 
-func (s *appServer) registerAntigravityRoutes(api huma.API) {
+func (s *appServer) registerAntigravityRoutes(api huma.API, router chi.Router) {
+	s.registerAntigravityAccountRoutes(api)
+	s.registerLoginRoutes(api, "/v1/antigravity/logins", s.antigravityLogins, &antigravityAccountUse)
+	router.Post("/v1/antigravity/accounts/{name}/hold", s.handleAntigravityAccountHold)
 	type input struct {
 		Refresh    bool   `query:"refresh"`
 		Account    string `query:"account"`
@@ -207,6 +205,9 @@ func errAntigravityModelNotOffered(id string) error {
 
 func (antigravityBackend) reportStatus(status *serverapi.Status) {
 	status.AntigravityAllowed = !antigravityLocallyDisabled()
+	status.AntigravityInstalled = antigravityInstalled()
+	status.AntigravityAccounts = true
+	status.AntigravityLogin = logincli.Supported()
 }
 
 // antigravityModelID is model as agy names it.

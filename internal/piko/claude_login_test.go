@@ -77,7 +77,7 @@ func TestClaudeLoginServiceRejectsStaleCredentialResolution(t *testing.T) {
 	}
 }
 
-func awaitClaudeLogin(t *testing.T, login *claudeLoginRecord, finished bool) {
+func awaitClaudeLogin(t *testing.T, login *loginRecord, finished bool) {
 	t.Helper()
 	testwait.For(t, "Claude Code login terminal state", func() bool {
 		if finished {
@@ -97,7 +97,7 @@ func TestClaudeLoginServicePinsProfileAndReusesActiveRequest(t *testing.T) {
 	state, _, _ := login.snapshot(0)
 	require.Contains(t, string(state.Data), filepath.Join("accounts", "giraffesyo@pw"))
 	require.Equal(t, "running", state.Login.Status)
-	require.WithinRange(t, state.Login.ExpiresAt, time.Now(), time.Now().Add(claudeLoginLifetime))
+	require.WithinRange(t, state.Login.ExpiresAt, time.Now(), time.Now().Add(loginLifetime))
 	again, err := rig.server.startClaudeLogin(t.Context(), "", "owner", "giraffesyo@pw", 100, 30)
 	require.NoError(t, err)
 	require.Same(t, login, again)
@@ -184,7 +184,7 @@ func TestClaudeLoginServiceUsesSessionControlWithoutChangingConversation(t *test
 func TestClaudeLoginServiceLimitsAndShutdown(t *testing.T) {
 	rig, _ := newClaudeLoginRig(t)
 	require.NoError(t, settings.SaveCodeRemoteStart(true))
-	var all []*claudeLoginRecord
+	var all []*loginRecord
 	for _, account := range []string{"first", "second", "third", "fourth"} {
 		login, err := rig.server.startClaudeLogin(t.Context(), "", "owner", account, 80, 24)
 		require.NoError(t, err)
@@ -245,7 +245,7 @@ func TestClaudeLoginServiceClearCannotStrandAStartingLogin(t *testing.T) {
 	ls.agent.SetPermissionModeByName(t.Context(), "accept-edits")
 	ls.agent.SetRemoteControl(true)
 	start := make(chan struct{})
-	var login *claudeLoginRecord
+	var login *loginRecord
 	var startErr, clearErr error
 	var wg sync.WaitGroup
 	wg.Go(func() {
@@ -271,7 +271,7 @@ func TestClaudeLoginServiceClearCannotStrandAStartingLogin(t *testing.T) {
 
 func TestClaudeLoginServiceBoundsCompletedResults(t *testing.T) {
 	rig, _ := newClaudeLoginRig(t)
-	var all []*claudeLoginRecord
+	var all []*loginRecord
 	for range 17 {
 		login, err := rig.server.startClaudeLogin(t.Context(), "", "", "work", 80, 24)
 		require.NoError(t, err)

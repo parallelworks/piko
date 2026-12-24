@@ -2276,7 +2276,37 @@ type ClaudeAccount struct {
 	Sessions []string `json:"sessions,omitempty"`
 }
 
-// ClaudeAccountMoveRequest moves the live sessions running Claude Code on one account to To.
+// AntigravityAccount is one of the computer's Antigravity logins, with the usage of its Google AI plan.
+type AntigravityAccount struct {
+	Name        string `json:"name"`
+	DisplayName string `json:"displayName,omitempty" doc:"Local account label when it differs from the stable name used for requests."`
+	Email       string `json:"email,omitempty"`
+	Plan        string `json:"plan,omitempty"`
+	// Limits are the plan's limits, one for each group of models and window.
+	Limits         []AntigravityLimit `json:"limits,omitempty"`
+	FetchedAt      *time.Time         `json:"fetchedAt,omitempty"`
+	SignInRequired bool               `json:"signInRequired,omitempty"`
+	Refreshing     bool               `json:"refreshing,omitempty"`
+	// Error says why the last usage read failed; off the computer it is ErrorCode's fixed message, never Antigravity's output.
+	Error     string `json:"error,omitempty"`
+	ErrorCode string `json:"errorCode,omitempty"`
+	// Sessions are the live sessions running Antigravity as the account that the reader may move to another.
+	Sessions []string `json:"sessions,omitempty"`
+}
+
+type AntigravityLimit struct {
+	// ID names the limit uniquely among the account's.
+	ID string `json:"id"`
+	// Models is Antigravity's name for the models that share the limit, such as Gemini Models.
+	Models string `json:"models,omitempty"`
+	// WindowMinutes is how long the limit's window runs: 300 for five hours or 10080 for a week, 0 when unknown.
+	WindowMinutes int64 `json:"windowMinutes,omitempty"`
+	// UsedPercent is absent while Antigravity doesn't say how much is left.
+	UsedPercent *float64   `json:"usedPercent,omitempty"`
+	ResetsAt    *time.Time `json:"resetsAt,omitempty"`
+}
+
+// ClaudeAccountMoveRequest moves the live sessions running on one of a CLI's accounts to To.
 type ClaudeAccountMoveRequest struct {
 	To string `json:"to" pattern:"^[A-Za-z0-9_.@-]{1,64}$"`
 	// Except stays where it is, as the session a client switches by itself.

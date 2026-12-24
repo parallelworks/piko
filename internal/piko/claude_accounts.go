@@ -761,16 +761,20 @@ func claudeAccountHoldPath(name string) string {
 	return "/v1/claude-code/accounts/" + url.PathEscape(name) + "/hold"
 }
 
-// maxClaudeAccountHold bounds a hold whose client stopped reading without closing the connection.
-const maxClaudeAccountHold = time.Hour
+// maxAccountHold bounds a hold whose client stopped reading without closing the connection.
+const maxAccountHold = time.Hour
 
 // handleClaudeAccountHold claims an account until the request ends, for a sign-in a terminal runs itself.
 func (s *appServer) handleClaudeAccountHold(w http.ResponseWriter, r *http.Request) {
+	s.holdAccount(w, r, "Claude", &claudeAccountUse)
+}
+
+func (s *appServer) holdAccount(w http.ResponseWriter, r *http.Request, product string, use *accountClaims) {
 	if r.Header.Get(serverapi.UserHeader) != "" {
-		problem.Write(w, problems.HostOnly.New("Claude accounts are managed on the session host"))
+		problem.Write(w, problems.HostOnly.New(product+" accounts are managed on the session host"))
 		return
 	}
-	release, err := claudeAccountUse.claim(chi.URLParam(r, "name"))
+	release, err := use.claim(chi.URLParam(r, "name"))
 	if err != nil {
 		writeStatusError(w, err)
 		return
@@ -780,7 +784,7 @@ func (s *appServer) handleClaudeAccountHold(w http.ResponseWriter, r *http.Reque
 	if f, ok := w.(http.Flusher); ok {
 		f.Flush()
 	}
-	timer := time.NewTimer(maxClaudeAccountHold)
+	timer := time.NewTimer(maxAccountHold)
 	defer timer.Stop()
 	select {
 	case <-r.Context().Done():

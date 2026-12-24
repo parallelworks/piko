@@ -109,7 +109,7 @@ func setTurnActive(ls *liveSession, active bool) {
 // signInToClaude has a Claude Code sign-in run on s until it returns finish.
 func signInToClaude(t *testing.T, s *appServer) (finish func()) {
 	t.Helper()
-	login := &claudeLoginRecord{done: make(chan struct{})}
+	login := &loginRecord{done: make(chan struct{})}
 	s.claudeLogins.mu.Lock()
 	s.claudeLogins.logins[t.Name()] = login
 	s.claudeLogins.mu.Unlock()

@@ -8,35 +8,39 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
-	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 )
 
-type claudeLoginOutput struct {
+type loginOutput struct {
 	CacheControl string `header:"Cache-Control"`
 	Body         serverapi.ClaudeLoginEvent
 }
 
 func (s *appServer) registerClaudeLoginRoutes(api huma.API) {
+	s.registerLoginRoutes(api, "/v1/claude-code/logins", s.claudeLogins, &claudeAccountUse)
+}
+
+// registerLoginRoutes serves the sign-ins of one CLI's accounts, whose use guards them, at path.
+func (s *appServer) registerLoginRoutes(api huma.API, path string, logins *loginService, use *accountClaims) {
 	type startInput struct {
 		RemoteUser string `header:"X-PW-User"`
 		Body       serverapi.ClaudeLoginRequest
 	}
-	huma.Post(api, "/v1/claude-code/logins", func(ctx context.Context, in *startInput) (*claudeLoginOutput, error) {
+	huma.Post(api, path, func(ctx context.Context, in *startInput) (*loginOutput, error) {
 		if in.Body.Account == "." || in.Body.Account == ".." {
-			return nil, problems.ClaudeLoginInvalid.New("invalid account name")
+			return nil, logins.cli.invalid.New("invalid account name")
 		}
 		if in.Body.SessionId != "" {
 			if err := checkSessionId(in.Body.SessionId); err != nil {
 				return nil, mapSessionErr(err)
 			}
 		}
-		login, err := s.startClaudeLogin(ctx, in.Body.SessionId, in.RemoteUser, in.Body.Account, in.Body.Columns, in.Body.Rows)
+		login, err := s.startLogin(ctx, logins, use, in.Body.SessionId, in.RemoteUser, in.Body.Account, in.Body.Columns, in.Body.Rows)
 		if err != nil {
 			return nil, mapSessionErr(err)
 		}
 		event, _, _ := login.snapshot(0)
-		return &claudeLoginOutput{CacheControl: "no-store", Body: event}, nil
+		return &loginOutput{CacheControl: "no-store", Body: event}, nil
 	})
 	type readInput struct {
 		LoginId    string `path:"loginId" pattern:"^[0-9a-f]{32}$"`
@@ -45,8 +49,8 @@ func (s *appServer) registerClaudeLoginRoutes(api huma.API) {
 		Status     string `query:"status"`
 		Wait       bool   `query:"wait"`
 	}
-	huma.Get(api, "/v1/claude-code/logins/{loginId}", func(ctx context.Context, in *readInput) (*claudeLoginOutput, error) {
-		login, err := s.claudeLogins.access(ctx, in.LoginId, in.RemoteUser)
+	huma.Get(api, path+"/{loginId}", func(ctx context.Context, in *readInput) (*loginOutput, error) {
+		login, err := logins.access(ctx, in.LoginId, in.RemoteUser)
 		if err != nil {
 			return nil, mapSessionErr(err)
 		}
@@ -62,39 +66,39 @@ func (s *appServer) registerClaudeLoginRoutes(api huma.API) {
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}
-			if _, err := s.claudeLogins.access(ctx, in.LoginId, in.RemoteUser); err != nil {
+			if _, err := logins.access(ctx, in.LoginId, in.RemoteUser); err != nil {
 				return nil, mapSessionErr(err)
 			}
 			event, _, _ = login.snapshot(in.After)
 		}
-		return &claudeLoginOutput{CacheControl: "no-store", Body: event}, nil
+		return &loginOutput{CacheControl: "no-store", Body: event}, nil
 	})
 	type input struct {
 		LoginId    string `path:"loginId" pattern:"^[0-9a-f]{32}$"`
 		RemoteUser string `header:"X-PW-User"`
 		Body       serverapi.ClaudeLoginInput
 	}
-	huma.Post(api, "/v1/claude-code/logins/{loginId}/input", func(ctx context.Context, in *input) (*struct{}, error) {
+	huma.Post(api, path+"/{loginId}/input", func(ctx context.Context, in *input) (*struct{}, error) {
 		if len(in.Body.Data) > 4096 || (in.Body.Columns == 0) != (in.Body.Rows == 0) {
-			return nil, problems.ClaudeLoginInvalid.New("invalid login terminal input or size")
+			return nil, logins.cli.invalid.New("invalid login terminal input or size")
 		}
-		login, err := s.claudeLogins.access(ctx, in.LoginId, in.RemoteUser)
+		login, err := logins.access(ctx, in.LoginId, in.RemoteUser)
 		if err != nil {
 			return nil, mapSessionErr(err)
 		}
 		select {
 		case <-login.terminal.Done():
-			return nil, problems.ClaudeLoginFinished.New(msgClaudeLoginFinished)
+			return nil, logins.cli.finished.New(msgLoginFinished)
 		default:
 		}
 		if in.Body.Columns != 0 {
 			if err := login.terminal.Resize(in.Body.Columns, in.Body.Rows); err != nil {
-				return nil, claudeLoginInputErr(err)
+				return nil, logins.inputErr(err)
 			}
 		}
 		if len(in.Body.Data) > 0 {
 			if _, err := login.terminal.Write(in.Body.Data); err != nil {
-				return nil, claudeLoginInputErr(err)
+				return nil, logins.inputErr(err)
 			}
 		}
 		return &struct{}{}, nil
@@ -103,9 +107,9 @@ func (s *appServer) registerClaudeLoginRoutes(api huma.API) {
 		LoginId    string `path:"loginId" pattern:"^[0-9a-f]{32}$"`
 		RemoteUser string `header:"X-PW-User"`
 	}
-	huma.Delete(api, "/v1/claude-code/logins/{loginId}", func(ctx context.Context, in *cancelInput) (*struct{}, error) {
+	huma.Delete(api, path+"/{loginId}", func(ctx context.Context, in *cancelInput) (*struct{}, error) {
 		// The original actor can always stop its process, including after policy revocation.
-		login, err := s.claudeLogins.find(in.LoginId, in.RemoteUser)
+		login, err := logins.find(in.LoginId, in.RemoteUser)
 		if err != nil {
 			return nil, err
 		}
@@ -114,12 +118,12 @@ func (s *appServer) registerClaudeLoginRoutes(api huma.API) {
 	})
 }
 
-const msgClaudeLoginFinished = "sign-in terminal has finished"
+const msgLoginFinished = "sign-in terminal has finished"
 
 // The terminal closes as its process exits, which can land between the finished check and the input.
-func claudeLoginInputErr(err error) error {
+func (s *loginService) inputErr(err error) error {
 	if errors.Is(err, os.ErrClosed) || errors.Is(err, syscall.EIO) {
-		return problems.ClaudeLoginFinished.New(msgClaudeLoginFinished).WithCause(err)
+		return s.cli.finished.New(msgLoginFinished).WithCause(err)
 	}
 	return err
 }

@@ -52,11 +52,13 @@ type Agent struct {
 	antigravityMu sync.Mutex
 	antigravity   *antigravityRuntime
 	claudeUsage   *claudeUsageCache
-	client        *parallelworks.Client
-	username      string     // authenticated platform username, resolved lazily by FetchUsername
-	usernameMu    sync.Mutex // guards username: the fetch runs off the UI goroutine
-	model         string
-	claudeAccount string
+	// antigravityUsage is the daemon's, which /usage shares with the account panel; nil reads usage on each /usage.
+	antigravityUsage *antigravityUsageCache
+	client           *parallelworks.Client
+	username         string     // authenticated platform username, resolved lazily by FetchUsername
+	usernameMu       sync.Mutex // guards username: the fetch runs off the UI goroutine
+	model            string
+	claudeAccount    string
 	// antigravityAccount is the Antigravity login its Antigravity models run as.
 	antigravityAccount string
 	modelMu            sync.Mutex // guards model, effort, and disableTools: the TUI and task_id resumes write them while a turn goroutine reads
@@ -422,6 +424,7 @@ type providerUsageTarget struct {
 type AgentConfig struct {
 	ClaudeAccount      string
 	AntigravityAccount string
+	AntigravityUsage   *antigravityUsageCache
 	ClaudeModels       *claudeModelCache // the daemon's, so a catalog loaded before the session names its model; nil gives the agent its own
 	ClaudeUsage        *claudeUsageCache // the daemon's, which /usage shares with the account panel; nil reads usage on each /usage
 	Client             *parallelworks.Client
@@ -512,6 +515,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		antigravityAccount:     cfg.AntigravityAccount,
 		claudeModels:           cmp.Or(cfg.ClaudeModels, &claudeModelCache{}),
 		claudeUsage:            cfg.ClaudeUsage,
+		antigravityUsage:       cfg.AntigravityUsage,
 		usage:                  &UsageTracker{sessionID: cfg.SessionId},
 		sessionClock:           workClock{sessionID: cfg.SessionId},
 		sessionId:              cfg.SessionId,

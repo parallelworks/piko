@@ -94,19 +94,22 @@ const (
 // appServer hosts live agent sessions and serves them to any number of
 // clients; it is the single writer for every session it runs.
 type appServer struct {
-	claudeModels      claudeModelCache
-	claudeLogins      *claudeLoginService
-	claudeUsage       *claudeUsageCache
-	claudeUsagePolicy *claudeUsagePolicy
-	imageIndex        sessionImageIndex
-	previewsByRef     previewsByRef
-	transcripts       keptReads[savedTranscript]
-	compacted         keptReads[*compactedFile]
-	githubImages      *githubImages
-	ctx               context.Context
-	client            *parallelworks.Client
-	version           string
-	remotePolicyState atomic.Pointer[serverapi.RemotePolicy]
+	claudeModels           claudeModelCache
+	claudeLogins           *loginService
+	claudeUsage            *claudeUsageCache
+	claudeUsagePolicy      *accountPolicy
+	antigravityLogins      *loginService
+	antigravityUsage       *antigravityUsageCache
+	antigravityUsagePolicy *accountPolicy
+	imageIndex             sessionImageIndex
+	previewsByRef          previewsByRef
+	transcripts            keptReads[savedTranscript]
+	compacted              keptReads[*compactedFile]
+	githubImages           *githubImages
+	ctx                    context.Context
+	client                 *parallelworks.Client
+	version                string
+	remotePolicyState      atomic.Pointer[serverapi.RemotePolicy]
 	// lastActivity is when a session no longer hosted last did or took anything, in Unix nanoseconds, or when the
 	// daemon started; guarded by mu.
 	lastActivity int64
@@ -304,7 +307,10 @@ func newAppServerWithPullRequestLookup(ctx context.Context, client *parallelwork
 	s.claudeUsage = &claudeUsageCache{cache: claudeusage.New(ctx, func(ctx context.Context, name string) claudeusage.Read {
 		return readClaudeAccountUsage(ctx, s.claudeUsagePolicy.allow, name)
 	}, formatClaudeAccountUsage, time.Now)}
-	s.claudeLogins = newClaudeLoginService(ctx, s.authorizeClaudeAccounts, s.claudePolicy, s.claudeUsage.cache.Forget)
+	s.claudeLogins = newLoginService(ctx, claudeLoginCLI(s.claudePolicy), s.authorizeClaudeAccounts, s.claudeUsage.cache.Forget)
+	s.antigravityUsagePolicy = newAccountPolicy(func(ctx context.Context) error { return requireAntigravityPolicy(ctx, s.sdkClient()) }, antigravityLocallyDisabled)
+	s.antigravityUsage = newAntigravityUsageCache(ctx, s.antigravityUsagePolicy.allow)
+	s.antigravityLogins = newLoginService(ctx, antigravityLoginCLI(), s.authorizeAntigravityAccounts, s.antigravitySignedIn)
 	s.tunnel = newAgentdTunnel(s)
 	if path, err := host.Current().Executable(); err == nil {
 		s.execPath = path
@@ -1039,6 +1045,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		AntigravityAccount:     req.AntigravityAccount,
 		ClaudeModels:           &s.claudeModels,
 		ClaudeUsage:            s.claudeUsage,
+		AntigravityUsage:       s.antigravityUsage,
 		Client:                 client,
 		Model:                  model,
 		Effort:                 effort,
@@ -2046,7 +2053,7 @@ func (ls *liveSession) clear(ctx context.Context, client string, fresh func() er
 	}
 	// The goal went with the conversation, so its pending check must not keep the new one working.
 	ls.abandonGoalCheck()
-	ls.server.claudeLogins.closeScope(ls.currentId())
+	ls.server.closeSessionLogins(ls.currentId())
 
 	s := ls.server
 	s.mu.Lock()
@@ -3949,7 +3956,7 @@ func (ls *liveSession) keepHandedOffWaits() {
 // claimClose.
 func (ls *liveSession) teardown(reason string) {
 	if ls.server != nil {
-		ls.server.claudeLogins.closeScope(ls.currentId())
+		ls.server.closeSessionLogins(ls.currentId())
 	}
 	// Deferred unlock so a panic here leaves the lock released: guardSession's
 	// report goes through emit, which would otherwise block on it forever.
@@ -4104,7 +4111,9 @@ func (s *appServer) shutdownAll(reason string) {
 	// outlive an in-process server.
 	pending := s.takePendingLocked()
 	s.mu.Unlock()
-	s.claudeLogins.close()
+	for _, logins := range s.loginServices() {
+		logins.close()
+	}
 	closeParked(pending)
 	// Each teardown waits on the session's hooks (up to 5s) and MCP subprocesses,
 	// and the caller is the in-flight shutdown request; serialized, a handful of

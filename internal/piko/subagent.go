@@ -1157,6 +1157,7 @@ func (a *Agent) newChildAgent(root *Agent, spec childSpec) *Agent {
 		AntigravityAccount:     a.AntigravityAccount(),
 		ClaudeModels:           a.claudeModels,
 		ClaudeUsage:            a.claudeUsage,
+		AntigravityUsage:       a.antigravityUsage,
 		Effort:                 cmp.Or(spec.effort, a.Effort()),
 		Allocation:             allocation,
 		Workspace:              spec.workspace,
