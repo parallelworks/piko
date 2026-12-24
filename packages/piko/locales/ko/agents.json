@@ -691,6 +691,7 @@
     "account": "{provider} · {name}",
     "chip": "{account}: {usage}",
     "providers": "내 AI 제공업체",
+    "sharedProviders": "조직의 AI 제공업체",
     "onHost": "{host}의 {provider}",
     "limits": "사용량 한도"
   },

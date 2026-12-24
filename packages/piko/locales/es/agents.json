@@ -691,6 +691,7 @@
     "account": "{provider} · {name}",
     "chip": "{account}: {usage}",
     "providers": "Tus proveedores de IA",
+    "sharedProviders": "Proveedores de IA de tu organización",
     "onHost": "{provider} en {host}",
     "limits": "Límites de uso"
   },

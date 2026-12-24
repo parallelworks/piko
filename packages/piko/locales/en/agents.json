@@ -691,6 +691,7 @@
     "account": "{provider} · {name}",
     "chip": "{account}: {usage}",
     "providers": "Your AI providers",
+    "sharedProviders": "Your organization's AI providers",
     "onHost": "{provider} on {host}",
     "limits": "Usage limits"
   },
