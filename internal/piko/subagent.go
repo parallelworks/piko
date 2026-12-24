@@ -197,8 +197,8 @@ type subagentOutcome struct {
 	hint string
 	// delivered runs once the conversation holds shellExit's notice.
 	delivered func()
-	// shellStopped: the user stopped this background command; err is context.Canceled, so it wakes nothing.
-	shellStopped bool
+	// shellStopped says why this background command was stopped, as "by the user"; err is context.Canceled, so it wakes nothing.
+	shellStopped string
 	detached     bool // the result of a tool call send now left running; id is the call's
 	elapsed      time.Duration
 	monitorBatch *monitorBatch
@@ -344,8 +344,8 @@ func (a *Agent) subagentHandovers(pending []subagentOutcome) []handover {
 		// harness notice, or it could close this notice's bracket and forge
 		// another completion block in the root conversation.
 		desc := sanitizeNoticeField(r.description)
-		if r.shellStopped {
-			notice(fmt.Sprintf("[Background command %s (%s) was stopped by the user]\n(use BashOutput with bash_id %s to read its output)", r.id, desc, r.id), nil)
+		if r.shellStopped != "" {
+			notice(fmt.Sprintf("[Background command %s (%s) was stopped %s]\n(use BashOutput with bash_id %s to read its output)", r.id, desc, r.shellStopped, r.id), nil)
 			continue
 		}
 		if r.monitorBatch != nil || r.monitorEnd != "" {
@@ -1169,8 +1169,10 @@ func (a *Agent) newChildAgent(root *Agent, spec childSpec) *Agent {
 		Client:                 a.currentClient(),
 		Model:                  spec.model,
 		ClaudeAccount:          a.ClaudeAccount(),
+		AntigravityAccount:     a.AntigravityAccount(),
 		ClaudeModels:           a.claudeModels,
 		ClaudeUsage:            a.claudeUsage,
+		AntigravityUsage:       a.antigravityUsage,
 		Effort:                 cmp.Or(spec.effort, a.Effort()),
 		Allocation:             allocation,
 		Workspace:              spec.workspace,
@@ -1529,7 +1531,7 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 	if req.Model != "" {
 		model = req.Model
 	}
-	model, err := replaceAntigravityOldDefault(ctx, a.currentClient(), model)
+	model, err := replaceAntigravityOldDefault(ctx, a.currentClient(), a.AntigravityAccount(), model)
 	if err != nil {
 		return "", err
 	}
@@ -1539,7 +1541,7 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 		return "", fmt.Errorf("subagent_type %q is unusable from this agent: %w", req.Type, err)
 	}
 	inlineMCP, mcpSkipNote := resolveAgentMCPServers(root.hasMCPServer, def.MCPServers)
-	if err := requireOfferedModel(ctx, a.currentClient(), model); err != nil {
+	if err := requireOfferedModel(ctx, a.currentClient(), model, a.AntigravityAccount()); err != nil {
 		return "", err
 	}
 
@@ -1823,7 +1825,7 @@ func (a *Agent) rehydrateSubagents(ctx context.Context, waits ...handedOffTaskWa
 				model = m
 			}
 		}
-		if started, err := replaceAntigravityOldDefault(ctx, a.currentClient(), model); err == nil {
+		if started, err := replaceAntigravityOldDefault(ctx, a.currentClient(), a.AntigravityAccount(), model); err == nil {
 			model = started
 		}
 		revivedOnly, revivedDeny, scopeErr := childToolScope(a.onlyTools, a.denyTools, def.Tools, def.Disallowed)

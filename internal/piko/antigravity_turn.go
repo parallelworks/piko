@@ -158,6 +158,10 @@ func (a *Agent) antigravityTurnFailure(ctx context.Context, err error) error {
 		// Not agy's error for the request it cut, nor the cause, which would hide a subagent's stall.
 		return ctx.Err()
 	}
+	if errors.Is(err, antigravity.ErrSignInRequired) {
+		// agy takes the login of a sign-in since only as it starts.
+		a.stopAntigravity()
+	}
 	a.fireStopFailure(err)
 	return err
 }
@@ -175,7 +179,7 @@ func (a *Agent) runAntigravityExchange(ctx context.Context, work *turnWork, user
 	if len(tools) > 0 {
 		systemPrompt += "\n\n" + antigravityToolInstructions
 	}
-	if err := rt.ensure(ctx, tools, systemPrompt); err != nil {
+	if err := rt.ensure(ctx, a.AntigravityAccount(), tools, systemPrompt); err != nil {
 		return "", false, false, err
 	}
 	id, missing, err := rt.sync(ctx, nonSystemMessages(a.snapshotMessages()), systemPrompt)
@@ -310,7 +314,7 @@ func (a *Agent) applyAntigravityOptions(ctx context.Context, rt *antigravityRunt
 	for _, choice := range options.Efforts {
 		offered = append(offered, choice.Value)
 	}
-	antigravityModels.learnEfforts(a.Model(), offered)
+	antigravityModels.forAccount(rt.account).learnEfforts(a.Model(), offered)
 	if effort := serverapi.ModelEffort(a.turnEffort(), offered); effort != "" && effort != options.Effort && options.Offers(antigravity.OptionEffort, effort) {
 		if options, err = rt.process.Set(ctx, id, antigravity.OptionEffort, effort); err != nil {
 			return err

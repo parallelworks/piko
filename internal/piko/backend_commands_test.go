@@ -11,13 +11,14 @@ import (
 	"testing"
 
 	"github.com/parallelworks/foundation/problem"
+	"github.com/parallelworks/piko/internal/fakeagy"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/stretchr/testify/require"
 )
 
 var everyBuiltinCommand = []string{
-	"add-dir", "agents", "allocation", "approve", "archive", "auth", "autocompact", "branch", "claude-code", "clear", "compact",
+	"add-dir", "agents", "allocation", "antigravity", "approve", "archive", "auth", "autocompact", "branch", "claude-code", "clear", "compact",
 	"cost", "diff", "effort", "fork", "goal", "help", "hooks", "loop", "mcp", "model", "permissions", "plan", "recap",
 	"remote-control", "rename", "resume", "retry", "rewind", "settings", "skills", "status", "subtask", "tasks", "upgrade",
 	"usage", "version", "web",
@@ -34,6 +35,7 @@ func commandNames(commands []serverapi.SlashCommand) []string {
 func TestSlashCommandsOnEachBackend(t *testing.T) {
 	rig := newClientTestRig(t)
 	installClaudeTestBinary(t)
+	installAgyTestBinary(t, fakeagy.Script{})
 	t.Setenv("PW_CLAUDE_USAGE_JSON", claudeUsageFixture)
 	subject := "user:owner@platform.test"
 	previous := currentPlatformSubject

@@ -446,22 +446,23 @@ func (a *Agent) checkerRules() []permissions.Rule {
 // newReviewer builds the agent that judges actions: it reads anywhere, stays off the network, and has no way to confirm, so anything past its tools fails closed.
 func (a *Agent) newReviewer(instructions string) *Agent {
 	rev := NewAgent(AgentConfig{
-		ClaudeAccount:    a.ClaudeAccount(),
-		ClaudeModels:     a.claudeModels,
-		Client:           a.currentClient(),
-		LogCtx:           a.logCtx,
-		Model:            a.Model(),
-		Effort:           a.reviewerEffort(),
-		Allocation:       a.Allocation(),
-		Workspace:        a.cwd(),
-		Mode:             permissions.ModeReadOnly,
-		Rules:            a.checkerRules(),
-		AddDirs:          a.AddedDirs(),
-		approvedReadDirs: newApprovedDirectories(map[string]bool{filesystemRoot(a.cwd()): true}),
-		sharedBaseline:   a.repositoryBaseline(),
-		SubagentDepth:    1,
-		OnlyTools:        autoReviewTools,
-		MaxTurns:         autoReviewMaxTurns,
+		ClaudeAccount:      a.ClaudeAccount(),
+		AntigravityAccount: a.AntigravityAccount(),
+		ClaudeModels:       a.claudeModels,
+		Client:             a.currentClient(),
+		LogCtx:             a.logCtx,
+		Model:              a.Model(),
+		Effort:             a.reviewerEffort(),
+		Allocation:         a.Allocation(),
+		Workspace:          a.cwd(),
+		Mode:               permissions.ModeReadOnly,
+		Rules:              a.checkerRules(),
+		AddDirs:            a.AddedDirs(),
+		approvedReadDirs:   newApprovedDirectories(map[string]bool{filesystemRoot(a.cwd()): true}),
+		sharedBaseline:     a.repositoryBaseline(),
+		SubagentDepth:      1,
+		OnlyTools:          autoReviewTools,
+		MaxTurns:           autoReviewMaxTurns,
 	})
 	rev.engine.SetOffline(true)
 	// One retry, so a provider outage fails the review well inside its deadline rather than spending it on backoff.
@@ -497,6 +498,7 @@ func (a *Agent) reviewerEffort() string {
 type reviewerKey struct {
 	account                                    string
 	client                                     *parallelworks.Client
+	antigravityAccount                         string
 	model, effort, allocation, workspace, dirs string
 	instructions                               string
 	// rules is the session's ask and deny rules, which a reviewer holds from its start.
@@ -510,17 +512,18 @@ func (a *Agent) reviewerKey(ctx context.Context) reviewerKey {
 	// A subagent's worktree checks out what the agent committed, so the session's own copy is what the reviewer trusts.
 	root := a.subagentRoot()
 	return reviewerKey{
-		remote:       a.engine.RemoteTurn(),
-		account:      a.ClaudeAccount(),
-		instructions: root.projectInstructions(ctx, root.workspace),
-		takeBacks:    root.retained.takeBackCount(),
-		client:       a.currentClient(),
-		model:        a.Model(),
-		effort:       a.reviewerEffort(),
-		allocation:   a.Allocation(),
-		workspace:    a.cwd(),
-		dirs:         strings.Join(a.AddedDirs(), "\x00"),
-		rules:        fmt.Sprint(a.checkerRules()),
+		remote:             a.engine.RemoteTurn(),
+		account:            a.ClaudeAccount(),
+		antigravityAccount: a.AntigravityAccount(),
+		instructions:       root.projectInstructions(ctx, root.workspace),
+		takeBacks:          root.retained.takeBackCount(),
+		client:             a.currentClient(),
+		model:              a.Model(),
+		effort:             a.reviewerEffort(),
+		allocation:         a.Allocation(),
+		workspace:          a.cwd(),
+		dirs:               strings.Join(a.AddedDirs(), "\x00"),
+		rules:              fmt.Sprint(a.checkerRules()),
 	}
 }
 

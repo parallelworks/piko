@@ -63,7 +63,7 @@ func (s *appServer) copyBranch(id string, request *serverapi.BranchRequest, remo
 		if a.engine != nil {
 			session.PermissionMode = a.PermissionModeString()
 		}
-		session.Model, session.ClaudeAccount = a.Model(), a.ClaudeAccount()
+		session.Model, session.ClaudeAccount, session.AntigravityAccount = a.Model(), a.ClaudeAccount(), a.AntigravityAccount()
 		session.RemoteControl, session.Effort, session.Allocation = a.RemoteControl(), a.Effort(), a.Allocation()
 		session.Workspace, session.Worktree = a.workspace, a.worktreeRecord()
 		if owner := a.Owner(); owner != "" {

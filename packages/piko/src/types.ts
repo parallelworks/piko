@@ -163,6 +163,7 @@ export interface PwCodeSessionState {
   name?: string
   autoName?: string
   claudeAccount?: string
+  antigravityAccount?: string
   model: string
   /** The names to show in place of model IDs; an ID it leaves out has none. */
   modelNames?: Record<string, string>

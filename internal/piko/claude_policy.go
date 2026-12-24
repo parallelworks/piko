@@ -4,15 +4,12 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"sync"
-	"time"
 
 	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
-	"golang.org/x/sync/singleflight"
 )
 
 func claudeCodeLocallyDisabled() bool {
@@ -78,55 +75,10 @@ func claudePolicy(client *parallelworks.Client) claudecode.Policy {
 	return func(ctx context.Context) error { return requireClaudeCodePolicy(ctx, client) }
 }
 
-// claudeUsagePolicyTTL is how long the account picker and its usage reads, two `claude` processes per account, trust the organization's last yes.
-const claudeUsagePolicyTTL = 30 * time.Second
+const claudeUsagePolicyTTL = accountPolicyTTL
 
-// claudeUsagePolicy asks the platform once for the account picker's routes and usage reads; turns and helpers still ask every time.
-type claudeUsagePolicy struct {
-	client  func() *parallelworks.Client
-	now     func() time.Time
-	mu      sync.Mutex
-	allowed time.Time
-	flight  singleflight.Group
-}
-
-func newClaudeUsagePolicy(client func() *parallelworks.Client) *claudeUsagePolicy {
-	return &claudeUsagePolicy{client: client, now: time.Now}
-}
-
-func (p *claudeUsagePolicy) allow(ctx context.Context) error {
-	if p.recentlyAllowed() {
-		return nil
-	}
-	answer := p.flight.DoChan("", func() (any, error) {
-		if p.recentlyAllowed() {
-			return nil, nil
-		}
-		started := p.now()
-		err := requireClaudeCodePolicy(context.WithoutCancel(ctx), p.client())
-		p.mu.Lock()
-		p.allowed = time.Time{}
-		if err == nil {
-			p.allowed = started
-		}
-		p.mu.Unlock()
-		return nil, err
-	})
-	select {
-	case result := <-answer:
-		return result.Err
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-func (p *claudeUsagePolicy) recentlyAllowed() bool {
-	p.mu.Lock()
-	allowed := p.allowed
-	p.mu.Unlock()
-	// Wall-clock age, since the monotonic clock stops while the computer sleeps.
-	age := p.now().Round(0).Sub(allowed.Round(0))
-	return !allowed.IsZero() && age >= 0 && age < claudeUsagePolicyTTL && !claudeCodeLocallyDisabled()
+func newClaudeUsagePolicy(client func() *parallelworks.Client) *accountPolicy {
+	return newAccountPolicy(func(ctx context.Context) error { return requireClaudeCodePolicy(ctx, client()) }, claudeCodeLocallyDisabled)
 }
 
 // requireClaudeAccounts is requireClaudeCode for the account picker, which polls while usage loads.

@@ -464,6 +464,10 @@ func (t *MonitorTool) Execute(ctx context.Context, rawArgs json.RawMessage) (str
 		//nolint:nilerr
 		return "Error: failed to start monitor: " + err.Error(), nil
 	}
-	out := fmt.Sprintf("Monitor started · %[1]s · timeout %[2]s\nYou will be notified on each event, and once more when it ends. Keep working; do not poll or sleep. Events may arrive while you are waiting for the user, and an event is not their reply. Stop it early with KillShell (shell_id %[1]s).", task.id, timeout)
+	next := "Keep working; do not poll or sleep. Events may arrive while you are waiting for the user, and an event is not their reply."
+	if task.ofPromptRun {
+		next = task.promptRunNote()
+	}
+	out := fmt.Sprintf("Monitor started · %[1]s · timeout %[2]s\nYou will be notified on each event, and once more when it ends. %[3]s Stop it early with KillShell (shell_id %[1]s).", task.id, timeout, next)
 	return call.sandbox.report(out, call.unsandboxed), nil
 }

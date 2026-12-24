@@ -332,6 +332,35 @@ describe('useSessionSettings', () => {
     ])
   })
 
+  it('names the account of the CLI that runs the model, and remembers it as that CLI’s', async () => {
+    const onAntigravityAccountSaved = vi.fn()
+    const { render, bodies, onAccountSaved } = setup()
+    const { result } = render({
+      model: 'claude-code/opus',
+      allocation: undefined,
+      claudeAccount: 'work',
+      antigravityAccount: 'default',
+      live: true,
+      onAntigravityAccountSaved,
+    })
+    const model = 'acp/antigravity/gemini-4-neon'
+    act(() => result.current.switchAccount(model, 'home'))
+    expect(result.current.antigravityAccount.value).toBe('home')
+    expect(result.current.account.value).toBe('work')
+    await waitFor(() =>
+      expect(onAntigravityAccountSaved).toHaveBeenCalledExactlyOnceWith('home')
+    )
+    act(() => result.current.antigravityAccount.onChange('spare'))
+    await waitFor(() =>
+      expect(onAntigravityAccountSaved).toHaveBeenLastCalledWith('spare')
+    )
+    expect(onAccountSaved).not.toHaveBeenCalled()
+    expect(bodies()).toEqual([
+      { model, antigravityAccount: 'home', allocation: '' },
+      { antigravityAccount: 'spare' },
+    ])
+  })
+
   it('takes back the whole switch if the account is refused', async () => {
     const { render, onError, onAccountSaved } = setup(() => ({
       status: 409,

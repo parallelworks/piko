@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -1494,7 +1495,7 @@ func (s *appServer) sessionReadAll(id string, withHistory bool) (*serverapi.Sess
 	}
 	ls := s.get(id)
 	var summary SessionSummary
-	var claudeAccount string
+	var claudeAccount, antigravityAccount string
 	var saved savedTranscript
 	if ls != nil {
 		// A hosted session serves its history from memory, so parsing the
@@ -1520,18 +1521,18 @@ func (s *appServer) sessionReadAll(id string, withHistory bool) (*serverapi.Sess
 			}
 			return nil, nil, problem.Status(http.StatusNotFound, "session not found")
 		}
-		summary, claudeAccount = saved.summary, saved.claudeAccount
+		summary, claudeAccount, antigravityAccount = saved.summary, saved.claudeAccount, saved.antigravityAccount
 	}
 	var lease *SessionLease
 	if ls == nil {
 		lease, _ = ReadSessionLease(id)
 	}
 	summary.View = readSessionView(id)
-	detail := &serverapi.SessionDetail{Session: s.wireSession(summary, ls, lease), ClaudeAccount: claudeAccount}
+	detail := &serverapi.SessionDetail{Session: s.wireSession(summary, ls, lease), ClaudeAccount: claudeAccount, AntigravityAccount: antigravityAccount}
 	detail.Branch = workspaceBranch(cmp.Or(detail.Worktree, detail.Workspace))
 	s.pullRequests.Watch([]serverapi.Session{detail.Session})
 	if ls != nil {
-		detail.ClaudeAccount = ls.agent.ClaudeAccount()
+		detail.ClaudeAccount, detail.AntigravityAccount = ls.agent.ClaudeAccount(), ls.agent.AntigravityAccount()
 		// Seq sampled before the history read: a turn finishing in between then
 		// replays past the cursor as a duplicate rather than vanishing from both.
 		ls.mu.Lock()
@@ -1602,7 +1603,7 @@ func (s *appServer) readSavedTranscript(id string, withHistory bool) (savedTrans
 	if err != nil {
 		return savedTranscript{}, err
 	}
-	read := savedTranscript{claudeAccount: session.ClaudeAccount, context: session.contextUsage()}
+	read := savedTranscript{claudeAccount: session.ClaudeAccount, antigravityAccount: session.AntigravityAccount, context: session.contextUsage()}
 	read.summary, _ = summarizeEntries(session, entries, hasContent)
 	if withHistory {
 		read.history = append(compactedHistory(compacted.spans, session.decisions), messagesToHistory(entriesToTranscriptMessages(entries[compacted.skip:]), session.decisions)...)
@@ -1893,11 +1894,21 @@ func (s *appServer) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	run := s.followPromptRun(id, r)
 	conn, err := feedUpgrader.Upgrade(w, r, nil)
 	if err != nil {
+		if run != nil {
+			run.leave()
+		}
 		return
 	}
 	defer conn.Close()
+	var exited atomic.Bool
+	if run != nil {
+		// The default handler answers the run's close at once, and it would exit before its commands were stopped.
+		conn.SetCloseHandler(func(int, string) error { return nil })
+		defer func() { run.end(conn, exited.Load()) }()
+	}
 
 	events, replay, unwatch := s.watchSession(id, after)
 	defer unwatch()
@@ -2001,6 +2012,7 @@ func (s *appServer) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 			// that inflates to a thousand times the limit on what it sends.
 			_, frame, err := conn.NextReader()
 			if err != nil {
+				exited.Store(websocket.IsCloseError(err, websocket.CloseNormalClosure))
 				return
 			}
 			if _, err := io.Copy(io.Discard, io.LimitReader(frame, wsReadLimit)); err != nil {

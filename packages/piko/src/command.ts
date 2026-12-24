@@ -75,6 +75,7 @@ export const accountsCommands = [
   accountsCommand,
   'claude-code',
   'claude-code use',
+  'antigravity',
 ]
 
 export function folderCommands(

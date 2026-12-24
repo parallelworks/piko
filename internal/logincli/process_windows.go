@@ -1,4 +1,4 @@
-package claudecode
+package logincli
 
 import (
 	"context"
@@ -8,14 +8,15 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func LoginTerminalSupported() bool { return conpty.Supported() }
+// Supported reports whether this computer can open a sign-in terminal.
+func Supported() bool { return conpty.Supported() }
 
 type conptyLogin struct {
 	pty  *conpty.Pty
 	stop func() bool
 }
 
-func startLoginProcess(ctx context.Context, cmd *exec.Cmd, columns, rows uint16) (loginProcess, error) {
+func startProcess(ctx context.Context, cmd *exec.Cmd, columns, rows uint16) (process, error) {
 	// cmd never starts, so its lookup error would otherwise leave CreateProcess to search the working directory.
 	if cmd.Err != nil {
 		return nil, cmd.Err

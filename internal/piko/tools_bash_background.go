@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -86,6 +87,8 @@ type shellTask struct {
 	out         shellBuffer
 	// saved is set for a command a runner keeps, which outlives this daemon.
 	saved *savedTask
+	// ofPromptRun: started during a `piko -p` run, which stops it when it ends.
+	ofPromptRun bool
 
 	sandboxHint      string
 	deniedBeforeMove bool // A promoted command's earlier output isn't in out.
@@ -180,6 +183,8 @@ type shellTaskRegistry struct {
 	entered func(*shellTask)
 	// folder is where the session's background commands are saved; unset or empty, they run under the daemon.
 	folder func() string
+	// promptRuns counts the `piko -p` runs following the session.
+	promptRuns atomic.Int32
 }
 
 func newShellTaskRegistry(epoch func() int, onExit func(*shellTask), onChange func()) *shellTaskRegistry {
@@ -254,6 +259,7 @@ func (r *shellTaskRegistry) newTask(command, description string) *shellTask {
 		started:     time.Now(),
 		status:      shellRunning,
 		done:        make(chan struct{}),
+		ofPromptRun: r.promptRuns.Load() > 0,
 	}
 	if r.epoch != nil {
 		t.epoch = r.epoch()
@@ -595,11 +601,16 @@ func (a *Agent) StopShell(id string) (found, stopped bool) {
 	if t == nil {
 		return false, false
 	}
+	return true, a.stopShell(t, "by the user")
+}
+
+// stopShell stops t, reporting whether it still ran; why completes "was stopped …" for the model.
+func (a *Agent) stopShell(t *shellTask, why string) bool {
 	if !a.shellTasks.Kill(t) {
-		return true, false
+		return false
 	}
-	a.queueSubagentOutcome(subagentOutcome{id: t.id, description: t.label(), remote: t.remote, shellStopped: true, err: context.Canceled}, t.epoch)
-	return true, true
+	a.queueSubagentOutcome(subagentOutcome{id: t.id, description: t.label(), remote: t.remote, shellStopped: why, err: context.Canceled}, t.epoch)
+	return true
 }
 
 // recordCommandsStoppedByUnload tells the model which commands an idle unload is about to stop, whose exits it won't hear of.

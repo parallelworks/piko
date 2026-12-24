@@ -6,6 +6,7 @@ import {
 } from '@parallelworks/ui/ai/headless'
 import { useCallback, useMemo, useRef, useState } from 'react'
 import type { accountApi } from './accountApi'
+import { accountSettings } from './claudeApi'
 import { billsAllocation, chatAllocations } from './allocations'
 import type { PwCodeClient, PwCodeResult, Schemas } from './apiClient'
 
@@ -19,6 +20,7 @@ export interface PwCodeSessionSettingsOptions {
   effort?: string | undefined
   allocation: string | undefined
   claudeAccount?: string | undefined
+  antigravityAccount?: string | undefined
   /** Billed by a switch to a model the platform bills, while the session has
    *  had no allocation of its own: the host's selected one, such as its
    *  chat's, or `usePlatformDefaults`'s. Without one, such a switch bills the
@@ -34,15 +36,19 @@ export interface PwCodeSessionSettingsOptions {
   onEffortPicked?: ((effort: string) => void) | undefined
   /** Called once the machine takes an account; it refuses one it cannot use, such as one signed out. */
   onAccountSaved?: ((account: string) => void) | undefined
+  onAntigravityAccountSaved?: ((account: string) => void) | undefined
 }
 
 export interface PwCodeSessionSettings {
   model: BoundSetting
   effort: BoundSetting
   allocation: BoundSetting
+  /** The Claude Code account. */
   account: BoundSetting
-  /** One patch so a turn waiting on a limit resumes on the chosen account. */
-  switchAccount: (model: string, claudeAccount?: string) => void
+  antigravityAccount: BoundSetting
+  /** Changes the model and the account of the CLI that runs it in one patch,
+   *  so a turn waiting on a limit resumes on the chosen account. */
+  switchAccount: (model: string, account?: string) => void
   setMode: (mode: PermissionMode) => void
   saving: boolean
 }
@@ -52,6 +58,7 @@ type Picked = {
   effort?: string
   allocation?: string
   claudeAccount?: string
+  antigravityAccount?: string
 }
 
 /** `act` as one function from render to render, calling the latest render's. */
@@ -105,6 +112,7 @@ export function settingsApi(
     effort,
     allocation,
     claudeAccount,
+    antigravityAccount,
     nativeAllocation,
     locked,
     live,
@@ -113,6 +121,7 @@ export function settingsApi(
     onModePicked,
     onEffortPicked,
     onAccountSaved,
+    onAntigravityAccountSaved,
   }: PwCodeSessionSettingsOptions): PwCodeSessionSettings {
     // Effort saves while another save is in flight, so one ending doesn't mean all have.
     const [inFlight, setInFlight] = useState(0)
@@ -130,7 +139,13 @@ export function settingsApi(
     const [picked, setPicked] = useState<(Picked & { over: string }) | null>(
       null
     )
-    const reported = [model, effort, allocation, claudeAccount].join('|')
+    const reported = [
+      model,
+      effort,
+      allocation,
+      claudeAccount,
+      antigravityAccount,
+    ].join('|')
     const pick = picked?.over === reported ? picked : null
     const pickNext = (change: Picked) =>
       setPicked(previous => ({
@@ -159,8 +174,18 @@ export function settingsApi(
         if (body.claudeAccount !== undefined) {
           onAccountSaved?.(body.claudeAccount)
         }
+        if (body.antigravityAccount !== undefined) {
+          onAntigravityAccountSaved?.(body.antigravityAccount)
+        }
       },
-      [machine, sessionId, onError, onPatched, onAccountSaved]
+      [
+        machine,
+        sessionId,
+        onError,
+        onPatched,
+        onAccountSaved,
+        onAntigravityAccountSaved,
+      ]
     )
 
     const shownModel = pick?.model ?? model
@@ -184,8 +209,7 @@ export function settingsApi(
           ''
         : ''
       const change = {
-        model: next,
-        ...(account !== undefined && { claudeAccount: account }),
+        ...accountSettings(next, account),
         ...((nextAllocation || !bills) && { allocation: nextAllocation }),
       }
       pickNext(change)
@@ -260,11 +284,20 @@ export function settingsApi(
         void patch({ claudeAccount: next })
       }
     )
+    const antigravityAccountSetting = useBoundSetting(
+      pick?.antigravityAccount ?? antigravityAccount,
+      disabled,
+      next => {
+        pickNext({ antigravityAccount: next })
+        void patch({ antigravityAccount: next })
+      }
+    )
     return {
       model: modelSetting,
       effort: effortSetting,
       allocation: allocationSetting,
       account: accountSetting,
+      antigravityAccount: antigravityAccountSetting,
       switchAccount,
       setMode,
       saving,

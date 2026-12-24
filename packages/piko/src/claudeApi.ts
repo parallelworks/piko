@@ -8,24 +8,41 @@ import {
   QUERY_KEY_PREFIX,
   type Schemas,
 } from './apiClient'
+import { isAntigravityModel } from './models'
 import { createQuery } from './query'
 
 type ClaudeAccount = Schemas['AgentClaudeAccount']
 type ClaudeModels = Schemas['AgentClaudeModel'][] | null
-type ClaudeAccounts = ClaudeAccount[] | null
 export type ClaudeLoginEvent = Schemas['AgentClaudeLoginEvent']
 export type ClaudeLogin = ClaudeLoginEvent['login']
 export type ClaudeLoginInput = Schemas['AgentClaudeLoginInput']
 
 const cache = { dedupingInterval: 60_000, revalidateOnFocus: false }
 
-const hostModelsPath = '/api/code/machines/{machine}/claude-code/models'
-const sessionModelsPath = '/api/code/machines/{machine}/sessions/{id}/models'
-const hostAccountsPath = '/api/code/machines/{machine}/claude-code/accounts'
-const sessionAccountsPath =
-  '/api/code/machines/{machine}/sessions/{id}/claude-code/accounts'
-const loginsPath = '/api/code/machines/{machine}/claude-code/logins'
-const loginPath = '/api/code/machines/{machine}/claude-code/logins/{loginId}'
+/** The routes of one CLI's accounts on a machine. */
+const claudeRoutes = {
+  hostModels: '/api/code/machines/{machine}/claude-code/models',
+  sessionModels: '/api/code/machines/{machine}/sessions/{id}/models',
+  hostAccounts: '/api/code/machines/{machine}/claude-code/accounts',
+  sessionAccounts:
+    '/api/code/machines/{machine}/sessions/{id}/claude-code/accounts',
+  account: '/api/code/machines/{machine}/claude-code/accounts/{name}',
+  rename: '/api/code/machines/{machine}/claude-code/accounts/{name}/rename',
+  move: '/api/code/machines/{machine}/claude-code/accounts/{name}/move',
+  logins: '/api/code/machines/{machine}/claude-code/logins',
+  login: '/api/code/machines/{machine}/claude-code/logins/{loginId}',
+  loginInput: '/api/code/machines/{machine}/claude-code/logins/{loginId}/input',
+} as const
+
+export type ClaudeRoutes = typeof claudeRoutes
+
+export interface CliAccounts {
+  routes: ClaudeRoutes
+  /** The CLI's name, for an answer that came back empty. */
+  product: string
+  /** The model picker reads the machine's models in a session too, so a refresh there updates both. */
+  pickerReadsHost?: boolean
+}
 
 function modelQuery(account: string | undefined, refresh: boolean) {
   return { ...(account ? { account } : {}), refresh }
@@ -99,10 +116,10 @@ function differsInCase(listed: string, account: string): boolean {
 }
 
 /** An account's usage with the sessions its names read gave, as that read is repeated more often. */
-function withNamedSessions(
-  named: ClaudeAccount,
-  usage: ClaudeAccount | undefined
-): ClaudeAccount {
+function withNamedSessions<Account extends ClaudeAccount>(
+  named: Account,
+  usage: Account | undefined
+): Account {
   if (!usage) {
     return named
   }
@@ -111,7 +128,7 @@ function withNamedSessions(
     ...rest,
     ...(named.sessions && { sessions: named.sessions }),
     ...(named.displayName !== undefined && { displayName: named.displayName }),
-  }
+  } as Account
 }
 
 export function claudeLoginFinished(status: ClaudeLogin['status']): boolean {
@@ -152,43 +169,83 @@ function failure(error: unknown, response: Response): unknown {
 /** Reads the cheap name lists again, for the sessions each account has now. */
 async function readNamesAgain(
   mutate: ScopedMutator,
+  routes: ClaudeRoutes,
   machine: string,
   sessionId: string | undefined
 ): Promise<void> {
   await Promise.all([
     mutate([
       QUERY_KEY_PREFIX,
-      hostAccountsPath,
+      routes.hostAccounts,
       hostAccountOptions(machine, true),
     ]),
     sessionId &&
       mutate([
         QUERY_KEY_PREFIX,
-        sessionAccountsPath,
+        routes.sessionAccounts,
         sessionAccountOptions(machine, sessionId, true),
       ]),
   ])
 }
 
+/** The body that puts a session on `model`, as `account` of the CLI that runs it. */
+export function accountSettings(model: string, account: string | undefined) {
+  if (account === undefined) {
+    return { model }
+  }
+  return isAntigravityModel(model)
+    ? { model, antigravityAccount: account }
+    : { model, claudeAccount: account }
+}
+
 export function claudeApi(client: PwCodeClient) {
+  return cliAccountsApi<ClaudeAccount>(client, {
+    routes: claudeRoutes,
+    product: 'Claude Code',
+  })
+}
+
+/** The calls for the accounts one CLI keeps on a machine. They go by Claude
+ *  Code's names whichever CLI they are for, so a panel takes either's. */
+export function cliAccountsApi<Account extends ClaudeAccount>(
+  client: PwCodeClient,
+  { routes, product, pickerReadsHost = false }: CliAccounts
+) {
+  type Accounts = Account[] | null
+  const {
+    hostModels: hostModelsPath,
+    sessionModels: sessionModelsPath,
+    hostAccounts: hostAccountsPath,
+    sessionAccounts: sessionAccountsPath,
+    logins: loginsPath,
+    login: loginPath,
+  } = routes
   const useQuery = createQuery(client)
 
+  /** Reads an account's models again, past the answers kept, which it
+   *  replaces. `ask` has the CLI list them anew, rather than the machine
+   *  answer with the list it keeps. */
   function useRefreshClaudeModels(
     machine: string,
     sessionId: string | undefined
-  ): (account: string | undefined) => Promise<void> {
+  ): (account: string | undefined, ask?: boolean) => Promise<ClaudeModels> {
     const { mutate } = useSWRConfig()
-    return async (account: string | undefined) => {
-      if (sessionId) {
-        const { data, error } = await client.GET(
-          sessionModelsPath,
-          sessionModelOptions(machine, sessionId, account, true)
-        )
-        if (error) {
-          throw error
-        }
-        // The picker reads the refresh: true key once its Refresh was chosen.
-        for (const refresh of [false, true]) {
+    return async (account, ask = true) => {
+      const { data, error } = sessionId
+        ? await client.GET(
+            sessionModelsPath,
+            sessionModelOptions(machine, sessionId, account, ask)
+          )
+        : await client.GET(
+            hostModelsPath,
+            hostModelOptions(machine, account, ask)
+          )
+      if (error) {
+        throw error
+      }
+      // The picker reads the refresh: true key once its Refresh was chosen.
+      for (const refresh of [false, true]) {
+        if (sessionId) {
           await mutate(
             [
               QUERY_KEY_PREFIX,
@@ -199,15 +256,8 @@ export function claudeApi(client: PwCodeClient) {
             { revalidate: false }
           )
         }
-      } else {
-        const { data, error } = await client.GET(
-          hostModelsPath,
-          hostModelOptions(machine, account, true)
-        )
-        if (error) {
-          throw error
-        }
-        for (const refresh of [false, true]) {
+        // Without an account, the machine's list is its preferred account's, not the session's.
+        if (!sessionId || (pickerReadsHost && account)) {
           await mutate(
             [
               QUERY_KEY_PREFIX,
@@ -219,6 +269,7 @@ export function claudeApi(client: PwCodeClient) {
           )
         }
       }
+      return data ?? null
     }
   }
 
@@ -249,7 +300,7 @@ export function claudeApi(client: PwCodeClient) {
   function useClaudeAccountNames(
     machine: string,
     enabled: boolean
-  ): PwCodeQuery<ClaudeAccounts> {
+  ): PwCodeQuery<Accounts> {
     return useClaudeAccountNamesFor(machine, undefined, enabled)
   }
 
@@ -258,7 +309,7 @@ export function claudeApi(client: PwCodeClient) {
     sessionId: string | undefined,
     enabled: boolean,
     account?: string
-  ): PwCodeQuery<ClaudeAccounts> {
+  ): PwCodeQuery<Accounts> {
     const host = useQuery(
       hostAccountsPath,
       enabled && machine && !sessionId
@@ -273,7 +324,7 @@ export function claudeApi(client: PwCodeClient) {
         : null,
       cache
     )
-    return sessionId ? session : host
+    return (sessionId ? session : host) as PwCodeQuery<Accounts>
   }
 
   function useClaudeAccountLabel(
@@ -311,7 +362,7 @@ export function claudeApi(client: PwCodeClient) {
     fresh?: boolean,
     watchUsage = false
   ): {
-    accounts: ClaudeAccount[]
+    accounts: Account[]
     loadedUsage: boolean
     loading: boolean
     error: PwCodeApiError | undefined
@@ -347,7 +398,9 @@ export function claudeApi(client: PwCodeClient) {
         : null,
       usageCache
     )
-    const usage = sessionId ? sessionUsage : hostUsage
+    const usage = (
+      sessionId ? sessionUsage : hostUsage
+    ) as PwCodeQuery<Accounts>
     const pending = !usage.error && !!usage.data?.some(a => a.refreshing)
     const poll = pending && !refreshing && !usage.isValidating
     const reloadUsage = usage.mutate
@@ -415,14 +468,11 @@ export function claudeApi(client: PwCodeClient) {
   ): (name: string, displayName: string) => Promise<void> {
     const { mutate } = useSWRConfig()
     return async (name, displayName) => {
-      const { error, response } = await client.POST(
-        '/api/code/machines/{machine}/claude-code/accounts/{name}/rename',
-        {
-          params: { path: { machine, name } },
-          body: { displayName },
-          signal: deadline(60_000),
-        }
-      )
+      const { error, response } = await client.POST(routes.rename, {
+        params: { path: { machine, name } },
+        body: { displayName },
+        signal: deadline(60_000),
+      })
       const failed = failure(error, response)
       if (failed) {
         throw failed
@@ -438,7 +488,7 @@ export function claudeApi(client: PwCodeClient) {
           options?.params?.path?.machine === machine
         )
       }
-      await mutate<ClaudeAccounts>(
+      await mutate<Accounts>(
         matches,
         accounts =>
           accounts?.map(account => {
@@ -449,7 +499,7 @@ export function claudeApi(client: PwCodeClient) {
               return { ...account, displayName }
             }
             const { displayName: _label, ...rest } = account
-            return rest
+            return rest as Account
           }) ?? accounts,
         { revalidate: false }
       )
@@ -464,17 +514,14 @@ export function claudeApi(client: PwCodeClient) {
   ): (name: string) => Promise<void> {
     const { mutate } = useSWRConfig()
     return async (name: string) => {
-      const { error } = await client.DELETE(
-        '/api/code/machines/{machine}/claude-code/accounts/{name}',
-        {
-          params: { path: { machine, name } },
-          signal: deadline(60_000),
-        }
-      )
+      const { error } = await client.DELETE(routes.account, {
+        params: { path: { machine, name } },
+        signal: deadline(60_000),
+      })
       if (error) {
         throw error
       }
-      const drop = (accounts: ClaudeAccount[] | undefined) =>
+      const drop = (accounts: Account[] | undefined) =>
         accounts?.filter(a => a.name !== name)
       await Promise.all(
         [true, false].flatMap(namesOnly => [
@@ -513,32 +560,30 @@ export function claudeApi(client: PwCodeClient) {
   ): (from: string, to: string) => Promise<string[]> {
     const { mutate } = useSWRConfig()
     return async (from: string, to: string) => {
-      const { data, error } = await client.POST(
-        '/api/code/machines/{machine}/claude-code/accounts/{name}/move',
-        {
-          params: { path: { machine, name: from } },
-          body: { to, ...(sessionId ? { except: sessionId } : {}) },
-          signal: deadline(60_000),
-        }
-      )
+      const { data, error } = await client.POST(routes.move, {
+        params: { path: { machine, name: from } },
+        body: { to, ...(sessionId ? { except: sessionId } : {}) },
+        signal: deadline(60_000),
+      })
       if (error) {
         throw error
       }
-      await readNamesAgain(mutate, machine, sessionId)
+      await readNamesAgain(mutate, routes, machine, sessionId)
       return data?.moved ?? []
     }
   }
 
   /** Switches the live sessions on an account but this one to a model that
-   *  bills no allocation, such as one of the reader's own connection. Like the
+   *  bills no allocation, such as one of the reader's own connection, or one
+   *  another CLI runs as the account given. Like the
    *  move between accounts, it answers with those switched and fails only when
    *  none did. */
   function useMoveClaudeSessionsToModel(
     machine: string,
     sessionId: string | undefined
-  ): (from: string, model: string) => Promise<string[]> {
+  ): (from: string, model: string, account?: string) => Promise<string[]> {
     const { mutate } = useSWRConfig()
-    return async (from: string, model: string) => {
+    return async (from: string, model: string, account?: string) => {
       const signal = deadline(60_000)
       // The list shown can be old: a session that has left the account since stays where it went.
       // A machine that lets no session start from here still lists the accounts to one it runs.
@@ -564,7 +609,7 @@ export function claudeApi(client: PwCodeClient) {
             '/api/code/machines/{machine}/sessions/{id}/settings',
             {
               params: { path: { machine, id } },
-              body: { model, allocation: '' },
+              body: { ...accountSettings(model, account), allocation: '' },
               signal,
             }
           )
@@ -582,7 +627,7 @@ export function claudeApi(client: PwCodeClient) {
       if (moved.length === 0 && failed) {
         throw failed.reason
       }
-      await readNamesAgain(mutate, machine, sessionId)
+      await readNamesAgain(mutate, routes, machine, sessionId)
       return moved
     }
   }
@@ -603,7 +648,7 @@ export function claudeApi(client: PwCodeClient) {
       throw error
     }
     if (!data) {
-      throw new Error('Missing Claude Code sign-in response')
+      throw new Error(`Missing ${product} sign-in response`)
     }
     return data
   }
@@ -625,7 +670,7 @@ export function claudeApi(client: PwCodeClient) {
       throw error
     }
     if (!data) {
-      throw new Error('Missing Claude Code sign-in output')
+      throw new Error(`Missing ${product} sign-in output`)
     }
     return data
   }
@@ -635,14 +680,11 @@ export function claudeApi(client: PwCodeClient) {
     loginId: string,
     input: ClaudeLoginInput
   ): Promise<void> {
-    const { error } = await client.POST(
-      '/api/code/machines/{machine}/claude-code/logins/{loginId}/input',
-      {
-        params: { path: { machine, loginId } },
-        body: input,
-        signal: deadline(30_000),
-      }
-    )
+    const { error } = await client.POST(routes.loginInput, {
+      params: { path: { machine, loginId } },
+      body: input,
+      signal: deadline(30_000),
+    })
     if (error) {
       throw error
     }

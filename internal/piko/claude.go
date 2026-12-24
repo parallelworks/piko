@@ -819,7 +819,7 @@ func (a *Agent) watchClaudeWait(account, model string) *claudeWaitWatch {
 func (w *claudeWaitWatch) keepWaiting() bool {
 	w.a.applyHeldAtUsageLimit()
 	w.modelSwitched = w.a.Model() != w.model
-	w.switched = w.modelSwitched || !sameClaudeAccount(w.account, w.a.syncClaudeAccount())
+	w.switched = w.modelSwitched || !sameAccount(w.account, w.a.syncClaudeAccount())
 	w.handedOff = !w.switched && w.a.handingOffLimitWait()
 	return !w.ended()
 }

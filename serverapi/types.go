@@ -48,9 +48,16 @@ type Status struct {
 	ClaudeAccounts    bool `json:"claudeAccounts,omitempty"`
 	ClaudeLogin       bool `json:"claudeLogin,omitempty"`
 	// AntigravityAllowed reports that the host's own settings allow Antigravity; the organization's policy is the platform's to add.
-	AntigravityAllowed bool   `json:"antigravityAllowed,omitempty"`
-	ProtocolVersion    int    `json:"protocolVersion"`
-	Version            string `json:"version"`
+	AntigravityAllowed bool `json:"antigravityAllowed,omitempty"`
+	// AntigravityInstalled reports that the host has the Antigravity CLI.
+	AntigravityInstalled bool `json:"antigravityInstalled,omitempty"`
+	// AntigravityAccounts reports that the daemon has the Antigravity account routes and that session requests take
+	// antigravityAccount; an older daemon refuses the unknown field.
+	AntigravityAccounts bool `json:"antigravityAccounts,omitempty"`
+	// AntigravityLogin reports that the host can open an Antigravity sign-in terminal.
+	AntigravityLogin bool   `json:"antigravityLogin,omitempty"`
+	ProtocolVersion  int    `json:"protocolVersion"`
+	Version          string `json:"version"`
 	// BuildVersion is the daemon's build; canary builds share a Version, so only it tells them apart.
 	BuildVersion string `json:"buildVersion,omitempty"`
 	Pid          int    `json:"pid"`
@@ -299,6 +306,8 @@ func SessionLabel(name, autoName, preview string) string {
 type CreateSessionRequest struct {
 	Backend       string `json:"backend,omitempty" enum:",native,claude-code,acp"`
 	ClaudeAccount string `json:"claudeAccount,omitempty"`
+	// AntigravityAccount is the Antigravity login the session's Antigravity models run as.
+	AntigravityAccount string `json:"antigravityAccount,omitempty"`
 	// Workspace is required: the daemon's own working directory is never the
 	// caller's, so there is no safe default to fall back to.
 	Workspace      string `json:"workspace"`
@@ -442,8 +451,9 @@ type SessionPullRequests struct {
 
 type SessionDetail struct {
 	Session
-	ClaudeAccount string        `json:"claudeAccount,omitempty"`
-	History       []HistoryItem `json:"history"`
+	ClaudeAccount      string        `json:"claudeAccount,omitempty"`
+	AntigravityAccount string        `json:"antigravityAccount,omitempty"`
+	History            []HistoryItem `json:"history"`
 	// HistoryStart is where History begins in the session's whole history, when it is only the end of it.
 	HistoryStart int `json:"historyStart,omitempty"`
 	// HistoryPrefix is the HistoryPrefix of the history before HistoryStart, on the end of a
@@ -1041,6 +1051,13 @@ const (
 	// EventShellProgress is ephemeral, as the `!`'s response carries its whole output; Client and TurnId name its window and reply.
 	EventShellProgress = "shell_progress"
 
+	// FeedOfPromptRun is the value of an event feed's run query from a `piko -p` run, which holds the feed open for as
+	// long as it runs. The background commands started meanwhile are stopped once it closes.
+	FeedOfPromptRun = "prompt"
+	// EventRunEnded (Seq 0) is the last event of a FeedOfPromptRun, once the run closed it and the background commands it
+	// started are stopped; Content names them.
+	EventRunEnded = "run_ended"
+
 	// EventArchived (Seq 0) leads a feed opened on an archived session, the redial after an archive included.
 	EventArchived = "archived"
 	// EventRestored (Seq 0) tells a feed parked on an archived session that it was restored.
@@ -1354,7 +1371,8 @@ type RemotePolicy struct {
 // a client renders per-frame (status line, settings menu) without a request.
 // It is served by GET .../state and pushed as a "state" event on change.
 type SessionState struct {
-	ClaudeAccount string `json:"claudeAccount,omitempty"`
+	ClaudeAccount      string `json:"claudeAccount,omitempty"`
+	AntigravityAccount string `json:"antigravityAccount,omitempty"`
 	// Carried so a viewer repaints when another window renames the session.
 	Name                string       `json:"name,omitempty"`
 	AutoName            string       `json:"autoName,omitempty"`
@@ -1445,6 +1463,7 @@ func remoteTunnelEqual(a, b *RemoteTunnel) bool {
 func (s SessionState) Equal(o SessionState) bool {
 	return s.Name == o.Name &&
 		s.AutoName == o.AutoName &&
+		s.AntigravityAccount == o.AntigravityAccount &&
 		s.Model == o.Model &&
 		s.Effort == o.Effort &&
 		s.Allocation == o.Allocation &&
@@ -1492,26 +1511,29 @@ func (s SessionState) Equal(o SessionState) bool {
 // present field maps to exactly one agent setter. Persist* additionally save
 // the new value as the user default.
 type SessionSettingsPatch struct {
-	ClaudeAccount  *string `json:"claudeAccount,omitempty"`
-	Model          *string `json:"model,omitempty"`
-	Effort         *string `json:"effort,omitempty"`
-	Allocation     *string `json:"allocation,omitempty"`
-	PermissionMode *string `json:"permissionMode,omitempty" enum:",read-only,accept-edits,auto,bypass-permissions,plan"`
+	ClaudeAccount *string `json:"claudeAccount,omitempty"`
+	// AntigravityAccount is the Antigravity login the session's Antigravity models run as.
+	AntigravityAccount *string `json:"antigravityAccount,omitempty"`
+	Model              *string `json:"model,omitempty"`
+	Effort             *string `json:"effort,omitempty"`
+	Allocation         *string `json:"allocation,omitempty"`
+	PermissionMode     *string `json:"permissionMode,omitempty" enum:",read-only,accept-edits,auto,bypass-permissions,plan"`
 	// RemoteControl opens or closes the session to remote drive; refused from a
 	// remote origin.
-	RemoteControl        *bool   `json:"remoteControl,omitempty"`
-	SubagentModel        *string `json:"subagentModel,omitempty"`
-	SubagentsDisabled    *bool   `json:"subagentsDisabled,omitempty"`
-	SubagentConcurrency  *int    `json:"subagentConcurrency,omitempty"`
-	SubagentDailyLimit   *int    `json:"subagentDailyLimit,omitempty"`
-	SubagentDepth        *int    `json:"subagentDepth,omitempty"`
-	SessionRetentionDays *int    `json:"sessionRetentionDays,omitempty"`
-	AutoCompactWindow    *int64  `json:"autoCompactWindow,omitempty"`
-	Attribution          *bool   `json:"attribution,omitempty"`
-	PersistModel         bool    `json:"persistModel,omitempty"`
-	PersistEffort        bool    `json:"persistEffort,omitempty"`
-	PersistAllocation    bool    `json:"persistAllocation,omitempty"`
-	PersistClaudeAccount bool    `json:"persistClaudeAccount,omitempty"`
+	RemoteControl             *bool   `json:"remoteControl,omitempty"`
+	SubagentModel             *string `json:"subagentModel,omitempty"`
+	SubagentsDisabled         *bool   `json:"subagentsDisabled,omitempty"`
+	SubagentConcurrency       *int    `json:"subagentConcurrency,omitempty"`
+	SubagentDailyLimit        *int    `json:"subagentDailyLimit,omitempty"`
+	SubagentDepth             *int    `json:"subagentDepth,omitempty"`
+	SessionRetentionDays      *int    `json:"sessionRetentionDays,omitempty"`
+	AutoCompactWindow         *int64  `json:"autoCompactWindow,omitempty"`
+	Attribution               *bool   `json:"attribution,omitempty"`
+	PersistModel              bool    `json:"persistModel,omitempty"`
+	PersistEffort             bool    `json:"persistEffort,omitempty"`
+	PersistAllocation         bool    `json:"persistAllocation,omitempty"`
+	PersistClaudeAccount      bool    `json:"persistClaudeAccount,omitempty"`
+	PersistAntigravityAccount bool    `json:"persistAntigravityAccount,omitempty"`
 	// Announce says, without applying them, settings the session already runs on: a launch's picks from before it existed.
 	Announce bool `json:"announce,omitempty"`
 }
@@ -1713,10 +1735,11 @@ type StatusReport struct {
 	Transcript string `json:"transcript,omitempty"`
 	Workspace  string `json:"workspace"`
 	// Platform is the host of the platform the session reaches.
-	Platform      string `json:"platform,omitempty"`
-	RemoteControl bool   `json:"remoteControl"`
-	Model         string `json:"model"`
-	ClaudeAccount string `json:"claudeAccount,omitempty"`
+	Platform           string `json:"platform,omitempty"`
+	RemoteControl      bool   `json:"remoteControl"`
+	Model              string `json:"model"`
+	ClaudeAccount      string `json:"claudeAccount,omitempty"`
+	AntigravityAccount string `json:"antigravityAccount,omitempty"`
 	// AntigravityPlan is the Google AI plan an Antigravity session's account has, such as Google AI Ultra.
 	AntigravityPlan string `json:"antigravityPlan,omitempty"`
 	Effort          string `json:"effort,omitempty"`
@@ -2270,7 +2293,37 @@ type ClaudeAccount struct {
 	Sessions []string `json:"sessions,omitempty"`
 }
 
-// ClaudeAccountMoveRequest moves the live sessions running Claude Code on one account to To.
+// AntigravityAccount is one of the computer's Antigravity logins, with the usage of its Google AI plan.
+type AntigravityAccount struct {
+	Name        string `json:"name"`
+	DisplayName string `json:"displayName,omitempty" doc:"Local account label when it differs from the stable name used for requests."`
+	Email       string `json:"email,omitempty"`
+	Plan        string `json:"plan,omitempty"`
+	// Limits are the plan's limits, one for each group of models and window.
+	Limits         []AntigravityLimit `json:"limits,omitempty"`
+	FetchedAt      *time.Time         `json:"fetchedAt,omitempty"`
+	SignInRequired bool               `json:"signInRequired,omitempty"`
+	Refreshing     bool               `json:"refreshing,omitempty"`
+	// Error says why the last usage read failed; off the computer it is ErrorCode's fixed message, never Antigravity's output.
+	Error     string `json:"error,omitempty"`
+	ErrorCode string `json:"errorCode,omitempty"`
+	// Sessions are the live sessions running Antigravity as the account that the reader may move to another.
+	Sessions []string `json:"sessions,omitempty"`
+}
+
+type AntigravityLimit struct {
+	// ID names the limit uniquely among the account's.
+	ID string `json:"id"`
+	// Models is Antigravity's name for the models that share the limit, such as Gemini Models.
+	Models string `json:"models,omitempty"`
+	// WindowMinutes is how long the limit's window runs: 300 for five hours or 10080 for a week, 0 when unknown.
+	WindowMinutes int64 `json:"windowMinutes,omitempty"`
+	// UsedPercent is absent while Antigravity doesn't say how much is left.
+	UsedPercent *float64   `json:"usedPercent,omitempty"`
+	ResetsAt    *time.Time `json:"resetsAt,omitempty"`
+}
+
+// ClaudeAccountMoveRequest moves the live sessions running on one of a CLI's accounts to To.
 type ClaudeAccountMoveRequest struct {
 	To string `json:"to" pattern:"^[A-Za-z0-9_.@-]{1,64}$"`
 	// Except stays where it is, as the session a client switches by itself.

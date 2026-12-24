@@ -224,6 +224,7 @@ export function sessionSettingsOptions(
   | 'effort'
   | 'allocation'
   | 'claudeAccount'
+  | 'antigravityAccount'
   | 'locked'
   | 'live'
 > {
@@ -236,6 +237,8 @@ export function sessionSettingsOptions(
     effort: liveState ? liveState.effort : detail?.effort,
     allocation: liveState?.allocation ?? detail?.allocation,
     claudeAccount: liveState?.claudeAccount ?? detail?.claudeAccount,
+    antigravityAccount:
+      liveState?.antigravityAccount ?? detail?.antigravityAccount,
     locked: composer.unreachable || composer.archived,
     live: !!detail && composer.status !== 'live_elsewhere',
   }

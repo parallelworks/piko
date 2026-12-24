@@ -764,7 +764,7 @@ func TestATerminalSignInHoldsItsAccountAgainstRemoval(t *testing.T) {
 	held := func() bool {
 		claudeAccountUse.mu.Lock()
 		defer claudeAccountUse.mu.Unlock()
-		return claudeAccountUse.held[claudeAccountKey("spare")] > 0
+		return claudeAccountUse.held["spare"] > 0
 	}
 
 	release, err := newDaemonConn(rig.dial).holdClaudeAccount(t.Context(), "spare")
@@ -857,8 +857,8 @@ func TestClaimsFoldAccountNameCase(t *testing.T) {
 	require.True(t, ok, "%v", err)
 	require.Equal(t, problems.ClaudeAccountRemoving.Code, failure.Code)
 	done()
-	require.True(t, sameClaudeAccount("Work", "work"))
-	require.True(t, sameClaudeAccount("", "Default"))
+	require.True(t, sameAccount("Work", "work"))
+	require.True(t, sameAccount("", "Default"))
 }
 
 func TestRemovingDefaultIsRefusedWithoutReservingIt(t *testing.T) {
