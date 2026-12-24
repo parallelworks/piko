@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"sync"
@@ -135,7 +136,11 @@ func (a *Agent) AntigravityModels(ctx context.Context, refresh bool) ([]parallel
 // AntigravityModels asks the daemon, which runs agy, for its models; a daemon that predates Antigravity sessions has none.
 func (r *ClientRunner) AntigravityModels(ctx context.Context, refresh bool) ([]parallelworks.ModelEntry, error) {
 	var models []parallelworks.ModelEntry
-	err := r.conn.call(ctx, http.MethodGet, "/v1/antigravity/models?refresh="+strconv.FormatBool(refresh), nil, &models)
+	path := "/v1/antigravity/models?refresh=" + strconv.FormatBool(refresh)
+	if !r.Remote() {
+		path += "&account=" + url.QueryEscape(r.AntigravityAccount())
+	}
+	err := r.conn.call(ctx, http.MethodGet, path, nil, &models)
 	if daemonRouteMissing(err) {
 		return nil, nil
 	}

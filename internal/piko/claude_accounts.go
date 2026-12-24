@@ -729,10 +729,14 @@ func (r *ClientRunner) ClaudeLoginCommand(name string) (*exec.Cmd, func(), error
 	return cmd, release, nil
 }
 
-// holdClaudeAccount keeps a request open on the daemon for as long as the account is held; closing it, or this process dying, lets go.
 func (c *daemonConn) holdClaudeAccount(ctx context.Context, name string) (func(), error) {
+	return c.holdAccount(ctx, claudeAccountHoldPath(name))
+}
+
+// holdAccount keeps a request open on the daemon for as long as the account whose hold is at path is held; closing it, or this process dying, lets go.
+func (c *daemonConn) holdAccount(ctx context.Context, path string) (func(), error) {
 	ctx, cancel := context.WithCancel(ctx)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://daemon"+claudeAccountHoldPath(name), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://daemon"+path, nil)
 	if err != nil {
 		cancel()
 		return nil, err

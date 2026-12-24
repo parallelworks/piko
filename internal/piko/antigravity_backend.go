@@ -66,21 +66,16 @@ func (antigravityBackend) refuseCommand(name string) error {
 	return antigravityUnsupported("/" + name)
 }
 
-func (antigravityBackend) slashCommands() []SlashCommand { return nil }
-
-func (antigravityBackend) filterPalette(_ context.Context, _ *parallelworks.Client, _ bool, commands []serverapi.SlashCommand) []serverapi.SlashCommand {
-	return commands
-}
-
 func (antigravityBackend) addStatus(a *Agent, r *serverapi.StatusReport) {
 	r.AntigravityAccount, r.AntigravityPlan = a.AntigravityAccount(), a.antigravityPlan()
 }
 
 func (antigravityBackend) statusLines(r serverapi.StatusReport) []string {
-	if r.AntigravityPlan == "" {
-		return nil
+	lines := []string{"Account:     " + r.AntigravityAccount}
+	if r.AntigravityPlan != "" {
+		lines = append(lines, "Plan:        "+r.AntigravityPlan)
 	}
-	return []string{"Plan:        " + r.AntigravityPlan}
+	return lines
 }
 
 func (antigravityBackend) usage(ctx context.Context, a *Agent, refresh bool) (string, error) {

@@ -5,6 +5,7 @@ export const DAEMON_COMMANDS: readonly string[] = [
   'add-dir',
   'agents',
   'allocation',
+  'antigravity',
   'approve',
   'archive',
   'auth',

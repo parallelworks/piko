@@ -1,7 +1,9 @@
 package piko
 
 import (
+	"context"
 	"encoding/json"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -202,4 +204,51 @@ func TestAntigravityUsageCommandShowsTheSessionsAccount(t *testing.T) {
 	require.NotNil(t, answer.Usage)
 	require.Equal(t, "work", answer.Usage.Account)
 	require.Len(t, answer.Usage.Limits, 3)
+}
+
+func TestAntigravityCommandListsAndSwitchesAccounts(t *testing.T) {
+	rig := newAntigravityAccountRig(t)
+	addAntigravityAccount(t, "lapsed", "")
+	ls := antigravitySessionAs(t, rig.clientTestRig, "")
+	run := func(ctx context.Context, args string) (string, error) {
+		return ls.agent.HandleSlashCommand(ctx, "antigravity", args)
+	}
+	listed, err := run(t.Context(), "")
+	require.NoError(t, err)
+	require.Contains(t, listed, "default · "+fakeagy.OwnEmail+" · "+fakeagy.OwnPlan+" · in use")
+	require.Contains(t, listed, "work · "+workEmail+" · "+fakeagy.AccountPlan+"\n  Weekly limit (Gemini Models): 25% used, ")
+	require.Contains(t, listed, "Weekly limit (Claude and GPT models): not reported")
+	require.Contains(t, listed, "lapsed\n  Not signed in; run /antigravity login lapsed")
+
+	_, err = run(t.Context(), "use work")
+	require.NoError(t, err)
+	require.Equal(t, "work", ls.agent.AntigravityAccount())
+	require.True(t, feedSaid(ls, "notice", "Antigravity account: work"), "the switch isn't filed in the session")
+	answer, err := run(t.Context(), "use work")
+	require.NoError(t, err)
+	require.Equal(t, "Already using Antigravity account: work", answer)
+	_, err = run(t.Context(), "use lapsed")
+	requireProblem(t, mapSessionErr(err), problems.AntigravitySignInRequired.Code)
+	_, err = run(t.Context(), "use missing")
+	require.ErrorIs(t, err, fs.ErrNotExist)
+	require.Equal(t, "work", ls.agent.AntigravityAccount())
+	require.Contains(t, statusReport(t.Context(), ls.agent).AntigravityAccount, "work")
+}
+
+func TestTheTerminalManagesAntigravityAccountsThroughTheDaemon(t *testing.T) {
+	rig := newAntigravityAccountRig(t)
+	ls := antigravitySessionAs(t, rig.clientTestRig, "")
+	runner := rig.runner(t, ls.currentId())
+	require.Equal(t, "default", runner.AntigravityAccount())
+	require.NoError(t, runner.SelectAntigravityAccount(t.Context(), "work"))
+	require.Equal(t, "work", runner.AntigravityAccount())
+	require.Error(t, runner.RemoveAntigravityAccount(t.Context(), "work"), "a session uses it")
+	require.NoError(t, runner.SelectAntigravityAccount(t.Context(), "default"))
+
+	cmd, release, err := runner.AntigravityLoginCommand("work")
+	require.NoError(t, err)
+	require.Equal(t, []string{"login"}, cmd.Args[1:], "a sign-in at the computer opens its browser")
+	require.Error(t, runner.RemoveAntigravityAccount(t.Context(), "work"), "a sign-in in the terminal uses it")
+	release()
+	testwait.For(t, "the daemon to let go of the account", func() bool { return runner.RemoveAntigravityAccount(t.Context(), "work") == nil })
 }

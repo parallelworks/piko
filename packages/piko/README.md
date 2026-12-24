@@ -467,11 +467,27 @@ showing a toast, wording an error. Types are exported beside each.
   an account's usage limits (`useClaudeAccountUsage`), and the refusal that
   asks for a sign-in first (`claudeSignInRequired`).
 
+### Antigravity accounts
+
+- The hooks above also serve the Google accounts a machine keeps for its
+  Antigravity CLI. Pass them `api.antigravityAccounts`, whose calls have the
+  same names, and `cli: 'antigravity'`, which words the panel and the sign-in
+  for it. `antigravityOnMachine` says whether a machine lists its accounts and
+  what can be done with them from here.
+- `useAiAccountsPanel` lists them after the reader's connections and the
+  machine's Claude Code accounts, given `antigravity`: what
+  `antigravityOnMachine` returned, and the session's or start's
+  `antigravityAccount` setting. `clis` groups the machine's accounts, and
+  `step` is the CLI whose sign-in, naming or removal shows in place of the
+  list. `useAntigravityAccountLimits` gives an account's limits, each with the
+  `models` it covers, and `useAiAccountChip` the one the model in use draws on.
+
 ### Preferences
 
 Each choice a client keeps for the reader, under the key and fallback every
 client uses (`startModePreference`, `startEffortPreference`,
-`startMachinePreference`, `startAccountPreference`, `lastModelPreference`,
+`startMachinePreference`, `startAccountPreference`,
+`startAntigravityAccountPreference`, `lastModelPreference`,
 `chatModelPreference`, `foldedGroupsPreference`, `sessionGroupsPreference`,
 `showHiddenPreference`), and the rules for keeping it
 (`useStartModePreference`, `useStartEffortPreference`,

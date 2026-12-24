@@ -1490,6 +1490,8 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return next, cmd
 
+	case antigravityLoginDoneMsg:
+		return m, m.antigravitySignedIn(msg)
 	case claudeAccountSelectedMsg:
 		if msg.err != nil {
 			return m, nil
@@ -2983,6 +2985,9 @@ func (m FSModel) openOverlay(name, args string) (tea.Model, tea.Cmd, bool) {
 			t.note = "Usage: /claude-code [login <name>|use [--all] <name>|remove <name>]"
 		}
 		return m, panel.show(0), true
+	case name == "antigravity":
+		cmd, took := m.antigravityOverlay(strings.Fields(args))
+		return m, cmd, took
 	case name == "model" && args == "":
 		model, cmd := m.openModelPicker(sessionModel)
 		return model, cmd, true
