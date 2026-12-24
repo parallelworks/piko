@@ -138,6 +138,7 @@ export {
   listResourceNamePreference,
   pikoIntroSeenPreference,
   preferenceKey,
+  type PwCodeMachineFolders,
   type PwCodePreference,
   type PwCodePreferenceState,
   type PwCodeStartFolders,

@@ -45,13 +45,21 @@ export interface PwCodeStartFolders {
   addDirs: string[]
 }
 
-/** The folders a session last started in on each machine, by machine id. */
-export const startFoldersPreference: PwCodePreference<
-  Record<string, PwCodeStartFolders>
-> = {
-  key: 'agents:startFolders',
-  fallback: {},
+/** The folders a session last started in on a machine. */
+export interface PwCodeMachineFolders extends PwCodeStartFolders {
+  machine: string
 }
+
+/** The folders last started in on each machine, the machine started on last first. */
+export const startFoldersPreference: PwCodePreference<PwCodeMachineFolders[]> =
+  {
+    key: 'agents:startFolders',
+    fallback: [],
+  }
+
+/** The account caps the size of all its preferences together, and clusters
+ *  and sandboxes come and go under new ids. */
+const MACHINES_REMEMBERED = 20
 
 /** Each machine's account, by machine id. */
 export const startAccountPreference: PwCodePreference<Record<string, string>> =
@@ -187,22 +195,22 @@ export function useStartMachinePreference([
 export function useStartFoldersPreference([
   folders,
   save,
-]: PwCodePreferenceState<Record<string, PwCodeStartFolders>>): {
+]: PwCodePreferenceState<PwCodeMachineFolders[]>): {
   saved: (machine: string) => PwCodeStartFolders | undefined
   remember: (machine: string, started: PwCodeStartFolders) => void
 } {
   const saved = useCallback(
-    (machine: string) => {
-      const last = folders[machine]
-      return typeof last?.directory === 'string' && Array.isArray(last.addDirs)
-        ? last
-        : undefined
-    },
+    (machine: string) => folders.find(last => last.machine === machine),
     [folders]
   )
   const remember = useCallback(
-    (machine: string, started: PwCodeStartFolders) =>
-      save(previous => ({ ...previous, [machine]: started })),
+    (machine: string, { directory, addDirs }: PwCodeStartFolders) =>
+      save(previous =>
+        [
+          { machine, directory, addDirs },
+          ...previous.filter(last => last.machine !== machine),
+        ].slice(0, MACHINES_REMEMBERED)
+      ),
     [save]
   )
   return { saved, remember }

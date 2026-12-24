@@ -41,7 +41,7 @@ describe('the keys every client keeps piko choices under', () => {
       ['agents:startMode', 'auto'],
       ['agents:startEffort', ''],
       ['agents:startMachine', ''],
-      ['agents:startFolders', {}],
+      ['agents:startFolders', []],
       ['agents:startAccount', {}],
       ['agents:lastModel', {}],
       ['aiChat:model', null],
@@ -93,31 +93,38 @@ describe('useStartMachinePreference', () => {
 })
 
 describe('useStartFoldersPreference', () => {
-  it('keeps the folders last started in per machine', () => {
-    const core = { directory: '/home/carol/core', addDirs: ['/home/carol/ui'] }
-    const app = { directory: '/srv/app', addDirs: [] }
-    const { result } = renderHook(() =>
+  const core = { directory: '/home/carol/core', addDirs: ['/home/carol/ui'] }
+  const app = { directory: '/srv/app', addDirs: [] }
+  const renderFolders = () =>
+    renderHook(() =>
       useStartFoldersPreference(useState(startFoldersPreference.fallback))
     )
+
+  it('keeps the folders last started in per machine', () => {
+    const { result } = renderFolders()
     expect(result.current.saved('m1')).toBeUndefined()
     act(() => {
       result.current.remember('m1', app)
       result.current.remember('m2', app)
       result.current.remember('m1', core)
     })
-    expect(result.current.saved('m1')).toEqual(core)
-    expect(result.current.saved('m2')).toEqual(app)
+    expect(result.current.saved('m1')).toMatchObject(core)
+    expect(result.current.saved('m2')).toMatchObject(app)
   })
 
-  it.each([
-    ['text', '/home/carol/core'],
-    ['no directory', { addDirs: [] }],
-    ['no list of added ones', { directory: '/home/carol/core' }],
-  ])('reads a value with %s as none', (_case, value) => {
-    const { result } = renderHook(() =>
-      useStartFoldersPreference([{ m1: value as never }, () => {}])
-    )
-    expect(result.current.saved('m1')).toBeUndefined()
+  it('forgets the machine started on longest ago once there are too many', () => {
+    const { result } = renderFolders()
+    act(() => {
+      for (let i = 1; i <= 20; i++) {
+        result.current.remember(`m${i}`, app)
+      }
+      result.current.remember('m1', core)
+      result.current.remember('m21', app)
+    })
+    expect(result.current.saved('m1')).toMatchObject(core)
+    expect(result.current.saved('m2')).toBeUndefined()
+    expect(result.current.saved('m3')).toMatchObject(app)
+    expect(result.current.saved('m21')).toMatchObject(app)
   })
 })
 
