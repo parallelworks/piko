@@ -11,6 +11,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -2957,6 +2958,37 @@ func TestSubagentSpawnAndResumeEndToEnd(t *testing.T) {
 	_, _, err = parent.runSubagent(t.Context(), SubagentRequest{ID: "task-9", Prompt: "x", Resume: true})
 	if err == nil || !strings.Contains(err.Error(), "task-1") {
 		t.Errorf("stale-id resume error should list live ids, got %v", err)
+	}
+}
+
+// A client that read the main conversation's running call from history finds its card by the call every live frame of the subagent names.
+func TestSubagentFramesNameTheCallThatStartedIt(t *testing.T) {
+	setTestHome(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	root := NewAgent(AgentConfig{Client: parallelworks.NewClient(srv.URL), Model: "glm-4.6", Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits, MaxSubagentDepth: 2})
+	root.modelMetadataLoaded = true
+	calls := map[string]string{}
+	root.uiSend = func(msg any) bool {
+		if ev, ok := msg.(subagentEventMsg); ok {
+			calls[ev.ID+" "+ev.Type] = ev.CallID
+		}
+		return true
+	}
+
+	if _, _, err := root.runSubagent(withToolCall(t.Context(), "call-1"), SubagentRequest{ID: "task-1", Description: "probe", Prompt: "p"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := root.subagents["task-1"].runSubagent(withToolCall(t.Context(), "call-1"), SubagentRequest{ID: "task-2", Description: "nested", Prompt: "p"}); err != nil {
+		t.Fatal(err)
+	}
+
+	want := map[string]string{"task-1 subagent_start": "call-1", "task-1 subagent_end": "call-1", "task-2 subagent_start": "", "task-2 subagent_end": ""}
+	if !maps.Equal(calls, want) {
+		t.Errorf("calls named = %v, want %v", calls, want)
 	}
 }
 

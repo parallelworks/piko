@@ -3261,7 +3261,7 @@ func buildTranscriptItems(items []HistoryItem, width int, workspace string, isPl
 					b.lines[0].answer = askChatLabel
 				}
 			case *subagentItem:
-				if strings.HasPrefix(it.Text, backgroundStartedPrefix) {
+				if strings.HasPrefix(it.Text, backgroundStartedPrefix) || strings.HasPrefix(it.Text, backgroundMovedPrefix) {
 					// A detached call's record is its launch and completion notices.
 					out = replaceWithBackgroundLaunch(out, b)
 					break
@@ -3292,8 +3292,11 @@ type pendingResult struct {
 	item   transcriptItem
 }
 
-// backgroundStartedPrefix must match the detachment notice subagent.go writes.
-const backgroundStartedPrefix = "Started background subagent"
+// These must match how subagent.go begins the result of a task started in the background, and of one send now moved there.
+const (
+	backgroundStartedPrefix = "Started background subagent"
+	backgroundMovedPrefix   = "The user sent a message while subagent"
+)
 
 // interruptedNotice is how the user's stop reads, live and replayed from its marker.
 var interruptedNotice = strings.Trim(serverapi.InterruptedMarker, "[]")

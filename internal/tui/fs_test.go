@@ -4808,7 +4808,7 @@ func TestReplayedBackgroundTasksRebuildLaunchGroup(t *testing.T) {
 		{Kind: "tool_call", ToolName: "Task", ToolArgs: `{"description":"scan cmd","prompt":"p"}`},
 		{Kind: "tool_call", ToolName: "Task", ToolArgs: `{"description":"scan pkg","prompt":"p"}`},
 		{Kind: "tool_result", Text: "Started background subagent task-1 (scan cmd). Its result will be delivered to you when it completes."},
-		{Kind: "tool_result", Text: "Started background subagent task-2 (scan pkg). Its result will be delivered to you when it completes."},
+		{Kind: "tool_result", Text: "The user sent a message while subagent task-2 (scan pkg) ran, so it moved to the background and keeps working."},
 		{Kind: "tool_call", ToolName: "Task", ToolArgs: `{"description":"inline check","prompt":"p"}`},
 		{Kind: "tool_result", Text: "all clear\n\n(subagent_id: task-3 — pass it as task_id for follow-up work in the same context)"},
 	}, 80, "", nil)

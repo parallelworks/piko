@@ -3259,6 +3259,33 @@ func TestEventPayloadCountsAnAsksPreviewsAndNotes(t *testing.T) {
 	}
 }
 
+// A subagent moved to the background goes on past its turn, so its frames name its call whether a turn streams them or not.
+func TestSubagentFramesCarryTheirCallToWatchers(t *testing.T) {
+	s, _ := newTestServer(t)
+	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := ls.agent
+	root.setSubagentEmit(func(ev AgentStreamEvent) bool { return ls.handleTurnMessage(ev, "t1") })
+	root.emitSubagent(AgentStreamEvent{Type: "subagent_start", ID: "task-1", CallID: "call-1", Background: true})
+	root.setSubagentEmit(nil)
+	root.emitSubagent(AgentStreamEvent{Type: "subagent_end", ID: "task-1", CallID: "call-1"})
+
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	got := map[string]string{}
+	for _, ev := range ls.replayFromLocked(0) {
+		if ev.Id == "task-1" {
+			got[ev.Type] = ev.CallId
+		}
+	}
+	want := map[string]string{"subagent_start": "call-1", "subagent_end": "call-1"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("calls by frame = %v, want %v", got, want)
+	}
+}
+
 // A background agent's own subagents outlive every turn, so a watcher must not close them when the turn they drained through ends.
 func TestSubagentOfABackgroundAgentClaimsNoTurn(t *testing.T) {
 	s, _ := newTestServer(t)

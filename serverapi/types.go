@@ -911,6 +911,7 @@ type StreamEvent struct {
 	Notice    string `json:"notice,omitempty"`
 	StartLine int    `json:"startLine,omitempty"`
 	// CallId is set on "tool_start", "tool_update", "tool_end" and "images": the tool call's id, which its decision names too.
+	// A "subagent_start", "subagent_end" or a step of its run carries the main conversation's call that started the run, as its history item names it.
 	CallId string `json:"callId,omitempty"`
 	// NoteId names the steered message the model read (user_note or subagent_user_note) or a window took back (user_note_withdrawn).
 	NoteId string `json:"noteId,omitempty"`
