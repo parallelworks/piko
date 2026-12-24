@@ -537,6 +537,41 @@ describe('what a peek shows', () => {
     expect(kinds).toEqual(['text'])
   })
 
+  it('marks the call an approval is for as waiting, and one beside it as running', () => {
+    const approvals = [
+      {
+        id: '1',
+        kind: 'confirm',
+        createdAt: NOW,
+        command: 'git push',
+        callId: 'push',
+      },
+    ] as NonNullable<Session['approvals']>
+    const s = session('a', { status: 'awaiting_approval', approvals })
+    const call = (callId: string, command: string) => ({
+      kind: 'tool_call' as const,
+      callId,
+      toolName: 'Bash',
+      toolArgs: JSON.stringify({ command }),
+    })
+    const read = answered(s, [
+      ...EXCHANGE,
+      call('push', 'git push'),
+      call('test', 'go test ./...'),
+    ])
+    const { messages } = viewOf(s, {
+      ...read,
+      detail: read.detail && { ...read.detail, approvals },
+    })
+    const calls = messages
+      ?.flatMap(m => m.parts ?? [])
+      .flatMap(p => (p.kind === 'tool_call' ? [[p.id, p.status]] : []))
+    expect(calls).toEqual([
+      ['push', 'waiting'],
+      ['test', 'running'],
+    ])
+  })
+
   it('is the latest step of one that runs, and when that was read', () => {
     const s = session('a', { status: 'running' })
     const read = answered(s, [

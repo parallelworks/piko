@@ -198,9 +198,34 @@ export function sessionPeekView({
   }
 }
 
+function markWaitingCalls(
+  messages: ChatMessage[],
+  approvals: SessionDetail['approvals']
+): ChatMessage[] {
+  const waiting = new Set(approvals?.flatMap(a => a.callId ?? []))
+  if (!waiting.size) {
+    return messages
+  }
+  return messages.map(message =>
+    message.parts
+      ? {
+          ...message,
+          parts: message.parts.map(part =>
+            part.kind === 'tool_call' &&
+            part.status === 'running' &&
+            waiting.has(part.id)
+              ? { ...part, status: 'waiting' as const }
+              : part
+          ),
+        }
+      : message
+  )
+}
+
 /** The conversation as a peek draws it, as far as it was read. What waits on the
  *  reader is left out: an answer given in a peek would settle nothing on the
- *  session's page, and `waiting` says what it is. */
+ *  session's page, and `waiting` says what it is. Its call is marked waiting,
+ *  as with no approval under it, it would read as running. */
 function usePeekMessages(
   session: Session | undefined,
   detail: SessionDetail | undefined
@@ -226,7 +251,7 @@ function usePeekMessages(
         }
       )
     )
-    return all.length ? all : undefined
+    return all.length ? markWaitingCalls(all, detail.approvals) : undefined
   }, [detail, machineId, id, goalNotice, compactionNotice, recapNotice, words])
 }
 
