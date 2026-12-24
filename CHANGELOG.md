@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.18.1](https://github.com/parallelworks/piko/compare/v0.18.0...v0.18.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* a -p run killed while its prompt is queued leaves its commands running ([#207](https://github.com/parallelworks/piko/issues/207)) ([922e3f6](https://github.com/parallelworks/piko/commit/922e3f6c56b82516f96a63321e2f8120d45813f3))
+* a subagent Send now moves to the background still shows as a running task ([#212](https://github.com/parallelworks/piko/issues/212)) ([c8a3eda](https://github.com/parallelworks/piko/commit/c8a3eda079c2f1dfac6a26edd6b0bff23bede84b))
+* a subagent shows twice after Send now moves it to the background ([#206](https://github.com/parallelworks/piko/issues/206)) ([bc7a854](https://github.com/parallelworks/piko/commit/bc7a8541f2aac220fdee5b1d3ea6ba87377a465f))
+
 ## [0.18.0](https://github.com/parallelworks/piko/compare/v0.17.0...v0.18.0) (2026-12-24)
 
 
