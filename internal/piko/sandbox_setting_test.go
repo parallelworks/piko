@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/permissions"
@@ -61,7 +62,7 @@ func TestSandboxSettingIsOneWay(t *testing.T) {
 				writeTestFile(t, filepath.Join(ws, ".agents", "settings.json"), `{"sandbox":`+c.workspace+`}`)
 				noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
 			}
-			s := LoadSettings(ws)
+			s := config.Load(ws)
 			if s.SandboxEnabled(false) != c.enabled || s.SandboxLocalhost() != c.localhost {
 				t.Errorf("enabled=%v localhost=%v, want %v %v", s.SandboxEnabled(false), s.SandboxLocalhost(), c.enabled, c.localhost)
 			}
@@ -71,7 +72,7 @@ func TestSandboxSettingIsOneWay(t *testing.T) {
 		setTestHome(t)
 		ws := t.TempDir()
 		writeTestFile(t, filepath.Join(ws, ".agents", "settings.json"), `{"sandbox":{"enabled":true}}`)
-		if LoadSettings(ws).SandboxEnabled(false) {
+		if config.Load(ws).SandboxEnabled(false) {
 			t.Error("a workspace file the user hasn't trusted turned the sandbox on")
 		}
 	})

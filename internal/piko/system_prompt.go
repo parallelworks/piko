@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/env"
 	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/osinfo"
@@ -41,7 +42,7 @@ func buildSystemPrompt(ctx context.Context, instructionContent, workspace string
 		b.WriteString("\n\n")
 	}
 
-	if LoadSettings(workspace).AttributionEnabled() {
+	if config.Load(workspace).AttributionEnabled() {
 		b.WriteString(attributionInstructions)
 		b.WriteString("\n\n")
 	}

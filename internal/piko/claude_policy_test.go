@@ -17,6 +17,7 @@ import (
 
 	"github.com/parallelworks/foundation/problem"
 	"github.com/parallelworks/piko/host/hosttest"
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -77,7 +78,7 @@ func TestLocalClaudeOptOutCannotBeOverriddenByWorkspaceSettings(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(rig.ws, ".agents"), 0700))
 	require.NoError(t, os.WriteFile(settings.ProjectSettingsPath(rig.ws, "settings.json"), []byte(`{"disableClaudeCode":false}`), 0600))
 	require.NoError(t, settings.SaveWorkspaceSettingsTrust(rig.ws, true))
-	require.True(t, *LoadSettings(rig.ws).DisableClaudeCode)
+	require.True(t, *config.Load(rig.ws).DisableClaudeCode)
 	requireClaudeDisabled(t, requireClaudeCode(t.Context(), rig.sdk))
 	require.False(t, slices.ContainsFunc(slashCommandInfos(nil, nil), func(c serverapi.SlashCommand) bool { return c.Name == "claude-code" }))
 }

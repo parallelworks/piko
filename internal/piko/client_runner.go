@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/inputhistory"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/tui"
@@ -182,7 +183,7 @@ func NewDeferredClientRunner(ctx context.Context, dial DaemonDialer, sdk *parall
 		Model:          create.Model,
 		Effort:         create.Effort,
 		Allocation:     create.Allocation,
-		PermissionMode: cmp.Or(create.PermissionMode, LoadSettings(workspace).PermissionMode, permissions.ModeAcceptEdits.String()),
+		PermissionMode: cmp.Or(create.PermissionMode, config.Load(workspace).PermissionMode, permissions.ModeAcceptEdits.String()),
 	}
 	return r
 }
@@ -819,7 +820,7 @@ func (r *ClientRunner) SetAttribution(ctx context.Context, enabled bool) {
 }
 
 func (r *ClientRunner) AutoScrollEnabled() bool {
-	return LoadSettings(r.currentWorkspace()).AutoScrollEnabled()
+	return config.Load(r.currentWorkspace()).AutoScrollEnabled()
 }
 
 func (r *ClientRunner) SetAutoScroll(enabled bool) {
@@ -827,7 +828,7 @@ func (r *ClientRunner) SetAutoScroll(enabled bool) {
 }
 
 func (r *ClientRunner) ReduceMotionEnabled() bool {
-	return LoadSettings(r.currentWorkspace()).ReduceMotionEnabled()
+	return config.Load(r.currentWorkspace()).ReduceMotionEnabled()
 }
 
 func (r *ClientRunner) SetReduceMotion(enabled bool) {
@@ -835,7 +836,7 @@ func (r *ClientRunner) SetReduceMotion(enabled bool) {
 }
 
 func (r *ClientRunner) MouseClicksEnabled() bool {
-	return LoadSettings(r.currentWorkspace()).MouseClicksEnabled()
+	return config.Load(r.currentWorkspace()).MouseClicksEnabled()
 }
 
 func (r *ClientRunner) SetMouseClicks(enabled bool) {
@@ -843,15 +844,15 @@ func (r *ClientRunner) SetMouseClicks(enabled bool) {
 }
 
 func (r *ClientRunner) RecapEnabled() bool {
-	return LoadSettings(r.currentWorkspace()).RecapEnabled()
+	return config.Load(r.currentWorkspace()).RecapEnabled()
 }
 
 func (r *ClientRunner) SetRecap(enabled bool) { r.warnUnsaved(settings.SaveCodeRecap(enabled)) }
 
-func (r *ClientRunner) AutoUpdateEnabled() bool { return userLevelSettings().AutoUpdateEnabled() }
+func (r *ClientRunner) AutoUpdateEnabled() bool { return config.LoadUser().AutoUpdateEnabled() }
 
 func (r *ClientRunner) SetAutoUpdate(enabled bool) {
-	if orgLayer.Sets("autoUpdate") {
+	if config.Organization.Sets("autoUpdate") {
 		r.sendUI(tui.AmbientNoticeMsg{Text: "Your organization sets whether pw updates automatically.", Warn: true})
 		return
 	}
@@ -1263,14 +1264,14 @@ func (r *ClientRunner) ForkSavedSession(id string) (string, error) {
 	return out.Id, err
 }
 
-func (r *ClientRunner) AgentsGrouping() string { return userLevelSettings().AgentsGrouping }
+func (r *ClientRunner) AgentsGrouping() string { return config.LoadUser().AgentsGrouping }
 
 func (r *ClientRunner) SetAgentsGrouping(grouping string) {
 	r.warnUnsaved(settings.SaveCodeAgentsGrouping(grouping))
 }
 
 func (r *ClientRunner) AgentsKeymap() map[string][]string {
-	return userLevelSettings().AgentsKeymap
+	return config.LoadUser().AgentsKeymap
 }
 
 func (r *ClientRunner) NewSession(workspace string) (tui.SessionInfo, error) {

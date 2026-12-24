@@ -23,6 +23,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/clipimage"
+	"github.com/parallelworks/piko/internal/config"
 
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/host"
@@ -4116,7 +4117,7 @@ func (a *Agent) SubagentConcurrency() int {
 // SubagentModel returns the default model for delegated tasks; empty means
 // children inherit the session's model.
 func (a *Agent) SubagentModel() string {
-	return LoadSettings(a.subagentRoot().cwd()).SubagentModel
+	return config.Load(a.subagentRoot().cwd()).SubagentModel
 }
 
 // SetSubagentModel persists the default model for delegated tasks. Empty
@@ -4580,7 +4581,7 @@ func (a *Agent) ReloadPermissionRules() {
 	root := a.subagentRoot()
 	root.rulesMu.Lock()
 	defer root.rulesMu.Unlock()
-	rules := LoadPermissionRules(a.cwd())
+	rules := config.PermissionRules(a.cwd())
 	for _, r := range a.PermissionRules() {
 		if r.Source == permissions.SourceCLI {
 			rules = append(rules, r)
@@ -4747,8 +4748,8 @@ func (a *Agent) AddPermissionRule(ctx context.Context, kind permissions.RuleKind
 	root.rulesMu.Lock()
 	defer root.rulesMu.Unlock()
 	if a.depth == 0 {
-		if err := updateSavedRules(ctx, a.cwd(), source, string(kind), func(saved []string) []string {
-			if slices.ContainsFunc(saved, sameRule(rule)) {
+		if err := config.UpdateRules(ctx, a.cwd(), source, string(kind), func(saved []string) []string {
+			if slices.ContainsFunc(saved, config.SameRule(rule)) {
 				return saved
 			}
 			return append(saved, rule)
@@ -4782,7 +4783,7 @@ func (a *Agent) RemovePermissionRule(ctx context.Context, kind permissions.RuleK
 	var errs []error
 	for _, source := range sources {
 		if a.depth == 0 {
-			if err := updateSavedRules(ctx, a.cwd(), source, string(kind), removeRule(rule)); err != nil {
+			if err := config.UpdateRules(ctx, a.cwd(), source, string(kind), config.RemoveRule(rule)); err != nil {
 				errs = append(errs, err)
 				continue
 			}
@@ -4811,7 +4812,7 @@ func (a *Agent) notifyRulesChange(kind permissions.RuleKind, oldRule, newRule st
 
 // AttributionEnabled reports whether piko appends its co-authored-by trailer.
 func (a *Agent) AttributionEnabled() bool {
-	return LoadSettings(a.cwd()).AttributionEnabled()
+	return config.Load(a.cwd()).AttributionEnabled()
 }
 
 // SetAttribution persists the co-authored-by preference and rebuilds the system
@@ -4824,7 +4825,7 @@ func (a *Agent) SetAttribution(ctx context.Context, enabled bool) {
 // AutoScrollEnabled reports whether the full-screen transcript follows new
 // output. It defaults to true when unset.
 func (a *Agent) AutoScrollEnabled() bool {
-	return LoadSettings(a.cwd()).AutoScrollEnabled()
+	return config.Load(a.cwd()).AutoScrollEnabled()
 }
 
 // SetAutoScroll persists the auto-scroll (follow) preference.
@@ -4834,7 +4835,7 @@ func (a *Agent) SetAutoScroll(enabled bool) {
 
 // MouseClicksEnabled reports whether mouse clicks act on the full-screen UI.
 func (a *Agent) MouseClicksEnabled() bool {
-	return LoadSettings(a.cwd()).MouseClicksEnabled()
+	return config.Load(a.cwd()).MouseClicksEnabled()
 }
 
 // SetMouseClicks persists the mouse-click preference.
@@ -4845,7 +4846,7 @@ func (a *Agent) SetMouseClicks(enabled bool) {
 // ReduceMotionEnabled reports whether spinner animation is suppressed. It
 // defaults to false when unset.
 func (a *Agent) ReduceMotionEnabled() bool {
-	return LoadSettings(a.cwd()).ReduceMotionEnabled()
+	return config.Load(a.cwd()).ReduceMotionEnabled()
 }
 
 // SetReduceMotion persists the reduce-motion preference.

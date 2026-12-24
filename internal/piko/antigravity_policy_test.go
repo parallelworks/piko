@@ -16,6 +16,7 @@ import (
 
 	"github.com/parallelworks/foundation/problem"
 	"github.com/parallelworks/piko/internal/chatcontent"
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/fakeagy"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/problems"
@@ -278,7 +279,7 @@ func TestLocalAntigravityOptOutCannotBeOverriddenByWorkspaceSettings(t *testing.
 	require.NoError(t, os.MkdirAll(filepath.Join(rig.ws, ".agents"), 0700))
 	require.NoError(t, os.WriteFile(settings.ProjectSettingsPath(rig.ws, "settings.json"), []byte(`{"disableAntigravity":false}`), 0600))
 	require.NoError(t, settings.SaveWorkspaceSettingsTrust(rig.ws, true))
-	require.True(t, *LoadSettings(rig.ws).DisableAntigravity)
+	require.True(t, *config.Load(rig.ws).DisableAntigravity)
 	requireAntigravityDisabled(t, requireAntigravity(t.Context(), rig.sdk))
 	_, err = rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: antigravityTestModel}, false, false)
 	requireAntigravityDisabled(t, err)

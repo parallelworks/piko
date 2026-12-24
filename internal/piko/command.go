@@ -26,6 +26,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/parallelworks/piko/host"
 	"github.com/parallelworks/piko/internal/agentdef"
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/inference"
 	"github.com/parallelworks/piko/internal/mcp"
 	"github.com/parallelworks/piko/internal/oneshot"
@@ -310,9 +311,9 @@ func promptWorkspaceSettingsTrust(ws string) {
 	}
 	fmt.Println("This workspace has configuration files piko has not applied before:")
 	grants := map[string]*settings.CodeSettings{}
-	for _, layer := range settingsLayers(ws) {
-		if layer.rules != "" && slices.Contains(files, layer.source) {
-			grants[layer.source] = layer.load().settings
+	for _, layer := range config.Layers(ws) {
+		if layer.Rules != "" && slices.Contains(files, layer.Source) {
+			grants[layer.Source] = layer.Settings()
 		}
 	}
 	for _, f := range files {
@@ -350,7 +351,7 @@ func promptWorkspaceSettingsTrust(ws string) {
 // instructions — a description reaches the Task tool schema, a body becomes a
 // system prompt, and a command file can shadow a built-in one — so they wait on
 // the same approval as the settings files. User-level definitions always load.
-// Trust is read from the user settings directly: the merged settings LoadSettings
+// Trust is read from the user settings directly: the merged settings config.Load
 // returns deliberately drop WorkspaceSettingsTrust, so consulting them here
 // would read every workspace as unapproved.
 func definitionWorkspace(ws string) string {
@@ -398,7 +399,7 @@ func run(cmd *cobra.Command, args []string) error {
 
 	// Load config files, asking about not-yet-approved workspace settings first.
 	promptWorkspaceSettingsTrust(ws)
-	settings := LoadSettings(ws)
+	settings := config.Load(ws)
 
 	defsWorkspace := definitionWorkspace(ws)
 
@@ -1013,7 +1014,7 @@ func runOneShot(ctx context.Context, conn *daemonConn, spec sessionSpec) error {
 	// Deferred too, so a panic's output is not drawn over.
 	defer stopIndicator()
 	wait := oneshot.NewWait(oneshot.WaitOptions{
-		Minutes:        LoadSettings(spec.workspace).PromptBackgroundWaitMinutes,
+		Minutes:        config.Load(spec.workspace).PromptBackgroundWaitMinutes,
 		Notice:         flagOutputFormat == "text" && term.IsTerminal(int(os.Stderr.Fd())),
 		Diagnostic:     out.diag,
 		FormatDuration: formatLimitWait,
@@ -1331,7 +1332,7 @@ func printOneShotJSON(id, content string, turn *serverapi.TurnResult) {
 // waitForMCPSettled blocks until no configured MCP server is still connecting,
 // bounded so a wedged server cannot hold the one-shot hostage.
 func waitForMCPSettled(ctx context.Context, conn *daemonConn, id, workspace string) {
-	if len(LoadSettings(workspace).MCPServers) == 0 {
+	if len(config.Load(workspace).MCPServers) == 0 {
 		return
 	}
 	deadline := time.Now().Add(30 * time.Second)
@@ -1414,17 +1415,17 @@ func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelw
 
 // runWindow runs the window, and returns how to reopen it when /upgrade left it to reopen on a newer pw.
 func runWindow(ctx context.Context, dial DaemonDialer, sdkClient *parallelworks.Client, spec sessionSpec) (*windowReopen, error) {
-	cfgSettings := LoadSettings(spec.workspace)
+	cfgSettings := config.Load(spec.workspace)
 	runner, detail, err := spec.connect(ctx, dial, sdkClient, cfgSettings)
 	if err != nil {
 		return nil, err
 	}
 	defer runner.Close()
 	go func() {
-		orgLayer.Fetch(ctx, sdkClient)
+		config.Organization.Fetch(ctx, sdkClient)
 		s := cfgSettings
-		orgLayer.Apply(&s)
-		if msg := launchAnnouncement(s, orgLayer.CreditFor("announcements")); msg.Text != "" {
+		config.Organization.Apply(&s)
+		if msg := launchAnnouncement(s, config.Organization.CreditFor("announcements")); msg.Text != "" {
 			runner.sendUI(msg)
 		}
 	}()

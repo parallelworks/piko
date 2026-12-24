@@ -19,6 +19,7 @@ import (
 
 	"github.com/parallelworks/piko/host"
 	"github.com/parallelworks/piko/internal/backend"
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
@@ -226,7 +227,7 @@ func TestSuccessorAdoptsAHandedOverSessionAsItRan(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(ws, ".agents", "settings.json"), []byte(hooksJSON), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := hooks.SaveTrustedFingerprint(ws, hooks.ProjectFingerprint(LoadHookLayers(ws))); err != nil {
+	if err := hooks.SaveTrustedFingerprint(ws, hooks.ProjectFingerprint(config.HookLayers(ws))); err != nil {
 		t.Fatal(err)
 	}
 	seed := func() string {

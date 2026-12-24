@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/bmatcuk/doublestar/v4"
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/grep"
 	"github.com/parallelworks/piko/internal/pathfold"
@@ -409,9 +410,9 @@ func ruleFiles(workspace string) []string {
 	if p, err := settings.ReadPath(); err == nil {
 		files = append(files, fspath.CanonicalizeAncestor(p))
 	}
-	for _, layer := range settingsLayers(workspace) {
-		if layer.rules != "" && filepath.IsAbs(layer.source) {
-			files = append(files, fspath.CanonicalizeAncestor(layer.source))
+	for _, layer := range config.Layers(workspace) {
+		if layer.Rules != "" && filepath.IsAbs(layer.Source) {
+			files = append(files, fspath.CanonicalizeAncestor(layer.Source))
 		}
 	}
 	return files

@@ -22,6 +22,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/parallelworks/piko/internal/agentdef"
 	"github.com/parallelworks/piko/internal/chatcontent"
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -634,7 +635,7 @@ func TestChildPreferencePicksDoNotPersistGlobally(t *testing.T) {
 	child := NewAgent(AgentConfig{Workspace: root.workspace, Mode: permissions.ModeBypass, SubagentDepth: 1})
 	child.SaveModelPreference("child-model")
 	child.SaveAllocationPreference("child-alloc")
-	s := LoadSettings(root.workspace)
+	s := config.Load(root.workspace)
 	if s.Model == "child-model" {
 		t.Error("child model pick persisted as the global default")
 	}

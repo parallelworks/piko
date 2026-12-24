@@ -28,6 +28,7 @@ import (
 	"github.com/parallelworks/piko/host"
 	"github.com/parallelworks/piko/host/hosttest"
 	"github.com/parallelworks/piko/internal/chatcontent"
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/mcpclient"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testwait"
@@ -2338,7 +2339,7 @@ func TestPickerLaunchStartsItsSessionOnceTheWindowLeavesThePicker(t *testing.T) 
 			noSaveErr(t, settings.SaveCodeModel("o:p/m"))
 			noSaveErr(t, settings.SaveCodeRemoteNewSessions(true))
 			spec.workspace, spec.create.Workspace = rig.ws, rig.ws
-			runner, detail, err := spec.connect(t.Context(), rig.dial, rig.sdk, LoadSettings(rig.ws))
+			runner, detail, err := spec.connect(t.Context(), rig.dial, rig.sdk, config.Load(rig.ws))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2376,7 +2377,7 @@ func TestAttachPickerLaunchOpensInNoSession(t *testing.T) {
 	rig := newClientTestRig(t)
 	noSaveErr(t, settings.SaveCodeModel("o:p/m"))
 	saved := rig.newSession(t)
-	runner, detail, err := sessionSpec{resumePicker: true, resource: "my-cluster"}.connect(t.Context(), rig.dial, rig.sdk, LoadSettings(""))
+	runner, detail, err := sessionSpec{resumePicker: true, resource: "my-cluster"}.connect(t.Context(), rig.dial, rig.sdk, config.Load(""))
 	if err != nil {
 		t.Fatalf("the launch was refused before its picker opened: %v", err)
 	}
@@ -2398,7 +2399,7 @@ func TestAttachPickerLaunchOpensInNoSession(t *testing.T) {
 func TestPickerLaunchWithNoModelWaitsForOne(t *testing.T) {
 	rig := newClientTestRig(t)
 	spec := sessionSpec{workspace: rig.ws, resumePicker: true, agentCenter: true, create: serverapi.CreateSessionRequest{Workspace: rig.ws}}
-	runner, _, err := spec.connect(t.Context(), rig.dial, rig.sdk, LoadSettings(rig.ws))
+	runner, _, err := spec.connect(t.Context(), rig.dial, rig.sdk, config.Load(rig.ws))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2416,7 +2417,7 @@ func TestPickerLaunchWithNoModelWaitsForOne(t *testing.T) {
 func TestLaunchRemembersTheSessionItCreatedNotOneItResumed(t *testing.T) {
 	rig := newClientTestRig(t)
 	fresh := sessionSpec{workspace: rig.ws, create: serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "o:p/m"}}
-	runner, detail, err := fresh.connect(t.Context(), rig.dial, rig.sdk, LoadSettings(rig.ws))
+	runner, detail, err := fresh.connect(t.Context(), rig.dial, rig.sdk, config.Load(rig.ws))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2424,7 +2425,7 @@ func TestLaunchRemembersTheSessionItCreatedNotOneItResumed(t *testing.T) {
 	if runner.startedSession() != detail.Id {
 		t.Fatalf("remembered %q, want the created session %q", runner.startedSession(), detail.Id)
 	}
-	resumed, _, err := sessionSpec{workspace: rig.ws, resumeId: detail.Id}.connect(t.Context(), rig.dial, rig.sdk, LoadSettings(rig.ws))
+	resumed, _, err := sessionSpec{workspace: rig.ws, resumeId: detail.Id}.connect(t.Context(), rig.dial, rig.sdk, config.Load(rig.ws))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2452,7 +2453,7 @@ func TestAHeldSessionWhoseAttachFailsCanStillStart(t *testing.T) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp", srv.Listener.Addr().String())
 	}
 	spec := sessionSpec{workspace: rig.ws, resumePicker: true, agentCenter: true, create: serverapi.CreateSessionRequest{Workspace: rig.ws}}
-	runner, _, err := spec.connect(t.Context(), dial, rig.sdk, LoadSettings(rig.ws))
+	runner, _, err := spec.connect(t.Context(), dial, rig.sdk, config.Load(rig.ws))
 	if err != nil {
 		t.Fatal(err)
 	}

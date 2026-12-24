@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/exitstatus"
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/env"
 	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/registrybroker"
@@ -106,7 +107,7 @@ func newSandboxCmdWithBroker(newBroker func(registrybroker.Policy) sandboxbroker
 			if err != nil {
 				return err
 			}
-			s := LoadSettings(dir)
+			s := config.Load(dir)
 			required := s.SandboxFullRequired(false)
 			if required && !method.Full() {
 				return fmt.Errorf("full sandbox protection is required; %s provides only partial protection", method)

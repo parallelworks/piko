@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/ossandbox"
 	"github.com/parallelworks/piko/settings"
@@ -77,7 +78,7 @@ func TestRequiredSandboxWorkspaceFollowsChild(t *testing.T) {
 	setTestHome(t)
 	ws := t.TempDir()
 	writeTestFile(t, filepath.Join(ws, ".agents", "settings.json"), `{"sandbox":{"requireFullForWeb":true}}`)
-	if LoadSettings(ws).SandboxFullRequired(true) {
+	if config.Load(ws).SandboxFullRequired(true) {
 		t.Fatal("untrusted settings applied")
 	}
 	noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))

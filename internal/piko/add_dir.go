@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/problems"
@@ -136,15 +137,15 @@ func (a *Agent) RemoveDirectory(ctx context.Context, input string) (files []stri
 	if i < 0 {
 		return nil, false, nil
 	}
-	for _, source := range directorySources(root.cwd(), dir) {
-		if err := updateSavedRules(ctx, root.cwd(), source, settings.AdditionalDirectoriesKey, func(saved []string) []string {
+	for _, source := range config.DirectorySources(root.cwd(), dir) {
+		if err := config.UpdateRules(ctx, root.cwd(), source, settings.AdditionalDirectoriesKey, func(saved []string) []string {
 			return slices.DeleteFunc(saved, func(entry string) bool {
 				return fspath.Canonicalize(fspath.ExpandFrom(root.cwd(), entry)) == dir
 			})
 		}); err != nil {
 			return files, true, err
 		}
-		files = append(files, ruleSourceLabel(root.cwd(), source))
+		files = append(files, config.RuleSourceLabel(root.cwd(), source))
 	}
 	for _, agent := range append([]*Agent{root}, root.liveSubagents()...) {
 		agent.addDirsMu.Lock()
@@ -245,14 +246,14 @@ func (a *Agent) addedDirectories() []serverapi.AddedDirectory {
 	if len(dirs) == 0 {
 		return nil
 	}
-	saved := loadSettingsDirectories(a.cwd())
+	saved := config.Directories(a.cwd())
 	out := make([]serverapi.AddedDirectory, len(dirs))
 	for i, dir := range dirs {
 		out[i].Path = dir
 		canon := fspath.Canonicalize(dir)
 		for _, s := range saved {
-			if s.dir == canon && !slices.Contains(out[i].Scopes, string(s.source)) {
-				out[i].Scopes = append(out[i].Scopes, string(s.source))
+			if s.Path == canon && !slices.Contains(out[i].Scopes, string(s.Source)) {
+				out[i].Scopes = append(out[i].Scopes, string(s.Source))
 			}
 		}
 	}
@@ -324,7 +325,7 @@ func handleRemoveDir(ctx context.Context, agent *Agent, arg string) (string, err
 		dir = dirs[n-1]
 	}
 	// Taking a directory out of a settings file outlasts the session, which a remote origin may not do.
-	if root := agent.subagentRoot(); remoteCommand(ctx) && len(directorySources(root.cwd(), dir)) > 0 {
+	if root := agent.subagentRoot(); remoteCommand(ctx) && len(config.DirectorySources(root.cwd(), dir)) > 0 {
 		return "", problems.StandingGrant.Newf("%s is saved in this repository's settings, and taking it out changes them; remove it on the machine hosting the session", dir)
 	}
 	files, found, err := agent.RemoveDirectory(ctx, dir)
@@ -351,4 +352,30 @@ func unquotePath(p string) string {
 		return p[1 : len(p)-1]
 	}
 	return p
+}
+
+// sessionAddDirs resolves a session's directories, relative ones against the workspace: the requested ones, which must exist, then kept ones (what an unloaded session had open), which drop out once gone, then the settings' own, each once.
+func sessionAddDirs(workspace string, requested, kept []string) ([]string, error) {
+	var dirs []string
+	add := func(dir string) {
+		if !slices.ContainsFunc(dirs, func(d string) bool { return fspath.Canonicalize(d) == fspath.Canonicalize(dir) }) {
+			dirs = append(dirs, dir)
+		}
+	}
+	for _, entry := range requested {
+		dir, err := resolveDir("--add-dir", fspath.ExpandFrom(workspace, entry))
+		if err != nil {
+			return nil, err
+		}
+		add(dir)
+	}
+	for _, entry := range kept {
+		if dir, err := resolveDir("directory", entry); err == nil {
+			add(dir)
+		}
+	}
+	for _, d := range config.Directories(workspace) {
+		add(d.Path)
+	}
+	return dirs, nil
 }

@@ -91,11 +91,3 @@ func TestSubagentLimitIsAtLeastOne(t *testing.T) {
 	require.Equal(t, 1, a.SubagentDailyLimit())
 	require.Equal(t, 1, settings.LoadCode().SubagentDailyLimit)
 }
-
-func TestWorkspaceSettingsOverrideTheSubagentLimit(t *testing.T) {
-	base := settings.CodeSettings{SubagentDailyLimit: 300}
-	mergeCodeSettings(&base, &settings.CodeSettings{})
-	require.Equal(t, 300, base.SubagentDailyLimit)
-	mergeCodeSettings(&base, &settings.CodeSettings{SubagentDailyLimit: 50})
-	require.Equal(t, 50, base.SubagentDailyLimit)
-}

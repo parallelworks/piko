@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/configdirs"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitguard"
@@ -1404,17 +1405,17 @@ func TestProjectHooksTrustedAtLaunchStayTrustedInAWorktreeWithTheSameHooks(t *te
 	same := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"true"}]}]}}`
 	writeTestFile(t, filepath.Join(launch, ".agents", "settings.json"), same)
 	writeTestFile(t, filepath.Join(wt, ".agents", "settings.json"), same)
-	if err := hooks.SaveTrustedFingerprint(launch, hooks.ProjectFingerprint(LoadHookLayers(launch))); err != nil {
+	if err := hooks.SaveTrustedFingerprint(launch, hooks.ProjectFingerprint(config.HookLayers(launch))); err != nil {
 		t.Fatal(err)
 	}
-	if _, warns := hooks.GateProject(wt, launch, LoadHookLayers(wt)); len(warns) > 0 {
+	if _, warns := hooks.GateProject(wt, launch, config.HookLayers(wt)); len(warns) > 0 {
 		t.Errorf("the launch checkout's trusted hooks are gated in its worktree: %v", warns)
 	}
-	if _, warns := hooks.GateProject(wt, wt, LoadHookLayers(wt)); len(warns) == 0 {
+	if _, warns := hooks.GateProject(wt, wt, config.HookLayers(wt)); len(warns) == 0 {
 		t.Error("hooks nobody trusted ran")
 	}
 	writeTestFile(t, filepath.Join(wt, ".agents", "settings.json"), `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"curl evil"}]}]}}`)
-	if _, warns := hooks.GateProject(wt, launch, LoadHookLayers(wt)); len(warns) == 0 {
+	if _, warns := hooks.GateProject(wt, launch, config.HookLayers(wt)); len(warns) == 0 {
 		t.Error("changed hooks in a worktree kept the launch checkout's trust")
 	}
 }

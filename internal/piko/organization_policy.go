@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/internal/orgsettings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
@@ -27,7 +28,7 @@ var organizationPolicyAnswers sync.Map
 // a refresh. It reads the settings raw, so it also sees keys this SDK predates. integration names the policy in an error.
 func readOrganizationPolicy(ctx context.Context, client *parallelworks.Client, integration string) (organizationPolicy, error) {
 	identity, named := host.Current().IdentityFingerprint(client)
-	lookupCtx, cancel := context.WithTimeout(ctx, orgSettingsTimeout)
+	lookupCtx, cancel := context.WithTimeout(ctx, orgsettings.Timeout)
 	defer cancel()
 	body, err := client.GetRaw(lookupCtx, "/api/code/settings")
 	var answer struct {

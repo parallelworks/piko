@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
@@ -141,8 +142,8 @@ func TestAddDirectoryRemembersInLocalSettings(t *testing.T) {
 	if got, err := sessionAddDirs(ws, nil, nil); err != nil || !slices.Equal(got, []string{fspath.Canonicalize(dir)}) {
 		t.Errorf("the next session opens %q, %v", got, err)
 	}
-	if got := directorySources(ws, dir); !slices.Equal(got, []permissions.RuleSource{permissions.SourceLocal}) {
-		t.Errorf("directorySources = %v", got)
+	if got := config.DirectorySources(ws, dir); !slices.Equal(got, []permissions.RuleSource{permissions.SourceLocal}) {
+		t.Errorf("DirectorySources = %v", got)
 	}
 
 	files, found, err := a.RemoveDirectory(t.Context(), dir)

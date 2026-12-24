@@ -20,6 +20,7 @@ import (
 	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/internal/claudeusage"
 	"github.com/parallelworks/piko/internal/cliaccount"
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -647,7 +648,7 @@ func (r *ClientRunner) ClaudeAccount() string {
 	}
 	r.mu.Unlock()
 	if name == "" && !r.Remote() {
-		name = userLevelSettings().ClaudeAccount
+		name = config.LoadUser().ClaudeAccount
 	}
 	return claudecode.AccountName(name)
 }

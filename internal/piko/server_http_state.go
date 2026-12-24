@@ -9,6 +9,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/parallelworks/foundation/problem"
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
@@ -592,7 +593,7 @@ func (ls *liveSession) applySettings(ctx context.Context, p serverapi.SessionSet
 	if remote && p.RemoteControl != nil {
 		return errRemoteControlLocal
 	}
-	if p.Attribution != nil && orgLayer.Sets("includeCoAuthoredBy") {
+	if p.Attribution != nil && config.Organization.Sets("includeCoAuthoredBy") {
 		return problems.OrgManaged.New("Your organization sets the Co-authored-by trailer.")
 	}
 	if p.PermissionMode != nil {

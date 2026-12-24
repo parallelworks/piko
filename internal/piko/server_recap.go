@@ -3,6 +3,7 @@ package piko
 import (
 	"context"
 
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/serverapi"
 )
 
@@ -10,7 +11,7 @@ import (
 func (ls *liveSession) recap(ctx context.Context) {
 	conversation := ls.agent.snapshotMessages()
 	// A web page can't read this machine's settings, so the daemon holds every window to the recap setting.
-	if !LoadSettings(ls.agent.workspace).RecapEnabled() {
+	if !config.Load(ls.agent.workspace).RecapEnabled() {
 		return
 	}
 	// Work that will start a turn on its own is about to outdate the recap.

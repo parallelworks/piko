@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/env"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitguard"
@@ -124,7 +125,7 @@ func (t *BashTool) Description() string {
 }
 
 func (t *BashTool) sandboxDescription() string {
-	s, origin := LoadSettings(t.workspace), turnShellOrigin(t.engine)
+	s, origin := config.Load(t.workspace), turnShellOrigin(t.engine)
 	if origin.fullRequired(s) {
 		return " Full OS sandbox protection is required for this command. It cannot run with partial protection or outside the sandbox."
 	}
@@ -135,7 +136,7 @@ func (t *BashTool) sandboxDescription() string {
 }
 
 func (t *BashTool) addLeaveSandboxParameter(props map[string]any) {
-	if !turnShellOrigin(t.engine).fullRequired(LoadSettings(t.workspace)) {
+	if !turnShellOrigin(t.engine).fullRequired(config.Load(t.workspace)) {
 		props["dangerouslyDisableSandbox"] = map[string]any{
 			"type": "boolean", "description": "Run this command outside the OS sandbox, after it failed because of it.",
 		}
@@ -424,7 +425,7 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 	}
 	// A person or reviewer may have answered after remote direction or a tighter policy arrived.
 	if asked {
-		s := LoadSettings(t.workspace)
+		s := config.Load(t.workspace)
 		switch {
 		case !origin.remote && t.engine.RemoteTurn():
 			return shellCall{}, "Error: the turn received remote direction during approval; retry under its current permissions", nil

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/parallelworks/foundation/problem"
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
@@ -46,49 +47,18 @@ func newPolicyTestClient(t *testing.T, url string, opts ...parallelworks.ClientO
 // resetOrgSettings starts the test with no organization settings and clears what it leaves once its reads end.
 func resetOrgSettings(t testing.TB) {
 	t.Helper()
-	orgLayer.ResetForTest()
-	t.Cleanup(orgLayer.ResetForTest)
+	config.Organization.ResetForTest()
+	t.Cleanup(config.Organization.ResetForTest)
 }
 
 func setOrgSettings(t *testing.T, settingsJSON string) {
 	t.Helper()
-	orgLayer.Fetch(t.Context(), orgSettingsServer(t, http.StatusOK, `{"organizationDisplayName":"Acme Corp","settings":`+settingsJSON+`}`))
+	config.Organization.Fetch(t.Context(), orgSettingsServer(t, http.StatusOK, `{"organizationDisplayName":"Acme Corp","settings":`+settingsJSON+`}`))
 }
 
 func writeUserSettings(t *testing.T, home string, v map[string]any) {
 	t.Helper()
 	writeJSON(t, filepath.Join(home, ".config", "pw", "code.json"), v)
-}
-
-func TestOrganizationSettingsWinOverEverySettingsFile(t *testing.T) {
-	home := setTestHome(t)
-	ws := t.TempDir()
-	writeUserSettings(t, home, map[string]any{"model": "o:p/mine", "effort": "high", "includeCoAuthoredBy": true})
-	writeJSON(t, settings.ProjectSettingsPath(ws, "settings.json"), map[string]any{"model": "o:p/project"})
-	noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
-	setOrgSettings(t, `{"model":"o:p/org","includeCoAuthoredBy":false}`)
-
-	got := LoadSettings(ws)
-	assert.Equal(t, "o:p/org", got.Model)
-	assert.Equal(t, new(false), got.IncludeCoAuthoredBy)
-	assert.Equal(t, "high", got.Effort, "a key the organization leaves out keeps the member's own")
-}
-
-func TestOrganizationSettingsReplaceTheMembersValuesWhole(t *testing.T) {
-	home := setTestHome(t)
-	writeUserSettings(t, home, map[string]any{"maxTurns": 30, "agentsKeymap": map[string]any{"up": []string{"k"}, "down": []string{"j"}}})
-	setOrgSettings(t, `{"maxTurns":0,"agentsKeymap":{"up":["w"]}}`)
-
-	got := userLevelSettings()
-	assert.Zero(t, got.MaxTurns, "a zero the organization sets replaces the member's value")
-	assert.Equal(t, map[string][]string{"up": {"w"}}, got.AgentsKeymap, "the organization's map replaces the member's whole, not key by key")
-}
-
-func TestMembersKeepTheirOwnSettingsWhenTheOrganizationCannotBeRead(t *testing.T) {
-	home := setTestHome(t)
-	writeUserSettings(t, home, map[string]any{"includeCoAuthoredBy": false})
-	orgLayer.Fetch(t.Context(), orgSettingsServer(t, http.StatusServiceUnavailable, `{"error":"unavailable"}`))
-	assert.Equal(t, new(false), userLevelSettings().IncludeCoAuthoredBy)
 }
 
 func TestTheTrailerToggleIsTheMembersUnlessTheOrganizationSetsIt(t *testing.T) {
@@ -147,13 +117,13 @@ func TestTheOrganizationNeverSetsWhatRunsCodeGrantsApprovalOrDeletesData(t *test
 		"sessionRetentionDays":1
 	}`)
 
-	got := LoadSettings(ws)
+	got := config.Load(ws)
 	assert.Equal(t, map[string]settings.MCPServerConfig{"mine": {Command: "mine"}}, got.MCPServers)
 	assert.Nil(t, got.Permissions)
 	assert.Nil(t, got.Hooks)
 	assert.Empty(t, got.PermissionMode)
 	assert.Equal(t, new(true), got.DisableSkillShellExecution)
-	assert.Equal(t, 30, userLevelSettings().SessionRetentionDays)
+	assert.Equal(t, 30, config.LoadUser().SessionRetentionDays)
 	policy := loadRemotePolicy()
 	assert.False(t, policy.remoteStart)
 	assert.False(t, policy.remoteShell)
