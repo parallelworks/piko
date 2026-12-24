@@ -242,6 +242,41 @@ describe('the transcripts an API keeps', () => {
     expect(cached()).toBeUndefined()
   })
 
+  it('go with the end of a subagent opened from its session, which nothing read ahead', async () => {
+    const { api, open, visit, wrapper } = host(
+      { subagentEndFirst: true },
+      { tail: 2, page: 2 }
+    )
+    const { shown } = await open('s1')
+    const sub = renderHook(() => api.useSubagentDetail('m1', 's1', 'task-1'), {
+      wrapper,
+    })
+    await waitFor(() => expect(sub.result.current.data).toBeDefined())
+    const start = () => api.sessionHistory('m1', 's1', 'task-1').start()
+    expect(start()).toBeDefined()
+    sub.unmount()
+    shown.unmount()
+
+    await visit(...ids(2, 12))
+    expect(start()).toBeUndefined()
+  })
+
+  it('leave the history a read made while pointing at a session goes on from', async () => {
+    const { api, held, visit, wrapper } = host(
+      { transcriptEndFirst: true },
+      { tail: 2, page: 2 }
+    )
+    await visit('s1')
+    const moved = { ...row('s1'), updatedAt: '2026-12-09T11:00:00Z' }
+    const peek = renderHook(() => api.usePointedSession(moved), { wrapper })
+    act(() => peek.result.current.point(moved))
+    await waitFor(() => expect(peek.result.current.readAt).toBeDefined())
+
+    await visit(...ids(2, 12))
+    expect(held('s1')).toBeUndefined()
+    expect(api.sessionHistory('m1', 's1').start()).toBe(4)
+  })
+
   it('leave everything else read of a session they forget', async () => {
     const { api, cache, held, visit, wrapper } = host()
     const s1 = { machineId: 'm1', id: 's1' } as Session
