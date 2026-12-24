@@ -39,6 +39,32 @@ export const startMachinePreference: PwCodePreference<string> = {
   fallback: '',
 }
 
+/** The folders a session starts in: the one it works in, and those added. */
+export interface PwCodeStartFolders {
+  directory: string
+  addDirs: string[]
+}
+
+/** The folders a session last started in on a machine. */
+export interface PwCodeMachineFolders extends PwCodeStartFolders {
+  machine: string
+}
+
+const NO_FOLDERS: PwCodeMachineFolders[] = []
+
+/** The folders last started in on each machine, the machine started on last
+ *  first. Kept per user, as `sessionGroupsPreference` is: every user's
+ *  workspace has the same machine id, so another's folders would show there. */
+export function startFoldersPreference(
+  userId: string
+): PwCodePreference<PwCodeMachineFolders[]> {
+  return { key: `agents:startFolders:${userId}`, fallback: NO_FOLDERS }
+}
+
+/** The account caps the size of all its preferences together, and clusters
+ *  and sandboxes come and go under new ids. */
+const MACHINES_REMEMBERED = 20
+
 /** Each machine's account, by machine id. */
 export const startAccountPreference: PwCodePreference<Record<string, string>> =
   {
@@ -173,6 +199,33 @@ export function useStartMachinePreference([
     saved: typeof saved === 'string' && saved ? saved : undefined,
     remember,
   }
+}
+
+/** The folders a session last started in on a machine, which
+ *  `useStartLocation` opens the next start there on, and `useStartSession`
+ *  remembers once one starts. */
+export function useStartFoldersPreference([
+  folders,
+  save,
+]: PwCodePreferenceState<PwCodeMachineFolders[]>): {
+  saved: (machine: string) => PwCodeStartFolders | undefined
+  remember: (machine: string, started: PwCodeStartFolders) => void
+} {
+  const saved = useCallback(
+    (machine: string) => folders.find(last => last.machine === machine),
+    [folders]
+  )
+  const remember = useCallback(
+    (machine: string, { directory, addDirs }: PwCodeStartFolders) =>
+      save(previous =>
+        [
+          { machine, directory, addDirs },
+          ...previous.filter(last => last.machine !== machine),
+        ].slice(0, MACHINES_REMEMBERED)
+      ),
+    [save]
+  )
+  return { saved, remember }
 }
 
 /** The Claude Code account new sessions on `machine` start on, or the

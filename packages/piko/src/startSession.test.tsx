@@ -9,6 +9,7 @@ import { createTranslator, IntlProvider } from 'use-intl'
 import { createPwCodeApi } from './createPwCodeApi'
 import en from './locales/en'
 import type { PwCodeTranslator } from './messages'
+import type { PwCodeStartFolders } from './preferences'
 import {
   type PwCodeStartPlace,
   type PwCodeStartProgress,
@@ -699,6 +700,136 @@ describe('useStartLocation', () => {
     act(() => result.current.typeDirectory('/home/carol/new'))
     act(() => result.current.typeOtherDirectory())
     expect(result.current.directory).toBe('/home/carol/new')
+  })
+
+  describe('on a machine started on before', () => {
+    const mac = { ...m1, directories: true }
+    const box = { ...m2, directories: true }
+    const lastFolders: Record<string, PwCodeStartFolders> = {
+      m1: {
+        directory: '/home/carol/docs',
+        addDirs: ['/home/carol/ui', '/home/carol/piko'],
+      },
+    }
+    const renderLast = (
+      machines: Machine[],
+      place?: PwCodeStartPlace<Machine>
+    ) =>
+      renderHook(
+        (props: {
+          machines: Machine[]
+          last: Record<string, PwCodeStartFolders>
+        }) =>
+          useStartLocation(
+            props.machines,
+            sessions,
+            { saved: 'm1', remember: () => {} },
+            place,
+            { saved: id => props.last[id] }
+          ),
+        { initialProps: { machines, last: lastFolders } }
+      )
+
+    it('opens on the folders it last started in, over the newest one', () => {
+      const { result } = renderLast([mac, box])
+      expect(result.current.directory).toBe('/home/carol/docs')
+      expect(result.current.addDirs).toEqual([
+        '/home/carol/ui',
+        '/home/carol/piko',
+      ])
+    })
+
+    it('opens on them once the machines and the saved folders load', () => {
+      const { result, rerender } = renderLast([])
+      expect(result.current.addDirs).toEqual([])
+      rerender({ machines: [mac, box], last: {} })
+      expect(result.current.directory).toBe('/home/carol/core')
+      expect(result.current.addDirs).toEqual([])
+      rerender({ machines: [mac, box], last: lastFolders })
+      expect(result.current.directory).toBe('/home/carol/docs')
+      expect(result.current.addDirs).toHaveLength(2)
+    })
+
+    it('keeps the added ones when the directory is picked before they load', () => {
+      const { result, rerender } = renderLast([mac, box])
+      rerender({ machines: [mac, box], last: {} })
+      act(() => result.current.pickDirectory('/home/carol/other'))
+      expect(result.current.place?.addDirs).toBeUndefined()
+      rerender({ machines: [mac, box], last: lastFolders })
+      expect(result.current.directory).toBe('/home/carol/other')
+      expect(result.current.addDirs).toEqual([
+        '/home/carol/ui',
+        '/home/carol/piko',
+      ])
+    })
+
+    it('adds to them and removes from them', () => {
+      const { result } = renderLast([mac, box])
+      act(() => {
+        result.current.addDirectory('/shared')
+        result.current.addDirectory('/other')
+      })
+      act(() => result.current.removeDirectory('/home/carol/ui'))
+      expect(result.current.addDirs).toEqual([
+        '/home/carol/piko',
+        '/shared',
+        '/other',
+      ])
+      act(() => result.current.pickDirectory('/home/carol/piko'))
+      expect(result.current.directory).toBe('/home/carol/piko')
+      expect(result.current.addDirs).toEqual(['/shared', '/other'])
+    })
+
+    it('leaves them on their machine, and brings them back with it', () => {
+      const { result } = renderLast([mac, box])
+      act(() => result.current.removeDirectory('/home/carol/ui'))
+      act(() => result.current.pickMachine('m2'))
+      expect(result.current.directory).toBe('/srv/app')
+      expect(result.current.addDirs).toEqual([])
+      act(() => result.current.pickMachine('m1'))
+      expect(result.current.directory).toBe('/home/carol/docs')
+      expect(result.current.addDirs).toHaveLength(2)
+    })
+
+    it('adds none where its piko no longer takes them', () => {
+      const { result } = renderLast([m1])
+      expect(result.current.canAddDirectory).toBe(false)
+      expect(result.current.directory).toBe('/home/carol/docs')
+      expect(result.current.addDirs).toEqual([])
+    })
+
+    it('opens again without the ones removed before the screen closed', () => {
+      const left = renderLast([mac, box])
+      const untouched = left.result.current.place
+      act(() => left.result.current.removeDirectory('/home/carol/ui'))
+      act(() => left.result.current.removeDirectory('/home/carol/piko'))
+      const emptied = left.result.current.place
+      left.unmount()
+      expect(renderLast([mac], emptied).result.current.addDirs).toEqual([])
+      expect(renderLast([mac], untouched).result.current.addDirs).toHaveLength(
+        2
+      )
+    })
+
+    it('stays on the machine a folder was removed on', () => {
+      const away: Machine = { ...box, status: 'unreachable' }
+      const { result, rerender } = renderHook(
+        ({ machines }: { machines: Machine[] }) =>
+          useStartLocation(
+            machines,
+            sessions,
+            { saved: 'm2', remember: () => {} },
+            undefined,
+            { saved: id => lastFolders[id] }
+          ),
+        { initialProps: { machines: [mac, away] } }
+      )
+      expect(result.current.machine).toBe(mac)
+      act(() => result.current.removeDirectory('/home/carol/ui'))
+      rerender({ machines: [mac, box] })
+      expect(result.current.machine).toBe(mac)
+      expect(result.current.addDirs).toEqual(['/home/carol/piko'])
+    })
   })
 
   describe('opening on an earlier start', () => {
@@ -1531,6 +1662,96 @@ describe('useStartSession', () => {
     expect(onStarted).toHaveBeenCalledWith('m1', 'new-id')
     // Kept, so the screen never shows its composer again on the way to the session.
     expect(result.current.progress).not.toBeNull()
+  })
+
+  it('remembers the folders once a session starts in them, though its screen has closed', async () => {
+    const rememberFolders = vi.fn()
+    const held = heldAnswers()
+    const { result, leave, answer, listings, onStarted } = renderStart({
+      addDirs: ['/home/carol/ui'],
+      rememberFolders,
+    })
+    await waitFor(() => expect(listings()).toBe(1))
+    answer(call =>
+      call.method === 'POST'
+        ? held.answer()
+        : { body: { machines: [], sessions: [] } }
+    )
+    let started: Promise<boolean> = Promise.resolve(false)
+    act(() => {
+      started = result.current.start('run the tests')
+    })
+    await waitFor(() => expect(held.held).toHaveLength(1))
+    expect(rememberFolders).not.toHaveBeenCalled()
+    leave()
+    await act(async () => held.release({ body: { id: 'new-id' } }))
+    expect(await started).toBe(true)
+    expect(onStarted).not.toHaveBeenCalled()
+    expect(rememberFolders).toHaveBeenCalledExactlyOnceWith('m1', {
+      directory: '/home/carol/core',
+      addDirs: ['/home/carol/ui'],
+    })
+  })
+
+  it('remembers the folders a held prompt starts in, once it does', async () => {
+    const rememberFolders = vi.fn()
+    const { result, rerender, listings, onStarted } = renderStart({
+      machine: undefined,
+      directory: '',
+      pending: 'm1',
+      rememberFolders,
+    })
+    await waitFor(() => expect(listings()).toBe(1))
+    await act(async () => {
+      await result.current.start('run the tests')
+    })
+    expect(rememberFolders).not.toHaveBeenCalled()
+    rerender({
+      machine: machine(),
+      directory: '/home/carol',
+      addDirs: ['/home/carol/ui'],
+      pending: undefined,
+    })
+    await waitFor(() => expect(onStarted).toHaveBeenCalled())
+    expect(rememberFolders).toHaveBeenCalledExactlyOnceWith('m1', {
+      directory: '/home/carol',
+      addDirs: ['/home/carol/ui'],
+    })
+  })
+
+  it('does not remember the folders of a start that is stopped', async () => {
+    const rememberFolders = vi.fn()
+    const held = heldAnswers()
+    const { result, answer, listings, deleted } = renderStart({
+      rememberFolders,
+    })
+    await waitFor(() => expect(listings()).toBe(1))
+    answer(call =>
+      call.method === 'POST'
+        ? held.answer()
+        : { body: { machines: [], sessions: [] } }
+    )
+    let started: Promise<boolean> = Promise.resolve(true)
+    act(() => {
+      started = result.current.start('run the tests')
+    })
+    await waitFor(() => expect(held.held).toHaveLength(1))
+    act(() => result.current.cancel?.())
+    await act(async () => held.release({ body: { id: 'new-id' } }))
+    expect(await started).toBe(false)
+    await waitFor(() => expect(deleted()).toHaveLength(1))
+    expect(rememberFolders).not.toHaveBeenCalled()
+  })
+
+  it('does not remember folders its machine refuses to start in', async () => {
+    const rememberFolders = vi.fn()
+    const { result } = renderStart({ rememberFolders }, call =>
+      call.path === created ? { status: 400, body: { error: 'no such' } } : {}
+    )
+    await act(async () => {
+      expect(await result.current.start('run the tests')).toBe(false)
+    })
+    expect(rememberFolders).not.toHaveBeenCalled()
   })
 
   it('holds a prompt while the workspace starts, and sends it once it answers', async () => {

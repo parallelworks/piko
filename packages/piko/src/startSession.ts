@@ -32,6 +32,7 @@ import {
   runsClaude,
 } from './models'
 import { startWireMode, wirePermissionModes } from './permissions'
+import type { PwCodeStartFolders } from './preferences'
 import { type PwCodeSandboxTarget, sandboxTargetKey } from './sandboxes'
 import {
   type PwCodeSession,
@@ -150,12 +151,13 @@ export interface PwCodeStartLocation<M> {
   stay: () => void
   /** The directories the machine's sessions worked in, newest first. */
   directories: RecentDirectory[]
-  /** The directory picked or typed, else the newest one, else the machine's home. */
+  /** The directory picked or typed, else the one last started in, else the newest one, else the machine's home. */
   directory: string
   /** The directory is typed rather than picked from the recent ones. */
   typing: boolean
   pickDirectory: (path: string) => void
   canAddDirectory: boolean
+  /** The directories added, or until one is added or removed, those last started with. */
   addDirs: string[]
   addDirectory: (path: string) => void
   removeDirectory: (path: string) => void
@@ -178,7 +180,9 @@ interface AnsweredMachine<M> {
 /** Where a start is, for a host to keep while its start screen is closed and
  *  hand back to `useStartLocation` as the screen opens again. */
 export interface PwCodeStartPlace<M>
-  extends Pick<PwCodeStartDraft, 'machine' | 'directory' | 'addDirs'> {
+  extends Pick<PwCodeStartDraft, 'machine' | 'directory'> {
+  /** Unset until one is added or removed, so it opens on those last started with. */
+  addDirs?: string[] | undefined
   answered?: AnsweredMachine<M> | undefined
   /** The machine as it was last listed while the start waited for it. */
   waited?: M | undefined
@@ -274,7 +278,9 @@ export function useStartLocation<M extends PwCodeStartMachine>(
   },
   /** Where the start the screen opens on again was: made, as `useStartDraft`
    *  returns it, or left, as the `place` the host kept. */
-  draft?: PwCodeStartPlace<M>
+  draft?: PwCodeStartPlace<M>,
+  /** The folders the host saved of the last start on each machine. */
+  folders?: { saved: (machine: string) => PwCodeStartFolders | undefined }
 ): PwCodeStartLocation<M> {
   const { startable, down, closed } = useMemo(
     () => startMachines(machines),
@@ -327,7 +333,7 @@ export function useStartLocation<M extends PwCodeStartMachine>(
     }
   }, [machine, pending, recents])
   const [dir, setDir] = useState(draft?.directory ?? '')
-  const [extra, setExtra] = useState<string[]>(draft?.addDirs ?? [])
+  const [extra, setExtra] = useState(draft?.addDirs)
   // Typing a path owns the field outright: falling back to a recent directory
   // would refill it the moment the last character is deleted.
   const [typing, setTyping] = useState(false)
@@ -339,12 +345,14 @@ export function useStartLocation<M extends PwCodeStartMachine>(
     }
     settledOn.current = settled
     setDir('')
-    setExtra([])
+    setExtra(undefined)
     setTyping(false)
   }, [unlisted, settled])
+  const started = shown && folders?.saved(shown.id)
+  const startedDirs = started?.addDirs ?? []
   const directory = typing
     ? dir
-    : dir || directories[0]?.path || shown?.home || ''
+    : dir || started?.directory || directories[0]?.path || shown?.home || ''
   const canAddDirectory = supportsAddDir(shown)
   const on = settled ?? (machineId || last?.machine.id)
   const stay = () => {
@@ -352,8 +360,10 @@ export function useStartLocation<M extends PwCodeStartMachine>(
       setMachineId(settled)
     }
   }
-  const removeDirectory = (path: string) =>
-    setExtra(paths => paths.filter(p => p !== path))
+  const removeDirectory = (path: string) => {
+    stay()
+    setExtra(paths => (paths ?? startedDirs).filter(p => p !== path))
+  }
   const typeDirectory = (path: string) => {
     stay()
     setTyping(true)
@@ -391,22 +401,30 @@ export function useStartLocation<M extends PwCodeStartMachine>(
     directories,
     directory,
     canAddDirectory,
-    addDirs:
-      canAddDirectory && settled === settledOn.current
-        ? extra.filter(path => path !== directory)
-        : [],
+    addDirs: canAddDirectory
+      ? (
+          (settled === settledOn.current ? extra : undefined) ?? startedDirs
+        ).filter(path => path !== directory)
+      : [],
     addDirectory: input => {
       const path = folderPath(input, directory)
       if (canAddDirectory && path && path !== directory) {
         stay()
-        setExtra(paths => (paths.includes(path) ? paths : [...paths, path]))
+        setExtra((paths = startedDirs) =>
+          paths.includes(path) ? paths : [...paths, path]
+        )
       }
     },
     removeDirectory,
     typing,
     pickDirectory: path => {
       stay()
-      removeDirectory(path)
+      // Unset stays unset, so those last started with still show if they load after the pick.
+      setExtra(paths =>
+        paths || startedDirs.includes(path)
+          ? (paths ?? startedDirs).filter(p => p !== path)
+          : paths
+      )
       setDir(path)
       setTyping(false)
     },
@@ -1063,6 +1081,10 @@ export function useStartSession(
     group?: string | undefined
     /** The session started, but its machine refused to put it in the group. */
     onGroupRefused?: ((refusal: unknown) => void) | undefined
+    /** Keeps the folders the session started in, for the next start on its machine. */
+    rememberFolders?:
+      | ((machine: string, started: PwCodeStartFolders) => void)
+      | undefined
     /** The start the screen opens on again, as `useStartDraft` returns it: its
      *  prompt comes back as a held one whose start failed does. */
     draft?: PwCodeStartDraft | undefined
@@ -1118,6 +1140,10 @@ export function useStartSession(
     prompt?: PwCodeOpeningPrompt
   ) => {
     rememberSentPrompt(machineId, id, text)
+    options.rememberFolders?.(machineId, {
+      directory,
+      addDirs: options.addDirs ?? [],
+    })
     const { group, onGroupRefused } = options
     if (group) {
       const refusal = await groupSession({ machineId, id }, group).catch(

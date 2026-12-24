@@ -12,12 +12,14 @@ import {
   startAccountPreference,
   startAntigravityAccountPreference,
   startEffortPreference,
+  startFoldersPreference,
   startMachinePreference,
   startModePreference,
   useLastModelPreference,
   useStartAccountPreference,
   useStartDefaultsFromSession,
   useStartEffortPreference,
+  useStartFoldersPreference,
   useStartMachinePreference,
   useStartModePreference,
 } from './preferences'
@@ -29,6 +31,7 @@ describe('the keys every client keeps piko choices under', () => {
         startModePreference,
         startEffortPreference,
         startMachinePreference,
+        startFoldersPreference('u1'),
         startAccountPreference,
         startAntigravityAccountPreference,
         lastModelPreference,
@@ -40,6 +43,7 @@ describe('the keys every client keeps piko choices under', () => {
       ['agents:startMode', 'auto'],
       ['agents:startEffort', ''],
       ['agents:startMachine', ''],
+      ['agents:startFolders:u1', []],
       ['agents:startAccount', {}],
       ['agents:startAntigravityAccount', {}],
       ['agents:lastModel', {}],
@@ -88,6 +92,42 @@ describe('useStartMachinePreference', () => {
     expect(result.current.saved).toBeUndefined()
     act(() => result.current.remember('m2'))
     expect(result.current.saved).toBe('m2')
+  })
+})
+
+describe('useStartFoldersPreference', () => {
+  const core = { directory: '/home/carol/core', addDirs: ['/home/carol/ui'] }
+  const app = { directory: '/srv/app', addDirs: [] }
+  const renderFolders = () =>
+    renderHook(() =>
+      useStartFoldersPreference(useState(startFoldersPreference('u1').fallback))
+    )
+
+  it('keeps the folders last started in per machine', () => {
+    const { result } = renderFolders()
+    expect(result.current.saved('m1')).toBeUndefined()
+    act(() => {
+      result.current.remember('m1', app)
+      result.current.remember('m2', app)
+      result.current.remember('m1', core)
+    })
+    expect(result.current.saved('m1')).toMatchObject(core)
+    expect(result.current.saved('m2')).toMatchObject(app)
+  })
+
+  it('forgets the machine started on longest ago once there are too many', () => {
+    const { result } = renderFolders()
+    act(() => {
+      for (let i = 1; i <= 20; i++) {
+        result.current.remember(`m${i}`, app)
+      }
+      result.current.remember('m1', core)
+      result.current.remember('m21', app)
+    })
+    expect(result.current.saved('m1')).toMatchObject(core)
+    expect(result.current.saved('m2')).toBeUndefined()
+    expect(result.current.saved('m3')).toMatchObject(app)
+    expect(result.current.saved('m21')).toMatchObject(app)
   })
 })
 

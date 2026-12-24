@@ -385,7 +385,12 @@ showing a toast, wording an error. Types are exported beside each.
   attached, and give `useComposerImages` `uploadAheadWaits` while `pending` is
   set, so images already on the machine stay there and only the rest go up once
   it is back. A host that keeps a start while its screen is closed keeps
-  `place` (`PwCodeStartPlace`) and hands it back as the hook's last argument.
+  `place` (`PwCodeStartPlace`) and hands it back as the hook's `draft`.
+- A start opens on the folders the last one on its machine started in, the
+  added ones included, until others are chosen: pass
+  `useStartFoldersPreference` to `useStartLocation` as `folders`, and its
+  `remember` to `useStartSession` as `rememberFolders`, which keeps them once a
+  session starts.
 - Opening on an earlier start, once `usePwCodeComposer`'s `startAgain` shows
   the start screen again: the API's `useStartDraft` returns what the session
   was started with (`PwCodeStartDraft`), for as long as the screen is open.
@@ -511,14 +516,15 @@ showing a toast, wording an error. Types are exported beside each.
 
 Each choice a client keeps for the reader, under the key and fallback every
 client uses (`startModePreference`, `startEffortPreference`,
-`startMachinePreference`, `startAccountPreference`,
+`startMachinePreference`, `startFoldersPreference`, `startAccountPreference`,
 `startAntigravityAccountPreference`, `lastModelPreference`,
 `chatModelPreference`, `foldedGroupsPreference`, `sessionGroupsPreference`,
 `showHiddenPreference`), and the rules for keeping it
 (`useStartModePreference`, `useStartEffortPreference`,
-`useStartMachinePreference`, `useStartAccountPreference`,
-`useLastModelPreference`). Each rule takes the preference as a `[value, set]`
-pair, from `usePreference` or the host's own store.
+`useStartMachinePreference`, `useStartFoldersPreference`,
+`useStartAccountPreference`, `useLastModelPreference`). Each rule takes the
+preference as a `[value, set]` pair, from `usePreference` or the host's own
+store.
 `useStartDefaultsFromSession` takes the start mode, effort and account
 preferences and returns the callbacks for `useSessionSettings` that make a
 pick in an open session where new sessions start.
