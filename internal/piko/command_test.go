@@ -827,6 +827,29 @@ func TestRemoteControlCommandRunsWithNoDaemon(t *testing.T) {
 	}
 }
 
+type fakeRemoteControlLink struct {
+	nudges []bool
+	status serverapi.RemoteTunnel
+}
+
+func (l *fakeRemoteControlLink) nudge(explicit bool) { l.nudges = append(l.nudges, explicit) }
+
+func (l *fakeRemoteControlLink) snapshot() *serverapi.RemoteTunnel { return &l.status }
+
+func TestRemoteControlNudgesAndReportsTheDaemonsLink(t *testing.T) {
+	agent := newPermissionsTestAgent(t)
+	link := &fakeRemoteControlLink{status: serverapi.RemoteTunnel{State: serverapi.RemoteTunnelConnecting, Detail: "reconnecting"}}
+	agent.remoteLink = link
+	agent.SetRemoteControl(true)
+	agent.SetRemoteControl(false)
+	if want := []bool{true, false}; !slices.Equal(link.nudges, want) {
+		t.Errorf("nudges = %v, want %v", link.nudges, want)
+	}
+	if got := agent.RemoteControlStatus().Tunnel; got == nil || *got != link.status {
+		t.Errorf("tunnel = %+v, want %+v", got, link.status)
+	}
+}
+
 func TestPaletteListsAnAliasOnItsCommandsRow(t *testing.T) {
 	var rows []tui.SlashCommandInfo
 	for _, c := range slashCommandInfos(nil, nil) {
