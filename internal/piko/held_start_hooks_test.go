@@ -296,7 +296,7 @@ func TestABlankSessionOnAnOlderDaemonIsAPlainOne(t *testing.T) {
 					return
 				}
 				_ = json.NewDecoder(r.Body).Decode(&created)
-				_ = json.NewEncoder(w).Encode(serverapi.SessionDetail{Session: serverapi.Session{Id: "blank"}})
+				_ = json.NewEncoder(w).Encode(serverapi.SessionDetail{Id: "blank"})
 			}))
 			t.Cleanup(srv.Close)
 			dial := func(ctx context.Context) (net.Conn, error) {
