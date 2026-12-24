@@ -420,7 +420,10 @@ export function startMachineMenu<M extends PwCodeStartMachine>(
     { ...location, down: location.down.filter(m => !sandboxAway(m)) },
     t
   )
-  const sandboxes = location.down.filter(sandboxAway).map(m => ({
+  const away = location.down.filter(
+    m => sandboxAway(m) && m.id !== location.pending?.id
+  )
+  const sandboxes = away.map(m => ({
     id: m.id,
     label: m.name,
     description: t('machine.withState', {

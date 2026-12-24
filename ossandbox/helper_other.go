@@ -2,4 +2,4 @@
 
 package ossandbox
 
-func DispatchHelper() {}
+func dispatchLaunch() {}

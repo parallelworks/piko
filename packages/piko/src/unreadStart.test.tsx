@@ -42,6 +42,8 @@ async function openStarted({
   left = {},
   fromChat = false,
   listsPending = true,
+  typed = prompt,
+  startDirs = [],
 }: {
   listed?: Partial<Session>
   read?: Partial<SessionDetail>
@@ -49,6 +51,10 @@ async function openStarted({
   handled?: boolean
   fromChat?: boolean
   listsPending?: boolean
+  /** What the start screen was given, where a command made the message of it. */
+  typed?: string
+  /** The folders open as the machine made the session. */
+  startDirs?: string[]
   /** What the machine has in the session once its turn stopped, past what this window was told. */
   left?: Partial<SessionDetail>
 } = {}) {
@@ -66,7 +72,8 @@ async function openStarted({
   host.api.seedSessionDetail('m1', 's1', host.state.detail, {
     turnId: 't1',
     text: prompt,
-    start: fromChat ? undefined : start,
+    start: fromChat ? undefined : { ...start, prompt: typed },
+    addDirs: startDirs,
   })
   const show = vi.fn()
   const handedBack: number[] = []
@@ -114,7 +121,7 @@ describe('stopping a new session before the model reads its first message', () =
     await waitFor(() => expect(view.deleted()).toEqual([sessionPath]))
     expect(new Set(view.handedBack)).toEqual(new Set([0]))
     expect(view.composer().recall.available).toBe(false)
-    expect(view.heldStart()).toBe(start)
+    expect(view.heldStart()).toEqual(start)
     // Left empty-handed, so a view of the session closing keeps no second copy.
     expect(view.hook.result.current.conversation.handedBack).toBe(0)
   })
@@ -134,7 +141,7 @@ describe('stopping a new session before the model reads its first message', () =
       const before = view.reads()
       frames(stopped)
       expect(view.show).toHaveBeenCalledOnce()
-      expect(view.heldStart()).toBe(start)
+      expect(view.heldStart()).toEqual(start)
       await waitFor(() => expect(view.reads()).toBe(before + 1))
       await act(async () => {})
       expect(view.deleted()).toEqual([])
@@ -146,7 +153,7 @@ describe('stopping a new session before the model reads its first message', () =
     await view.stop()
     frames(stopped)
     expect(view.show).toHaveBeenCalledOnce()
-    expect(view.heldStart()).toBe(start)
+    expect(view.heldStart()).toEqual(start)
     await act(async () => {})
     expect(view.deleted()).toEqual([])
   })
@@ -296,6 +303,76 @@ describe('stopping a new session before the model reads its first message', () =
     await view.stop()
     frames(stopped)
     await keeps(view, 1)
+  })
+
+  const folder = (path: string, ...scopes: string[]) => ({ path, scopes })
+  const startDirs = ['/shared', '/docs']
+  const same = [folder('/shared'), folder('/docs')]
+  const state = (over: Record<string, unknown>) => ({
+    seq: 2,
+    type: 'state',
+    state: { model: 'sonnet', permissionMode: 'bypass-permissions', ...over },
+  })
+
+  it.each([
+    ['as they were', same],
+    ['with one from a settings file', [...same, folder('/data', 'user')]],
+    ['one of them in a settings file', [folder('/shared', 'user'), same[1]]],
+  ])(
+    'goes back while its mode is the same and its folders are %s',
+    async (_case, addDirs) => {
+      const view = await openStarted({ startDirs })
+      frames(state({ addDirs }))
+      await view.stop()
+      frames(stopped)
+      expect(view.show).toHaveBeenCalledOnce()
+    }
+  )
+
+  it('goes back from a session that a typed /plan put in plan mode', async () => {
+    const view = await openStarted({
+      read: { permissionMode: 'plan' },
+      typed: '/plan fix the tests',
+    })
+    await view.stop()
+    frames(stopped)
+    expect(view.show).toHaveBeenCalledOnce()
+  })
+
+  it.each<[string, Record<string, unknown>]>([
+    ['its mode was lowered', { permissionMode: 'read-only', addDirs: same }],
+    ['its mode was changed to plan', { permissionMode: 'plan', addDirs: same }],
+    ['a folder was added', { addDirs: [...same, folder('/data')] }],
+    ['a folder was removed', { addDirs: [folder('/shared')] }],
+    ['every folder was removed', {}],
+    [
+      'a folder was swapped for another',
+      { addDirs: [folder('/shared'), folder('/data')] },
+    ],
+  ])('stays once %s, which going back would undo', async (_case, change) => {
+    const view = await openStarted({ startDirs })
+    frames(state(change))
+    await view.stop()
+    frames(stopped)
+    await keeps(view, 1)
+  })
+
+  it('stays while a folder is still being added', async () => {
+    const view = await openStarted()
+    let answer: () => void = () => {}
+    const commands = '/api/code/machines/m1/sessions/s1/commands'
+    view.host.state.routes[`POST ${commands}`] = () =>
+      new Promise(resolve => {
+        answer = () => resolve({ body: {} })
+      })
+    act(() => {
+      void view.composer().runAddDir('/data')
+    })
+    await waitFor(() => expect(view.host.posts(commands)).toHaveLength(1))
+    await view.stop()
+    frames(stopped)
+    await keeps(view, 1)
+    await act(async () => answer())
   })
 
   it('stays when another window sent a message that shows here', async () => {

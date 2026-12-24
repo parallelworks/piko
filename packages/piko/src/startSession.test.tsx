@@ -10,6 +10,7 @@ import { createPwCodeApi } from './createPwCodeApi'
 import en from './locales/en'
 import type { PwCodeTranslator } from './messages'
 import {
+  type PwCodeStartPlace,
   type PwCodeStartProgress,
   startControls,
   startingMode,
@@ -21,6 +22,7 @@ import {
   useStartModel,
   useStartPermissionMode,
   useStartSession,
+  useStartStays,
 } from './startSession'
 import type { PwCodeImageRef } from './types'
 import type { PwCodeImagesSaving, PwCodeSavedImage } from './useComposerImages'
@@ -206,7 +208,13 @@ describe('useStartLocation', () => {
     act(() => result.current.removeDirectory('/shared data'))
     expect(result.current.addDirs).toEqual([])
     act(() => result.current.addDirectory('/home/carol/core'))
-    rerender({ machines: [{ ...m2, directories: true }] })
+    rerender({
+      machines: [
+        { ...m1, directories: true },
+        { ...m2, directories: true },
+      ],
+    })
+    act(() => result.current.pickMachine('m2'))
     expect(result.current.addDirs).toEqual([])
   })
 
@@ -335,12 +343,236 @@ describe('useStartLocation', () => {
 
     const down = machine({ status: 'unreachable', remoteStart: false })
     rerender({ machines: [down, workspace] })
-    expect(result.current.machine).toBe(workspace)
+    expect(result.current.machine).toBeUndefined()
+    expect(result.current.pending).toBe(down)
+    expect(result.current.holdsFor).toBeUndefined()
 
     const reconnecting = machine({ status: 'reconnecting', remoteStart: false })
     rerender({ machines: [reconnecting, workspace] })
     expect(result.current.machine).toBeUndefined()
     expect(result.current.pending).toBe(reconnecting)
+    expect(result.current.holdsFor).toBe('m1')
+  })
+
+  describe('once its machine goes away', () => {
+    const laptop = machine({ directories: true, home: '/home/carol' })
+    const workspace = machine({
+      id: 'workspace',
+      kind: 'workspace',
+      directories: true,
+      home: '/home/work',
+    })
+    const bare = (status: Machine['status']) =>
+      machine({ status, remoteStart: false })
+    const saved = { saved: 'm1', remember: () => {} }
+    const renderSaved = (machines: Machine[], attached = false) =>
+      renderHook(
+        (props: { machines: Machine[]; attached: boolean }) => {
+          const location = useStartLocation(props.machines, sessions, saved)
+          useStartStays(location, props.attached)
+          return location
+        },
+        { initialProps: { machines, attached } }
+      )
+
+    it.each([
+      ['reconnects', [bare('reconnecting'), workspace], 'm1'],
+      ['is down', [bare('unreachable'), workspace], undefined],
+      ['leaves the listing', [workspace], undefined],
+    ])(
+      'waits with its folders while it %s, and goes on there once it is back',
+      (_case, away, holdsFor) => {
+        const { result, rerender } = renderSaved([laptop, workspace])
+        act(() => result.current.pickDirectory('/home/carol/new'))
+        act(() => result.current.addDirectory('/shared'))
+        const recent = result.current.directories
+
+        rerender({ machines: away, attached: false })
+        expect(result.current.machine).toBeUndefined()
+        expect(result.current.pending?.id).toBe('m1')
+        expect(result.current.holdsFor).toBe(holdsFor)
+        expect(result.current.shown).toBe(laptop)
+        expect(result.current.directory).toBe('/home/carol/new')
+        expect(result.current.addDirs).toEqual(['/shared'])
+        expect(result.current.directories).toBe(recent)
+
+        act(() => result.current.addDirectory('/added-while-away'))
+        rerender({ machines: [laptop, workspace], attached: false })
+        expect(result.current.machine).toBe(laptop)
+        expect(result.current.pending).toBeUndefined()
+        expect(result.current.directory).toBe('/home/carol/new')
+        expect(result.current.addDirs).toEqual(['/shared', '/added-while-away'])
+      }
+    )
+
+    it('moves to another machine only when that one is picked', () => {
+      const { result, rerender } = renderSaved([laptop, workspace])
+      act(() => result.current.addDirectory('/shared'))
+      rerender({
+        machines: [bare('unreachable'), workspace],
+        attached: false,
+      })
+      act(() => result.current.pickMachine('workspace'))
+      expect(result.current.machine).toBe(workspace)
+      expect(result.current.pending).toBeUndefined()
+      expect(result.current.directory).toBe('/home/work')
+      expect(result.current.addDirs).toEqual([])
+      rerender({ machines: [laptop, workspace], attached: false })
+      expect(result.current.machine).toBe(workspace)
+    })
+
+    it.each<[string, Machine, Machine[]]>([
+      [
+        'a computer that turned starting off',
+        laptop,
+        [machine({ remoteStart: false })],
+      ],
+      ['a cluster that was deleted', { ...laptop, kind: 'cloud' }, []],
+      [
+        'a sandbox that stopped',
+        { ...laptop, kind: 'pod' },
+        [{ ...bare('stopped'), kind: 'pod' }],
+      ],
+    ])(
+      'asks for a machine after %s, rather than wait or move',
+      (_case, on, after) => {
+        const { result, rerender } = renderSaved([on, workspace])
+        expect(result.current.machine).toBe(on)
+        rerender({ machines: [...after, workspace], attached: false })
+        expect(result.current.machine).toBeUndefined()
+        expect(result.current.pending).toBeUndefined()
+        expect(result.current.shown).toBeUndefined()
+      }
+    )
+
+    describe('when the screen is closed and opened again', () => {
+      const reopen = (
+        place: PwCodeStartPlace<Machine> | undefined,
+        machines: Machine[]
+      ) =>
+        renderHook(
+          (props: { machines: Machine[] }) =>
+            useStartLocation(props.machines, sessions, saved, place),
+          { initialProps: { machines } }
+        )
+
+      it.each([
+        ['reconnects', [bare('reconnecting'), workspace]],
+        ['is down', [bare('unreachable'), workspace]],
+        ['has left the listing', [workspace]],
+      ])(
+        'still waits for a computer that %s, with its folders',
+        (_case, away) => {
+          const left = renderSaved([laptop, workspace])
+          act(() => left.result.current.pickDirectory('/home/carol/new'))
+          act(() => left.result.current.addDirectory('/shared'))
+          const { place } = left.result.current
+          left.unmount()
+
+          const { result, rerender } = reopen(place, [])
+          expect(result.current.machine).toBeUndefined()
+          expect(result.current.pending).toBeUndefined()
+          expect(result.current.place).toEqual(place)
+
+          rerender({ machines: away })
+          expect(result.current.machine).toBeUndefined()
+          expect(result.current.pending?.id).toBe('m1')
+          expect(result.current.shown).toBe(laptop)
+          expect(result.current.directory).toBe('/home/carol/new')
+          expect(result.current.addDirs).toEqual(['/shared'])
+
+          rerender({ machines: [laptop, workspace] })
+          expect(result.current.machine).toBe(laptop)
+          expect(result.current.directory).toBe('/home/carol/new')
+          expect(result.current.addDirs).toEqual(['/shared'])
+        }
+      )
+
+      it('asks for a machine, rather than move, once the one it was on is gone for good', () => {
+        const cluster = { ...laptop, kind: 'cloud' as const }
+        const left = renderSaved([cluster, workspace])
+        const { result } = reopen(left.result.current.place, [workspace])
+        expect(result.current.machine).toBeUndefined()
+        expect(result.current.pending).toBeUndefined()
+        expect(result.current.place?.machine).toBe('m1')
+      })
+
+      it('does not wait for a computer that turned starting off before it dropped', () => {
+        const left = renderSaved([laptop, workspace], true)
+        left.rerender({
+          machines: [machine({ remoteStart: false }), workspace],
+          attached: true,
+        })
+        const { result, rerender } = reopen(left.result.current.place, [
+          bare('reconnecting'),
+          workspace,
+        ])
+        expect(result.current.machine).toBeUndefined()
+        expect(result.current.pending).toBeUndefined()
+        rerender({ machines: [laptop, workspace] })
+        expect(result.current.machine).toBe(laptop)
+        expect(result.current.place?.closed).toBe(false)
+      })
+    })
+
+    it('keeps waiting for a computer an image was attached for, though it leaves the listing before it ever answers', () => {
+      const { result, rerender } = renderSaved(
+        [bare('reconnecting'), workspace],
+        true
+      )
+      expect(result.current.pending?.id).toBe('m1')
+      rerender({ machines: [workspace], attached: true })
+      expect(result.current.machine).toBeUndefined()
+      expect(result.current.pending).toMatchObject({
+        id: 'm1',
+        name: 'mac-studio',
+        status: 'unreachable',
+      })
+      rerender({ machines: [laptop, workspace], attached: true })
+      expect(result.current.machine).toBe(laptop)
+    })
+
+    it('waits for the workspace picked last time once it starts, though it read as down at first', () => {
+      const asleep = (status: Machine['status']) => ({
+        ...workspace,
+        status,
+        remoteStart: false,
+      })
+      const { result, rerender } = renderHook(
+        ({ machines }: { machines: Machine[] }) =>
+          useStartLocation(machines, sessions, {
+            saved: 'workspace',
+            remember: () => {},
+          }),
+        { initialProps: { machines: [laptop, asleep('unreachable')] } }
+      )
+      expect(result.current.machine).toBe(laptop)
+      rerender({ machines: [laptop, asleep('starting')] })
+      expect(result.current.machine).toBeUndefined()
+      expect(result.current.holdsFor).toBe('workspace')
+    })
+
+    it('moves to the machine picked last time once it answers, unless an image or a folder keeps it', () => {
+      const back = { machines: [laptop, workspace] }
+      const untouched = renderSaved([bare('unreachable'), workspace])
+      expect(untouched.result.current.machine).toBe(workspace)
+      untouched.rerender({ ...back, attached: false })
+      expect(untouched.result.current.machine).toBe(laptop)
+
+      const image = renderSaved([], true)
+      image.rerender({
+        machines: [bare('unreachable'), workspace],
+        attached: true,
+      })
+      image.rerender({ ...back, attached: true })
+      expect(image.result.current.machine).toBe(workspace)
+
+      const folder = renderSaved([bare('unreachable'), workspace])
+      act(() => folder.result.current.addDirectory('/shared'))
+      folder.rerender({ ...back, attached: false })
+      expect(folder.result.current.machine).toBe(workspace)
+      expect(folder.result.current.addDirs).toEqual(['/shared'])
+    })
   })
 
   it('starts elsewhere once the computer picked is not back from reconnecting', () => {
@@ -502,22 +734,18 @@ describe('useStartLocation', () => {
       expect(result.current.addDirs).toEqual([])
     })
 
-    it('drops its directories where its machine no longer answers', () => {
-      const { result } = renderDraft([m1, { ...box, status: 'unreachable' }])
-      expect(result.current.machine?.id).toBe('m1')
-      expect(result.current.directory).toBe('/home/carol/core')
-      expect(result.current.addDirs).toEqual([])
+    it('waits with its directories where its machine no longer answers', () => {
+      const { result, rerender } = renderDraft([
+        m1,
+        { ...box, status: 'unreachable' },
+      ])
+      expect(result.current.machine).toBeUndefined()
+      expect(result.current.pending?.id).toBe('m2')
+      rerender({ machines: [m1, box] })
+      expect(result.current.machine?.id).toBe('m2')
+      expect(result.current.directory).toBe('/srv/other')
+      expect(result.current.addDirs).toEqual(['/shared'])
     })
-  })
-
-  it('drops the directory when the machine changes without a pick', () => {
-    const { result, rerender } = renderLocation([m1, m2])
-    act(() => result.current.pickMachine('m2'))
-    act(() => result.current.typeDirectory('/srv/other'))
-    rerender({ machines: [m1, { ...m2, status: 'unreachable' }] })
-    expect(result.current.machine?.id).toBe('m1')
-    expect(result.current.directory).toBe('/home/carol/core')
-    expect(ids(result.current.down)).toEqual(['m2'])
   })
 })
 
@@ -1195,7 +1423,12 @@ describe('useStartSession', () => {
     const first = { kind: 'user', text: 'run the tests' }
     await act(async () =>
       held.release({
-        body: { ...session({ id: 'new-id' }), history: [first], turnId: 't1' },
+        body: {
+          ...session({ id: 'new-id' }),
+          history: [first],
+          turnId: 't1',
+          addDirs: [{ path: '/private/shared' }],
+        },
       })
     )
     expect(await started).toBe(true)
@@ -1206,6 +1439,7 @@ describe('useStartSession', () => {
       {
         turnId: 't1',
         text: 'run the tests',
+        addDirs: ['/private/shared'],
         start: {
           prompt: 'run the tests',
           machine: 'm1',

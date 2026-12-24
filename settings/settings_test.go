@@ -359,6 +359,7 @@ func TestSaveCodeSettersRoundTrip(t *testing.T) {
 	noSaveErr(t, SaveCodeDisableSubagents(true))
 	noSaveErr(t, SaveCodeSubagentModel("me:openai/gpt-5.2"))
 	noSaveErr(t, SaveCodeSubagentConcurrency(4))
+	noSaveErr(t, SaveCodeSubagentDailyLimit(500))
 	noSaveErr(t, SaveCodeSubagentDepth(3))
 	noSaveErr(t, SaveCodeSessionRetentionDays(7))
 	noSaveErr(t, SaveCodeAutoCompactWindow(200_000))
@@ -374,7 +375,7 @@ func TestSaveCodeSettersRoundTrip(t *testing.T) {
 	if !got.SubagentsDisabled() || got.MouseClicksEnabled() || !got.ReduceMotionEnabled() || got.RecapEnabled() {
 		t.Errorf("toggles not persisted: %+v", got)
 	}
-	if got.SubagentModel != "me:openai/gpt-5.2" || got.SubagentConcurrency != 4 || got.SubagentDepth != 3 || got.SessionRetentionDays != 7 {
+	if got.SubagentModel != "me:openai/gpt-5.2" || got.SubagentConcurrency != 4 || got.SubagentDailyLimit != 500 || got.SubagentDepth != 3 || got.SessionRetentionDays != 7 {
 		t.Errorf("subagent/retention settings not persisted: %+v", got)
 	}
 	if got.AutoCompactWindow != 200_000 {

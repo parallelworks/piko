@@ -164,6 +164,7 @@
     "heldCard": "Your message is sent as soon as your workspace is up.",
     "waitingFor": "Waiting for {machine}…",
     "heldCardMachine": "Your message is sent as soon as {machine} is back.",
+    "awayCard": "{machine} isn’t answering. Your message, folders and images stay here until it’s back, or choose another machine.",
     "progressCreating": "Starting a session on {machine}",
     "progressSaving": "Uploading {count, plural, one {the image} other {# images}}",
     "progressSavingOf": "Uploading {count, plural, one {the image} other {# images}}: {sent} of {total}",
@@ -697,6 +698,7 @@
     "account": "{provider} · {name}",
     "chip": "{account}: {usage}",
     "providers": "Your AI providers",
+    "sharedProviders": "Your organization's AI providers",
     "onHost": "{provider} on {host}",
     "limits": "Usage limits"
   },

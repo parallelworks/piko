@@ -1,4 +1,4 @@
-import { sanitizeLabel } from '@parallelworks/ui/ai/headless'
+import { isOrgModel, sanitizeLabel } from '@parallelworks/ui/ai/headless'
 import { DateTime } from 'luxon'
 import { useFormatter } from 'use-intl'
 import type { Schemas } from './apiClient'
@@ -40,10 +40,12 @@ const PRODUCTS: Readonly<Record<string, string>> = {
 export const CLAUDE_CODE = 'Claude Code'
 export const ANTIGRAVITY = 'Antigravity'
 
-/** A connection of the reader's own whose provider reports usage, such as a
- *  Codex or GitHub Copilot subscription. */
+/** A connection of the reader's own, or one their organization shares, whose
+ *  provider reports usage, such as a Codex or GitHub Copilot subscription. */
 export interface AiConnection {
-  owner: string
+  /** The reader's username; null for one their organization shares, whose
+   *  models bill an allocation. */
+  owner: string | null
   /** The connection's name in the platform's routes. */
   name: string
   /** The platform's provider type, such as `codex`. */
@@ -70,8 +72,10 @@ function connectionTitle(kind: string, displayName: string): string {
 
 const modelSuffix = (id: string) => id.slice(id.indexOf('/') + 1)
 
-/** The reader's own connections that report usage. Each picks the session's
- *  model when it runs on that connection, else a model of the same name, so a switch keeps the model where it can, else the first offered. */
+/** The connections that report usage: the reader's own, then those their
+ *  organization shares. Each picks the session's model when it runs on that
+ *  connection, else a model of the same name, so a switch keeps the model
+ *  where it can, else the first offered. */
 export function aiConnections(
   models: readonly ConnectionModel[],
   reader: string,
@@ -81,16 +85,19 @@ export function aiConnections(
   const connections = new Map<string, AiConnection>()
   for (const m of models) {
     const { provider_name: name, provider_type: kind = '' } = m
+    const shared = !m.provider_owner && isOrgModel(m.id)
     if (
       !reader ||
       !name ||
       !m.id ||
-      m.provider_owner !== reader ||
+      !(shared || m.provider_owner === reader) ||
       !m.supports_usage
     ) {
       continue
     }
-    const previous = connections.get(name)
+    // The reader and their organization can each have one by the same name.
+    const key = `${shared ? 'org' : 'own'}:${name}`
+    const previous = connections.get(key)
     const keeps =
       !!current &&
       (m.id === current || modelSuffix(m.id) === modelSuffix(current))
@@ -98,8 +105,8 @@ export function aiConnections(
       continue
     }
     const displayName = m.provider || name
-    connections.set(name, {
-      owner: reader,
+    connections.set(key, {
+      owner: shared ? null : reader,
       name,
       kind,
       displayName,
@@ -111,7 +118,11 @@ export function aiConnections(
       issue: providerIssueOf(issues, m)?.status,
     })
   }
-  return [...connections.values()]
+  const all = [...connections.values()]
+  return [
+    ...all.filter(c => c.owner !== null),
+    ...all.filter(c => c.owner === null),
+  ]
 }
 
 /** One of an account's usage limits, as a row or the composer's chip shows it. */
@@ -353,7 +364,7 @@ export function useAiConnectionLimits(
   const format = useFormatter()
   const reset = useUsageReset()
   const { data, error, isLoading } = api.useAiConnectionUsage(
-    connection?.owner ?? '',
+    connection ? connection.owner : '',
     connection?.name ?? '',
     !!connection && !connection.issue,
     organization

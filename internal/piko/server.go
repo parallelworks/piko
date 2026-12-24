@@ -237,6 +237,8 @@ type unloadedSession struct {
 	// idle eviction), so re-adoption runs SessionStart again instead of
 	// suppressing it as an idle gap.
 	sessionEnded bool
+	// startHooksHeld is a session nothing ran in yet, whose start hooks still wait for its first turn.
+	startHooksHeld bool
 	// at orders the record against the header: a header another process wrote
 	// after this unload is fresher than the memory of what ran here before it.
 	at time.Time
@@ -1077,6 +1079,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		MaxSubagentDepth:       cfgSettings.SubagentDepth,
 		DisableTask:            cfgSettings.SubagentsDisabled(),
 		MaxConcurrentSubagents: cfgSettings.SubagentConcurrency,
+		SubagentDailyLimit:     cfgSettings.SubagentDailyLimit,
 		SubagentMaxTurns:       cfgSettings.SubagentMaxTurns,
 		SubagentTimeoutMinutes: cfgSettings.SubagentTimeoutMinutes,
 		LogCtx:                 s.ctx,
@@ -1312,8 +1315,11 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	// Re-adopting a session this daemon unloaded is not a new session: firing
 	// SessionStart again would run the user's hooks once per idle gap, against a
 	// SessionEnd eviction deliberately suppressed. An unload whose SessionEnd
-	// did fire (a panic drop) starts over, pairing the hooks up again.
-	if !unloaded || prev.sessionEnded {
+	// did fire (a panic drop) starts over, pairing the hooks up again. One still
+	// waiting for its first turn goes on waiting.
+	if (req.HoldStartHooks && !resume) || prev.startHooksHeld {
+		agent.startHooksHeld.Store(true)
+	} else if !unloaded || prev.sessionEnded {
 		startFired = true
 		for _, n := range startHooks(s.ctx, agent, resumeSession, false) {
 			agent.announceOnLoad("notice", "hook: "+n)
@@ -2769,6 +2775,7 @@ func (ls *liveSession) stateSnapshot() serverapi.SessionState {
 		PendingSubagentWork:  agent.PendingSubagentWork(),
 		SubagentsDisabled:    agent.SubagentsDisabled(),
 		SubagentConcurrency:  agent.SubagentConcurrency(),
+		SubagentDailyLimit:   agent.SubagentDailyLimit(),
 		SubagentDepth:        agent.SubagentDepthLimit(),
 		SubagentModel:        agent.SubagentModel(),
 		SessionRetentionDays: agent.SessionRetentionDays(),
@@ -3888,12 +3895,13 @@ func (ls *liveSession) claimClose() bool {
 // /effort, and /allocation can all move these after it starts.
 func (ls *liveSession) unloadRecord() unloadedSession {
 	record := unloadedSession{
-		mode:          ls.agent.engine.Mode(),
-		effort:        ls.agent.Effort(),
-		allocation:    ls.agent.Allocation(),
-		remoteControl: ls.agent.RemoteControl(),
-		terminalEnv:   ls.agent.terminalEnv.get(),
-		addDirs:       ls.agent.AddedDirs(),
+		mode:           ls.agent.engine.Mode(),
+		effort:         ls.agent.Effort(),
+		allocation:     ls.agent.Allocation(),
+		remoteControl:  ls.agent.RemoteControl(),
+		terminalEnv:    ls.agent.terminalEnv.get(),
+		addDirs:        ls.agent.AddedDirs(),
+		startHooksHeld: ls.agent.startHooksHeld.Load(),
 	}
 	if ls.schedules != nil {
 		_, record.selfWake = ls.schedules.list()

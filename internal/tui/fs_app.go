@@ -1583,7 +1583,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return model, cmd
 		}
 		root := m.sessions[0].agent
-		info, err := root.NewSession(cmp.Or(msg.sel.Workspace, m.workspace))
+		info, err := root.NewBlankSession(cmp.Or(msg.sel.Workspace, m.workspace))
 		if err != nil {
 			m.addNotice("Could not "+msg.action+" task: "+err.Error(), errorStyle)
 			m.rebuild()

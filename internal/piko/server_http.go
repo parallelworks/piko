@@ -369,6 +369,7 @@ func (s *appServer) daemonStatus() serverapi.Status {
 		ForkMidTurn:             true,
 		BranchMessages:          true,
 		SendIds:                 true,
+		HoldStartHooks:          true,
 		SessionGroups:           true,
 		Directories:             true,
 		SubagentDismiss:         true,

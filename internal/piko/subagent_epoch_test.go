@@ -34,7 +34,7 @@ func TestCanceledSubagentCannotReserveASlot(t *testing.T) {
 			cancel()
 			_, err := root.runSubagentBlocking(ctx, SubagentRequest{ID: "task-cancelled", Prompt: "must not start"})
 			require.ErrorIs(t, err, context.Canceled)
-			require.Zero(t, root.subagentsSpawned)
+			require.Zero(t, countedSubagents(root))
 			require.Empty(t, root.Subagents())
 		})
 	}
@@ -106,10 +106,7 @@ func TestQueuedSubagentCannotSpendClearedConversationBudget(t *testing.T) {
 				}
 			})
 			require.ErrorContains(t, runErr, "session was cleared")
-			root.subagentsMu.Lock()
-			spawned := root.subagentsSpawned
-			root.subagentsMu.Unlock()
-			require.Zero(t, spawned, "an old queued spawn consumed the cleared conversation's budget")
+			require.Zero(t, countedSubagents(root), "an old queued spawn consumed the cleared conversation's budget")
 			require.Empty(t, root.Subagents())
 		})
 	}

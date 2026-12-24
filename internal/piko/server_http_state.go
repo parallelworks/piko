@@ -561,6 +561,9 @@ func (ls *liveSession) applySettings(ctx context.Context, p serverapi.SessionSet
 	if p.SubagentConcurrency != nil {
 		agent.SetSubagentConcurrency(*p.SubagentConcurrency)
 	}
+	if p.SubagentDailyLimit != nil {
+		agent.SetSubagentDailyLimit(*p.SubagentDailyLimit)
+	}
 	if p.SubagentDepth != nil {
 		agent.SetSubagentDepthLimit(*p.SubagentDepth)
 	}

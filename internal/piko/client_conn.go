@@ -260,6 +260,13 @@ func (c *daemonConn) createSession(ctx context.Context, req serverapi.CreateSess
 			return nil, errors.New("restart the piko daemon before starting an Antigravity session")
 		}
 	}
+	if req.HoldStartHooks {
+		status, err := c.status(ctx)
+		if err != nil {
+			return nil, err
+		}
+		req.HoldStartHooks = status.HoldStartHooks
+	}
 
 	var out serverapi.SessionDetail
 	if req.TerminalEnv == nil {

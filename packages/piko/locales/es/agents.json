@@ -164,6 +164,7 @@
     "heldCard": "Tu mensaje se envía en cuanto tu espacio de trabajo esté listo.",
     "waitingFor": "Esperando a {machine}…",
     "heldCardMachine": "Tu mensaje se envía en cuanto {machine} vuelva.",
+    "awayCard": "{machine} no responde. Tu mensaje, tus carpetas y tus imágenes se quedan aquí hasta que vuelva. También puedes elegir otra máquina.",
     "progressCreating": "Iniciando una sesión en {machine}",
     "progressSaving": "Subiendo {count, plural, one {la imagen} other {# imágenes}}",
     "progressSavingOf": "Subiendo {count, plural, one {la imagen} other {# imágenes}}: {sent} de {total}",
@@ -697,6 +698,7 @@
     "account": "{provider} · {name}",
     "chip": "{account}: {usage}",
     "providers": "Tus proveedores de IA",
+    "sharedProviders": "Proveedores de IA de tu organización",
     "onHost": "{provider} en {host}",
     "limits": "Límites de uso"
   },

@@ -748,11 +748,12 @@ describe('uploading ahead of the session', () => {
     const api = createPwCodeApi(fake.client, uploadFetch ? { uploadFetch } : {})
     const onError = vi.fn<(text: string) => void>()
     const hook = renderHook(
-      ({ to }: { to: string | undefined }) =>
+      ({ to, waits }: { to: string | undefined; waits?: boolean }) =>
         useComposerImages<TestImage>({
           api,
           messages: [],
           uploadAheadTo: to,
+          uploadAheadWaits: waits,
           onError,
           describeError,
           encode: defaultEncode,
@@ -760,7 +761,7 @@ describe('uploading ahead of the session', () => {
         }),
       {
         wrapper: intlWrapper(),
-        initialProps: { to } as { to: string | undefined },
+        initialProps: { to } as { to: string | undefined; waits?: boolean },
       }
     )
     const to_ = (path: string) => fake.calls.filter(c => c.path === path)
@@ -921,6 +922,39 @@ describe('uploading ahead of the session', () => {
     // A machine that takes nothing ahead sends the bytes at the send.
     hook.rerender({ to: undefined })
     await waitFor(() => expect(to(ahead('m2'))[0]?.signal.aborted).toBe(true))
+  })
+
+  it('keeps what is on a machine that goes away, and sends up only the rest once it is back', async () => {
+    let up = true
+    const sent = (name: string) =>
+      to(ahead('m1')).filter(
+        call => (call.body as { data: string }).data === btoa(name)
+      )
+    const { hook, to } = renderAhead(call =>
+      up || (call.body as { data?: string }).data === btoa('there.png')
+        ? keeps(call)
+        : { status: 502, body: { code: 'agents_unreachable' } }
+    )
+    act(() => hook.result.current.add([png('there.png')]))
+    await waitFor(() => expect(sent('there.png')).toHaveLength(1))
+    up = false
+    act(() => hook.result.current.add([png('cut-off.png')]))
+    await waitFor(() => expect(sent('cut-off.png')).toHaveLength(1))
+
+    hook.rerender({ to: 'm1', waits: true })
+    act(() => hook.result.current.add([png('added-while-away.png')]))
+    expect(hook.result.current.images).toHaveLength(3)
+    up = true
+    hook.rerender({ to: 'm1', waits: false })
+    await waitFor(() => expect(sent('cut-off.png')).toHaveLength(2))
+    await waitFor(() => expect(sent('added-while-away.png')).toHaveLength(1))
+    expect(to(ahead('m1'))).toHaveLength(4)
+
+    await act(() => hook.result.current.saveTo('m1', 's1'))
+    expect(sent('there.png')).toHaveLength(1)
+    expect(to(saving).map(c => c.body)).toEqual(
+      [1, 2, 3].map(seq => ({ seq, mime: 'image/png', staged: token }))
+    )
   })
 
   it('stops sending up an image taken out', async () => {

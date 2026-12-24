@@ -131,6 +131,32 @@ const listed = (
   supports_usage: usage,
 })
 
+const usageOf = (name: string) =>
+  `/api/organizations/lab/ai-providers/${name}/usage`
+
+/** A connection the organization shares, which the platform lists without an owner. */
+const orgListed = (connection: string, type: string, model: string) => {
+  const { provider_owner: _owner, ...shared } = listed(
+    'org',
+    connection,
+    type,
+    model
+  )
+  return shared
+}
+
+const glm: AiConnection = {
+  owner: null,
+  name: 'glm',
+  kind: 'zai',
+  displayName: 'glm',
+  title: 'Z.ai Coding Plan · glm',
+  model: 'org:glm/glm-5.4',
+  modelName: 'glm-5.4',
+  selected: false,
+  issue: undefined,
+}
+
 const models = [
   listed('org', 'openai', 'openai', 'gpt-5'),
   listed('alice', 'home', 'codex', 'gpt-5'),
@@ -192,6 +218,31 @@ describe('aiConnections', () => {
     expect(aiConnections(models, '', 'org:openai/gpt-5')).toEqual([])
   })
 
+  it("offers the organization's connections that report usage after the reader's own, even one of the same name", () => {
+    const offered = aiConnections(
+      [
+        orgListed('glm', 'zai', 'glm-5.4'),
+        orgListed('home', 'codex', 'gpt-5'),
+        { ...orgListed('metered', 'openai', 'gpt-5'), supports_usage: false },
+        listed('alice', 'home', 'codex', 'gpt-5'),
+        listed('bob', 'shared', 'codex', 'gpt-5'),
+      ],
+      'alice',
+      'org:glm/glm-5.4',
+      [{ provider_name: 'home', status: 'unauthorized' }]
+    )
+    expect(offered).toEqual([
+      codex,
+      { ...glm, selected: true },
+      {
+        ...codex,
+        owner: null,
+        model: 'org:home/gpt-5',
+        issue: 'unauthorized',
+      },
+    ])
+  })
+
   it('offers any provider that reports usage, naming the product only where the connection does not', () => {
     const titles = aiConnections(
       [
@@ -213,6 +264,26 @@ describe('aiConnections', () => {
 })
 
 describe('useAiConnectionLimits', () => {
+  it("reads a connection the organization shares from the organization's own route", async () => {
+    const fake = fakeApi(call => {
+      if (call.path !== usageOf('glm')) {
+        throw new Error(`unexpected ${call.method} ${call.path}`)
+      }
+      return { body: codexUsage }
+    })
+    const api = createPwCodeApi(fake.client)
+    const { result } = renderHook(
+      () => ({
+        usage: useAiConnectionLimits(api, glm, 'lab'),
+        refresh: api.useRefreshAiConnectionUsage(),
+      }),
+      { wrapper: wrapperIn() }
+    )
+    await waitFor(() => expect(result.current.usage.limits).toHaveLength(2))
+    await act(() => result.current.refresh())
+    expect(fake.calls).toHaveLength(2)
+  })
+
   it("words a Codex connection's limits, and finds the one nearest running out", async () => {
     const { api } = platform()
     const { result } = renderHook(
@@ -726,6 +797,26 @@ describe('useAiAccountsPanel', () => {
       { path: settingsPath('sess-3'), body },
     ])
     expect(panel.onMoveError).not.toHaveBeenCalled()
+  })
+
+  it('leaves the other sessions on their subscription when the connection bills an allocation, and says so', async () => {
+    const panel = await atWorkLimit(
+      [sessionId, 'sess-2', 'sess-3'],
+      undefined,
+      {
+        connections: [glm],
+      }
+    )
+    act(() => panel.result.current.choose(panel.result.current.choices[0]!))
+    expect(panel.switchAccount).toHaveBeenCalledExactlyOnceWith(glm.model)
+    await waitFor(() =>
+      expect(panel.onMovedOthers).toHaveBeenCalledExactlyOnceWith(
+        'No other session moved to glm',
+        0,
+        'glm'
+      )
+    )
+    expect(panel.patches()).toEqual([])
   })
 
   it('leaves the other sessions where they are once the reader unticks them, or while the account cannot change', async () => {

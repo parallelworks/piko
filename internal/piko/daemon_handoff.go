@@ -592,22 +592,25 @@ type handedOverSession struct {
 	// TaskWaits are the waits background tasks ended to move, which the successor resumes in their subagents.
 	TaskWaits   []handedOffTaskWait `json:"taskWaits,omitempty"`
 	TaskHandoff string              `json:"taskHandoff,omitempty"`
+	// StartHooksHeld is a session nothing ran in yet, whose first turn fires its start hooks on the successor.
+	StartHooksHeld bool `json:"startHooksHeld,omitempty"`
 	// Sends are the sends this daemon answered, which the successor answers alike.
 	Sends []handedOverSend `json:"sends,omitempty"`
 }
 
 func handedOver(record unloadedSession) handedOverSession {
 	return handedOverSession{
-		Mode:          record.mode.String(),
-		Effort:        record.effort,
-		Allocation:    record.allocation,
-		RemoteControl: record.remoteControl,
-		TerminalEnv:   record.terminalEnv,
-		SelfWake:      record.selfWake,
-		AddDirs:       record.addDirs,
-		LimitWait:     record.limitWait,
-		TaskWaits:     record.taskWaits,
-		TaskHandoff:   record.taskHandoff,
+		Mode:           record.mode.String(),
+		Effort:         record.effort,
+		Allocation:     record.allocation,
+		RemoteControl:  record.remoteControl,
+		TerminalEnv:    record.terminalEnv,
+		SelfWake:       record.selfWake,
+		AddDirs:        record.addDirs,
+		LimitWait:      record.limitWait,
+		TaskWaits:      record.taskWaits,
+		TaskHandoff:    record.taskHandoff,
+		StartHooksHeld: record.startHooksHeld,
 	}
 }
 
@@ -672,16 +675,17 @@ func (s *appServer) handleHandoffRecord(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	record := unloadedSession{
-		mode:          mode,
-		effort:        in.Effort,
-		allocation:    in.Allocation,
-		remoteControl: in.RemoteControl,
-		terminalEnv:   in.TerminalEnv,
-		selfWake:      in.SelfWake,
-		addDirs:       in.AddDirs,
-		limitWait:     in.LimitWait,
-		taskWaits:     in.TaskWaits,
-		taskHandoff:   in.TaskHandoff,
+		mode:           mode,
+		effort:         in.Effort,
+		allocation:     in.Allocation,
+		remoteControl:  in.RemoteControl,
+		terminalEnv:    in.TerminalEnv,
+		selfWake:       in.SelfWake,
+		addDirs:        in.AddDirs,
+		limitWait:      in.LimitWait,
+		taskWaits:      in.TaskWaits,
+		taskHandoff:    in.TaskHandoff,
+		startHooksHeld: in.StartHooksHeld,
 	}
 	if record.hasTaskHandoff() {
 		lease, ok := ReadSessionLease(id)

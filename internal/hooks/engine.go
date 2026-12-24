@@ -334,10 +334,11 @@ func (e *Engine) DispatchAsync(ev Event, in Input) {
 
 // DispatchAsyncOutcome is DispatchAsync with the merged outcome delivered to
 // fn on the background goroutine. Session identity is snapshotted at call time
-// so a session cycle can't race the payload.
-func (e *Engine) DispatchAsyncOutcome(ev Event, in Input, fn func(Outcome)) {
+// so a session cycle can't race the payload. It reports whether fn will be called:
+// with no hooks for the event, nothing is dispatched.
+func (e *Engine) DispatchAsyncOutcome(ev Event, in Input, fn func(Outcome)) bool {
 	if !e.HasHooks(ev) {
-		return
+		return false
 	}
 	spec, _ := Spec(ev)
 	deps := e.depsSnapshot()
@@ -359,6 +360,7 @@ func (e *Engine) DispatchAsyncOutcome(ev Event, in Input, fn func(Outcome)) {
 			fn(out)
 		}
 	})
+	return true
 }
 
 // Shutdown waits (bounded) for in-flight async hooks at CLI exit, then cancels

@@ -272,6 +272,8 @@ type SettingsService interface {
 	SetSubagentsDisabled(disabled bool)
 	SubagentConcurrency() int
 	SetSubagentConcurrency(n int)
+	SubagentDailyLimit() int
+	SetSubagentDailyLimit(n int)
 	SubagentDepthLimit() int
 	SetSubagentDepthLimit(n int)
 	// SessionRetentionDays is how long the startup sweep keeps saved sessions; zero or less keeps them forever.
@@ -342,6 +344,8 @@ type SessionService interface {
 	// ForkSavedSession copies a session and returns the copy's id.
 	ForkSavedSession(id string) (string, error)
 	NewSession(workspace string) (SessionInfo, error)
+	// NewBlankSession is NewSession for a window that only leaves the one it is in: its SessionStart hooks wait for its first turn.
+	NewBlankSession(workspace string) (SessionInfo, error)
 	// NewWorktreeSession starts a session in workspace that works in its
 	// repository's worktree name, reopened when it exists; "" makes a new one.
 	NewWorktreeSession(workspace, name string) (SessionInfo, error)

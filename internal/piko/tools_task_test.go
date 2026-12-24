@@ -293,13 +293,13 @@ func TestTaskToolDescriptionFallback(t *testing.T) {
 
 func TestReserveSubagentSlotCap(t *testing.T) {
 	a := &Agent{}
-	for i := range maxSubagentsPerSession {
+	for i := range defaultSubagentDailyLimit {
 		if err := a.reserveSubagentSlot(a.currentSubagentEpoch()); err != nil {
 			t.Fatalf("reserve %d failed early: %v", i, err)
 		}
 	}
 	if err := a.reserveSubagentSlot(a.currentSubagentEpoch()); err == nil {
-		t.Fatal("reserve past the session cap should fail")
+		t.Fatal("reserve past the daily limit should fail")
 	} else if !strings.Contains(err.Error(), "subagent limit") {
 		t.Errorf("cap error should be actionable, got %q", err)
 	}
@@ -492,7 +492,7 @@ func TestRunSubagentBackgroundReturnsImmediately(t *testing.T) {
 	a.uiSend = func(any) bool { return true }
 	// Exhaust the session budget so the detached goroutine exits at the cap
 	// check instead of running a real child against a nil client.
-	a.subagentsSpawned = maxSubagentsPerSession
+	useSubagentBudget(a, defaultSubagentDailyLimit)
 
 	out, _, err := a.runSubagent(t.Context(), SubagentRequest{ID: "task-1", Description: "bg", Prompt: "p", Background: true})
 	if err != nil {
@@ -506,7 +506,7 @@ func TestRunSubagentBackgroundReturnsImmediately(t *testing.T) {
 	// the work is not lost at process exit; prove it by hitting the session cap
 	// synchronously, which the detached path would have deferred to the queue.
 	a2 := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass})
-	a2.subagentsSpawned = maxSubagentsPerSession
+	useSubagentBudget(a2, defaultSubagentDailyLimit)
 	_, _, err = a2.runSubagent(t.Context(), SubagentRequest{ID: "task-2", Description: "bg", Prompt: "p", Background: true})
 	if err == nil || !strings.Contains(err.Error(), "subagent limit") {
 		t.Errorf("one-shot background spawn should run inline and surface the cap error, got %v", err)
@@ -687,11 +687,8 @@ func TestUnknownSubagentTypeDoesNotConsumeBudget(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "unknown subagent_type") {
 		t.Fatalf("err = %v, want unknown subagent_type", err)
 	}
-	a.subagentsMu.Lock()
-	spawned := a.subagentsSpawned
-	a.subagentsMu.Unlock()
-	if spawned != 0 {
-		t.Errorf("subagentsSpawned = %d after a rejected type; budget must not erode", spawned)
+	if got := countedSubagents(a); got != 0 {
+		t.Errorf("%d subagents counted after a rejected type; budget must not erode", got)
 	}
 }
 

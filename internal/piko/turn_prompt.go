@@ -43,6 +43,10 @@ func (a *Agent) rollbackTurnSkill(activation SessionSkillActivation) {
 }
 
 func (a *Agent) prepareTurnPrompt(ctx context.Context, userPrompt string, pastes []pasteRecord, images []ImageAttachment, emit turnEmitter) (preparedTurnPrompt, error) {
+	if err := a.awaitHeldStartHooks(ctx, emit); err != nil {
+		a.discardUnpreparedPrompt(userPrompt)
+		return preparedTurnPrompt{}, err
+	}
 	beforeHooks := userPrompt
 	pending, hasPending := activationRecordForEnvelope(a.skillRuntime.ActiveRecords(), userPrompt)
 	retained := false

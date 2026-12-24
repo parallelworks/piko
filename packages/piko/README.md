@@ -176,7 +176,8 @@ showing a toast, wording an error. Types are exported beside each.
   With `startAgain` (a `PwCodeStartAgain`), stopping a new session before the
   model reads its first message shows the start screen again instead: when
   this window started the session and asked for the stop, nothing else shows
-  in it, and `drafting` says its composer holds nothing. `handedBack` then
+  in it, its permission mode and folders are those it was started with, and
+  `drafting` says its composer holds nothing. `handedBack` then
   stays 0. The session is deleted once a fresh read of it shows the machine
   has nothing in it either, such as a message another window sent. It stays
   listed otherwise, and on a machine whose pw does not list the messages
@@ -348,7 +349,8 @@ showing a toast, wording an error. Types are exported beside each.
   the machine, `machineChip`, whose `dot` has the `success` tone once one is
   chosen, and which says the machines are still being found while
   `finding`, and which machine a start waits for while `pending`, with
-  `heldCard` saying where a prompt held for it goes), the permission mode it
+  `heldCard` saying where a prompt held for it goes, and `startAwayNotice`
+  why none can be sent while it is down), the permission mode it
   starts in and the machine's bounds on its picker (`useStartPermissionMode`,
   a `PwCodeStartPermission`, `startingMode`), its model, allocation and
   Claude Code account (`useStartModel`), the group it starts in, of the
@@ -361,6 +363,15 @@ showing a toast, wording an error. Types are exported beside each.
   (`PwCodeStartControls`) says which controls are locked while it starts or
   until a machine is chosen, and whether the model picker reads the
   machine's Claude models ahead (`canStart`).
+- A start whose machine goes away stays on it rather than move to another.
+  Until that machine answers, `useStartLocation` gives it as `pending` with no
+  `machine`, and as `shown` the way it last answered: draw the start's folders,
+  model and mode from `shown`, and start only on `machine`. Pass `holdsFor` to
+  `useStartSession` as `pending`, call `useStartStays` with whether an image is
+  attached, and give `useComposerImages` `uploadAheadWaits` while `pending` is
+  set, so images already on the machine stay there and only the rest go up once
+  it is back. A host that keeps a start while its screen is closed keeps
+  `place` (`PwCodeStartPlace`) and hands it back as the hook's last argument.
 - Opening on an earlier start, once `usePwCodeComposer`'s `startAgain` shows
   the start screen again: the API's `useStartDraft` returns what the session
   was started with (`PwCodeStartDraft`), for as long as the screen is open.

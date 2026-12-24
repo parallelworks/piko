@@ -290,6 +290,63 @@
         ]
       }
     },
+    "/api/organizations/{organization}/ai-providers/{name}/usage": {
+      "get": {
+        "description": "> This is a system-level route, so the response will be independent of the currently authenticated user.\n\nGet plan usage limits reported by an organization-level AI provider.",
+        "operationId": "get-org-ai-provider-usage",
+        "parameters": [
+          {
+            "description": "The name of the organization.",
+            "in": "path",
+            "name": "organization",
+            "required": true,
+            "schema": {
+              "description": "The name of the organization.",
+              "examples": [
+                "parallelworks"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "AI provider name",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "AI provider name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIProviderUsage"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get org AI provider usage",
+        "tags": [
+          "AI Providers"
+        ]
+      }
+    },
     "/api/organizations/{organization}/users/{user}/ai-providers/{name}/usage": {
       "get": {
         "description": "> This is a user-centric route, so the response will always be in the context of the currently authenticated user.\n\nReturns current usage information reported by an AI provider.",
@@ -11821,6 +11878,10 @@
             "type": "integer"
           },
           "subagentConcurrency": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "subagentDailyLimit": {
             "format": "int64",
             "type": "integer"
           },

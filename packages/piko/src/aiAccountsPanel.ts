@@ -1,6 +1,7 @@
 import type { BoundSetting } from '@parallelworks/ui/ai/headless'
 import { useEffect, useRef, useState } from 'react'
 import { type AiConnection, ANTIGRAVITY, CLAUDE_CODE } from './aiAccounts'
+import { billsAllocation } from './allocations'
 import type { AntigravityAccount } from './antigravityApi'
 import {
   type ClaudeAccount,
@@ -53,7 +54,7 @@ export interface PwCodeAiAccountsPanel {
   /** The Claude Code accounts' own steps: signing in, adding and removing. */
   accounts: ClaudeAccountPanelState
   antigravity: ClaudeAccountPanelState<AntigravityAccount>
-  /** The accounts the list offers: the reader's connections, then the machine's Claude Code accounts and its Antigravity ones. */
+  /** The accounts the list offers: the reader's connections, those their organization shares, then the machine's Claude Code accounts and its Antigravity ones. */
   choices: PwCodeAiAccountChoice[]
   /** The CLIs whose accounts are listed, in the list's order. */
   clis: PwCodeCliAccounts[]
@@ -199,8 +200,8 @@ function useCliAccounts<Account extends ClaudeAccount>(
   }
 }
 
-/** The panel of AI accounts: the reader's connections that report usage with
- *  the machine's Claude Code and Antigravity accounts, to compare their usage
+/** The panel of AI accounts: the connections that report usage with the
+ *  machine's Claude Code and Antigravity accounts, to compare their usage
  *  and switch. Picking a CLI's account from another provider also picks one of
  *  its models, read for that account. */
 export function useAiAccountsPanel(
@@ -344,7 +345,10 @@ export function useAiAccountsPanel(
     if (!selected) {
       switchAccount(next)
       remember(next, null)
-      claude.accounts.takeOthers(displayName, from => moveToModel(from, next))
+      // Sessions on a subscription don't start billing an allocation because this one does.
+      claude.accounts.takeOthers(displayName, from =>
+        billsAllocation(next) ? Promise.resolve([]) : moveToModel(from, next)
+      )
     }
     onClose()
   }
