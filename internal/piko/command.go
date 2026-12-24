@@ -289,7 +289,7 @@ const (
 
 // A repo-controlled rule could otherwise forge another list entry or display as a different rule.
 func promptLine(s string) string {
-	return truncateRunes(strings.Join(strings.Fields(sanitizeMetadataText(s)), " "), maxPromptedLineBytes)
+	return textutil.Ellipsize(strings.Join(strings.Fields(textutil.SanitizeMetadata(s)), " "), maxPromptedLineBytes)
 }
 
 // promptWorkspaceSettingsTrust asks once per content whether the workspace's
@@ -764,7 +764,7 @@ func skillPaletteDescription(skill Skill) string {
 	if desc == "" {
 		desc = "Custom skill"
 	}
-	desc = truncateRunes(desc, 72)
+	desc = textutil.Ellipsize(desc, 72)
 	if len(skill.AllowedTools) > 0 || declaresShellInjections(skill.Body) {
 		desc += " (runs shell)"
 	}
@@ -776,7 +776,7 @@ func commandPaletteDescription(cmd CustomCommand) string {
 	if !commandNeedsTrust(cmd) {
 		return cmd.Description
 	}
-	return truncateRunes(cmd.Description, 72) + " (runs shell)"
+	return textutil.Ellipsize(cmd.Description, 72) + " (runs shell)"
 }
 
 // runConfig carries the resolved startup configuration into the one-shot and

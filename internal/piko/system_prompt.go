@@ -17,6 +17,7 @@ import (
 	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/osinfo"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/owngit"
 )
 
@@ -166,7 +167,7 @@ func truncateForBudget(s string, max int) string {
 	if max <= len("…") {
 		return ""
 	}
-	return truncateRunes(s, max-len("…"))
+	return textutil.Ellipsize(s, max-len("…"))
 }
 
 const maxTotalInstructionSize = 32768

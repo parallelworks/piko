@@ -145,7 +145,7 @@ func (v grepView) files(hits []grep.Hit) string {
 // path is p from the workspace, or whole when it is outside.
 func (v grepView) path(p string) string {
 	for _, base := range []string{v.workspace, v.canonical} {
-		if pathWithin(base, p) {
+		if fspath.Within(base, p) {
 			rel, _ := filepath.Rel(base, p)
 			return rel
 		}

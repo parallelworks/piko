@@ -12,6 +12,7 @@ import (
 
 	"github.com/parallelworks/foundation/xdg"
 	"github.com/parallelworks/piko/internal/skillmeta"
+	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/problems"
 )
 
@@ -170,12 +171,12 @@ func parseCommandFile(name, content, path string) CustomCommand {
 			switch key {
 			case "description":
 				if val != "" {
-					cmd.Description = sanitizeMetadataText(val)
+					cmd.Description = textutil.SanitizeMetadata(val)
 				}
 			case "argument-hint":
-				cmd.ArgumentHint = sanitizeMetadataText(val)
+				cmd.ArgumentHint = textutil.SanitizeMetadata(val)
 			case "allowed-tools":
-				cmd.AllowedTools = sanitizeMetadataList(lenientListValue(val, lines[i+1:]))
+				cmd.AllowedTools = textutil.SanitizeMetadataList(lenientListValue(val, lines[i+1:]))
 			}
 		}
 	}
@@ -194,8 +195,8 @@ func parseCommandFile(name, content, path string) CustomCommand {
 // display — the body is untrusted and this line reaches the palette.
 func firstBodyLine(body string) string {
 	for line := range strings.SplitSeq(body, "\n") {
-		if line = strings.TrimSpace(sanitizeMetadataText(line)); line != "" {
-			return truncateRunes(line, 100)
+		if line = strings.TrimSpace(textutil.SanitizeMetadata(line)); line != "" {
+			return textutil.Ellipsize(line, 100)
 		}
 	}
 	return ""

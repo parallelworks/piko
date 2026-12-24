@@ -33,6 +33,7 @@ import (
 	"github.com/parallelworks/piko/internal/mcpclient"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/sleep"
+	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -7205,7 +7206,7 @@ func listPathCompletions(query, workspace string) []string {
 
 	realDir := "/"
 	if trimmed := strings.TrimSuffix(dirPrefix, "/"); trimmed != "" {
-		realDir = resolveWorkspacePath(workspace, trimmed)
+		realDir = fspath.ExpandFrom(workspace, trimmed)
 	}
 	entries, err := os.ReadDir(realDir)
 	if err != nil {
@@ -7376,7 +7377,7 @@ func (a *Agent) resolveFileRefs(prompt string) (string, []ImageAttachment) {
 			continue
 		}
 
-		full := resolveWorkspacePath(cwd, ref)
+		full := fspath.ExpandFrom(cwd, ref)
 		if rel, err := filepath.Rel(cwd, full); err != nil || strings.HasPrefix(rel, "..") {
 			continue // outside the workspace
 		}
@@ -7435,7 +7436,7 @@ func (a *Agent) resolveTurnFileRefs(prompt, typed string, activation SessionSkil
 
 // loadImageRef reads an @path image reference and fits it to the model's budget.
 func (a *Agent) loadImageRef(ref string) (ImageAttachment, bool) {
-	img, ok := readFittedImage(resolveWorkspacePath(a.cwd(), ref))
+	img, ok := readFittedImage(fspath.ExpandFrom(a.cwd(), ref))
 	if !ok {
 		return ImageAttachment{}, false
 	}
@@ -7495,32 +7496,6 @@ func multimodalContent(text string, images []ImageAttachment, injected ...string
 		parts = append(parts, imagePart(img.Mime, img.Data))
 	}
 	return parts
-}
-
-// expandTilde resolves a leading ~ or ~/ to the user's home directory so an
-// image ref like @~/Downloads/shot.png works.
-func expandTilde(p string) string {
-	if p != "~" && !strings.HasPrefix(p, "~/") {
-		return p
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return p
-	}
-	if p == "~" {
-		return home
-	}
-	return filepath.Join(home, p[2:])
-}
-
-// resolveWorkspacePath expands a leading ~ and resolves a still-relative path
-// against the workspace root.
-func resolveWorkspacePath(workspace, p string) string {
-	p = expandTilde(p)
-	if !filepath.IsAbs(p) {
-		p = filepath.Join(workspace, p)
-	}
-	return p
 }
 
 // ResolveScheduledPrompt invokes only skills the model itself may invoke.
@@ -7788,7 +7763,7 @@ func (a *Agent) HandleSlashCommand(ctx context.Context, name, args string) (stri
 		if diagnostic, found := skillDiagnosticForName(diagnostics, name); found {
 			return fmt.Sprintf(
 				"Skill /%s is unavailable: %s (%s). Fix the definition, then run /skills reload.",
-				name, sanitizeMetadataText(diagnostic.Reason), sanitizeMetadataText(diagnostic.Path),
+				name, textutil.SanitizeMetadata(diagnostic.Reason), textutil.SanitizeMetadata(diagnostic.Path),
 			), nil
 		}
 		return fmt.Sprintf("Unknown command: /%s. Type /help for available commands.", name), nil

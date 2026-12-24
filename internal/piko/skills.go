@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/builtinskills"
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/skillmeta"
@@ -196,7 +197,7 @@ func LoadSkillsWithDiagnostics(workspace string) (map[string]Skill, []SkillDiagn
 			}
 			if location.source == SkillSourceProject {
 				boundary := projectSkillBoundary(location.dir)
-				if !pathWithin(boundary, resolvedDir) {
+				if !fspath.Within(boundary, resolvedDir) {
 					addDiag(skillDir, fmt.Sprintf("project skill directory resolves outside its repository boundary: %s", resolvedDir))
 					continue
 				}
@@ -221,7 +222,7 @@ func LoadSkillsWithDiagnostics(workspace string) (map[string]Skill, []SkillDiagn
 				addDiag(skillDir, "resolve SKILL.md: "+err.Error())
 				continue
 			}
-			if location.source == SkillSourceProject && !pathWithin(resolvedDir, skillFile) {
+			if location.source == SkillSourceProject && !fspath.Within(resolvedDir, skillFile) {
 				addDiag(skillDir, fmt.Sprintf("project SKILL.md resolves outside its skill directory: %s", skillFile))
 				continue
 			}
@@ -380,7 +381,7 @@ func validateProjectSkillRoot(root string) error {
 		return fmt.Errorf("resolve project skill root: %w", err)
 	}
 	boundary := projectSkillBoundary(root)
-	if !pathWithin(boundary, resolved) {
+	if !fspath.Within(boundary, resolved) {
 		return fmt.Errorf("project skill root resolves outside its repository boundary: %s", resolved)
 	}
 	return nil
@@ -395,11 +396,6 @@ func projectSkillBoundary(root string) string {
 		boundary = abs
 	}
 	return filepath.Clean(boundary)
-}
-
-func pathWithin(root, path string) bool {
-	rel, err := filepath.Rel(root, path)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 func validSkillName(name string) bool {
@@ -468,13 +464,13 @@ func parseSkillFile(dirName, content, dir string) (Skill, string) {
 	}
 	// Frontmatter is untrusted terminal-facing text; strip control characters
 	// here so no display path downstream can forget to.
-	s.Description = sanitizeMetadataText(meta.Description)
-	s.DeclaredName = sanitizeMetadataText(meta.Name)
-	s.License = sanitizeMetadataText(meta.License)
-	s.Compatibility = sanitizeMetadataText(meta.Compatibility)
+	s.Description = textutil.SanitizeMetadata(meta.Description)
+	s.DeclaredName = textutil.SanitizeMetadata(meta.Name)
+	s.License = textutil.SanitizeMetadata(meta.License)
+	s.Compatibility = textutil.SanitizeMetadata(meta.Compatibility)
 	s.Metadata = sanitizeMetadataMap(meta.Metadata)
-	s.ArgumentHint = sanitizeMetadataText(meta.ArgumentHint)
-	s.AllowedTools = sanitizeMetadataList(meta.AllowedTools)
+	s.ArgumentHint = textutil.SanitizeMetadata(meta.ArgumentHint)
+	s.AllowedTools = textutil.SanitizeMetadataList(meta.AllowedTools)
 	s.Arguments = meta.Arguments
 	s.DisableModelInvocation = meta.DisableModelInvocation
 	if meta.UserInvocable != nil {
@@ -496,19 +492,12 @@ func sanitizeMetadataMap(metadata map[string]string) map[string]string {
 	}
 	clean := make(map[string]string, len(metadata))
 	for key, value := range metadata {
-		key = sanitizeMetadataText(key)
+		key = textutil.SanitizeMetadata(key)
 		if key != "" {
-			clean[key] = sanitizeMetadataText(value)
+			clean[key] = textutil.SanitizeMetadata(value)
 		}
 	}
 	return clean
-}
-
-func sanitizeMetadataList(items []string) []string {
-	for i, item := range items {
-		items[i] = sanitizeMetadataText(item)
-	}
-	return items
 }
 
 const maxActiveSkillPrompts = 32
@@ -1629,40 +1618,10 @@ func runShellInjection(ctx context.Context, workspace, command string, gate shel
 	return sb.report(strings.TrimRight(out, "\n"), unsandboxed)
 }
 
-// sanitizeMetadataText strips terminal control characters from skill/command
-// metadata before it can reach the terminal: C0/C1 controls and DEL are
-// dropped (whitespace controls become spaces), so a hostile description can't
-// emit ANSI/OSC escapes into the palette or /skills. Bidi and zero-width
-// format characters are dropped too — RLO could visually reorder the trust
-// labels the display carries.
-func sanitizeMetadataText(s string) string {
-	return strings.Map(func(r rune) rune {
-		switch {
-		case r == '\t' || r == '\n' || r == '\r':
-			return ' '
-		case r < 0x20 || r == 0x7f || (0x80 <= r && r <= 0x9f):
-			return -1
-		case (0x202a <= r && r <= 0x202e) || (0x2066 <= r && r <= 0x2069) ||
-			(0x200b <= r && r <= 0x200f) || r == 0xfeff:
-			return -1
-		}
-		return r
-	}, s)
-}
-
 const maxSkillDescriptionLen = skillmeta.MaxDescriptionLen
 
 // advertisedDescription collapses newlines and truncates for the system prompt
 // so a multi-line description can't break the Skills bullet list.
 func (s Skill) advertisedDescription() string {
-	return truncateRunes(strings.Join(strings.Fields(s.Description), " "), maxSkillDescriptionLen)
-}
-
-// truncateRunes caps s at max bytes without splitting a UTF-8 rune, appending
-// an ellipsis when it shortens.
-func truncateRunes(s string, max int) string {
-	if len(s) <= max {
-		return s
-	}
-	return textutil.TruncateBytes(s, max) + "…"
+	return textutil.Ellipsize(strings.Join(strings.Fields(s.Description), " "), maxSkillDescriptionLen)
 }

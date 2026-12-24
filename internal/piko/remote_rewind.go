@@ -49,7 +49,7 @@ func errRewindReadOnly() error {
 func (a *Agent) planRemoteRestore(ctx context.Context, states map[string]checkpointFile) (*remoteRestore, error) {
 	workspace := a.cwd()
 	if wt := a.worktree.Load(); wt != nil {
-		if !pathWithin(wt.Root, workspace) || lostWorktree(ctx, wt.SessionWorktree, a.workspace) != "" || !wt.Hook && gitRoot(ctx, workspace) != wt.Root {
+		if !fspath.Within(wt.Root, workspace) || lostWorktree(ctx, wt.SessionWorktree, a.workspace) != "" || !wt.Hook && gitRoot(ctx, workspace) != wt.Root {
 			return nil, errRewindReadOnly()
 		}
 	}

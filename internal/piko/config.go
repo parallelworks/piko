@@ -16,6 +16,7 @@ import (
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/orgsettings"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/settings"
 )
 
@@ -178,7 +179,7 @@ func LoadPermissionRules(workspace string) []permissions.Rule {
 				continue
 			}
 			// Cleaned like a skill's allowed-tools: /permissions prints rules back as a numbered list.
-			for _, raw := range sanitizeMetadataList(s.Rules(string(kind))) {
+			for _, raw := range textutil.SanitizeMetadataList(s.Rules(string(kind))) {
 				rules = append(rules, permissions.Rule{Raw: raw, Source: layer.rules, Kind: kind})
 			}
 		}
@@ -205,7 +206,7 @@ func loadSettingsDirectories(workspace string) []settingsDirectory {
 			continue
 		}
 		for _, entry := range s.Rules(settings.AdditionalDirectoriesKey) {
-			if dir, err := resolveDir("permissions.additionalDirectories entry", resolveWorkspacePath(workspace, entry)); err == nil {
+			if dir, err := resolveDir("permissions.additionalDirectories entry", fspath.ExpandFrom(workspace, entry)); err == nil {
 				out = append(out, settingsDirectory{dir: dir, source: layer.rules})
 			}
 		}
@@ -234,7 +235,7 @@ func sessionAddDirs(workspace string, requested, kept []string) ([]string, error
 		}
 	}
 	for _, entry := range requested {
-		dir, err := resolveDir("--add-dir", resolveWorkspacePath(workspace, entry))
+		dir, err := resolveDir("--add-dir", fspath.ExpandFrom(workspace, entry))
 		if err != nil {
 			return nil, err
 		}
@@ -436,7 +437,7 @@ func updateSavedRules(ctx context.Context, workspace string, source permissions.
 
 // The session holds the sanitized text, so a file rule with a stripped character must match too.
 func sameRule(rule string) func(string) bool {
-	return func(s string) bool { return s == rule || sanitizeMetadataText(s) == rule }
+	return func(s string) bool { return s == rule || textutil.SanitizeMetadata(s) == rule }
 }
 
 func removeRule(rule string) func([]string) []string {

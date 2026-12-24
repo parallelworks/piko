@@ -1,4 +1,4 @@
-// Package fspath resolves paths through their symbolic links and checks whether they lie under given directories.
+// Package fspath resolves paths through their symbolic links, expands a leading ~ and checks whether they lie under given directories.
 package fspath
 
 import (
@@ -203,4 +203,34 @@ func UnderRoot(path, root string) bool {
 		return false
 	}
 	return len(path) == len(root) || path[len(root)] == filepath.Separator
+}
+
+// Within reports whether path is root or inside it, comparing the two cleaned but without resolving links. It takes root first, as filepath.Rel does. UnderRoot takes path first, compares the two as given and folds case on every system; Within tells .Agents from .agents except on Windows, where filepath.Rel folds case too.
+func Within(root, path string) bool {
+	rel, err := filepath.Rel(root, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// ExpandTilde resolves a leading ~ or ~/ to the user's home directory so an image ref like @~/Downloads/shot.png works. Any other p, such as ~user, is returned as given, and so is every p when the home directory is unknown.
+func ExpandTilde(p string) string {
+	if p != "~" && !strings.HasPrefix(p, "~/") {
+		return p
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return p
+	}
+	if p == "~" {
+		return home
+	}
+	return filepath.Join(home, p[2:])
+}
+
+// ExpandFrom expands a leading ~ in p, as ExpandTilde does, and resolves a still-relative p against dir. Unlike Abs, it returns an absolute p uncleaned and doesn't read bash's /c/Users as a Windows drive.
+func ExpandFrom(dir, p string) string {
+	p = ExpandTilde(p)
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(dir, p)
+	}
+	return p
 }

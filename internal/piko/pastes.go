@@ -93,7 +93,7 @@ func (a *Agent) ownsSessionFile(path string) bool {
 	session := a.subagentRoot().pasteSession()
 	for _, cache := range []string{"code-pastes", "code-images", "code-files"} {
 		dir, err := appdirs.CachePath(cache, session)
-		if err == nil && pathWithin(fspath.Canonicalize(dir), fspath.Canonicalize(path)) {
+		if err == nil && fspath.Within(fspath.Canonicalize(dir), fspath.Canonicalize(path)) {
 			return true
 		}
 	}

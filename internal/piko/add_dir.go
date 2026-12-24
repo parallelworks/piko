@@ -41,7 +41,7 @@ func (a *Agent) CheckDirectory(input string) (dir, problem string) {
 	case strings.ContainsRune(input, 0):
 		return "", fmt.Sprintf("Path %s has a null character in it and can't be a working directory.", strings.ReplaceAll(input, "\x00", `\0`))
 	}
-	abs := filepath.Clean(resolveWorkspacePath(root.cwd(), input))
+	abs := filepath.Clean(fspath.ExpandFrom(root.cwd(), input))
 	info, err := os.Stat(abs)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -130,7 +130,7 @@ func (a *Agent) openDirectory(dir string) {
 // refuses the write keeps the directory open.
 func (a *Agent) RemoveDirectory(ctx context.Context, input string) (files []string, found bool, err error) {
 	root := a.subagentRoot()
-	dir := fspath.Canonicalize(resolveWorkspacePath(root.cwd(), unquotePath(input)))
+	dir := fspath.Canonicalize(fspath.ExpandFrom(root.cwd(), unquotePath(input)))
 	added := root.AddedDirs()
 	i := slices.IndexFunc(added, func(d string) bool { return fspath.Canonicalize(d) == dir })
 	if i < 0 {
@@ -139,7 +139,7 @@ func (a *Agent) RemoveDirectory(ctx context.Context, input string) (files []stri
 	for _, source := range directorySources(root.cwd(), dir) {
 		if err := updateSavedRules(ctx, root.cwd(), source, settings.AdditionalDirectoriesKey, func(saved []string) []string {
 			return slices.DeleteFunc(saved, func(entry string) bool {
-				return fspath.Canonicalize(resolveWorkspacePath(root.cwd(), entry)) == dir
+				return fspath.Canonicalize(fspath.ExpandFrom(root.cwd(), entry)) == dir
 			})
 		}); err != nil {
 			return files, true, err
@@ -168,7 +168,7 @@ func (a *Agent) DirectoryCompletions(input string) []string {
 	var out []string
 	for _, entry := range listPathCompletions(input, cwd) {
 		if strings.HasSuffix(entry, "/") {
-			out = append(out, filepath.Clean(resolveWorkspacePath(cwd, entry))+string(filepath.Separator))
+			out = append(out, filepath.Clean(fspath.ExpandFrom(cwd, entry))+string(filepath.Separator))
 		}
 	}
 	return out
@@ -316,7 +316,7 @@ func handleRemoveDir(ctx context.Context, agent *Agent, arg string) (string, err
 	dir := unquotePath(arg)
 	dirs := agent.AddedDirs()
 	// A directory may itself be named by a number, so an added one wins over a list number.
-	named := fspath.Canonicalize(resolveWorkspacePath(agent.subagentRoot().cwd(), dir))
+	named := fspath.Canonicalize(fspath.ExpandFrom(agent.subagentRoot().cwd(), dir))
 	if n, err := strconv.Atoi(arg); err == nil && !slices.ContainsFunc(dirs, func(d string) bool { return fspath.Canonicalize(d) == named }) {
 		if n < 1 || n > len(dirs) {
 			return fmt.Sprintf("No directory number %d; run /add-dir to list them.", n), nil

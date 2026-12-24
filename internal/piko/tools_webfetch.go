@@ -22,6 +22,7 @@ import (
 	downmarkhtml "github.com/giraffesyo/downmark/convert/html"
 	"github.com/parallelworks/foundation/netguard"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/serverapi"
 )
 
@@ -277,7 +278,7 @@ func provenanceValue(s string) string {
 		}
 		return r
 	}, s)
-	return `"` + truncateRunes(s, maxProvenanceValueBytes) + `"`
+	return `"` + textutil.Ellipsize(s, maxProvenanceValueBytes) + `"`
 }
 
 func formatWebFetchBody(ctx context.Context, contentType string, body []byte, responseTruncated bool) (string, string) {

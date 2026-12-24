@@ -1393,7 +1393,7 @@ func handleSkills(ctx context.Context, agent *Agent, args string) (string, error
 			if len(skill.AllowedTools) > 0 {
 				permissions = "allowed-tools: " + strings.Join(skill.AllowedTools, ", ")
 			}
-			return fmt.Sprintf("Trusted skill %q (%s; %s). From now on, whenever it is used, its shell commands run and its allowed tools need no approval. Agents that preload it have been updated. Shell commands can run any code, so only trust skills from sources you trust. If any of the skill's files changes, trust it again.", name, sanitizeMetadataText(skill.Dir), permissions), nil
+			return fmt.Sprintf("Trusted skill %q (%s; %s). From now on, whenever it is used, its shell commands run and its allowed tools need no approval. Agents that preload it have been updated. Shell commands can run any code, so only trust skills from sources you trust. If any of the skill's files changes, trust it again.", name, textutil.SanitizeMetadata(skill.Dir), permissions), nil
 		}
 		cmd, err := agent.TrustCommand(name)
 		if err != nil {
@@ -1403,7 +1403,7 @@ func handleSkills(ctx context.Context, agent *Agent, args string) (string, error
 		if len(cmd.AllowedTools) > 0 {
 			permissions = "allowed-tools: " + strings.Join(cmd.AllowedTools, ", ")
 		}
-		return fmt.Sprintf("Trusted command %q (%s; %s). From now on, whenever it is used, its shell commands run and its allowed tools need no approval. Shell commands can run any code, so only trust commands from sources you trust. If the file changes, trust it again.", name, sanitizeMetadataText(cmd.Path), permissions), nil
+		return fmt.Sprintf("Trusted command %q (%s; %s). From now on, whenever it is used, its shell commands run and its allowed tools need no approval. Shell commands can run any code, so only trust commands from sources you trust. If the file changes, trust it again.", name, textutil.SanitizeMetadata(cmd.Path), permissions), nil
 	case "untrust":
 		if name == "" {
 			return skillsUsage, nil
@@ -1413,13 +1413,13 @@ func handleSkills(ctx context.Context, agent *Agent, args string) (string, error
 			if err != nil {
 				return err.Error(), nil
 			}
-			return fmt.Sprintf("Revoked trust for skill %q (%s).", name, sanitizeMetadataText(skill.Dir)), nil
+			return fmt.Sprintf("Revoked trust for skill %q (%s).", name, textutil.SanitizeMetadata(skill.Dir)), nil
 		}
 		cmd, err := agent.UntrustCommand(name)
 		if err != nil {
 			return err.Error(), nil
 		}
-		return fmt.Sprintf("Revoked trust for command %q (%s).", name, sanitizeMetadataText(cmd.Path)), nil
+		return fmt.Sprintf("Revoked trust for command %q (%s).", name, textutil.SanitizeMetadata(cmd.Path)), nil
 	default:
 		return skillsUsage, nil
 	}
@@ -1463,7 +1463,7 @@ func (a *Agent) SkillsStatus() serverapi.SkillsStatus {
 			ArgumentHint:   skill.ArgumentHint,
 			Description:    desc,
 			Source:         string(skill.Source),
-			Path:           sanitizeMetadataText(skill.Dir),
+			Path:           textutil.SanitizeMetadata(skill.Dir),
 			Disabled:       skill.Disabled,
 			UserInvocable:  skill.UserInvocable,
 			ModelInvocable: skill.modelInvocable(),
@@ -1476,7 +1476,7 @@ func (a *Agent) SkillsStatus() serverapi.SkillsStatus {
 			Tokens:         int(estimateTextTokens(fmt.Sprintf("- **%s**: %s", name, desc))),
 		}
 		for _, path := range skill.Shadowed {
-			info.Shadowed = append(info.Shadowed, sanitizeMetadataText(path))
+			info.Shadowed = append(info.Shadowed, textutil.SanitizeMetadata(path))
 		}
 		switch {
 		case !skillNeedsTrust(skill):
@@ -1500,7 +1500,7 @@ func (a *Agent) SkillsStatus() serverapi.SkillsStatus {
 			ArgumentHint:  cmd.ArgumentHint,
 			Description:   cmd.Description,
 			Source:        string(cmd.Source),
-			Path:          sanitizeMetadataText(cmd.Path),
+			Path:          textutil.SanitizeMetadata(cmd.Path),
 			UserInvocable: true,
 			AllowedTools:  cmd.AllowedTools,
 			DynamicShell:  declaresShellInjections(cmd.Body),
@@ -1515,7 +1515,7 @@ func (a *Agent) SkillsStatus() serverapi.SkillsStatus {
 	}
 	for _, d := range diagnostics {
 		// YAML errors can quote raw file content; keep the terminal safe.
-		status.Problems = append(status.Problems, serverapi.SkillProblem{Path: sanitizeMetadataText(d.Path), Reason: sanitizeMetadataText(d.Reason)})
+		status.Problems = append(status.Problems, serverapi.SkillProblem{Path: textutil.SanitizeMetadata(d.Path), Reason: textutil.SanitizeMetadata(d.Reason)})
 	}
 	return status
 }

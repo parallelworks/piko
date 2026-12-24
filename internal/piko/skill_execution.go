@@ -26,15 +26,15 @@ func applyExecutionFrontmatter(s *Skill, meta skillmeta.Frontmatter) string {
 	case "fork":
 		s.Fork = true
 	default:
-		return fmt.Sprintf("frontmatter field \"context\" must be \"fork\", not %q", sanitizeMetadataText(value))
+		return fmt.Sprintf("frontmatter field \"context\" must be \"fork\", not %q", textutil.SanitizeMetadata(value))
 	}
-	s.Agent = sanitizeMetadataText(strings.TrimSpace(meta.Agent))
+	s.Agent = textutil.SanitizeMetadata(strings.TrimSpace(meta.Agent))
 	s.ForegroundFork = meta.Background != nil && !*meta.Background
-	s.Model = sanitizeMetadataText(strings.TrimSpace(meta.Model))
+	s.Model = textutil.SanitizeMetadata(strings.TrimSpace(meta.Model))
 	if raw := strings.TrimSpace(meta.Effort); raw != "" {
 		effort, ok := serverapi.ParseEffort(raw)
 		if !ok {
-			return fmt.Sprintf("frontmatter field \"effort\" must be one of %s, not %q", strings.Join(serverapi.EffortLevels(), ", "), sanitizeMetadataText(raw))
+			return fmt.Sprintf("frontmatter field \"effort\" must be one of %s, not %q", strings.Join(serverapi.EffortLevels(), ", "), textutil.SanitizeMetadata(raw))
 		}
 		s.Effort = effort
 	}

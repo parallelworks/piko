@@ -103,7 +103,7 @@ func (a *Agent) openWorkspaceFile(ctx context.Context, name string, remote bool)
 	roots := workspacePreviewGitRoots(ctx, workspace)
 	metadata := append(roots, gitguard.MetadataRoots(filepath.Join(workspace, ".git"))...)
 	if wt := a.worktree.Load(); wt != nil {
-		if !pathWithin(wt.Root, workspace) || lostWorktree(ctx, wt.SessionWorktree, a.workspace) != "" {
+		if !fspath.Within(wt.Root, workspace) || lostWorktree(ctx, wt.SessionWorktree, a.workspace) != "" {
 			return nil, errFileUnavailable
 		}
 		if !wt.Hook {
