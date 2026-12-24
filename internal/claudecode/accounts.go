@@ -8,11 +8,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
-	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/cliaccount"
 	"github.com/parallelworks/piko/procgroup"
 )
 
@@ -22,39 +21,21 @@ var (
 	ErrSignOutFailed      = errors.New("Claude Code did not sign the account out")
 )
 
+// accounts are the Claude Code logins piko keeps besides the user's own.
+var accounts = cliaccount.Store{Dir: "claude-code", ErrDefault: ErrDefaultAccount, ErrInvalidName: ErrInvalidAccountName, ErrNameTaken: ErrAccountNameTaken}
+
 type signOutError struct{ error }
 
 func (e signOutError) Is(target error) bool { return target == ErrSignOutFailed }
 func (e signOutError) Unwrap() error        { return e.error }
 
-func AccountName(name string) string {
-	if name == "" {
-		return "default"
-	}
-	return name
-}
+func AccountName(name string) string { return cliaccount.Name(name) }
 
-func validAccountName(name string) bool {
-	return name != "" && len(name) <= 64 && name != "." && name != ".." && !strings.HasSuffix(name, ".lock") && strings.Trim(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.@") == ""
-}
-
-func accountDirectory(name string) (string, error) {
-	if name == "" || name == "default" {
-		return "", ErrDefaultAccount
-	}
-	if !validAccountName(name) {
-		return "", ErrInvalidAccountName
-	}
-	return appdirs.ConfigPath("claude-code", "accounts", name)
-}
+func accountDirectory(name string) (string, error) { return accounts.Directory(name) }
 
 func CreateAccountConfig(ctx context.Context, name string) (Config, error) {
 	if AccountName(name) != "default" {
-		dir, err := accountDirectory(name)
-		if err != nil {
-			return Config{}, err
-		}
-		if err := createAccountDirectory(ctx, name, dir); err != nil {
+		if err := accounts.Create(ctx, name); err != nil {
 			return Config{}, err
 		}
 	}
@@ -90,52 +71,10 @@ func AccountConfig(name string) (Config, error) {
 	return cfg, nil
 }
 
-// SameProfile reports whether two account names open one profile. Only the filesystem knows: work and WORK are one
-// directory where it ignores case and two where it doesn't.
-func SameProfile(a, b string) bool {
-	if AccountName(a) == AccountName(b) {
-		return true
-	}
-	first, ok := profileInfo(a)
-	if !ok {
-		return false
-	}
-	second, ok := profileInfo(b)
-	return ok && os.SameFile(first, second)
-}
+// SameProfile reports whether two account names open one profile.
+func SameProfile(a, b string) bool { return accounts.Same(a, b) }
 
-func profileInfo(name string) (fs.FileInfo, bool) {
-	dir, err := accountDirectory(name)
-	if err != nil {
-		return nil, false
-	}
-	info, err := os.Lstat(dir)
-	return info, err == nil && info.IsDir()
-}
-
-func Accounts() ([]string, error) {
-	root, err := appdirs.ConfigPath("claude-code", "accounts")
-	if err != nil {
-		return nil, err
-	}
-	names := []string{"default"}
-	entries, err := os.ReadDir(root)
-	if os.IsNotExist(err) {
-		return names, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	for _, entry := range entries {
-		if entry.IsDir() && entry.Name() != "default" {
-			if _, err := accountDirectory(entry.Name()); err == nil {
-				names = append(names, entry.Name())
-			}
-		}
-	}
-	slices.Sort(names[1:])
-	return names, nil
-}
+func Accounts() ([]string, error) { return accounts.Names() }
 
 // RemoveAccount signs a PW profile out with the official CLI, then deletes it unless free reports it went into use meanwhile.
 func RemoveAccount(ctx context.Context, name string, policy Policy, free func() error) error {
@@ -146,7 +85,7 @@ func RemoveAccount(ctx context.Context, name string, policy Policy, free func() 
 	if err != nil {
 		return err
 	}
-	release, err := lockAccountProfile(ctx, name)
+	release, err := accounts.LockProfile(ctx, name)
 	if err != nil {
 		return err
 	}
