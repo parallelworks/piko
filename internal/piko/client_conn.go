@@ -154,6 +154,11 @@ func (c *daemonConn) dialEvents(ctx context.Context, sessionId string, after int
 	return c.dialWS(ctx, "/v1/sessions/"+url.PathEscape(sessionId)+"/events?after="+strconv.FormatInt(after, 10))
 }
 
+// dialPromptRunEvents is dialEvents for a -p run, whose background commands the daemon stops once the feed closes.
+func (c *daemonConn) dialPromptRunEvents(ctx context.Context, sessionId string, after int64) (*websocket.Conn, error) {
+	return c.dialWS(ctx, "/v1/sessions/"+url.PathEscape(sessionId)+"/events?after="+strconv.FormatInt(after, 10)+"&run="+serverapi.FeedOfPromptRun)
+}
+
 // dialListEvents opens the feed of session-list changes.
 func (c *daemonConn) dialListEvents(ctx context.Context) (*websocket.Conn, error) {
 	return c.dialWS(ctx, "/v1/events")

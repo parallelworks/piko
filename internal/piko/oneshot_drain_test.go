@@ -56,7 +56,9 @@ func drainFeed(t *testing.T, turnId string, followingGoal bool, events ...server
 	goal := &goalFollower{}
 	goal.following.Store(followingGoal)
 	wait := oneshot.NewWait(oneshot.WaitOptions{Minutes: -1}, oneshot.WaitActions{})
-	if _, err := drainOneShot(t.Context(), nil, ws, "session-1", turnId, goal, wait, out); err != nil {
+	stop := make(chan struct{})
+	defer close(stop)
+	if _, err := drainOneShot(t.Context(), nil, readStreamEvents(ws, stop), "session-1", turnId, goal, wait, out); err != nil {
 		t.Fatalf("drainOneShot: %v", err)
 	}
 	return outBuf.String(), errBuf.String()

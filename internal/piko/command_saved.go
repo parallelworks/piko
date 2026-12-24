@@ -69,7 +69,8 @@ func (a *Agent) savedCommandsFolder() string {
 
 // startSaved starts t under a runner, reporting false when it has to run under the daemon instead.
 func (r *shellTaskRegistry) startSaved(ctx context.Context, t *shellTask, workspace string, overrides map[string]string, sb *shellSandbox) (bool, error) {
-	if r.folder == nil {
+	// A prompt run's command must not outlive the daemon, which is what stops it when the run ends.
+	if r.folder == nil || t.ofPromptRun {
 		return false, nil
 	}
 	root := r.folder()

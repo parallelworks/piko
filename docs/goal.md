@@ -170,3 +170,8 @@ Background work still running 10m after the last turn (command "npm run dev"); s
 
 Set `promptBackgroundWaitMinutes` in `code.json` to wait longer, or to `-1` to wait however
 long the work runs.
+
+Background commands a `--prompt` run started, with or without a goal, are stopped when it exits,
+including when it is interrupted or killed. If it is killed in the middle of a turn, that turn
+finishes in the daemon first. Commands that were already running in a session resumed with `-r`
+are left alone.

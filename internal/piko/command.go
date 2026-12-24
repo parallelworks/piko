@@ -103,8 +103,9 @@ var Cmd = &cobra.Command{
 
 		With **-p** the agent runs one prompt and exits, auto-denying anything that
 		needs approval. Its answer is the only output on stdout; progress, including
-		each subagent's steps, goes to stderr, and **--quiet** leaves it out. The
-		daemon keeps running afterwards; scripts and CI jobs can stop it with
+		each subagent's steps, goes to stderr, and **--quiet** leaves it out.
+		Background commands the run started are stopped when it exits. The daemon
+		keeps running afterwards; scripts and CI jobs can stop it with
 		**pw piko daemon stop**.
 	`),
 	Example: templates.Examples(`
@@ -930,11 +931,16 @@ func runOneShot(ctx context.Context, conn *daemonConn, spec sessionSpec) error {
 		}
 	}
 
-	ws, err := conn.dialEvents(ctx, id, detail.LastSeq)
+	ws, err := conn.dialPromptRunEvents(ctx, id, detail.LastSeq)
 	if err != nil {
 		return err
 	}
 	defer ws.Close()
+	stopReading := make(chan struct{})
+	defer close(stopReading)
+	events := readStreamEvents(ws, stopReading)
+	out := newOneShotProgress()
+	defer endPromptRun(ws, events, out)
 
 	// A resumed session may already carry a standing goal, whose loop the daemon
 	// keeps driving; this run follows its turns. Following a session that has no
@@ -999,7 +1005,6 @@ func runOneShot(ctx context.Context, conn *daemonConn, spec sessionSpec) error {
 		turnId = resp.TurnId
 	}
 
-	out := newOneShotProgress()
 	stopIndicator := out.animate()
 	// Deferred too, so a panic's output is not drawn over.
 	defer stopIndicator()
@@ -1017,7 +1022,7 @@ func runOneShot(ctx context.Context, conn *daemonConn, spec sessionSpec) error {
 			return conn.subagentStop(ctx, id, subID)
 		},
 	})
-	done, err := drainOneShot(ctx, conn, ws, id, turnId, goal, wait, out)
+	done, err := drainOneShot(ctx, conn, events, id, turnId, goal, wait, out)
 	stopIndicator()
 	if err != nil {
 		return err
@@ -1055,7 +1060,7 @@ func oneShotAnswer(kind string) serverapi.ApprovalAnswer {
 // the daemon starts the loop's turns, so they are adopted as they appear, and an
 // EventGoal outcome or the goal no longer standing is what ends the run. Between
 // turns it waits on the goal's background work only as long as wait allows.
-func drainOneShot(ctx context.Context, conn *daemonConn, ws *websocket.Conn, id, turnId string, goal *goalFollower, wait *oneshot.Wait, out *oneShotProgress) (serverapi.StreamEvent, error) {
+func drainOneShot(ctx context.Context, conn *daemonConn, events <-chan streamRead, id, turnId string, goal *goalFollower, wait *oneshot.Wait, out *oneShotProgress) (serverapi.StreamEvent, error) {
 	var done serverapi.StreamEvent
 	awaitingGoalTurn := goal.following.Load() && turnId == ""
 	betweenTurns := false
@@ -1065,9 +1070,6 @@ func drainOneShot(ctx context.Context, conn *daemonConn, ws *websocket.Conn, id,
 	// A result prints under its call's header, which prints again when another call's output came between.
 	var openCalls []string
 	heldHeaders, shownHeaders, parted := map[string]string{}, map[string]string{}, map[string]bool{}
-	stop := make(chan struct{})
-	defer close(stop)
-	events := readStreamEvents(ws, stop)
 	ticker := time.NewTicker(oneshot.WaitTick)
 	defer ticker.Stop()
 	if awaitingGoalTurn {
@@ -1226,6 +1228,7 @@ type streamRead struct {
 func readStreamEvents(ws *websocket.Conn, stop <-chan struct{}) <-chan streamRead {
 	out := make(chan streamRead)
 	go func() {
+		defer close(out)
 		for {
 			var read streamRead
 			read.err = ws.ReadJSON(&read.ev)
@@ -1240,6 +1243,36 @@ func readStreamEvents(ws *websocket.Conn, stop <-chan struct{}) <-chan streamRea
 		}
 	}()
 	return out
+}
+
+// promptRunEndWait is a little longer than the daemon waits for the run's commands to be gone.
+const promptRunEndWait = shellExitWait + 3*time.Second
+
+// endPromptRun closes the run's feed, on which the daemon stops the background commands it started, and waits until
+// they are gone, so nothing of the run is left once it exits. A daemon that predates this closes the feed at once.
+func endPromptRun(ws *websocket.Conn, events <-chan streamRead, out *oneShotProgress) {
+	leaving := websocket.FormatCloseMessage(websocket.CloseNormalClosure, "")
+	if ws.WriteControl(websocket.CloseMessage, leaving, time.Now().Add(time.Second)) != nil {
+		return
+	}
+	timeout := time.After(promptRunEndWait)
+	for {
+		select {
+		case read, open := <-events:
+			if !open || read.err != nil {
+				return
+			}
+			if read.ev.Type != serverapi.EventRunEnded {
+				continue
+			}
+			if read.ev.Content != "" && flagOutputFormat == "text" {
+				out.diag("\n" + read.ev.Content + "\n")
+			}
+			return
+		case <-timeout:
+			return
+		}
+	}
 }
 
 func finishOneShot(ctx context.Context, conn *daemonConn, id string, done serverapi.StreamEvent) error {

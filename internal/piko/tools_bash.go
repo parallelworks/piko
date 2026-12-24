@@ -477,7 +477,11 @@ func (t *BashTool) runBackground(ctx context.Context, args bashArgs, call shellC
 		//nolint:nilerr // A failed start is serialized into the tool result for the model.
 		return "Error: failed to start background command: " + err.Error(), nil
 	}
-	return fmt.Sprintf("Command running in background with ID: %s\nRead its output with BashOutput (bash_id %s); stop it with KillShell. You will be notified when it exits: when you have nothing left to do, end your turn instead of polling.", task.id, task.id), nil
+	next := "You will be notified when it exits: when you have nothing left to do, end your turn instead of polling."
+	if task.ofPromptRun {
+		next = task.promptRunNote()
+	}
+	return fmt.Sprintf("Command running in background with ID: %s\nRead its output with BashOutput (bash_id %s); stop it with KillShell. %s", task.id, task.id, next), nil
 }
 
 // runShellCommand runs command with the given shell binary (e.g. "bash", or the
