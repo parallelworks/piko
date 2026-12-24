@@ -8,10 +8,11 @@ import (
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
-// Transport is how a request is sent: over the Responses API, asking for reasoning summaries there, or as chat completions.
+// Transport is how a request is sent: over the Responses API, or as chat completions.
 type Transport struct {
 	Responses bool
-	Summary   bool
+	// Summary asks the Responses API for reasoning summaries; chat completions ignore it.
+	Summary bool
 }
 
 // Stream sends the conversation to the model's endpoint and returns its reply as it arrives. The channel closes after an event that is Done or holds an Err.

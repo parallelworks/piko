@@ -1,3 +1,4 @@
+// Package inference keeps the inference servers registered on this computer, sends a conversation to one of them or to ACTIVATE, and collects the streamed reply.
 package inference
 
 import (
@@ -19,13 +20,13 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
-// AppliedEffortHeader is the gateway's report of the reasoning effort it
+// appliedEffortHeader is the gateway's report of the reasoning effort it
 // actually sent upstream: the level itself, or "dropped:<reason>". Absent when
 // the request carried no effort.
-const AppliedEffortHeader = "X-Reasoning-Effort-Applied"
+const appliedEffortHeader = "X-Reasoning-Effort-Applied"
 
-// RequestIDHeader is the gateway's id for the request.
-const RequestIDHeader = "X-Request-Id"
+// requestIDHeader is the gateway's id for the request.
+const requestIDHeader = "X-Request-Id"
 
 // EffortDroppedPrefix starts the report of an effort the gateway did not send upstream.
 const EffortDroppedPrefix = "dropped:"
@@ -48,7 +49,7 @@ type Result struct {
 	// "length" when the reply stopped at the model's output limit.
 	FinishReason string
 	RequestID    string
-	// RequestedEffort is the effort sent on this request, even after a downgrade.
+	// RequestedEffort is the effort sent on this request, even after a downgrade. The caller sets it; collecting a reply leaves it empty.
 	RequestedEffort string
 	Err             error
 }
@@ -157,7 +158,7 @@ func toAgentChatMessages(messages []parallelworks.ChatMessage) []agentChatMessag
 }
 
 func emitInferenceHeaders(header http.Header, ch chan<- Event) {
-	applied, id := header.Get(AppliedEffortHeader), header.Get(RequestIDHeader)
+	applied, id := header.Get(appliedEffortHeader), header.Get(requestIDHeader)
 	if applied != "" || id != "" {
 		ch <- Event{AppliedEffort: applied, RequestID: id}
 	}
@@ -316,7 +317,7 @@ func Collect(ch <-chan Event, onContent, onReasoning func(string), onProgress fu
 
 // CallHooks follow a reply's tool calls while it streams. The zero value follows none.
 type CallHooks struct {
-	// Ready is told each call once its arguments are whole.
+	// Ready is told a call as soon as its arguments are known to be whole, in order. It may never be told some, such as the last call of a chat completion or any after a malformed one, so the caller runs what is left from the Result.
 	Ready func(parallelworks.ToolCall)
 	// Pump runs on the collecting goroutine each time Wake receives, between events.
 	Wake <-chan struct{}

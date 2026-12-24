@@ -32,12 +32,12 @@ func TestReviewerLogsUnreadableAttemptsWithoutContent(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		switch attempts.Add(1) {
 		case 1:
-			w.Header().Set(inference.RequestIDHeader, requestID)
-			w.Header().Set(inference.AppliedEffortHeader, "low")
+			w.Header().Set("X-Request-Id", requestID)
+			w.Header().Set("X-Reasoning-Effort-Applied", "low")
 			fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":%q},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n", privateText)
 		case 2:
-			w.Header().Set(inference.RequestIDHeader, privateText)
-			w.Header().Set(inference.AppliedEffortHeader, privateText)
+			w.Header().Set("X-Request-Id", privateText)
+			w.Header().Set("X-Reasoning-Effort-Applied", privateText)
 			fmt.Fprint(w, sseText(`{"outcome":"`+privateText+`"}`))
 		default:
 			fmt.Fprint(w, sseText(`{"outcome":"deny"}`))
@@ -76,8 +76,8 @@ func TestResponsesStreamCollectsReviewDiagnostics(t *testing.T) {
 	const requestID = "6ba7b810-9dad-41d1-80b4-00c04fd430c8"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
-		w.Header().Set(inference.RequestIDHeader, requestID)
-		w.Header().Set(inference.AppliedEffortHeader, "high")
+		w.Header().Set("X-Request-Id", requestID)
+		w.Header().Set("X-Reasoning-Effort-Applied", "high")
 		fmt.Fprint(w, "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"reasoning\"}}\n\n"+
 			"data: {\"type\":\"response.incomplete\",\"response\":{\"incomplete_details\":{\"reason\":\"max_output_tokens\"}}}\n\n")
 	}))

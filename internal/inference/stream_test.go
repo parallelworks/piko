@@ -264,6 +264,6 @@ func TestCollectCallsTellsItsHooks(t *testing.T) {
 	})
 	require.NoError(t, result.Err)
 	require.Len(t, result.ToolCalls, 2)
-	require.Equal(t, []string{`a {"path":"a.go"}`}, ready, "a call is ready once the next one starts, and the last waits for the reply to end")
+	require.Equal(t, []string{`a {"path":"a.go"}`}, ready, "a call is ready once the next one starts, and the last is never told")
 	require.Equal(t, 2, pumped)
 }
