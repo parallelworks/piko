@@ -41,6 +41,12 @@ import (
 	"github.com/rs/zerolog"
 )
 
+// remoteControlLink is the hosting daemon's connection to the platform, which remote control turns on and reports.
+type remoteControlLink interface {
+	nudge(explicit bool)
+	snapshot() *serverapi.RemoteTunnel
+}
+
 // Agent orchestrates the agentic coding loop.
 type Agent struct {
 	claudeModels  *claudeModelCache
@@ -87,8 +93,8 @@ type Agent struct {
 	remoteControl atomic.Bool
 	// stagedFork is a forked skill a prompt invoked, held for that prompt's turn.
 	stagedFork atomic.Pointer[stagedForkedSkill]
-	// remoteLink is the hosting daemon's platform tunnel; nil outside a daemon.
-	remoteLink   *agentdTunnel
+	// remoteLink is nil outside a daemon.
+	remoteLink   remoteControlLink
 	usage        *UsageTracker
 	usageParent  *usageRecorder
 	sessionClock workClock
@@ -4384,13 +4390,15 @@ func (a *Agent) SetRemoteControl(enabled bool) {
 		a.remoteControl.Store(enabled)
 		header.RemoteControl = enabled
 	})
-	// Only turning it on asks for a connection the platform turned away.
-	a.remoteLink.nudge(enabled)
+	if a.remoteLink != nil {
+		// Only turning it on asks for a connection the platform turned away.
+		a.remoteLink.nudge(enabled)
+	}
 }
 
 func (a *Agent) RemoteControlStatus() permissions.RemoteControlStatus {
 	policy := loadRemotePolicy()
-	return permissions.RemoteControlStatus{
+	status := permissions.RemoteControlStatus{
 		Enabled:     a.RemoteControl(),
 		URL:         remoteSessionURL(a),
 		NewSessions: policy.newSessionsOn,
@@ -4398,8 +4406,11 @@ func (a *Agent) RemoteControlStatus() permissions.RemoteControlStatus {
 		RemoteShell: policy.remoteShell,
 		Ceiling:     policy.ceiling.String(),
 		Managed:     policy.managed,
-		Tunnel:      a.remoteLink.snapshot(),
 	}
+	if a.remoteLink != nil {
+		status.Tunnel = a.remoteLink.snapshot()
+	}
+	return status
 }
 
 func (a *Agent) SetRemoteControlNewSessions(enabled bool) {

@@ -807,6 +807,26 @@ func TestWebCommandRequiresInteractiveConsent(t *testing.T) {
 	}
 }
 
+func TestRemoteControlCommandRunsWithNoDaemon(t *testing.T) {
+	agent := newPermissionsTestAgent(t)
+	for _, tc := range []struct {
+		args, want string
+		enabled    bool
+	}{
+		{"on", "Remote control is on", true},
+		{"status", "Remote control is on", true},
+		{"off", "Remote control is off", false},
+	} {
+		out, err := SlashCommands()["remote-control"].Handler(t.Context(), agent, tc.args)
+		if err != nil || !strings.Contains(out, tc.want) {
+			t.Fatalf("/remote-control %s = %q, %v; want %q", tc.args, out, err, tc.want)
+		}
+		if got := agent.RemoteControlStatus(); got.Enabled != tc.enabled || got.Tunnel != nil {
+			t.Fatalf("status after /remote-control %s = %+v, want enabled=%v and no tunnel", tc.args, got, tc.enabled)
+		}
+	}
+}
+
 func TestPaletteListsAnAliasOnItsCommandsRow(t *testing.T) {
 	var rows []tui.SlashCommandInfo
 	for _, c := range slashCommandInfos(nil, nil) {
