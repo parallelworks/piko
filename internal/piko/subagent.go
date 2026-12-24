@@ -1726,7 +1726,7 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 // cached Responses items belong to the parent's still-running turn — replaying
 // either as the first request is a 400.
 func sanitizeForkSeed(msgs []parallelworks.ChatMessage) []parallelworks.ChatMessage {
-	out := withoutResponsesOutput(msgs)
+	out := inference.WithoutResponsesOutput(msgs)
 	for len(out) > 0 {
 		last := out[len(out)-1]
 		if last.Role != "assistant" || len(last.ToolCalls) > 0 || strings.TrimSpace(chatcontent.Text(last.Content)) != "" {
@@ -1894,7 +1894,7 @@ func (a *Agent) rehydrateSubagents(ctx context.Context, waits ...handedOffTaskWa
 		child.messages = []parallelworks.ChatMessage{{Role: "system", Content: sys}}
 		if wait.Model != "" && wait.Model != hdr.Model {
 			// Don't reload the previous model's cached output or runtime after SetModel dropped them.
-			child.messages = append(child.messages, withoutResponsesOutput(dropLeadingSystem(msgs))...)
+			child.messages = append(child.messages, inference.WithoutResponsesOutput(dropLeadingSystem(msgs))...)
 			if backends.ForModel(hdr.Model).Name() != backends.ForModel(wait.Model).Name() {
 				hdr.clearClaudeRuntime()
 			}

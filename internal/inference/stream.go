@@ -1,8 +1,10 @@
-package piko
+package inference
 
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,16 +19,19 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
-// appliedEffortHeader is the gateway's report of the reasoning effort it
+// AppliedEffortHeader is the gateway's report of the reasoning effort it
 // actually sent upstream: the level itself, or "dropped:<reason>". Absent when
 // the request carried no effort.
-const appliedEffortHeader = "X-Reasoning-Effort-Applied"
-const inferenceRequestIDHeader = "X-Request-Id"
+const AppliedEffortHeader = "X-Reasoning-Effort-Applied"
 
-const effortDroppedPrefix = "dropped:"
+// RequestIDHeader is the gateway's id for the request.
+const RequestIDHeader = "X-Request-Id"
 
-// StreamResult holds the accumulated result of a single streaming turn.
-type StreamResult struct {
+// EffortDroppedPrefix starts the report of an effort the gateway did not send upstream.
+const EffortDroppedPrefix = "dropped:"
+
+// Result holds the accumulated result of a single streaming turn.
+type Result struct {
 	Content   string
 	Reasoning string
 	Thinking  bool
@@ -48,26 +53,26 @@ type StreamResult struct {
 	Err             error
 }
 
-// transportError marks a failure from below the provider: the request never
+// TransportError marks a failure from below the provider: the request never
 // got an answer, or the response broke off. Re-sending it is safe.
-type transportError struct{ err error }
+type TransportError struct{ err error }
 
-func (e *transportError) Error() string { return e.err.Error() }
-func (e *transportError) Unwrap() error { return e.err }
+func (e *TransportError) Error() string { return e.err.Error() }
+func (e *TransportError) Unwrap() error { return e.err }
 
-// markTransportError wraps err unless the provider answered, which arrives typed.
-func markTransportError(err error) error {
+// MarkTransportError wraps err unless the provider answered, which arrives typed.
+func MarkTransportError(err error) error {
 	if _, ok := errors.AsType[*parallelworks.APIError](err); ok {
 		return err
 	}
 	if _, ok := errors.AsType[*parallelworks.SSEStreamError](err); ok {
 		return err
 	}
-	return &transportError{err: err}
+	return &TransportError{err: err}
 }
 
-// streamEvent is a single event emitted from the SSE goroutine.
-type streamEvent struct {
+// Event is one piece of a streamed reply.
+type Event struct {
 	// Text content delta
 	Content         string
 	Reasoning       string
@@ -151,29 +156,29 @@ func toAgentChatMessages(messages []parallelworks.ChatMessage) []agentChatMessag
 	return simpleMessages
 }
 
-func emitInferenceHeaders(header http.Header, ch chan<- streamEvent) {
-	applied, id := header.Get(appliedEffortHeader), header.Get(inferenceRequestIDHeader)
+func emitInferenceHeaders(header http.Header, ch chan<- Event) {
+	applied, id := header.Get(AppliedEffortHeader), header.Get(RequestIDHeader)
 	if applied != "" || id != "" {
-		ch <- streamEvent{AppliedEffort: applied, RequestID: id}
+		ch <- Event{AppliedEffort: applied, RequestID: id}
 	}
 }
 
-func startStream(ctx context.Context, client *parallelworks.Client, model string, messages []parallelworks.ChatMessage, tools []parallelworks.Tool, allocation, effort string, opts ...parallelworks.StreamOption) <-chan streamEvent {
-	ch := make(chan streamEvent, 64)
+func startStream(ctx context.Context, client *parallelworks.Client, model string, messages []parallelworks.ChatMessage, tools []parallelworks.Tool, allocation, effort string, opts ...parallelworks.StreamOption) <-chan Event {
+	ch := make(chan Event, 64)
 
 	go func() {
 		defer close(ch)
 
-		target, err := resolveInferenceTarget(client, model, allocation)
+		to, err := resolveTarget(client, model, allocation)
 		if err != nil {
-			ch <- streamEvent{Err: err}
+			ch <- Event{Err: err}
 			return
 		}
 
 		simpleMessages := toAgentChatMessages(messages)
 
 		reqBody := agentChatRequest{
-			Model:           target.model,
+			Model:           to.model,
 			Messages:        simpleMessages,
 			Stream:          true,
 			Tools:           tools,
@@ -189,7 +194,7 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 		}
 		jsonBody, err := json.Marshal(reqBody)
 		if err != nil {
-			ch <- streamEvent{Err: fmt.Errorf("marshal request: %w", err)}
+			ch <- Event{Err: fmt.Errorf("marshal request: %w", err)}
 			return
 		}
 
@@ -205,12 +210,12 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 		// platform-side and must not surface in the web chats UI (usage/cost is metered server-side
 		// regardless). Sessions reach the web Agents section by a different surface entirely — the
 		// summary registry plus live daemon tunnel — never through these headers.
-		headers := target.headers
+		headers := to.headers
 
-		resp, err := target.client.Stream(ctx, "POST", target.prefix+"/chat/completions", bytes.NewReader(jsonBody), headers, opts...)
+		resp, err := to.client.Stream(ctx, "POST", to.prefix+"/chat/completions", bytes.NewReader(jsonBody), headers, opts...)
 		if err != nil {
 			log.Debug().Err(err).Msg("piko: stream request failed")
-			ch <- streamEvent{Err: markTransportError(err)}
+			ch <- Event{Err: MarkTransportError(err)}
 			return
 		}
 		defer resp.Body.Close()
@@ -227,7 +232,7 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 		if contentType != "" && !bytes.Contains([]byte(contentType), []byte("text/event-stream")) {
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4000))
 			log.Debug().Str("contentType", contentType).Str("body", string(body)).Msg("piko: non-event-stream response")
-			ch <- streamEvent{Err: fmt.Errorf("expected an event-stream response, got content-type %q: %s", contentType, strings.TrimSpace(string(body)))}
+			ch <- Event{Err: fmt.Errorf("expected an event-stream response, got content-type %q: %s", contentType, strings.TrimSpace(string(body)))}
 			return
 		}
 
@@ -239,15 +244,15 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 			if errors.Is(err, io.EOF) {
 				log.Debug().Int("chunks", chunkCount).Msg("piko: stream completed")
 				if !reader.Done() && !complete {
-					ch <- streamEvent{Err: markTransportError(io.ErrUnexpectedEOF)}
+					ch <- Event{Err: MarkTransportError(io.ErrUnexpectedEOF)}
 				} else {
-					ch <- streamEvent{Done: true}
+					ch <- Event{Done: true}
 				}
 				return
 			}
 			if err != nil {
 				log.Debug().Err(err).Int("chunks", chunkCount).Msg("piko: stream error")
-				ch <- streamEvent{Err: markTransportError(err)}
+				ch <- Event{Err: MarkTransportError(err)}
 				return
 			}
 			chunkCount++
@@ -259,7 +264,7 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 			}
 
 			for _, choice := range chunk.Choices {
-				var evt streamEvent
+				var evt Event
 
 				if choice.Delta != nil {
 					// Text content
@@ -290,7 +295,7 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 
 			// Usage arrives on a terminal chunk with an empty choices array, so capture it outside the per-choice loop.
 			if chunk.Usage != nil {
-				ch <- streamEvent{Usage: chunk.Usage}
+				ch <- Event{Usage: chunk.Usage}
 			}
 		}
 	}()
@@ -298,37 +303,41 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 	return ch
 }
 
-// collectStream reads from the event channel and accumulates the full result.
+// Collect reads from the event channel and accumulates the full result.
 // It calls onContent for each text chunk and onReasoning for each thinking
 // chunk (for live display).
 // onProgress, when set, fires for every event received, including tool-call
 // argument deltas and reasoning-only events that produce no text. A delegated
 // turn's stall watchdog rides on it, so a request that is streaming something
 // the user cannot see still reads as progress rather than silence.
-func collectStream(ch <-chan streamEvent, onContent, onReasoning func(string), onProgress func()) StreamResult {
-	return collectStreamReady(ch, onContent, onReasoning, onProgress, nil)
+func Collect(ch <-chan Event, onContent, onReasoning func(string), onProgress func()) Result {
+	return CollectCalls(ch, onContent, onReasoning, onProgress, CallHooks{})
 }
 
-// collectStreamReady is collectStream handing calls each tool call once its arguments are whole.
-func collectStreamReady(ch <-chan streamEvent, onContent, onReasoning func(string), onProgress func(), calls *replyCalls) StreamResult {
-	var onReady func(parallelworks.ToolCall)
-	if calls != nil {
-		onReady = calls.ready
-	}
-	acc := toolcalls.New(func() string { return "call_" + randomHex(12) }, onReady)
-	wake := calls.wakeCh()
-	var result StreamResult
+// CallHooks follow a reply's tool calls while it streams. The zero value follows none.
+type CallHooks struct {
+	// Ready is told each call once its arguments are whole.
+	Ready func(parallelworks.ToolCall)
+	// Pump runs on the collecting goroutine each time Wake receives, between events.
+	Wake <-chan struct{}
+	Pump func()
+}
+
+// CollectCalls is Collect with hooks for the reply's tool calls.
+func CollectCalls(ch <-chan Event, onContent, onReasoning func(string), onProgress func(), calls CallHooks) Result {
+	acc := toolcalls.New(func() string { return "call_" + randomHex(12) }, calls.Ready)
+	var result Result
 	var completedToolCalls []parallelworks.ToolCall
 	var contentBuf, reasoningBuf bytes.Buffer
 	start := time.Now()
 
 	for {
-		var evt streamEvent
+		var evt Event
 		var open bool
 		select {
 		case evt, open = <-ch:
-		case <-wake:
-			calls.pump()
+		case <-calls.Wake:
+			calls.Pump()
 			continue
 		}
 		if !open {
@@ -396,4 +405,10 @@ func collectStreamReady(ch <-chan streamEvent, onContent, onReasoning func(strin
 		result.ToolCalls = completedToolCalls
 	}
 	return result
+}
+
+func randomHex(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
 }

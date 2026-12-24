@@ -1,4 +1,4 @@
-package piko
+package inference
 
 import (
 	"testing"
@@ -8,14 +8,14 @@ import (
 )
 
 func TestAIRequestHeadersIdentifyPWCode(t *testing.T) {
-	headers := aiRequestHeaders("research")
+	headers := requestHeaders("research")
 
 	assert.Equal(t, host.Current().UserAgent(), headers["User-Agent"])
 	assert.Equal(t, "research", headers["X-Allocation"])
 }
 
 func TestAIRequestHeadersOmitEmptyAllocation(t *testing.T) {
-	headers := aiRequestHeaders("")
+	headers := requestHeaders("")
 
 	_, ok := headers["X-Allocation"]
 	assert.False(t, ok)

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/claudecode"
+	"github.com/parallelworks/piko/internal/inference"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
@@ -29,7 +30,7 @@ func (claudeCodeBackend) namingModel(ctx context.Context, a *Agent) string {
 	return autoNameClaudeModel
 }
 
-func (claudeCodeBackend) completeHelper(ctx context.Context, _ *Agent, req helperRequest) StreamResult {
+func (claudeCodeBackend) completeHelper(ctx context.Context, _ *Agent, req helperRequest) inference.Result {
 	retries := 0
 	if req.retryConnection {
 		retries = helperConnectionRetries
@@ -37,8 +38,8 @@ func (claudeCodeBackend) completeHelper(ctx context.Context, _ *Agent, req helpe
 	return claudeCompletion(ctx, req.settings, req.effort, req.messages, req.onProgress, retries)
 }
 
-func (b claudeCodeBackend) compactionCompleter(a *Agent, req helperRequest) func(context.Context, []parallelworks.ChatMessage) StreamResult {
-	return func(ctx context.Context, messages []parallelworks.ChatMessage) StreamResult {
+func (b claudeCodeBackend) compactionCompleter(a *Agent, req helperRequest) func(context.Context, []parallelworks.ChatMessage) inference.Result {
+	return func(ctx context.Context, messages []parallelworks.ChatMessage) inference.Result {
 		summary := req
 		summary.messages = messages
 		return b.completeHelper(ctx, a, summary)
@@ -87,27 +88,27 @@ func helperText(messages []parallelworks.ChatMessage) (system, prompt string, er
 }
 
 // connectionRetries matches parallelworks.WithStreamRetry, which never retries an HTTP error.
-func claudeCompletion(ctx context.Context, settings completionSettings, effort string, messages []parallelworks.ChatMessage, onProgress func(), connectionRetries int) StreamResult {
+func claudeCompletion(ctx context.Context, settings completionSettings, effort string, messages []parallelworks.ChatMessage, onProgress func(), connectionRetries int) inference.Result {
 	if err := checkTurnInference(ctx); err != nil {
-		return StreamResult{Err: err}
+		return inference.Result{Err: err}
 	}
 	system, prompt, err := helperText(messages)
 	if err != nil {
-		return StreamResult{Err: err}
+		return inference.Result{Err: err}
 	}
 	if err := requireClaudeCode(ctx, settings.client); err != nil {
-		return StreamResult{Err: err}
+		return inference.Result{Err: err}
 	}
 	cfg, err := claudeAccountConfig(settings.client, settings.account)
 	if err != nil {
-		return StreamResult{Err: err}
+		return inference.Result{Err: err}
 	}
 	cfg.Model, cfg.Effort = strings.TrimPrefix(settings.model, serverapi.ClaudeModelPrefix), effort
 	cfg.Workspace = settings.workspace
 	cfg.MaxRetries = new(connectionRetries)
 	cfg.SystemPrompt = system
 	var text strings.Builder
-	var result StreamResult
+	var result inference.Result
 	// Claude Code used up its retries of a lost connection.
 	connectionLost := false
 	// failure is the class Claude Code gave a failed request, which names an outage more reliably than its message.

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/hooks"
+	"github.com/parallelworks/piko/internal/inference"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -287,7 +288,7 @@ func TestSessionTimeIsIncompleteAfterATurnThatNeverSavedIt(t *testing.T) {
 	resumeUsageTestAgent(t, a, a.sessionId)
 	require.False(t, requireSplit(t, &a.sessionClock, 5, 0, 0).Incomplete)
 
-	a.usageRecorder(t.Context(), "conversation").record(a.Model(), StreamResult{Usage: &parallelworks.Usage{PromptTokens: 10}}, nil, nil)
+	a.usageRecorder(t.Context(), "conversation").record(a.Model(), inference.Result{Usage: &parallelworks.Usage{PromptTokens: 10}}, nil, nil)
 	resumeUsageTestAgent(t, a, a.sessionId)
 	require.True(t, requireSplit(t, &a.sessionClock, 5, 0, 0).Incomplete)
 	_, err = a.RunTurn(t.Context(), "hello")

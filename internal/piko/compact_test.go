@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/parallelworks/piko/internal/chatcontent"
+	"github.com/parallelworks/piko/internal/inference"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1417,7 +1418,8 @@ func TestCompactMessagesPreservesSplitToolRepliesForResponses(t *testing.T) {
 		{Role: "assistant", Content: "done"},
 	}
 	messages = append(messages, reply...)
-	compacted, _, _, _, err := CompactMessages(t.Context(), parallelworks.NewClient(srv.URL), "m", messages, CompactOptions{})
+	client := parallelworks.NewClient(srv.URL)
+	compacted, _, _, _, err := CompactMessages(t.Context(), client, "m", messages, CompactOptions{})
 	if err != nil {
 		t.Fatalf("CompactMessages: %v", err)
 	}
@@ -1428,8 +1430,12 @@ func TestCompactMessagesPreservesSplitToolRepliesForResponses(t *testing.T) {
 		compacted = append(compacted, parallelworks.ChatMessage{Role: "user", Content: "continue"})
 		pending := map[string]bool{}
 		var calls, results int
-		for _, item := range inputItems(t, requestJSON(t, compacted, nil)) {
-			wire := item.(map[string]any)
+		inference.Collect(inference.Stream(t.Context(), client, "m", compacted, nil, "", "", inference.Transport{Responses: true}), nil, nil, nil)
+		var request struct {
+			Input []map[string]any `json:"input"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(bodies[len(bodies)-1]), &request))
+		for _, wire := range request.Input {
 			switch wire["type"] {
 			case "function_call":
 				pending[wire["call_id"].(string)] = true

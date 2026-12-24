@@ -23,6 +23,7 @@ import (
 	"github.com/parallelworks/piko/internal/bridgetool"
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/claudecode"
+	"github.com/parallelworks/piko/internal/inference"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
@@ -1482,13 +1483,13 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 	var limit claudecode.RateLimitInfo
 	// The outage Claude Code was retrying through, until a response started.
 	var outage *claudeOutageError
-	var inference claudeInferenceResult
+	var inferenceMeta claudeInferenceResult
 	err = claudecode.Run(runCtx, cfg, input, func(event claudecode.Event) error {
 		if emit.onProgress != nil {
 			emit.onProgress()
 		}
 		if emit.onInferenceResult != nil {
-			inference.observe(event)
+			inferenceMeta.observe(event)
 		}
 		if event.Type == "rate_limit_event" && event.RateLimitInfo != nil {
 			limit = *event.RateLimitInfo
@@ -1755,7 +1756,7 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 	if err != nil && pendingText.Len() > 0 && !sentNow && kept {
 		text := pendingText.String()
 		if ctx.Err() == nil {
-			text = interruptedAssistantContent(StreamResult{Content: text})
+			text = interruptedAssistantContent(inference.Result{Content: text})
 		}
 		appendMessage(parallelworks.ChatMessage{Role: "assistant", Content: text})
 	}
@@ -1803,10 +1804,10 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 		a.headerMu.Unlock()
 		err = errors.Join(err, a.saveClaudeHeader())
 	}
-	if emit.onInferenceResult != nil && inference.seen {
+	if emit.onInferenceResult != nil && inferenceMeta.seen {
 		emit.onInferenceResult(inferenceResultMetadata{
 			model: serverapi.ClaudeModelPrefix + cfg.Model, transport: "claude_code", requestedEffort: cfg.Effort,
-			finishReason: inference.finishReason, thinking: inference.thinking, textBytes: inference.textBytes(),
+			finishReason: inferenceMeta.finishReason, thinking: inferenceMeta.thinking, textBytes: inferenceMeta.textBytes(),
 		})
 	}
 	return output.String(), again, err

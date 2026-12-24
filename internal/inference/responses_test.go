@@ -1,4 +1,4 @@
-package piko
+package inference
 
 import (
 	"encoding/json"
@@ -269,14 +269,14 @@ func TestBuildResponsesRequest_ReplaysAssistantMessageContent(t *testing.T) {
 	assert.Equal(t, "a red square", part["text"])
 }
 
-func collectSSE(t *testing.T, sse string) StreamResult {
+func collectSSE(t *testing.T, sse string) Result {
 	t.Helper()
-	ch := make(chan streamEvent, 64)
+	ch := make(chan Event, 64)
 	go func() {
 		defer close(ch)
 		readResponsesStream(strings.NewReader(sse), ch)
 	}()
-	return collectStream(ch, nil, nil, nil)
+	return Collect(ch, nil, nil, nil)
 }
 
 func TestReadResponsesStream_TextAndUsage(t *testing.T) {
@@ -372,12 +372,12 @@ func TestReadResponsesStream_TruncatedBeforeTerminalEvent(t *testing.T) {
 }
 
 func TestReadResponsesStream_ReadError(t *testing.T) {
-	ch := make(chan streamEvent, 2)
+	ch := make(chan Event, 2)
 	go func() {
 		defer close(ch)
 		readResponsesStream(errorReader{err: io.ErrUnexpectedEOF}, ch)
 	}()
-	result := collectStream(ch, nil, nil, nil)
+	result := Collect(ch, nil, nil, nil)
 
 	require.ErrorIs(t, result.Err, io.ErrUnexpectedEOF)
 }
@@ -416,7 +416,7 @@ func TestReadResponsesStream_NestedErrorSurfacesDetails(t *testing.T) {
 		``,
 	}, "\n"))
 
-	var streamErr *responsesStreamError
+	var streamErr *ResponseError
 	require.ErrorAs(t, result.Err, &streamErr)
 	assert.Equal(t, "context_length_exceeded", streamErr.Code)
 	assert.Equal(t, "Your input exceeds the context window of this model.", streamErr.Message)
@@ -463,7 +463,7 @@ func TestReadResponsesStream_ReasoningDeltas(t *testing.T) {
 }
 
 func TestReadResponsesStream_ReasoningItemStartsThinking(t *testing.T) {
-	ch := make(chan streamEvent, 64)
+	ch := make(chan Event, 64)
 	go func() {
 		defer close(ch)
 		readResponsesStream(strings.NewReader(strings.Join([]string{
@@ -476,11 +476,27 @@ func TestReadResponsesStream_ReasoningItemStartsThinking(t *testing.T) {
 		}, "\n")), ch)
 	}()
 	var thoughts []string
-	result := collectStream(ch, nil, func(s string) { thoughts = append(thoughts, s) }, nil)
+	result := Collect(ch, nil, func(s string) { thoughts = append(thoughts, s) }, nil)
 
 	require.NoError(t, result.Err)
 	assert.True(t, result.Thinking)
 	assert.Empty(t, result.Reasoning)
 	assert.Equal(t, []string{""}, thoughts, "the item start must open the thinking block before any summary text")
 	assert.Equal(t, "Hello", result.Content)
+}
+
+func TestReadResponsesStreamTellsADoneCall(t *testing.T) {
+	ch := make(chan Event, 8)
+	go func() {
+		defer close(ch)
+		readResponsesStream(strings.NewReader(`data: {"type":"response.output_item.done","output_index":2,"item":{"type":"function_call","id":"fc_1","call_id":"c1","name":"ReadFile","arguments":"{\"path\":\"a.go\"}"}}`+"\n\n"), ch)
+	}()
+	var done []parallelworks.ToolCall
+	for evt := range ch {
+		done = append(done, evt.DoneToolCalls...)
+	}
+	require.Len(t, done, 1)
+	require.Equal(t, "c1", *done[0].ID)
+	require.Equal(t, int64(2), *done[0].Index)
+	require.JSONEq(t, `{"path":"a.go"}`, done[0].Function.Arguments)
 }

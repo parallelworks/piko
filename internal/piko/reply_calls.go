@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/parallelworks/piko/internal/chatcontent"
+	"github.com/parallelworks/piko/internal/inference"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
@@ -323,12 +324,12 @@ func (r *replyCalls) await(c *replyCall) {
 	r.pump()
 }
 
-// wakeCh signals a call ending, which may let a queued one start.
-func (r *replyCalls) wakeCh() <-chan struct{} {
+// streamHooks start the reply's calls while it streams; wake signals one ending, which may let a queued one start.
+func (r *replyCalls) streamHooks() inference.CallHooks {
 	if r == nil {
-		return nil
+		return inference.CallHooks{}
 	}
-	return r.wake
+	return inference.CallHooks{Ready: r.ready, Wake: r.wake, Pump: r.pump}
 }
 
 // startedAny reports whether a call of the reply started, which keeps the reply whatever ends it.

@@ -3,7 +3,6 @@ package piko
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -15,13 +14,6 @@ import (
 	"github.com/parallelworks/piko/problems"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
-
-type inferenceTarget struct {
-	client  *parallelworks.Client
-	model   string
-	prefix  string
-	headers map[string]string
-}
 
 func validateEndpointModel(model string) error {
 	if inference.IsModel(model) {
@@ -51,32 +43,6 @@ func (c *daemonConn) requireInferenceCommand(ctx context.Context, name, args str
 		return c.requireInferenceModel(ctx, strings.TrimSpace(args))
 	}
 	return nil
-}
-
-// notSignedInError is an ACTIVATE model asked of a process with no platform sign-in, which no retry can fix.
-type notSignedInError struct{ host string }
-
-func (e *notSignedInError) Error() string {
-	platform := "ACTIVATE"
-	if e.host != "" {
-		platform += " at " + e.host
-	}
-	return fmt.Sprintf("not signed in to %s: run /auth in this session, or `%s auth` on this machine, then try again", platform, host.Current().ProgramName())
-}
-
-func resolveInferenceTarget(client *parallelworks.Client, model, allocation string) (inferenceTarget, error) {
-	if !inference.IsModel(model) {
-		if client == nil || client.PlatformHost() == "" {
-			_, platformHost := host.Current().Selected()
-			return inferenceTarget{}, &notSignedInError{host: platformHost}
-		}
-		return inferenceTarget{client: client, model: model, prefix: "/api/openai/v1", headers: aiRequestHeaders(allocation)}, nil
-	}
-	endpointClient, id, err := inference.Resolve(model)
-	if err != nil {
-		return inferenceTarget{}, err
-	}
-	return inferenceTarget{client: endpointClient, model: id}, nil
 }
 
 // An unconfigured platform must not prevent a host-only inference session from starting.

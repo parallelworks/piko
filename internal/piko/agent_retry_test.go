@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/chatcontent"
+	"github.com/parallelworks/piko/internal/inference"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -31,7 +32,7 @@ import (
 )
 
 func goAwayError(lastStreamID uint32) error {
-	return markTransportError(fmt.Errorf("http2: server sent GOAWAY and closed the connection; LastStreamID=%d, ErrCode=NO_ERROR, debug=%q", lastStreamID, ""))
+	return inference.MarkTransportError(fmt.Errorf("http2: server sent GOAWAY and closed the connection; LastStreamID=%d, ErrCode=NO_ERROR, debug=%q", lastStreamID, ""))
 }
 
 func TestIsTransientStreamError(t *testing.T) {
@@ -43,16 +44,16 @@ func TestIsTransientStreamError(t *testing.T) {
 		{"nil", nil, false},
 		{"context canceled", context.Canceled, false},
 		{"context deadline", context.DeadlineExceeded, false},
-		{"opaque context cancel", markTransportError(&net.OpError{Op: "read", Err: errors.New("context canceled")}), false},
-		{"opaque context deadline", markTransportError(&net.OpError{Op: "read", Err: errors.New("context deadline exceeded")}), false},
+		{"opaque context cancel", inference.MarkTransportError(&net.OpError{Op: "read", Err: errors.New("context canceled")}), false},
+		{"opaque context deadline", inference.MarkTransportError(&net.OpError{Op: "read", Err: errors.New("context deadline exceeded")}), false},
 		{"goaway", goAwayError(63), true},
 		{"wrapped goaway", fmt.Errorf("stream: %w", goAwayError(63)), true},
-		{"unexpected eof", markTransportError(io.ErrUnexpectedEOF), true},
-		{"wrapped unexpected eof", fmt.Errorf("read response body: %w", markTransportError(io.ErrUnexpectedEOF)), true},
-		{"connection reset", markTransportError(&net.OpError{Op: "read", Err: errors.New("connection reset by peer")}), true},
+		{"unexpected eof", inference.MarkTransportError(io.ErrUnexpectedEOF), true},
+		{"wrapped unexpected eof", fmt.Errorf("read response body: %w", inference.MarkTransportError(io.ErrUnexpectedEOF)), true},
+		{"connection reset", inference.MarkTransportError(&net.OpError{Op: "read", Err: errors.New("connection reset by peer")}), true},
 		{"unmarked eof", io.ErrUnexpectedEOF, false},
-		{"api error is not marked", markTransportError(&parallelworks.APIError{StatusCode: http.StatusBadGateway}), false},
-		{"sse error event is not marked", markTransportError(&parallelworks.SSEStreamError{Code: "server_error", Message: "upstream is unreachable"}), false},
+		{"api error is not marked", inference.MarkTransportError(&parallelworks.APIError{StatusCode: http.StatusBadGateway}), false},
+		{"sse error event is not marked", inference.MarkTransportError(&parallelworks.SSEStreamError{Code: "server_error", Message: "upstream is unreachable"}), false},
 		{"bad request", errors.New("400 invalid model"), false},
 	}
 	for _, tt := range tests {
@@ -90,14 +91,14 @@ func TestCollectStreamWithRetry(t *testing.T) {
 	retryState := streamRetryState{}
 	attempts := 0
 	var notices []string
-	result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
+	result := collectStreamWithRetry(t.Context(), func() <-chan inference.Event {
 		attempts++
-		ch := make(chan streamEvent, 2)
+		ch := make(chan inference.Event, 2)
 		if attempts < 3 {
-			ch <- streamEvent{Err: markTransportError(io.ErrUnexpectedEOF)}
+			ch <- inference.Event{Err: inference.MarkTransportError(io.ErrUnexpectedEOF)}
 		} else {
-			ch <- streamEvent{Content: "done"}
-			ch <- streamEvent{Done: true}
+			ch <- inference.Event{Content: "done"}
+			ch <- inference.Event{Done: true}
 		}
 		close(ch)
 		return ch
@@ -115,19 +116,19 @@ func TestCollectStreamWithRetryReplaysRetractedPartialText(t *testing.T) {
 	withoutRetryDelay(t)
 
 	retryState := streamRetryState{}
-	var completed []StreamResult
-	retryState.onResult = func(r StreamResult) { completed = append(completed, r) }
+	var completed []inference.Result
+	retryState.onResult = func(r inference.Result) { completed = append(completed, r) }
 	attempts := 0
 	var chunks, retracted, notices []string
-	result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
+	result := collectStreamWithRetry(t.Context(), func() <-chan inference.Event {
 		attempts++
-		ch := make(chan streamEvent, 3)
+		ch := make(chan inference.Event, 3)
 		if attempts == 1 {
-			ch <- streamEvent{Content: "partial"}
-			ch <- streamEvent{Err: markTransportError(io.ErrUnexpectedEOF)}
+			ch <- inference.Event{Content: "partial"}
+			ch <- inference.Event{Err: inference.MarkTransportError(io.ErrUnexpectedEOF)}
 		} else {
-			ch <- streamEvent{Content: "the whole answer"}
-			ch <- streamEvent{Done: true}
+			ch <- inference.Event{Content: "the whole answer"}
+			ch <- inference.Event{Done: true}
 		}
 		close(ch)
 		return ch
@@ -160,10 +161,10 @@ func TestCollectStreamWithRetryStoppedWhileWaitingKeepsNoRetractedText(t *testin
 	t.Cleanup(func() { waitForStreamRetry = oldWait })
 
 	retryState := streamRetryState{}
-	result := collectStreamWithRetry(ctx, func() <-chan streamEvent {
-		ch := make(chan streamEvent, 2)
-		ch <- streamEvent{Content: "partial"}
-		ch <- streamEvent{Err: markTransportError(io.ErrUnexpectedEOF)}
+	result := collectStreamWithRetry(ctx, func() <-chan inference.Event {
+		ch := make(chan inference.Event, 2)
+		ch <- inference.Event{Content: "partial"}
+		ch <- inference.Event{Err: inference.MarkTransportError(io.ErrUnexpectedEOF)}
 		close(ch)
 		return ch
 	}, turnEmitter{onRetract: func(string) bool { return true }}, &retryState)
@@ -179,18 +180,18 @@ func TestCollectStreamWithRetryReplaysRetractedPartialToolCall(t *testing.T) {
 	attempts := 0
 	idx := int64(0)
 	retracted := 0
-	result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
+	result := collectStreamWithRetry(t.Context(), func() <-chan inference.Event {
 		attempts++
-		ch := make(chan streamEvent, 2)
+		ch := make(chan inference.Event, 2)
 		if attempts == 1 {
-			ch <- streamEvent{ToolCallDeltas: []parallelworks.ToolCall{{
+			ch <- inference.Event{ToolCallDeltas: []parallelworks.ToolCall{{
 				Index:    &idx,
 				Function: parallelworks.FunctionCall{Name: "ReadFile", Arguments: `{"path":`},
 			}}}
-			ch <- streamEvent{Err: goAwayError(271)}
+			ch <- inference.Event{Err: goAwayError(271)}
 		} else {
-			ch <- streamEvent{Content: "recovered"}
-			ch <- streamEvent{Done: true}
+			ch <- inference.Event{Content: "recovered"}
+			ch <- inference.Event{Done: true}
 		}
 		close(ch)
 		return ch
@@ -209,11 +210,11 @@ func TestCollectStreamWithRetryStopsAfterPartialText(t *testing.T) {
 	retryState := streamRetryState{}
 	attempts := 0
 	var chunks []string
-	result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
+	result := collectStreamWithRetry(t.Context(), func() <-chan inference.Event {
 		attempts++
-		ch := make(chan streamEvent, 2)
-		ch <- streamEvent{Content: "partial"}
-		ch <- streamEvent{Err: markTransportError(io.ErrUnexpectedEOF)}
+		ch := make(chan inference.Event, 2)
+		ch <- inference.Event{Content: "partial"}
+		ch <- inference.Event{Err: inference.MarkTransportError(io.ErrUnexpectedEOF)}
 		close(ch)
 		return ch
 	}, turnEmitter{onChunk: func(s string) { chunks = append(chunks, s) }}, &retryState)
@@ -228,14 +229,14 @@ func TestCollectStreamWithRetryStopsAfterPartialToolCall(t *testing.T) {
 	retryState := streamRetryState{}
 	attempts := 0
 	idx := int64(0)
-	result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
+	result := collectStreamWithRetry(t.Context(), func() <-chan inference.Event {
 		attempts++
-		ch := make(chan streamEvent, 2)
-		ch <- streamEvent{ToolCallDeltas: []parallelworks.ToolCall{{
+		ch := make(chan inference.Event, 2)
+		ch <- inference.Event{ToolCallDeltas: []parallelworks.ToolCall{{
 			Index:    &idx,
 			Function: parallelworks.FunctionCall{Name: "ReadFile", Arguments: `{"path":`},
 		}}}
-		ch <- streamEvent{Err: goAwayError(271)}
+		ch <- inference.Event{Err: goAwayError(271)}
 		close(ch)
 		return ch
 	}, turnEmitter{}, &retryState)
@@ -250,11 +251,11 @@ func TestCollectStreamWithRetryStopsWhenRetractRefused(t *testing.T) {
 
 	retryState := streamRetryState{}
 	attempts := 0
-	result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
+	result := collectStreamWithRetry(t.Context(), func() <-chan inference.Event {
 		attempts++
-		ch := make(chan streamEvent, 2)
-		ch <- streamEvent{Content: "partial"}
-		ch <- streamEvent{Err: markTransportError(io.ErrUnexpectedEOF)}
+		ch := make(chan inference.Event, 2)
+		ch <- inference.Event{Content: "partial"}
+		ch <- inference.Event{Err: inference.MarkTransportError(io.ErrUnexpectedEOF)}
 		close(ch)
 		return ch
 	}, turnEmitter{onRetract: func(string) bool { return false }}, &retryState)
@@ -268,10 +269,10 @@ func TestCollectStreamWithRetryStopsWhenRetractRefused(t *testing.T) {
 func TestCollectStreamWithRetryUsesContextErrorAfterStreamCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	retryState := streamRetryState{}
-	result := collectStreamWithRetry(ctx, func() <-chan streamEvent {
+	result := collectStreamWithRetry(ctx, func() <-chan inference.Event {
 		cancel()
-		ch := make(chan streamEvent, 1)
-		ch <- streamEvent{Err: errors.New("request failed: context canceled")}
+		ch := make(chan inference.Event, 1)
+		ch <- inference.Event{Err: errors.New("request failed: context canceled")}
 		close(ch)
 		return ch
 	}, turnEmitter{}, &retryState)
@@ -284,12 +285,12 @@ func TestCollectStreamWithRetryCancellationDuringBackoff(t *testing.T) {
 	retryState := streamRetryState{}
 	attempts := 0
 	noticed := make(chan struct{})
-	done := make(chan StreamResult, 1)
+	done := make(chan inference.Result, 1)
 	go func() {
-		done <- collectStreamWithRetry(ctx, func() <-chan streamEvent {
+		done <- collectStreamWithRetry(ctx, func() <-chan inference.Event {
 			attempts++
-			ch := make(chan streamEvent, 1)
-			ch <- streamEvent{Err: markTransportError(io.ErrUnexpectedEOF)}
+			ch := make(chan inference.Event, 1)
+			ch <- inference.Event{Err: inference.MarkTransportError(io.ErrUnexpectedEOF)}
 			close(ch)
 			return ch
 		}, turnEmitter{onNotice: func(string) { close(noticed) }}, &retryState)
@@ -319,14 +320,14 @@ func TestCollectStreamWithRetryWaitsForProviderRetryAfter(t *testing.T) {
 	t.Cleanup(func() { waitForStreamRetry = oldWait })
 
 	attempts := 0
-	result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
+	result := collectStreamWithRetry(t.Context(), func() <-chan inference.Event {
 		attempts++
-		ch := make(chan streamEvent, 2)
+		ch := make(chan inference.Event, 2)
 		if attempts == 1 {
-			ch <- streamEvent{Err: rateLimited(42)}
+			ch <- inference.Event{Err: rateLimited(42)}
 		} else {
-			ch <- streamEvent{Content: "done"}
-			ch <- streamEvent{Done: true}
+			ch <- inference.Event{Content: "done"}
+			ch <- inference.Event{Done: true}
 		}
 		close(ch)
 		return ch
@@ -354,14 +355,14 @@ func TestCollectStreamWithRetryEndsRateLimitsOfOversizedRequest(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			attempts := 0
-			result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
+			result := collectStreamWithRetry(t.Context(), func() <-chan inference.Event {
 				attempts++
-				ch := make(chan streamEvent, 2)
+				ch := make(chan inference.Event, 2)
 				if attempts <= rateWindowOverflowStreak+1 {
-					ch <- streamEvent{Err: rateLimited(tt.retryAfter)}
+					ch <- inference.Event{Err: rateLimited(tt.retryAfter)}
 				} else {
-					ch <- streamEvent{Content: "done"}
-					ch <- streamEvent{Done: true}
+					ch <- inference.Event{Content: "done"}
+					ch <- inference.Event{Done: true}
 				}
 				close(ch)
 				return ch
@@ -464,14 +465,14 @@ func TestCollectStreamWithRetryWaitsOutACodexUsageLimit(t *testing.T) {
 
 			attempts := 0
 			var warnings, notices []string
-			result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
+			result := collectStreamWithRetry(t.Context(), func() <-chan inference.Event {
 				attempts++
-				ch := make(chan streamEvent, 2)
+				ch := make(chan inference.Event, 2)
 				if attempts == 1 {
-					ch <- streamEvent{Err: codexUsageLimitResetsIn(tt.resetsIn)}
+					ch <- inference.Event{Err: codexUsageLimitResetsIn(tt.resetsIn)}
 				} else {
-					ch <- streamEvent{Content: "done"}
-					ch <- streamEvent{Done: true}
+					ch <- inference.Event{Content: "done"}
+					ch <- inference.Event{Done: true}
 				}
 				close(ch)
 				return ch
@@ -519,18 +520,18 @@ func TestCollectStreamWithRetryWaitsOutAUsageLimit(t *testing.T) {
 	progressed := 0
 	var warnings []string
 	var usageLimitStates []time.Time
-	result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
+	result := collectStreamWithRetry(t.Context(), func() <-chan inference.Event {
 		attempts++
 		if attempts == 2 {
 			require.Len(t, usageLimitStates, 2)
 			assert.True(t, usageLimitStates[1].IsZero(), "waiting clears before the next request")
 		}
-		ch := make(chan streamEvent, 2)
+		ch := make(chan inference.Event, 2)
 		if attempts == 1 {
-			ch <- streamEvent{Err: rateLimited(3600)}
+			ch <- inference.Event{Err: rateLimited(3600)}
 		} else {
-			ch <- streamEvent{Content: "done"}
-			ch <- streamEvent{Done: true}
+			ch <- inference.Event{Content: "done"}
+			ch <- inference.Event{Done: true}
 		}
 		close(ch)
 		return ch
@@ -585,10 +586,10 @@ func TestCollectStreamWithRetryStopsAtAUsageLimitItCannotWaitOut(t *testing.T) {
 			waits := stubUsageLimitWait(t)
 
 			attempts := 0
-			result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
+			result := collectStreamWithRetry(t.Context(), func() <-chan inference.Event {
 				attempts++
-				ch := make(chan streamEvent, 1)
-				ch <- streamEvent{Err: tt.err}
+				ch := make(chan inference.Event, 1)
+				ch <- inference.Event{Err: tt.err}
 				close(ch)
 				return ch
 			}, turnEmitter{}, &tt.state)
@@ -603,15 +604,15 @@ func TestCollectStreamWithRetryStopsAtAUsageLimitItCannotWaitOut(t *testing.T) {
 var providerOverloaded = &parallelworks.APIError{StatusCode: http.StatusServiceUnavailable, Status: "503 Service Unavailable", Body: []byte(`{"error":{"message":"upstream overloaded"}}`)}
 
 // failingStream fails its first failures attempts with err and answers the rest.
-func failingStream(attempts *int, failures int, err error) func() <-chan streamEvent {
-	return func() <-chan streamEvent {
+func failingStream(attempts *int, failures int, err error) func() <-chan inference.Event {
+	return func() <-chan inference.Event {
 		*attempts++
-		ch := make(chan streamEvent, 2)
+		ch := make(chan inference.Event, 2)
 		if *attempts <= failures {
-			ch <- streamEvent{Err: err}
+			ch <- inference.Event{Err: err}
 		} else {
-			ch <- streamEvent{Content: "done"}
-			ch <- streamEvent{Done: true}
+			ch <- inference.Event{Content: "done"}
+			ch <- inference.Event{Done: true}
 		}
 		close(ch)
 		return ch
@@ -811,10 +812,10 @@ func TestFormatLimitWait(t *testing.T) {
 func TestCollectStreamWithRetryDoesNotRetryNonTransientError(t *testing.T) {
 	retryState := streamRetryState{}
 	attempts := 0
-	result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
+	result := collectStreamWithRetry(t.Context(), func() <-chan inference.Event {
 		attempts++
-		ch := make(chan streamEvent, 1)
-		ch <- streamEvent{Err: errors.New("invalid request")}
+		ch := make(chan inference.Event, 1)
+		ch <- inference.Event{Err: errors.New("invalid request")}
 		close(ch)
 		return ch
 	}, turnEmitter{}, &retryState)
@@ -828,10 +829,10 @@ func TestCollectStreamWithRetryExhaustsRetries(t *testing.T) {
 
 	retryState := streamRetryState{unattended: true}
 	attempts := 0
-	result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
+	result := collectStreamWithRetry(t.Context(), func() <-chan inference.Event {
 		attempts++
-		ch := make(chan streamEvent, 1)
-		ch <- streamEvent{Err: markTransportError(io.ErrUnexpectedEOF)}
+		ch := make(chan inference.Event, 1)
+		ch <- inference.Event{Err: inference.MarkTransportError(io.ErrUnexpectedEOF)}
 		close(ch)
 		return ch
 	}, turnEmitter{}, &retryState)
@@ -845,13 +846,13 @@ func TestCollectStreamWithRetrySharesBudget(t *testing.T) {
 
 	retryState := streamRetryState{unattended: true}
 	firstAttempts := 0
-	first := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
+	first := collectStreamWithRetry(t.Context(), func() <-chan inference.Event {
 		firstAttempts++
-		ch := make(chan streamEvent, 1)
+		ch := make(chan inference.Event, 1)
 		if firstAttempts < 3 {
-			ch <- streamEvent{Err: markTransportError(io.ErrUnexpectedEOF)}
+			ch <- inference.Event{Err: inference.MarkTransportError(io.ErrUnexpectedEOF)}
 		} else {
-			ch <- streamEvent{Done: true}
+			ch <- inference.Event{Done: true}
 		}
 		close(ch)
 		return ch
@@ -859,10 +860,10 @@ func TestCollectStreamWithRetrySharesBudget(t *testing.T) {
 	require.NoError(t, first.Err)
 
 	secondAttempts := 0
-	second := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
+	second := collectStreamWithRetry(t.Context(), func() <-chan inference.Event {
 		secondAttempts++
-		ch := make(chan streamEvent, 1)
-		ch <- streamEvent{Err: markTransportError(io.ErrUnexpectedEOF)}
+		ch := make(chan inference.Event, 1)
+		ch <- inference.Event{Err: inference.MarkTransportError(io.ErrUnexpectedEOF)}
 		close(ch)
 		return ch
 	}, turnEmitter{}, &retryState)
@@ -892,8 +893,8 @@ func TestCollectStreamWithRetryBoundsPhysicalRequests(t *testing.T) {
 		parallelworks.WithRetry(parallelworks.RetryConfig{MaxRetries: 3, BaseDelay: time.Millisecond, MaxDelay: time.Millisecond, Multiplier: 2}),
 	)
 	retryState := streamRetryState{unattended: true}
-	result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
-		return startStream(t.Context(), client, "model", nil, nil, "", "")
+	result := collectStreamWithRetry(t.Context(), func() <-chan inference.Event {
+		return inference.Stream(t.Context(), client, "model", nil, nil, "", "", inference.Transport{})
 	}, turnEmitter{}, &retryState)
 
 	require.ErrorIs(t, result.Err, io.ErrUnexpectedEOF)
@@ -903,11 +904,11 @@ func TestCollectStreamWithRetryBoundsPhysicalRequests(t *testing.T) {
 func TestInterruptedAssistantContent(t *testing.T) {
 	assert.Equal(t,
 		"partial\n\n[Response interrupted by a connection error before completion.]",
-		interruptedAssistantContent(StreamResult{Content: "partial"}),
+		interruptedAssistantContent(inference.Result{Content: "partial"}),
 	)
 	assert.Equal(t,
 		"[Response interrupted by a connection error before completion. An incomplete tool call was discarded; no tool was run.]",
-		interruptedAssistantContent(StreamResult{ToolCalls: []parallelworks.ToolCall{{}}}),
+		interruptedAssistantContent(inference.Result{ToolCalls: []parallelworks.ToolCall{{}}}),
 	)
 }
 
@@ -1070,7 +1071,7 @@ func TestStartStreamMarksBundledHTTP2GoAway(t *testing.T) {
 	client := parallelworks.NewClient("http://"+srv.addr, parallelworks.WithHTTPClient(srv.client()))
 
 	var streamErr error
-	for event := range startStream(t.Context(), client, "model", nil, nil, "", "") {
+	for event := range inference.Stream(t.Context(), client, "model", nil, nil, "", "", inference.Transport{}) {
 		if event.Err != nil {
 			streamErr = event.Err
 		}
@@ -1089,8 +1090,8 @@ func TestCollectStreamWithRetryRecoversFromBundledHTTP2GoAway(t *testing.T) {
 
 	var notices []string
 	retryState := streamRetryState{}
-	result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
-		return startStream(t.Context(), client, "model", nil, nil, "", "")
+	result := collectStreamWithRetry(t.Context(), func() <-chan inference.Event {
+		return inference.Stream(t.Context(), client, "model", nil, nil, "", "", inference.Transport{})
 	}, turnEmitter{onNotice: func(s string) { notices = append(notices, s) }}, &retryState)
 
 	require.NoError(t, result.Err)
@@ -1201,9 +1202,9 @@ func TestShouldRetryStreamError(t *testing.T) {
 		{"canceled", context.Canceled, false},
 		{"goaway", goAwayError(63), true},
 		{"unmarked transport text", errors.New("http2: server sent GOAWAY and closed the connection"), false},
-		{"sse server error", &responsesStreamError{Code: "server_error", Message: "An error occurred while processing your request. You can retry your request."}, true},
-		{"sse rate limit", &responsesStreamError{Code: "rate_limit_exceeded", Message: "Rate limit reached"}, true},
-		{"sse overloaded message", &responsesStreamError{Message: "The engine is currently overloaded, please try again later"}, true},
+		{"sse server error", &inference.ResponseError{Code: "server_error", Message: "An error occurred while processing your request. You can retry your request."}, true},
+		{"sse rate limit", &inference.ResponseError{Code: "rate_limit_exceeded", Message: "Rate limit reached"}, true},
+		{"sse overloaded message", &inference.ResponseError{Message: "The engine is currently overloaded, please try again later"}, true},
 		{"http 500", &parallelworks.APIError{StatusCode: http.StatusInternalServerError, Body: []byte("boom")}, true},
 		{"http 502", &parallelworks.APIError{StatusCode: http.StatusBadGateway}, true},
 		{"http 429", &parallelworks.APIError{StatusCode: http.StatusTooManyRequests}, true},
@@ -1213,7 +1214,7 @@ func TestShouldRetryStreamError(t *testing.T) {
 		{"http 401", &parallelworks.APIError{StatusCode: http.StatusUnauthorized}, false},
 		{"sse error event code", &parallelworks.SSEStreamError{Code: "server_error", Message: "upstream is unreachable"}, true},
 		{"sse error event non-retryable code", &parallelworks.SSEStreamError{Code: "invalid_request_error", Message: "bad model"}, false},
-		{"context length", &responsesStreamError{Code: "context_length_exceeded", Message: "context length exceeded"}, false},
+		{"context length", &inference.ResponseError{Code: "context_length_exceeded", Message: "context length exceeded"}, false},
 		{"tool emulation", &parallelworks.APIError{StatusCode: http.StatusBadGateway, Body: []byte(`{"error":{"code":"tool_call_emulation_failed"}}`)}, false},
 		{"invalid model", errors.New("model not found"), false},
 	}
@@ -1302,16 +1303,16 @@ func TestCollectStreamWithRetryRetractsReasoningOnlyPartial(t *testing.T) {
 	retryState := streamRetryState{}
 	attempts, retracted := 0, 0
 	var thoughts []string
-	result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
+	result := collectStreamWithRetry(t.Context(), func() <-chan inference.Event {
 		attempts++
-		ch := make(chan streamEvent, 3)
+		ch := make(chan inference.Event, 3)
 		if attempts == 1 {
-			ch <- streamEvent{Reasoning: "half a thought"}
-			ch <- streamEvent{Err: markTransportError(io.ErrUnexpectedEOF)}
+			ch <- inference.Event{Reasoning: "half a thought"}
+			ch <- inference.Event{Err: inference.MarkTransportError(io.ErrUnexpectedEOF)}
 		} else {
-			ch <- streamEvent{Reasoning: "a whole thought"}
-			ch <- streamEvent{Content: "answer"}
-			ch <- streamEvent{Done: true}
+			ch <- inference.Event{Reasoning: "a whole thought"}
+			ch <- inference.Event{Content: "answer"}
+			ch <- inference.Event{Done: true}
 		}
 		close(ch)
 		return ch
@@ -1333,15 +1334,15 @@ func TestCollectStreamWithRetryReplaysReasoningOnlyPartialWithoutRetract(t *test
 
 	retryState := streamRetryState{}
 	attempts := 0
-	result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
+	result := collectStreamWithRetry(t.Context(), func() <-chan inference.Event {
 		attempts++
-		ch := make(chan streamEvent, 3)
+		ch := make(chan inference.Event, 3)
 		if attempts == 1 {
-			ch <- streamEvent{Reasoning: "half a thought"}
-			ch <- streamEvent{Err: markTransportError(io.ErrUnexpectedEOF)}
+			ch <- inference.Event{Reasoning: "half a thought"}
+			ch <- inference.Event{Err: inference.MarkTransportError(io.ErrUnexpectedEOF)}
 		} else {
-			ch <- streamEvent{Content: "answer"}
-			ch <- streamEvent{Done: true}
+			ch <- inference.Event{Content: "answer"}
+			ch <- inference.Event{Done: true}
 		}
 		close(ch)
 		return ch
@@ -1357,15 +1358,15 @@ func TestCollectStreamWithRetryRetractsThinkingStartOnlyPartial(t *testing.T) {
 
 	retryState := streamRetryState{}
 	attempts, retracted := 0, 0
-	result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
+	result := collectStreamWithRetry(t.Context(), func() <-chan inference.Event {
 		attempts++
-		ch := make(chan streamEvent, 3)
+		ch := make(chan inference.Event, 3)
 		if attempts == 1 {
-			ch <- streamEvent{ThinkingStarted: true}
-			ch <- streamEvent{Err: markTransportError(io.ErrUnexpectedEOF)}
+			ch <- inference.Event{ThinkingStarted: true}
+			ch <- inference.Event{Err: inference.MarkTransportError(io.ErrUnexpectedEOF)}
 		} else {
-			ch <- streamEvent{Content: "answer"}
-			ch <- streamEvent{Done: true}
+			ch <- inference.Event{Content: "answer"}
+			ch <- inference.Event{Done: true}
 		}
 		close(ch)
 		return ch

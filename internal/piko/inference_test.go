@@ -58,19 +58,19 @@ func TestEndpointStreamsUseHostDestinationAndCredentials(t *testing.T) {
 		defer endpoint.Close()
 		require.NoError(t, inference.Add(name, inference.Endpoint{URL: endpoint.URL + "/custom/v1/", APIKeyEnv: "INFERENCE_TEST_TOKEN", Models: []inference.Model{{ID: "org/coder"}}}))
 		for _, responses := range []bool{false, true} {
-			result := collectStream(startTurnStream(t.Context(), client, "inference-server/"+name+"/org/coder", []parallelworks.ChatMessage{{Role: "user", Content: "hello"}}, nil, "platform-budget", "", turnTransport{responses: responses}), nil, nil, nil)
+			result := inference.Collect(startTurnStream(t.Context(), client, "inference-server/"+name+"/org/coder", []parallelworks.ChatMessage{{Role: "user", Content: "hello"}}, nil, "platform-budget", "", inference.Transport{Responses: responses}), nil, nil, nil)
 			require.NoError(t, result.Err)
 			require.Equal(t, name, result.Content)
 		}
 	}
 	require.Zero(t, platformRequests.Load())
 	for _, model := range []string{"o:p/platform", "endpoint:lab/org/coder"} {
-		result := collectStream(startStream(t.Context(), client, model, nil, nil, "budget", ""), nil, nil, nil)
+		result := inference.Collect(inference.Stream(t.Context(), client, model, nil, nil, "budget", "", inference.Transport{}), nil, nil, nil)
 		require.NoError(t, result.Err)
 	}
 	require.Equal(t, int32(2), platformRequests.Load())
 	require.NoError(t, inference.Remove("lab"))
-	result := collectStream(startStream(t.Context(), client, "inference-server/lab/org/coder", nil, nil, "", ""), nil, nil, nil)
+	result := inference.Collect(inference.Stream(t.Context(), client, "inference-server/lab/org/coder", nil, nil, "", "", inference.Transport{}), nil, nil, nil)
 	require.ErrorContains(t, result.Err, "not configured on this host")
 	require.Equal(t, int32(2), platformRequests.Load(), "a removed endpoint must never fall through to ACTIVATE")
 }
@@ -137,7 +137,7 @@ func TestPlatformModelWithoutSignInFailsAtOnce(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	_, err = agent.RunTurn(ctx, "hi")
-	var notSignedIn *notSignedInError
+	var notSignedIn *inference.NotSignedInError
 	require.ErrorAs(t, err, &notSignedIn)
 	require.ErrorContains(t, err, "not signed in to ACTIVATE at activate.example.com")
 	require.NoError(t, ctx.Err(), "the turn retried instead of failing")

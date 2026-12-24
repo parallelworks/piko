@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/stretchr/testify/require"
 )
 
@@ -18,7 +19,7 @@ func TestTaskWaitHandoffCompactsOnlyTheKeptPrompt(t *testing.T) {
 	const prompt = "continue the task marker"
 	var requests atomic.Int32
 	a := usageTestAgent(t, NewSessionId(), sseHandler(func(body string) (int, string) {
-		var chat agentChatRequest
+		var chat parallelworks.ChatCompletionRequest
 		if err := json.Unmarshal([]byte(body), &chat); err != nil || len(chat.Messages) == 0 {
 			t.Errorf("expected a chat request, got %s", body)
 		}

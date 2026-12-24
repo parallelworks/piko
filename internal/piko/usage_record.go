@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/parallelworks/piko/internal/inference"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/rs/zerolog"
 )
@@ -55,7 +56,7 @@ func (a *Agent) usageRecorder(ctx context.Context, purpose string) usageRecorder
 	return r
 }
 
-func (r usageRecorder) record(model string, result StreamResult, messages []parallelworks.ChatMessage, tools []parallelworks.Tool) {
+func (r usageRecorder) record(model string, result inference.Result, messages []parallelworks.ChatMessage, tools []parallelworks.Tool) {
 	usage := result.Usage
 	estimated := usage == nil || r.estimated
 	if usage == nil {

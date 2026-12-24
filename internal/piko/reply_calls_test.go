@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/chatcontent"
+	"github.com/parallelworks/piko/internal/inference"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
@@ -31,7 +32,7 @@ func streamedCall(idx int64, id, name, args string) parallelworks.ToolCall {
 }
 
 // startedMidReply streams events through the reply's runner and returns the calls that started before the stream ended.
-func startedMidReply(t *testing.T, a *Agent, events ...streamEvent) []string {
+func startedMidReply(t *testing.T, a *Agent, events ...inference.Event) []string {
 	t.Helper()
 	var mu sync.Mutex
 	var started []string
@@ -40,12 +41,12 @@ func startedMidReply(t *testing.T, a *Agent, events ...streamEvent) []string {
 		started = append(started, id)
 		mu.Unlock()
 	}})
-	ch := make(chan streamEvent, len(events))
+	ch := make(chan inference.Event, len(events))
 	for _, evt := range events {
 		ch <- evt
 	}
 	close(ch)
-	collectStreamReady(ch, nil, nil, nil, calls)
+	inference.CollectCalls(ch, nil, nil, nil, calls.streamHooks())
 	mu.Lock()
 	defer mu.Unlock()
 	return slices.Clone(started)
@@ -58,9 +59,9 @@ func readTools() ToolRegistryConfig {
 // A chat completion's call is whole once the next one starts; the last waits for the reply's end.
 func TestChatCallsStartWhenTheNextOneStarts(t *testing.T) {
 	started := startedMidReply(t, dispatchTestAgent(t, readTools()),
-		streamEvent{ToolCallDeltas: []parallelworks.ToolCall{streamedCall(0, "a", "ReadA", `{"path":`)}},
-		streamEvent{ToolCallDeltas: []parallelworks.ToolCall{{Index: new(int64(0)), Function: parallelworks.FunctionCall{Arguments: `"a.go"}`}}}},
-		streamEvent{ToolCallDeltas: []parallelworks.ToolCall{streamedCall(1, "b", "ReadB", `{}`)}},
+		inference.Event{ToolCallDeltas: []parallelworks.ToolCall{streamedCall(0, "a", "ReadA", `{"path":`)}},
+		inference.Event{ToolCallDeltas: []parallelworks.ToolCall{{Index: new(int64(0)), Function: parallelworks.FunctionCall{Arguments: `"a.go"}`}}}},
+		inference.Event{ToolCallDeltas: []parallelworks.ToolCall{streamedCall(1, "b", "ReadB", `{}`)}},
 	)
 	require.Equal(t, []string{"a"}, started)
 }
@@ -68,11 +69,11 @@ func TestChatCallsStartWhenTheNextOneStarts(t *testing.T) {
 // The Responses API says when a call is whole; calls start in order, so one still streaming holds back the ones after
 // it, and one whose arguments aren't JSON holds the rest for the batch.
 func TestResponsesCallsStartInOrder(t *testing.T) {
-	added := func(idx int64, id, name string) streamEvent {
-		return streamEvent{ToolCallDeltas: []parallelworks.ToolCall{streamedCall(idx, id, name, "")}}
+	added := func(idx int64, id, name string) inference.Event {
+		return inference.Event{ToolCallDeltas: []parallelworks.ToolCall{streamedCall(idx, id, name, "")}}
 	}
-	done := func(idx int64, id, name, args string) streamEvent {
-		return streamEvent{DoneToolCalls: []parallelworks.ToolCall{streamedCall(idx, id, name, args)}}
+	done := func(idx int64, id, name, args string) inference.Event {
+		return inference.Event{DoneToolCalls: []parallelworks.ToolCall{streamedCall(idx, id, name, args)}}
 	}
 	started := startedMidReply(t, dispatchTestAgent(t, readTools()),
 		added(1, "a", "ReadA"), added(3, "b", "ReadB"),
@@ -82,22 +83,6 @@ func TestResponsesCallsStartInOrder(t *testing.T) {
 		added(6, "d", "ReadD"), done(6, "d", "ReadD", `{}`),
 	)
 	require.ElementsMatch(t, []string{"a", "b"}, started)
-}
-
-func TestReadResponsesStreamTellsADoneCall(t *testing.T) {
-	ch := make(chan streamEvent, 8)
-	go func() {
-		defer close(ch)
-		readResponsesStream(strings.NewReader(`data: {"type":"response.output_item.done","output_index":2,"item":{"type":"function_call","id":"fc_1","call_id":"c1","name":"ReadFile","arguments":"{\"path\":\"a.go\"}"}}`+"\n\n"), ch)
-	}()
-	var done []parallelworks.ToolCall
-	for evt := range ch {
-		done = append(done, evt.DoneToolCalls...)
-	}
-	require.Len(t, done, 1)
-	require.Equal(t, "c1", toolUseID(done[0]))
-	require.Equal(t, int64(2), *done[0].Index)
-	require.JSONEq(t, `{"path":"a.go"}`, done[0].Function.Arguments)
 }
 
 // replyServer serves each of the turn's model requests with the next handler. A request with no tools, such as the
