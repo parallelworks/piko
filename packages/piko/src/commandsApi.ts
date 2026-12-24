@@ -3,6 +3,7 @@ import type { ToolCallPart } from '@parallelworks/ui/ai/headless'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { PwCodeClient, PwCodeResult, Schemas } from './apiClient'
 import { createQuery } from './query'
+import { newRequestId } from './requestId'
 import { type SlashAction, shellCommand, slashAction } from './command'
 
 type Palette = Schemas['AgentPalette']
@@ -86,11 +87,6 @@ function planOutcome(
     default:
       return { kind: 'none' }
   }
-}
-
-/** Unique across windows, which may each run commands on one session. `crypto` is not on Hermes. */
-function newRequestId(): string {
-  return `${Date.now()}-${Math.random()}`
 }
 
 /** The machine files the command into the transcript itself, /compact with its summary. */

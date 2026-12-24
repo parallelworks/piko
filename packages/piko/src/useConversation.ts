@@ -27,6 +27,7 @@ import {
   useRecapNotice,
   useTranscriptWords,
 } from './notices'
+import { type Resending, sendOnce } from './sendOnce'
 import { isSession, sharedStoreCopy } from './session'
 import { changesSubagents } from './sessionEvents'
 import { pasteRefs, patchSessionNames } from './sessionsApi'
@@ -318,6 +319,7 @@ export function usePwCodeConversation({
   const listNow = useRef(list)
   listNow.current = list
   const { data: detail, mutate, preview } = read
+  const sendsNamed = !!list?.machines?.find(m => m.id === machine)?.sendIds
   const listed = list?.sessions?.find(s => isSession(s, machine, sessionId))
   // The listed row first: the detail is not revalidated, so it would keep a
   // name or archive the listing has since changed.
@@ -419,14 +421,21 @@ export function usePwCodeConversation({
     async (
       text: string,
       pastes?: MessagePaste[],
-      images?: PwCodeImageRef[]
+      images?: PwCodeImageRef[],
+      resending?: Resending
     ) => {
       try {
-        const { data, error } = await api.sendMessage(machine, sessionId, {
-          text,
-          ...pasteRefs(pastes),
-          ...(images ? { images } : {}),
-        })
+        const { data, error } = await sendOnce(
+          name =>
+            api.sendMessage(machine, sessionId, {
+              text,
+              ...pasteRefs(pastes),
+              ...(images ? { images } : {}),
+              ...name,
+            }),
+          sendsNamed,
+          resending
+        )
         if (error) {
           return {
             error: describeError(error),
@@ -439,7 +448,7 @@ export function usePwCodeConversation({
         return { error: describeError(error), lost: true }
       }
     },
-    [api, describeError, machine, sessionId]
+    [api, describeError, machine, sendsNamed, sessionId]
   )
 
   // A lost connection throws, and one withdrawal throwing would lose the messages the others took back.
@@ -456,18 +465,29 @@ export function usePwCodeConversation({
   )
 
   const postDirection = useCallback(
-    (text: string, pastes?: MessagePaste[], images?: PwCodeImageRef[]) =>
+    (
+      text: string,
+      pastes?: MessagePaste[],
+      images?: PwCodeImageRef[],
+      resending?: Resending
+    ) =>
       directionOutcome(
         () =>
-          api.steer(machine, sessionId, {
-            text,
-            ...pasteRefs(pastes),
-            ...(images ? { images } : {}),
-          }),
+          sendOnce(
+            name =>
+              api.steer(machine, sessionId, {
+                text,
+                ...pasteRefs(pastes),
+                ...(images ? { images } : {}),
+                ...name,
+              }),
+            sendsNamed,
+            resending
+          ),
         t('detail.steerUncertain'),
         describeError
       ),
-    [api, describeError, machine, sessionId, t]
+    [api, describeError, machine, sendsNamed, sessionId, t]
   )
 
   const withdrawDirection = useCallback(
@@ -512,6 +532,7 @@ export function usePwCodeConversation({
     onEvent: applyEvent,
     deliver,
     delivering,
+    stopResending,
     sendNowQueue,
     resolveApproval,
     noteShellRun,
@@ -794,6 +815,7 @@ export function usePwCodeConversation({
     reached,
     deliver,
     delivering,
+    stopResending,
     sendNowQueue,
     setSendNowRefusal,
     noteShellRun,

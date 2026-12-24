@@ -178,6 +178,37 @@ describe('usePwCodeSubagent', () => {
     expect(view(open).notice).toBe(en.detail.steerUncertain)
   })
 
+  it.each([
+    ['a message', 'messages', 'done'],
+    ['a direction', 'direction', 'running'],
+  ] as const)(
+    'sends %s that got no answer again under the same name',
+    async (_case, route, status) => {
+      const host = hostApi()
+      host.state.machine = machine({ sendIds: true })
+      host.state.subagent = subagentDetail({
+        status,
+        ...(status === 'running' && { startedAt: '2026-11-13T10:00:00Z' }),
+      })
+      let tries = 0
+      host.state.routes[`POST ${sub}/${route}`] = () => {
+        tries += 1
+        return tries === 1
+          ? { status: 504, body: { code: 'upstream_no_answer' } }
+          : { body: { delivered: true, id: 'note-1', turnId: 't1' } }
+      }
+      const open = await shown(host)
+      expect(await send(open, 'Skip the vendored code')).toBe(true)
+      const names = host
+        .posts(`${sub}/${route}`)
+        .map(call => (call.body as { sendId?: string }).sendId)
+      expect(names).toHaveLength(2)
+      expect(names[0]).toBeTruthy()
+      expect(names[1]).toBe(names[0])
+      expect(view(open).notice).toBeNull()
+    }
+  )
+
   it('has its running work read a direction now, asking the subagent and not the session', async () => {
     const host = hostApi()
     host.state.subagent = subagentDetail({

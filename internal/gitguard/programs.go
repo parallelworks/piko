@@ -411,7 +411,7 @@ func submodules(repo Repository, set commandGit) ([]Repository, string) {
 	}
 	indexes := []string{filepath.Join(repo.GitDir, "index")}
 	for _, file := range set.indexFiles {
-		if filepath.IsAbs(file) {
+		if file = fspath.Native(file); filepath.IsAbs(file) {
 			indexes = append(indexes, file)
 			continue
 		}
@@ -526,7 +526,7 @@ func HooksPath(value string, repo Repository) string {
 			return filepath.Join(home, rest)
 		}
 	}
-	if filepath.IsAbs(value) {
+	if value = fspath.Native(value); filepath.IsAbs(value) {
 		return value
 	}
 	root := repo.WorkTree

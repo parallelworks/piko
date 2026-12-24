@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -804,11 +805,7 @@ func namesGitDir(read shellscan.Reading, workdir string) bool {
 	}
 	return slices.ContainsFunc(read.Globs, func(p string) bool {
 		return slices.ContainsFunc(read.Dirs, func(dir string) bool {
-			glob := p
-			if !strings.HasPrefix(glob, "/") {
-				glob = pattern.QuoteMeta(dir, 0) + "/" + glob
-			}
-			return slices.ContainsFunc(globComponents(glob), func(c string) bool {
+			return slices.ContainsFunc(globComponents(absoluteGlob(dir, p)), func(c string) bool {
 				return componentsMatch([]string{strings.ToLower(c)}, []string{".git"}, read.DotGlob)
 			})
 		})
@@ -820,11 +817,8 @@ func globWithin(workdir, glob string, roots []string) bool {
 	if len(roots) == 0 {
 		return false
 	}
-	if !strings.HasPrefix(glob, "/") {
-		glob = pattern.QuoteMeta(workdir, 0) + "/" + glob
-	}
-	comps := strings.Split(strings.TrimPrefix(glob, "/"), "/")
-	prefix := []string{"/"}
+	comps := rootParts(absoluteGlob(workdir, glob))
+	var prefix []string
 	for i, c := range comps {
 		if pattern.HasMeta(c, 0) {
 			if slices.Contains(comps[i:], "..") {
@@ -834,7 +828,36 @@ func globWithin(workdir, glob string, roots []string) bool {
 		}
 		prefix = append(prefix, unescapeGlob(c))
 	}
-	return fspath.UnderAnyRoot(fspath.CanonicalizeAncestor(filepath.Join(prefix...)), roots)
+	return fspath.UnderAnyRoot(resolveParts(prefix), roots)
+}
+
+// absoluteGlob is glob read from dir, slash-separated from /, where a Windows drive is its first part, as in /C:/Users/*.
+func absoluteGlob(dir, glob string) string {
+	onDrive := false
+	if runtime.GOOS == "windows" {
+		glob = fspath.GlobSlashes(glob)
+		_, _, onDrive = fspath.CutDrive(glob)
+	}
+	if !strings.HasPrefix(glob, "/") && !onDrive {
+		dir = strings.TrimPrefix(filepath.ToSlash(dir), "/")
+		glob = strings.TrimSuffix("/"+pattern.QuoteMeta(dir, 0), "/") + "/" + glob
+	}
+	if runtime.GOOS == "windows" {
+		if drive, rest, ok := fspath.CutDrive(fspath.Climb(glob)); ok {
+			return "/" + drive + rest
+		}
+	}
+	return glob
+}
+
+// rootParts are the parts below / of a slash-separated absolute path or glob, a Windows drive the first.
+func rootParts(p string) []string {
+	return strings.Split(strings.TrimPrefix(p, "/"), "/")
+}
+
+// resolveParts is the path rootParts split into parts, its links resolved.
+func resolveParts(parts []string) string {
+	return fspath.CanonicalizeAncestor(fspath.Native("/" + strings.Join(parts, "/")))
 }
 
 // namedPaths are the paths a command's reading names, resolved, each once.
@@ -898,12 +921,9 @@ func socatFileAddress(kind string) bool {
 
 // patternNamesRoot matches a glob by name against the roots, so a file it would create, or one globbing left unread, still counts.
 func patternNamesRoot(workdir, glob string, roots []string, dotGlob, whole bool) bool {
-	if !strings.HasPrefix(glob, "/") {
-		glob = pattern.QuoteMeta(workdir, 0) + "/" + glob
-	}
-	comps := globComponents(strings.TrimRight(glob, "/"))
+	comps := globComponents(strings.TrimRight(absoluteGlob(workdir, glob), "/"))
 	return slices.ContainsFunc(roots, func(root string) bool {
-		names := strings.Split(strings.TrimPrefix(root, "/"), "/")
+		names := rootParts(filepath.ToSlash(root))
 		// whole matches the root itself, not a path under it.
 		return (len(comps) == len(names) || !whole && len(comps) > len(names)) && componentsMatch(comps[:len(names)], names, dotGlob)
 	})
@@ -911,17 +931,16 @@ func patternNamesRoot(workdir, glob string, roots []string, dotGlob, whole bool)
 
 // globComponents splits an absolute glob, resolving its literal leading directories so they compare with the canonical roots.
 func globComponents(glob string) []string {
-	comps := strings.Split(strings.TrimPrefix(glob, "/"), "/")
+	comps := rootParts(glob)
 	literal := 0
 	for literal < len(comps) && !pattern.HasMeta(comps[literal], 0) {
 		literal++
 	}
-	prefix := []string{"/"}
+	var prefix, out []string
 	for _, c := range comps[:literal] {
 		prefix = append(prefix, unescapeGlob(c))
 	}
-	var out []string
-	for c := range strings.SplitSeq(strings.TrimPrefix(fspath.CanonicalizeAncestor(filepath.Join(prefix...)), "/"), "/") {
+	for _, c := range rootParts(filepath.ToSlash(resolveParts(prefix))) {
 		if c != "" {
 			out = append(out, pattern.QuoteMeta(c, 0))
 		}

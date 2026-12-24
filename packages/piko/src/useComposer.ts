@@ -196,6 +196,7 @@ export function usePwCodeComposer({
     reached,
     deliver,
     delivering,
+    stopResending,
     noteShellRun,
     showCommand,
     subscribe,
@@ -587,6 +588,7 @@ export function usePwCodeComposer({
       return
     }
     setStopping(true)
+    stopResending()
     await delivering.current
     const refusal = await stopSession(session)
     setStopping(false)
@@ -600,6 +602,7 @@ export function usePwCodeComposer({
     latest,
     session,
     showError,
+    stopResending,
     stopSession,
     uploading,
   ])

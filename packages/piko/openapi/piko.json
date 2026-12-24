@@ -6655,6 +6655,11 @@
               "null"
             ]
           },
+          "sendId": {
+            "description": "A name you make up for this send, as a message's sendId is.",
+            "maxLength": 64,
+            "type": "string"
+          },
           "text": {
             "description": "What to tell the running turn.",
             "minLength": 1,
@@ -7329,6 +7334,10 @@
           "schedulerType": {
             "description": "Scheduler of an existing cluster.",
             "type": "string"
+          },
+          "sendIds": {
+            "description": "The daemon takes a sendId with a message and with direction, so one that got no answer is safe to send again. A daemon without it refuses the field.",
+            "type": "boolean"
           },
           "sessionGroups": {
             "description": "The daemon stores which of the reader's groups a session is in.",
@@ -11071,6 +11080,11 @@
               "array",
               "null"
             ]
+          },
+          "sendId": {
+            "description": "A name you make up for this send. Sent again under the same name after no answer came, the message is answered as it was the first time rather than taken twice. Only for a machine with sendIds.",
+            "maxLength": 64,
+            "type": "string"
           },
           "text": {
             "description": "The message to send. Empty continues the turn, which is how the terminal wakes background work.",
