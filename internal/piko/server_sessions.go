@@ -323,7 +323,7 @@ func forkHeader(session *Session, prompt string) *Session {
 		Id:           NewSessionId(), Name: name, AutoName: autoName, Model: session.Model, Workspace: session.Workspace,
 		Worktree:       session.Worktree.borrowed(),
 		PermissionMode: session.PermissionMode, Effort: session.Effort, Allocation: session.Allocation,
-		RemoteControl: session.RemoteControl, Owner: session.Owner, ClaudeAccount: session.ClaudeAccount,
+		RemoteControl: session.RemoteControl, Owner: session.Owner, ClaudeAccount: session.ClaudeAccount, AntigravityAccount: session.AntigravityAccount,
 		NoTools: session.NoTools, Notebook: session.Notebook, MainAgent: session.MainAgent, AgentsJSON: session.AgentsJSON,
 		CreatedAt: now, UpdatedAt: now,
 	}

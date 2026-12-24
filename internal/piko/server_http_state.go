@@ -227,13 +227,14 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 			return nil, err
 		}
 		return &stateOutput{Body: serverapi.SessionState{
-			ClaudeAccount:  detail.ClaudeAccount,
-			Model:          detail.Model,
-			Effort:         detail.Effort,
-			Allocation:     detail.Allocation,
-			PermissionMode: detail.PermissionMode,
-			RemoteControl:  detail.RemoteControl,
-			RemotePolicy:   s.remotePolicySnapshot(),
+			ClaudeAccount:      detail.ClaudeAccount,
+			AntigravityAccount: detail.AntigravityAccount,
+			Model:              detail.Model,
+			Effort:             detail.Effort,
+			Allocation:         detail.Allocation,
+			PermissionMode:     detail.PermissionMode,
+			RemoteControl:      detail.RemoteControl,
+			RemotePolicy:       s.remotePolicySnapshot(),
 		}}, nil
 	})
 
@@ -415,11 +416,14 @@ func (ls *liveSession) patchSettings(ctx context.Context, p serverapi.SessionSet
 		return serverapi.SessionState{}, mapSessionErr(err)
 	}
 	state := ls.maybeEmitState()
-	if p.Model != nil || p.ClaudeAccount != nil {
+	if p.Model != nil || p.ClaudeAccount != nil || p.AntigravityAccount != nil {
 		ls.loadModelMetadata()
 	}
 	if p.ClaudeAccount != nil && !p.Announce {
-		ls.resendSignedOut(remote)
+		ls.resendSignedOut(backendClaudeCode, remote)
+	}
+	if p.AntigravityAccount != nil && !p.Announce {
+		ls.resendSignedOut(backendACP, remote)
 	}
 	return state, nil
 }
@@ -455,16 +459,40 @@ func (ls *liveSession) applySettings(ctx context.Context, p serverapi.SessionSet
 			return err
 		}
 	}
+	if p.AntigravityAccount != nil {
+		p.PersistAntigravityAccount = !remote
+		if remote {
+			if err := ls.refuseForeignOwner(); err != nil {
+				return err
+			}
+		}
+		release, err := antigravityAccountUse.claim(*p.AntigravityAccount)
+		if err != nil {
+			return err
+		}
+		defer release()
+		if err := prepareAntigravityAccount(ctx, agent.currentClient(), *p.AntigravityAccount); err != nil {
+			return err
+		}
+	}
+	antigravityAccount := agent.nextAntigravityAccount()
+	if p.AntigravityAccount != nil {
+		antigravityAccount = *p.AntigravityAccount
+	}
 	current := agent.nextModel()
 	model := current
 	if p.Model != nil {
 		model = *p.Model
-		if err := requireModelChange(ctx, agent.currentClient(), current, model); err != nil {
+		if err := requireModelChange(ctx, agent.currentClient(), current, model, antigravityAccount); err != nil {
+			return err
+		}
+	} else if p.AntigravityAccount != nil {
+		if err := refuseUnofferedModel(model, antigravityAccount); err != nil {
 			return err
 		}
 	}
 	if p.SubagentModel != nil {
-		if err := requireModelChange(ctx, agent.currentClient(), agent.SubagentModel(), *p.SubagentModel); err != nil {
+		if err := requireModelChange(ctx, agent.currentClient(), agent.SubagentModel(), *p.SubagentModel, antigravityAccount); err != nil {
 			return err
 		}
 	}
@@ -551,7 +579,7 @@ func (ls *liveSession) applySettings(ctx context.Context, p serverapi.SessionSet
 
 // holdForTurn keeps p's model, effort and allocation for the next turn boundary while a turn runs.
 func (ls *liveSession) holdForTurn(p serverapi.SessionSettingsPatch) bool {
-	if p.Model == nil && p.Effort == nil && p.Allocation == nil && p.ClaudeAccount == nil {
+	if !holdable(p) {
 		return false
 	}
 	ls.mu.Lock()

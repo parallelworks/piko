@@ -18,8 +18,36 @@ import (
 
 const antigravityProvider = "Antigravity"
 
-// antigravityModelCache is the models agy offers the signed-in account, which every session on this computer shares.
+// antigravityModelCaches keeps the models of each account, which every session on this computer shares.
+type antigravityModelCaches struct {
+	mu       sync.Mutex
+	accounts map[string]*antigravityModelCache
+}
+
+func (c *antigravityModelCaches) forAccount(name string) *antigravityModelCache {
+	key := accountKey(name)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.accounts == nil {
+		c.accounts = map[string]*antigravityModelCache{}
+	}
+	if c.accounts[key] == nil {
+		c.accounts[key] = &antigravityModelCache{account: name}
+	}
+	return c.accounts[key]
+}
+
+// forget drops an account's models, which another login under its name may not offer.
+func (c *antigravityModelCaches) forget(name string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.accounts, accountKey(name))
+}
+
+// antigravityModelCache is the models agy offers one account.
 type antigravityModelCache struct {
+	account string
+
 	mu     sync.Mutex
 	models []parallelworks.ModelEntry
 	plan   string
@@ -34,7 +62,7 @@ type antigravityModelCache struct {
 	failed time.Time
 }
 
-var antigravityModels antigravityModelCache
+var antigravityModels antigravityModelCaches
 
 const antigravityModelTTL = 5 * time.Minute
 
@@ -76,7 +104,7 @@ func (c *antigravityModelCache) load(ctx context.Context, refresh bool) ([]paral
 }
 
 func (c *antigravityModelCache) fetchModels(ctx context.Context, fetch chan struct{}) {
-	models, account, err := discoverAntigravityModels(ctx)
+	models, account, err := discoverAntigravityModels(ctx, c.account)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.fetch, c.err = nil, err
@@ -89,7 +117,11 @@ func (c *antigravityModelCache) fetchModels(ctx context.Context, fetch chan stru
 	close(fetch)
 }
 
-// AntigravityModels lists the models agy offers the signed-in account, none where agy isn't installed.
+func (a *Agent) antigravityModels() *antigravityModelCache {
+	return antigravityModels.forAccount(a.AntigravityAccount())
+}
+
+// AntigravityModels lists the models agy offers the session's account, none where agy isn't installed.
 func (a *Agent) AntigravityModels(ctx context.Context, refresh bool) ([]parallelworks.ModelEntry, error) {
 	if !antigravityInstalled() {
 		return nil, nil
@@ -97,7 +129,7 @@ func (a *Agent) AntigravityModels(ctx context.Context, refresh bool) ([]parallel
 	if err := requireAntigravityPolicy(ctx, a.currentClient()); err != nil {
 		return nil, err
 	}
-	return antigravityModels.load(ctx, refresh)
+	return a.antigravityModels().load(ctx, refresh)
 }
 
 // AntigravityModels asks the daemon, which runs agy, for its models; a daemon that predates Antigravity sessions has none.
@@ -174,14 +206,18 @@ func (c *antigravityModelCache) defaultModelID(ctx context.Context) (string, err
 	return c.defaultModel, nil
 }
 
-func discoverAntigravityModels(ctx context.Context) ([]parallelworks.ModelEntry, antigravity.Account, error) {
+func discoverAntigravityModels(ctx context.Context, name string) ([]parallelworks.ModelEntry, antigravity.Account, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	dir, err := antigravityScratch()
 	if err != nil {
 		return nil, antigravity.Account{}, err
 	}
-	models, account, err := antigravity.Discover(ctx, dir, antigravityConfig())
+	cfg, err := antigravityConfig(name)
+	if err != nil {
+		return nil, antigravity.Account{}, err
+	}
+	models, account, err := antigravity.Discover(ctx, dir, cfg)
 	if err != nil {
 		return nil, antigravity.Account{}, err
 	}

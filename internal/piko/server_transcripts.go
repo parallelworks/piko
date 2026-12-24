@@ -19,10 +19,11 @@ const maxKeptReadBytes = 32 << 20
 
 // savedTranscript is what a session nobody hosts reads from its file.
 type savedTranscript struct {
-	summary       SessionSummary
-	claudeAccount string
-	context       serverapi.ContextUsage
-	history       []serverapi.HistoryItem
+	summary            SessionSummary
+	claudeAccount      string
+	antigravityAccount string
+	context            serverapi.ContextUsage
+	history            []serverapi.HistoryItem
 }
 
 func (t savedTranscript) clone() savedTranscript {

@@ -39,9 +39,14 @@ type antigravityRuntime struct {
 	// open is the conversations the running process has open, with their options.
 	open  map[string]antigravity.Options
 	state antigravityState
-	plan  atomic.Pointer[string]
-	turn  atomic.Pointer[antigravityTurn]
+	// account is the login process runs as.
+	account string
+	plan    atomic.Pointer[antigravityAccountPlan]
+	turn    atomic.Pointer[antigravityTurn]
 }
+
+// antigravityAccountPlan is the plan agy reported while it ran as account.
+type antigravityAccountPlan struct{ account, plan string }
 
 // antigravityState is what piko records about a session's conversations, which outlives agy and the daemon.
 type antigravityState struct {
@@ -167,17 +172,31 @@ func (a *Agent) stopAntigravity() {
 	rt.stop()
 }
 
+// leaveAntigravityAccount stops an agy still running as an account the session left, unless a turn is running it, whose next exchange starts it over.
+func (a *Agent) leaveAntigravityAccount() {
+	a.antigravityMu.Lock()
+	rt := a.antigravity
+	a.antigravityMu.Unlock()
+	if rt == nil || !rt.mu.TryLock() {
+		return
+	}
+	defer rt.mu.Unlock()
+	if !sameAccount(rt.account, a.AntigravityAccount()) {
+		rt.stop()
+	}
+}
+
 // antigravityPlan is the Google AI plan agy last reported for this session's account.
 func (a *Agent) antigravityPlan() string {
 	a.antigravityMu.Lock()
 	rt := a.antigravity
 	a.antigravityMu.Unlock()
 	if rt != nil {
-		if plan := rt.plan.Load(); plan != nil {
-			return *plan
+		if reported := rt.plan.Load(); reported != nil && sameAccount(reported.account, a.AntigravityAccount()) {
+			return reported.plan
 		}
 	}
-	return antigravityModels.listedPlan()
+	return a.antigravityModels().listedPlan()
 }
 
 func (rt *antigravityRuntime) statePath() string { return filepath.Join(string(rt.home), "piko.json") }
@@ -226,10 +245,10 @@ func (rt *antigravityRuntime) running() bool {
 	}
 }
 
-// ensure runs agy with these tools and system prompt, giving up on one still starting when ctx ends. Different tools restart it, as agy reads its MCP servers once; a different prompt only rewrites the agent, which a conversation started or forked after reads.
-func (rt *antigravityRuntime) ensure(ctx context.Context, tools []bridgetool.Tool, prompt string) error {
+// ensure runs agy as account with these tools and system prompt, giving up on one still starting when ctx ends. Another account or different tools restart it, as agy reads its login and MCP servers once; a different prompt only rewrites the agent, which a conversation started or forked after reads.
+func (rt *antigravityRuntime) ensure(ctx context.Context, account string, tools []bridgetool.Tool, prompt string) error {
 	catalog := claudeCatalogDigest(tools)
-	if rt.running() && catalog == rt.catalog {
+	if rt.running() && catalog == rt.catalog && sameAccount(account, rt.account) {
 		if prompt == rt.prompt {
 			return nil
 		}
@@ -252,7 +271,11 @@ func (rt *antigravityRuntime) ensure(ctx context.Context, tools []bridgetool.Too
 		rt.stop()
 		return err
 	}
-	cfg := antigravityConfig()
+	cfg, err := antigravityConfig(account)
+	if err != nil {
+		rt.stop()
+		return err
+	}
 	cfg.Home = rt.home
 	life, end := context.WithCancel(rt.ctx)
 	unwatch := context.AfterFunc(ctx, end)
@@ -266,7 +289,7 @@ func (rt *antigravityRuntime) ensure(ctx context.Context, tools []bridgetool.Too
 		rt.stop()
 		return err
 	}
-	rt.process, rt.end, rt.catalog, rt.prompt, rt.open = process, end, catalog, prompt, map[string]antigravity.Options{}
+	rt.process, rt.end, rt.account, rt.catalog, rt.prompt, rt.open = process, end, account, catalog, prompt, map[string]antigravity.Options{}
 	return nil
 }
 
@@ -280,7 +303,7 @@ func (rt *antigravityRuntime) server() *antigravity.Server {
 func (rt *antigravityRuntime) opened(session antigravity.Session) antigravity.Options {
 	rt.open[session.ID] = session.Options
 	if session.Plan != "" {
-		rt.plan.Store(&session.Plan)
+		rt.plan.Store(&antigravityAccountPlan{account: rt.account, plan: session.Plan})
 	}
 	return session.Options
 }
@@ -353,7 +376,7 @@ func (rt *antigravityRuntime) sync(ctx context.Context, history []parallelworks.
 	}
 	rt.opened(session)
 	// A new conversation starts on agy's default model.
-	antigravityModels.learnDefault(session.Options.Model)
+	antigravityModels.forAccount(rt.account).learnDefault(session.Options.Model)
 	rt.replaceLive(ctx, antigravityConversation{ID: session.ID, Digest: digests[0], Prompt: wanted})
 	return session.ID, history, nil
 }

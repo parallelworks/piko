@@ -55,17 +55,18 @@ func (r agentHookRunner) RunHookAgent(ctx context.Context, prompt string) (bool,
 	settings := a.completionSettings("")
 	defer timeAsInference(ctx)()
 	verifier := NewAgent(AgentConfig{
-		Client:         a.currentClient(),
-		LogCtx:         a.logCtx,
-		Model:          settings.model,
-		ClaudeAccount:  settings.account,
-		ClaudeModels:   a.claudeModels,
-		Allocation:     settings.allocation,
-		Workspace:      a.cwd(),
-		sharedBaseline: a.repositoryBaseline(),
-		Mode:           permissions.ModeReadOnly,
-		Rules:          a.checkerRules(),
-		MaxTurnTokens:  hookAgentTokenBudget,
+		Client:             a.currentClient(),
+		LogCtx:             a.logCtx,
+		Model:              settings.model,
+		ClaudeAccount:      settings.account,
+		AntigravityAccount: settings.antigravityAccount,
+		ClaudeModels:       a.claudeModels,
+		Allocation:         settings.allocation,
+		Workspace:          a.cwd(),
+		sharedBaseline:     a.repositoryBaseline(),
+		Mode:               permissions.ModeReadOnly,
+		Rules:              a.checkerRules(),
+		MaxTurnTokens:      hookAgentTokenBudget,
 	})
 	defer verifier.Close(ctx)
 	source := r.source

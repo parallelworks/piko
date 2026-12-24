@@ -43,9 +43,9 @@ func antigravityUnsupported(feature string) error {
 	return invalid(problems.CommandUnavailable, "%s is not supported in Antigravity sessions yet", feature)
 }
 
-// antigravityConfig is how piko runs agy.
-func antigravityConfig() antigravity.Config {
-	return antigravity.Config{Version: host.Current().Version().Release}
+// antigravityConfig is how piko runs agy as account.
+func antigravityConfig(account string) (antigravity.Config, error) {
+	return antigravity.Config{Version: host.Current().Version().Release}.ForAccount(account)
 }
 
 // antigravityScratch is the folder for agy's tool-less runs, such as listing models and naming a session, each in a folder of its own.
@@ -71,7 +71,7 @@ func (antigravityBackend) filterPalette(_ context.Context, _ *parallelworks.Clie
 }
 
 func (antigravityBackend) addStatus(a *Agent, r *serverapi.StatusReport) {
-	r.AntigravityPlan = a.antigravityPlan()
+	r.AntigravityAccount, r.AntigravityPlan = a.AntigravityAccount(), a.antigravityPlan()
 }
 
 func (antigravityBackend) statusLines(r serverapi.StatusReport) []string {
@@ -95,7 +95,7 @@ func (antigravityBackend) usage(ctx context.Context, a *Agent, _ bool) (string, 
 func (antigravityBackend) namingModel(context.Context, *Agent) string { return "" }
 
 func (antigravityBackend) completeHelper(ctx context.Context, _ *Agent, req helperRequest) StreamResult {
-	return antigravityCompletion(ctx, req.settings.client, req.settings.model, req.effort, req.messages, req.onProgress)
+	return antigravityCompletion(ctx, req.settings.client, req.settings.antigravityAccount, req.settings.model, req.effort, req.messages, req.onProgress)
 }
 
 func (b antigravityBackend) compactionCompleter(a *Agent, req helperRequest) func(context.Context, []parallelworks.ChatMessage) StreamResult {
@@ -106,7 +106,7 @@ func (b antigravityBackend) compactionCompleter(a *Agent, req helperRequest) fun
 	}
 }
 
-func antigravityCompletion(ctx context.Context, client *parallelworks.Client, model, effort string, messages []parallelworks.ChatMessage, onProgress func()) StreamResult {
+func antigravityCompletion(ctx context.Context, client *parallelworks.Client, account, model, effort string, messages []parallelworks.ChatMessage, onProgress func()) StreamResult {
 	if err := checkTurnInference(ctx); err != nil {
 		return StreamResult{Err: err}
 	}
@@ -121,13 +121,18 @@ func antigravityCompletion(ctx context.Context, client *parallelworks.Client, mo
 	if err != nil {
 		return StreamResult{Err: err}
 	}
-	completion, err := antigravity.Complete(ctx, dir, antigravityConfig(), antigravityModelID(model), effort, system, prompt, onProgress)
+	cfg, err := antigravityConfig(account)
+	if err != nil {
+		return StreamResult{Err: err}
+	}
+	completion, err := antigravity.Complete(ctx, dir, cfg, antigravityModelID(model), effort, system, prompt, onProgress)
 	return StreamResult{Content: completion.Text, Usage: antigravityUsage(completion.Usage), Err: err}
 }
 
 func (s *appServer) registerAntigravityRoutes(api huma.API) {
 	type input struct {
 		Refresh    bool   `query:"refresh"`
+		Account    string `query:"account"`
 		RemoteUser string `header:"X-PW-User"`
 	}
 	type output struct {
@@ -145,7 +150,11 @@ func (s *appServer) registerAntigravityRoutes(api huma.API) {
 		if err := requireAntigravityPolicy(ctx, s.sdkClient()); err != nil {
 			return nil, err
 		}
-		models, err := antigravityModels.load(ctx, in.Refresh)
+		account := in.Account
+		if account == "" {
+			account = userLevelSettings().AntigravityAccount
+		}
+		models, err := antigravityModels.forAccount(account).load(ctx, in.Refresh)
 		if err != nil {
 			return nil, antigravitySignInErr(err)
 		}
@@ -161,11 +170,11 @@ func antigravitySignInErr(err error) error {
 }
 
 // antigravityStartModel is the model agy starts a conversation on, by its name, for an Antigravity session started without one.
-func antigravityStartModel(ctx context.Context, client *parallelworks.Client) (string, error) {
+func antigravityStartModel(ctx context.Context, client *parallelworks.Client, account string) (string, error) {
 	if err := (antigravityBackend{}).require(ctx, client); err != nil {
 		return "", err
 	}
-	id, err := antigravityModels.defaultModelID(ctx)
+	id, err := antigravityModels.forAccount(account).defaultModelID(ctx)
 	if err != nil {
 		return "", antigravitySignInErr(err)
 	}
@@ -176,16 +185,16 @@ func antigravityStartModel(ctx context.Context, client *parallelworks.Client) (s
 }
 
 // replaceAntigravityOldDefault is model, or the model agy starts on for one recorded on the 'default' Antigravity model piko once had, which agy doesn't offer.
-func replaceAntigravityOldDefault(ctx context.Context, client *parallelworks.Client, model string) (string, error) {
+func replaceAntigravityOldDefault(ctx context.Context, client *parallelworks.Client, account, model string) (string, error) {
 	if model != serverapi.AntigravityModelPrefix+"default" {
 		return model, nil
 	}
-	return antigravityStartModel(ctx, client)
+	return antigravityStartModel(ctx, client, account)
 }
 
-// refuseModel turns away a model agy's current list doesn't offer. Without one it leaves the check to the next turn, so choosing a model never starts agy.
-func (antigravityBackend) refuseModel(model string) error {
-	models := antigravityModels.current()
+// refuseModel turns away a model the account's current list doesn't offer. Without one it leaves the check to the next turn, so choosing a model never starts agy.
+func (antigravityBackend) refuseModel(model, account string) error {
+	models := antigravityModels.forAccount(account).current()
 	if len(models) == 0 || slices.ContainsFunc(models, func(m parallelworks.ModelEntry) bool { return m.ID == model }) {
 		return nil
 	}

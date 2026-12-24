@@ -189,7 +189,7 @@ func (s *claudeLoginService) signingIn(account string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, login := range s.logins {
-		if sameClaudeAccount(login.info.Account, account) && !login.finished() {
+		if sameAccount(login.info.Account, account) && !login.finished() {
 			return true
 		}
 	}

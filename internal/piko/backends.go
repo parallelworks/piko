@@ -2,7 +2,9 @@ package piko
 
 import (
 	"context"
+	"errors"
 
+	"github.com/parallelworks/piko/internal/antigravity"
 	"github.com/parallelworks/piko/internal/backend"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
@@ -35,9 +37,9 @@ type availabilityBackend interface {
 	require(ctx context.Context, client *parallelworks.Client) error
 }
 
-// offeringBackend offers only some of the models it owns.
+// offeringBackend offers only some of the models it owns, depending on the Antigravity account that runs them.
 type offeringBackend interface {
-	refuseModel(model string) error
+	refuseModel(model, antigravityAccount string) error
 }
 
 var (
@@ -55,26 +57,37 @@ func requireBackend(ctx context.Context, client *parallelworks.Client, model str
 }
 
 // requireOfferedModel is why model can't be chosen here now: its backend can't run, or doesn't offer it. A session already on a model its backend stopped offering still opens, so the user can choose another.
-func requireOfferedModel(ctx context.Context, client *parallelworks.Client, model string) error {
+func requireOfferedModel(ctx context.Context, client *parallelworks.Client, model, antigravityAccount string) error {
 	if err := requireBackend(ctx, client, model); err != nil {
 		return err
 	}
-	return refuseUnofferedModel(model)
+	return refuseUnofferedModel(model, antigravityAccount)
 }
 
-func refuseUnofferedModel(model string) error {
+func refuseUnofferedModel(model, antigravityAccount string) error {
 	if offering, ok := backends.ForModel(model).(offeringBackend); ok {
-		return offering.refuseModel(model)
+		return offering.refuseModel(model, antigravityAccount)
 	}
 	return nil
 }
 
 // requireModelChange is why a setting on current can't move to model: requireOfferedModel when it changes, requireBackend when it stays.
-func requireModelChange(ctx context.Context, client *parallelworks.Client, current, model string) error {
+func requireModelChange(ctx context.Context, client *parallelworks.Client, current, model, antigravityAccount string) error {
 	if model == current {
 		return requireBackend(ctx, client, model)
 	}
-	return requireOfferedModel(ctx, client, model)
+	return requireOfferedModel(ctx, client, model, antigravityAccount)
+}
+
+// signedOutBackend is the backend that refused a request because its account is signed out, "" for any other failure.
+func signedOutBackend(err error) string {
+	switch {
+	case errors.Is(err, antigravity.ErrSignInRequired):
+		return backendACP
+	case backend.IsSignInRequired(err):
+		return backendClaudeCode
+	}
+	return ""
 }
 
 func registeredBackends[T any]() []T {

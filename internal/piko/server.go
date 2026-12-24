@@ -387,8 +387,9 @@ func (s *appServer) isCreating(id string) bool {
 type liveSession struct {
 	// lastError is why the last turn failed, until the next one starts.
 	lastError string
-	// signedOut is the message the last turn failed on, unread, because its Claude account was signed out, which picking a signed-in one sends again.
-	signedOut *turnPrompt
+	// signedOut is the message the last turn failed on, unread, because its account on signedOutBackend was signed out, which picking a signed-in one sends again.
+	signedOut        *turnPrompt
+	signedOutBackend string
 	// id and lease move together when /clear switches the live session to a
 	// fresh id: both are written only under the server lock plus the session
 	// lock, so a reader holding either sees a consistent pair.
@@ -696,6 +697,19 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	if resumeSession == nil && req.ClaudeAccount == "" {
 		req.ClaudeAccount = userLevelSettings().ClaudeAccount
 	}
+	if resumeSession == nil && req.AntigravityAccount == "" {
+		req.AntigravityAccount = userLevelSettings().AntigravityAccount
+	}
+	antigravityAccount := req.AntigravityAccount
+	if resumeSession != nil {
+		antigravityAccount = resumeSession.AntigravityAccount
+	}
+	// Claimed for any model, as the Claude account below is.
+	releaseAntigravityAccount, err := antigravityAccountUse.claim(antigravityAccount)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseAntigravityAccount()
 	if _, known := backends.ForName(req.Backend); req.Backend != "" && !known {
 		return nil, invalid(problems.ModelInvalid, "unknown backend %q", req.Backend)
 	}
@@ -724,10 +738,10 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		model, recommend = claudeCodeDefaultModel, true
 	}
 	if req.Backend == backendACP && model == "" {
-		model, err = antigravityStartModel(s.ctx, s.sdkClient())
+		model, err = antigravityStartModel(s.ctx, s.sdkClient(), antigravityAccount)
 		readyBackend = backendACP
 	} else {
-		model, err = replaceAntigravityOldDefault(s.ctx, s.sdkClient(), model)
+		model, err = replaceAntigravityOldDefault(s.ctx, s.sdkClient(), antigravityAccount, model)
 	}
 	if err != nil {
 		return nil, err
@@ -788,8 +802,13 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 				return nil, err
 			}
 		}
+		if resumeSession == nil && runsOnAntigravity(model) {
+			if _, err := antigravityConfig(antigravityAccount); err != nil {
+				return nil, err
+			}
+		}
 		if resumeSession == nil || model != resumeSession.Model {
-			if err := refuseUnofferedModel(model); err != nil {
+			if err := refuseUnofferedModel(model, antigravityAccount); err != nil {
 				return nil, err
 			}
 		}
@@ -1017,6 +1036,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	schedules := newScheduleManager(nil)
 	agentCfg := AgentConfig{
 		ClaudeAccount:          req.ClaudeAccount,
+		AntigravityAccount:     req.AntigravityAccount,
 		ClaudeModels:           &s.claudeModels,
 		ClaudeUsage:            s.claudeUsage,
 		Client:                 client,
@@ -2400,10 +2420,10 @@ func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelCauseF
 		ls.armGoalCheck()
 		return
 	}
-	signedOut := false
+	signedOut := ""
 	for msg := range ch {
 		if ev, ok := msg.(AgentStreamEvent); ok {
-			signedOut = signedOut || ev.SignedOut
+			signedOut = cmp.Or(signedOut, ev.SignedOut)
 			if ev.ID == "" && (ev.Type == "done" || ev.Type == "error") {
 				// A detail read past the terminal event must see only the history the turn kept.
 				ls.agent.settleAnnouncedPrompt(p.turnId)
@@ -2413,9 +2433,9 @@ func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelCauseF
 	}
 	// A stream can also close without sending a terminal event.
 	ls.agent.settleAnnouncedPrompt(p.turnId)
-	if signedOut && p.text != "" && p.scheduleID == "" && !p.unattended {
+	if signedOut != "" && p.text != "" && p.scheduleID == "" && !p.unattended {
 		ls.mu.Lock()
-		ls.signedOut = &p
+		ls.signedOut, ls.signedOutBackend = &p, signedOut
 		ls.mu.Unlock()
 	}
 	ls.finishTurn()
@@ -2718,6 +2738,7 @@ func (ls *liveSession) stateSnapshot() serverapi.SessionState {
 	shells, monitors := agent.shellTasks.RunningCounts()
 	return serverapi.SessionState{
 		ClaudeAccount:        agent.ClaudeAccount(),
+		AntigravityAccount:   agent.AntigravityAccount(),
 		Name:                 name,
 		AutoName:             autoName,
 		Model:                agent.Model(),
@@ -2885,11 +2906,11 @@ func (ls *liveSession) startIfIdleLocked(p turnPrompt) bool {
 	return true
 }
 
-// resendSignedOut sends the message a signed-out Claude account failed on once a signed-in one is picked, at the remote ceiling if either origin was remote.
-func (ls *liveSession) resendSignedOut(remote bool) {
+// resendSignedOut sends the message a signed-out account on the backend failed on once a signed-in one is picked, at the remote ceiling if either origin was remote.
+func (ls *liveSession) resendSignedOut(backend string, remote bool) {
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
-	if ls.signedOut == nil || ls.closed {
+	if ls.signedOut == nil || ls.signedOutBackend != backend || ls.closed {
 		return
 	}
 	p := *ls.signedOut

@@ -1491,7 +1491,7 @@ func (s *appServer) sessionReadAll(id string, withHistory bool) (*serverapi.Sess
 	}
 	ls := s.get(id)
 	var summary SessionSummary
-	var claudeAccount string
+	var claudeAccount, antigravityAccount string
 	var saved savedTranscript
 	if ls != nil {
 		// A hosted session serves its history from memory, so parsing the
@@ -1517,18 +1517,18 @@ func (s *appServer) sessionReadAll(id string, withHistory bool) (*serverapi.Sess
 			}
 			return nil, nil, problem.Status(http.StatusNotFound, "session not found")
 		}
-		summary, claudeAccount = saved.summary, saved.claudeAccount
+		summary, claudeAccount, antigravityAccount = saved.summary, saved.claudeAccount, saved.antigravityAccount
 	}
 	var lease *SessionLease
 	if ls == nil {
 		lease, _ = ReadSessionLease(id)
 	}
 	summary.View = readSessionView(id)
-	detail := &serverapi.SessionDetail{Session: s.wireSession(summary, ls, lease), ClaudeAccount: claudeAccount}
+	detail := &serverapi.SessionDetail{Session: s.wireSession(summary, ls, lease), ClaudeAccount: claudeAccount, AntigravityAccount: antigravityAccount}
 	detail.Branch = workspaceBranch(cmp.Or(detail.Worktree, detail.Workspace))
 	s.pullRequests.Watch([]serverapi.Session{detail.Session})
 	if ls != nil {
-		detail.ClaudeAccount = ls.agent.ClaudeAccount()
+		detail.ClaudeAccount, detail.AntigravityAccount = ls.agent.ClaudeAccount(), ls.agent.AntigravityAccount()
 		// Seq sampled before the history read: a turn finishing in between then
 		// replays past the cursor as a duplicate rather than vanishing from both.
 		ls.mu.Lock()
@@ -1599,7 +1599,7 @@ func (s *appServer) readSavedTranscript(id string, withHistory bool) (savedTrans
 	if err != nil {
 		return savedTranscript{}, err
 	}
-	read := savedTranscript{claudeAccount: session.ClaudeAccount, context: session.contextUsage()}
+	read := savedTranscript{claudeAccount: session.ClaudeAccount, antigravityAccount: session.AntigravityAccount, context: session.contextUsage()}
 	read.summary, _ = summarizeEntries(session, entries, hasContent)
 	if withHistory {
 		read.history = append(compactedHistory(compacted.spans, session.decisions), messagesToHistory(entriesToTranscriptMessages(entries[compacted.skip:]), session.decisions)...)
