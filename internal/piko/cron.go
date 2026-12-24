@@ -96,11 +96,11 @@ type SessionCron struct {
 	Next       time.Time `json:"next"`
 }
 
-// scheduleHost is the session a scheduleManager runs its schedules in.
+// scheduleHost is the session a scheduleManager runs its schedules in. The manager holds its lock while it calls any of these but cancelScheduled, so they must not call back into it.
 type scheduleHost interface {
 	enqueueScheduled(id, text string, remote bool) bool
 	cancelScheduled(id string)
-	// remoteTurn reports whether the turn running now came from a remote caller.
+	// remoteTurn reports whether decisions are currently made for a remote origin.
 	remoteTurn() bool
 	saveSchedules(jobs []SessionCron) error
 }
