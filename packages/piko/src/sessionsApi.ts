@@ -28,6 +28,11 @@ import { PREVIEWS_BY_REF } from './images'
 import { createQuery, readRoute } from './query'
 import { labeledPullRequests } from './pullRequestList'
 import type { KeptTranscripts } from './keptTranscripts'
+import {
+  NOTHING_POINTED,
+  type PwCodePointedRead,
+  pointedReads,
+} from './pointedReads'
 import { isSession } from './session'
 import { approvalAnswerBody } from './transcript'
 import type { PwCodeSessions } from './sessionsListing'
@@ -436,7 +441,8 @@ export function sessionsApi(
       const unfollow = kept.follow(session)
       kept.open(session, name, () => {
         cache.delete(name)
-        if (transcript) {
+        // A read made while pointing at the session goes on from the same history.
+        if (transcript && !pointed.holds(name)) {
           transcripts.forget(machine, id)
         }
       })
@@ -524,6 +530,67 @@ export function sessionsApi(
     }
   }
 
+  /** What was read of sessions pointed at, which opening one takes over. */
+  const pointed = pointedReads({
+    read: readDetail,
+    isCurrent: cachedCopyCurrent,
+    forget: (machine, id) => {
+      if (!kept.holds(`${machine}/${id}`)) {
+        transcripts.forget(machine, id)
+      }
+    },
+  })
+
+  /** What a peek at `session` shows of it before it is opened: the copy an
+   *  earlier visit cached while its row says that still holds, or else what
+   *  `point` read. The session opened next takes that read over instead of
+   *  reading it again, while its row says it still holds. */
+  function usePointedSession(
+    session: Session | undefined
+  ): PwCodePointedRead & {
+    /** Starts reading a session the reader points at, unless it is shown or what
+     *  is held of it still holds, and gives up the read of the one before. */
+    point: (session: Session) => void
+    /** Gives up a read on its way that no page took. */
+    leave: () => void
+  } {
+    const { cache } = useSWRConfig()
+    const { data } = useSessions()
+    useEffect(() => pointed.list(data?.sessions ?? []), [data])
+    const name =
+      session && detailName(detailInit(session.machineId, session.id))
+    const read = useSyncExternalStore(
+      pointed.subscribe,
+      () => (name ? pointed.shown(name) : NOTHING_POINTED),
+      () => NOTHING_POINTED
+    )
+    const cachedCopy = useCallback(
+      (s: Session): SessionDetail | undefined => {
+        const copy = cache.get(detailName(detailInit(s.machineId, s.id)))
+          ?.data as SessionDetail | undefined
+        return copy && cachedCopyCurrent(s, copy) ? copy : undefined
+      },
+      [cache]
+    )
+    const point = useCallback(
+      (s: Session) => {
+        const at = detailName(detailInit(s.machineId, s.id))
+        if (inView.has(at) || cachedCopy(s)) {
+          pointed.leave()
+        } else {
+          pointed.point(s, at)
+        }
+      },
+      [cachedCopy]
+    )
+    const copy = session && cachedCopy(session)
+    return {
+      ...(copy ? { ...NOTHING_POINTED, detail: copy } : read),
+      point,
+      leave: pointed.leave,
+    }
+  }
+
   /** By the name of the session's key, until a `useSessionDetail` takes it over. */
   const ahead = readsAhead<SessionDetail>()
   /** How many `useSessionDetail`s show each session, by the name of its key. */
@@ -531,14 +598,19 @@ export function sessionsApi(
 
   /** Starts reading a session's transcript as the reader opens it, before
    *  anything shows it, for the `useSessionDetail` that shows it next to take
-   *  over instead of reading it again. It reads nothing for a session shown
-   *  already, and gives up a read it started for another that nothing took. */
+   *  over instead of reading it again. It takes over what was read while the
+   *  reader pointed at the session, reads nothing for a session shown already,
+   *  and gives up a read it started for another that nothing took. */
   function preloadSessionDetail(machine: string, id: string): void {
     const name = detailName(detailInit(machine, id))
     if (inView.has(name)) {
       return
     }
-    ahead.start(name, signal => readDetail(machine, id, name, signal))
+    ahead.start(
+      name,
+      signal =>
+        pointed.take(name, signal) ?? readDetail(machine, id, name, signal)
+    )
   }
 
   const subagentInit = (machine: string, id: string, subId: string) => ({
@@ -618,7 +690,9 @@ export function sessionsApi(
     const init = useMemo(() => detailInit(machine, id), [machine, id])
     const read = useCallback(
       (name: string, signal: AbortSignal | undefined) =>
-        ahead.take(name, signal) ?? readDetail(machine, id, name, signal),
+        ahead.take(name, signal) ??
+        pointed.take(name, signal) ??
+        readDetail(machine, id, name, signal),
       [machine, id]
     )
     const { data, error, isLoading, isValidating, mutate } = useQuery(
@@ -1563,6 +1637,7 @@ export function sessionsApi(
       readDetail(machine, id, detailName(detailInit(machine, id)), undefined),
     preloadSessionDetail,
     preloadSubagentDetail,
+    usePointedSession,
     seedSessionDetail,
     holdBranchDraft,
     takeBranchDraft,

@@ -339,6 +339,18 @@ showing a toast, wording an error. Types are exported beside each.
   name, and `nameToSave` is the name a prompt saves, or none. Pass
   `renamePanel` while the `rename` panel is open, and the same prompt asks for
   that session's name.
+- `useSessionPeek`, a look at where a session stands from its row, without
+  leaving the one that is open: its title, state, machine and branch at once,
+  and its last prompt and reply, or the command or question it waits on
+  (`sessionPeekView`). The host says what the pointer and the keys do
+  (`point`, `leave`, `hold`, `press`, `toggle`, `focus`, `blur`, `close`) and
+  draws what it shows; the hook decides when the session is read, and when the
+  peek opens, moves and closes. A host tells `point` when the pointer is on its
+  way to the open peek, so the rows it crosses don't take the peek away, and
+  says a peek the reader `asked` for to a screen reader. Pass `toggle` to
+  `useSessionList` as `peek`, and a row's menu and Space offer it. Opening the
+  session takes over what the peek read (`usePointedSession`) while the
+  session's row says that still holds.
 - The reader's groups (`useSessionGroups`), and the sessions in each
   (`listGroups`, `inFlightFirst`, `groupOf`).
 
@@ -745,7 +757,9 @@ page, before that page has loaded: the `useSessionDetail` that shows the
 session next takes the read over rather than reading it again. It reads
 nothing for a session already shown, and gives up a read it started for
 another session that nothing took. Call it only for a session being opened,
-not for one a link is only pointed at.
+not for one a link is only pointed at: `useSessionPeek` reads that one, one at
+a time and only once the pointer stays on its row, and
+`preloadSessionDetail` takes that read over.
 
 `preloadSubagentDetail(machine, id, subId)` does the same for a session opened
 on one of its subagents, such as by a link that names it: it starts the

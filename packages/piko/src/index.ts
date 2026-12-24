@@ -42,6 +42,7 @@ export {
   type PwCodeUploadProgress,
   useLastReadAt,
 } from './sessionsApi'
+export type { PwCodePointedRead } from './pointedReads'
 export {
   createPwCodeSessions,
   type PwCodeSessions,
@@ -559,6 +560,14 @@ export {
   useSessionList,
   withArchiveSection,
 } from './sessionList'
+export {
+  type PwCodePeekLines,
+  type PwCodeSessionPeekView,
+  type SessionPeek,
+  type SessionPeekOptions,
+  sessionPeekView,
+  useSessionPeek,
+} from './sessionPeek'
 export {
   isResourceNameDisplay,
   type SessionListChoices,
