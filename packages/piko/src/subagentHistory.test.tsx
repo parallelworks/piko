@@ -179,9 +179,14 @@ describe('a subagent read again as it runs', () => {
     await expect(refused.read()).rejects.toMatchObject({
       code: 'agents_history_changed',
     })
-    expect(refused.asked()).toHaveLength(3)
+    const fromItsEnd = { older: 'omit', tail: '200' }
+    expect(refused.asked()).toEqual([
+      fromItsEnd,
+      { ...fromItsEnd, since: '13', prefix: 'e0:13' },
+      fromItsEnd,
+    ])
     await expect(refused.read()).rejects.toBeDefined()
-    expect(refused.asked()).toHaveLength(4)
+    expect(refused.asked().slice(3)).toEqual([fromItsEnd])
 
     const busy = machine(talk(14), { tail: 4, page: 3 })
     const opened = await busy.read(true)
@@ -364,6 +369,31 @@ describe('the view of a long subagent', () => {
     expect(texts(open)[0]).toBe('ask 10')
     expect(asked()).toHaveLength(2)
     expect(asked('/history')).toHaveLength(2)
+  })
+
+  it('asks once more, for its end, when a read is refused as rewritten, then not again until the subagent moves on', async () => {
+    const { host, open, asked } = await shown(talk(14), { tail: 4, page: 6 })
+    const drawn = texts(open)
+    host.state.routes[`GET ${SUB}`] = {
+      status: 409,
+      body: { code: 'agents_history_changed' },
+    }
+    vi.useFakeTimers()
+    try {
+      for (const reads of [3, 4]) {
+        frames({ seq: ++seq, type: 'subagent_action', id: 'task-1' })
+        await act(() => vi.advanceTimersByTimeAsync(30_000))
+        expect(asked()).toHaveLength(reads)
+        expect(asked().at(-1)).toEqual({ older: 'omit', tail: '200' })
+        expect(texts(open)).toEqual(drawn)
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+
+    delete host.state.routes[`GET ${SUB}`]
+    runOn(host, talk(20))
+    await waitFor(() => expect(texts(open).at(-1)).toBe('answer 19'))
   })
 
   it('is read whole by a host that has not said it reads what came before', async () => {
