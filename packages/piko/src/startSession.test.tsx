@@ -750,6 +750,19 @@ describe('useStartLocation', () => {
       expect(result.current.addDirs).toHaveLength(2)
     })
 
+    it('keeps the added ones when the directory is picked before they load', () => {
+      const { result, rerender } = renderLast([mac, box])
+      rerender({ machines: [mac, box], last: {} })
+      act(() => result.current.pickDirectory('/home/carol/other'))
+      expect(result.current.place?.addDirs).toBeUndefined()
+      rerender({ machines: [mac, box], last: lastFolders })
+      expect(result.current.directory).toBe('/home/carol/other')
+      expect(result.current.addDirs).toEqual([
+        '/home/carol/ui',
+        '/home/carol/piko',
+      ])
+    })
+
     it('adds to them and removes from them', () => {
       const { result } = renderLast([mac, box])
       act(() => {
@@ -1678,6 +1691,56 @@ describe('useStartSession', () => {
       directory: '/home/carol/core',
       addDirs: ['/home/carol/ui'],
     })
+  })
+
+  it('remembers the folders a held prompt starts in, once it does', async () => {
+    const rememberFolders = vi.fn()
+    const { result, rerender, listings, onStarted } = renderStart({
+      machine: undefined,
+      directory: '',
+      pending: 'm1',
+      rememberFolders,
+    })
+    await waitFor(() => expect(listings()).toBe(1))
+    await act(async () => {
+      await result.current.start('run the tests')
+    })
+    expect(rememberFolders).not.toHaveBeenCalled()
+    rerender({
+      machine: machine(),
+      directory: '/home/carol',
+      addDirs: ['/home/carol/ui'],
+      pending: undefined,
+    })
+    await waitFor(() => expect(onStarted).toHaveBeenCalled())
+    expect(rememberFolders).toHaveBeenCalledExactlyOnceWith('m1', {
+      directory: '/home/carol',
+      addDirs: ['/home/carol/ui'],
+    })
+  })
+
+  it('does not remember the folders of a start that is stopped', async () => {
+    const rememberFolders = vi.fn()
+    const held = heldAnswers()
+    const { result, answer, listings, deleted } = renderStart({
+      rememberFolders,
+    })
+    await waitFor(() => expect(listings()).toBe(1))
+    answer(call =>
+      call.method === 'POST'
+        ? held.answer()
+        : { body: { machines: [], sessions: [] } }
+    )
+    let started: Promise<boolean> = Promise.resolve(true)
+    act(() => {
+      started = result.current.start('run the tests')
+    })
+    await waitFor(() => expect(held.held).toHaveLength(1))
+    act(() => result.current.cancel?.())
+    await act(async () => held.release({ body: { id: 'new-id' } }))
+    expect(await started).toBe(false)
+    await waitFor(() => expect(deleted()).toHaveLength(1))
+    expect(rememberFolders).not.toHaveBeenCalled()
   })
 
   it('does not remember folders its machine refuses to start in', async () => {

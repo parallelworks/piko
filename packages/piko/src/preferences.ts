@@ -50,12 +50,16 @@ export interface PwCodeMachineFolders extends PwCodeStartFolders {
   machine: string
 }
 
-/** The folders last started in on each machine, the machine started on last first. */
-export const startFoldersPreference: PwCodePreference<PwCodeMachineFolders[]> =
-  {
-    key: 'agents:startFolders',
-    fallback: [],
-  }
+const NO_FOLDERS: PwCodeMachineFolders[] = []
+
+/** The folders last started in on each machine, the machine started on last
+ *  first. Kept per user, as `sessionGroupsPreference` is: every user's
+ *  workspace has the same machine id, so another's folders would show there. */
+export function startFoldersPreference(
+  userId: string
+): PwCodePreference<PwCodeMachineFolders[]> {
+  return { key: `agents:startFolders:${userId}`, fallback: NO_FOLDERS }
+}
 
 /** The account caps the size of all its preferences together, and clusters
  *  and sandboxes come and go under new ids. */

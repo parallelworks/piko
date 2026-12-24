@@ -31,7 +31,7 @@ describe('the keys every client keeps piko choices under', () => {
         startModePreference,
         startEffortPreference,
         startMachinePreference,
-        startFoldersPreference,
+        startFoldersPreference('u1'),
         startAccountPreference,
         startAntigravityAccountPreference,
         lastModelPreference,
@@ -43,7 +43,7 @@ describe('the keys every client keeps piko choices under', () => {
       ['agents:startMode', 'auto'],
       ['agents:startEffort', ''],
       ['agents:startMachine', ''],
-      ['agents:startFolders', []],
+      ['agents:startFolders:u1', []],
       ['agents:startAccount', {}],
       ['agents:startAntigravityAccount', {}],
       ['agents:lastModel', {}],
@@ -100,7 +100,7 @@ describe('useStartFoldersPreference', () => {
   const app = { directory: '/srv/app', addDirs: [] }
   const renderFolders = () =>
     renderHook(() =>
-      useStartFoldersPreference(useState(startFoldersPreference.fallback))
+      useStartFoldersPreference(useState(startFoldersPreference('u1').fallback))
     )
 
   it('keeps the folders last started in per machine', () => {

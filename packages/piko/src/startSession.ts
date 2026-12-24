@@ -418,7 +418,13 @@ export function useStartLocation<M extends PwCodeStartMachine>(
     removeDirectory,
     typing,
     pickDirectory: path => {
-      removeDirectory(path)
+      stay()
+      // Unset stays unset, so those last started with still show if they load after the pick.
+      setExtra(paths =>
+        paths || startedDirs.includes(path)
+          ? (paths ?? startedDirs).filter(p => p !== path)
+          : paths
+      )
       setDir(path)
       setTyping(false)
     },
