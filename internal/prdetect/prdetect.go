@@ -17,7 +17,7 @@ import (
 // URL of the one the branch has.
 var existingPullRequestHead = regexp.MustCompile(`^a pull request for branch ("(?:[^"\\]|\\.)*") into branch "(?:[^"\\]|\\.)*" already exists:$`)
 
-// Opened returns the URLs printed by successful `gh pr create`, `glab mr create` or pushes with GitLab's merge_request.create option.
+// Opened returns the URLs printed by successful `gh pr create`, `glab mr create` or pushes with GitLab's merge_request.create option. When the command fails, it leaves out those it can't tell from a URL an earlier step printed.
 // It consults ownBranch only when gh reports an existing PR, which it includes if the branch is the session's own.
 func Opened(command, output string, ownBranch func() string) []string {
 	forges, pushes := pullRequestCreates(command)
@@ -28,11 +28,14 @@ func Opened(command, output string, ownBranch func() string) []string {
 	if slices.Contains(forges, serverapi.ForgeGitHub) {
 		own = ownExistingPullRequests(output, ownBranch)
 	}
-	// A create that fails because the branch has a PR prints that PR, which may be another session's unless the branch is this session's own.
+	// The step that failed can be a later one than the create, as gh pr checks fails while checks are pending.
 	if _, _, failed := serverapi.BashExitCode(output); failed {
-		return own
+		if len(forges) > 0 && earlierStepMayPrintURL(command) {
+			return own
+		}
+		pushes = pushes && !strings.Contains(output, "error: failed to push some refs")
 	}
-	// gh prints a created PR on stdout; the URL on stderr is the PR a failed create found.
+	// gh prints a created PR on stdout, even if it then fails to add a reviewer or label; the URL on stderr is the PR a failed create found, which may be another session's.
 	stdout, _, _ := strings.Cut("\n"+output, "\nSTDERR:\n")
 	// gh and glab print each new PR on a line of its own and last, so a forge's n creates take its last n URLs. n counts the creates the command names, not those that run: one an || or if skips lets an earlier step's URL in, and a loop over items known only when it runs links only the last PR.
 	left := make(map[string]int)
@@ -121,7 +124,7 @@ func labeledGitHubCreates(command string, lines []string, creates int) (linked m
 	for i := 1; i < len(file.Stmts); i++ {
 		pair(file.Stmts[i-1], file.Stmts[i])
 	}
-	// A failed create skips an echo chained to it with &&, which only fails the call in its last statement.
+	// A failed create skips an echo chained to it with &&, which only fails the call in its last statement. Opened then links nothing if an earlier step may have printed the label.
 	if len(file.Stmts) > 0 {
 		steps := andSteps(file.Stmts[len(file.Stmts)-1])
 		for i := 1; i < len(steps); i++ {
@@ -311,16 +314,24 @@ func reruns(command string) []string {
 
 func namedCreates(command string) (forges []string, pushes bool) {
 	for _, words := range permissions.Commands(command) {
-		switch cli, args := filepath.Base(words[0]), words[1:]; {
-		case cli == "gh" && namesCreate(args, "pr"):
-			forges = append(forges, serverapi.ForgeGitHub)
-		case cli == "glab" && namesCreate(args, "mr"):
-			forges = append(forges, serverapi.ForgeGitLab)
-		case cli == "git" && pushCreatesMergeRequest(args):
+		if forge, creates := forgeCall(words); creates {
+			forges = append(forges, forge)
+		} else if filepath.Base(words[0]) == "git" && pushCreatesMergeRequest(words[1:]) {
 			pushes = true
 		}
 	}
 	return forges, pushes
+}
+
+// forgeCall is the forge whose CLI a command runs, if any, and whether it creates a pull or merge request there.
+func forgeCall(words []string) (forge string, creates bool) {
+	switch cli, args := filepath.Base(words[0]), words[1:]; cli {
+	case "gh":
+		return serverapi.ForgeGitHub, namesCreate(args, "pr")
+	case "glab":
+		return serverapi.ForgeGitLab, namesCreate(args, "mr")
+	}
+	return "", false
 }
 
 // pushCreatesMergeRequest reports git arguments that push with the option merge_request.create or its short form mr.create, given to push or as push.pushOption.

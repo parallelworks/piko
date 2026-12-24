@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.17.0](https://github.com/parallelworks/piko/compare/v0.16.1...v0.17.0) (2026-12-24)
+
+
+### Features
+
+* long sessions can keep starting subagents, with a daily limit you can change ([#192](https://github.com/parallelworks/piko/issues/192)) ([134662d](https://github.com/parallelworks/piko/commit/134662d52d330741552f64a94fc07027cfe74209))
+* sandboxed Go builds reuse your Go build cache ([#188](https://github.com/parallelworks/piko/issues/188)) ([b89377d](https://github.com/parallelworks/piko/commit/b89377d263843a31c4b8772308ca5da66ecb8737))
+
+
+### Bug Fixes
+
+* a session doesn't show the PR it opened when a later step of the same command fails ([#199](https://github.com/parallelworks/piko/issues/199)) ([382a257](https://github.com/parallelworks/piko/commit/382a257c25b31fd5597b438141a068be3c3217c1))
+* archiving or deleting the open session runs SessionStart hooks for a session you haven't used ([#196](https://github.com/parallelworks/piko/issues/196)) ([4116e92](https://github.com/parallelworks/piko/commit/4116e9217cfe90c4151f688d8dba140537d7131e))
+* **client:** a new session moves to another machine when its computer disconnects ([#198](https://github.com/parallelworks/piko/issues/198)) ([a953210](https://github.com/parallelworks/piko/commit/a9532104f4e024ab649e2449b8b7ee6644ff4861))
+* **client:** stopping a new session before its first message is read leaves you in an empty session ([#185](https://github.com/parallelworks/piko/issues/185)) ([57f5858](https://github.com/parallelworks/piko/commit/57f585832dddcb76581e9b143c173fdba4689689))
+* **client:** stopping a new session before its first message is read undoes a permission mode or folder changed in it ([#193](https://github.com/parallelworks/piko/issues/193)) ([afbabd9](https://github.com/parallelworks/piko/commit/afbabd9dcf09e0f0008fef987568f3e57ee2cdc6))
+
 ## [0.16.1](https://github.com/parallelworks/piko/compare/v0.16.0...v0.16.1) (2026-12-24)
 
 

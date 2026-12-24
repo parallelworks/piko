@@ -15,7 +15,7 @@ reader's language, with its own components.
 
 <!-- x-release-please-start-version -->
 ```bash
-pnpm add @parallelworks/piko@0.16.1 @parallelworks/ui @parallelworks/problem react openapi-fetch swr use-intl
+pnpm add @parallelworks/piko@0.17.0 @parallelworks/ui @parallelworks/problem react openapi-fetch swr use-intl
 ```
 <!-- x-release-please-end -->
 
@@ -349,7 +349,8 @@ showing a toast, wording an error. Types are exported beside each.
   the machine, `machineChip`, whose `dot` has the `success` tone once one is
   chosen, and which says the machines are still being found while
   `finding`, and which machine a start waits for while `pending`, with
-  `heldCard` saying where a prompt held for it goes), the permission mode it
+  `heldCard` saying where a prompt held for it goes, and `startAwayNotice`
+  why none can be sent while it is down), the permission mode it
   starts in and the machine's bounds on its picker (`useStartPermissionMode`,
   a `PwCodeStartPermission`, `startingMode`), its model, allocation and
   Claude Code account (`useStartModel`), the group it starts in, of the
@@ -362,6 +363,15 @@ showing a toast, wording an error. Types are exported beside each.
   (`PwCodeStartControls`) says which controls are locked while it starts or
   until a machine is chosen, and whether the model picker reads the
   machine's Claude models ahead (`canStart`).
+- A start whose machine goes away stays on it rather than move to another.
+  Until that machine answers, `useStartLocation` gives it as `pending` with no
+  `machine`, and as `shown` the way it last answered: draw the start's folders,
+  model and mode from `shown`, and start only on `machine`. Pass `holdsFor` to
+  `useStartSession` as `pending`, call `useStartStays` with whether an image is
+  attached, and give `useComposerImages` `uploadAheadWaits` while `pending` is
+  set, so images already on the machine stay there and only the rest go up once
+  it is back. A host that keeps a start while its screen is closed keeps
+  `place` (`PwCodeStartPlace`) and hands it back as the hook's last argument.
 - Opening on an earlier start, once `usePwCodeComposer`'s `startAgain` shows
   the start screen again: the API's `useStartDraft` returns what the session
   was started with (`PwCodeStartDraft`), for as long as the screen is open.

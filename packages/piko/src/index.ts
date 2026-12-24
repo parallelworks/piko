@@ -52,6 +52,7 @@ export {
   type PwCodeStartControls,
   type PwCodeStartImages,
   type PwCodeStartLocation,
+  type PwCodeStartPlace,
   type PwCodeStartMachine,
   type PwCodeStartModel,
   type PwCodeStartPermission,
@@ -65,6 +66,7 @@ export {
   startTarget,
   startUploadAheadTo,
   useStartLocation,
+  useStartStays,
   useStartModel,
   useStartPermissionMode,
   useStartSession,
@@ -78,6 +80,7 @@ export {
 export {
   chatHandoffStart,
   heldCard,
+  startAwayNotice,
   machineChip,
   machineMenu,
   type PwCodeMachineChoice,

@@ -353,6 +353,8 @@ function createImageUploads() {
 interface UploadAhead {
   machine: string
   stop: AbortController
+  /** It never got there, so it goes up again once the machine is back. */
+  failed: boolean
   /** How much of it has gone, as the upload last said. */
   sent: { sent: number; total: number } | null
   listeners: Set<(sent: number, total: number) => void>
@@ -374,6 +376,7 @@ export function useComposerImages<F extends PwCodeImageFile>({
   after,
   numbering,
   uploadAheadTo,
+  uploadAheadWaits = false,
   onError,
   describeError,
   encode,
@@ -396,6 +399,9 @@ export function useComposerImages<F extends PwCodeImageFile>({
    *  listing says `stagedImages`. Each image goes up there as it is added,
    *  while the reader is still writing, and again if the machine changes. */
   uploadAheadTo?: string | undefined
+  /** That machine is away: images wait for it here, those already there stay,
+   *  and once it is back only the rest go up. */
+  uploadAheadWaits?: boolean | undefined
   onError: (text: string) => void
   /** Words a refusal or failure for the reader. */
   describeError: (error: unknown) => string
@@ -482,6 +488,7 @@ export function useComposerImages<F extends PwCodeImageFile>({
       const job: UploadAhead = {
         machine: to,
         stop: new AbortController(),
+        failed: false,
         sent: null,
         listeners: new Set(),
         done: Promise.resolve(null),
@@ -503,10 +510,13 @@ export function useComposerImages<F extends PwCodeImageFile>({
             upload.start(),
             job.stop.signal
           )
-          return error || !data
-            ? null
-            : { token: data.token, data: encoded.data, mime: encoded.mime }
+          if (error || !data) {
+            job.failed = true
+            return null
+          }
+          return { token: data.token, data: encoded.data, mime: encoded.mime }
         } catch {
+          job.failed = true
           return null
         } finally {
           upload.finish()
@@ -526,25 +536,26 @@ export function useComposerImages<F extends PwCodeImageFile>({
   const hold = useCallback(
     (key: string, image: { file: F; seq: number; mime: PwCodeImageType }) => {
       staged.current.set(key, image)
-      if (uploadAheadTo) {
+      if (uploadAheadTo && !uploadAheadWaits) {
         ahead.current.set(key, sendAhead(key, image, uploadAheadTo))
       }
     },
-    [sendAhead, uploadAheadTo]
+    [sendAhead, uploadAheadTo, uploadAheadWaits]
   )
 
   // Each image waiting goes up to the machine picked now, and stops going up to one picked before.
   useEffect(() => {
     for (const [key, image] of staged.current) {
-      if (ahead.current.get(key)?.machine === uploadAheadTo) {
-        continue
+      const job = ahead.current.get(key)
+      const there = job?.machine === uploadAheadTo
+      if (!there) {
+        stopAhead(key)
       }
-      stopAhead(key)
-      if (uploadAheadTo) {
+      if (uploadAheadTo && !uploadAheadWaits && (!there || job?.failed)) {
         ahead.current.set(key, sendAhead(key, image, uploadAheadTo))
       }
     }
-  }, [uploadAheadTo, sendAhead, stopAhead])
+  }, [uploadAheadTo, uploadAheadWaits, sendAhead, stopAhead])
 
   useEffect(() => {
     const jobs = ahead.current
