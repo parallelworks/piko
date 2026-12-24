@@ -289,9 +289,7 @@ func (s *appServer) handler() http.Handler {
 	s.registerRoutes(api)
 	s.registerStateRoutes(api)
 	s.registerModelRoutes(api)
-	for _, b := range registeredBackends[routeBackend]() {
-		b.registerRoutes(s, api, router)
-	}
+	s.registerBackendRoutes(api, router)
 	s.registerControlRoutes(api)
 	router.Get("/v1/sessions/{id}/events", s.handleEventsWS)
 	router.Get("/v1/events", s.handleListEventsWS)
@@ -379,7 +377,7 @@ func (s *appServer) daemonStatus() serverapi.Status {
 		Upgrade:                 true,
 		HandoffTaskWaits:        true,
 	}
-	for _, b := range registeredBackends[routeBackend]() {
+	for _, b := range registeredBackends[statusBackend]() {
 		b.reportStatus(&status)
 	}
 	return status

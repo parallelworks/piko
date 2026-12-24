@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
-	"github.com/go-chi/chi/v5"
 
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/host"
@@ -126,7 +125,7 @@ func antigravityCompletion(ctx context.Context, client *parallelworks.Client, mo
 	return StreamResult{Content: completion.Text, Usage: antigravityUsage(completion.Usage), Err: err}
 }
 
-func (antigravityBackend) registerRoutes(s *appServer, api huma.API, _ chi.Router) {
+func (s *appServer) registerAntigravityRoutes(api huma.API) {
 	type input struct {
 		Refresh    bool   `query:"refresh"`
 		RemoteUser string `header:"X-PW-User"`
@@ -209,5 +208,5 @@ func antigravityModelID(model string) string {
 var (
 	_ commandBackend = antigravityBackend{}
 	_ helperBackend  = antigravityBackend{}
-	_ routeBackend   = antigravityBackend{}
+	_ statusBackend  = antigravityBackend{}
 )

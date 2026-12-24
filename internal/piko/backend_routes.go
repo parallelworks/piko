@@ -6,17 +6,26 @@ import (
 	"github.com/parallelworks/piko/serverapi"
 )
 
-// routeBackend serves its own routes from the daemon and says in /v1/status what it offers.
-type routeBackend interface {
-	registerRoutes(s *appServer, api huma.API, router chi.Router)
+// statusBackend says in /v1/status what it offers.
+type statusBackend interface {
 	reportStatus(status *serverapi.Status)
 }
 
 var (
-	_ routeBackend = nativeBackend{}
-	_ routeBackend = claudeCodeBackend{}
+	_ statusBackend = nativeBackend{}
+	_ statusBackend = claudeCodeBackend{}
 )
 
-func (nativeBackend) registerRoutes(*appServer, huma.API, chi.Router) {}
-
 func (nativeBackend) reportStatus(*serverapi.Status) {}
+
+// registerBackendRoutes adds the routes each registered backend serves from the daemon.
+func (s *appServer) registerBackendRoutes(api huma.API, router chi.Router) {
+	for _, name := range backends.Names() {
+		switch name {
+		case backendClaudeCode:
+			s.registerClaudeCodeRoutes(api, router)
+		case backendACP:
+			s.registerAntigravityRoutes(api)
+		}
+	}
+}

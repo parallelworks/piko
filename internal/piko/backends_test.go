@@ -57,18 +57,18 @@ var claudeCodeOnly = map[string]string{
 	"handleClaudeCode":     "run the command from SlashCommands instead",
 	"claudeAccountCommand": "run the command from SlashCommands instead",
 
-	"registerClaudeModelRoutes":         "let every backend register its routes instead (routeBackend)",
-	"registerClaudeAccountRoutes":       "let every backend register its routes instead (routeBackend)",
-	"registerClaudeLoginRoutes":         "let every backend register its routes instead (routeBackend)",
-	"handleClaudeAccountHold":           "let every backend register its routes instead (routeBackend)",
-	"claudeCodeLocallyDisabled":         "let every backend report its status fields instead (routeBackend)",
-	"claudecode.Installed":              "let every backend report its status fields instead (routeBackend)",
-	"claudecode.LoginTerminalSupported": "let every backend report its status fields instead (routeBackend)",
+	"registerClaudeModelRoutes":         "add the route to registerClaudeCodeRoutes instead, which registerBackendRoutes calls when the backend is registered",
+	"registerClaudeAccountRoutes":       "add the route to registerClaudeCodeRoutes instead, which registerBackendRoutes calls when the backend is registered",
+	"registerClaudeLoginRoutes":         "add the route to registerClaudeCodeRoutes instead, which registerBackendRoutes calls when the backend is registered",
+	"handleClaudeAccountHold":           "add the route to registerClaudeCodeRoutes instead, which registerBackendRoutes calls when the backend is registered",
+	"claudeCodeLocallyDisabled":         "let every backend report its status fields instead (statusBackend)",
+	"claudecode.Installed":              "let every backend report its status fields instead (statusBackend)",
+	"claudecode.LoginTerminalSupported": "let every backend report its status fields instead (statusBackend)",
 }
 
 // Code outside the Claude Code backend's own files asks the backend registry which backend a model or name belongs to,
-// asks a model's backend to answer a helper request and which slash commands it runs, and lets every backend
-// register its own daemon routes and status fields.
+// asks a model's backend to answer a helper request and which slash commands it runs, lets every backend report its
+// own status fields, and leaves adding the Claude Code backend's daemon routes to registerClaudeCodeRoutes.
 func TestHostCodeAsksBackendRegistry(t *testing.T) {
 	paths, err := filepath.Glob("*.go")
 	require.NoError(t, err)
