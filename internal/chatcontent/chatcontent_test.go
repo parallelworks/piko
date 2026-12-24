@@ -46,6 +46,11 @@ func TestReadsEveryShape(t *testing.T) {
 		// The JSON leaves out an empty text, so that part has none once reloaded.
 		{"reloaded", reloaded, "a <b> & é", []string{"a <b> & é"}, true, []string{"text:a <b> & é", "image:data:image/png;base64,x"}},
 		{"several texts", []Part{{Type: "text", Text: "a"}, {Type: "image_url", ImageURL: &ImageURL{URL: "u"}}, {Type: "text", Text: "b"}}, "ab", []string{"a", "b"}, true, []string{"text:a", "image:u", "text:b"}},
+		{"several texts, reloaded", []any{
+			map[string]any{"type": "text", "text": "a"},
+			map[string]any{"type": "image_url", "image_url": map[string]any{"url": "u"}},
+			map[string]any{"type": "text", "text": "b"},
+		}, "ab", []string{"a", "b"}, true, []string{"text:a", "image:u", "text:b"}},
 		{"malformed", []any{
 			"not a map",
 			map[string]any{"type": "text"},

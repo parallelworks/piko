@@ -8,9 +8,8 @@ import (
 	"strings"
 	"sync"
 
-	parallelworks "github.com/parallelworks/sdk/go/v8"
-
 	"github.com/parallelworks/piko/internal/chatcontent"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
 // errReplyDropped cuts what a reply started when the turn leaves it without recording its calls.

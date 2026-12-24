@@ -21,7 +21,7 @@ func Text(content any) string {
 	return strings.Join(TextParts(content), "")
 }
 
-// TextParts returns the content's text segments, one per part; a plain string is one segment.
+// TextParts returns the text of each text part, in order; a plain string is one. A reloaded part that has no text is left out, where a Part gives "".
 func TextParts(content any) []string {
 	switch v := content.(type) {
 	case string:
@@ -69,7 +69,7 @@ func HasImage(content any) bool {
 	return false
 }
 
-// EachPart calls onText or onImageURL for each text and image part, in order. A plain string has no parts, so it calls neither.
+// EachPart calls onText for each text part, as TextParts finds them, and onImageURL for each image part that has a URL, in order. A plain string has no parts, so it calls neither.
 func EachPart(content any, onText func(string), onImageURL func(string)) {
 	switch v := content.(type) {
 	case []Part:

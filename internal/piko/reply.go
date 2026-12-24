@@ -4,9 +4,8 @@ import (
 	"cmp"
 	"strings"
 
-	parallelworks "github.com/parallelworks/sdk/go/v8"
-
 	"github.com/parallelworks/piko/internal/chatcontent"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
 // replyIdProperty names the reply a recorded message is drawn in, so a history read draws it in the row its live frames did.
