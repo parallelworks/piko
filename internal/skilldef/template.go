@@ -1,4 +1,4 @@
-// Package skilldef fills in the placeholders in the text of a skill or custom command: its arguments, and the shell commands whose output it includes.
+// Package skilldef fills in the placeholders in the text of a skill or custom command: its arguments, and the shell commands whose output it includes. It finds those commands but runs none; the caller supplies each one's output.
 package skilldef
 
 import (

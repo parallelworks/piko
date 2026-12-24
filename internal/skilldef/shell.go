@@ -5,6 +5,7 @@ import "strings"
 // DeclaresShell reports whether a body contains the tokens of a shell
 // placeholder; MapShell makes the same check before it looks for one, so it can
 // false-positive on prose containing the tokens but never miss a placeholder.
+// That holds for the body as given: filling in arguments can complete one.
 func DeclaresShell(body string) bool {
 	return strings.Contains(body, "!`") || strings.Contains(body, "```!")
 }
