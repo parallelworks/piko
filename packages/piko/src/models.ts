@@ -46,6 +46,37 @@ export function runsAntigravity(
   return machine?.antigravityAllowed === true
 }
 
+/** What a machine allows of its Antigravity accounts, for the panel that lists them. */
+export function antigravityOnMachine(
+  machine:
+    | {
+        antigravityAllowed?: boolean | undefined
+        antigravityInstalled?: boolean | undefined
+        antigravityAccounts?: boolean | undefined
+        antigravityLogin?: boolean | undefined
+        remoteStart?: boolean | undefined
+      }
+    | undefined
+): {
+  /** Its CLI is installed, its owner and organization allow it, and the machine's pw lists its accounts. */
+  available: boolean
+  login: boolean
+  accountRemove: boolean
+  accountRename: boolean
+} {
+  const available =
+    runsAntigravity(machine) &&
+    machine?.antigravityInstalled === true &&
+    machine.antigravityAccounts === true
+  const managed = available && machine?.remoteStart === true
+  return {
+    available,
+    login: available && machine?.antigravityLogin === true,
+    accountRemove: managed,
+    accountRename: managed,
+  }
+}
+
 /** Whether `model` is one the session could start on. A list still loading,
  *  or one that failed to load, is passed as undefined and keeps it. */
 export function canRunModel(
@@ -92,12 +123,15 @@ export function useAntigravityCatalog(
     antigravityReady,
     canStart,
     model,
+    account,
     open,
   }: {
     machine: string
     antigravityReady: boolean
     canStart: boolean
     model: string | null | undefined
+    /** The Antigravity account whose plan's models to list. */
+    account?: string | undefined
     open: boolean
   }
 ): PwCodeAntigravityCatalog {
@@ -108,21 +142,25 @@ export function useAntigravityCatalog(
     antigravityReady &&
       canStart &&
       (requested || open || isAntigravityModel(model)),
-    forceRefresh
+    forceRefresh,
+    account
   )
   const kept = useRef<{
     machine: string
+    account: string | undefined
     models: Schemas['AgentAntigravityModel'][]
   }>(undefined)
   if (list.data) {
-    kept.current = { machine, models: list.data }
+    kept.current = { machine, account, models: list.data }
   }
   // A platform that predates the route answers not_found, which means no Antigravity models rather than a failure.
   const error = list.error?.code === 'not_found' ? undefined : list.error
   return {
     models:
       list.data ??
-      (antigravityReady && kept.current?.machine === machine
+      (antigravityReady &&
+      kept.current?.machine === machine &&
+      kept.current.account === account
         ? kept.current.models
         : []),
     error,

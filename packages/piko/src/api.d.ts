@@ -667,11 +667,171 @@ export interface paths {
          * List Antigravity models on a machine
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
-         *     List Antigravity models on a machine. Uses the machine's existing Antigravity CLI login, so the models are those of the Google AI plan signed in there. A machine without the Antigravity CLI, or whose pw predates Antigravity sessions, lists none. Refused when the organization turns Antigravity off. The daemon enforces its remote start policy.
+         *     List Antigravity models on a machine. Uses the machine's existing Antigravity CLI login, so the models are those of the Google AI plan the account is signed in to. A machine without the Antigravity CLI, or whose pw predates Antigravity sessions, lists none. Refused when the organization turns Antigravity off. The daemon enforces its remote start policy.
          */
         get: operations["get-agent-machine-antigravity-models"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/code/machines/{machine}/antigravity/accounts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Antigravity accounts on a machine
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     List Antigravity accounts on a machine. Lists the Antigravity CLI logins kept there, each with its Google AI plan and usage limits. The daemon enforces its remote start or session control policy.
+         */
+        get: operations["get-agent-machine-antigravity-accounts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/code/machines/{machine}/antigravity/accounts/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove an Antigravity account from a machine
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Remove an Antigravity account from a machine. Signs the account out with the Antigravity CLI and deletes its login on the machine. The default account and an account a session uses cannot be removed. The daemon enforces its remote start policy.
+         */
+        delete: operations["delete-agent-machine-antigravity-account"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/code/machines/{machine}/antigravity/accounts/{name}/move": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Move an Antigravity account's sessions to another account
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Move an Antigravity account's sessions to another account. Switches every live session running Antigravity as the account to another, as the session settings route does for one: a running turn switches after it ends. The daemon enforces each session's control policy.
+         */
+        post: operations["move-agent-machine-antigravity-account-sessions"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/code/machines/{machine}/antigravity/accounts/{name}/rename": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rename an Antigravity account on a machine
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Rename an Antigravity account on a machine. Changes the account's display name without changing its login or the sessions that use it. The daemon enforces its remote start policy.
+         */
+        post: operations["rename-agent-machine-antigravity-account"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/code/machines/{machine}/antigravity/logins": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start Antigravity sign-in
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Start Antigravity sign-in. Runs the official Antigravity sign-in on the chosen host. Authentication stays with Antigravity and does not change the conversation or selected model.
+         */
+        post: operations["start-agent-antigravity-login"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/code/machines/{machine}/antigravity/logins/{loginId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Antigravity sign-in output
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Read Antigravity sign-in output. Runs the official Antigravity sign-in on the chosen host. Authentication stays with Antigravity and does not change the conversation or selected model.
+         */
+        get: operations["get-agent-antigravity-login"];
+        put?: never;
+        post?: never;
+        /**
+         * Cancel Antigravity sign-in
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Cancel Antigravity sign-in. Runs the official Antigravity sign-in on the chosen host. Authentication stays with Antigravity and does not change the conversation or selected model.
+         */
+        delete: operations["cancel-agent-antigravity-login"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/code/machines/{machine}/antigravity/logins/{loginId}/input": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send input to Antigravity sign-in
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Send input to Antigravity sign-in. Runs the official Antigravity sign-in on the chosen host. Authentication stays with Antigravity and does not change the conversation or selected model.
+         */
+        post: operations["write-agent-antigravity-login"];
         delete?: never;
         options?: never;
         head?: never;
@@ -722,6 +882,28 @@ export interface paths {
          *     Answers an approval the agent is waiting on. The machine's daemon decides whether the answer is allowed: a session running above the remote permission ceiling can only be answered from the machine itself, and an answer sent from here never grants standing directory access.
          */
         post: operations["answer-agent-session-approval"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/code/machines/{machine}/sessions/{id}/antigravity/accounts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Antigravity accounts on a session's machine
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     List Antigravity accounts on a session's machine. Lists the Antigravity CLI logins kept there, each with its Google AI plan and usage limits. The daemon enforces its remote start or session control policy.
+         */
+        get: operations["get-agent-session-antigravity-accounts"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2419,8 +2601,14 @@ export interface components {
         };
         AgentMachine: {
             agentVersion?: string;
-            /** @description Organization policy allows Antigravity models, and the machine's pw can run them. Absent when either doesn't. Whether the Antigravity CLI is installed and signed in shows in the machine's Antigravity models. */
+            /** @description The daemon lists, renames and removes the host's Antigravity accounts from the web, and runs each session as the one it is given. */
+            antigravityAccounts?: boolean;
+            /** @description Organization policy and the machine's own settings allow Antigravity models, and its pw can run them. Absent when any doesn't. Whether the Antigravity CLI is installed and signed in shows in the machine's Antigravity models. */
             antigravityAllowed?: boolean;
+            /** @description The Antigravity CLI is installed on the daemon host. */
+            antigravityInstalled?: boolean;
+            /** @description The daemon supports signing in to Antigravity from the web. */
+            antigravityLogin?: boolean;
             /** @description The daemon can archive a session once its running turn ends. */
             archiveAfterTurn?: boolean;
             /** @description The daemon can branch a session at a specific message. */
@@ -2776,6 +2964,7 @@ export interface components {
             addDirs?: components["schemas"]["AddedDirectory"][] | null;
             allocation?: string;
             allowedDirs?: components["schemas"]["AllowedDirectory"][] | null;
+            antigravityAccount?: string;
             approvals?: components["schemas"]["ApprovalRequest"][] | null;
             /** Format: date-time */
             archivedAt?: string;
@@ -2854,6 +3043,8 @@ export interface components {
         AgentSessionSettingsBody: {
             /** @description Allocation to bill; the daemon requires one for org provider models. */
             allocation?: string;
+            /** @description An existing Antigravity account on the machine; applies after the current turn. Send it only to a machine with antigravityAccounts; an older daemon refuses it. */
+            antigravityAccount?: string;
             /** @description An existing Claude Code account on the machine; applies after the current turn. */
             claudeAccount?: string;
             /**
@@ -3336,6 +3527,8 @@ export interface components {
             addDirs?: string[] | null;
             /** @description Allocation to bill the session to. Required for org provider models. */
             allocation?: string;
+            /** @description An existing Antigravity account on the machine, which the session's Antigravity models run as. Send it only to a machine with antigravityAccounts; an older daemon refuses it. */
+            antigravityAccount?: string;
             /** @description An existing Claude Code account on the machine; used for subscription models. */
             claudeAccount?: string;
             /**
@@ -3749,6 +3942,7 @@ export interface components {
             addDirs?: components["schemas"]["AddedDirectory"][] | null;
             allocation?: string;
             allowedDirs?: components["schemas"]["AllowedDirectory"][] | null;
+            antigravityAccount?: string;
             attribution?: boolean;
             /** Format: int64 */
             autoCompactWindow?: number;
@@ -4186,6 +4380,37 @@ export interface components {
              * @enum {string}
              */
             reason: "outside_workspace" | "other_checkout" | "protected" | "denied" | "not_regular";
+        };
+        AgentAntigravityAccount: {
+            /** @description Local account label when it differs from the stable name used for requests. */
+            displayName?: string;
+            email?: string;
+            error?: string;
+            errorCode?: string;
+            /** Format: date-time */
+            fetchedAt?: string;
+            limits?: components["schemas"]["AntigravityLimit"][] | null;
+            name: string;
+            plan?: string;
+            refreshing?: boolean;
+            sessions?: string[] | null;
+            signInRequired?: boolean;
+        };
+        AgentAntigravityAccountMoveBody: {
+            /** @description Session id to leave on its account, such as the one the caller switches itself. */
+            except?: string;
+            /** @description Antigravity account on the machine to move the sessions to. */
+            to: string;
+        };
+        AntigravityLimit: {
+            id: string;
+            models?: string;
+            /** Format: date-time */
+            resetsAt?: string;
+            /** Format: double */
+            usedPercent?: number;
+            /** Format: int64 */
+            windowMinutes?: number;
         };
     };
     responses: never;
@@ -5357,6 +5582,8 @@ export interface operations {
     "get-agent-machine-antigravity-models": {
         parameters: {
             query?: {
+                /** @description The Antigravity account whose models to list; the machine's preferred one when empty. */
+                account?: string;
                 /** @description Ask the Antigravity CLI again rather than return the list the machine keeps. */
                 refresh?: boolean;
             };
@@ -5376,6 +5603,280 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["AgentAntigravityModel"][] | null;
                 };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "get-agent-machine-antigravity-accounts": {
+        parameters: {
+            query?: {
+                account?: string;
+                refresh?: boolean;
+                namesOnly?: boolean;
+                /** @description Return cached usage immediately. Read again while any account is refreshing. */
+                cached?: boolean;
+            };
+            header?: never;
+            path: {
+                machine: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentAntigravityAccount"][] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "delete-agent-machine-antigravity-account": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                machine: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "move-agent-machine-antigravity-account-sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                machine: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentAntigravityAccountMoveBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentClaudeAccountMoved"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "rename-agent-machine-antigravity-account": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                machine: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClaudeAccountRenameRequest"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "start-agent-antigravity-login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                machine: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentClaudeLoginRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentClaudeLoginEvent"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "get-agent-antigravity-login": {
+        parameters: {
+            query?: {
+                after?: number;
+                status?: string;
+                wait?: boolean;
+            };
+            header?: never;
+            path: {
+                machine: string;
+                loginId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentClaudeLoginEvent"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "cancel-agent-antigravity-login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                machine: string;
+                loginId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "write-agent-antigravity-login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                machine: string;
+                loginId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentClaudeLoginInput"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             default: {
@@ -5493,6 +5994,44 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "get-agent-session-antigravity-accounts": {
+        parameters: {
+            query?: {
+                account?: string;
+                refresh?: boolean;
+                namesOnly?: boolean;
+                /** @description Return cached usage immediately. Read again while any account is refreshing. */
+                cached?: boolean;
+            };
+            header?: never;
+            path: {
+                machine: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentAntigravityAccount"][] | null;
+                };
             };
             /** @description Error */
             default: {

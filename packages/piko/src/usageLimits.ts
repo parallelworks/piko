@@ -64,6 +64,26 @@ export function useUsageReset(): (
   )
 }
 
+/** Why an account shows no limits, or null once it can. */
+export function accountUsageStatus(
+  account: Pick<
+    Schemas['AgentClaudeAccount'],
+    'signInRequired' | 'error' | 'refreshing' | 'fetchedAt'
+  >,
+  loaded: boolean,
+  t: PwCodeTranslator<'agents'>
+): string | null {
+  if (account.signInRequired) {
+    return t('claude.signedOut')
+  }
+  if (account.error) {
+    return t('claude.usageUnavailable')
+  }
+  return !loaded || (account.refreshing && !account.fetchedAt)
+    ? t('claude.loadingUsage')
+    : null
+}
+
 /** An account's usage limits as its row words them. */
 export function useClaudeAccountUsage(
   account: Schemas['AgentClaudeAccount'],
@@ -71,13 +91,7 @@ export function useClaudeAccountUsage(
 ): ClaudeAccountUsage {
   const t = usePwCodeTranslations('agents')
   const reset = useUsageReset()
-  const status = account.signInRequired
-    ? t('claude.signedOut')
-    : account.error
-      ? t('claude.usageUnavailable')
-      : !loaded || (account.refreshing && !account.fetchedAt)
-        ? t('claude.loadingUsage')
-        : null
+  const status = accountUsageStatus(account, loaded, t)
   if (status) {
     return { status, limits: [] }
   }

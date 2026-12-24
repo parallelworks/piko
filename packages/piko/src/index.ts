@@ -141,6 +141,7 @@ export {
   setupGuideHiddenPreference,
   showHiddenPreference,
   startAccountPreference,
+  startAntigravityAccountPreference,
   startEffortPreference,
   startMachinePreference,
   startModePreference,
@@ -152,6 +153,7 @@ export {
   useStartModePreference,
 } from './preferences'
 export {
+  antigravityOnMachine,
   canRunModel,
   isAntigravityModel,
   isClaudeModel,
@@ -277,6 +279,7 @@ export type {
   PwCodeSessionSettingsOptions,
 } from './settingsApi'
 export { chatHandoffPrompt, type PwCodeHandoffChat } from './chatHandoff'
+export type { AntigravityAccount } from './antigravityApi'
 export {
   type ClaudeLogin,
   type ClaudeLoginEvent,
@@ -298,6 +301,7 @@ export {
   type ClaudeAccountDetail,
   type ClaudeAccountPanelState,
   type ClaudeAccountView,
+  type PwCodeAccountCli,
   claudeAccountName,
   claudeSignInRequired,
   useClaudeAccountName,
@@ -678,6 +682,7 @@ export {
   type PwCodeAiAccountLimit,
   type PwCodeAiAccountUsage,
   aiConnections,
+  useAntigravityAccountLimits,
   useClaudeAccountLimits,
   useAiAccountChip,
   useAiConnectionLimits,
@@ -686,6 +691,7 @@ export {
   type PwCodeAiAccountChoice,
   type PwCodeAiAccountSelection,
   type PwCodeAiAccountsPanel,
+  type PwCodeCliAccounts,
   useAiAccountsPanel,
 } from './aiAccountsPanel'
 export {

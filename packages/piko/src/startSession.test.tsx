@@ -747,6 +747,13 @@ const claude = machine({ claudeInstalled: true, claudeCodeAllowed: true })
 const hostModels = '/api/code/machines/m1/claude-code/models'
 const hostAccounts = '/api/code/machines/m1/claude-code/accounts'
 const agyModels = '/api/code/machines/m1/antigravity/models'
+const agyAccounts = '/api/code/machines/m1/antigravity/accounts'
+const NEON = 'acp/antigravity/gemini-4-neon'
+const antigravity = machine({
+  antigravityAllowed: true,
+  antigravityInstalled: true,
+  antigravityAccounts: true,
+})
 
 describe('useStartModel', () => {
   const gpt = { id: 'org:openai/gpt-5', name: 'GPT 5' }
@@ -757,14 +764,22 @@ describe('useStartModel', () => {
       claudeModels?: { id: string }[]
       accounts?: { name: string }[] | null
       antigravityModels?: { id: string }[]
+      antigravityAccounts?: { name: string }[]
     } = {}
   ) {
-    const { claudeModels, accounts, antigravityModels, ...rest } = props
+    const {
+      claudeModels,
+      accounts,
+      antigravityModels,
+      antigravityAccounts,
+      ...rest
+    } = props
     const remember = vi.fn()
     const lists: Record<string, unknown[] | null | undefined> = {
       [hostModels]: claudeModels,
       [hostAccounts]: accounts,
       [agyModels]: antigravityModels,
+      [agyAccounts]: antigravityAccounts,
     }
     const fake = fakeApi(call => {
       if (!(call.path in lists)) {
@@ -828,6 +843,63 @@ describe('useStartModel', () => {
     act(() => result.current.switchAccount(gpt.id))
     expect(result.current.allocation).toBe('research')
     expect(remember).toHaveBeenCalledExactlyOnceWith('work')
+  })
+
+  it('picks an Antigravity model with its own account, remembered apart from Claude Code’s', () => {
+    const rememberAntigravity = vi.fn()
+    const { result, remember } = renderModel({
+      machine: { ...antigravity, claudeInstalled: true },
+      antigravityAccount: { saved: undefined, remember: rememberAntigravity },
+    })
+    act(() => result.current.switchAccount(NEON, 'work'))
+    expect(result.current).toMatchObject({
+      model: NEON,
+      account: undefined,
+      antigravityAccount: 'work',
+      allocation: null,
+    })
+    act(() => result.current.pickAntigravityAccount('home'))
+    expect(result.current.antigravityAccount).toBe('home')
+    expect(rememberAntigravity.mock.calls).toEqual([['work'], ['home']])
+    expect(remember).not.toHaveBeenCalled()
+  })
+
+  it('starts on the Antigravity account saved for the machine, reading its models', async () => {
+    const { result, calls } = renderModel({
+      machine: antigravity,
+      last: { model: NEON },
+      antigravityModels: [{ id: NEON }],
+      antigravityAccount: { saved: 'work', remember: vi.fn() },
+      antigravityAccounts: [{ name: 'default' }, { name: 'work' }],
+    })
+    await waitFor(() => expect(result.current.antigravityAccount).toBe('work'))
+    await waitFor(() =>
+      expect(calls).toContainEqual(
+        expect.objectContaining({
+          path: agyModels,
+          query: expect.objectContaining({ account: 'work' }),
+        })
+      )
+    )
+    expect(result.current.model).toBe(NEON)
+  })
+
+  it('leaves out a saved Antigravity account the machine no longer lists, or cannot list', async () => {
+    const saved = { saved: 'gone', remember: vi.fn() }
+    const gone = renderModel({
+      machine: antigravity,
+      antigravityAccount: saved,
+      antigravityAccounts: [{ name: 'default' }],
+    })
+    await waitFor(() =>
+      expect(gone.result.current.antigravityAccount).toBeUndefined()
+    )
+    const older = renderModel({
+      machine: { ...antigravity, antigravityAccounts: false },
+      antigravityAccount: saved,
+    })
+    expect(older.result.current.antigravityAccount).toBeUndefined()
+    expect(older.calls.filter(c => c.path === agyAccounts)).toEqual([])
   })
 
   it('gives way when the platform no longer offers it', () => {
@@ -1345,6 +1417,25 @@ describe('useStartSession', () => {
       claudeAccount: 'work',
       permissionMode: 'accept-edits',
     })
+  })
+
+  it('names the Antigravity account only to a machine that takes one', async () => {
+    const start = async (on: typeof antigravity) => {
+      const { result, posts } = renderStart({
+        machine: on,
+        model: NEON,
+        antigravityAccount: 'work',
+      })
+      await act(() => result.current.start(''))
+      return posts()[0]?.body
+    }
+    expect(await start(antigravity)).toMatchObject({
+      model: NEON,
+      antigravityAccount: 'work',
+    })
+    expect(
+      await start({ ...antigravity, antigravityAccounts: false })
+    ).not.toHaveProperty('antigravityAccount')
   })
 
   it("bills no allocation to the reader's own provider", async () => {

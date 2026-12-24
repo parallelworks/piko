@@ -1,23 +1,31 @@
 import type { BoundSetting } from '@parallelworks/ui/ai/headless'
 import { useEffect, useRef, useState } from 'react'
 import type { Schemas } from './apiClient'
-import type { claudeApi } from './claudeApi'
+import type { cliAccountsApi } from './claudeApi'
 import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
 
 export type ClaudeAccount = Schemas['AgentClaudeAccount']
 
-/** The account hooks of `createPwCodeApi`. */
-export type ClaudeAccountCalls = Pick<
-  ReturnType<typeof claudeApi>,
-  | 'useClaudeAccounts'
-  | 'useRefreshClaudeModels'
-  | 'useRemoveClaudeAccount'
-  | 'useMoveClaudeAccountSessions'
-> & {
-  useRenameClaudeAccount?:
-    | ReturnType<typeof claudeApi>['useRenameClaudeAccount']
-    | undefined
-}
+/** The program whose accounts a panel lists. */
+export type PwCodeAccountCli = 'claude' | 'antigravity'
+
+type AccountsApi<Account extends ClaudeAccount> = ReturnType<
+  typeof cliAccountsApi<Account>
+>
+
+/** The account hooks of `createPwCodeApi`, or of its `antigravityAccounts`. */
+export type ClaudeAccountCalls<Account extends ClaudeAccount = ClaudeAccount> =
+  Pick<
+    AccountsApi<Account>,
+    | 'useClaudeAccounts'
+    | 'useRefreshClaudeModels'
+    | 'useRemoveClaudeAccount'
+    | 'useMoveClaudeAccountSessions'
+  > & {
+    useRenameClaudeAccount?:
+      | AccountsApi<Account>['useRenameClaudeAccount']
+      | undefined
+  }
 
 const useUnavailableClaudeAccountRename = () => undefined
 
@@ -56,7 +64,9 @@ interface ClaudeAccountRenameForm {
   submit: () => Promise<void>
 }
 
-export interface ClaudeAccountPanelState {
+export interface ClaudeAccountPanelState<
+  Account extends ClaudeAccount = ClaudeAccount,
+> {
   /** Claude Code is allowed and installed on the machine. */
   available: boolean
   /** Why Claude Code can't run on the machine, shown in place of the view;
@@ -77,7 +87,7 @@ export interface ClaudeAccountPanelState {
   emptyHint: string | null
   /** The accounts listed; a signed-out `default` is left out unless it is
    *  the selected account. */
-  accounts: ClaudeAccount[]
+  accounts: Account[]
   loading: boolean
   loadedUsage: boolean
   /** Why the list or its last refresh failed. */
@@ -134,11 +144,16 @@ export interface ClaudeAccountPanelState {
   takeOthers: (to: string, move: (from: string) => Promise<string[]>) => void
 }
 
-const signInRequiredCode = 'agents_claude_sign_in_required'
+const signInRequiredCodes: unknown[] = [
+  'agents_claude_sign_in_required',
+  'agents_antigravity_sign_in_required',
+]
 
 /** The refusal of a read that needs the account signed in first. */
 export function claudeSignInRequired(error: unknown): boolean {
-  return (error as { code?: unknown } | null)?.code === signInRequiredCode
+  return signInRequiredCodes.includes(
+    (error as { code?: unknown } | null)?.code
+  )
 }
 
 const ACCOUNT_NAME_MAX = 64
@@ -169,10 +184,14 @@ function labelForName(accounts: ClaudeAccount[], name: string): string {
 }
 
 function unavailableNotice(
+  cli: PwCodeAccountCli,
   allowed: boolean,
   installed: boolean,
   t: PwCodeTranslator<'agents'>
 ): string | null {
+  if (cli === 'antigravity') {
+    return allowed && installed ? null : t('antigravity.unavailable')
+  }
   if (!allowed) {
     return t('claude.disabled')
   }
@@ -180,6 +199,7 @@ function unavailableNotice(
 }
 
 function viewWords(
+  cli: PwCodeAccountCli,
   view: ClaudeAccountView,
   host: string,
   hint: string | null,
@@ -196,7 +216,7 @@ function viewWords(
     case 'rename': {
       const account = labelForName(accounts, view.account)
       const title = {
-        signIn: 'claude.signInTitle',
+        signIn: `${cli}.signInTitle`,
         remove: 'claude.removeAccount',
         rename: 'claude.renameAccount',
       } as const
@@ -219,9 +239,9 @@ function viewWords(
       }
     default:
       return {
-        title: handoff ? t('claude.continueOnAnother') : t('claude.accounts'),
+        title: handoff ? t('claude.continueOnAnother') : t(`${cli}.accounts`),
         description: t('claude.hostAccounts', { host }),
-        signInNote: hint ?? t('claude.loginStaysOnHost', { host }),
+        signInNote: hint ?? t(`${cli}.loginStaysOnHost`, { host }),
         removeBody: null,
       }
   }
@@ -417,10 +437,10 @@ function startIndexOf(selectedIndex: number, firstEnabledIndex: number) {
 
 /** The rows a list shows: a signed-out `default`, the machine's own login,
  *  only while it is the account selected. */
-function listedAccounts(
-  accounts: ClaudeAccount[],
+function listedAccounts<Account extends ClaudeAccount>(
+  accounts: Account[],
   selected: string | null | undefined
-): ClaudeAccount[] {
+): Account[] {
   if (selected === 'default') {
     return accounts
   }
@@ -441,10 +461,11 @@ export function useClaudeAccountStartRow(
 }
 
 function signInHint(
+  cli: PwCodeAccountCli,
   claudeLogin: boolean,
   t: PwCodeTranslator<'agents'>
 ): string | null {
-  return claudeLogin ? null : t('claude.loginOnHost')
+  return claudeLogin ? null : t(`${cli}.loginOnHost`)
 }
 
 function accountDetail(
@@ -457,12 +478,15 @@ function accountDetail(
   return account.email ? { kind: 'email', text: account.email } : null
 }
 
-/** The Claude Code accounts on a machine, and the steps a panel listing them
- *  takes: adding, signing in, removing after a confirmation the host shows,
- *  and choosing one for the `account` setting. */
-export function useClaudeAccountPanel(
-  calls: ClaudeAccountCalls,
+/** The accounts `cli`, Claude Code by default, keeps on a machine, and the
+ *  steps a panel listing them takes: adding, signing in, removing after a
+ *  confirmation the host shows, and choosing one for the `account` setting. */
+export function useClaudeAccountPanel<
+  Account extends ClaudeAccount = ClaudeAccount,
+>(
+  calls: ClaudeAccountCalls<Account>,
   {
+    cli = 'claude',
     machine,
     machineName,
     sessionId,
@@ -478,6 +502,7 @@ export function useClaudeAccountPanel(
     onMovedOthers,
     onMoveError,
   }: {
+    cli?: PwCodeAccountCli | undefined
     machine: string
     machineName: string
     sessionId?: string | undefined
@@ -502,7 +527,7 @@ export function useClaudeAccountPanel(
       | undefined
     onMoveError?: ((error: unknown) => void) | undefined
   }
-): ClaudeAccountPanelState {
+): ClaudeAccountPanelState<Account> {
   const t = usePwCodeTranslations('agents')
   const [adding, setAdding] = useState(false)
   const [signIn, setSignIn] = useState<string | null>(null)
@@ -652,16 +677,17 @@ export function useClaudeAccountPanel(
           : rename.account !== undefined
             ? { kind: 'rename', account: rename.account }
             : { kind: 'list' }
-  const hint = signInHint(claudeLogin, t)
+  const hint = signInHint(cli, claudeLogin, t)
   const canAdd = claudeLogin && !account.disabled
   const controls = listControls(view, available, canAdd)
   const listed = listedAccounts(catalog.accounts, account.value)
 
   return {
     available,
-    notice: unavailableNotice(claudeAllowed, claudeInstalled, t),
+    notice: unavailableNotice(cli, claudeAllowed, claudeInstalled, t),
     view,
     ...viewWords(
+      cli,
       view,
       machineName,
       hint,
@@ -752,7 +778,7 @@ export function useClaudeAccountPanel(
 /** The other sessions on the account a session leaves, and their move along
  *  with it while the reader leaves them ticked. */
 function useTakeAlong(
-  calls: ClaudeAccountCalls,
+  calls: Pick<ClaudeAccountCalls, 'useMoveClaudeAccountSessions'>,
   {
     machine,
     sessionId,

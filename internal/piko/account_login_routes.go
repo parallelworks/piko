@@ -16,10 +16,6 @@ type loginOutput struct {
 	Body         serverapi.ClaudeLoginEvent
 }
 
-func (s *appServer) registerClaudeLoginRoutes(api huma.API) {
-	s.registerLoginRoutes(api, "/v1/claude-code/logins", s.claudeLogins, &claudeAccountUse)
-}
-
 // registerLoginRoutes serves the sign-ins of one CLI's accounts, whose use guards them, at path.
 func (s *appServer) registerLoginRoutes(api huma.API, path string, logins *loginService, use *accountClaims) {
 	type startInput struct {

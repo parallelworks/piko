@@ -603,7 +603,14 @@
   },
   "antigravity": {
     "models": "Antigravity（Google AI 方案）",
-    "loadingModels": "正在加载 Antigravity 模型…"
+    "loadingModels": "正在加载 Antigravity 模型…",
+    "accounts": "Antigravity 账户",
+    "unavailable": "此主机无法使用 Antigravity。请在该主机上安装 Antigravity CLI，并确认您的组织允许使用它。",
+    "signInTitle": "登录 Antigravity",
+    "loginOnHost": "如需登录，请在此主机的终端中运行 agy login。",
+    "loginStaysOnHost": "您的 Antigravity 登录信息保存在 {host} 上。",
+    "signInTerminal": "Antigravity 登录终端",
+    "signInInstructions": "打开登录页面并选择一个 Google 账号。Google 给出代码后，将其粘贴到终端中；如果提示选择方案，请选择一个。你的登录信息保留在 {host} 上。"
   },
   "claude": {
     "disabled": "您的组织已禁用 Claude Code。请使用获批的平台模型或推理端点模型。",

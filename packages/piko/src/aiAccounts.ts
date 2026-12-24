@@ -2,12 +2,18 @@ import { sanitizeLabel } from '@parallelworks/ui/ai/headless'
 import { DateTime } from 'luxon'
 import { useFormatter } from 'use-intl'
 import type { Schemas } from './apiClient'
+import type { AntigravityAccount } from './antigravityApi'
 import type { ClaudeAccount } from './claudeAccounts'
 import type { PwCodeApi } from './createPwCodeApi'
 import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
 import { providerIssueOf } from './modelPicker'
-import { isClaudeModel } from './models'
-import { limitItems, useClaudeAccountUsage, useUsageReset } from './usageLimits'
+import { isAntigravityModel, isClaudeModel } from './models'
+import {
+  accountUsageStatus,
+  limitItems,
+  useClaudeAccountUsage,
+  useUsageReset,
+} from './usageLimits'
 
 type ConnectionModel = Pick<
   Schemas['ModelEntry'],
@@ -32,6 +38,7 @@ const PRODUCTS: Readonly<Record<string, string>> = {
 }
 
 export const CLAUDE_CODE = 'Claude Code'
+export const ANTIGRAVITY = 'Antigravity'
 
 /** A connection of the reader's own whose provider reports usage, such as a
  *  Codex or GitHub Copilot subscription. */
@@ -112,6 +119,9 @@ export interface PwCodeAiAccountLimit {
   id: string
   /** Its name, such as "5-hour limit". */
   label: string
+  /** The models it covers, such as Gemini, where the account limits groups of
+   *  models apart. Limits of one group follow each other. */
+  models?: string
   /** How much is used, such as "42%" or "120 of 300"; empty when unreported. */
   reading: string
   /** The percent used, for a meter; null when the limit isn't a share. */
@@ -191,6 +201,89 @@ export function useClaudeAccountLimits(
     }
   })
   return accountUsage(usage.status, limits, account.plan || null)
+}
+
+/** How Antigravity names a group of models, without the word both end in. */
+function modelGroupName(models: string | undefined): string {
+  return sanitizeLabel(models ?? '').replace(/\s+models$/i, '')
+}
+
+/** An Antigravity account's limits: each group of models has its own, the shorter window first. */
+export function useAntigravityAccountLimits(
+  account: AntigravityAccount,
+  loaded: boolean
+): PwCodeAiAccountUsage {
+  const t = usePwCodeTranslations('agents')
+  const format = useFormatter()
+  const reset = useUsageReset()
+  const groups = [...new Set((account.limits ?? []).map(l => l.models))]
+  const reported = [...(account.limits ?? [])].sort(
+    (a, b) =>
+      groups.indexOf(a.models) - groups.indexOf(b.models) ||
+      (a.windowMinutes ?? 0) - (b.windowMinutes ?? 0)
+  )
+  const items = limitItems(
+    reported.map(({ models: _models, ...limit }) => limit),
+    { t, format, reset }
+  )
+  const limits = items.map((item, index): PwCodeAiAccountLimit => {
+    const { models, resetsAt } = reported[index] ?? {}
+    const group = modelGroupName(models)
+    const when = reset(resetsAt)
+    return {
+      id: item.id,
+      label: item.label,
+      ...(group && { models: group }),
+      reading: item.value,
+      used: item.used,
+      reset: when?.shortCountdown ?? null,
+      resetTitle: when?.at ?? null,
+    }
+  })
+  const status =
+    accountUsageStatus(account, loaded, t) ??
+    usageStatus(true, limits.length, t)
+  return accountUsage(status, limits, account.plan || null)
+}
+
+/** The account's limits that `model` draws on. Antigravity counts its Gemini
+ *  models apart from the others it offers, and names the limits after them. */
+function limitsOfModel(
+  account: AntigravityAccount,
+  model: string | null | undefined
+): AntigravityAccount {
+  const gemini = !!model?.startsWith('acp/antigravity/gemini')
+  const limits = account.limits?.filter(
+    l => /^gemini\b/i.test(l.models ?? '') === gemini
+  )
+  return limits?.length ? { ...account, limits } : account
+}
+
+/** The usage of the Antigravity account a composer runs on, as
+ *  `useMachineClaudeLimits` reads a Claude Code one's. */
+function useMachineAntigravityLimits(
+  api: Pick<PwCodeApi, 'antigravityAccounts'>,
+  machine: string,
+  model: string | null | undefined,
+  account: string | null | undefined,
+  enabled: boolean
+): PwCodeAiAccountUsage & { accountLabel: string } {
+  const catalog = api.antigravityAccounts.useClaudeAccounts(
+    machine,
+    undefined,
+    enabled && !!machine,
+    false,
+    true
+  )
+  const name = account || 'default'
+  const found = catalog.accounts.find(a => a.name === name) ?? { name }
+  return {
+    ...useAntigravityAccountLimits(
+      limitsOfModel(found, model),
+      catalog.loadedUsage
+    ),
+    accountLabel: found.displayName || name,
+  }
 }
 
 /** The usage of the Claude Code account a composer runs on, from the
@@ -349,10 +442,14 @@ function chipTone(used: number | null): PwCodeAiAccountChip['tone'] {
   return used >= 100 ? 'danger' : used >= 80 ? 'warning' : 'normal'
 }
 
-/** The composer's chip for the account its model runs on: a Claude Code account
- *  or a connection of the reader's own. Null on any other model. */
+/** The composer's chip for the account its model runs on: a Claude Code or
+ *  Antigravity account, or a connection of the reader's own. Null on any other
+ *  model, and on an Antigravity one whose machine can't list its accounts. */
 export function useAiAccountChip(
-  api: Pick<PwCodeApi, 'useClaudeAccounts' | 'useAiConnectionUsage'>,
+  api: Pick<
+    PwCodeApi,
+    'useClaudeAccounts' | 'useAiConnectionUsage' | 'antigravityAccounts'
+  >,
   {
     machine,
     model,
@@ -360,6 +457,8 @@ export function useAiAccountChip(
     connections,
     organization,
     claudeReady,
+    antigravityAccount,
+    antigravityReady = false,
   }: {
     machine: string
     model: string | null | undefined
@@ -368,28 +467,58 @@ export function useAiAccountChip(
     organization: string
     /** Claude Code runs on the machine, so its accounts can be read. */
     claudeReady: boolean
+    antigravityAccount?: string | null | undefined
+    /** The machine lists its Antigravity accounts, as `antigravityOnMachine`'s `available` says. */
+    antigravityReady?: boolean | undefined
   }
 ): PwCodeAiAccountChip | null {
   const t = usePwCodeTranslations('agents')
   const claude = isClaudeModel(model)
-  const connection = claude ? undefined : connections.find(c => c.selected)
+  const antigravity = isAntigravityModel(model)
+  const connection =
+    claude || antigravity ? undefined : connections.find(c => c.selected)
   const claudeUsage = useMachineClaudeLimits(
     api,
     machine,
     account,
     claude && claudeReady
   )
+  const antigravityUsage = useMachineAntigravityLimits(
+    api,
+    machine,
+    model,
+    antigravityAccount,
+    antigravity && antigravityReady
+  )
   const connectionUsage = useAiConnectionLimits(api, connection, organization)
-  if (!claude && !connection) {
-    return null
+  if (connection) {
+    return accountChip(
+      connection.displayName,
+      connection.title,
+      connectionUsage,
+      true,
+      t
+    )
   }
-  const name = connection ? connection.displayName : claudeUsage.accountLabel
-  const title = connection
-    ? connection.title
-    : t('aiAccounts.account', { provider: CLAUDE_CODE, name })
-  const { highest } = connection ? connectionUsage : claudeUsage
+  if (claude || (antigravity && antigravityReady)) {
+    const usage = claude ? claudeUsage : antigravityUsage
+    const name = usage.accountLabel
+    const provider = claude ? CLAUDE_CODE : ANTIGRAVITY
+    const title = t('aiAccounts.account', { provider, name })
+    return accountChip(name, title, usage, !!machine, t)
+  }
+  return null
+}
+
+function accountChip(
+  name: string,
+  title: string,
+  { highest }: PwCodeAiAccountUsage,
+  available: boolean,
+  t: PwCodeTranslator<'agents'>
+): PwCodeAiAccountChip {
   const usage = highest
-    ? [highest.label, highest.reading, highest.reset]
+    ? [highest.models, highest.label, highest.reading, highest.reset]
         .filter(Boolean)
         .join(' · ')
     : ''
@@ -398,6 +527,6 @@ export function useAiAccountChip(
     reading: highest?.reading || null,
     tone: chipTone(highest?.used ?? null),
     label: usage ? t('aiAccounts.chip', { account: title, usage }) : title,
-    available: !!connection || !!machine,
+    available,
   }
 }

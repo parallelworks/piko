@@ -24,6 +24,7 @@ import {
 } from './machine'
 import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
 import {
+  antigravityOnMachine,
   canRunModel,
   isAntigravityModel,
   isClaudeModel,
@@ -59,6 +60,9 @@ export interface PwCodeStartMachine extends PwCodeMachine {
   claudeInstalled?: boolean | undefined
   claudeCodeAllowed?: boolean | undefined
   antigravityAllowed?: boolean | undefined
+  antigravityInstalled?: boolean | undefined
+  /** Its pw lists its Antigravity accounts and runs a session as the one it is given. */
+  antigravityAccounts?: boolean | undefined
   /** Its pw code takes an image before a session starts on it. */
   stagedImages?: boolean | undefined
 }
@@ -355,13 +359,17 @@ type ClaudeMachine = Pick<
 >
 
 type ModelMachine = ClaudeMachine &
-  Pick<PwCodeStartMachine, 'antigravityAllowed'>
+  Pick<
+    PwCodeStartMachine,
+    'antigravityAllowed' | 'antigravityInstalled' | 'antigravityAccounts'
+  >
 
 type StartApi = Pick<
   PwCodeApi,
   | 'useClaudeModels'
   | 'useClaudeAccountNames'
   | 'useAntigravityModels'
+  | 'antigravityAccounts'
   | 'createSession'
   | 'sendMessage'
   | 'runSlashAction'
@@ -380,14 +388,11 @@ export interface PwCodeLastModel {
 // An account removed from the machine since would fail the start; a list still loading keeps it.
 function useRememberedAccount(
   api: Pick<StartApi, 'useClaudeAccountNames'>,
-  machine: ClaudeMachine | undefined,
+  machine: string | undefined,
+  ready: boolean,
   saved: string | undefined
 ): string | undefined {
-  const claudeReady = runsClaude(machine)
-  const names = api.useClaudeAccountNames(
-    machine?.id ?? '',
-    claudeReady && !!saved
-  )
+  const names = api.useClaudeAccountNames(machine ?? '', ready && !!saved)
   const listed = !names.data || names.data.some(a => a.name === saved)
   // A cached list can predate an account added elsewhere, so the machine is asked again.
   const { mutate } = names
@@ -396,7 +401,7 @@ function useRememberedAccount(
       void mutate()
     }
   }, [saved, listed, mutate])
-  return claudeReady && listed ? saved : undefined
+  return ready && listed ? saved : undefined
 }
 
 // A chat handed off carries on with the model it was talking to.
@@ -404,6 +409,7 @@ function useRememberedModel(
   api: Pick<StartApi, 'useClaudeModels' | 'useAntigravityModels'>,
   machine: ModelMachine | undefined,
   account: string | undefined,
+  antigravityAccount: string | undefined,
   last: PwCodeLastModel,
   platformModels: readonly { id: string }[] | undefined,
   handedOff: boolean
@@ -419,7 +425,9 @@ function useRememberedModel(
   )
   const antigravity = api.useAntigravityModels(
     machine?.id ?? '',
-    antigravityReady && !handedOff && isAntigravityModel(last.model)
+    antigravityReady && !handedOff && isAntigravityModel(last.model),
+    false,
+    antigravityAccount
   )
   // A platform that predates the route answers not_found; the machine runs none it can check.
   const antigravityModels =
@@ -442,18 +450,21 @@ function takesAllocation(model: string | null | undefined) {
   return !model || billsAllocation(model)
 }
 
-/** The model, allocation and Claude Code account a session starts on. */
+/** The model, allocation and accounts a session starts on. */
 export interface PwCodeStartModel {
   model: string | null | undefined
   allocation: string | null | undefined
   account: string | undefined
   /** The account picked on this visit, rather than one remembered. */
   pickedAccount: string | undefined
-  switchAccount: (model: string, claudeAccount?: string) => void
+  antigravityAccount: string | undefined
+  /** Picks a model with the account of the CLI that runs it. */
+  switchAccount: (model: string, account?: string) => void
   pickModel: (model: string) => void
   pickAllocation: (allocation: string) => void
   /** Picks the account and remembers it for the machine. */
   pickAccount: (account: string) => void
+  pickAntigravityAccount: (account: string) => void
 }
 
 /** What a start's picks hold for: a new sandbox's namespace, else the machine
@@ -478,7 +489,10 @@ export function startTarget(
 export function useStartModel(
   api: Pick<
     StartApi,
-    'useClaudeModels' | 'useClaudeAccountNames' | 'useAntigravityModels'
+    | 'useClaudeModels'
+    | 'useClaudeAccountNames'
+    | 'useAntigravityModels'
+    | 'antigravityAccounts'
   >,
   {
     machine,
@@ -486,6 +500,7 @@ export function useStartModel(
     platform,
     last,
     account: accountPreference,
+    antigravityAccount: antigravityPreference,
     handedOff,
   }: {
     machine: ModelMachine | undefined
@@ -506,6 +521,13 @@ export function useStartModel(
       saved: string | undefined
       remember: (account: string) => void
     }
+    /** The Antigravity account saved for this machine. */
+    antigravityAccount?:
+      | {
+          saved: string | undefined
+          remember: (account: string) => void
+        }
+      | undefined
     /** A chat handed off to the session, which keeps the host's selected model. */
     handedOff: boolean
   }
@@ -515,14 +537,28 @@ export function useStartModel(
     model?: string
     allocation?: string
     account?: string
+    antigravityAccount?: string
   } | null>(null)
   const choice = picked?.target === target ? picked : null
-  const remembered = useRememberedAccount(api, machine, accountPreference.saved)
+  const remembered = useRememberedAccount(
+    api,
+    machine?.id,
+    runsClaude(machine),
+    accountPreference.saved
+  )
   const account = choice?.account ?? remembered
+  const rememberedAntigravity = useRememberedAccount(
+    api.antigravityAccounts,
+    machine?.id,
+    antigravityOnMachine(machine).available,
+    antigravityPreference?.saved
+  )
+  const antigravityAccount = choice?.antigravityAccount ?? rememberedAntigravity
   const lastModel = useRememberedModel(
     api,
     machine,
     account,
+    antigravityAccount,
     last,
     platform.models,
     handedOff
@@ -531,8 +567,12 @@ export function useStartModel(
     model?: string
     allocation?: string
     account?: string
+    antigravityAccount?: string
   }) => {
     setPicked({ ...choice, ...change, target })
+    if (change.antigravityAccount !== undefined) {
+      antigravityPreference?.remember(change.antigravityAccount)
+    }
     if (change.account !== undefined) {
       accountPreference.remember(change.account)
     }
@@ -545,11 +585,20 @@ export function useStartModel(
       : null,
     account,
     pickedAccount: choice?.account,
-    switchAccount: (model, account) =>
-      pick(account === undefined ? { model } : { model, account }),
+    antigravityAccount,
+    switchAccount: (model, account) => {
+      if (account === undefined) {
+        pick({ model })
+      } else if (isAntigravityModel(model)) {
+        pick({ model, antigravityAccount: account })
+      } else {
+        pick({ model, account })
+      }
+    },
     pickModel: model => pick({ model }),
     pickAllocation: allocation => pick({ allocation }),
     pickAccount: account => pick({ account }),
+    pickAntigravityAccount: account => pick({ antigravityAccount: account }),
   }
 }
 
@@ -707,10 +756,14 @@ type StartChoices = {
   effort: EffortLevel | ''
   allocation: string | null | undefined
   account: string | undefined
+  antigravityAccount?: string | undefined
 }
 
 function sessionBody(
-  machine: Pick<PwCodeStartMachine, 'claudeCodeAllowed'>,
+  machine: Pick<
+    PwCodeStartMachine,
+    'claudeCodeAllowed' | 'antigravityAllowed' | 'antigravityAccounts'
+  >,
   {
     directory,
     addDirs,
@@ -719,6 +772,7 @@ function sessionBody(
     effort,
     allocation,
     account,
+    antigravityAccount,
   }: StartChoices,
   prompt: string
 ): Schemas['CreateSessionBody'] {
@@ -729,6 +783,11 @@ function sessionBody(
     ...(effort ? { effort } : {}),
     ...(billsAllocation(model) && allocation ? { allocation } : {}),
     ...(machine.claudeCodeAllowed && account ? { claudeAccount: account } : {}),
+    ...(machine.antigravityAllowed &&
+    machine.antigravityAccounts &&
+    antigravityAccount
+      ? { antigravityAccount }
+      : {}),
     permissionMode: startWireMode(mode),
     ...(prompt ? { prompt } : {}),
   }
@@ -775,7 +834,13 @@ export function useStartSession(
   >,
   options: {
     machine:
-      | (Pick<PwCodeStartMachine, 'id' | 'claudeCodeAllowed'> &
+      | (Pick<
+          PwCodeStartMachine,
+          | 'id'
+          | 'claudeCodeAllowed'
+          | 'antigravityAllowed'
+          | 'antigravityAccounts'
+        > &
           Partial<Pick<PwCodeStartMachine, 'name'>>)
       | undefined
     directory: string
@@ -786,6 +851,7 @@ export function useStartSession(
     effort: EffortLevel | ''
     allocation: string | null | undefined
     account: string | undefined
+    antigravityAccount?: string | undefined
     images?: PwCodeStartImages | undefined
     /** The first message to send for what the reader typed. */
     firstPrompt?: ((typed: string) => string) | undefined

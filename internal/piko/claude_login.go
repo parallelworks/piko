@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/danielgtaylor/huma/v2"
 	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/internal/logincli"
 	"github.com/parallelworks/piko/problems"
@@ -43,4 +44,8 @@ func (s *appServer) startClaudeLogin(ctx context.Context, session, actor, accoun
 
 func (s *appServer) authorizeClaudeAccounts(ctx context.Context, session, actor string) (string, error) {
 	return s.authorizeAccounts(ctx, session, actor, "Claude Code", requireClaudeCode)
+}
+
+func (s *appServer) registerClaudeLoginRoutes(api huma.API) {
+	s.registerLoginRoutes(api, "/v1/claude-code/logins", s.claudeLogins, &claudeAccountUse)
 }

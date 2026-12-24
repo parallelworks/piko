@@ -603,7 +603,14 @@
   },
   "antigravity": {
     "models": "Antigravity (plan de Google AI)",
-    "loadingModels": "Cargando modelos de Antigravity…"
+    "loadingModels": "Cargando modelos de Antigravity…",
+    "accounts": "Cuentas de Antigravity",
+    "unavailable": "Antigravity no está disponible en este host. Instala allí la CLI de Antigravity y comprueba que tu organización la permita.",
+    "signInTitle": "Iniciar sesión en Antigravity",
+    "loginOnHost": "Para iniciar sesión, ejecuta agy login en una terminal de este host.",
+    "loginStaysOnHost": "Tu inicio de sesión de Antigravity se guarda en {host}.",
+    "signInTerminal": "Terminal de inicio de sesión de Antigravity",
+    "signInInstructions": "Abre la página de inicio de sesión y elige una cuenta de Google. Cuando Google te dé un código, pégalo en el terminal y, si se te pide, elige un plan. Tu inicio de sesión permanece en {host}."
   },
   "claude": {
     "disabled": "Tu organización ha deshabilitado Claude Code. Usa un modelo de plataforma o de un endpoint de inferencia aprobado.",
