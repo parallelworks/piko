@@ -343,11 +343,12 @@ showing a toast, wording an error. Types are exported beside each.
   leaving the one that is open: its title, state, machine and branch at once,
   and its last prompt and reply, or the command or question it waits on
   (`sessionPeekView`). The host says what the pointer and the keys do
-  (`point`, `leave`, `hold`, `press`, `toggle`, `focus`, `blur`, `close`) and
-  draws what it shows; the hook decides when the session is read, and when the
-  peek opens, moves and closes. A host tells `point` when the pointer is on its
-  way to the open peek, so the rows it crosses don't take the peek away, and
-  says a peek the reader `asked` for to a screen reader. Pass `toggle` to
+  (`point`, `leave`, `approach`, `hold`, `press`, `toggle`, `focus`, `blur`,
+  `close`) and draws what it shows; the hook decides when the session is read,
+  and when the peek opens, moves and closes. A host tells `point` when the
+  pointer is on its way to the open peek, so the rows it crosses don't take the
+  peek away, and calls `approach` for each move toward it, so a slow one
+  arrives. It says a peek the reader `asked` for to a screen reader. Pass `toggle` to
   `useSessionList` as `peek`, and a row's menu and Space offer it. Opening the
   session takes over what the peek read (`usePointedSession`) while the
   session's row says that still holds.

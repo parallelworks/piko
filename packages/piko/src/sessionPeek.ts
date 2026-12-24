@@ -25,7 +25,7 @@ export const PEEK_READ_MS = 200
 export const PEEK_OPEN_MS = 500
 /** How long a peek outlasts the pointer, which crosses from the row to it. */
 export const PEEK_CLOSE_MS = 200
-/** How long a pointer on its way to the peek may take over a row it crosses
+/** How long a pointer that was on its way to the peek stays on another row
  *  before the peek moves to that row. */
 export const PEEK_CROSS_MS = 300
 
@@ -206,6 +206,8 @@ export interface SessionPeek<R> {
   point: (session: Session, row: R, towardPeek?: boolean) => void
   /** The pointer left the rows or the peek. */
   leave: () => void
+  /** The pointer moves toward the peek, which stays open for as long as it does. */
+  approach: () => void
   /** The pointer is over the peek, which stays open. */
   hold: () => void
   /** The pointer pressed a row, so its session is about to open. */
@@ -261,38 +263,61 @@ export function useSessionPeek<R>({
   const { detail, error, readAt, reading: beingRead } = pointed
   const { compact } = useCompactAgo(!!session)
 
-  const readable = (s: Session) =>
-    !isOpen(s) && !isMachineDown(machineById.get(s.machineId))
-  const readSession = (s: Session) => {
+  // A timer set before the list changed reads the session as it is listed now.
+  const listed = useRef({ sessions, machineById, open })
+  listed.current = { sessions, machineById, open }
+  const readSession = (pointedAt: Session) => {
     clearTimeout(reading.current)
     clearTimeout(abandoning.current)
     unread.current = undefined
-    if (readable(s)) {
+    const now = listed.current
+    const s =
+      now.sessions.find(row => sessionKey(row) === sessionKey(pointedAt)) ??
+      pointedAt
+    if (
+      !isSession(s, now.open.machine, now.open.sessionId) &&
+      !isMachineDown(now.machineById.get(s.machineId))
+    ) {
       read(s)
     }
   }
+  const stopClosing = useCallback(() => {
+    clearTimeout(closing.current)
+    closing.current = undefined
+  }, [])
   const stopWaiting = useCallback(() => {
     clearTimeout(reading.current)
     clearTimeout(opening.current)
-    clearTimeout(closing.current)
+    stopClosing()
     waiting.current = undefined
-  }, [])
+  }, [stopClosing])
   const close = () => {
     stopWaiting()
     setAt(null)
     giveUp()
   }
+  const closeSoon = () => {
+    stopClosing()
+    closing.current = setTimeout(close, PEEK_CLOSE_MS)
+  }
   const show = (s: Session, row: R, asked = false) => {
-    clearTimeout(closing.current)
+    stopClosing()
     dismissed.current = undefined
     setAt({ key: sessionKey(s), row, asked })
+  }
+  const openIn = (ms: number, s: Session, row: R) => {
+    clearTimeout(opening.current)
+    opening.current = setTimeout(() => {
+      show(s, row)
+      readSession(s)
+    }, ms)
   }
   const leave = () => {
     stopWaiting()
     dismissed.current = undefined
     pointerOn.current = undefined
     if (at) {
-      closing.current = setTimeout(close, PEEK_CLOSE_MS)
+      closeSoon()
     } else {
       giveUp()
     }
@@ -303,7 +328,11 @@ export function useSessionPeek<R>({
     { towardPeek = false, asked = false } = {}
   ) => {
     const key = sessionKey(s)
+    const crossing = !!at && at.key !== key && towardPeek
     if (key === waiting.current || key === dismissed.current) {
+      if (crossing && !isOpen(s) && key === waiting.current) {
+        openIn(PEEK_CROSS_MS, s, row)
+      }
       return
     }
     if (isOpen(s)) {
@@ -314,7 +343,6 @@ export function useSessionPeek<R>({
     dismissed.current = undefined
     stopWaiting()
     waiting.current = key
-    const crossing = !!at && at.key !== key && towardPeek
     if (at?.key === key) {
       // A session that changed section is listed on another row.
       if (at.row !== row) {
@@ -325,13 +353,7 @@ export function useSessionPeek<R>({
         show(s, row, asked)
         unread.current = key
       } else {
-        opening.current = setTimeout(
-          () => {
-            show(s, row)
-            readSession(s)
-          },
-          crossing ? PEEK_CROSS_MS : PEEK_OPEN_MS
-        )
+        openIn(crossing ? PEEK_CROSS_MS : PEEK_OPEN_MS, s, row)
       }
     }
     if (!crossing && (at || !saveData?.())) {
@@ -347,20 +369,22 @@ export function useSessionPeek<R>({
       closeRef.current()
     }
   }, [gone])
-  // What its row says of where it stands. A running session's row moves with
-  // every step, and is not read again for each.
+  // What its row says of where it stands. The row of a session at work, here
+  // or in another process, moves with every step, and is not read for each.
   const standing =
     session &&
     [
       isMachineDown(machine),
       session.status,
-      ...(session.status === 'running'
+      ...(session.status === 'running' || session.status === 'live_elsewhere'
         ? []
         : [session.messages, session.updatedAt]),
     ].join(' ')
   const seen = useRef<{ key?: string | undefined; standing?: typeof standing }>(
     {}
   )
+  // Such as a copy its row moved past.
+  const nothingToShow = !!session && !detail && !error && !beingRead
   const outdated = useRef(false)
   const readShown = useRef(() => {})
   readShown.current = () => {
@@ -376,13 +400,14 @@ export function useSessionPeek<R>({
       outdated.current = false
       return
     }
-    outdated.current ||= before.standing !== standing
+    outdated.current ||=
+      before.standing !== standing || (nothingToShow && unread.current !== key)
     // A read on its way may have been answered before the change.
     if (outdated.current && !beingRead) {
       outdated.current = false
       readShown.current()
     }
-  }, [key, standing, beingRead])
+  }, [key, standing, beingRead, nothingToShow])
   useEffect(
     () => () => {
       stopWaiting()
@@ -417,6 +442,11 @@ export function useSessionPeek<R>({
       moveTo(s, row, { towardPeek })
     },
     leave,
+    approach: () => {
+      if (closing.current !== undefined) {
+        closeSoon()
+      }
+    },
     hold: () => {
       stopWaiting()
       pointerOn.current = undefined

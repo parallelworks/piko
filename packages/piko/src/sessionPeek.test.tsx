@@ -95,6 +95,7 @@ function peek(
     now,
     giveUp,
     reads: () => read.mock.calls.map(([s]) => s.id),
+    readRows: () => read.mock.calls.map(([s]) => s),
     shown: () => now().shown?.session.id,
     wait: (ms: number) => act(() => vi.advanceTimersByTime(ms)),
     does: (run: (p: ReturnType<typeof now>) => void) => act(() => run(now())),
@@ -185,6 +186,40 @@ describe('a peek at a session', () => {
     does(p => p.leave())
     does(p => p.point(c, 'row c'))
     expect(shown()).toBe('c')
+  })
+
+  it('stays for as long as a slow pointer keeps moving toward it', () => {
+    const { does, wait, shown } = peek()
+    does(p => p.point(a, 'row a'))
+    wait(500)
+    does(p => p.leave())
+    for (let ms = 0; ms < 1000; ms += 100) {
+      does(p => p.approach())
+      wait(100)
+    }
+    does(p => p.point(b, 'row b', true))
+    for (let ms = 0; ms < 1000; ms += 100) {
+      does(p => p.point(b, 'row b', true))
+      wait(100)
+    }
+    expect(shown()).toBe('a')
+    does(p => p.leave())
+    wait(200)
+    expect(shown()).toBeUndefined()
+  })
+
+  it('is not opened, nor kept from opening, by a pointer that happens to move its way', () => {
+    const { does, wait, shown } = peek()
+    does(p => p.approach())
+    wait(1000)
+    expect(shown()).toBeUndefined()
+    does(p => p.point(a, 'row a'))
+    does(p => p.approach())
+    wait(500)
+    expect(shown()).toBe('a')
+    does(p => p.approach())
+    wait(1000)
+    expect(shown()).toBe('a')
   })
 
   it('moves to a row the pointer stops at on its way to it', () => {
@@ -297,6 +332,34 @@ describe('a peek at a session', () => {
       sessions: [session('a', { status: 'running', messages: 3 }), b],
     })
     expect(reads()).toHaveLength(3)
+  })
+
+  it('reads a session at work in another process once, however often its row moves', () => {
+    const elsewhere = (messages: number) =>
+      session('a', { status: 'live_elsewhere', messages })
+    const read = { a: answered(elsewhere(1), EXCHANGE) }
+    const { does, reads, rerender } = peek({
+      sessions: [elsewhere(1)],
+      reads: read,
+    })
+    does(p => p.toggle(elsewhere(1), 'row a'))
+    for (const messages of [2, 3, 4]) {
+      rerender({ sessions: [elsewhere(messages)], reads: read })
+    }
+    expect(reads()).toHaveLength(1)
+    // The copy it showed is gone, and nothing reads.
+    rerender({ sessions: [elsewhere(5)], reads: {} })
+    expect(reads()).toHaveLength(2)
+  })
+
+  it('reads the session as it is listed when the pointer has waited, not as it was', () => {
+    const { does, wait, rerender, readRows } = peek()
+    does(p => p.point(a, 'row a'))
+    wait(100)
+    const moved = session('a', { messages: 2 })
+    rerender({ sessions: [moved, b, c] })
+    wait(100)
+    expect(readRows()).toEqual([moved])
   })
 
   it('waits for a read on its way before it reads again what changed meanwhile', () => {
