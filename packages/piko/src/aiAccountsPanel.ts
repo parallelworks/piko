@@ -87,20 +87,22 @@ export interface PwCodeAiAccountsPanel {
   refresh: () => void
 }
 
-/** A switch to a CLI's account from another provider: once the account's
- *  models are read, picks the first of them with the account. */
+/** A switch to a CLI's account: once the account's models are read, picks the
+ *  model in use where the account offers it, else the first it offers. */
 function useCliSwitch(
   { useClaudeModels }: Pick<PwCodeApi, 'useClaudeModels'>,
   {
     machine,
     sessionId,
     allowed,
+    model,
     runs,
     onSwitch,
   }: {
     machine: string
     sessionId: string | undefined
     allowed: boolean
+    model: string | null | undefined
     /** The model is one of the CLI's. */
     runs: (model: string) => boolean
     onSwitch: (model: string, account: string) => void
@@ -130,7 +132,9 @@ function useCliSwitch(
     if (!allowed) {
       return
     }
-    const next = catalog.data?.find(m => runs(m.id))
+    const next =
+      catalog.data?.find(m => m.id === model) ??
+      catalog.data?.find(m => runs(m.id))
     if (catalog.error || !next) {
       setFailure(
         catalog.error
@@ -140,7 +144,17 @@ function useCliSwitch(
       return
     }
     onSwitch(next.id, target)
-  }, [allowed, settled, catalog.data, catalog.error, target, runs, onSwitch, t])
+  }, [
+    allowed,
+    settled,
+    catalog.data,
+    catalog.error,
+    target,
+    model,
+    runs,
+    onSwitch,
+    t,
+  ])
   return {
     switching: target !== undefined,
     failure,
@@ -167,13 +181,16 @@ function useCliAccounts<Account extends ClaudeAccount>(
     shown,
     inUse,
     disabled,
-    change,
+    onSelect,
+    forget,
   }: {
     shown: boolean
-    /** The model in use is one the CLI runs, so a pick changes only the account. */
+    /** The model in use is one the CLI runs. */
     inUse: boolean
     disabled: boolean
-    change: ReturnType<typeof useCliSwitch>
+    /** Takes a pick over; without it, one changes only the account. */
+    onSelect: ((name: string) => void) | undefined
+    forget: () => void
   }
 ) {
   const { account } = options
@@ -182,7 +199,7 @@ function useCliAccounts<Account extends ClaudeAccount>(
     ...options,
     account: { ...account, disabled: off },
     waitingAtLimit: inUse && options.waitingAtLimit,
-    onSelect: inUse ? undefined : change.start,
+    onSelect,
   })
   return {
     accounts,
@@ -192,7 +209,7 @@ function useCliAccounts<Account extends ClaudeAccount>(
     isDisabled: (a: Account) => off || accounts.isDisabled(a),
     empty: !shown || (!accounts.loading && accounts.accounts.length === 0),
     refresh: () => {
-      change.forget()
+      forget()
       if (shown) {
         void accounts.refresh()
       }
@@ -203,7 +220,8 @@ function useCliAccounts<Account extends ClaudeAccount>(
 /** The panel of AI accounts: the connections that report usage with the
  *  machine's Claude Code and Antigravity accounts, to compare their usage
  *  and switch. Picking a CLI's account from another provider also picks one of
- *  its models, read for that account. */
+ *  its models, read for that account, and so does picking an Antigravity
+ *  account whose plan leaves out the model in use. */
 export function useAiAccountsPanel(
   api: ClaudeAccountCalls &
     Pick<
@@ -243,34 +261,47 @@ export function useAiAccountsPanel(
     machine,
     sessionId,
     allowed: showsClaude && !disabled && !options.account.disabled,
+    model,
     runs: isClaudeModel,
     onSwitch: (next, account) => {
       pick(next, account)
       onClose()
     },
   })
-  // Kept from the pick, since the switch it starts holds the Claude Code accounts until it is done.
-  const takeAlong = useRef<ClaudeAccountPanelState['takeOthers']>(undefined)
+  // Kept from the pick, since the switch it starts holds the accounts until it is done.
+  const takeAlong = useRef<(account: string, next: string) => void>(undefined)
   const toAntigravity = useCliSwitch(api.antigravityAccounts, {
     machine,
     sessionId,
     allowed: showsAntigravity && !disabled && !antigravityAccount.disabled,
+    model,
     runs: isAntigravityModel,
     onSwitch: (next, account) => {
-      pick(next, account)
-      const picked = antigravity.listed.find(a => a.name === account)
-      takeAlong.current?.(picked?.displayName || account, from =>
-        moveToModel(from, next, account)
-      )
+      if (next === model) {
+        antigravityAccount.onChange(account)
+      } else {
+        pick(next, account)
+      }
+      takeAlong.current?.(account, next)
       onClose()
     },
   })
   const switching = toClaude.switching || toAntigravity.switching
+  const forget = () => {
+    toClaude.forget()
+    toAntigravity.forget()
+  }
   const claude = useCliAccounts(api, options, {
     shown: showsClaude,
     inUse: isClaudeModel(model),
     disabled: disabled || switching,
-    change: toClaude,
+    onSelect: isClaudeModel(model)
+      ? undefined
+      : name => {
+          forget()
+          toClaude.start(name)
+        },
+    forget,
   })
   const antigravity = useCliAccounts<AntigravityAccount>(
     api.antigravityAccounts,
@@ -288,13 +319,21 @@ export function useAiAccountsPanel(
       shown: showsAntigravity,
       inUse: isAntigravityModel(model),
       disabled: disabled || switching,
-      change: {
-        ...toAntigravity,
-        start: name => {
-          takeAlong.current = claude.accounts.takeOthers
-          toAntigravity.start(name)
-        },
+      onSelect: name => {
+        const { takeOthers } = claude.accounts
+        const { takeOthersTo } = antigravity.accounts
+        takeAlong.current = isAntigravityModel(model)
+          ? takeOthersTo
+          : (account, next) => {
+              const picked = antigravity.listed.find(a => a.name === account)
+              takeOthers(picked?.displayName || account, from =>
+                moveToModel(from, next, account)
+              )
+            }
+        forget()
+        toAntigravity.start(name)
       },
+      forget,
     }
   )
 

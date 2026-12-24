@@ -2848,6 +2848,83 @@
         "x-internal": true
       }
     },
+    "/api/code/machines/{machine}/sessions/{id}/antigravity/models": {
+      "get": {
+        "description": "> This is a user-centric route, so the response will always be in the context of the currently authenticated user.\n\nList Antigravity models for a session. Lists what the session's Antigravity account offers, or another account on its machine. Refused when the organization turns Antigravity off. The daemon enforces its session control policy, so it answers where remote start is off.",
+        "operationId": "get-agent-session-antigravity-models",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "machine",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The Antigravity account whose models to list; the session's when empty.",
+            "explode": false,
+            "in": "query",
+            "name": "account",
+            "schema": {
+              "description": "The Antigravity account whose models to list; the session's when empty.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Ask the Antigravity CLI again rather than return the list the machine keeps.",
+            "explode": false,
+            "in": "query",
+            "name": "refresh",
+            "schema": {
+              "description": "Ask the Antigravity CLI again rather than return the list the machine keeps.",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AgentAntigravityModel"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List Antigravity models for a session",
+        "tags": [
+          "Agents"
+        ],
+        "x-internal": true
+      }
+    },
     "/api/code/machines/{machine}/sessions/{id}/archive": {
       "delete": {
         "description": "> This is a user-centric route, so the response will always be in the context of the currently authenticated user.\n\nClears the session's archived mark, so it takes messages again.",

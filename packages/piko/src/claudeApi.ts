@@ -40,8 +40,8 @@ export interface CliAccounts {
   routes: ClaudeRoutes
   /** The CLI's name, for an answer that came back empty. */
   product: string
-  /** The CLI lists a session's models on a route of its own. */
-  modelsBySession: boolean
+  /** The model picker reads the machine's models in a session too, so a refresh there updates both. */
+  pickerReadsHost?: boolean
 }
 
 function modelQuery(account: string | undefined, refresh: boolean) {
@@ -202,7 +202,6 @@ export function claudeApi(client: PwCodeClient) {
   return cliAccountsApi<ClaudeAccount>(client, {
     routes: claudeRoutes,
     product: 'Claude Code',
-    modelsBySession: true,
   })
 }
 
@@ -210,7 +209,7 @@ export function claudeApi(client: PwCodeClient) {
  *  Code's names whichever CLI they are for, so a panel takes either's. */
 export function cliAccountsApi<Account extends ClaudeAccount>(
   client: PwCodeClient,
-  { routes, product, modelsBySession }: CliAccounts
+  { routes, product, pickerReadsHost = false }: CliAccounts
 ) {
   type Accounts = Account[] | null
   const {
@@ -228,12 +227,11 @@ export function cliAccountsApi<Account extends ClaudeAccount>(
     sessionId: string | undefined
   ): (account: string | undefined) => Promise<void> {
     const { mutate } = useSWRConfig()
-    const bySession = modelsBySession ? sessionId : undefined
     return async (account: string | undefined) => {
-      const { data, error } = bySession
+      const { data, error } = sessionId
         ? await client.GET(
             sessionModelsPath,
-            sessionModelOptions(machine, bySession, account, true)
+            sessionModelOptions(machine, sessionId, account, true)
           )
         : await client.GET(
             hostModelsPath,
@@ -244,21 +242,29 @@ export function cliAccountsApi<Account extends ClaudeAccount>(
       }
       // The picker reads the refresh: true key once its Refresh was chosen.
       for (const refresh of [false, true]) {
-        await mutate(
-          bySession
-            ? [
-                QUERY_KEY_PREFIX,
-                sessionModelsPath,
-                sessionModelOptions(machine, bySession, account, refresh),
-              ]
-            : [
-                QUERY_KEY_PREFIX,
-                hostModelsPath,
-                hostModelOptions(machine, account, refresh),
-              ],
-          data,
-          { revalidate: false }
-        )
+        if (sessionId) {
+          await mutate(
+            [
+              QUERY_KEY_PREFIX,
+              sessionModelsPath,
+              sessionModelOptions(machine, sessionId, account, refresh),
+            ],
+            data,
+            { revalidate: false }
+          )
+        }
+        // Without an account, the machine's list is its preferred account's, not the session's.
+        if (!sessionId || (pickerReadsHost && account)) {
+          await mutate(
+            [
+              QUERY_KEY_PREFIX,
+              hostModelsPath,
+              hostModelOptions(machine, account, refresh),
+            ],
+            data,
+            { revalidate: false }
+          )
+        }
       }
     }
   }
@@ -270,22 +276,21 @@ export function cliAccountsApi<Account extends ClaudeAccount>(
     enabled: boolean,
     refresh = false
   ): PwCodeQuery<ClaudeModels> {
-    const bySession = !!sessionId && modelsBySession
     const host = useQuery(
       hostModelsPath,
-      enabled && machine && !bySession
+      enabled && machine && !sessionId
         ? hostModelOptions(machine, account, refresh)
         : null,
       cache
     )
     const session = useQuery(
       sessionModelsPath,
-      enabled && machine && bySession
+      enabled && machine && sessionId
         ? sessionModelOptions(machine, sessionId, account, refresh)
         : null,
       cache
     )
-    return bySession ? session : host
+    return sessionId ? session : host
   }
 
   function useClaudeAccountNames(

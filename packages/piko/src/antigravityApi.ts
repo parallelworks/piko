@@ -12,7 +12,8 @@ const cache = { dedupingInterval: 60_000, revalidateOnFocus: false }
 
 export const antigravityRoutes = {
   hostModels: '/api/code/machines/{machine}/antigravity/models',
-  sessionModels: '/api/code/machines/{machine}/antigravity/models',
+  sessionModels:
+    '/api/code/machines/{machine}/sessions/{id}/antigravity/models',
   hostAccounts: '/api/code/machines/{machine}/antigravity/accounts',
   sessionAccounts:
     '/api/code/machines/{machine}/sessions/{id}/antigravity/accounts',
@@ -53,11 +54,11 @@ export function antigravityApi(client: PwCodeClient) {
   return {
     useAntigravityModels,
     /** The Claude Code account calls, for the machine's Antigravity accounts.
-     *  Their routes take and answer the same, which antigravityApi.test.tsx holds the types to. */
+     *  Their routes take and answer the same, which antigravityAccounts.test.tsx holds the types to. */
     antigravityAccounts: cliAccountsApi<AntigravityAccount>(client, {
       routes: antigravityRoutes as unknown as ClaudeRoutes,
       product: 'Antigravity',
-      modelsBySession: false,
+      pickerReadsHost: true,
     }),
   }
 }

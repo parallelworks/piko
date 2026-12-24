@@ -56,6 +56,7 @@ export const ROUTES = [
   ...[
     'approvals/{approvalId}',
     'antigravity/accounts',
+    'antigravity/models',
     'archive',
     'background',
     'branch',

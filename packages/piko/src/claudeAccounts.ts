@@ -142,6 +142,8 @@ export interface ClaudeAccountPanelState<
    *  doesn't list: `move` is given the account they leave, and `to` names
    *  the one they go to. */
   takeOthers: (to: string, move: (from: string) => Promise<string[]>) => void
+  /** Takes the others along, while offered and ticked, to another of this panel's accounts. */
+  takeOthersTo: (name: string) => void
 }
 
 const signInRequiredCodes: unknown[] = [
@@ -734,7 +736,11 @@ export function useClaudeAccountPanel<
     },
     selectSignedIn:
       view.kind === 'signIn' && !account.disabled
-        ? () => select(view.account)
+        ? () => {
+            // The list says how a pick that first reads the account's models goes.
+            setSignIn(null)
+            select(view.account)
+          }
         : undefined,
     back: () => {
       if (view.kind === 'signIn') {
@@ -770,6 +776,11 @@ export function useClaudeAccountPanel<
     takeOthers: (to, move) => {
       if (!account.disabled) {
         takeAlong.take(to, to, move)
+      }
+    },
+    takeOthersTo: name => {
+      if (!account.disabled) {
+        takeAlong.to(name)
       }
     },
   }

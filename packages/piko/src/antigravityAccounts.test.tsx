@@ -93,7 +93,7 @@ function daemon(
     if (call.path.endsWith('/claude-code/accounts')) {
       return { body: claudeAccounts }
     }
-    if (call.path === `${host}/antigravity/models`) {
+    if (call.path.endsWith('/antigravity/models')) {
       return { body: [{ id: NEON, name: 'Gemini Neon' }] }
     }
     if (call.path.endsWith('/models')) {
@@ -190,6 +190,12 @@ describe('antigravityApi', () => {
     >()
     expectTypeOf<Asked<Routes['sessionAccounts'], 'get'>>().toEqualTypeOf<
       Asked<ClaudeRoutes['sessionAccounts'], 'get'>
+    >()
+    expectTypeOf<
+      Asked<Routes['sessionModels'], 'get'>[0]['path']
+    >().toEqualTypeOf<Asked<ClaudeRoutes['sessionModels'], 'get'>[0]['path']>()
+    expectTypeOf<Asked<Routes['move'], 'post'>[0]>().toEqualTypeOf<
+      Asked<ClaudeRoutes['move'], 'post'>[0]
     >()
     expectTypeOf<Asked<Routes['account'], 'delete'>>().toEqualTypeOf<
       Asked<ClaudeRoutes['account'], 'delete'>
@@ -349,10 +355,84 @@ describe('useAiAccountsPanel with Antigravity', () => {
     const panel = renderPanel({ model: NEON })
     await waitFor(() => expect(panel.result.current.choices).toHaveLength(4))
     act(() => panel.result.current.choose(panel.choice('antigravity', 'work')))
+    await waitFor(() => expect(panel.onClose).toHaveBeenCalledOnce())
     expect(panel.pickAntigravity).toHaveBeenCalledExactlyOnceWith('work')
     expect(panel.pickClaude).not.toHaveBeenCalled()
     expect(panel.switchAccount).not.toHaveBeenCalled()
-    expect(panel.onClose).toHaveBeenCalledOnce()
+    expect(panel.remember).not.toHaveBeenCalled()
+  })
+
+  it("picks one of the account's models with it where its plan leaves out the one in use", async () => {
+    const panel = renderPanel({ model: 'acp/antigravity/ultra-only' })
+    await waitFor(() => expect(panel.result.current.choices).toHaveLength(4))
+    act(() => panel.result.current.choose(panel.choice('antigravity', 'work')))
+    await waitFor(() => expect(panel.onClose).toHaveBeenCalledOnce())
+    expect(panel.switchAccount).toHaveBeenCalledExactlyOnceWith(NEON, 'work')
+    expect(panel.remember).toHaveBeenCalledExactlyOnceWith(NEON, null)
+    expect(panel.pickAntigravity).not.toHaveBeenCalled()
+  })
+
+  it("asks only for the session's models in a session, as the machine refuses its own where remote start is off", async () => {
+    const panel = renderPanel(
+      { model: 'claude-code/opus', session: sessionId },
+      daemon(call =>
+        call.path === `${host}/antigravity/models`
+          ? { status: 403, body: { code: 'agents_remote_start_off' } }
+          : undefined
+      )
+    )
+    await waitFor(() => expect(panel.result.current.choices).toHaveLength(4))
+    act(() => panel.result.current.refresh())
+    await waitFor(() => expect(panel.result.current.refreshing).toBe(false))
+    expect(panel.result.current.error).toBeFalsy()
+    act(() => panel.result.current.choose(panel.choice('antigravity', 'work')))
+    await waitFor(() =>
+      expect(panel.switchAccount).toHaveBeenCalledExactlyOnceWith(NEON, 'work')
+    )
+  })
+
+  it('says why the last pick failed, not an earlier one of the other CLI', async () => {
+    const signedOut = { code: 'agents_antigravity_sign_in_required' }
+    const panel = renderPanel(
+      { model: 'org:lab/gpt' },
+      daemon(call => {
+        if (call.path.endsWith('/antigravity/models')) {
+          return { status: 409, body: signedOut }
+        }
+        return call.path.endsWith('/models') ? { body: [] } : undefined
+      })
+    )
+    await waitFor(() => expect(panel.result.current.choices).toHaveLength(4))
+    act(() => panel.result.current.choose(panel.choice('claude', 'work')))
+    await waitFor(() =>
+      expect(panel.result.current.notice).toBe(
+        'This account has no available models.'
+      )
+    )
+    act(() => panel.result.current.choose(panel.choice('antigravity', 'work')))
+    await waitFor(() =>
+      expect(panel.result.current.error).toMatchObject(signedOut)
+    )
+    expect(panel.result.current.notice).toBeNull()
+  })
+
+  it('returns to the list to switch to an account just signed in, where a failure shows', async () => {
+    const panel = renderPanel(
+      { model: 'claude-code/opus' },
+      daemon(call =>
+        call.path.endsWith('/antigravity/models') ? { body: [] } : undefined
+      )
+    )
+    await waitFor(() => expect(panel.result.current.choices).toHaveLength(4))
+    act(() => panel.result.current.antigravity.startSignIn('work'))
+    expect(panel.result.current.step?.cli).toBe('antigravity')
+    act(() => panel.result.current.antigravity.selectSignedIn?.())
+    expect(panel.result.current.step).toBeNull()
+    await waitFor(() =>
+      expect(panel.result.current.notice).toBe(
+        'This account has no available models.'
+      )
+    )
   })
 
   it("picks one of the account's models from another provider, holding every other choice meanwhile", async () => {
@@ -368,7 +448,7 @@ describe('useAiAccountsPanel with Antigravity', () => {
     expect(panel.remember).toHaveBeenCalledExactlyOnceWith(NEON, null)
     expect(panel.calls).toContainEqual(
       expect.objectContaining({
-        path: `${host}/antigravity/models`,
+        path: `${session(sessionId)}/antigravity/models`,
         query: expect.objectContaining({ account: 'work' }),
       })
     )

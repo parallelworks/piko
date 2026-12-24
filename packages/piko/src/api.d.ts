@@ -932,6 +932,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/code/machines/{machine}/sessions/{id}/antigravity/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Antigravity models for a session
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     List Antigravity models for a session. Lists what the session's Antigravity account offers, or another account on its machine. Refused when the organization turns Antigravity off. The daemon enforces its session control policy, so it answers where remote start is off.
+         */
+        get: operations["get-agent-session-antigravity-models"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/code/machines/{machine}/sessions/{id}/archive": {
         parameters: {
             query?: never;
@@ -6089,6 +6111,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AgentAntigravityAccount"][] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "get-agent-session-antigravity-models": {
+        parameters: {
+            query?: {
+                /** @description The Antigravity account whose models to list; the session's when empty. */
+                account?: string;
+                /** @description Ask the Antigravity CLI again rather than return the list the machine keeps. */
+                refresh?: boolean;
+            };
+            header?: never;
+            path: {
+                machine: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentAntigravityModel"][] | null;
                 };
             };
             /** @description Error */
