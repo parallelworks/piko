@@ -3,6 +3,7 @@ package inference
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/parallelworks/piko/appdirs"
@@ -30,15 +31,21 @@ Select a model with inference-server/<name>/<model-id>.`,
 	}
 	var endpoint Endpoint
 	var models []string
+	var windows []string
 	var apiKey bool
 	add := &cobra.Command{
 		Use: "add [flags] <name>", Short: "Save an inference server configuration locally for this user", Args: cobra.ExactArgs(1),
-		Example: "  pw piko inference-servers add --url http://localhost:8000/v1 lab\n  pw piko inference-servers add --url https://inference.example/v1 --api-key cluster\n  pw piko inference-servers add --url https://inference.example/v1 --api-key-env LAB_API_KEY --model coder fixed",
+		Example: "  pw piko inference-servers add --url http://localhost:8000/v1 lab\n  pw piko inference-servers add --url https://inference.example/v1 --api-key --context-window coder=1000000 gateway\n  pw piko inference-servers add --url https://inference.example/v1 --api-key cluster\n  pw piko inference-servers add --url https://inference.example/v1 --api-key-env LAB_API_KEY --model coder fixed",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			endpoint.Models = make([]Model, len(models))
 			for i, id := range models {
 				endpoint.Models[i] = Model{ID: id}
 			}
+			overrides, err := contextWindows(windows)
+			if err != nil {
+				return err
+			}
+			endpoint.ModelOverrides = overrides
 			if err := Validate(args[0], endpoint); err != nil {
 				return err
 			}
@@ -71,6 +78,7 @@ Select a model with inference-server/<name>/<model-id>.`,
 	add.Flags().StringVar(&endpoint.APIKeyFile, "api-key-file", "", "Absolute path to a host file holding the bearer token")
 	add.Flags().BoolVar(&apiKey, "api-key", false, "Read a token securely from the terminal or stdin and save it in this machine's OS credential store")
 	add.Flags().StringArrayVar(&models, "model", nil, "Use a fixed model list instead of discovery (repeatable)")
+	add.Flags().StringArrayVar(&windows, "context-window", nil, "A model's context window in tokens, as MODEL=TOKENS, over what the server reports (repeatable)")
 	add.MarkFlagsMutuallyExclusive("api-key", "api-key-env", "api-key-file")
 	var refresh bool
 	list := &cobra.Command{
@@ -122,4 +130,27 @@ Select a model with inference-server/<name>/<model-id>.`,
 		},
 	})
 	return cmd
+}
+
+// contextWindows reads --context-window MODEL=TOKENS values as model
+// overrides; nil when there are none.
+func contextWindows(values []string) (map[string]Model, error) {
+	if len(values) == 0 {
+		return nil, nil
+	}
+	overrides := make(map[string]Model, len(values))
+	for _, value := range values {
+		i := strings.LastIndex(value, "=")
+		ok := i > 0
+		id, tokens := value[:max(i, 0)], value[i+1:]
+		window, err := strconv.ParseInt(strings.TrimSpace(tokens), 10, 64)
+		if !ok || !validID(id) || err != nil || window <= 0 {
+			return nil, fmt.Errorf("--context-window expects MODEL=TOKENS with a positive number of tokens, not %q", value)
+		}
+		if _, dup := overrides[id]; dup {
+			return nil, fmt.Errorf("--context-window names model %q twice", id)
+		}
+		overrides[id] = Model{ContextWindow: &window}
+	}
+	return overrides, nil
 }

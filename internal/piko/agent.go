@@ -5090,6 +5090,10 @@ func (a *Agent) UsageTokens() (input, output int64) {
 	return input, output
 }
 
+// catalogWait is the longest a session's first metadata load waits for an
+// inference server's catalog, which carries its models' context windows.
+const catalogWait = 2 * time.Second
+
 // ensureModelMetadata resolves per-model pricing and capabilities once per
 // session; non-fatal — models without a rate contribute no cost.
 func (a *Agent) ensureModelMetadata(ctx context.Context) {
@@ -5103,7 +5107,29 @@ func (a *Agent) ensureModelMetadata(ctx context.Context) {
 		return
 	}
 	if inference.IsModel(a.Model()) {
-		a.SetModelCatalog(nil)
+		// The catalog (cached for minutes) carries the context windows the
+		// server reports for discovered models; the saved configuration's
+		// overrides still win in SetModelCatalog. A server that does not
+		// answer holds the first turn up for catalogWait at most: the read
+		// goes on, so a later session has its windows, and this one keeps
+		// the default.
+		read := make(chan []parallelworks.ModelEntry, 1)
+		go func() {
+			catalog, err := inference.DefaultCache.Load(context.WithoutCancel(ctx), false)
+			if err != nil {
+				catalog.Models = nil
+			}
+			read <- catalog.Models
+		}()
+		var models []parallelworks.ModelEntry
+		wait := time.NewTimer(catalogWait)
+		defer wait.Stop()
+		select {
+		case models = <-read:
+		case <-wait.C:
+		case <-ctx.Done():
+		}
+		a.SetModelCatalog(models)
 		return
 	}
 	resp, err := a.currentClient().ListAiChatModels(ctx)
