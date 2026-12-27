@@ -2146,6 +2146,62 @@ func TestRunTurnCompactsAndRetriesContextLengthErrorWithImage(t *testing.T) {
 	assert.Equal(t, 1, promptCopies)
 }
 
+// A vLLM server says a request is over the model's window in words only, with no error code, on a 400 to chat
+// completions: the turn compacts and sends it again, as for a provider that sends the code.
+func TestRunTurnCompactsOnVLLMsContextLengthWords(t *testing.T) {
+	setTestHome(t)
+	var requests []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		requests = append(requests, string(body))
+		switch len(requests) {
+		case 1:
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"object":"error","message":"This model's maximum context length is 32768 tokens. However, your request has 40000 input tokens. Please reduce the length of the input messages.","type":"BadRequestError","param":null,"code":400}`)
+		case 2:
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Earlier work summarized.\"}}]}\n\ndata: [DONE]\n\n")
+		case 3:
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"recovered\"}}]}\n\ndata: [DONE]\n\n")
+		default:
+			t.Errorf("unexpected request %d", len(requests))
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	defer srv.Close()
+
+	var notices strings.Builder
+	agent := NewAgent(AgentConfig{
+		Client:       parallelworks.NewClient(srv.URL),
+		Model:        "me:test/vllm-32k",
+		DisableTools: true,
+		MaxTurns:     1,
+		OnNotice:     func(s string) { notices.WriteString(s) },
+		SessionId:    NewSessionId(),
+	})
+	suppressAutoName(agent)
+	agent.modelMetadataLoaded = true
+	agent.SetMessages([]parallelworks.ChatMessage{
+		{Role: "system", Content: "system"},
+		{Role: "user", Content: "old question 1"},
+		{Role: "assistant", Content: "old answer 1"},
+		{Role: "user", Content: "old question 2"},
+		{Role: "assistant", Content: "old answer 2"},
+		{Role: "user", Content: "recent question"},
+		{Role: "assistant", Content: "recent answer"},
+	}, nil)
+
+	content, err := agent.RunTurn(t.Context(), "continue")
+	require.NoError(t, err)
+	assert.Equal(t, "recovered", content)
+	require.Len(t, requests, 3)
+	assert.Contains(t, requests[1], "Summarize the following conversation")
+	assert.Contains(t, requests[2], compactSummaryMarker)
+	assert.Equal(t, "\n✻ Conversation compacted\n", notices.String())
+}
+
 // A compaction a context overflow needs, which the provider's outage fails, waits the outage out and sends the request
 // again: it overflows again and compacts then, rather than ending the turn on the overflow. A compaction the provider
 // refused, and an unattended turn, end the turn at once.
@@ -2651,6 +2707,10 @@ func TestIsContextLengthErrorRecognizesProviderVariants(t *testing.T) {
 		"input token count exceeds the maximum number of input tokens",
 		"The input token count (1190817) exceeds the maximum number of tokens allowed (1048576).",
 		"prompt is too long",
+		// vLLM's words, which carry no error code.
+		"This model's maximum context length is 32768 tokens. However, you requested 33792 tokens (32768 in the messages, 1024 in the completion). Please reduce the length of the messages or completion.",
+		"This model's maximum context length is 32768 tokens. However, your request has 40000 input tokens. Please reduce the length of the input messages.",
+		"The decoder prompt (length 40000) is longer than the maximum model length of 32768. Make sure that `max_model_len` is no smaller than the number of text tokens.",
 	} {
 		assert.True(t, isContextLengthError(errors.New(message)), message)
 	}
