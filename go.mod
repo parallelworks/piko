@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	// v2.2.2 regresses mouse selection and word navigation on long input.
-	charm.land/bubbles/v2 v2.2.1
+	charm.land/bubbles/v2 v2.2.2
 	charm.land/bubbletea/v2 v2.4.1
 	charm.land/glamour/v2 v2.1.0
 	charm.land/huh/v2 v2.0.3
@@ -30,9 +30,9 @@ require (
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
 	github.com/hashicorp/yamux v0.1.2
 	github.com/modelcontextprotocol/go-sdk v1.9.1
-	github.com/openai/openai-go/v4 v4.15.0
+	github.com/openai/openai-go/v4 v4.16.1
 	github.com/parallelworks/foundation v0.21.0
-	github.com/parallelworks/sdk/go/v8 v8.4.0
+	github.com/parallelworks/sdk/go/v8 v8.6.0
 	github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2
 	github.com/quasilyte/go-ruleguard/dsl v0.3.23
 	github.com/quic-go/quic-go v0.67.0
