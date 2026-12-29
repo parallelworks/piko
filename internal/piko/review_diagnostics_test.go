@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/inference"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
@@ -48,8 +49,8 @@ func TestReviewerLogsUnreadableAttemptsWithoutContent(t *testing.T) {
 	a.modelMetadataLoaded = true
 	var logs bytes.Buffer
 	logger := zerolog.New(&logs)
-	v := a.autoReview(logger.WithContext(t.Context()), reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"` + privateText + `"}`)})
-	require.Equal(t, serverapi.DecisionDenied, v.decision.Status)
+	v := a.autoReview(logger.WithContext(t.Context()), approval.Request{Tool: "Bash", Args: json.RawMessage(`{"command":"` + privateText + `"}`)})
+	require.Equal(t, serverapi.DecisionDenied, v.Decision.Status)
 	require.EqualValues(t, 3, attempts.Load())
 	require.NotContains(t, logs.String(), privateText)
 

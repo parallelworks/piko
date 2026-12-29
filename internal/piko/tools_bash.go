@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/env"
 	"github.com/parallelworks/piko/internal/fspath"
@@ -32,8 +33,8 @@ type BashTool struct {
 	// baseline is the session's baseline of what the workspace's repository names for git to run; nil in tests that don't check it.
 	baseline func() *gitguard.Baseline
 	// ConfirmDangerous is called for destructive or out-of-workspace commands; nil means fail closed.
-	ConfirmDangerous ConfirmFunc
-	review           *autoReviewer
+	ConfirmDangerous approval.ConfirmFunc
+	review           *approval.Reviewer
 	isolation        *worktreeIsolation
 	// queueNotices surfaces hook notices from the confirm path (set by
 	// attachRegistryHooks; nil in tests).
@@ -293,7 +294,7 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 	}
 	// A sandbox can confine the command without enforcing enough of the policy to replace a prompt or review.
 	allowsApproval := sb.allowsApproval()
-	autoContained := allowsApproval && mode == permissions.ModeAuto && t.review.applies()
+	autoContained := allowsApproval && mode == permissions.ModeAuto && t.review.Applies()
 	// In accept-edits only the ordinary shell prompt goes away; every exceptional check still applies.
 	skipShellConfirm := autoContained || allowsApproval && mode == permissions.ModeAcceptEdits
 
@@ -389,8 +390,8 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 
 	asked := needConfirm
 	// The reviewer answers first: PermissionRequest fires only for a dialog a person would see.
-	if needConfirm && !askRule && t.review.applies() {
-		if err := t.review.settle(ctx, tool, rawArgs, reason); err != nil {
+	if needConfirm && !askRule && t.review.Applies() {
+		if err := t.review.Settle(ctx, tool, rawArgs, reason); err != nil {
 			return shellCall{}, "", err
 		}
 		needConfirm = false
@@ -419,7 +420,7 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 			return shellCall{}, fmt.Sprintf("Error: command requires confirmation but cannot prompt in this mode — %s.%s", reason, hint), nil
 		}
 		hooks.NotifyPermissionPrompt(t.hooks, tool, reason)
-		if rej := refusal(t.ConfirmDangerous(ctx, tool, args.Command, reason), args.Command, reason); rej != nil {
+		if rej := approval.Refusal(t.ConfirmDangerous(ctx, tool, args.Command, reason), args.Command, reason); rej != nil {
 			return shellCall{}, "", rej
 		}
 	}

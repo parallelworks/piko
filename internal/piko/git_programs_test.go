@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/permissions"
@@ -24,9 +25,9 @@ func TestBashConfirmsGitConfigNamingAProgram(t *testing.T) {
 	tool := &BashTool{
 		workspace: ws,
 		engine:    permissions.NewEngine(permissions.ModeAcceptEdits, permissions.NewAllowlist([]string{"Bash(git config:*)"})),
-		ConfirmDangerous: func(_ context.Context, _, _, reason string) ConfirmResult {
+		ConfirmDangerous: func(_ context.Context, _, _, reason string) approval.Answer {
 			reasons = append(reasons, reason)
-			return ConfirmResult{}
+			return approval.Answer{}
 		},
 	}
 	raw, _ := json.Marshal(bashArgs{Command: "git config core.fsmonitor 'touch x; false'"})
@@ -60,12 +61,12 @@ func TestAnIndexOnlySubmodulesFsmonitorNeverRunsUnasked(t *testing.T) {
 	tool := &BashTool{
 		workspace: ws,
 		engine:    permissions.NewEngine(permissions.ModePlan, nil),
-		ConfirmDangerous: func(_ context.Context, _, _, reason string) ConfirmResult {
+		ConfirmDangerous: func(_ context.Context, _, _, reason string) approval.Answer {
 			asked++
 			if want := gitguard.ProgrammedRepositoryReason + ": " + filepath.Join(fspath.Canonicalize(elsewhere), "repo", "config") + " sets core.fsmonitor"; reason != want {
 				t.Errorf("reason %q, want %q", reason, want)
 			}
-			return ConfirmResult{}
+			return approval.Answer{}
 		},
 	}
 	raw, _ := json.Marshal(bashArgs{Command: "cd x && git status"})
@@ -115,12 +116,12 @@ func TestAnUnpackedRepositorysFsmonitorNeverRunsUnasked(t *testing.T) {
 	tool := &BashTool{
 		workspace: ws,
 		engine:    permissions.NewEngine(permissions.ModePlan, nil),
-		ConfirmDangerous: func(_ context.Context, _, _, reason string) ConfirmResult {
+		ConfirmDangerous: func(_ context.Context, _, _, reason string) approval.Answer {
 			asked++
 			if !strings.HasPrefix(reason, gitguard.ProgrammedRepositoryReason) {
 				t.Errorf("reason %q, want the programmed repository", reason)
 			}
-			return ConfirmResult{}
+			return approval.Answer{}
 		},
 	}
 	raw, _ := json.Marshal(bashArgs{Command: "cd x && git status"})

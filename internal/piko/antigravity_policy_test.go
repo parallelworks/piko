@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/foundation/problem"
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/fakeagy"
@@ -195,9 +196,9 @@ func TestNothingReachesAgyWhileAntigravityIsTurnedOff(t *testing.T) {
 
 	for name, use := range map[string]func() error{
 		"a permission review": func() error {
-			v := a.autoReview(t.Context(), reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"touch made.txt"}`), Reason: "writes"})
-			require.False(t, v.allowed)
-			return errors.New(v.text)
+			v := a.autoReview(t.Context(), approval.Request{Tool: "Bash", Args: json.RawMessage(`{"command":"touch made.txt"}`), Reason: "writes"})
+			require.False(t, v.Allowed)
+			return errors.New(v.Text)
 		},
 		"a prompt hook or goal check": func() error {
 			_, err := promptCompleter{a}.Complete(t.Context(), "fake-flash", "is it done?")

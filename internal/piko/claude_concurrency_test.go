@@ -10,6 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/stretchr/testify/require"
@@ -100,7 +101,7 @@ func TestClaudeACallThatStopsTheTurnCutsTheCallsAlongsideIt(t *testing.T) {
 		}},
 		overlapTool{name: "Decline", run: func(context.Context) (string, error) {
 			<-declining
-			return "", &rejection{}
+			return "", &approval.Rejection{}
 		}},
 	}})
 	a.fixedSystemPrompt = "test instructions"

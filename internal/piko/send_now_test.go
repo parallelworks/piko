@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
@@ -702,9 +703,9 @@ func TestSendNowStopsACallThatHasNotStarted(t *testing.T) {
 			}
 			agent = dispatchTestAgent(t, ToolRegistryConfig{
 				ShellTasks: newShellTaskRegistry(nil, nil, nil),
-				ConfirmDangerous: func(context.Context, string, string, string) ConfirmResult {
+				ConfirmDangerous: func(context.Context, string, string, string) approval.Answer {
 					pressSendNow()
-					return ConfirmResult{Allowed: true}
+					return approval.Answer{Allowed: true}
 				},
 			})
 			agent.engine.SetMode(tc.mode)

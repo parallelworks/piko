@@ -21,6 +21,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/parallelworks/foundation/problem"
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
@@ -63,58 +64,6 @@ const (
 	reviewStoppedInstructions   = "The auto-reviewer has denied several actions in a row, or many recently, so piko ended this turn. Wait for the user to tell you how to go on."
 	reviewFailurePrefix         = "Auto-review failed: "
 )
-
-// reviewRequest is a call the reviewer settles in place of a person.
-type reviewRequest struct {
-	Tool   string
-	Args   json.RawMessage
-	Reason string
-}
-
-// reviewVerdict is the reviewer's answer; a denial carries what the model and the user see.
-type reviewVerdict struct {
-	allowed bool
-	text    string
-	warning string
-	stop    bool
-	// decision is what the review settled on, for the record; empty when nothing was settled.
-	decision serverapi.ToolDecision
-}
-
-type reviewFunc func(ctx context.Context, req reviewRequest) reviewVerdict
-
-// autoReviewer answers confirmations in auto mode.
-type autoReviewer struct {
-	engine *permissions.Engine
-	review reviewFunc
-	record func(context.Context, serverapi.ToolDecision)
-}
-
-// applies reports whether the reviewer, not a person, answers a confirmation.
-func (a *autoReviewer) applies() bool {
-	return a != nil && a.review != nil && a.engine != nil && a.engine.AutoReview()
-}
-
-// settle asks the reviewer; nil approves the call and a *rejection denies it.
-func (a *autoReviewer) settle(ctx context.Context, tool string, args json.RawMessage, reason string) error {
-	action := reviewAction(tool, args)
-	a.note(ctx, serverapi.ToolDecision{Status: serverapi.DecisionReviewing}, action)
-	v := a.review(ctx, reviewRequest{Tool: tool, Args: args, Reason: reason})
-	if v.decision.Status != "" {
-		a.note(ctx, v.decision, action)
-	}
-	if v.allowed {
-		return nil
-	}
-	return &rejection{review: &v}
-}
-
-func (a *autoReviewer) note(ctx context.Context, dec serverapi.ToolDecision, action string) {
-	if a.record != nil {
-		dec.By, dec.Action = serverapi.DecisionByAutoReviewer, action
-		a.record(ctx, dec)
-	}
-}
 
 // reviewOrigin says who drives the turn and, on a remote one, what the machine's owner allows it, so the reviewer can tell an edit that widens that.
 func reviewOrigin(engine *permissions.Engine, workspace string) string {
@@ -229,7 +178,7 @@ func parseReviewAssessment(text string) (reviewAssessment, error) {
 }
 
 // autoReview answers a confirmation for auto mode, failing closed when no assessment arrives.
-func (a *Agent) autoReview(ctx context.Context, req reviewRequest) reviewVerdict {
+func (a *Agent) autoReview(ctx context.Context, req approval.Request) approval.Verdict {
 	// A review the same outage already failed in this batch has nothing new to ask the reviewer.
 	if pending := a.pendingReviewOutage(); pending != nil {
 		a.reviewDenials.record(false)
@@ -244,15 +193,15 @@ func (a *Agent) autoReview(ctx context.Context, req reviewRequest) reviewVerdict
 	}
 	switch {
 	case ctx.Err() != nil:
-		return reviewVerdict{
-			text:     "The user stopped the turn while the auto-reviewer was still reviewing this action.",
-			decision: serverapi.ToolDecision{Status: serverapi.DecisionAborted},
+		return approval.Verdict{
+			Text:     "The user stopped the turn while the auto-reviewer was still reviewing this action.",
+			Decision: serverapi.ToolDecision{Status: serverapi.DecisionAborted},
 		}
 	case errors.Is(err, context.DeadlineExceeded):
-		return reviewVerdict{
-			text:     reviewTimeoutInstructions,
-			warning:  "Auto-review timed out on this action, so it didn't run.",
-			decision: serverapi.ToolDecision{Status: serverapi.DecisionTimedOut},
+		return approval.Verdict{
+			Text:     reviewTimeoutInstructions,
+			Warning:  "Auto-review timed out on this action, so it didn't run.",
+			Decision: serverapi.ToolDecision{Status: serverapi.DecisionTimedOut},
 		}
 	case err != nil:
 		// The model's outage passes, so an attended turn waits it out before its next request, where the model asks for
@@ -262,9 +211,9 @@ func (a *Agent) autoReview(ctx context.Context, req reviewRequest) reviewVerdict
 			return reviewOutageVerdict(err)
 		}
 		message := reviewFailurePrefix + err.Error()
-		return reviewVerdict{
-			text: message + "\n" + reviewFailureInstructions, warning: message,
-			decision: serverapi.ToolDecision{Status: serverapi.DecisionFailed, Rationale: err.Error()},
+		return approval.Verdict{
+			Text: message + "\n" + reviewFailureInstructions, Warning: message,
+			Decision: serverapi.ToolDecision{Status: serverapi.DecisionFailed, Rationale: err.Error()},
 		}
 	}
 	// A review got through, so a later outage starts its waits afresh.
@@ -276,30 +225,30 @@ func (a *Agent) autoReview(ctx context.Context, req reviewRequest) reviewVerdict
 	denied := assessment.Outcome == "deny"
 	stop := a.reviewDenials.record(denied)
 	if !denied {
-		return reviewVerdict{allowed: true, decision: decision}
+		return approval.Verdict{Allowed: true, Decision: decision}
 	}
 	decision.Status = serverapi.DecisionDenied
-	v := reviewVerdict{
-		text:     "The auto-reviewer denied this action as too risky. Reason: " + assessment.Rationale + "\n",
-		warning:  fmt.Sprintf("Auto-review denied this action (risk %s, user authorization %s): %s", assessment.RiskLevel, assessment.UserAuthorization, assessment.Rationale),
-		stop:     stop,
-		decision: decision,
+	v := approval.Verdict{
+		Text:     "The auto-reviewer denied this action as too risky. Reason: " + assessment.Rationale + "\n",
+		Warning:  fmt.Sprintf("Auto-review denied this action (risk %s, user authorization %s): %s", assessment.RiskLevel, assessment.UserAuthorization, assessment.Rationale),
+		Stop:     stop,
+		Decision: decision,
 	}
 	if assessment.RiskLevel == "critical" {
 		a.deniedActions.removeAction(a.sessionId, a.cwd(), req)
-		v.text += reviewCriticalInstructions
-		v.warning += "\nApproval cannot override a critical risk."
+		v.Text += reviewCriticalInstructions
+		v.Warning += "\nApproval cannot override a critical risk."
 	} else {
-		v.text += reviewRejectionInstructions
+		v.Text += reviewRejectionInstructions
 		// /approve speaks for the person's own session, so a subagent's denial isn't offered.
 		if a.subagentRoot() == a {
 			a.deniedActions.add(a.sessionId, a.cwd(), req, assessment.Rationale)
-			v.warning += "\nRun /approve to approve one retry."
+			v.Warning += "\nRun /approve to approve one retry."
 		}
 	}
 	if stop {
-		v.text += "\n" + reviewStoppedInstructions
-		v.warning += "\npw code ended the turn because too many actions were denied."
+		v.Text += "\n" + reviewStoppedInstructions
+		v.Warning += "\npw code ended the turn because too many actions were denied."
 	}
 	return v
 }
@@ -315,10 +264,10 @@ type reviewOutage struct {
 	resumeAt time.Time
 }
 
-func reviewOutageVerdict(err error) reviewVerdict {
-	return reviewVerdict{
-		text:     reviewFailurePrefix + err.Error() + "\n" + reviewOutageInstructions,
-		decision: serverapi.ToolDecision{Status: serverapi.DecisionFailed, Rationale: err.Error()},
+func reviewOutageVerdict(err error) approval.Verdict {
+	return approval.Verdict{
+		Text:     reviewFailurePrefix + err.Error() + "\n" + reviewOutageInstructions,
+		Decision: serverapi.ToolDecision{Status: serverapi.DecisionFailed, Rationale: err.Error()},
 	}
 }
 
@@ -366,7 +315,7 @@ func (a *Agent) resetReviewOutages() {
 const reviewFormatRetry = "Your last attempt produced no usable answer. Assess this request under the policy and finish with one JSON object as your final message, with no prose and no Markdown around it. Don't infer the outcome from the earlier attempt."
 
 // runReviewer gives an unreadable answer a format correction and rolls back an approval the session outran.
-func (a *Agent) runReviewer(ctx context.Context, req reviewRequest) (reviewAssessment, error) {
+func (a *Agent) runReviewer(ctx context.Context, req approval.Request) (reviewAssessment, error) {
 	root := a.subagentRoot()
 	var err error
 	var reviewID string
@@ -385,7 +334,7 @@ func (a *Agent) runReviewer(ctx context.Context, req reviewRequest) (reviewAsses
 		key := a.reviewerKey(ctx)
 		conv, release := a.reviewers.acquire(key, sections, func() *Agent { return a.newReviewer(key.instructions) })
 		// The reply still streaming, which the call came from: it is in no section yet, so no cursor counts it.
-		live := reviewEntries(a.replySoFar(toolCallID(ctx)), false)
+		live := reviewEntries(a.replySoFar(approval.ToolCallID(ctx)), false)
 		prompt, next, retained := conv.prompt(a, sections, live, req)
 		if err != nil && !errors.Is(err, errStaleAuthorization) {
 			prompt += "\n" + systemReminder(reviewFormatRetry)
@@ -727,7 +676,7 @@ const (
 )
 
 // prompt is the reviewer's input: what the user said that it hasn't seen, the transcript or only what was added since its last review, then the exact action.
-func (c *reviewerConversation) prompt(a *Agent, sections []reviewSection, live []reviewEntry, req reviewRequest) (string, reviewCursor, retainedDelivery) {
+func (c *reviewerConversation) prompt(a *Agent, sections []reviewSection, live []reviewEntry, req approval.Request) (string, reviewCursor, retainedDelivery) {
 	held := c.agent.snapshotMessages()
 	// A reviewer that compacted its full transcript away is sent one again, and what the user said with it.
 	delta := c.cursor != nil && userMessagesContain(held, reviewTranscriptStart)
@@ -803,7 +752,7 @@ func (c *reviewerConversation) prompt(a *Agent, sections []reviewSection, live [
 	return b.String(), cursorFor(sections), next
 }
 
-func (req reviewRequest) arguments() any {
+func reviewArguments(req approval.Request) any {
 	var args any
 	dec := json.NewDecoder(bytes.NewReader(req.Args))
 	dec.UseNumber()
@@ -813,8 +762,8 @@ func (req reviewRequest) arguments() any {
 	return string(req.Args)
 }
 
-func reviewActionJSON(req reviewRequest) string {
-	action := map[string]any{"tool": req.Tool, "arguments": clipReviewStrings(req.arguments())}
+func reviewActionJSON(req approval.Request) string {
+	action := map[string]any{"tool": req.Tool, "arguments": clipReviewStrings(reviewArguments(req))}
 	var out strings.Builder
 	enc := json.NewEncoder(&out)
 	enc.SetEscapeHTML(false)
@@ -956,7 +905,7 @@ const maxDeniedActions = 10
 
 type deniedAction struct {
 	id, session string
-	req         reviewRequest
+	req         approval.Request
 	actionArgs  any
 	rationale   string
 }
@@ -967,15 +916,15 @@ type deniedActions struct {
 	entries []deniedAction
 }
 
-func (d *deniedActions) add(session, workspace string, req reviewRequest, rationale string) {
+func (d *deniedActions) add(session, workspace string, req approval.Request, rationale string) {
 	// A client can still hold a denial from before another agent adopted this session.
-	entry := deniedAction{id: uuid.NewString(), session: session, req: req, actionArgs: req.actionArgs(workspace), rationale: rationale}
+	entry := deniedAction{id: uuid.NewString(), session: session, req: req, actionArgs: deniedActionArgs(req, workspace), rationale: rationale}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.entries = append([]deniedAction{entry}, d.entries[:min(len(d.entries), maxDeniedActions-1)]...)
 }
 
-func (req reviewRequest) actionArgs(workspace string) any {
+func deniedActionArgs(req approval.Request, workspace string) any {
 	type shellAction struct {
 		command, workdir           string
 		env                        map[string]string
@@ -1001,11 +950,11 @@ func (req reviewRequest) actionArgs(workspace string) any {
 			return shellAction{command: args.Command, workdir: fspath.Canonicalize(workspace), timeout: args.timeout(), outsideSandbox: leavesSandbox(req)}
 		}
 	}
-	return req.arguments()
+	return reviewArguments(req)
 }
 
-func (d *deniedActions) removeAction(session, workspace string, req reviewRequest) {
-	args := req.actionArgs(workspace)
+func (d *deniedActions) removeAction(session, workspace string, req approval.Request) {
+	args := deniedActionArgs(req, workspace)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.entries = slices.DeleteFunc(d.entries, func(e deniedAction) bool {
@@ -1052,7 +1001,7 @@ func (a *Agent) ReviewDenials() []serverapi.ReviewDenial {
 }
 
 // leavesSandbox reports whether a shell call asked to run outside the OS sandbox, so an approval lets its retry run without one.
-func leavesSandbox(req reviewRequest) bool {
+func leavesSandbox(req approval.Request) bool {
 	if req.Tool != "Bash" && req.Tool != "Monitor" {
 		return false
 	}
@@ -1073,7 +1022,7 @@ func (a *Agent) ApproveReviewDenial(id string) error {
 	return nil
 }
 
-func deniedActionSummary(req reviewRequest) string {
+func deniedActionSummary(req approval.Request) string {
 	if req.Tool == "Bash" {
 		args, err := parseArgs[bashArgs](req.Args)
 		if err != nil || args.Command == "" {

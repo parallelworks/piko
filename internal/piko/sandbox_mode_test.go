@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/skilldef"
@@ -72,12 +73,12 @@ func TestSandboxModeBuildApproval(t *testing.T) {
 					t.Errorf("ordinary build asked about %q", reason)
 				}
 			}
-			bash := &BashTool{workspace: ws, engine: engine, review: &autoReviewer{engine: engine, review: func(_ context.Context, r reviewRequest) reviewVerdict {
+			bash := &BashTool{workspace: ws, engine: engine, review: &approval.Reviewer{Engine: engine, Review: func(_ context.Context, r approval.Request) approval.Verdict {
 				check(r.Reason)
-				return reviewVerdict{allowed: true}
-			}}, ConfirmDangerous: func(_ context.Context, _, _, reason string) ConfirmResult {
+				return approval.Verdict{Allowed: true}
+			}}, ConfirmDangerous: func(_ context.Context, _, _, reason string) approval.Answer {
 				check(reason)
-				return ConfirmResult{Allowed: true}
+				return approval.Answer{Allowed: true}
 			}}
 			args := bashArgs{Command: "go build ./...", DangerouslyDisableSandbox: &tc.leave}
 			raw, _ := json.Marshal(args)
@@ -128,10 +129,10 @@ func TestSandboxModeRemotePiko(t *testing.T) {
 			engine := permissions.NewEngine(tc.mode, nil)
 			engine.SetRemoteCeiling(tc.mode)
 			engine.SetRemoteTurn(true)
-			bash := &BashTool{workspace: ws, engine: engine, review: &autoReviewer{engine: engine, review: func(context.Context, reviewRequest) reviewVerdict {
-				return reviewVerdict{allowed: true}
-			}}, ConfirmDangerous: func(context.Context, string, string, string) ConfirmResult {
-				return ConfirmResult{Allowed: true}
+			bash := &BashTool{workspace: ws, engine: engine, review: &approval.Reviewer{Engine: engine, Review: func(context.Context, approval.Request) approval.Verdict {
+				return approval.Verdict{Allowed: true}
+			}}, ConfirmDangerous: func(context.Context, string, string, string) approval.Answer {
+				return approval.Answer{Allowed: true}
 			}}
 			args := bashArgs{Command: "piko -p x", DangerouslyDisableSandbox: &tc.leave}
 			raw, _ := json.Marshal(args)
@@ -153,12 +154,12 @@ func TestSandboxModeUnavailableBuildReview(t *testing.T) {
 	asks := 0
 	bash := &BashTool{
 		workspace: t.TempDir(), engine: engine,
-		ConfirmDangerous: func(_ context.Context, _, _, reason string) ConfirmResult {
+		ConfirmDangerous: func(_ context.Context, _, _, reason string) approval.Answer {
 			asks++
 			if reason != permissions.ShellConfirmReason {
 				t.Errorf("unexpected reason: %q", reason)
 			}
-			return ConfirmResult{Allowed: true}
+			return approval.Answer{Allowed: true}
 		},
 	}
 	args := bashArgs{Command: "go build ./..."}
@@ -314,7 +315,7 @@ func TestSandboxModeKeepsDenyAndHookAsk(t *testing.T) {
 	t.Cleanup(func() { agent.Close(t.Context()) })
 	agent.AttachHooks(decisionHooks(t, "PreToolUse", "ask"))
 	asks := 0
-	agent.SetInteractiveCallbacks(func(context.Context, string, string, string) ConfirmResult { asks++; return ConfirmResult{} }, nil, nil)
+	agent.SetInteractiveCallbacks(func(context.Context, string, string, string) approval.Answer { asks++; return approval.Answer{} }, nil, nil)
 	for _, name := range []string{"Bash", "Monitor"} {
 		agent.engine.SetRules(nil)
 		args := map[string]any{"command": "go build ./...", "description": "build"}

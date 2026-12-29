@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
@@ -38,9 +39,9 @@ func attachPreToolUse(t *testing.T, a *Agent, command string) {
 // recordPrompts answers every prompt with answer and returns the reasons asked.
 func recordPrompts(a *Agent, answer bool) *[]string {
 	var asked []string
-	a.SetInteractiveCallbacks(func(_ context.Context, _, _, reason string) ConfirmResult {
+	a.SetInteractiveCallbacks(func(_ context.Context, _, _, reason string) approval.Answer {
 		asked = append(asked, reason)
-		return ConfirmResult{Allowed: answer}
+		return approval.Answer{Allowed: answer}
 	}, nil, nil)
 	return &asked
 }
@@ -115,9 +116,9 @@ func TestAskRulePromptSettlesNoOtherConfirmation(t *testing.T) {
 	ws := t.TempDir()
 	a := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAcceptEdits, Rules: []permissions.Rule{askRule("Monitor")}})
 	var asked []string
-	a.SetInteractiveCallbacks(func(_ context.Context, _, _, reason string) ConfirmResult {
+	a.SetInteractiveCallbacks(func(_ context.Context, _, _, reason string) approval.Answer {
 		asked = append(asked, reason)
-		return ConfirmResult{Allowed: reason == "rule Monitor says to ask"}
+		return approval.Answer{Allowed: reason == "rule Monitor says to ask"}
 	}, nil, nil)
 	callTool(t, a, "Monitor", map[string]string{"command": "touch ran", "description": "touch"})
 	if !slices.Equal(asked, []string{"rule Monitor says to ask", permissions.ShellConfirmReason}) {
@@ -147,9 +148,9 @@ func TestAskRuleGoesToAPersonInAutoMode(t *testing.T) {
 	a := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAuto, Rules: []permissions.Rule{askRule("Bash(touch *)"), askRule("WebFetch")}})
 	asked := recordPrompts(a, false)
 	var reviewed []string
-	a.currentTools().review.review = func(_ context.Context, req reviewRequest) reviewVerdict {
+	a.currentTools().review.Review = func(_ context.Context, req approval.Request) approval.Verdict {
 		reviewed = append(reviewed, string(req.Args))
-		return reviewVerdict{allowed: true}
+		return approval.Verdict{Allowed: true}
 	}
 	callTool(t, a, "Bash", map[string]string{"command": "touch ran"})
 	callTool(t, a, "WebFetch", map[string]string{"url": "https://example.com"})
@@ -369,9 +370,9 @@ func TestPathAskRuleNamesWhereALinkLeads(t *testing.T) {
 	}
 	a := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAcceptEdits, Rules: []permissions.Rule{askRule("ReadFile(.env)")}})
 	var asked []string
-	a.SetInteractiveCallbacks(func(_ context.Context, _, command, _ string) ConfirmResult {
+	a.SetInteractiveCallbacks(func(_ context.Context, _, command, _ string) approval.Answer {
 		asked = append(asked, command)
-		return ConfirmResult{Allowed: true}
+		return approval.Answer{Allowed: true}
 	}, nil, nil)
 	callTool(t, a, "ReadFile", map[string]string{"path": ".env"})
 	if want := "ReadFile " + fspath.Canonicalize(filepath.Join(outside, "id_rsa")); !slices.Equal(asked, []string{want}) {

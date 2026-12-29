@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/env"
 	"github.com/parallelworks/piko/internal/fspath"
@@ -625,7 +626,7 @@ func (a *Agent) approveWorktreePath(ctx context.Context, root string) error {
 	}
 	hooks.NotifyPermissionPrompt(a.hooks, "EnterWorktree", enterWorktreeReason)
 	command := "EnterWorktree " + root
-	if rej := refusal(a.confirm(ctx, "EnterWorktree", command, enterWorktreeReason), command, enterWorktreeReason); rej != nil {
+	if rej := approval.Refusal(a.confirm(ctx, "EnterWorktree", command, enterWorktreeReason), command, enterWorktreeReason); rej != nil {
 		return rej
 	}
 	return nil

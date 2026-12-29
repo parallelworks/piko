@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitguard"
@@ -89,8 +90,8 @@ func sandboxedAgent(t *testing.T) (a *Agent, ws, home string) {
 	writeUserCode(t, `{"sandbox":{"enabled":true}}`)
 	ws = fspath.Canonicalize(t.TempDir())
 	testhome.InitGit(t, ws)
-	a = NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAcceptEdits, ConfirmDangerous: func(context.Context, string, string, string) ConfirmResult {
-		return ConfirmResult{Allowed: true}
+	a = NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAcceptEdits, ConfirmDangerous: func(context.Context, string, string, string) approval.Answer {
+		return approval.Answer{Allowed: true}
 	}})
 	t.Cleanup(func() { a.Close(t.Context()) })
 	return a, ws, home
@@ -157,8 +158,8 @@ func TestBashOutsideAnUnavailableSandbox(t *testing.T) {
 	}
 	t.Cleanup(func() { shellSandboxAvailable = available })
 	ws := fspath.Canonicalize(t.TempDir())
-	a := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAcceptEdits, ConfirmDangerous: func(context.Context, string, string, string) ConfirmResult {
-		return ConfirmResult{Allowed: true}
+	a := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAcceptEdits, ConfirmDangerous: func(context.Context, string, string, string) approval.Answer {
+		return approval.Answer{Allowed: true}
 	}})
 	t.Cleanup(func() { a.Close(t.Context()) })
 	got := callTool(t, a, "Bash", map[string]any{"command": `echo "[$PW_SANDBOX]"`})
@@ -246,13 +247,13 @@ func sandboxedRegistry(t *testing.T, mode permissions.Mode, method ossandbox.Met
 		Workspace:          ws,
 		Engine:             permissions.NewEngine(mode, nil),
 		RepositoryBaseline: func() *gitguard.Baseline { return baseline },
-		AutoReview: func(_ context.Context, req reviewRequest) reviewVerdict {
+		AutoReview: func(_ context.Context, req approval.Request) approval.Verdict {
 			*reasons = append(*reasons, req.Reason)
-			return reviewVerdict{allowed: false, decision: serverapi.ToolDecision{Status: serverapi.DecisionDenied}}
+			return approval.Verdict{Allowed: false, Decision: serverapi.ToolDecision{Status: serverapi.DecisionDenied}}
 		},
-		ConfirmDangerous: func(_ context.Context, _, _, reason string) ConfirmResult {
+		ConfirmDangerous: func(_ context.Context, _, _, reason string) approval.Answer {
 			*reasons = append(*reasons, reason)
-			return ConfirmResult{}
+			return approval.Answer{}
 		},
 	})
 	return r, ws, reasons
@@ -359,13 +360,13 @@ func TestSandboxBuiltAgainOnceAnswered(t *testing.T) {
 	r := NewToolRegistry(ToolRegistryConfig{
 		Workspace: ws,
 		Engine:    permissions.NewEngine(permissions.ModeAcceptEdits, nil),
-		ConfirmDangerous: func(context.Context, string, string, string) ConfirmResult {
+		ConfirmDangerous: func(context.Context, string, string, string) approval.Answer {
 			// What the policy is built from changes while the person answers.
 			if err := os.RemoveAll(cache); err != nil {
 				t.Error(err)
 			}
 			testhome.WriteFile(t, cache, "")
-			return ConfirmResult{Allowed: true}
+			return approval.Answer{Allowed: true}
 		},
 	})
 	if got := runRegistryBash(t, r, map[string]any{"command": "touch made", "env": map[string]string{"NOTE": "hello"}}); !strings.Contains(got, "couldn't sandbox the command") {

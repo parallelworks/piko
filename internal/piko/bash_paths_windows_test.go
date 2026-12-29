@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/shellscan"
@@ -96,7 +97,7 @@ func TestWindowsBashPathsNameUserSettings(t *testing.T) {
 	if out, err := (&BashTool{workspace: ws, engine: engine}).Execute(t.Context(), raw); err != nil || !strings.Contains(out, remoteSettingsRefusal) {
 		t.Errorf("run from %s: out %.120q, err %v; want it refused", up, out, err)
 	}
-	write := &WriteFileTool{workspace: ws, access: testAccess(engine, func(context.Context, string, string, string) ConfirmResult { return ConfirmResult{Allowed: true} })}
+	write := &WriteFileTool{workspace: ws, access: testAccess(engine, func(context.Context, string, string, string) approval.Answer { return approval.Answer{Allowed: true} })}
 	if out, err := write.Execute(t.Context(), outsideWriteArgs(t, file, "x")); err != nil || !strings.Contains(out, remoteSettingsRefusal) {
 		t.Errorf("WriteFile %s: out %.120q, err %v; want it refused", file, out, err)
 	}

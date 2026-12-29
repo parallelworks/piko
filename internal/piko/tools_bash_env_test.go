@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 )
@@ -122,12 +123,12 @@ func TestBashEnvOverridesRequireConfirmation(t *testing.T) {
 				t.Fatalf("startup file ran before approval: %v", err)
 			}
 			allow, prompts := false, 0
-			tool.ConfirmDangerous = func(_ context.Context, _, command, reason string) ConfirmResult {
+			tool.ConfirmDangerous = func(_ context.Context, _, command, reason string) approval.Answer {
 				prompts++
 				if command != "pwd -P" || !strings.Contains(reason, "BASH_ENV") || strings.Contains(reason, startup) {
 					t.Errorf("unexpected confirmation: %q, %q", command, reason)
 				}
-				return ConfirmResult{Allowed: allow, DenyMessage: "do not run"}
+				return approval.Answer{Allowed: allow, DenyMessage: "do not run"}
 			}
 			raw, _ := json.Marshal(args)
 			_, err := tool.Execute(t.Context(), raw)

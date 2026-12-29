@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/permissions"
@@ -116,9 +117,9 @@ func TestBashAsksOnceTheWorkspaceRepositoryChanges(t *testing.T) {
 		workspace: ws,
 		engine:    permissions.NewEngine(permissions.ModeAcceptEdits, nil),
 		baseline:  func() *gitguard.Baseline { return b },
-		ConfirmDangerous: func(_ context.Context, _, _, reason string) ConfirmResult {
+		ConfirmDangerous: func(_ context.Context, _, _, reason string) approval.Answer {
 			reasons = append(reasons, reason)
-			return ConfirmResult{Allowed: allow || !strings.Contains(reason, gitguard.RepositoryChangedReason)}
+			return approval.Answer{Allowed: allow || !strings.Contains(reason, gitguard.RepositoryChangedReason)}
 		},
 	}
 	run := func(command string) error {

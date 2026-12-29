@@ -22,6 +22,7 @@ import (
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/host"
 	"github.com/parallelworks/piko/internal/agentdef"
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/internal/claudeusage"
 	"github.com/parallelworks/piko/internal/config"
@@ -1188,7 +1189,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	agent.onDirsChanged = func() { ls.maybeEmitState() }
 
 	agent.SetInteractiveCallbacks(
-		func(ctx context.Context, tool, command, reason string) ConfirmResult {
+		func(ctx context.Context, tool, command, reason string) approval.Answer {
 			answer, ok, stopped := ls.awaitApproval(s.ctx, serverapi.ApprovalRequest{
 				Kind:     serverapi.ApprovalKindConfirm,
 				Tool:     tool,
@@ -1197,7 +1198,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 				Mode:     agent.PermissionModeString(),
 				AllowDir: confirmAllowDir(command, reason),
 			}, nil)
-			r := ConfirmResult{withdrawn: true, stopped: stopped}
+			r := approval.Answer{Withdrawn: true, Stopped: stopped}
 			if ok {
 				r = confirmResult(answer)
 			}
@@ -1205,7 +1206,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 			return r
 		},
 		func(ctx context.Context, questions []serverapi.AskQuestion) (AskAnswer, error) {
-			answer, ok := ls.requestApproval(ctx, serverapi.ApprovalRequest{Kind: serverapi.ApprovalKindAsk, CallId: toolCallID(ctx), Questions: questions}, ctx.Done())
+			answer, ok := ls.requestApproval(ctx, serverapi.ApprovalRequest{Kind: serverapi.ApprovalKindAsk, CallId: approval.ToolCallID(ctx), Questions: questions}, ctx.Done())
 			if !ok {
 				// A nil ctx error here means the session was torn down, not that the
 				// user dismissed the prompt, which is what an empty answer reports.
@@ -3107,7 +3108,7 @@ func (ls *liveSession) pumpChildTurn(ctx context.Context, cancel context.CancelF
 func (ls *liveSession) bridgeConfirm(m confirmRequestMsg) {
 	defer ls.guardSession("an approval bridge")
 	// Sent even on a panic: an asker its stop woke waits for this answer once the prompt is taken.
-	result := ConfirmResult{withdrawn: true}
+	result := approval.Answer{Withdrawn: true}
 	defer func() { m.Result <- result }()
 	if m.Taken != nil {
 		close(m.Taken)
@@ -3139,14 +3140,14 @@ func (ls *liveSession) bridgeConfirm(m confirmRequestMsg) {
 		if stopped == "" && m.Call != nil {
 			stopped, _ = turnstop.Because(m.Call)
 		}
-		result.stopped = stopped
+		result.Stopped = stopped
 		return
 	}
 	result = confirmResult(answer)
 }
 
-func confirmResult(answer serverapi.ApprovalAnswer) ConfirmResult {
-	return ConfirmResult{Allowed: answer.Allowed, AllowDir: answer.AllowDir, AllowRules: answer.AllowRules, DenyMessage: answer.DenyMessage, AnsweredBy: answer.AnsweredBy, Unattended: answer.Unattended}
+func confirmResult(answer serverapi.ApprovalAnswer) approval.Answer {
+	return approval.Answer{Allowed: answer.Allowed, AllowDir: answer.AllowDir, AllowRules: answer.AllowRules, DenyMessage: answer.DenyMessage, AnsweredBy: answer.AnsweredBy, Unattended: answer.Unattended}
 }
 
 // requestApproval broadcasts an approval envelope and blocks for the first

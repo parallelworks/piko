@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/agentdef"
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/inference"
@@ -582,7 +583,7 @@ func (a *Agent) runSubagent(ctx context.Context, req SubagentRequest) (string, b
 	root := a.subagentRoot()
 	req.rootSessionId = root.sessionId
 	if a.depth == 0 {
-		req.callID = toolCallID(ctx)
+		req.callID = approval.ToolCallID(ctx)
 	}
 	req.epoch = root.currentSubagentEpoch()
 	req.remote, _ = a.preloadOrigin(ctx)
@@ -595,7 +596,7 @@ func (a *Agent) runSubagent(ctx context.Context, req SubagentRequest) (string, b
 		// spawn may wait minutes for a free slot, and cloning later would both
 		// capture turns the fork was never promised and race the live history.
 		// A call that started while its reply streamed takes the reply as far as it got.
-		req.forkHistory = a.snapshotThrough(toolCallID(ctx))
+		req.forkHistory = a.snapshotThrough(approval.ToolCallID(ctx))
 	}
 	if req.Background {
 		// Without a TUI (one-shot mode) there is no later turn to deliver the
@@ -1976,13 +1977,13 @@ func childModeCeiling(def agentdef.Def) permissions.Mode {
 }
 
 // subagentConfirmFunc asks the daemon out-of-band; a read-directory approval goes to the session root so siblings share it, while write approvals stay with the child.
-func (a *Agent) subagentConfirmFunc(childCtx context.Context, req SubagentRequest, child *Agent) ConfirmFunc {
-	confirm := func(ctx context.Context, tool, command, reason string) ConfirmResult {
+func (a *Agent) subagentConfirmFunc(childCtx context.Context, req SubagentRequest, child *Agent) approval.ConfirmFunc {
+	confirm := func(ctx context.Context, tool, command, reason string) approval.Answer {
 		if a.uiSend == nil {
-			return ConfirmResult{Unattended: true}
+			return approval.Answer{Unattended: true}
 		}
 		defer turnstop.HoldStall(childCtx)()
-		resp, taken := make(chan ConfirmResult, 1), make(chan struct{})
+		resp, taken := make(chan approval.Answer, 1), make(chan struct{})
 		delivered := a.uiSend(confirmRequestMsg{
 			Tool:    tool,
 			Command: command,
@@ -1990,15 +1991,15 @@ func (a *Agent) subagentConfirmFunc(childCtx context.Context, req SubagentReques
 			Agent:   req.Description,
 			Session: req.ID,
 			Mode:    child.PermissionModeString(),
-			CallId:  toolCallID(ctx),
+			CallId:  approval.ToolCallID(ctx),
 			Result:  resp,
 			Done:    childCtx.Done(),
 			Taken:   taken,
 		})
 		if !delivered {
-			return ConfirmResult{Unattended: true}
+			return approval.Answer{Unattended: true}
 		}
-		var r ConfirmResult
+		var r approval.Answer
 		select {
 		case r = <-resp:
 		case <-childCtx.Done():
@@ -2007,11 +2008,11 @@ func (a *Agent) subagentConfirmFunc(childCtx context.Context, req SubagentReques
 		if r.Unattended {
 			return r
 		}
-		if r.withdrawn {
-			if r.stopped == "" {
-				r.stopped = turnStopped(childCtx).stopped
+		if r.Withdrawn {
+			if r.Stopped == "" {
+				r.Stopped = turnStopped(childCtx).Stopped
 			}
-			child.recordDecision(ctx, stoppedDecision(command))
+			child.recordDecision(ctx, approval.StoppedDecision(command))
 			return r
 		}
 		if r.Allowed && r.AllowDir {
@@ -2022,7 +2023,7 @@ func (a *Agent) subagentConfirmFunc(childCtx context.Context, req SubagentReques
 			approver.ApprovePathsFromCommand(command, reason)
 		}
 		saved := child.approveRules(childCtx, command, reason, r)
-		child.recordDecision(ctx, personDecision(command, r, saved))
+		child.recordDecision(ctx, approval.PersonDecision(command, r, saved))
 		return r
 	}
 	return confirm

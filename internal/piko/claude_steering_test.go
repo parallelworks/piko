@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/testwait"
@@ -211,7 +212,7 @@ func TestClaudeHandsMidBatchDirectionToTheRunningProcess(t *testing.T) {
 func TestClaudeRestartsForDirectionAfterARejectionStoppedTheBatch(t *testing.T) {
 	a, _ := claudeCompletionAgent(t)
 	a.engine.SetRules(nil)
-	a.SetInteractiveCallbacks(func(context.Context, string, string, string) ConfirmResult { return ConfirmResult{} }, nil, nil)
+	a.SetInteractiveCallbacks(func(context.Context, string, string, string) approval.Answer { return approval.Answer{} }, nil, nil)
 	logPath := filepath.Join(t.TempDir(), "exchanges.jsonl")
 	t.Setenv("PW_CLAUDE_EXCHANGE_LOG", logPath)
 	streamedPath := filepath.Join(t.TempDir(), "streamed.jsonl")
@@ -223,7 +224,7 @@ func TestClaudeRestartsForDirectionAfterARejectionStoppedTheBatch(t *testing.T) 
 		case confirmRequestMsg:
 			_, delivered := a.Steer("try the other approach")
 			require.True(t, delivered)
-			event.Result <- ConfirmResult{}
+			event.Result <- approval.Answer{}
 		case AgentStreamEvent:
 			require.NotEqual(t, "error", event.Type, event.Content)
 		}

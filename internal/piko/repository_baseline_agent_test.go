@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testhome"
@@ -45,9 +46,9 @@ func TestAnArchiveUnpackedOverTheWorkspaceRepositoryAsksBeforeTheNextCommand(t *
 	}
 
 	var reasons []string
-	a := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAcceptEdits, ConfirmDangerous: func(_ context.Context, _, _, reason string) ConfirmResult {
+	a := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAcceptEdits, ConfirmDangerous: func(_ context.Context, _, _, reason string) approval.Answer {
 		reasons = append(reasons, reason)
-		return ConfirmResult{Allowed: !strings.Contains(reason, "now names a program")}
+		return approval.Answer{Allowed: !strings.Contains(reason, "now names a program")}
 	}})
 	tool, ok := a.Tools().lookup("Bash")
 	if !ok {

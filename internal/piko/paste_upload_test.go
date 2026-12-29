@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2/humatest"
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/permissions"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/stretchr/testify/assert"
@@ -146,9 +147,9 @@ func TestSavedPasteIsPrivateAndReadableWithoutPrompt(t *testing.T) {
 	engine.SetRemoteTurn(true)
 	access := &workspaceAccess{
 		engine: engine,
-		confirm: func(_ context.Context, _, command, reason string) ConfirmResult {
+		confirm: func(_ context.Context, _, command, reason string) approval.Answer {
 			t.Fatalf("reading the saved paste asked for approval: %s", command)
-			return ConfirmResult{}
+			return approval.Answer{}
 		},
 		read:         newApprovedDirectories(nil),
 		write:        newApprovedDirectories(nil),

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/skilldef"
@@ -164,9 +165,9 @@ func TestRequiredSandboxRefusesBeforeStartingWork(t *testing.T) {
 func TestRequiredSandboxChecksAgainAfterApproval(t *testing.T) {
 	setTestHome(t)
 	ws := t.TempDir()
-	r := NewToolRegistry(ToolRegistryConfig{Workspace: ws, Engine: permissions.NewEngine(permissions.ModeAcceptEdits, nil), ConfirmDangerous: func(context.Context, string, string, string) ConfirmResult {
+	r := NewToolRegistry(ToolRegistryConfig{Workspace: ws, Engine: permissions.NewEngine(permissions.ModeAcceptEdits, nil), ConfirmDangerous: func(context.Context, string, string, string) approval.Answer {
 		writeUserCode(t, `{"sandbox":{"required":true}}`)
-		return ConfirmResult{Allowed: true}
+		return approval.Answer{Allowed: true}
 	}})
 	got := runRegistryBash(t, r, map[string]any{"command": "touch marker"})
 	if !strings.Contains(got, "full sandbox protection is required") {
@@ -181,9 +182,9 @@ func TestRemoteDirectionDuringApproval(t *testing.T) {
 	setTestHome(t)
 	ws := t.TempDir()
 	e := permissions.NewEngine(permissions.ModeAcceptEdits, nil)
-	r := NewToolRegistry(ToolRegistryConfig{Workspace: ws, Engine: e, ConfirmDangerous: func(context.Context, string, string, string) ConfirmResult {
+	r := NewToolRegistry(ToolRegistryConfig{Workspace: ws, Engine: e, ConfirmDangerous: func(context.Context, string, string, string) approval.Answer {
 		e.SetRemoteTurn(true)
-		return ConfirmResult{Allowed: true}
+		return approval.Answer{Allowed: true}
 	}})
 	if got := runRegistryBash(t, r, map[string]any{"command": "touch marker"}); !strings.Contains(got, "remote direction during approval") {
 		t.Errorf("result=%q", got)

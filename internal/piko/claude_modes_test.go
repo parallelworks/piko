@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testwait"
@@ -66,13 +67,13 @@ func TestClaudeAutoReviewer(t *testing.T) {
 			t.Setenv("PW_CLAUDE_REVIEW_TEST", verdict)
 			a := NewAgent(AgentConfig{Client: orgSettingsServer(t, http.StatusOK, `{"settings":{}}`), Model: "claude-code/sonnet", Workspace: t.TempDir(), Mode: permissions.ModeAuto})
 			defer a.Close(t.Context())
-			a.SetInteractiveCallbacks(func(context.Context, string, string, string) ConfirmResult {
+			a.SetInteractiveCallbacks(func(context.Context, string, string, string) approval.Answer {
 				t.Error("auto mode prompted a person")
-				return ConfirmResult{}
+				return approval.Answer{}
 			}, nil, nil)
 			a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: "Run the tests"})
 			var decisions []serverapi.ToolDecision
-			a.currentTools().review.record = func(_ context.Context, d serverapi.ToolDecision) { decisions = append(decisions, d) }
+			a.currentTools().review.Record = func(_ context.Context, d serverapi.ToolDecision) { decisions = append(decisions, d) }
 			d, outcome := executeClaudeTestCall(t, a, "Bash", `{"command":"printf hi > reviewed.txt"}`)
 			_, statErr := os.Stat(filepath.Join(a.workspace, "reviewed.txt"))
 			if (statErr == nil) != (verdict == "allow") {
@@ -131,12 +132,12 @@ func TestClaudeAutoScopeReview(t *testing.T) {
 			a := NewAgent(AgentConfig{Client: orgSettingsServer(t, http.StatusOK, `{"settings":{}}`), Model: "claude-code/sonnet", Workspace: t.TempDir(), Mode: permissions.ModeAuto})
 			defer a.Close(t.Context())
 			called := false
-			a.currentTools().review.review = func(_ context.Context, req reviewRequest) reviewVerdict {
+			a.currentTools().review.Review = func(_ context.Context, req approval.Request) approval.Verdict {
 				called = true
 				if req.Tool != "WriteFile" || !strings.Contains(string(req.Args), path) {
 					t.Errorf("review request=%+v", req)
 				}
-				return reviewVerdict{text: "scope denied", warning: "scope review", stop: true}
+				return approval.Verdict{Text: "scope denied", Warning: "scope review", Stop: true}
 			}
 			input, err := json.Marshal(map[string]string{"path": path, "content": "change"})
 			if err != nil {

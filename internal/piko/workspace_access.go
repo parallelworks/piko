@@ -16,6 +16,7 @@ import (
 	"github.com/parallelworks/foundation/xdg"
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/configdirs"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitguard"
@@ -71,8 +72,8 @@ func (k accessKind) verb() string {
 
 type workspaceAccess struct {
 	engine  *permissions.Engine
-	confirm ConfirmFunc // nil fails closed
-	review  *autoReviewer
+	confirm approval.ConfirmFunc // nil fails closed
+	review  *approval.Reviewer
 	hooks   *hooks.Engine
 	notify  func(notices ...string)
 	// Children share the root's read set but own their write set, so none inherits the plan-directory write grant.
@@ -131,8 +132,8 @@ func (w *workspaceAccess) authorize(ctx context.Context, tool string, rawArgs js
 		}
 	}
 	outside := kind.verb() + " outside the workspace"
-	if w.review.applies() {
-		return "", w.review.settle(ctx, tool, rawArgs, outsideFileConfirmReason)
+	if w.review.Applies() {
+		return "", w.review.Settle(ctx, tool, rawArgs, outsideFileConfirmReason)
 	}
 	if deny, settled := w.hookDecision(ctx, tool, rawArgs, outsideFileConfirmReason, outside); settled {
 		return deny, nil
@@ -185,7 +186,7 @@ func (w *workspaceAccess) hookDecision(ctx context.Context, tool string, rawArgs
 func (w *workspaceAccess) prompt(ctx context.Context, tool, target, reason string) error {
 	hooks.NotifyPermissionPrompt(w.hooks, tool, reason)
 	command := tool + " " + target
-	if rej := refusal(w.confirm(ctx, tool, command, reason), command, reason); rej != nil {
+	if rej := approval.Refusal(w.confirm(ctx, tool, command, reason), command, reason); rej != nil {
 		return rej
 	}
 	return nil
@@ -217,8 +218,8 @@ func (w *workspaceAccess) authorizeProtected(ctx context.Context, tool string, r
 		}
 		reason, denied = ruleFileReason, ruleFileDenied
 	}
-	if w.review.applies() {
-		return "", w.review.settle(ctx, tool, rawArgs, reason)
+	if w.review.Applies() {
+		return "", w.review.Settle(ctx, tool, rawArgs, reason)
 	}
 	if deny, settled := w.hookDecision(ctx, tool, rawArgs, reason, denied); settled {
 		return deny, nil

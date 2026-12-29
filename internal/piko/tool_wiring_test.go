@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
@@ -212,9 +213,9 @@ func TestASessionReadsItsSavedPasteUnasked(t *testing.T) {
 	setTestHome(t)
 	a := NewAgent(AgentConfig{
 		Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits, SessionId: NewSessionId(),
-		ConfirmDangerous: func(_ context.Context, _, command, reason string) ConfirmResult {
+		ConfirmDangerous: func(_ context.Context, _, command, reason string) approval.Answer {
 			t.Errorf("asked to approve %s: %s", command, reason)
-			return ConfirmResult{}
+			return approval.Answer{}
 		},
 	})
 	saved, err := a.SaveTextAttachment("pasted line")

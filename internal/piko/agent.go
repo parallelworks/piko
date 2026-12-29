@@ -29,6 +29,7 @@ import (
 
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/backend"
 	"github.com/parallelworks/piko/internal/env"
 	"github.com/parallelworks/piko/internal/fspath"
@@ -243,8 +244,8 @@ type Agent struct {
 	onReasoning      func(string)
 	onToolStart      func(name, args, callID string)
 	onToolEnd        func(name, args, callID, result string, isError bool)
-	confirmDangerous ConfirmFunc
-	turnConfirm      ConfirmFunc
+	confirmDangerous approval.ConfirmFunc
+	turnConfirm      approval.ConfirmFunc
 	subagentEmitMu   sync.Mutex
 	subagentEmit     func(AgentStreamEvent) bool // funnels subagent progress onto the active turn's channel, false = teardown dropped it; guarded (background children read it after the turn)
 	uiSend           func(any) bool              // out-of-band delivery to the hosting daemon; set once before any turn runs
@@ -497,7 +498,7 @@ type AgentConfig struct {
 	OnReasoning      func(string)
 	OnNotice         func(string)               // harness diagnostics (retry/stop/auth); nil falls back onto OnContent
 	OnRetract        func(streamed string) bool // takes streamed text back off the surface; nil = cannot be taken back
-	ConfirmDangerous ConfirmFunc
+	ConfirmDangerous approval.ConfirmFunc
 	AskUser          AskUserFunc
 	SendToMain       func(message string) bool // gives a child the SendMessage tool targeting the root session; reports whether the message was accepted
 }
@@ -4918,7 +4919,7 @@ func (a *Agent) SetUISend(send func(any) bool) {
 
 // SetInteractiveCallbacks sets the confirmation and user-input callbacks.
 // These are set separately because they may reference the agent itself.
-func (a *Agent) SetInteractiveCallbacks(confirm ConfirmFunc, ask AskUserFunc, approvePlan PlanApprovalFunc) {
+func (a *Agent) SetInteractiveCallbacks(confirm approval.ConfirmFunc, ask AskUserFunc, approvePlan PlanApprovalFunc) {
 	a.confirmDangerous = confirm
 	a.askUser = ask
 	a.approvePlan = approvePlan
@@ -5015,14 +5016,14 @@ func (a *Agent) rebuildTools() {
 
 // confirm dispatches a permission request to the active streaming turn's
 // confirm path when one is installed, falling back to the direct callback.
-func (a *Agent) confirm(ctx context.Context, tool, command, reason string) ConfirmResult {
+func (a *Agent) confirm(ctx context.Context, tool, command, reason string) approval.Answer {
 	if a.turnConfirm != nil {
 		return a.turnConfirm(ctx, tool, command, reason)
 	}
 	if a.confirmDangerous != nil {
 		return a.confirmDangerous(ctx, tool, command, reason)
 	}
-	return ConfirmResult{Unattended: true}
+	return approval.Answer{Unattended: true}
 }
 
 // UsageTokens returns cumulative token counts, including a Claude Code exchange still running.
@@ -6079,28 +6080,12 @@ func (a *Agent) FetchUsername(ctx context.Context) {
 	a.usernameMu.Unlock()
 }
 
-// ConfirmResult holds the user's decision from a permission prompt.
-type ConfirmResult struct {
-	Allowed     bool
-	AllowDir    bool // true = whitelist this directory for the session
-	AllowRules  []string
-	DenyMessage string
-	// AnsweredBy is the remote user who answered; empty when the session's owner did.
-	AnsweredBy string
-	// Unattended is a denial nobody made: the session has no one to answer prompts.
-	Unattended bool
-	// withdrawn is the daemon's own answer to a prompt it took down unanswered, which no person decided.
-	withdrawn bool
-	// stopped is why a turn no person stopped took the prompt down.
-	stopped string
-}
-
 // confirmRequestMsg asks the daemon to approve a command; a subagent's names itself in Session, Agent and Mode.
 type confirmRequestMsg struct {
 	Tool    string
 	Command string
 	Reason  string
-	Result  chan<- ConfirmResult
+	Result  chan<- approval.Answer
 	Session string
 	Agent   string
 	Mode    string
@@ -6114,17 +6099,17 @@ type confirmRequestMsg struct {
 
 // turnConfirmFunc routes confirm requests through the turn channel with cancellation on both send and reply.
 // A prompt lasts only as long as its call, so a call a sibling's stop cut withdraws the prompt it waits at.
-func turnConfirmFunc(ctx context.Context, events chan<- any, remember func(ctx context.Context, command, reason string, r ConfirmResult)) ConfirmFunc {
-	return func(callCtx context.Context, tool, command, reason string) ConfirmResult {
-		resp, taken := make(chan ConfirmResult, 1), make(chan struct{})
+func turnConfirmFunc(ctx context.Context, events chan<- any, remember func(ctx context.Context, command, reason string, r approval.Answer)) approval.ConfirmFunc {
+	return func(callCtx context.Context, tool, command, reason string) approval.Answer {
+		resp, taken := make(chan approval.Answer, 1), make(chan struct{})
 		select {
-		case events <- confirmRequestMsg{Tool: tool, Command: command, Reason: reason, CallId: toolCallID(callCtx), Result: resp, Call: callCtx, Taken: taken}:
+		case events <- confirmRequestMsg{Tool: tool, Command: command, Reason: reason, CallId: approval.ToolCallID(callCtx), Result: resp, Call: callCtx, Taken: taken}:
 		case <-ctx.Done():
 			return turnStopped(ctx)
 		case <-callCtx.Done():
-			return ConfirmResult{}
+			return approval.Answer{}
 		}
-		var r ConfirmResult
+		var r approval.Answer
 		select {
 		case r = <-resp:
 		case <-ctx.Done():
@@ -6134,10 +6119,10 @@ func turnConfirmFunc(ctx context.Context, events chan<- any, remember func(ctx c
 		}
 		// The daemon answers a prompt it took down with its call; that answer is no person's decision.
 		if errors.Is(context.Cause(callCtx), turnstop.ErrCallWithdrawn) {
-			return ConfirmResult{}
+			return approval.Answer{}
 		}
-		if r.withdrawn && r.stopped == "" {
-			r.stopped = turnStopped(ctx).stopped
+		if r.Withdrawn && r.Stopped == "" {
+			r.Stopped = turnStopped(ctx).Stopped
 		}
 		remember(callCtx, command, reason, r)
 		return r
@@ -6145,38 +6130,38 @@ func turnConfirmFunc(ctx context.Context, events chan<- any, remember func(ctx c
 }
 
 // answerOnceStopped is a stopped prompt's answer: the daemon's, a person's if one landed first, once the daemon holds it.
-func answerOnceStopped(resp <-chan ConfirmResult, taken <-chan struct{}) ConfirmResult {
+func answerOnceStopped(resp <-chan approval.Answer, taken <-chan struct{}) approval.Answer {
 	select {
 	case <-taken:
 		return <-resp
 	default:
-		return ConfirmResult{withdrawn: true}
+		return approval.Answer{Withdrawn: true}
 	}
 }
 
 // turnStopped carries the turn's stop reason, which the call's context can't give yet: the turn's is done before its cancel reaches the call's.
-func turnStopped(ctx context.Context) ConfirmResult {
+func turnStopped(ctx context.Context) approval.Answer {
 	reason, _ := turnstop.Because(ctx)
-	return ConfirmResult{stopped: reason}
+	return approval.Answer{Stopped: reason}
 }
 
-func (a *Agent) applyConfirmAnswer(ctx context.Context, command, reason string, r ConfirmResult) {
+func (a *Agent) applyConfirmAnswer(ctx context.Context, command, reason string, r approval.Answer) {
 	if r.Unattended {
 		return
 	}
-	if r.withdrawn {
-		a.recordDecision(ctx, stoppedDecision(command))
+	if r.Withdrawn {
+		a.recordDecision(ctx, approval.StoppedDecision(command))
 		return
 	}
 	if r.Allowed && r.AllowDir {
 		a.ApprovePathsFromCommand(command, reason)
 	}
 	saved := a.approveRules(ctx, command, reason, r)
-	a.recordDecision(ctx, personDecision(command, r, saved))
+	a.recordDecision(ctx, approval.PersonDecision(command, r, saved))
 }
 
 // approveRules saves the allow rules an approval carried, reporting whether they were.
-func (a *Agent) approveRules(ctx context.Context, command, reason string, r ConfirmResult) bool {
+func (a *Agent) approveRules(ctx context.Context, command, reason string, r approval.Answer) bool {
 	rules := r.AllowRules
 	if !r.Allowed || len(rules) == 0 || !permissions.RuleConfirmReason(reason) {
 		return false

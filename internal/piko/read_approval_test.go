@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/permissions"
 )
 
@@ -38,12 +39,12 @@ func TestReadApprovalCoalescesDirectoryAcrossTools(t *testing.T) {
 	started := make(chan struct{}, 1)
 	release := make(chan struct{})
 	var prompts atomic.Int32
-	confirm := func(_ context.Context, _, command, reason string) ConfirmResult {
+	confirm := func(_ context.Context, _, command, reason string) approval.Answer {
 		prompts.Add(1)
 		started <- struct{}{}
 		<-release
 		approved.add(grantRoot(strings.TrimPrefix(command, "ReadFile ")))
-		return ConfirmResult{Allowed: true}
+		return approval.Answer{Allowed: true}
 	}
 	newTool := func() *ReadFileTool {
 		return &ReadFileTool{
@@ -91,11 +92,11 @@ func TestReadApprovalDenialWakesWaiters(t *testing.T) {
 	started := make(chan struct{}, 1)
 	release := make(chan struct{})
 	var prompts atomic.Int32
-	confirm := func(context.Context, string, string, string) ConfirmResult {
+	confirm := func(context.Context, string, string, string) approval.Answer {
 		prompts.Add(1)
 		started <- struct{}{}
 		<-release
-		return ConfirmResult{DenyMessage: "denied"}
+		return approval.Answer{DenyMessage: "denied"}
 	}
 	newTool := func() *ReadFileTool {
 		return &ReadFileTool{
@@ -149,10 +150,10 @@ func TestReadApprovalCancellationWakesWaiters(t *testing.T) {
 	approved := newApprovedDirectories(nil)
 	ctx, cancel := context.WithCancel(t.Context())
 	started := make(chan struct{}, 1)
-	confirm := func(context.Context, string, string, string) ConfirmResult {
+	confirm := func(context.Context, string, string, string) approval.Answer {
 		started <- struct{}{}
 		<-ctx.Done()
-		return ConfirmResult{}
+		return approval.Answer{}
 	}
 	newTool := func() *ReadFileTool {
 		return &ReadFileTool{
@@ -175,7 +176,7 @@ func TestReadApprovalCancellationWakesWaiters(t *testing.T) {
 		select {
 		case got := <-results:
 			// The prompting read is declined; a waiter may instead see the cancellation itself.
-			if _, ok := errors.AsType[*rejection](got.err); !ok && !strings.Contains(got.text, "interrupted") {
+			if _, ok := errors.AsType[*approval.Rejection](got.err); !ok && !strings.Contains(got.text, "interrupted") {
 				t.Fatalf("cancelled read result = %q, %v", got.text, got.err)
 			}
 		case <-time.After(time.Second):

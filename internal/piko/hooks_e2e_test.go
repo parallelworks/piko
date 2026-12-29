@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
@@ -361,9 +362,9 @@ func TestHooksPreToolUseAllowSkipsConfirm(t *testing.T) {
 
 	// In accept-edits mode a shell command normally prompts; the hook allow
 	// must skip the prompt entirely.
-	env.agent.SetInteractiveCallbacks(func(_ context.Context, _, command, reason string) ConfirmResult {
+	env.agent.SetInteractiveCallbacks(func(_ context.Context, _, command, reason string) approval.Answer {
 		t.Errorf("confirm prompt shown despite hook allow: %s (%s)", command, reason)
-		return ConfirmResult{}
+		return approval.Answer{}
 	}, nil, nil)
 	env.agent.AttachHooks(env.agent.hooks) // registry was rebuilt by SetInteractiveCallbacks
 
@@ -686,9 +687,9 @@ func TestHooksPreToolUseAskShowsTheBashCommand(t *testing.T) {
 		sseText("done"))
 
 	var tool, command string
-	env.agent.SetInteractiveCallbacks(func(_ context.Context, name, c, _ string) ConfirmResult {
+	env.agent.SetInteractiveCallbacks(func(_ context.Context, name, c, _ string) approval.Answer {
 		tool, command = name, c
-		return ConfirmResult{}
+		return approval.Answer{}
 	}, nil, nil)
 	env.agent.AttachHooks(env.agent.hooks)
 

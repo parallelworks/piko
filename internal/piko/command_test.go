@@ -16,6 +16,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/skilldef"
@@ -587,7 +588,7 @@ func TestOneShotConfirmReachesTheAgentUnattended(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			result := make(chan ConfirmResult, 1)
+			result := make(chan approval.Answer, 1)
 			go ls.bridgeConfirm(confirmRequestMsg{Tool: "Bash", Command: "touch hello.txt", Reason: permissions.ShellConfirmReason, Result: result})
 			var pending []serverapi.ApprovalRequest
 			testwait.Within(t, 5*time.Second, "an approval to be pending", func() bool {

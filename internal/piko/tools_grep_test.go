@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/testhome"
 )
@@ -105,9 +106,9 @@ func TestGrepOutsideWorkspaceUsesWorkspaceAccess(t *testing.T) {
 		}
 	})
 	t.Run("--add-dir searches silently", func(t *testing.T) {
-		noPrompt := func(_ context.Context, _, command, _ string) ConfirmResult {
+		noPrompt := func(_ context.Context, _, command, _ string) approval.Answer {
 			t.Errorf("unexpected prompt: %s", command)
-			return ConfirmResult{}
+			return approval.Answer{}
 		}
 		out, err := (&GrepTool{workspace: ws, access: testAccess(nil, noPrompt, outside)}).Execute(t.Context(), dirArgs)
 		if err != nil || !strings.Contains(out, "a.txt") {
@@ -116,9 +117,9 @@ func TestGrepOutsideWorkspaceUsesWorkspaceAccess(t *testing.T) {
 	})
 	t.Run("a directory target prompts with a trailing separator and a file with its path", func(t *testing.T) {
 		var got []string
-		tool := &GrepTool{workspace: ws, access: testAccess(nil, func(_ context.Context, _, command, _ string) ConfirmResult {
+		tool := &GrepTool{workspace: ws, access: testAccess(nil, func(_ context.Context, _, command, _ string) approval.Answer {
 			got = append(got, command)
-			return ConfirmResult{DenyMessage: "no"}
+			return approval.Answer{DenyMessage: "no"}
 		})}
 		for _, raw := range []json.RawMessage{dirArgs, fileArgs} {
 			_, err := tool.Execute(t.Context(), raw)

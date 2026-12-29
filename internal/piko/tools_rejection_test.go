@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
@@ -50,8 +51,8 @@ func TestDeclinedCallSkipsToolHooks(t *testing.T) {
 			}
 			agent := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
 			agent.AttachHooks(hooks.NewEngine(t.Context(), cfg, hooks.Deps{Workspace: agent.workspace}))
-			agent.SetInteractiveCallbacks(func(context.Context, string, string, string) ConfirmResult {
-				return ConfirmResult{DenyMessage: "keep the build dir"}
+			agent.SetInteractiveCallbacks(func(context.Context, string, string, string) approval.Answer {
+				return approval.Answer{DenyMessage: "keep the build dir"}
 			}, nil, nil)
 
 			result, err := agent.currentTools().Execute(t.Context(), parallelworks.ToolCall{Function: call})
@@ -90,12 +91,12 @@ func TestBareRejectionStopsTheTurn(t *testing.T) {
 				})
 			}
 			var prompts atomic.Int32
-			agent.SetInteractiveCallbacks(func(context.Context, string, string, string) ConfirmResult {
+			agent.SetInteractiveCallbacks(func(context.Context, string, string, string) approval.Answer {
 				prompts.Add(1)
 				if tc.note != "" {
 					agent.queueUserNote(userNote{text: tc.note})
 				}
-				return ConfirmResult{DenyMessage: tc.feedback}
+				return approval.Answer{DenyMessage: tc.feedback}
 			}, nil, nil)
 
 			if _, err := agent.RunTurn(t.Context(), "clean up"); err != nil {
@@ -128,9 +129,9 @@ func TestBareRejectionStopsTheTurn(t *testing.T) {
 func TestInterruptAtThePromptStaysAnInterrupt(t *testing.T) {
 	agent, requests := rejectionTurnAgent(t)
 	ctx, cancel := context.WithCancel(t.Context())
-	agent.SetInteractiveCallbacks(func(context.Context, string, string, string) ConfirmResult {
+	agent.SetInteractiveCallbacks(func(context.Context, string, string, string) approval.Answer {
 		cancel()
-		return ConfirmResult{}
+		return approval.Answer{}
 	}, nil, nil)
 
 	if _, err := agent.RunTurn(ctx, "clean up"); !errors.Is(err, context.Canceled) {
@@ -338,8 +339,8 @@ func TestUnattendedDenialIsNotTheUsers(t *testing.T) {
 						mode: permissions.ModeAcceptEdits, ceiling: permissions.ModeBypass,
 					})
 				}
-				agent.SetInteractiveCallbacks(func(context.Context, string, string, string) ConfirmResult {
-					return ConfirmResult{Unattended: true}
+				agent.SetInteractiveCallbacks(func(context.Context, string, string, string) approval.Answer {
+					return approval.Answer{Unattended: true}
 				}, nil, nil)
 
 				result, err := agent.currentTools().Execute(t.Context(), parallelworks.ToolCall{Function: tc.call})
@@ -382,9 +383,9 @@ func commandHook(t *testing.T, command string) json.RawMessage {
 func TestUnattendedDenialKeepsTheTurnGoing(t *testing.T) {
 	agent, requests := rejectionTurnAgent(t)
 	var prompts atomic.Int32
-	agent.SetInteractiveCallbacks(func(context.Context, string, string, string) ConfirmResult {
+	agent.SetInteractiveCallbacks(func(context.Context, string, string, string) approval.Answer {
 		prompts.Add(1)
-		return ConfirmResult{Unattended: true}
+		return approval.Answer{Unattended: true}
 	}, nil, nil)
 
 	if _, err := agent.RunTurn(t.Context(), "clean up"); err != nil {
@@ -449,12 +450,12 @@ func TestUnattendedDenialClipsALongCall(t *testing.T) {
 	registry := NewToolRegistry(ToolRegistryConfig{
 		Workspace: t.TempDir(),
 		Engine:    permissions.NewEngine(permissions.ModeAcceptEdits, nil),
-		ConfirmDangerous: func(context.Context, string, string, string) ConfirmResult {
-			return ConfirmResult{Unattended: true}
+		ConfirmDangerous: func(context.Context, string, string, string) approval.Answer {
+			return approval.Answer{Unattended: true}
 		},
 		ExtraTools: []ToolImpl{recordingMCPTool{}},
 	})
-	body := strings.Repeat("x", 2*decisionActionRunes)
+	body := strings.Repeat("x", 2*approval.MaxActionRunes)
 	call := parallelworks.ToolCall{Function: parallelworks.FunctionCall{Name: "mcp__srv__write", Arguments: `{"body":"` + body + `"}`}}
 	result, err := registry.Execute(t.Context(), call)
 	if err != nil {

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/textutil"
@@ -361,7 +362,7 @@ func (t *MonitorTool) ConfirmPreview(rawArgs json.RawMessage) string {
 
 // refuse answers a command Bash's rules or mode forbid, telling PermissionDenied hooks as the registry does for a Bash call.
 func (t *MonitorTool) refuse(ctx context.Context, rawArgs json.RawMessage, reason, source string) string {
-	t.bash.hooks.DispatchAsync(hooks.PermissionDenied, hooks.PermissionDeniedInput(t.Name(), toolCallID(ctx), rawArgs, reason, source))
+	t.bash.hooks.DispatchAsync(hooks.PermissionDenied, hooks.PermissionDeniedInput(t.Name(), approval.ToolCallID(ctx), rawArgs, reason, source))
 	return "Error: " + reason
 }
 

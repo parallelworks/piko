@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/configdirs"
 	"github.com/parallelworks/piko/internal/fspath"
@@ -29,7 +30,7 @@ import (
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
-func worktreeTestAgent(t *testing.T, mode permissions.Mode, confirm ConfirmFunc) (*Agent, string) {
+func worktreeTestAgent(t *testing.T, mode permissions.Mode, confirm approval.ConfirmFunc) (*Agent, string) {
 	t.Helper()
 	setTestHome(t)
 	repo := fspath.Canonicalize(t.TempDir())
@@ -462,12 +463,12 @@ func TestEnterWorktreeByPathAsksAPersonOutsideBypass(t *testing.T) {
 		t.Run(tc.mode.String(), func(t *testing.T) {
 			asked := 0
 			allow := false
-			a, repo := worktreeTestAgent(t, tc.mode, func(_ context.Context, tool, _, reason string) ConfirmResult {
+			a, repo := worktreeTestAgent(t, tc.mode, func(_ context.Context, tool, _, reason string) approval.Answer {
 				asked++
 				if tool != "EnterWorktree" || reason != enterWorktreeReason {
 					t.Errorf("confirm %s: %s", tool, reason)
 				}
-				return ConfirmResult{Allowed: allow}
+				return approval.Answer{Allowed: allow}
 			})
 			manual := filepath.Join(fspath.Canonicalize(t.TempDir()), "manual")
 			testhome.Git(t, repo, "worktree", "add", "-q", "-b", "manual", manual)
@@ -501,9 +502,9 @@ func TestEnterWorktreeByPathAsksAPersonOutsideBypass(t *testing.T) {
 }
 
 func TestEnterWorktreeByPathUnderAgentsWorktreesNeedsNoApproval(t *testing.T) {
-	a, repo := worktreeTestAgent(t, permissions.ModeAcceptEdits, func(context.Context, string, string, string) ConfirmResult {
+	a, repo := worktreeTestAgent(t, permissions.ModeAcceptEdits, func(context.Context, string, string, string) approval.Answer {
 		t.Error("asked to enter a worktree under .agents/worktrees")
-		return ConfirmResult{}
+		return approval.Answer{}
 	})
 	managed := filepath.Join(repo, ".agents", "worktrees", "made-by-git")
 	testhome.Git(t, repo, "worktree", "add", "-q", "-b", "made-by-git", managed)

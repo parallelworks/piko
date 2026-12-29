@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 )
@@ -89,12 +90,12 @@ func TestBashWorkdirOutsideRequiresConfirmation(t *testing.T) {
 					t.Fatalf("outside workdir ran without confirmation: %q", out)
 				}
 				allow, prompts := false, 0
-				tool.ConfirmDangerous = func(_ context.Context, _, command, reason string) ConfirmResult {
+				tool.ConfirmDangerous = func(_ context.Context, _, command, reason string) approval.Answer {
 					prompts++
 					if command != args.Command || !strings.Contains(reason, fspath.Canonicalize(outside)) {
 						t.Errorf("confirmation omitted execution context: %q, %q", command, reason)
 					}
-					return ConfirmResult{Allowed: allow, DenyMessage: "stay in the workspace"}
+					return approval.Answer{Allowed: allow, DenyMessage: "stay in the workspace"}
 				}
 				raw, _ := json.Marshal(args)
 				_, err := tool.Execute(t.Context(), raw)

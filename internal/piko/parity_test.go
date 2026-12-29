@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -127,8 +128,8 @@ func TestDestructiveBashRunsWhenApproved(t *testing.T) {
 	tool := &BashTool{
 		workspace: workspace,
 		engine:    permissions.NewEngine(permissions.ModeAcceptEdits, nil),
-		ConfirmDangerous: func(_ context.Context, _, command, reason string) ConfirmResult {
-			return ConfirmResult{Allowed: true} // user approves
+		ConfirmDangerous: func(_ context.Context, _, command, reason string) approval.Answer {
+			return approval.Answer{Allowed: true} // user approves
 		},
 	}
 
@@ -149,8 +150,8 @@ func TestDestructiveBashDeclinedWhenDenied(t *testing.T) {
 	tool := &BashTool{
 		workspace: workspace,
 		engine:    permissions.NewEngine(permissions.ModeAcceptEdits, nil),
-		ConfirmDangerous: func(_ context.Context, _, command, reason string) ConfirmResult {
-			return ConfirmResult{} // user denies
+		ConfirmDangerous: func(_ context.Context, _, command, reason string) approval.Answer {
+			return approval.Answer{} // user denies
 		},
 	}
 
