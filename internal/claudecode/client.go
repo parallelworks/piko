@@ -428,8 +428,8 @@ func withinCheckTTL(at time.Time) bool {
 	return age >= 0 && age < subscriptionCheckTTL
 }
 
-// SignInStall is a sign-in check that Claude Code didn't answer in time, which says nothing about the account.
-type SignInStall struct {
+// signInStall is a sign-in check that Claude Code didn't answer in time, which says nothing about the account.
+type signInStall struct {
 	error
 	key   string
 	ended time.Time
@@ -437,12 +437,12 @@ type SignInStall struct {
 	passes bool
 }
 
-func (s *SignInStall) Unwrap() error { return s.error }
+func (s *signInStall) Unwrap() error { return s.error }
 
 type signInWaitKey struct{}
 
 // signInWait holds the last stall a turn waited out.
-type signInWait = atomic.Pointer[SignInStall]
+type signInWait = atomic.Pointer[signInStall]
 
 // WaitOnceForSignIn has a turn's requests wait out one stalled sign-in check between them: the answer the first of them got stands for the rest, until a request fails or for as long as a pass would.
 func WaitOnceForSignIn(ctx context.Context) context.Context {
@@ -454,16 +454,8 @@ func WithoutSignInWait(ctx context.Context) context.Context {
 	return context.WithValue(ctx, signInWaitKey{}, (*signInWait)(nil))
 }
 
-// NoteSignInStall records the stall that err ended with, if any, as one ctx's turn waited out. A turn that waited on another request's work, rather than on the check, passes that work's error.
-func NoteSignInStall(ctx context.Context, err error) {
-	wait, _ := ctx.Value(signInWaitKey{}).(*signInWait)
-	if stall, ok := errors.AsType[*SignInStall](err); ok && wait != nil {
-		wait.Store(stall)
-	}
-}
-
 // waitedOut is the stall that answers a request of ctx's turn, nil when the request has to ask Claude Code.
-func waitedOut(ctx context.Context, key string) *SignInStall {
+func waitedOut(ctx context.Context, key string) *signInStall {
 	wait, _ := ctx.Value(signInWaitKey{}).(*signInWait)
 	if wait == nil {
 		return nil
@@ -548,13 +540,13 @@ func subscriptionStatus(parent context.Context, cfg Config) (AuthStatus, error) 
 // CheckSubscription fails unless the account is signed in with a subscription, or was when Claude Code last answered and doesn't answer now.
 func CheckSubscription(ctx context.Context, cfg Config) error {
 	err := ConfirmSubscription(ctx, cfg)
-	if stall, ok := errors.AsType[*SignInStall](err); ok && stall.passes {
+	if stall, ok := errors.AsType[*signInStall](err); ok && stall.passes {
 		return nil
 	}
 	return err
 }
 
-// ConfirmSubscription is CheckSubscription for a request that can go without: any stalled check fails it, with a SignInStall.
+// ConfirmSubscription is CheckSubscription for a request that can go without: a stalled check fails it even for an account last seen signed in.
 func ConfirmSubscription(ctx context.Context, cfg Config) error {
 	if cfg.Binary == "" {
 		cfg.Binary = "claude"
@@ -588,13 +580,16 @@ func shareSubscriptionCheck(ctx context.Context, cfg Config, key string) (bool, 
 		}
 		_, err := recordedSubscriptionStatus(context.WithoutCancel(ctx), cfg, key)
 		if errors.Is(err, ErrTimedOut) {
-			err = &SignInStall{error: err, key: key, ended: time.Now(), passes: lastAnswerPassed(key)}
+			err = &signInStall{error: err, key: key, ended: time.Now(), passes: lastAnswerPassed(key)}
 		}
 		return nil, err
 	})
 	select {
 	case result := <-check:
-		NoteSignInStall(ctx, result.Err)
+		wait, _ := ctx.Value(signInWaitKey{}).(*signInWait)
+		if stall, ok := errors.AsType[*signInStall](result.Err); ok && wait != nil {
+			wait.Store(stall)
+		}
 		return joined, result.Err
 	case <-ctx.Done():
 		return false, ctx.Err()

@@ -575,26 +575,48 @@ func (a *stalledAccount) waits(ctx context.Context, request func(context.Context
 }
 
 func TestATurnWaitsOutOneStalledCheck(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		account := newStalledAccount(t)
-		expect := func(ctx context.Context, waited time.Duration, checks int32, want error, what string) {
-			t.Helper()
-			took, begun, err := account.waits(ctx, CheckSubscription)
-			require.ErrorIs(t, err, want, what)
-			require.Equal(t, waited, took, what)
-			require.Equal(t, checks, begun, what)
-		}
-		turn := WaitOnceForSignIn(t.Context())
-		expect(turn, subscriptionStatusTimeout, 1, ErrTimedOut, "a turn's first request")
-		expect(turn, 0, 0, ErrTimedOut, "the turn's next request")
-		expect(t.Context(), subscriptionStatusTimeout, 1, ErrTimedOut, "a request outside the turn")
-		expect(WaitOnceForSignIn(turn), subscriptionStatusTimeout, 1, ErrTimedOut, "a turn begun within the turn")
-		expect(WithoutSignInWait(turn), subscriptionStatusTimeout, 1, ErrTimedOut, "work that outlives the turn")
-
-		account.answers(nil)
-		expect(WaitOnceForSignIn(t.Context()), 0, 1, nil, "the next turn, once Claude Code answers")
-		expect(turn, 0, 0, nil, "a turn that waited a check out before another passed")
-	})
+	sameTurn := func(_, turn context.Context) context.Context { return turn }
+	for name, test := range map[string]struct {
+		later  func(outside, turn context.Context) context.Context // the context of the request after the turn's stalled check
+		since  func(t *testing.T, account *stalledAccount)
+		waited time.Duration
+		checks int32
+		want   error
+	}{
+		"the turn's next request": {later: sameTurn, want: ErrTimedOut},
+		"the turn's next request, while another's check runs": {later: sameTurn, want: ErrTimedOut, since: func(t *testing.T, account *stalledAccount) {
+			go func() { _ = CheckSubscription(t.Context(), account.Config) }()
+			synctest.Wait()
+		}},
+		"the turn's next request, once another's check passed": {later: sameTurn, since: func(t *testing.T, account *stalledAccount) {
+			account.answers(nil)
+			require.NoError(t, CheckSubscription(t.Context(), account.Config))
+		}},
+		"a request outside the turn":                 {later: func(outside, _ context.Context) context.Context { return outside }, waited: subscriptionStatusTimeout, checks: 1, want: ErrTimedOut},
+		"a turn begun within the turn, a subagent's": {later: func(_, turn context.Context) context.Context { return WaitOnceForSignIn(turn) }, waited: subscriptionStatusTimeout, checks: 1, want: ErrTimedOut},
+		"work that outlives the turn":                {later: func(_, turn context.Context) context.Context { return WithoutSignInWait(turn) }, waited: subscriptionStatusTimeout, checks: 1, want: ErrTimedOut},
+		"the next turn, once Claude Code answers": {later: func(outside, _ context.Context) context.Context { return WaitOnceForSignIn(outside) }, checks: 1,
+			since: func(_ *testing.T, account *stalledAccount) { account.answers(nil) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				account := newStalledAccount(t)
+				turn := WaitOnceForSignIn(t.Context())
+				took, begun, err := account.waits(turn, CheckSubscription)
+				require.ErrorIs(t, err, ErrTimedOut)
+				require.Equal(t, subscriptionStatusTimeout, took)
+				require.EqualValues(t, 1, begun)
+				if test.since != nil {
+					test.since(t, account)
+				}
+				took, begun, err = account.waits(test.later(t.Context(), turn), CheckSubscription)
+				require.ErrorIs(t, err, test.want)
+				require.Equal(t, test.waited, took)
+				require.Equal(t, test.checks, begun)
+				synctest.Sleep(2 * subscriptionStatusTimeout)
+			})
+		})
+	}
 }
 
 func TestATurnAsksAgainWhenItsStalledCheckNoLongerStands(t *testing.T) {
@@ -670,21 +692,6 @@ func TestARequestThatGivesUpLeavesItsStalledCheckToTheNext(t *testing.T) {
 		took, begun, err := account.waits(WaitOnceForSignIn(t.Context()), CheckSubscription)
 		require.ErrorIs(t, err, ErrTimedOut)
 		require.Equal(t, subscriptionStatusTimeout-5*time.Second, took)
-		require.Zero(t, begun)
-	})
-}
-
-func TestATurnThatWaitedOnAnothersWorkTakesTheStallThatEndedIt(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		account := newStalledAccount(t)
-		_, err := DiscoverModels(t.Context(), account.Config)
-		require.ErrorIs(t, err, ErrTimedOut)
-		turn := WaitOnceForSignIn(t.Context())
-		NoteSignInStall(turn, err)
-		NoteSignInStall(turn, errors.New("another failure"))
-		took, begun, err := account.waits(turn, CheckSubscription)
-		require.ErrorIs(t, err, ErrTimedOut)
-		require.Zero(t, took)
 		require.Zero(t, begun)
 	})
 }

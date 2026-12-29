@@ -18,6 +18,7 @@ import (
 
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/claudecode"
+	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -266,68 +267,131 @@ func TestClaudeTurnWaitsOutOneStalledSignInCheck(t *testing.T) {
 }
 
 func TestClaudeTurnGoesOnAfterAStalledSignInCheckOfAnAccountLastSeenSignedIn(t *testing.T) {
-	a, _ := claudeCompletionAgent(t)
-	t.Setenv("PW_CLAUDE_CONTEXT_WINDOW", "1000000")
-	t.Setenv("PW_CLAUDE_COMPLETION_ERROR", "failed")
-	synctest.Test(t, func(t *testing.T) {
-		_, answer := stallClaudeSignInChecks(a)
-		answer()
-		cfg, err := claudeAccountConfig(a.currentClient(), "work")
-		require.NoError(t, err)
-		// The request's check passes, and its failure has the next one check again.
-		require.Error(t, claudecode.Complete(t.Context(), cfg, "helper request", func(claudecode.Event) error { return nil }))
+	for name, test := range map[string]struct {
+		model    string
+		lists    bool // whether another request is 5 seconds into listing the account's models
+		want     time.Duration
+		wantName string
+	}{
+		"its own": {"claude-code/sonnet", false, claudeSignInCheckLimit, "claude-code/sonnet"},
+		"another's model list's, on Claude Code's default": {claudeCodeDefaultModel, true, claudeSignInCheckLimit - 5*time.Second, "claude-code/opus"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, _ := claudeCompletionAgent(t)
+			a.SetModel(test.model)
+			t.Setenv("PW_CLAUDE_CONTEXT_WINDOW", "1000000")
+			t.Setenv("PW_CLAUDE_COMPLETION_ERROR", "failed")
+			synctest.Test(t, func(t *testing.T) {
+				_, answer := stallClaudeSignInChecks(a)
+				answer()
+				cfg, err := claudeAccountConfig(a.currentClient(), "work")
+				require.NoError(t, err)
+				// The request's check passes, and its failure has the next one check again.
+				require.Error(t, claudecode.Complete(t.Context(), cfg, "helper request", func(claudecode.Event) error { return nil }))
 
-		begun, answer := stallClaudeSignInChecks(a)
+				begun, answer := stallClaudeSignInChecks(a)
+				if test.lists {
+					cfg, err := claudeAccountConfig(a.currentClient(), "work")
+					require.NoError(t, err)
+					cache, fetch := a.claudeModels.forAccount("work"), &claudeModelFetch{done: make(chan struct{}), recommended: "claude-code/opus"}
+					cache.fetch = fetch
+					go func() {
+						// The stalled check passes the account, so the list says nothing of it.
+						assert.NoError(t, claudecode.CheckSubscription(t.Context(), cfg))
+						cache.mu.Lock()
+						defer cache.mu.Unlock()
+						cache.fetch = nil
+						close(fetch.done)
+					}()
+					synctest.Sleep(5 * time.Second)
+				}
+				start := time.Now()
+				_, err = a.RunTurn(t.Context(), "inspect")
+				require.NoError(t, err)
+				// Closing the turn's hook server takes a millisecond more whenever its last connection isn't idle yet.
+				assert.Equal(t, test.want, time.Since(start).Round(time.Second))
+				assert.EqualValues(t, 1, begun.Load())
+				assert.Equal(t, test.wantName, a.Model())
+				assert.Zero(t, a.platformContextWindow(), "the lookup went on without the check")
+				answer()
+				_, err = a.RunTurn(t.Context(), "inspect again")
+				require.NoError(t, err)
+				assert.EqualValues(t, 1_000_000, a.platformContextWindow(), "a stalled sign-in check used up the only lookup")
+			})
+		})
+	}
+}
+
+func TestASubagentsTurnAsksAgainAfterASignInCheckStalledItsParents(t *testing.T) {
+	a, _ := claudeCompletionAgent(t)
+	child := a.newChildAgent(a, childSpec{taskId: "task-1", model: "claude-code/sonnet", workspace: t.TempDir(), mode: permissions.ModeReadOnly})
+	t.Cleanup(func() { require.NoError(t, child.Close(t.Context())) })
+	synctest.Test(t, func(t *testing.T) {
+		begun, _ := stallClaudeSignInChecks(child)
+		cfg, err := claudeAccountConfig(child.currentClient(), "work")
+		require.NoError(t, err)
+		parents := claudecode.WaitOnceForSignIn(t.Context())
+		require.ErrorIs(t, claudecode.CheckSubscription(parents, cfg), claudecode.ErrTimedOut)
 		start := time.Now()
-		_, err = a.RunTurn(t.Context(), "inspect")
-		require.NoError(t, err)
+		_, err = child.RunTurn(parents, "inspect")
+		require.ErrorIs(t, err, claudecode.ErrTimedOut)
 		assert.Equal(t, claudeSignInCheckLimit, time.Since(start).Round(time.Millisecond))
-		assert.EqualValues(t, 1, begun.Load())
-		assert.Zero(t, a.platformContextWindow(), "the lookup went on without the check")
-		answer()
-		_, err = a.RunTurn(t.Context(), "inspect again")
-		require.NoError(t, err)
-		assert.EqualValues(t, 1_000_000, a.platformContextWindow(), "a stalled sign-in check used up the only lookup")
+		assert.EqualValues(t, 2, begun.Load(), "the subagent took its parent's stalled check for its own")
 	})
 }
 
-func TestClaudeTurnThatWaitedOutALookupLeavesTheNextToTheRequestThatBeganIt(t *testing.T) {
+func TestClaudeContextLookupFollowsAnAccountPickedDuringItsSignInCheck(t *testing.T) {
 	a, _ := claudeCompletionAgent(t)
-	synctest.Test(t, func(t *testing.T) {
-		begun, _ := stallClaudeSignInChecks(a)
-		cfg, err := claudeAccountConfig(a.currentClient(), "work")
-		require.NoError(t, err)
-		stall := claudecode.ConfirmSubscription(t.Context(), cfg)
-		require.ErrorIs(t, stall, claudecode.ErrTimedOut)
-		ended := make(chan struct{})
-		a.modelMetadataMu.Lock()
-		a.claudeContextLookup.running, a.claudeContextLookup.started = ended, 1
-		a.modelMetadataMu.Unlock()
-		waiter := make(chan error, 1)
-		go func() {
-			ctx := claudecode.WaitOnceForSignIn(t.Context())
-			a.resolveClaudeContextWindow(ctx)
-			waiter <- claudecode.CheckSubscription(ctx, cfg)
-		}()
-		synctest.Wait()
+	_, err := claudecode.CreateAccountConfig(t.Context(), "personal")
+	require.NoError(t, err)
+	lookups := filepath.Join(t.TempDir(), "lookups")
+	t.Setenv("PW_CLAUDE_CONTEXT_WINDOW", "1000000")
+	t.Setenv("PW_CLAUDE_CONTEXT_LOG", lookups)
+	awaitCheck, release := holdClaudeSignInChecks(t)
+	var lookup sync.WaitGroup
+	lookup.Go(func() { a.resolveClaudeContextWindow(t.Context()) })
+	awaitCheck()
+	a.changeTurnSettings(serverapi.SessionSettingsPatch{ClaudeAccount: new("personal")})
+	release()
+	lookup.Wait()
+	require.EqualValues(t, 1_000_000, a.platformContextWindow(), "the lookup went on for the account left behind")
+	log, err := os.ReadFile(lookups)
+	require.NoError(t, err)
+	require.Equal(t, 1, strings.Count(string(log), "\n"))
+	require.Contains(t, string(log), filepath.Join("accounts", "personal"))
+}
 
-		// The lookup ends, and a new request begins the next one before the turn that waited sees it.
-		a.modelMetadataMu.Lock()
-		a.claudeContextLookup.running, a.claudeContextLookup.unanswered = nil, claudeContextLookup{"work", 1, stall}
-		a.modelMetadataMu.Unlock()
-		go a.resolveClaudeContextWindow(t.Context())
-		synctest.Wait()
-		require.EqualValues(t, 2, begun.Load(), "the new request began no lookup")
-		close(ended)
-		synctest.Wait()
-		select {
-		case err := <-waiter:
-			assert.Same(t, stall, err)
-		default:
-			t.Error("a turn that had waited out a stalled lookup waited for the next one too")
-		}
-		synctest.Sleep(2 * claudeSignInCheckLimit)
-	})
+func TestClaudeContextLookupCutShortIsTriedAgain(t *testing.T) {
+	for name, cut := range map[string]func(t *testing.T, cfg claudecode.Config, interrupt func()) (mend func()){
+		"by its caller": func(_ *testing.T, _ claudecode.Config, interrupt func()) func() {
+			interrupt()
+			return func() {}
+		},
+		"by a sign-out": func(t *testing.T, cfg claudecode.Config, _ func()) func() {
+			// A failed request has the lookup check the sign-in once more.
+			require.Error(t, claudecode.Complete(t.Context(), cfg, "helper request", func(claudecode.Event) error { return nil }))
+			return signOutClaudeAccount(t, "work")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, _ := claudeCompletionAgent(t)
+			t.Setenv("PW_CLAUDE_CONTEXT_WINDOW", "1000000")
+			t.Setenv("PW_CLAUDE_COMPLETION_ERROR", "failed")
+			cfg, err := claudeAccountConfig(a.currentClient(), "work")
+			require.NoError(t, err)
+			require.NoError(t, claudecode.CheckSubscription(t.Context(), cfg))
+			ctx, interrupt := context.WithCancel(t.Context())
+			defer interrupt()
+			// The account has passed its check, so the lookup is the first to wait on the request's context.
+			var mend func()
+			a.resolveClaudeContextWindow(waitWatch{ctx, sync.OnceFunc(func() { mend = cut(t, cfg, interrupt) })})
+			require.NotNil(t, mend, "no lookup began")
+			require.Zero(t, a.platformContextWindow())
+			mend()
+			a.resolveClaudeContextWindow(t.Context())
+			require.EqualValues(t, 1_000_000, a.platformContextWindow(), "a lookup cut short used up the only one")
+		})
+	}
 }
 
 func TestSessionNamingAsksAgainAfterASignInCheckStalledItsTurn(t *testing.T) {
@@ -573,8 +637,11 @@ func TestTeardownWaitsForTheMetadataQuery(t *testing.T) {
 func TestClaudeContextLookupWaitEndsWithTheTurn(t *testing.T) {
 	a, _ := claudeCompletionAgent(t)
 	require.Zero(t, a.platformContextWindow())
+	cfg, err := claudeAccountConfig(a.currentClient(), "work")
+	require.NoError(t, err)
+	require.NoError(t, claudecode.CheckSubscription(t.Context(), cfg), "the turn waits on the lookup only once its account has passed")
 	a.modelMetadataMu.Lock()
-	a.claudeContextLookup.running = make(chan struct{})
+	a.claudeContextLookup = make(chan struct{})
 	a.modelMetadataMu.Unlock()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
