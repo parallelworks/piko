@@ -270,6 +270,49 @@ func TestSignedOutClaudeModelLoadsShareOneSecondFetch(t *testing.T) {
 	}
 }
 
+func TestClaudeModelLoadsShareAStalledFetch(t *testing.T) {
+	for name, tt := range map[string]struct {
+		ownerLimit time.Duration
+		fetches    int32
+	}{
+		"Claude Code stalls":                     {ownerLimit: time.Hour, fetches: 1},
+		"the first load gives up before it does": {ownerLimit: time.Second, fetches: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setTestHome(t)
+			installClaudeTestBinary(t)
+			synctest.Test(t, func(t *testing.T) {
+				// A known pass keeps the sign-in check out of the count.
+				require.NoError(t, claudecode.CheckSubscription(t.Context(), claudecode.Config{Policy: func(context.Context) error { return nil }}))
+				var fetches atomic.Int32
+				cfg := claudecode.Config{Policy: func(ctx context.Context) error {
+					fetches.Add(1)
+					<-ctx.Done()
+					return ctx.Err()
+				}}
+				var cache claudeModelCache
+				var loads sync.WaitGroup
+				load := func(ctx context.Context) {
+					loads.Go(func() {
+						if _, err := cache.loadConfig(ctx, false, cfg); !errors.Is(err, context.DeadlineExceeded) {
+							t.Errorf("load error = %v, want a timeout", err)
+						}
+					})
+				}
+				owner, cancel := context.WithTimeout(t.Context(), tt.ownerLimit)
+				defer cancel()
+				load(owner)
+				synctest.Wait()
+				for range 4 {
+					load(t.Context())
+				}
+				loads.Wait()
+				require.Equal(t, tt.fetches, fetches.Load())
+			})
+		})
+	}
+}
+
 func TestNamingClaudeCodesDefaultGivesUpOnAStalledModelList(t *testing.T) {
 	setTestHome(t)
 	synctest.Test(t, func(t *testing.T) {

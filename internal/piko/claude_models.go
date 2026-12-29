@@ -38,6 +38,7 @@ type claudeModelFetch struct {
 	models      []parallelworks.ModelEntry
 	recommended string
 	err         error
+	abandoned   bool // the request that ran it gave up, which says nothing of Claude Code
 }
 
 func (c *claudeModelCache) forAccount(account string) *claudeModelCache {
@@ -81,7 +82,7 @@ func (c *claudeModelCache) load(ctx context.Context, refresh, waited bool, cfg c
 			if err := ctx.Err(); err != nil {
 				return nil, "", err
 			}
-			if errors.Is(fetch.err, context.Canceled) || errors.Is(fetch.err, context.DeadlineExceeded) {
+			if fetch.abandoned {
 				return c.load(ctx, refresh, true, cfg)
 			}
 			// The account may have signed in after the joined fetch began and before this request.
@@ -96,7 +97,7 @@ func (c *claudeModelCache) load(ctx context.Context, refresh, waited bool, cfg c
 	c.mu.Unlock()
 	catalog, err := claudecode.DiscoverModels(ctx, cfg)
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		err = ctxErr
+		err, fetch.abandoned = ctxErr, true
 	}
 	var names map[string]string
 	if err == nil {
