@@ -709,7 +709,7 @@ func TestPasteRefToAnotherSession(t *testing.T) {
 	require.ErrorIs(t, err, errInvalidSessionId)
 }
 
-// A message whose paste is deleted while it waits fails its turn, and the session says why.
+// A message whose paste is deleted while it waits fails its turn, and the session keeps the message and says why.
 func TestPasteDeletedWhileQueuedFailsItsTurn(t *testing.T) {
 	rig := newPasteRig(t)
 	id := rig.newSession(t)
@@ -721,15 +721,95 @@ func TestPasteDeletedWhileQueuedFailsItsTurn(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.Remove(saved.Path))
 
-	_, err = ls.submit(turnPrompt{text: text, turnId: newTurnId(), pastes: pastes})
+	turnId, gone := newTurnId(), saved.Placeholder+" is no longer saved; paste it again"
+	_, err = ls.submit(turnPrompt{text: text, turnId: turnId, pastes: pastes})
 	require.NoError(t, err)
 	waitFor(t, 5*time.Second, func() bool {
 		ls.mu.Lock()
 		defer ls.mu.Unlock()
 		return !ls.turnActive
 	}, "the failed turn kept the session busy")
-	assert.Equal(t, saved.Placeholder+" is no longer saved; paste it again", ls.failure())
+	assert.Equal(t, gone, ls.failure())
+	assert.Equal(t, []string{text}, shownMessages(ls))
+	ends := turnEnds(ls, turnId)
+	require.Len(t, ends, 1)
+	assert.Equal(t, gone, ends[0].Content)
+
+	ls = requireSurvivesRestart(t, rig.clientTestRig, ls, []string{"user: " + text, "error: " + gone})
+	_, err = ls.submit(turnPrompt{text: "never mind", turnId: newTurnId()})
+	require.NoError(t, err)
+	awaitTurnsSettled(t, ls)
+	assert.True(t, rig.sawInRequest("never mind"))
 	assert.False(t, rig.sawInRequest(saved.Placeholder), "the placeholder reached the model")
+}
+
+// A window that sends the kept message again names the pastes its labels stand for, so the gone one is refused instead of its label reaching the model.
+func TestMessageKeptAfterItsPasteWasDeletedStillNamesItsPastes(t *testing.T) {
+	rig := newPasteRig(t)
+	id := rig.newSession(t)
+	ls := rig.server.get(id)
+	runner := rig.runner(t, id)
+	gone, err := runner.SaveTextAttachment(numberedPaste(40))
+	require.NoError(t, err)
+	kept, err := runner.SaveTextAttachment(numberedPaste(50))
+	require.NoError(t, err)
+	text := kept.Placeholder + " against " + gone.Placeholder
+	pastes, err := ls.agent.sessionPastes(append(refsTo(gone), refsTo(kept)...), text, false)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(gone.Path))
+	_, err = ls.submit(turnPrompt{text: text, turnId: newTurnId(), pastes: pastes})
+	require.NoError(t, err)
+	awaitTurnsSettled(t, ls)
+
+	want := []tui.PasteView{
+		{Placeholder: kept.Placeholder, Id: kept.Id, Lines: kept.Lines, Bytes: kept.Bytes},
+		{Placeholder: gone.Placeholder, Id: gone.Id, Bytes: gone.Bytes},
+	}
+	echo, ok := emittedEvent(ls, serverapi.EventUserMessage)
+	require.True(t, ok)
+	require.Equal(t, want, echo.Pastes)
+	refusal := gone.Placeholder + " is no longer saved; paste it again"
+	ls = requireSurvivesRestart(t, rig.clientTestRig, ls, []string{"user: " + text, "error: " + refusal})
+	detail, err := ls.server.sessionDetail(id)
+	require.NoError(t, err)
+	users := userItems(detail.History)
+	require.Len(t, users, 1)
+	require.Equal(t, text, users[0].Text)
+	require.Equal(t, want, users[0].Pastes)
+
+	for client, session := range map[string]string{"terminal": id, "web, which names no session": ""} {
+		var refs []serverapi.PasteRef
+		for _, paste := range users[0].Pastes {
+			refs = append(refs, serverapi.PasteRef{Placeholder: paste.Placeholder, Id: paste.Id, Session: session})
+		}
+		_, err = ls.server.sendMessage(t.Context(), id, serverapi.MessageRequest{Text: text, Pastes: refs}, false)
+		require.EqualError(t, err, refusal, client)
+	}
+}
+
+// A label that doesn't fit the paste it was sent with is text, to a window that is open and to one opened later.
+func TestRefusedMessageNamesNoPasteItsLabelDoesNotFit(t *testing.T) {
+	rig := newPasteRig(t)
+	id := rig.newSession(t)
+	ls := rig.server.get(id)
+	saved, err := rig.runner(t, id).SaveTextAttachment(numberedPaste(40))
+	require.NoError(t, err)
+	label := serverapi.PastePlaceholder(saved.Id, numberedPaste(3))
+	pastes, err := ls.agent.sessionPastes([]serverapi.PasteRef{{Placeholder: label, Id: saved.Id}}, label, true)
+	require.NoError(t, err)
+	require.Len(t, pastes, 1)
+	_, err = ls.submit(turnPrompt{text: label, remote: true, turnId: newTurnId(), pastes: pastes, hostOnly: func() error { return errHostOnly }})
+	require.NoError(t, err)
+	awaitTurnsSettled(t, ls)
+	echo, ok := emittedEvent(ls, serverapi.EventUserMessage)
+	require.True(t, ok)
+	require.Empty(t, echo.Pastes)
+	detail, err := ls.server.sessionDetail(id)
+	require.NoError(t, err)
+	users := userItems(detail.History)
+	require.Len(t, users, 1)
+	require.Equal(t, label, users[0].Text)
+	require.Empty(t, users[0].Pastes)
 }
 
 // A draft shared from another window carries its pastes, so sending it from this window sends them.

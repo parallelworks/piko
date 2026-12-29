@@ -303,6 +303,11 @@ func (a *Agent) recordTurnError(ctx context.Context, prompt, invocation string, 
 	if a.promptDropped {
 		a.recordDroppedPrompt(ctx, prompt, invocation, pastes, images)
 	}
+	a.recordFailure(ctx, err)
+}
+
+// recordFailure keeps the error ctx's turn failed on in the transcript, out of the conversation.
+func (a *Agent) recordFailure(ctx context.Context, err error) {
 	if a.logCtx != nil {
 		log := zerolog.Ctx(a.logCtx)
 		log.Warn().Err(err).Msg("A piko turn failed")
