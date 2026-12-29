@@ -46,8 +46,21 @@ func setHandoffTimings(t *testing.T) {
 	t.Cleanup(func() { handoffCheckInterval, handoffReleaseInterval, handoffDrainWait = check, release, drain })
 }
 
+// unixServer closes its listener itself: Close on an http.Server leaves one
+// open that Serve hasn't registered yet. Shutdown still does.
+type unixServer struct {
+	*http.Server
+	ln net.Listener
+}
+
+func (s unixServer) Close() error {
+	err := s.Server.Close()
+	_ = s.ln.Close()
+	return err
+}
+
 // serveUnix serves handler on a unix socket at path for the test's life.
-func serveUnix(t *testing.T, path string, handler http.Handler) *http.Server {
+func serveUnix(t *testing.T, path string, handler http.Handler) unixServer {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
@@ -56,7 +69,7 @@ func serveUnix(t *testing.T, path string, handler http.Handler) *http.Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := &http.Server{Handler: handler}
+	server := unixServer{&http.Server{Handler: handler}, ln}
 	go func() { _ = server.Serve(ln) }()
 	t.Cleanup(func() { _ = server.Close() })
 	return server
