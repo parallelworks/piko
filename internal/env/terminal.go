@@ -1,10 +1,8 @@
-package piko
+package env
 
 import (
 	"strings"
 	"sync"
-
-	"github.com/parallelworks/piko/internal/env"
 )
 
 // terminalEnvNames identify the terminal a session is driven from; the daemon's
@@ -65,8 +63,9 @@ var terminalEnvAllowed = func() map[string]bool {
 
 const maxTerminalEnvValue = 1024
 
-func localTerminalEnv() map[string]string {
-	return sanitizeTerminalEnv(env.Present(terminalEnvNames))
+// TerminalVars are the variables naming the terminal this process runs in.
+func TerminalVars() map[string]string {
+	return sanitizeTerminalEnv(Present(terminalEnvNames))
 }
 
 // sanitizeTerminalEnv drops rather than refuses bad entries: terminal context is
@@ -85,13 +84,14 @@ func sanitizeTerminalEnv(in map[string]string) map[string]string {
 	return out
 }
 
-type terminalEnvState struct {
+// Terminal is the terminal a session is driven from, by the variables that name it.
+type Terminal struct {
 	mu  sync.RWMutex
 	env map[string]string
 }
 
-// set keeps the previous context when a client reports none.
-func (t *terminalEnvState) set(env map[string]string) {
+// Set keeps the previous context when a client reports none.
+func (t *Terminal) Set(env map[string]string) {
 	if env == nil {
 		return
 	}
@@ -101,15 +101,15 @@ func (t *terminalEnvState) set(env map[string]string) {
 	t.mu.Unlock()
 }
 
-// get is the recorded context; set replaces the map whole, so it is never mutated.
-func (t *terminalEnvState) get() map[string]string {
+// Get is the recorded context; Set replaces the map whole, so it is never mutated.
+func (t *Terminal) Get() map[string]string {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	return t.env
 }
 
-// apply strips base's terminal vars even with nothing recorded, so hooks never
+// Apply strips base's terminal vars even with nothing recorded, so hooks never
 // see the daemon launcher's terminal.
-func (t *terminalEnvState) apply(base []string) []string {
-	return env.Merge(base, func(name string) bool { return terminalEnvAllowed[name] }, t.get())
+func (t *Terminal) Apply(base []string) []string {
+	return Merge(base, func(name string) bool { return terminalEnvAllowed[name] }, t.Get())
 }

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/config"
+	"github.com/parallelworks/piko/internal/env"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/textutil"
@@ -41,7 +42,7 @@ func newHookEngine(ctx context.Context, workspace string, agent *Agent) (*hooks.
 		Completer:      promptCompleter{agent},
 		Agent:          agentHookRunner{agent: agent},
 		MCP:            mcpHookCaller{agent},
-		Env:            agent.terminalEnv.apply,
+		Env:            agent.terminalEnv.Apply,
 		OnHookStart: func(event string, displays []string) func() {
 			label := "Running " + event + " hook"
 			if len(displays) > 1 {
@@ -489,7 +490,7 @@ type hookAgentState struct {
 	// reviewedHooksFp is the project-hooks fingerprint /hooks last displayed, the only one /hooks trust accepts.
 	reviewedHooksFp string
 	// terminalEnv is the terminal of the local client that last drove the session.
-	terminalEnv terminalEnvState
+	terminalEnv env.Terminal
 }
 
 func (a *Agent) noteReviewedHooks(fp string) {

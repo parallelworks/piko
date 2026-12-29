@@ -1,7 +1,8 @@
 // Package env holds piko's environment-variable lookups, so they live in
 // one place instead of being read wherever they happen to be needed. It also
 // builds the environment the programs piko starts get, from its own and the
-// overrides a command sets, and validates those overrides.
+// overrides a command sets, validates those overrides, and keeps the terminal
+// a session is driven from, which its hooks get in place of the daemon's own.
 package env
 
 import "os"

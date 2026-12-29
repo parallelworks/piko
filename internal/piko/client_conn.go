@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/parallelworks/piko/internal/env"
 	"github.com/parallelworks/piko/serverapi"
 )
 
@@ -209,7 +210,7 @@ func (c *daemonConn) listSessions(ctx context.Context) ([]serverapi.Session, err
 // host, where it would name a terminal that machine cannot reach.
 func (c *daemonConn) reportTerminal(remote bool) *daemonConn {
 	if !remote {
-		c.terminalEnv = localTerminalEnv()
+		c.terminalEnv = env.TerminalVars()
 	}
 	return c
 }

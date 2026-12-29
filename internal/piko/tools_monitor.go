@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/hooks"
+	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/serverapi"
 )
@@ -447,7 +448,7 @@ func (t *MonitorTool) Execute(ctx context.Context, rawArgs json.RawMessage) (str
 	if strings.TrimSpace(args.Description) == "" {
 		return "", errors.New("description is required")
 	}
-	asBash := bashInput(args.Command)
+	asBash := permissions.BashInput(args.Command)
 	if reason, ok := t.bash.engine.Denylist().Denies("Bash", asBash); ok {
 		return t.refuse(ctx, rawArgs, reason, "rule"), nil
 	}

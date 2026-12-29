@@ -269,7 +269,7 @@ func TestSuccessorAdoptsAHandedOverSessionAsItRan(t *testing.T) {
 	if got := ls.agent.PermissionModeString(); got != "read-only" {
 		t.Fatalf("mode = %q, want the handed-over read-only", got)
 	}
-	if got := ls.agent.terminalEnv.get()["TERM_PROGRAM"]; got != "WezTerm" {
+	if got := ls.agent.terminalEnv.Get()["TERM_PROGRAM"]; got != "WezTerm" {
 		t.Fatalf("hooks target terminal %q, want the handed-over WezTerm", got)
 	}
 	if _, self := ls.schedules.list(); self == nil || self.Prompt != wake.Prompt || !self.Next.Equal(wake.Next) {

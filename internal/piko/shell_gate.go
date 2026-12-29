@@ -2,7 +2,6 @@ package piko
 
 import (
 	"cmp"
-	"encoding/json"
 
 	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/permissions"
@@ -27,7 +26,7 @@ const (
 
 // checkShellCommand gates a command as the Bash tool does; approved settles its confirmations, never its refusals.
 func checkShellCommand(engine *permissions.Engine, command, workspace string, remote bool, ceiling permissions.Mode, approved bool, baseline *gitguard.Baseline) (shellVerdict, string) {
-	if reason, ok := engine.Denylist().Denies("Bash", bashInput(command)); ok {
+	if reason, ok := engine.Denylist().Denies("Bash", permissions.BashInput(command)); ok {
 		return shellBlocked, reason
 	}
 	if remote {
@@ -68,7 +67,7 @@ func checkShellCommand(engine *permissions.Engine, command, workspace string, re
 	if risky && !approved {
 		return shellRisky, confirm
 	}
-	d := engine.DecideForOrigin("Bash", bashInput(command), remote, ceiling)
+	d := engine.DecideForOrigin("Bash", permissions.BashInput(command), remote, ceiling)
 	asked := shellAsk(engine, command, nil, workspace, workspace)
 	switch {
 	case !d.Allow:
@@ -88,10 +87,4 @@ func checkShellCommand(engine *permissions.Engine, command, workspace string, re
 		return shellApproved, asked
 	}
 	return shellAllowed, ""
-}
-
-// bashInput is the Bash tool's arguments for command, as hooks and the engine read them.
-func bashInput(command string) json.RawMessage {
-	args, _ := json.Marshal(map[string]string{"command": command})
-	return args
 }

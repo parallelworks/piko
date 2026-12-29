@@ -188,7 +188,7 @@ func TestHandoffMovesAScheduledSessionToTheSuccessor(t *testing.T) {
 	s := newAppServer(t.Context(), parallelworks.NewClient("http://localhost:0"), "test")
 	t.Cleanup(func() { s.shutdownAll(reasonOther) })
 	ls := hostedSession(t, s)
-	ls.agent.terminalEnv.set(map[string]string{"TERM_PROGRAM": "WezTerm"})
+	ls.agent.terminalEnv.Set(map[string]string{"TERM_PROGRAM": "WezTerm"})
 	if _, err := ls.schedules.wakeup("check the build", 10*time.Minute, false); err != nil {
 		t.Fatal(err)
 	}
