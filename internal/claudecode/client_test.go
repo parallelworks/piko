@@ -690,7 +690,8 @@ func TestNativeClaudeProtocol(t *testing.T) {
 			var answered atomic.Bool
 			var submitted atomic.Bool
 			var advertised atomic.Bool
-			var batchSeen, stopSeen, resultSeen, replayed atomic.Bool
+			var batchSeen, stopSeen, replayed atomic.Bool
+			recorded := make(chan struct{})
 			direction := UserMessage{UUID: uuid.NewString(), Content: []map[string]any{{"type": "text", "text": "streamed-direction-marker"}}}
 			var updatedInstructions atomic.Bool
 			target := filepath.Join(workspace, "created.txt")
@@ -840,8 +841,14 @@ func TestNativeClaudeProtocol(t *testing.T) {
 				cfg.Boundary = func(ctx context.Context, request BoundaryRequest) (Decision, error) {
 					if request.Event == "PostToolBatch" {
 						batchSeen.Store(true)
-						if len(request.Calls) != 1 || request.Calls[0].ID != "toolu_test" || !resultSeen.Load() {
-							t.Errorf("batch arrived before its recorded tool result: %+v recorded=%v", request, resultSeen.Load())
+						if len(request.Calls) != 1 || request.Calls[0].ID != "toolu_test" {
+							t.Errorf("batch does not name its tool call: %+v", request)
+						}
+						// The hook can overtake the output that carries the result, so piko waits for the result inside the boundary.
+						select {
+						case <-recorded:
+						case <-ctx.Done():
+							t.Error("the tool result was not recorded while its batch boundary waited")
 						}
 						if request.Send == nil {
 							t.Error("the batch boundary cannot hand Claude Code direction")
@@ -861,9 +868,9 @@ func TestNativeClaudeProtocol(t *testing.T) {
 				}
 				if e.Type == "user" {
 					for _, block := range e.Message.Content {
-						if block.Type == "tool_result" && block.ToolUseID == "toolu_test" {
+						if block.Type == "tool_result" && block.ToolUseID == "toolu_test" && !toolResultSeen {
 							toolResultSeen = true
-							resultSeen.Store(true)
+							close(recorded)
 						}
 					}
 				}
