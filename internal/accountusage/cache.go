@@ -48,6 +48,8 @@ type entry[R any] struct {
 	fetching  chan struct{}
 	// answered is the read that gave the last answer, by the channel fetching held while it ran.
 	answered chan struct{}
+	// refreshed marks a running read that a refresh joined without waiting for it, and superseded a signed-out answer that such a refresh has a further read follow.
+	refreshed, superseded bool
 }
 
 type Cache[R any] struct {
@@ -93,7 +95,7 @@ func (c *Cache[R]) Usage(ctx context.Context, name string, force bool) Row[R] {
 func (c *Cache[R]) read(ctx context.Context, names []string, waitFor func(*entry[R]) bool, force bool) []Row[R] {
 	c.mu.Lock()
 	entries := make([]*entry[R], len(names))
-	joined := make([]chan struct{}, len(names))
+	joined, waits := make([]chan struct{}, len(names)), make([]bool, len(names))
 	var pending []chan struct{}
 	for i, name := range names {
 		e := c.entries[name]
@@ -108,6 +110,8 @@ func (c *Cache[R]) read(ctx context.Context, names []string, waitFor func(*entry
 		stale := force || e.checkedAt.Before(reset) || !c.fresh(e, wait)
 		if wait {
 			joined[i] = e.fetching
+		} else if force && e.fetching != nil {
+			e.refreshed = true
 		}
 		if stale && e.fetching == nil {
 			c.start(name, e)
@@ -115,7 +119,7 @@ func (c *Cache[R]) read(ctx context.Context, names []string, waitFor func(*entry
 		if wait && e.fetching != nil {
 			pending = append(pending, e.fetching)
 		}
-		entries[i] = e
+		entries[i], waits[i] = e, wait
 	}
 	c.mu.Unlock()
 	await(ctx, pending)
@@ -126,6 +130,9 @@ func (c *Cache[R]) read(ctx context.Context, names []string, waitFor func(*entry
 	for i, e := range entries {
 		e.read, _ = c.source.PassReset(e.read, c.now())
 		out[i] = Row[R]{Read: e.read, FetchedAt: e.fetchedAt, Refreshing: e.fetching != nil}
+		if e.superseded && !waits[i] {
+			out[i] = Row[R]{Read: c.source.Pending(names[i]), Refreshing: true}
+		}
 	}
 	return out
 }
@@ -202,6 +209,12 @@ func (c *Cache[R]) start(name string, e *entry[R]) {
 		e.checkedAt = now
 		done := e.fetching
 		e.answered, e.fetching = done, nil
+		// The account may have signed in after this read began and before the refresh.
+		e.superseded = e.refreshed && c.source.SignIn(c.source.Err(read)) && c.entries[name] == e
+		e.refreshed = false
+		if e.superseded {
+			c.start(name, e)
+		}
 		c.mu.Unlock()
 		close(done)
 	}()
