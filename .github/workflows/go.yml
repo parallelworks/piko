@@ -65,7 +65,8 @@ jobs:
         run: |
           set -euo pipefail
           go list ./... | grep -Fvx github.com/parallelworks/piko/internal/piko > "$RUNNER_TEMP/packages"
-          xargs go test -race -count=1 -p 4 -timeout 40m < "$RUNNER_TEMP/packages"
+          # Each package's limit, well under the job's, so one that hangs prints its goroutines.
+          xargs go test -race -count=1 -p 4 -timeout 10m < "$RUNNER_TEMP/packages"
       - name: Test internal/piko shard ${{ matrix.shard }} with the race detector
         if: matrix.shard != 0
         env:
