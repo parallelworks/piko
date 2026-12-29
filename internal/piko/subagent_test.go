@@ -718,7 +718,7 @@ func TestChildTurnPanicReleasesTurn(t *testing.T) {
 				t.Fatal("expected the setup panic to propagate")
 			}
 		}()
-		_, _ = runChildTurn(parent, child, t.Context(), SubagentRequest{ID: "task-1"}, taskFromMainMarker, func(context.Context) { panic("boom") })
+		_, _ = runChildTurn(parent, child, t.Context(), SubagentRequest{ID: "task-1"}, taskFromMainMarker, func() { panic("boom") })
 	}()
 
 	if child.turnActive() {

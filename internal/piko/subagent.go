@@ -63,15 +63,34 @@ func stalledError(d time.Duration) error {
 // A wall-clock deadline would instead kill a child that is still working, which
 // is the common case for a long delegated task. The cancel cause carries
 // DeadlineExceeded so the outcome reads as a stall rather than a user stop.
+// holdStall stops the clock while a person is asked something.
 func withStallTimeout(parent context.Context, d time.Duration) (context.Context, func(), func()) {
 	ctx, cancel := context.WithCancelCause(parent)
 	var mu sync.Mutex
+	holds := 0
 	timer := time.AfterFunc(d, func() { cancel(context.DeadlineExceeded) })
 	touch := func() {
 		mu.Lock()
 		defer mu.Unlock()
-		if timer != nil && ctx.Err() == nil {
+		if timer != nil && holds == 0 && ctx.Err() == nil {
 			timer.Reset(d)
+		}
+	}
+	hold := func() (release func()) {
+		// A turn waiting on this one waits for the same person.
+		releaseOuter := holdStall(parent)
+		mu.Lock()
+		defer mu.Unlock()
+		holds++
+		if timer != nil {
+			timer.Stop()
+		}
+		return func() {
+			mu.Lock()
+			holds--
+			mu.Unlock()
+			touch()
+			releaseOuter()
 		}
 	}
 	stop := func() {
@@ -83,7 +102,18 @@ func withStallTimeout(parent context.Context, d time.Duration) (context.Context,
 		mu.Unlock()
 		cancel(context.Canceled)
 	}
-	return ctx, touch, stop
+	return context.WithValue(ctx, stallHoldKey{}, hold), touch, stop
+}
+
+type stallHoldKey struct{}
+
+// holdStall stops the stall watchdog ctx runs under, and those of the turns waiting on it. Released, each starts over
+// with its whole budget, so a child that hangs after its answer is still cut off.
+func holdStall(ctx context.Context) (release func()) {
+	if hold, ok := ctx.Value(stallHoldKey{}).(func() func()); ok {
+		return hold()
+	}
+	return func() {}
 }
 
 // endedByUserStop reports whether a child's context died because the user (or
@@ -1091,14 +1121,13 @@ func (a *Agent) resumeSubagentBlocking(ctx context.Context, req SubagentRequest)
 	root.emitSubagent(AgentStreamEvent{Type: "subagent_start", ID: req.ID, CallID: req.callID, Name: req.Description, Args: req.Prompt, Background: req.Background, Color: child.agentColor, AgentType: agentType})
 	// The child is shared: two concurrent resumes of the same task_id (or a
 	// resume racing a switcher prompt) both reach here, so register this turn's
-	// cancel and mutate its callbacks/model only inside the acquired turn window
+	// cancel and mutate its model only inside the acquired turn window
 	// (runChildTurn's setup hook) — otherwise a queued resume would overwrite the
 	// running turn's cancel and Stop would miss the turn actually in flight.
-	content, err := runChildTurn(root, child, childCtx, req, followUpFromMainMarker, func(turnCtx context.Context) {
+	content, err := runChildTurn(root, child, childCtx, req, followUpFromMainMarker, func() {
 		if req.resumeWait == nil {
 			root.replaceSubagentCancel(req.ID, cancel)
 		}
-		child.SetInteractiveCallbacks(a.subagentConfirmFunc(turnCtx, req, child), nil, nil)
 		if req.Model != "" {
 			// A per-invocation model sticks: the child stays on it for later turns.
 			child.SetModel(req.Model)
@@ -1254,7 +1283,7 @@ func (a *Agent) newChildAgent(root *Agent, spec childSpec) *Agent {
 // wiring progress emission, guaranteeing the started block always ends (even
 // when the turn panics), and scanning the report. setup, if set, runs after
 // the turn window is acquired — the safe point to mutate a shared child.
-func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequest, marker string, setup func(context.Context)) (string, error) {
+func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequest, marker string, setup func()) (string, error) {
 	toolUses := 0
 	var partial strings.Builder
 	ended := false
@@ -1311,8 +1340,10 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 	defer func() {
 		child.SetInteractiveCallbacks(root.subagentConfirmFunc(context.WithoutCancel(childCtx), req, child), nil, nil)
 	}()
+	// On the turn's own context, so a prompt holds its stall watchdog and is withdrawn with it.
+	child.SetInteractiveCallbacks(root.subagentConfirmFunc(childCtx, req, child), nil, nil)
 	if setup != nil {
-		setup(childCtx)
+		setup()
 	}
 	hasReport := false
 	// Every callback touches the stall watchdog. OnStreamProgress is the one
@@ -2011,6 +2042,7 @@ func (a *Agent) subagentConfirmFunc(childCtx context.Context, req SubagentReques
 		if a.uiSend == nil {
 			return ConfirmResult{Unattended: true}
 		}
+		defer holdStall(childCtx)()
 		resp, taken := make(chan ConfirmResult, 1), make(chan struct{})
 		delivered := a.uiSend(confirmRequestMsg{
 			Tool:    tool,
