@@ -1989,12 +1989,11 @@ func (ls *liveSession) resolveUserPrompt(ctx context.Context, text string, remot
 		if next, _, ok := serverapi.SplitSlashInvocation(slashArgs); ok && agent.HasSlashPrompt(next) {
 			return turnPrompt{}, invalid(problems.CommandUnavailable, "stacking multiple skill or command invocations is not supported: /%s cannot be an argument to /%s; run them as separate prompts", next, slashName)
 		}
-		// A body with dynamic-context placeholders runs shell on this host at
-		// expansion; a remote origin has no way to see or approve what that
-		// shell does, so the invocation is refused rather than run partially. The
-		// args are appended to the body before expansion, so an injection smuggled
-		// through them runs the same way and is refused the same way.
-		if remote && (agent.slashPromptDeclaresShell(slashName) || skilldef.DeclaresShell(slashArgs)) {
+		// A dynamic-context placeholder runs shell on this host at expansion; a
+		// remote origin has no way to see or approve what that shell does, so the
+		// invocation is refused rather than run partially. The args are filled in
+		// before expansion, so a placeholder they hold or complete is refused too.
+		if remote && (skilldef.DeclaresShell(slashArgs) || agent.slashPromptDeclaresShell(slashName, slashArgs)) {
 			return turnPrompt{}, problems.HostOnly.Newf("/%s runs shell commands when it expands, so it can't be run remotely", slashName).WithCause(errHostOnly)
 		}
 		return turnPrompt{text: text, remote: remote, resolve: func(ctx context.Context) string {
