@@ -170,7 +170,7 @@ func TestClaudeSignInCheckThatOutlastsTheContextLookupLimitIsNotTheOneTry(t *tes
 // claudeSignInCheckLimit is when a sign-in check gives up on Claude Code.
 const claudeSignInCheckLimit = 15 * time.Second
 
-// stallClaudeSignInChecks holds each sign-in check to its limit or until answer. It holds the policy request ahead of the process, which would stop synctest's clock.
+// stallClaudeSignInChecks holds each sign-in check just past its limit or until answer: released as the limit ends, it could still pass. It holds the policy request ahead of the process, which would stop synctest's clock.
 func stallClaudeSignInChecks(a *Agent) (begun *atomic.Int32, answer func()) {
 	begun = new(atomic.Int32)
 	answered := make(chan struct{})
@@ -181,7 +181,7 @@ func stallClaudeSignInChecks(a *Agent) (begun *atomic.Int32, answer func()) {
 			begun.Add(1)
 			select {
 			case <-answered:
-			case <-time.After(claudeSignInCheckLimit):
+			case <-time.After(claudeSignInCheckLimit + time.Nanosecond):
 			}
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"settings":{}}`)), Request: req}, nil
 		}),
@@ -257,7 +257,7 @@ func TestClaudeTurnsWaitOnceForAStalledSignInCheck(t *testing.T) {
 			start := time.Now()
 			a.resolveClaudeContextWindow(t.Context())
 			require.ErrorIs(t, claudecode.CheckSubscription(t.Context(), cfg), claudecode.ErrTimedOut)
-			return time.Since(start)
+			return time.Since(start).Round(time.Second)
 		}
 		go a.resolveClaudeContextWindow(t.Context())
 		synctest.Sleep(time.Second)
