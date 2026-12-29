@@ -137,9 +137,7 @@ func TestUnloadedSessionWithoutItsWorktreeHasNone(t *testing.T) {
 	ls, repo, root := worktreeSession(t, s, "")
 	id := ls.currentId()
 	s.drop(id, reasonIdle)
-	if out, err := gitrepo.Output(t.Context(), repo, "worktree", "remove", "--force", root); err != nil {
-		t.Fatalf("remove the worktree by hand: %v %s", err, out)
-	}
+	testhome.Git(t, repo, "worktree", "remove", "--force", root)
 	if state := getJSON[serverapi.SessionWorktree](t, srv.URL+"/v1/sessions/"+id+"/worktree"); state.Root != "" || state.Removable {
 		t.Fatalf("a gone worktree reads as %+v", state)
 	}
