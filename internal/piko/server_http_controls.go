@@ -61,6 +61,7 @@ type rewindInput struct {
 	Id         string `path:"id"`
 	Client     string `header:"X-Piko-Client"`
 	RemoteUser string `header:"X-PW-User"`
+	Pastes     bool   `query:"pastes"`
 	Body       serverapi.RewindRequest
 }
 type rewindOutput struct {
@@ -389,6 +390,9 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		result, err := ls.agent.rewindForOrigin(ctx, input.Body, remote)
 		if err != nil {
 			return nil, mapSessionErr(err)
+		}
+		if !input.Pastes {
+			result.Typed, result.Pastes = "", nil
 		}
 		if result.Mode == serverapi.RewindConversation || result.Mode == serverapi.RewindCodeAndConversation {
 			ls.mu.Lock()

@@ -231,6 +231,18 @@ func (c *composer) bindEntry(e InputEntry) string {
 	return serverapi.PastePlaceholderRe.ReplaceAllStringFunc(e.Text, func(label string) string { return labels[label] })
 }
 
+// bindRewound is bindEntry for the message a rewind of session gave back. The answer names only the pastes the message recorded, so this window's own stand for the labels it leaves out.
+func (c *composer) bindRewound(r RewindResult, session string) string {
+	refs := savedPasteRefs(r.Pastes, session)
+	for _, ref := range c.pasteRefs(r.Typed) {
+		named := slices.ContainsFunc(refs, func(n serverapi.PasteRef) bool { return n.Placeholder == ref.Placeholder })
+		if !named && ref.Session == session && !strings.Contains(r.Typed, ref.Placeholder+serverapi.PasteGone) {
+			refs = append(refs, ref)
+		}
+	}
+	return c.bindEntry(InputEntry{Text: r.Typed, Pastes: refs})
+}
+
 // bindPaste returns the label ref shows here: the one it already has, its
 // own, or a new number when its own names another paste or shows in text.
 func (c *composer) bindPaste(ref serverapi.PasteRef, text string, next func() int) string {

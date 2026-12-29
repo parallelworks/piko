@@ -61,6 +61,29 @@ type pasteRecord struct {
 	Length      int    `json:"length"`
 }
 
+// These are the Offset of a paste the message's command names and its text doesn't hold. They are negative so that a version
+// without them fails its bounds checks and leaves the text as it is; it still lists the paste, as one sent as its file.
+const (
+	// pasteNotInText is a paste that went elsewhere, as to a skill's subagent.
+	pasteNotInText = -1
+	// pasteRewritten is a paste in a prompt a hook changed. No rewind's answer carries its text, which the hook may have taken out.
+	pasteRewritten = -2
+)
+
+// within reports whether r locates a span of text.
+func (r pasteRecord) within(text string) bool {
+	return r.Offset >= 0 && r.Offset+r.Length <= len(text)
+}
+
+// pastesNotInText is records for a message whose command still names their pastes once its text no longer holds them, which why says.
+func pastesNotInText(records []pasteRecord, why int) []pasteRecord {
+	out := slices.Clone(records)
+	for i := range out {
+		out[i].Inline, out[i].Offset, out[i].Length = false, why, 0
+	}
+	return out
+}
+
 // sessionPaste is found at submit and adopted when its turn starts, so a message queued across /clear keeps its paste.
 type sessionPaste struct {
 	placeholder string
@@ -403,7 +426,7 @@ func pasteViews(text string, records []pasteRecord) []tui.PasteView {
 			continue
 		}
 		v := tui.PasteView{Placeholder: r.Placeholder, Id: r.Id, Lines: r.Lines, Bytes: r.Bytes, Inline: r.Inline}
-		if r.Inline && r.Offset >= 0 && r.Offset+r.Length <= len(text) {
+		if r.Inline && r.within(text) {
 			v.Text = text[r.Offset : r.Offset+r.Length]
 		}
 		out = append(out, v)
@@ -635,7 +658,7 @@ func rebasePastes(msg parallelworks.ChatMessage, fromDir, toDir string) (paralle
 	}
 	records := messagePasteRecords(msg)
 	msg = mapTextParts(msg, func(text string, prompt bool) string {
-		if !prompt || len(records) == 0 {
+		if !prompt || len(records) == 0 || records[0].Offset < 0 {
 			return swap(text, from, to)
 		}
 		text, moved, ok := rebasePointers(text, from, to, records, filepath.Base(filepath.Dir(fromDir)) != "code-pastes")
@@ -767,6 +790,89 @@ func rebaseTranscriptPastes(path string, dirs [][2]string) error {
 		return nil
 	}
 	return atomicfile.WriteFile(path, bytes.Join(lines, []byte("\n")), 0o600)
+}
+
+// retypedPrompt is msg as it was typed, with the pastes its labels send again; empty for one that recorded none.
+func (a *Agent) retypedPrompt(msg parallelworks.ChatMessage) (typed string, pastes []serverapi.PasteView) {
+	typed = cmp.Or(skillInvocationMessageText(msg), stripFileRefContents(userVisibleText(msg)))
+	named := false
+	for _, v := range userMessagePastes(msg) {
+		if !strings.Contains(typed, v.Placeholder) {
+			continue
+		}
+		named = true
+		if v, ok := a.savedPaste(v); ok {
+			pastes = append(pastes, v)
+			continue
+		}
+		typed = strings.ReplaceAll(typed, v.Placeholder, v.Placeholder+serverapi.PasteGone)
+	}
+	if !named {
+		return "", nil
+	}
+	return typed, pastes
+}
+
+// savedPaste is v as the session holds it. When its file is gone or holds another paste, it is saved again from the text the model got; ok is false without that text or room for it.
+func (a *Agent) savedPaste(v serverapi.PasteView) (serverapi.PasteView, bool) {
+	path, err := appdirs.CachePath("code-pastes", a.pasteSession(), fmt.Sprintf("paste-%d.txt", v.Id))
+	if err == nil && v.Id > 0 {
+		data, err := os.ReadFile(path)
+		if text := string(data); err == nil && len(text) == v.Bytes && labelFits(v.Placeholder, text) && (v.Text == "" || v.Text == text) {
+			return v, true
+		}
+	}
+	if v.Text == "" {
+		return v, false
+	}
+	saved, err := a.SaveTextAttachment(v.Text)
+	v.Id = saved.Id
+	return v, err == nil
+}
+
+// opensCommand reports whether a window takes text for a slash command, its own or a skill's, rather than a message.
+func opensCommand(text string) bool {
+	name, _, ok := serverapi.SplitSlashInvocation(text)
+	return ok && plausibleSlashName(name)
+}
+
+// shellCommandsOf is the shell commands sending typed would run: a window's own after a !, or those of the skill or custom command it names.
+func (a *Agent) shellCommandsOf(typed string) []string {
+	if command, ok := strings.CutPrefix(strings.TrimSpace(typed), "!"); ok {
+		return []string{command}
+	}
+	name, args, _ := serverapi.SplitSlashInvocation(typed)
+	skills, custom, _ := a.skillStateSnapshot()
+	prompt := ""
+	if s, ok := skills[name]; ok {
+		prompt = skilldef.ResolvePrompt(s, args)
+	} else if c, ok := custom[name]; ok {
+		prompt = skilldef.ResolveCommandPrompt(c, args)
+	}
+	var commands []string
+	skilldef.MapShell(prompt, func(command string) string {
+		commands = append(commands, command)
+		return ""
+	})
+	return commands
+}
+
+// pastedInto is typed with the text of the pastes its labels name, or a pointer to one too large.
+func (a *Agent) pastedInto(typed string, pastes []serverapi.PasteView) string {
+	refs := make([]serverapi.PasteRef, len(pastes))
+	for i, p := range pastes {
+		refs[i] = serverapi.PasteRef{Placeholder: p.Placeholder, Id: p.Id}
+	}
+	saved, err := a.sessionPastes(refs, typed, false)
+	if err != nil {
+		return typed
+	}
+	resolved, err := a.resolvePastes(saved)
+	if err != nil {
+		return typed
+	}
+	expanded, _ := expandPastes(typed, resolved)
+	return expanded
 }
 
 // userMessagePastes describes the pastes a transcript's user message shows.

@@ -130,12 +130,20 @@ func (a *Agent) forkedSkillRunning(name string) bool {
 	return slices.ContainsFunc(children, func(c *Agent) bool { return c.forkedSkill == name && c.turnActive() })
 }
 
+const forkedSkillRuns = " runs as a subagent"
+
+// isForkedSkillTurnPrompt reports whether text is a forkedSkillTurnPrompt, which nobody typed.
+func isForkedSkillTurnPrompt(text string) bool {
+	name, _, ok := strings.Cut(text, forkedSkillRuns)
+	return ok && strings.HasPrefix(name, "[/") && !strings.Contains(name, " ")
+}
+
 // forkedSkillTurnPrompt is what the main model reads for a forked skill invoked by prompt: the subagent does the work.
 func forkedSkillTurnPrompt(name, out string, err error) string {
 	if err != nil {
-		return fmt.Sprintf("[/%s runs as a subagent, which could not start: %v. Tell the user, and do not do the skill's work yourself.]", name, err)
+		return fmt.Sprintf("[/%s"+forkedSkillRuns+", which could not start: %v. Tell the user, and do not do the skill's work yourself.]", name, err)
 	}
-	return fmt.Sprintf("[/%s runs as a subagent with the skill's instructions and without this conversation. Do not do its work yourself; tell the user it is running, or relay its report below.]\n\n%s", name, out)
+	return fmt.Sprintf("[/%s"+forkedSkillRuns+" with the skill's instructions and without this conversation. Do not do its work yourself; tell the user it is running, or relay its report below.]\n\n%s", name, out)
 }
 
 const (

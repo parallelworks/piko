@@ -217,6 +217,77 @@ func TestRecalledPasteSendsItsOwnPaste(t *testing.T) {
 	}
 }
 
+// A rewound prompt comes back as it was typed and sends its own paste, whatever this window's labels name; an older daemon's answer is text alone.
+func TestRewoundPasteIsSentByReference(t *testing.T) {
+	label := "[Pasted text #1 +40 lines]"
+	result := RewindResult{Mode: RewindConversation, Prompt: "/review the pasted text", Typed: "/review " + label, Pastes: []PasteView{{Placeholder: label, Id: 1, Lines: 40, Bytes: 400}}}
+	older := result
+	older.Typed, older.Pastes = "", nil
+	for _, tc := range []struct {
+		name   string
+		held   serverapi.PasteRef
+		result RewindResult
+		shown  string
+		sends  []serverapi.PasteRef
+	}{
+		{"nothing held", serverapi.PasteRef{}, result, "/review " + label, []serverapi.PasteRef{{Placeholder: label, Id: 1, Session: "stub"}}},
+		{"held here", serverapi.PasteRef{Placeholder: label, Id: 1, Session: "stub"}, result, "/review " + label, []serverapi.PasteRef{{Placeholder: label, Id: 1, Session: "stub"}}},
+		{"label names another paste", serverapi.PasteRef{Placeholder: label, Id: 1, Session: "earlier"}, result, "/review [Pasted text #2 +40 lines]", []serverapi.PasteRef{{Placeholder: "[Pasted text #2 +40 lines]", Id: 1, Session: "stub"}}},
+		{"older daemon", serverapi.PasteRef{}, older, "/review the pasted text", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, stub := pasteModel(t)
+			stub.sessionID, stub.rewindResult = "stub", tc.result
+			if tc.held.Id > 0 {
+				m.composer.pastes = map[string]serverapi.PasteRef{tc.held.Placeholder: tc.held}
+			}
+			next, cmd := m.Update(rewindIntentMsg{checkpoint: RewindCheckpoint{ID: "one"}, mode: RewindConversation})
+			m = landRewind(t, next.(FSModel), cmd)
+			if got := m.composer.value(); got != tc.shown {
+				t.Fatalf("composer = %q, want %q", got, tc.shown)
+			}
+			if got := m.composer.pasteRefs(m.composer.value()); !reflect.DeepEqual(got, tc.sends) {
+				t.Fatalf("pastes sent = %v, want %v", got, tc.sends)
+			}
+			if len(stub.turnPrompts) != 0 {
+				t.Fatalf("the rewind sent %q", stub.turnPrompts)
+			}
+		})
+	}
+}
+
+// The answer names only the pastes the message recorded. This window's own stand for the other labels, unless they are another session's or the answer says they are gone.
+func TestRewoundLabelTheAnswerLeavesOutKeepsThisWindowsPaste(t *testing.T) {
+	one, two := "[Pasted text #1 4 chars]", "[Pasted text #2 5 chars]"
+	first := serverapi.PasteRef{Placeholder: one, Id: 1, Session: "stub"}
+	for _, tc := range []struct {
+		name  string
+		held  serverapi.PasteRef
+		typed string
+		shown string
+		sends []serverapi.PasteRef
+	}{
+		{"held for this session", serverapi.PasteRef{Placeholder: two, Id: 2, Session: "stub"}, `/both "` + one + `" "` + two + `"`, `/both "` + one + `" "` + two + `"`, []serverapi.PasteRef{first, {Placeholder: two, Id: 2, Session: "stub"}}},
+		{"held for another session", serverapi.PasteRef{Placeholder: two, Id: 2, Session: "earlier"}, "/both " + one + " " + two, "/both " + one + " [Pasted text #3 5 chars]", []serverapi.PasteRef{first}},
+		{"gone", serverapi.PasteRef{Placeholder: two, Id: 2, Session: "stub"}, "/both " + one + " " + two + serverapi.PasteGone, "/both " + one + " [Pasted text #3 5 chars]" + serverapi.PasteGone, []serverapi.PasteRef{first}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, stub := pasteModel(t)
+			stub.sessionID = "stub"
+			stub.rewindResult = RewindResult{Mode: RewindConversation, Prompt: "text", Typed: tc.typed, Pastes: []PasteView{{Placeholder: one, Id: 1, Lines: 1, Bytes: 4}}}
+			m.composer.pastes = map[string]serverapi.PasteRef{one: first, two: tc.held}
+			next, cmd := m.Update(rewindIntentMsg{checkpoint: RewindCheckpoint{ID: "one"}, mode: RewindConversation})
+			m = landRewind(t, next.(FSModel), cmd)
+			if got := m.composer.value(); got != tc.shown {
+				t.Fatalf("composer = %q, want %q", got, tc.shown)
+			}
+			if got := m.composer.pasteRefs(m.composer.value()); !reflect.DeepEqual(got, tc.sends) {
+				t.Fatalf("pastes sent = %v, want %v", got, tc.sends)
+			}
+		})
+	}
+}
+
 // A recalled or shared entry sends only its own pastes, and recalling it again shows it the same way.
 func TestBindEntryNeverLetsALabelNameTwoPastes(t *testing.T) {
 	own := serverapi.PasteRef{Placeholder: "[Pasted text #1 +40 lines]", Id: 1, Session: "now"}

@@ -681,11 +681,18 @@ type RewindRequest struct {
 type RewindResponse struct {
 	UndoID string `json:"undoId,omitempty"`
 	// UndoMode is the mode that switches back to UndoID; an older daemon leaves it out, and restored files then mean code_and_conversation.
-	UndoMode      RewindMode `json:"undoMode,omitempty"`
-	Prompt        string     `json:"prompt"`
-	FilesRestored int        `json:"filesRestored"`
-	FilesSkipped  int        `json:"filesSkipped,omitempty"`
-	Mode          RewindMode `json:"mode"`
+	UndoMode RewindMode `json:"undoMode,omitempty"`
+	// Prompt is the message with its pastes' text in place of their labels, for a client that takes no references. It keeps
+	// the labels where a prompt hook changed them, and for a local request also where only a skill's subagent took the
+	// paste or its text would run something once typed.
+	Prompt string `json:"prompt"`
+	// Typed is the message as it was typed and Pastes what its labels name, for sending it again as it was sent. They are
+	// set for a message with pastes when the request's pastes query is true; an older daemon leaves them out.
+	Typed         string      `json:"typed,omitempty"`
+	Pastes        []PasteView `json:"pastes,omitempty"`
+	FilesRestored int         `json:"filesRestored"`
+	FilesSkipped  int         `json:"filesSkipped,omitempty"`
+	Mode          RewindMode  `json:"mode"`
 }
 
 // RewindFiles previews restoring a checkpoint's files by the rules a remote session is held to, whoever asks.

@@ -542,7 +542,11 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.appendBanner(m.cur())
 			m.seedHistory(m.agent.ConversationHistory())
 			if !msg.timeline {
-				m.composer.setValue(msg.result.Prompt)
+				prompt := msg.result.Prompt
+				if msg.result.Typed != "" {
+					prompt = m.composer.bindRewound(msg.result, m.agent.SessionId())
+				}
+				m.composer.setValue(prompt)
 			}
 		}
 		notice := "Conversation restored"

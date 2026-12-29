@@ -6624,9 +6624,27 @@ func (a *Agent) rewindForOrigin(ctx context.Context, request serverapi.RewindReq
 		if err != nil {
 			return serverapi.RewindResponse{}, err
 		}
-		// A command renamed or removed since its turn would no longer run; what it sent still does.
-		if cp.Expanded != "" && !a.slashInvocationResolves(result.Prompt) {
+		// A command renamed or removed since its turn would no longer run; what it sent still does, unless a subagent took it and the message holds only a notice.
+		removed := cp.Expanded != "" && !a.slashInvocationResolves(result.Prompt) && !isForkedSkillTurnPrompt(cp.Expanded)
+		if removed {
 			result.Prompt = cp.Expanded
+		}
+		if mode != serverapi.RewindCode && cp.MessageID != "" {
+			sent := conversation[len(newMessages)]
+			if removed {
+				sent.AdditionalProperties = maps.Clone(sent.AdditionalProperties)
+				delete(sent.AdditionalProperties, skillInvocationMessageProperty)
+			}
+			result.Typed, result.Pastes = a.retypedPrompt(sent)
+			switch {
+			case result.Typed == "":
+			case !remote && (opensCommand(result.Prompt) && !opensCommand(result.Typed) || !slices.Equal(a.shellCommandsOf(result.Typed), a.shellCommandsOf(result.Prompt))):
+				// Sent again as text, the pastes would run something; a window that takes no references may still hold them.
+				result.Prompt = result.Typed
+			case remote && result.Prompt == skillInvocationMessageText(sent) && messagePasteRecords(sent)[0].Offset == pasteNotInText:
+				// The web can't tell which paste a bare label names.
+				result.Prompt = a.pastedInto(result.Typed, result.Pastes)
+			}
 		}
 		if mode != serverapi.RewindCode {
 			display = slices.DeleteFunc(display, func(message displayHistoryMessage) bool {
@@ -7528,7 +7546,8 @@ func (a *Agent) ResolveCustomCommand(ctx context.Context, name, args string) (st
 	// The UserPromptExpansion hook fires later on the turn goroutine.
 	a.notePendingCommand(name, args)
 	trusted := a.skillRuntime.IsTrustedCommand(cmd)
-	prompt := expandSkillInvocation(ctx, a.engine, a.cwd(), a.disableSkillShell, trusted, cmd.AllowedTools, skilldef.ResolveCommandPrompt(cmd, args), a.repositoryBaseline())
+	resolved := skilldef.ResolveCommandPrompt(cmd, args)
+	prompt := keepPastes(resolved, expandSkillInvocation(ctx, a.engine, a.cwd(), a.disableSkillShell, trusted, cmd.AllowedTools, resolved, a.repositoryBaseline()), args)
 	if !trusted && (len(cmd.AllowedTools) > 0 || skilldef.DeclaresShell(cmd.Body)) {
 		prompt = fmt.Sprintf("[Command %q (%s) is untrusted. Its prompt was loaded, but allowed-tools and dynamic shell execution are disabled. Run /skills trust %s to enable them.]\n\n%s", cmd.Name, cmd.Source, cmd.Name, prompt)
 	}
