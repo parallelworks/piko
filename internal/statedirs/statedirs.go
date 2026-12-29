@@ -1,4 +1,4 @@
-// Package statedirs locates what piko keeps in its state directory, for the code that keeps it there and the checks that guard it.
+// Package statedirs locates the sessions, plans, worktrees, agy folders and daemon sockets in piko's state directory, for the code that keeps them there and the checks that guard them.
 package statedirs
 
 import (
