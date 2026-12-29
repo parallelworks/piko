@@ -18,6 +18,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gofrs/flock"
+
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/cliaccount"
 	"github.com/parallelworks/piko/procgroup"
@@ -220,14 +222,22 @@ func (h Home) sweepLogin(ctx context.Context) error {
 	if err != nil || len(files) == 0 {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, sweepWait)
-	defer cancel()
-	unlock, err := h.lockLogin(ctx)
-	if err != nil {
+	// The file lockLogin locks, but without lockLogin, which tries nothing once its context ends. On a slow computer a limit of sweepWait can pass before the first try.
+	lock := flock.New(filepath.Join(string(h), "login.lock"))
+	locked, err := lock.TryLock()
+	if err == nil && !locked {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(sweepWait):
+		}
+		locked, err = lock.TryLock()
+	}
+	if err != nil || !locked {
 		// An agy still running holds the lock.
 		return nil //nolint:nilerr // its login goes when it stops
 	}
-	defer unlock()
+	defer func() { _ = lock.Unlock() }()
 	return h.dropLogin()
 }
 

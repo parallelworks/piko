@@ -1,6 +1,7 @@
 package antigravity_test
 
 import (
+	"context"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -8,11 +9,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/antigravity"
 	"github.com/parallelworks/piko/internal/fakeagy"
 )
@@ -255,6 +258,59 @@ func TestSweepLoginsRemovesOnlyWhatNoAgyUses(t *testing.T) {
 	p.Shutdown()
 	require.NoFileExists(t, live)
 	require.NoError(t, antigravity.SweepLogins(t.Context(), filepath.Join(state, "missing"), func(string) bool { return false }))
+}
+
+// slowContext takes a second to tell its deadline, so a shorter limit set on it passes before the limited work starts.
+type slowContext struct{ context.Context }
+
+func (c slowContext) Deadline() (time.Time, bool) {
+	<-time.After(time.Second)
+	return c.Context.Deadline()
+}
+
+// On a slow computer, a sweep can take longer to get to a folder's lock than it waits for one that's held.
+func TestSweepLoginsPassesOverOnlyAHeldLock(t *testing.T) {
+	accountFixture(t)
+	const wait = 100 * time.Millisecond
+	for name, tc := range map[string]struct {
+		slow bool
+		// heldFor is how long another holds the lock from when the sweep starts.
+		heldFor time.Duration
+		left    bool
+	}{
+		"free, tried late":         {slow: true},
+		"let go of while it waits": {heldFor: wait / 2},
+		"held":                     {heldFor: time.Hour, left: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				root := t.TempDir()
+				folder := filepath.Join(root, "session")
+				login := filepath.Join(folder, "antigravity-cli", "antigravity-oauth-token-unified")
+				require.NoError(t, os.MkdirAll(filepath.Dir(login), 0o700))
+				require.NoError(t, os.WriteFile(login, []byte("refreshed"), 0o600))
+				ctx := t.Context()
+				if tc.slow {
+					ctx = slowContext{ctx}
+				}
+				if tc.heldFor > 0 {
+					// As an agy's process holds it.
+					unlock, err := appdirs.AcquireFileLock(filepath.Join(folder, "login"))
+					require.NoError(t, err)
+					defer unlock()
+					defer time.AfterFunc(tc.heldFor, unlock).Stop()
+				}
+				start := time.Now()
+				require.NoError(t, antigravity.SweepLogins(ctx, root, func(string) bool { return false }))
+				if tc.left {
+					require.FileExists(t, login, "the sweep took a login whose lock is held")
+					require.Equal(t, wait, time.Since(start), "how long the sweep waited for the lock")
+				} else {
+					require.NoFileExists(t, login, "the sweep passed over a lock nobody holds")
+				}
+			})
+		})
+	}
 }
 
 func TestALoginIsFoundUnderAFolderWithGlobCharacters(t *testing.T) {
