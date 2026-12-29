@@ -164,9 +164,11 @@ func loginFiles(dir string) ([]string, error) {
 	return files, nil
 }
 
+func (h Home) loginLock() string { return filepath.Join(string(h), "login") }
+
 // lockLogin marks the session's folder as holding a login agy is using. The lock goes with the process that took it, however it ends.
 func (h Home) lockLogin(ctx context.Context) (func(), error) {
-	return appdirs.AcquireFileLockContext(ctx, filepath.Join(string(h), "login"))
+	return appdirs.AcquireFileLockContext(ctx, h.loginLock())
 }
 
 // holdLogin gives a session's folder the account's login until the release it returns.
@@ -220,12 +222,23 @@ func (h Home) sweepLogin(ctx context.Context) error {
 	if err != nil || len(files) == 0 {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, sweepWait)
-	defer cancel()
-	unlock, err := h.lockLogin(ctx)
-	if err != nil {
+	held, err := appdirs.ProbeFileLock(h.loginLock())
+	if held {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(sweepWait):
+		}
+		held, err = appdirs.ProbeFileLock(h.loginLock())
+	}
+	if held || err != nil {
 		// An agy still running holds the lock.
 		return nil //nolint:nilerr // its login goes when it stops
+	}
+	// Not limited to sweepWait, which can pass on a slow computer before lockLogin first tries the lock.
+	unlock, err := h.lockLogin(ctx)
+	if err != nil {
+		return nil //nolint:nilerr // an agy that started meanwhile holds the lock
 	}
 	defer unlock()
 	return h.dropLogin()
