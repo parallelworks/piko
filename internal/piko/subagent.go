@@ -63,7 +63,7 @@ func stalledError(d time.Duration) error {
 // A wall-clock deadline would instead kill a child that is still working, which
 // is the common case for a long delegated task. The cancel cause carries
 // DeadlineExceeded so the outcome reads as a stall rather than a user stop.
-// holdStall stops the clock while a person is asked something.
+// holdStall stops the clock while a person is asked something or a nested turn, which has a watchdog of its own, runs.
 func withStallTimeout(parent context.Context, d time.Duration) (context.Context, func(), func()) {
 	ctx, cancel := context.WithCancelCause(parent)
 	var mu sync.Mutex
@@ -77,8 +77,6 @@ func withStallTimeout(parent context.Context, d time.Duration) (context.Context,
 		}
 	}
 	hold := func() (release func()) {
-		// A turn waiting on this one waits for the same person.
-		releaseOuter := holdStall(parent)
 		mu.Lock()
 		defer mu.Unlock()
 		holds++
@@ -90,7 +88,6 @@ func withStallTimeout(parent context.Context, d time.Duration) (context.Context,
 			holds--
 			mu.Unlock()
 			touch()
-			releaseOuter()
 		}
 	}
 	stop := func() {
@@ -107,8 +104,8 @@ func withStallTimeout(parent context.Context, d time.Duration) (context.Context,
 
 type stallHoldKey struct{}
 
-// holdStall stops the stall watchdog ctx runs under, and those of the turns waiting on it. Released, each starts over
-// with its whole budget, so a child that hangs after its answer is still cut off.
+// holdStall stops the stall watchdog ctx runs under. Released, it starts over with its whole budget, so a child that
+// hangs after its answer is still cut off.
 func holdStall(ctx context.Context) (release func()) {
 	if hold, ok := ctx.Value(stallHoldKey{}).(func() func()); ok {
 		return hold()
@@ -1327,6 +1324,8 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 		child.engine.SetRemoteTurn(child.spawnedRemotely)
 	}()
 	childCtx, _ = child.withTurnWork(childCtx)
+	// The turn waiting on this one goes on after it, even once this one's own watchdog cuts it off.
+	defer holdStall(childCtx)()
 	touch := func() {}
 	if child.stallTimeout > 0 {
 		var stop func()
