@@ -436,6 +436,9 @@ func (m *scheduleManager) wakeup(prompt string, delay time.Duration, stop bool) 
 		return "", errors.New("delay must be between 1 minute and 1 hour")
 	}
 	if m.self == nil {
+		if prompt == "" {
+			return "", errors.New("no self-paced loop is active")
+		}
 		m.self = &selfPacedWake{Prompt: prompt}
 		if m.owner != nil {
 			m.self.Remote = m.owner.remoteTurn()
@@ -446,9 +449,6 @@ func (m *scheduleManager) wakeup(prompt string, delay time.Duration, stop bool) 
 		if m.owner != nil && m.owner.remoteTurn() {
 			m.self.Remote = true
 		}
-	}
-	if m.self.Prompt == "" {
-		return "", errors.New("no self-paced loop is active")
 	}
 	m.self.Next = m.now().Add(delay)
 	m.self.Omitted = 0

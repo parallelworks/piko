@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -295,7 +296,31 @@ func TestScheduledOriginIsStable(t *testing.T) {
 	}
 }
 
-func TestSelfPacedLoopRunsForWhoeverWroteItsPrompt(t *testing.T) {
+func TestRefusedSelfPacedStartLeavesNoLoop(t *testing.T) {
+	for _, remote := range []bool{true, false} {
+		t.Run(fmt.Sprintf("remote=%t", remote), func(t *testing.T) {
+			m := newScheduleManager(time.Now)
+			a := NewAgent(AgentConfig{Workspace: t.TempDir()})
+			m.owner = &liveSession{agent: a, schedules: m}
+			a.engine.SetRemoteTurn(remote)
+			if _, err := m.wakeup("", time.Minute, false); err == nil {
+				t.Fatal("a loop started without a prompt")
+			}
+			if m.active() {
+				t.Error("the refused start left a loop running")
+			}
+			a.engine.SetRemoteTurn(!remote)
+			if _, err := m.wakeup("check", time.Minute, false); err != nil {
+				t.Fatal(err)
+			}
+			if _, self := m.list(); self == nil || self.Remote == remote {
+				t.Errorf("loop = %+v, want the origin of the turn that started it", self)
+			}
+		})
+	}
+}
+
+func TestRemotePromptMakesSelfPacedLoopRemote(t *testing.T) {
 	for _, tc := range []struct {
 		name                  string
 		startedRemote, remote bool
