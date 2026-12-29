@@ -19,13 +19,38 @@ func ResolveTemplate(body, args string, argNames []string) (out string, fullArgs
 	return out, fullArgsConsumed
 }
 
+// argumentsLine leads the arguments a body doesn't consume whole.
+const argumentsLine = "\n\nARGUMENTS: "
+
 // resolveBody fills args into body. It appends ARGUMENTS: unless the body consumed the whole string, so indexed placeholders never drop the rest.
 func resolveBody(body, args string, argNames []string) string {
 	body, fullArgsConsumed := ResolveTemplate(body, args, argNames)
 	if args != "" && !fullArgsConsumed {
-		body += "\n\nARGUMENTS: " + args
+		body += argumentsLine + args
 	}
 	return body
+}
+
+// KeepArguments puts the parts of args that only a shell command took on expanded's ARGUMENTS: line. resolved is the prompt ResolvePrompt or ResolveCommandPrompt returned for args, and expanded is that prompt after its shell placeholders ran.
+func KeepArguments(resolved, expanded, args string, parts []string) string {
+	end := ""
+	if strings.HasSuffix(resolved, skillPromptEnd) {
+		end = skillPromptEnd
+	}
+	hasLine := strings.HasSuffix(resolved, argumentsLine+args+end)
+	expanded = strings.TrimSuffix(expanded, end)
+	for _, part := range parts {
+		if strings.Contains(expanded, part) {
+			continue
+		}
+		if !hasLine {
+			expanded += argumentsLine + args
+			break
+		}
+		// A shell placeholder in args took it, so the line holds that command's output instead.
+		expanded += "\n" + part
+	}
+	return expanded + end
 }
 
 // ValidateTemplateArgs rejects args with malformed quoting where body reads them one by one or puts them in a shell command. It runs no command.

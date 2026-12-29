@@ -22,6 +22,7 @@ import (
 	"github.com/parallelworks/piko/internal/atomicfile"
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/tui"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -320,13 +321,19 @@ func pastePointer(p resolvedPaste) string {
 	return fmt.Sprintf("%s (too large to include inline: %d lines, %d bytes; saved to %s — use ReadFile with offset/limit or GrepSearch on that path, which need no approval, rather than shell commands)", p.placeholder, p.lines, p.bytes, p.path)
 }
 
-// expandTurnPastes runs after skill expansion (keeping pastes out of its shell) and rewrites the envelope's record to match.
+// expandTurnPastes runs after skill expansion (keeping pastes out of its shell) and rewrites the envelope's record to match. A forked skill expands later, so it keeps the pastes to put in then.
 func (a *Agent) expandTurnPastes(prompt string, pastes []resolvedPaste) (string, []pasteRecord) {
 	expanded, records := expandPastes(prompt, pastes)
 	if len(records) > 0 {
 		a.skillRuntime.expandPendingEnvelope(prompt, expanded)
+		a.keepForkPastes(prompt, pastes)
 	}
 	return expanded, records
+}
+
+// keepPastes puts the paste labels in args that only a shell command took back into expanded, so the model still gets the pasted text. resolved is the prompt before its shell placeholders ran.
+func keepPastes(resolved, expanded, args string) string {
+	return skilldef.KeepArguments(resolved, expanded, args, serverapi.PastePlaceholderRe.FindAllString(args, -1))
 }
 
 // expandPastes swaps each resolved placeholder for what the model sees, recording where each landed.

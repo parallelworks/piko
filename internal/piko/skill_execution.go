@@ -44,8 +44,8 @@ func skillGrantGate(engine *permissions.Engine, allowed []string) *permissions.E
 	return gate
 }
 
-// forkSkillRequest renders a context: fork skill as the whole task of a fresh subagent.
-func forkSkillRequest(ctx context.Context, engine *permissions.Engine, workspace string, disableShell, trusted bool, types []string, s skilldef.Skill, args string, fromUser bool, baseline *repositoryBaseline) (SubagentRequest, error) {
+// forkSkillRequest renders a context: fork skill as the whole task of a fresh subagent. The pastes args names go in after its shell placeholders run.
+func forkSkillRequest(ctx context.Context, engine *permissions.Engine, workspace string, disableShell, trusted bool, types []string, s skilldef.Skill, args string, pastes []resolvedPaste, fromUser bool, baseline *repositoryBaseline) (SubagentRequest, error) {
 	agentType, err := forkSkillAgentType(s.Agent, types)
 	if err != nil {
 		return SubagentRequest{}, err
@@ -55,15 +55,17 @@ func forkSkillRequest(ctx context.Context, engine *permissions.Engine, workspace
 	if grants && len(s.AllowedTools) > 0 {
 		gate = skillGrantGate(engine, s.AllowedTools)
 	}
-	prompt := skilldef.ResolvePrompt(s, args)
+	resolved := skilldef.ResolvePrompt(s, args)
 	remote, ceiling := skillOrigin(ctx, engine)
-	prompt = renderShellInjections(ctx, workspace, prompt, newShellInjectionGateForOrigin(gate, workspace, disableShell, trusted, remote, ceiling, baseline))
+	prompt := keepPastes(resolved, renderShellInjections(ctx, workspace, resolved, newShellInjectionGateForOrigin(gate, workspace, disableShell, trusted, remote, ceiling, baseline)), args)
+	prompt, _ = expandPastes(prompt, pastes)
+	expandedArgs, _ := expandPastes(args, pastes)
 	if !trusted {
 		prompt = untrustedSkillNotice(s) + prompt
 	}
 	req := SubagentRequest{
 		ID:          mintSubagentId(),
-		Description: forkedSkillLabel(s.Name, args),
+		Description: forkedSkillLabel(s.Name, expandedArgs),
 		Prompt:      prompt,
 		Type:        agentType,
 		Background:  !s.ForegroundFork,
@@ -88,6 +90,10 @@ func forkedSkillLabel(name, args string) string {
 
 // runForkedSkill starts a context: fork skill's subagent, returning its detachment notice or, when it ran inline, its report.
 func (a *Agent) runForkedSkill(ctx context.Context, s skilldef.Skill, args string, fromUser bool) (string, error) {
+	return a.runForkedSkillWithPastes(ctx, s, args, nil, fromUser)
+}
+
+func (a *Agent) runForkedSkillWithPastes(ctx context.Context, s skilldef.Skill, args string, pastes []resolvedPaste, fromUser bool) (string, error) {
 	if a.forkedSkill == s.Name {
 		return "", fmt.Errorf("skill %q is already executing in this forked context, and you are its subagent. Follow the skill body's instructions yourself rather than calling the skill again", s.Name)
 	}
@@ -95,7 +101,7 @@ func (a *Agent) runForkedSkill(ctx context.Context, s skilldef.Skill, args strin
 		return "", fmt.Errorf("subagent nesting limit reached (depth %d of %d), so skill %q cannot start another subagent; do its work directly", a.depth+1, limit, s.Name)
 	}
 	trusted := a.skillRuntime.IsTrusted(s)
-	req, err := forkSkillRequest(ctx, a.engine, a.cwd(), a.disableSkillShell, trusted, a.agents.typeNames(), s, args, fromUser, a.repositoryBaseline())
+	req, err := forkSkillRequest(ctx, a.engine, a.cwd(), a.disableSkillShell, trusted, a.agents.typeNames(), s, args, pastes, fromUser, a.repositoryBaseline())
 	if err != nil {
 		return "", err
 	}
@@ -139,24 +145,50 @@ const (
 
 // stagedForkedSkill is a forked skill invoked by prompt, held until its turn's prompt hooks have passed.
 type stagedForkedSkill struct {
-	marker   string
-	skill    skilldef.Skill
+	marker string
+	skill  skilldef.Skill
+	args   string
+	// pastes are the ones the turn's prompt holds expanded and args still names.
+	pastes   []resolvedPaste
 	fromUser bool
 }
 
-// stageForkedSkill returns the envelope the turn's prompt carries in the skill's place, around its arguments so pastes in them expand.
-func (a *Agent) stageForkedSkill(s skilldef.Skill, args string, fromUser bool) string {
-	staged := &stagedForkedSkill{marker: newSkillActivationMarker(), skill: s, fromUser: fromUser}
-	a.stagedFork.Store(staged)
-	return forkedSkillOpen + strconv.Quote(staged.marker) + ">" + args + forkedSkillClose
+func (s *stagedForkedSkill) envelope() string {
+	return forkedSkillOpen + strconv.Quote(s.marker) + ">" + s.args + forkedSkillClose
 }
 
-// runStagedFork starts the staged forked skill when prompt is still its envelope, returning the turn's prompt in its place.
-func (a *Agent) runStagedFork(ctx context.Context, prompt string) (string, bool) {
-	if !strings.HasPrefix(prompt, forkedSkillOpen) {
-		return "", false
+// unexpanded returns the arguments and the pastes still to go into them, given the arguments as the turn's prompt holds them.
+func (s *stagedForkedSkill) unexpanded(args string) (string, []resolvedPaste) {
+	expanded, pasted := expandPastes(s.args, s.pastes)
+	switch {
+	case len(pasted) == 0 || args == "":
+		return args, nil
+	case args == expanded:
+		return s.args, s.pastes
 	}
-	staged := a.stagedFork.Swap(nil)
+	// A prompt hook rewrote them, so any part could be pasted text: they go in whole, as one paste.
+	label := serverapi.PastePlaceholder(1, args)
+	return label, []resolvedPaste{{placeholder: label, inline: true, text: args}}
+}
+
+// stageForkedSkill returns the envelope the turn's prompt carries in the skill's place, around its arguments so prompt hooks see the pastes in them expanded.
+func (a *Agent) stageForkedSkill(s skilldef.Skill, args string, fromUser bool) string {
+	staged := &stagedForkedSkill{marker: newSkillActivationMarker(), skill: s, args: args, fromUser: fromUser}
+	a.stagedFork.Store(staged)
+	return staged.envelope()
+}
+
+// keepForkPastes hands pastes to the staged forked skill whose envelope prompt is.
+func (a *Agent) keepForkPastes(prompt string, pastes []resolvedPaste) {
+	if staged := a.stagedFork.Load(); staged != nil && staged.envelope() == prompt {
+		kept := *staged
+		kept.pastes = pastes
+		a.stagedFork.Store(&kept)
+	}
+}
+
+// runStagedFork starts staged when prompt is still its envelope, returning the turn's prompt in its place.
+func (a *Agent) runStagedFork(ctx context.Context, staged *stagedForkedSkill, prompt string) (string, bool) {
 	if staged == nil {
 		return "", false
 	}
@@ -167,9 +199,10 @@ func (a *Agent) runStagedFork(ctx context.Context, prompt string) (string, bool)
 	if args, ok = strings.CutSuffix(args, forkedSkillClose); !ok {
 		return "", false
 	}
+	args, pastes := staged.unexpanded(args)
 	ctx, end := a.timeAsTools(ctx)
 	defer end()
-	out, err := a.runForkedSkill(ctx, staged.skill, args, staged.fromUser)
+	out, err := a.runForkedSkillWithPastes(ctx, staged.skill, args, pastes, staged.fromUser)
 	return forkedSkillTurnPrompt(staged.skill.Name, out, err), true
 }
 

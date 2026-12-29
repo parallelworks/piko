@@ -2,6 +2,8 @@ package skilldef
 
 import (
 	"path/filepath"
+	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -141,4 +143,34 @@ func TestValidateTemplateArgsRunsNoShellCommand(t *testing.T) {
 		require.NoError(t, ValidateTemplateArgs(body, "fine", nil))
 	}
 	require.NoFileExists(t, ran)
+}
+
+func TestKeepArguments(t *testing.T) {
+	run := func(prompt string) string { return MapShell(prompt, func(string) string { return "out" }) }
+	skill := func(body string) func(string) string {
+		return func(args string) string { return ResolvePrompt(Skill{Name: "s", Body: body}, args) }
+	}
+	command := func(body string) func(string) string {
+		return func(args string) string { return ResolveCommandPrompt(Command{Body: body}, args) }
+	}
+	for _, tc := range []struct {
+		name    string
+		resolve func(args string) string
+		args    string
+		want    string
+	}{
+		{"kept in the text", command("Use $ARGS"), "x [A]", "Use x [A]"},
+		{"command took all", command("Use !`cat $ARGS`"), "x [A] [B]", "Use out\n\nARGUMENTS: x [A] [B]"},
+		{"command took one, line exists", command("Use !`cat $1`"), "x [A]", "Use out\n\nARGUMENTS: x [A]"},
+		{"typed command took two of three", command("Use."), "[C] !`cat [A] [B] [A]`", "Use.\n\nARGUMENTS: [C] out\n[A]\n[B]"},
+		{"skill", skill("Use !`cat $ARGS`"), "x [A]", "Use out\n\nARGUMENTS: x [A]\n</skill_content>"},
+		{"skill with a line", skill("Use."), "x !`cat [A]`", "Use.\n\nARGUMENTS: x out\n[A]\n</skill_content>"},
+		{"nothing to keep", skill("Use !`cat $ARGS`"), "x", "Use out\n</skill_content>"},
+	} {
+		resolved := tc.resolve(tc.args)
+		got := KeepArguments(resolved, run(resolved), tc.args, regexp.MustCompile(`\[[A-C]\]`).FindAllString(tc.args, -1))
+		if head, ok := strings.CutSuffix(got, tc.want); !ok || strings.Contains(head, argumentsLine) {
+			t.Errorf("%s: KeepArguments = %q, want it to end %q with one ARGUMENTS: line", tc.name, got, tc.want)
+		}
+	}
 }

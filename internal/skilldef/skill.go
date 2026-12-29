@@ -652,6 +652,8 @@ func BundleHash(dir, expectedSkillHash string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+const skillPromptEnd = "\n</skill_content>"
+
 // ResolvePrompt is the prompt that runs the skill with args.
 func ResolvePrompt(s Skill, args string) string {
 	body := resolveBody(s.Body, args, s.Arguments)
@@ -659,7 +661,7 @@ func ResolvePrompt(s Skill, args string) string {
 	if s.Compatibility != "" {
 		compatibility = "\nCompatibility requirements: " + s.Compatibility
 	}
-	return fmt.Sprintf("<skill_content name=%q source=%q>\nSkill %q loaded from %s. Relative paths in these instructions resolve against that directory; open referenced files on demand with ReadFile, using absolute paths under it.%s\n\n%s\n</skill_content>", s.Name, s.Source, s.Name, strconv.Quote(s.ResourceRoot()), compatibility, body)
+	return fmt.Sprintf("<skill_content name=%q source=%q>\nSkill %q loaded from %s. Relative paths in these instructions resolve against that directory; open referenced files on demand with ReadFile, using absolute paths under it.%s\n\n%s"+skillPromptEnd, s.Name, s.Source, s.Name, strconv.Quote(s.ResourceRoot()), compatibility, body)
 }
 
 const maxSkillDescriptionLen = skillmeta.MaxDescriptionLen
