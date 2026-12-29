@@ -376,3 +376,62 @@ func TestImagePasteMarkerForADeniedFileAttachesNothing(t *testing.T) {
 		t.Errorf("the file was removed: %v", err)
 	}
 }
+
+// Each check asks the daemon, so an image the draft can't take is tried once and not again on every key.
+func TestImagePathThatCannotAttachIsTriedOnce(t *testing.T) {
+	for name, tc := range map[string]struct {
+		data    []byte
+		saveErr error
+	}{
+		"not an image":  {data: []byte("plain text")},
+		"upload failed": {data: tinyPNG(t), saveErr: errors.New("daemon unreachable")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := t.TempDir() + "/shot.png"
+			if err := os.WriteFile(path, tc.data, 0600); err != nil {
+				t.Fatalf("WriteFile: %v", err)
+			}
+			stub := &stubAgent{saveImageErr: tc.saveErr}
+			m := FSModel{composer: *newTestComposer(), agent: stub, sessions: []*agentSession{{}}}
+			u, _ := m.update(tea.PasteMsg{Content: path + " "})
+			got := u.(FSModel)
+			for _, key := range "what is this?" {
+				u, _ = got.update(tea.KeyPressMsg{Code: key, Text: string(key)})
+				got = u.(FSModel)
+			}
+			if text := got.composer.textarea.Value(); text != path+" what is this?" {
+				t.Fatalf("textarea = %q, want the path as text", text)
+			}
+			if len(stub.denyChecks) != 1 {
+				t.Errorf("the rules were read %d times for one path", len(stub.denyChecks))
+			}
+		})
+	}
+}
+
+// A path kept as text is tried again in the next draft, whose session or rules may differ.
+func TestImagePathKeptAsTextIsTriedAgainInTheNextDraft(t *testing.T) {
+	path := t.TempDir() + "/shot.png"
+	if err := os.WriteFile(path, tinyPNG(t), 0600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	for name, next := range map[string]func(*composer){
+		"cleared":         func(c *composer) { c.clearDraft() },
+		"another draft":   func(c *composer) { c.setValue("") },
+		"another session": func(c *composer) { c.resetImages(); c.textarea.Reset() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			stub := &stubAgent{deniedReads: []string{path}}
+			m := FSModel{composer: *newTestComposer(), agent: stub, sessions: []*agentSession{{}}}
+			u, _ := m.update(tea.PasteMsg{Content: path})
+			got := u.(FSModel)
+			next(&got.composer)
+			stub.deniedReads = nil
+			u, _ = got.update(tea.PasteMsg{Content: path})
+			got = u.(FSModel)
+			if text := got.composer.textarea.Value(); text != "[Image #1]" || len(stub.savedImages) != 1 {
+				t.Fatalf("textarea = %q with %d images attached", text, len(stub.savedImages))
+			}
+		})
+	}
+}

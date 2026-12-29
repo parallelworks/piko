@@ -487,7 +487,7 @@ func TestLegacyLiveSessionScheduleIntegrationsAreNilSafe(t *testing.T) {
 
 func TestLoopDefaultPromptOverrideAndCap(t *testing.T) {
 	ws := t.TempDir()
-	if got := loopDefaultPrompt(ws); got != builtInLoopPrompt {
+	if got := loopDefaultPrompt(&Agent{workspace: ws}); got != builtInLoopPrompt {
 		t.Fatal("missing built-in default")
 	}
 	if err := os.MkdirAll(filepath.Join(ws, ".claude"), 0o755); err != nil {
@@ -496,14 +496,14 @@ func TestLoopDefaultPromptOverrideAndCap(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(ws, ".claude", "loop.md"), []byte("  \n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got := loopDefaultPrompt(ws); got != builtInLoopPrompt {
+	if got := loopDefaultPrompt(&Agent{workspace: ws}); got != builtInLoopPrompt {
 		t.Fatalf("blank override won over built-in: %q", got)
 	}
 	data := strings.Repeat("x", maxLoopPromptBytes+100)
 	if err := os.WriteFile(filepath.Join(ws, ".claude", "loop.md"), []byte(data), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got := loopDefaultPrompt(ws); len(got) != maxLoopPromptBytes {
+	if got := loopDefaultPrompt(&Agent{workspace: ws}); len(got) != maxLoopPromptBytes {
 		t.Fatalf("len=%d", len(got))
 	}
 }

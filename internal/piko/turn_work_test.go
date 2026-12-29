@@ -282,7 +282,7 @@ func TestTurnBudgetGuardsHelpersAndExcludesTaskRollup(t *testing.T) {
 			_, err := (promptCompleter{agent: a}).Complete(ctx, "", "verify")
 			var limit *turnTokenLimitError
 			require.ErrorAs(t, err, &limit)
-			ok, _, err := (agentHookRunner{agent: a}).RunHookAgent(ctx, "inspect and verify")
+			ok, _, err := (agentHookRunner{agent: a}).RunHookAgent(ctx, "inspect and verify", "inspect and verify")
 			require.Error(t, err)
 			require.False(t, ok)
 			_, err = a.runReviewer(ctx, reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"echo test"}`)})
@@ -348,7 +348,7 @@ func TestVerificationAgentTokenBudget(t *testing.T) {
 				t.Cleanup(func() { a.Close(t.Context()) })
 			}
 			before := a.snapshotMessages()
-			ok, _, err := (agentHookRunner{agent: a}).RunHookAgent(t.Context(), "verify")
+			ok, _, err := (agentHookRunner{agent: a}).RunHookAgent(t.Context(), "verify", "verify")
 			require.Error(t, err)
 			require.False(t, ok)
 			require.Equal(t, before, a.snapshotMessages())

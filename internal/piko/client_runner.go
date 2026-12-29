@@ -1406,15 +1406,22 @@ func (r *ClientRunner) ReviewDenials() []serverapi.ReviewDenial {
 }
 
 func (r *ClientRunner) PermissionRules() (serverapi.PermissionRules, error) {
-	return r.conn.permissionRules(r.ctx, r.currentSession())
+	return r.conn.permissionRules(r.ctx, r.currentSession(), "")
 }
 
+// deniesReadTimeout bounds DeniesRead, which the terminal calls as it handles a key.
+const deniesReadTimeout = 2 * time.Second
+
 // DeniesRead is false in a session on another machine, whose rules are about the files there.
-func (r *ClientRunner) DeniesRead(path string) (bool, error) {
+func (r *ClientRunner) DeniesRead(path string) (bool, error) { return r.deniesRead(path, "") }
+
+func (r *ClientRunner) deniesRead(path, subId string) (bool, error) {
 	if r.Remote() {
 		return false, nil
 	}
-	rules, err := r.PermissionRules()
+	ctx, cancel := context.WithTimeout(r.ctx, deniesReadTimeout)
+	defer cancel()
+	rules, err := r.conn.permissionRules(ctx, r.currentSession(), subId)
 	if err != nil {
 		return false, err
 	}

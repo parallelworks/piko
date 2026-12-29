@@ -1,6 +1,7 @@
 package piko
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/parallelworks/piko/internal/env"
+	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/regularfile"
 )
 
 const maxLoopPromptBytes = 25_000
@@ -38,30 +41,31 @@ func handleLoop(_ context.Context, agent *Agent, args string) (string, error) {
 	if env.CronDisabled() {
 		return "", errors.New("scheduled tasks are disabled")
 	}
-	workspace := ""
-	if agent != nil {
-		workspace = agent.workspace
-	}
-	return fmt.Sprintf(loopDirective, "`", strings.TrimSpace(args), loopDefaultPrompt(workspace)), nil
+	return fmt.Sprintf(loopDirective, "`", strings.TrimSpace(args), loopDefaultPrompt(cmp.Or(agent, &Agent{}))), nil
 }
 
-func loopDefaultPrompt(workspace string) string {
-	paths := []string{filepath.Join(workspace, ".claude", "loop.md")}
+// loopDefaultPrompt is the workspace's loop.md, the user's or the built-in one. The workspace's follows the rules for an @file: a link may not lead outside.
+func loopDefaultPrompt(agent *Agent) string {
+	paths := []string{filepath.Join(agent.workspace, ".claude", "loop.md")}
 	if home, err := os.UserHomeDir(); err == nil {
 		paths = append(paths, filepath.Join(home, ".claude", "loop.md"))
 	}
-	for _, path := range paths {
-		data, err := os.ReadFile(path)
-		if err != nil {
+	denials := newPathDenials(agent.engine, agent.workspace)
+	for i, path := range paths {
+		resolved := fspath.CanonicalizeAncestor(path)
+		reason := denials.refRefused(agent.workspace, path, resolved)
+		if reason == "" && i == 0 && !fspath.Within(fspath.Canonicalize(agent.workspace), resolved) && !agent.approvedReadDirs.contains(resolved) {
+			reason = leadsOutsideReason
+		}
+		if reason != "" {
+			if _, err := os.Stat(path); err == nil {
+				agent.announce(unattachedNotice(path, reason))
+			}
 			continue
 		}
-		if len(data) > maxLoopPromptBytes {
-			data = data[:maxLoopPromptBytes]
+		if data, ok := regularfile.ReadCapped(resolved, maxLoopPromptBytes); ok && strings.TrimSpace(string(data)) != "" {
+			return string(data)
 		}
-		if strings.TrimSpace(string(data)) == "" {
-			continue
-		}
-		return string(data)
 	}
 	return builtInLoopPrompt
 }

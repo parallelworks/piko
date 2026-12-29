@@ -209,7 +209,8 @@ is reduced or the skill is made user-invocable.
 interval it creates a five-field local-time cron task; without one it starts a self-paced
 loop whose model chooses a 1–60 minute delay after each iteration. A bare `/loop` uses
 `.claude/loop.md`, then `~/.claude/loop.md`, then the built-in maintenance prompt (files
-are capped at 25,000 bytes). Recurring tasks expire after seven days, one-shot tasks
+are capped at 25,000 bytes). It passes over a file a deny rule covers, and a workspace's
+`.claude/loop.md` that is a link leading outside the workspace. Recurring tasks expire after seven days, one-shot tasks
 disappear after firing, and self-paced wakeups are not restored on resume.
 
 `/loop` is a built-in command, not a skill, so its name is reserved: a project or personal

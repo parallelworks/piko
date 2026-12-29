@@ -21,6 +21,12 @@ type clearInput struct {
 	RemoteUser string `header:"X-PW-User"`
 }
 
+type permissionRulesInput struct {
+	Id string `path:"id"`
+	// Subagent has WorkingDirectory be where it works, which its rules start from.
+	Subagent string `query:"subagent"`
+}
+
 type exitWorktreeInput struct {
 	Id         string `path:"id"`
 	RemoteUser string `header:"X-PW-User"`
@@ -349,12 +355,16 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		return &struct{ Body []serverapi.ReviewDenial }{Body: ls.agent.ReviewDenials()}, nil
 	})
 
-	huma.Get(api, "/v1/sessions/{id}/permission-rules", func(ctx context.Context, input *clearInput) (*struct{ Body serverapi.PermissionRules }, error) {
+	huma.Get(api, "/v1/sessions/{id}/permission-rules", func(ctx context.Context, input *permissionRulesInput) (*struct{ Body serverapi.PermissionRules }, error) {
 		ls, err := s.liveOnly(input.Id)
 		if err != nil {
 			return nil, err
 		}
-		return &struct{ Body serverapi.PermissionRules }{Body: permissionRules(ls.agent)}, nil
+		rules := permissionRules(ls.agent)
+		if child := ls.agent.Subagent(input.Subagent); child != nil {
+			rules.WorkingDirectory = child.cwd()
+		}
+		return &struct{ Body serverapi.PermissionRules }{Body: rules}, nil
 	})
 
 	huma.Post(api, "/v1/sessions/{id}/directories/check", func(ctx context.Context, input *directoryCheckInput) (*struct{ Body serverapi.DirectoryCheck }, error) {

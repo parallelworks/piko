@@ -204,7 +204,7 @@ func TestNothingReachesAgyWhileAntigravityIsTurnedOff(t *testing.T) {
 			return err
 		},
 		"an agent hook": func() error {
-			_, _, err := agentHookRunner{agent: a}.RunHookAgent(t.Context(), "is it done?")
+			_, _, err := agentHookRunner{agent: a}.RunHookAgent(t.Context(), "is it done?", "is it done?")
 			return err
 		},
 		"naming the session": func() error {

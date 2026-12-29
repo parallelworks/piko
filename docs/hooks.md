@@ -89,7 +89,7 @@ User-level hooks are always active and never need trusting.
 | `http` | an HTTP POST | Payload as the body; `headers` may interpolate allowlisted env vars. Cross-origin redirects are refused. |
 | `mcp_tool` | an MCP tool | `server` + `tool`, with `input` values interpolating `${payload.path}`. |
 | `prompt` | one LLM completion | `$ARGUMENTS` expands to the payload JSON; reply `{"ok": bool, "reason": "…"}`. |
-| `agent` | a bounded read-only mini-agent | Inspects the workspace, then returns the same `{"ok", "reason"}` verdict. |
+| `agent` | a bounded read-only mini-agent | Inspects the workspace, then returns the same `{"ok", "reason"}` verdict. A file its `prompt` names as `@file` is attached; one named in the event's input is not. |
 
 Every payload carries a common envelope — `session_id`, `transcript_path`, `cwd`,
 `hook_event_name`, `permission_mode` — plus the event-specific fields (Claude Code's exact

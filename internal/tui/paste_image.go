@@ -107,10 +107,21 @@ func (c *composer) attachImageFile(r AgentRunner, path string) error {
 	return c.attachImage(r, data, mime)
 }
 
+func (c *composer) cacheImageFile(r AgentRunner, path string) (string, error) {
+	data, mime, err := readImageFile(path)
+	if err != nil {
+		return "", err
+	}
+	return c.cacheImage(r, data, mime)
+}
+
 func readImageFile(path string) ([]byte, string, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return nil, "", err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, "", errors.New("not a regular file")
 	}
 	if info.Size() > maxPasteImageReadBytes {
 		return nil, "", fmt.Errorf("image is larger than %d bytes", maxPasteImageReadBytes)
@@ -149,20 +160,17 @@ func (c *composer) absorbDroppedImages(r AgentRunner) (denied []string) {
 		if _, err := os.Stat(path); err != nil {
 			continue
 		}
-		// A path left in the text because the rules can't be read still reaches the session, which checks them itself.
-		if covered, err := r.DeniesRead(path); err != nil || covered {
+		covered, err := r.DeniesRead(path)
+		if covered {
+			denied = append(denied, path)
+		}
+		var placeholder string
+		if err == nil && !covered {
+			placeholder, err = c.cacheImageFile(r, path)
+		}
+		if err != nil || covered {
+			// Tried once and not on every key: a path left in the text still reaches the session, which checks the rules itself.
 			held[path] = true
-			if covered {
-				denied = append(denied, path)
-			}
-			continue
-		}
-		data, mime, err := readImageFile(path)
-		if err != nil {
-			continue
-		}
-		placeholder, err := c.cacheImage(r, data, mime)
-		if err != nil {
 			continue
 		}
 		text = strings.Replace(text, token, placeholder, 1)
@@ -254,6 +262,7 @@ func (c *composer) restoreImages(atts []ImageAttachment) {
 
 func (c *composer) resetImages() {
 	c.images = nil
+	c.textImages = nil
 	c.imageSeq = 0
 	c.imageFocus = ""
 }

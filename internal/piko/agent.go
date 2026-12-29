@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/parallelworks/piko/internal/chatcontent"
@@ -7332,8 +7333,8 @@ const fileRefContentsMarker = "\n\n--- Contents of @"
 // other readable workspace files have their contents inlined as text. Image refs
 // may point outside the workspace (e.g. @../shot.png or @~/Downloads/shot.png)
 // because the user is explicitly attaching a file, whereas text refs stay
-// workspace-bounded, wherever a symbolic link leads. Neither attaches a file a
-// deny rule covers.
+// workspace-bounded, wherever a symbolic link leads, but for a folder open to the
+// file tools. Neither attaches a file a deny rule covers.
 func (a *Agent) resolveFileRefs(prompt string) (string, []ImageAttachment) {
 	return a.attachFileRefs(prompt, fileRefs(prompt), func(string) {})
 }
@@ -7365,6 +7366,13 @@ func (a *Agent) attachFileRefs(prompt string, refs []string, notice func(string)
 	seen := map[string]bool{}
 	cwd := a.cwd()
 	denials := newPathDenials(a.engine, cwd)
+	told := map[string]bool{}
+	leaveOut := func(ref, full, reason string) {
+		if file := filepath.Clean(full); !told[file] {
+			told[file] = true
+			notice(unattachedNotice(ref, reason))
+		}
+	}
 	for _, ref := range refs {
 		if ref == "" || seen[ref] {
 			continue
@@ -7374,7 +7382,7 @@ func (a *Agent) attachFileRefs(prompt string, refs []string, notice func(string)
 		full := fspath.ExpandFrom(cwd, ref)
 		resolved := fspath.CanonicalizeAncestor(full)
 		if reason := denials.refRefused(cwd, full, resolved); reason != "" {
-			notice(unattachedNotice(ref, reason))
+			leaveOut(ref, full, reason)
 			continue
 		}
 		if clipimage.FileExts[strings.ToLower(filepath.Ext(ref))] {
@@ -7385,23 +7393,23 @@ func (a *Agent) attachFileRefs(prompt string, refs []string, notice func(string)
 		}
 
 		if !fspath.Within(fspath.Canonicalize(cwd), resolved) {
-			if fspath.Within(cwd, full) {
-				notice(unattachedNotice(ref, "it leads outside the workspace through a symbolic link"))
+			if !fspath.Within(cwd, full) {
+				continue
 			}
-			continue
+			if !a.approvedReadDirs.contains(resolved) {
+				leaveOut(ref, full, leadsOutsideReason)
+				continue
+			}
 		}
-		f, err := openReadFile(cwd, "", resolved)
-		if err != nil {
-			continue
-		}
-		data, err := io.ReadAll(f)
-		f.Close()
+		f, err := openRegularFile(cwd, resolved)
 		if err != nil {
 			continue
 		}
 		const maxRefBytes = 50 * 1024
-		if len(data) > maxRefBytes {
-			data = data[:maxRefBytes]
+		data, err := io.ReadAll(io.LimitReader(f, maxRefBytes))
+		f.Close()
+		if err != nil {
+			continue
 		}
 		fmt.Fprintf(&b, fileRefContentsMarker+"%s ---\n%s", ref, string(data))
 	}
@@ -7433,10 +7441,23 @@ func (a *Agent) resolveTurnFileRefs(prompt string, refs []string, activation Ses
 	return a.attachFileRefs(prompt, refs, notice)
 }
 
+// openRegularFile opens a file for a prompt without waiting on a pipe, which would hold the turn until something wrote to it.
+func openRegularFile(cwd, resolved string) (*os.File, error) {
+	f, err := openReadFileFlags(cwd, "", resolved, os.O_RDONLY|syscall.O_NONBLOCK)
+	if err != nil {
+		return nil, err
+	}
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		f.Close()
+		return nil, cmp.Or(err, errors.New("not a regular file"))
+	}
+	return f, nil
+}
+
 // loadImageRef reads the image ref names, full as written and resolved as its
 // links lead, and fits it to the model's budget.
 func loadImageRef(cwd, ref, full, resolved string) (ImageAttachment, bool) {
-	f, err := openReadFile(cwd, "", resolved)
+	f, err := openRegularFile(cwd, resolved)
 	if err != nil {
 		return ImageAttachment{}, false
 	}
