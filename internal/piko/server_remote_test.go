@@ -291,7 +291,7 @@ func TestDaemonBusyAsksARunningDaemonOnly(t *testing.T) {
 		var out bytes.Buffer
 		cmd := newDaemonBusyCmd()
 		cmd.SetOut(&out)
-		cmd.SetArgs(nil)
+		cmd.SetArgs([]string{}) // nil would take the test binary's own
 		if err := cmd.ExecuteContext(t.Context()); err != nil {
 			t.Fatal(err)
 		}
