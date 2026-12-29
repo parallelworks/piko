@@ -339,13 +339,17 @@ func newHeldUsage(err error) *heldUsage {
 	return &heldUsage{err: err, begun: map[string]int{}, held: map[string][]chan struct{}{}}
 }
 
-func (u *heldUsage) fetch(_ context.Context, name string) Read {
+func (u *heldUsage) fetch(ctx context.Context, name string) Read {
 	u.mu.Lock()
 	u.begun[name]++
 	read, release := Read{Account: serverapi.ClaudeAccount{Name: name}, Err: u.err}, make(chan struct{})
 	u.held[name] = append(u.held[name], release)
 	u.mu.Unlock()
-	<-release
+	select {
+	case <-release:
+	case <-ctx.Done():
+		read.Err = ctx.Err()
+	}
 	if read.Err == nil {
 		read.Account.WeeklyUsedPercent = new(7.0)
 	}
