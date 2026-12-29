@@ -589,7 +589,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if image {
 			if err := m.composer.attachImageFile(m.agent, path); err != nil {
-				m.addNotice("Could not attach image: "+err.Error(), errorStyle)
+				m.addNotice(imageNotice("image", err.Error()), errorStyle)
 				m.rebuild()
 				return m, nil
 			}
@@ -604,7 +604,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.pasteText(msg.Content)
 		}
 		cmd := m.typeIntoComposer(msg)
-		m.absorbDroppedImages()
+		m.absorbDroppedImages(false)
 		m.refreshCompletions()
 		if nm, c := m.maybeStartAuthPromptFromInput(); c != nil {
 			return nm, c
@@ -637,7 +637,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if err := m.composer.attachImage(m.agent, msg.data, msg.mime); err != nil {
-			m.addNotice("Could not attach image: "+err.Error(), errorStyle)
+			m.addNotice(imageNotice("image", err.Error()), errorStyle)
 			m.rebuild()
 			return m, nil
 		}

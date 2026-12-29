@@ -114,6 +114,7 @@ type stubAgent struct {
 	turnImages       [][]ImageAttachment
 	savedImages      []ImageAttachment // captures SaveImageAttachment calls
 	saveImageErr     error
+	saveImageTries   int
 	savedTexts       []string                  // captures SaveTextAttachment calls
 	saveTextErr      error                     // returned by SaveTextAttachment
 	shellRan         []string                  // captures RunShellCommand calls
@@ -305,6 +306,7 @@ func (s *stubAgent) RunTurnStreaming(ctx context.Context, prompt string, pastes 
 }
 
 func (s *stubAgent) SaveImageAttachment(seq int, data []byte, mime string) (string, error) {
+	s.saveImageTries++
 	if s.saveImageErr != nil {
 		return "", s.saveImageErr
 	}
