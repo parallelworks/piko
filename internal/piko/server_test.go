@@ -2398,7 +2398,7 @@ func TestRemoteShellInjectingSkillRefused(t *testing.T) {
 }
 
 // A placeholder counts wherever it comes from: the body, the arguments, or the
-// two joined. Text that only resembles one is still accepted.
+// two joined. Joined text that only resembles one is still accepted.
 func TestRemotePlaceholderCompletedByArgumentsRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name, body, args string
@@ -2414,6 +2414,7 @@ func TestRemotePlaceholderCompletedByArgumentsRefused(t *testing.T) {
 		{name: "named argument left out", body: "Env: !$note`git status`", argNames: []string{"note"}, refused: true},
 		{name: "fenced block", body: "```$ARGS\ngit status\n```", args: "!", refused: true},
 		{name: "fenced block never closed", body: "```$ARGS\ngit status", args: "!"},
+		{name: "blank command", body: "Env: !$ARGS", args: "``"},
 		{name: "argument kept literal by a backslash", body: "Env: !\\$ARGS", args: "`git status`"},
 		{name: "appended arguments", body: "Read this first!", args: "`git status`"},
 		{name: "mark at the end of a word", body: "Reply to `$ARGS`.", args: "wow!"},
@@ -2458,6 +2459,9 @@ func TestRemotePlaceholderCompletedByArgumentsRefused(t *testing.T) {
 func TestRemoteBuiltInSkillsTakeOrdinaryArguments(t *testing.T) {
 	setTestHome(t)
 	skills := loadSkills(t.TempDir())
+	if len(skills) == 0 {
+		t.Fatal("no built-in skills loaded")
+	}
 	ls := &liveSession{agent: NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits, Skills: skills})}
 	for name, skill := range skills {
 		if skill.Source != skilldef.SourceBuiltin {

@@ -7624,11 +7624,12 @@ func (a *Agent) slashPromptDeclaresShell(name, args string) bool {
 
 // promptHoldsShell reports whether expanding prompt would reach a shell command
 // that except doesn't list. It makes the scan expansion makes, so text that only
-// looks like a placeholder doesn't count.
+// looks like a placeholder doesn't count, and neither does a blank command,
+// which expansion skips.
 func promptHoldsShell(prompt string, except map[string]bool) bool {
 	found := false
 	skilldef.MapShell(prompt, func(command string) string {
-		found = found || !except[command]
+		found = found || strings.TrimSpace(command) != "" && !except[command]
 		return ""
 	})
 	return found
