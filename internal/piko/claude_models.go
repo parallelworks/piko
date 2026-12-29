@@ -118,12 +118,17 @@ func (c *claudeModelCache) load(ctx context.Context, refresh, waited bool, cfg c
 	return slices.Clone(fetch.models), fetch.recommended, err
 }
 
+// claudeRecommendedModelTimeout bounds how long a session's start or a turn waits to name Claude Code's default, which it can run on unnamed.
+const claudeRecommendedModelTimeout = 25 * time.Second
+
 // recommendedFor is the model Claude Code recommends for account, from the catalog kept for it; empty when Claude Code can't say, as while the account is signed out.
 func (c *claudeModelCache) recommendedFor(ctx context.Context, client *parallelworks.Client, account string) string {
 	cfg, err := claudeAccountConfig(client, account)
 	if err != nil {
 		return ""
 	}
+	ctx, cancel := context.WithTimeout(ctx, claudeRecommendedModelTimeout)
+	defer cancel()
 	_, recommended, err := c.forAccount(account).load(ctx, false, false, cfg)
 	if err != nil {
 		return ""

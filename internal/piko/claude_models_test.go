@@ -270,6 +270,18 @@ func TestSignedOutClaudeModelLoadsShareOneSecondFetch(t *testing.T) {
 	}
 }
 
+func TestNamingClaudeCodesDefaultGivesUpOnAStalledModelList(t *testing.T) {
+	setTestHome(t)
+	synctest.Test(t, func(t *testing.T) {
+		cache := claudeModelCache{fetch: &claudeModelFetch{done: make(chan struct{})}}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+		defer cancel()
+		started := time.Now()
+		require.Empty(t, cache.recommendedFor(ctx, nil, ""))
+		require.Equal(t, claudeRecommendedModelTimeout, time.Since(started))
+	})
+}
+
 func TestClaudeModelCacheConcurrentLoads(t *testing.T) {
 	setTestHome(t)
 	installClaudeTestBinary(t)
