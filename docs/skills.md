@@ -230,9 +230,11 @@ built-in commands, MCP prompts, unknown skills, and skills with
 `disable-model-invocation: true` remain plain text.
 
 [Shell placeholders](#dynamic-context-injection) in the skill's own text run each time it
-fires. One in the arguments, or one that forms only when the arguments are filled in, stays
-text, because the model writes the scheduled prompt and may copy text you pasted into it. For
-output that is fresh on each firing, put the placeholder in the skill.
+fires. One in the arguments, or one that forms only when the arguments are filled in, isn't run,
+because the model writes the scheduled prompt and may copy text you pasted into it. For output
+that is fresh on each firing, put the placeholder in the skill. A command in the skill's own text
+gets the arguments as they are, so text in them can run as part of that command, even inside
+quotes.
 
 A schedule set up on a remote turn fires as a remote turn.
 
@@ -338,12 +340,14 @@ Summarize the diff above in a few bullets, then list anything risky.
 ```
 
 Injection runs on the already-substituted body (so `` !`echo $0` `` sees your arguments),
-as a single left-to-right pass. Command output is inserted verbatim and is **not**
-re-scanned, so a command can't emit a placeholder for a later pass to expand. Commands run
-with `bash -c` in the workspace directory, each bounded by a 30-second timeout and 100 KB
-each of captured stdout and stderr. A ` ```! ` fence without a closing ` ``` ` is left as
-literal text rather than executed. In a [scheduled prompt](#scheduled-prompts), only
-placeholders in the skill's own text run, not those its arguments hold or complete.
+as a single left-to-right pass. A command in the skill's own text gets the arguments as they
+are, so text in them can run as part of that command, even inside quotes. Command output is
+inserted verbatim and is **not** re-scanned, so a command can't emit a placeholder for a later
+pass to expand. Commands run with `bash -c` in the workspace directory, each bounded by a
+30-second timeout and 100 KB each of captured stdout and stderr. A ` ```! ` fence without a
+closing ` ``` ` is left as literal text rather than executed. In a
+[scheduled prompt](#scheduled-prompts), only placeholders in the skill's own text run, not those
+its arguments hold or complete.
 
 A paste the message shows as a `[Pasted text #N …]` label goes in after the placeholders
 have run, so nothing in it runs, and a command that takes the argument gets the label. The

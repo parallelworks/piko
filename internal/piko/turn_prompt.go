@@ -170,11 +170,14 @@ func (a *Agent) prepareTurnPrompt(ctx context.Context, userPrompt string, pastes
 		markSkillActivationName(&prepared.message, prepared.activation.Name)
 		prepared.invocation = cmp.Or(prepared.activation.Invocation, prepared.invocation)
 	}
-	if l := takeTurnLabel(ctx); l != nil && a.parentRoot == nil && prepared.invocation == "" {
-		if l.typed {
-			prepared.invocation = l.text
-		} else {
-			prepared.label = l.text
+	// A skill's subagent prepares its own prompt first, and leaves the label for this turn.
+	if a.parentRoot == nil {
+		if l := takeTurnLabel(ctx); l != nil && prepared.invocation == "" {
+			if l.typed {
+				prepared.invocation = l.text
+			} else {
+				prepared.label = l.text
+			}
 		}
 	}
 	markSkillInvocationMessage(&prepared.message, prepared.invocation)
@@ -189,7 +192,6 @@ func (a *Agent) prepareTurnPrompt(ctx context.Context, userPrompt string, pastes
 func (a *Agent) discardUnpreparedPrompt(prompt string) {
 	a.takePendingCommand()
 	a.stagedFork.Store(nil)
-	a.scheduledRefs.Store(nil)
 	if rec, ok := activationRecordForEnvelope(a.skillRuntime.ActiveRecords(), prompt); ok {
 		a.skillRuntime.RollbackActivation(rec.Marker)
 	}
@@ -284,8 +286,8 @@ type turnLabel struct {
 
 type turnLabelKey struct{}
 
-// withTurnLabel hands label to the turn's own prompt; it is taken once, so a
-// subagent started under the same context never inherits it.
+// withTurnLabel hands label to the turn's own prompt, which takes it once; a
+// subagent started under the same context leaves it.
 func withTurnLabel(ctx context.Context, label turnLabel) context.Context {
 	if label.text == "" {
 		return ctx

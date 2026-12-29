@@ -106,8 +106,8 @@ call could.
 A skill or custom command sent remotely is refused when it runs
 [shell placeholders](skills.md#dynamic-context-injection), other than a built-in skill's own.
 Scheduled prompts, and skills the model starts itself, are not refused on a remote turn. There
-a placeholder runs only if the turn's permission mode allows its command without asking;
-otherwise a notice takes its place.
+a placeholder, other than a built-in skill's own, runs only if the turn's permission mode allows
+its command without asking; otherwise a notice takes its place.
 
 Raising the ceiling to `bypass-permissions` is an explicit host-owner choice that permits remote
 clients to select that mode and run tools without individual prompts. A session already above

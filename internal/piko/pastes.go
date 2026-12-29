@@ -913,6 +913,7 @@ func (a *Agent) shellCommandsOf(typed string) []string {
 	skills, custom, _ := a.skillStateSnapshot()
 	prompt := ""
 	if s, ok := skills[name]; ok {
+		s, args, _ = withCodeReviewDefaults(s, args, a.Effort())
 		prompt = skilldef.ResolvePrompt(s, args)
 	} else if c, ok := custom[name]; ok {
 		prompt = skilldef.ResolveCommandPrompt(c, args)
@@ -922,6 +923,19 @@ func (a *Agent) shellCommandsOf(typed string) []string {
 		commands = append(commands, command)
 		return ""
 	})
+	return commands
+}
+
+// scheduledCommandsOf is the shell commands a schedule that sends typed runs: only those of the skill's own text.
+func (a *Agent) scheduledCommandsOf(typed string) (commands []string) {
+	name, args, _ := serverapi.SplitSlashInvocation(terminalInput(typed))
+	if s, ok := a.skillsSnapshot()[name]; ok {
+		s, args, _ = withCodeReviewDefaults(s, args, a.Effort())
+		skilldef.ExpandPrompt(s, args, func(command string) string {
+			commands = append(commands, command)
+			return ""
+		})
+	}
 	return commands
 }
 

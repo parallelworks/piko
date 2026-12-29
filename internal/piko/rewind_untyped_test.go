@@ -255,6 +255,82 @@ func TestRewoundTextOfAScheduleOpensNoCommand(t *testing.T) {
 	}
 }
 
+// withScheduledSkills adds skills whose shell commands accept-edits mode allows too, each inline and run as a subagent.
+func withScheduledSkills(turn *pastedTurn) {
+	skills := map[string]skilldef.Skill{codeReviewSkillName: {Name: codeReviewSkillName, Description: "d", UserInvocable: true, Body: "Review.", AllowedTools: []string{"Bash(touch:*)"}, Fork: true, Source: skilldef.SourceBuiltin}}
+	for name, body := range map[string]string{"env": "Env: $ARGUMENTS", "join": "Env: !$ARGUMENTS", "own": "Env: !`touch own-$0`\n$ARGUMENTS"} {
+		for kind, fork := range map[string]bool{"": false, "-forked": true} {
+			skills[name+kind] = skilldef.Skill{Name: name + kind, Description: "d", UserInvocable: true, Body: body, AllowedTools: []string{"Bash(touch:*)"}, Fork: fork, Source: skilldef.SourceUser}
+		}
+	}
+	turn.ls.agent.replaceSkillState(skills, nil, nil, turn.ls.agent.workspace)
+}
+
+// sendScheduled is a session whose latest turn is a schedule's, which sent text.
+func sendScheduled(t *testing.T, text string) *pastedTurn {
+	t.Helper()
+	turn := sendPasted(t, "first", "unused", withScheduledSkills)
+	require.True(t, turn.ls.enqueueScheduled("job", text, false))
+	testwait.For(t, "the scheduled turn", func() bool { return len(turn.ls.agent.RewindCheckpoints()) == 2 })
+	awaitTurnsSettled(t, turn.ls)
+	turn.requireNotRun(t)
+	return turn
+}
+
+// A schedule leaves a shell placeholder in a skill's arguments as text, so a rewind hands back what it sent as text too.
+func TestRewoundScheduledSkillRunsNothingInItsArguments(t *testing.T) {
+	for _, text := range []string{
+		"/env now !`touch pasted-ran`", "/env-forked now !`touch pasted-ran`",
+		"/join `touch pasted-ran`", "/join-forked `touch pasted-ran`",
+		"/own x !`touch pasted-ran`", "/own-forked x !`touch pasted-ran`",
+		// The review reads its flags first, and without them the fence is on a line of its own.
+		"/code-review 42\n--max-findings 3 ```!\ntouch pasted-ran\n```\nthen stop",
+	} {
+		t.Run(text, func(t *testing.T) {
+			turn := sendScheduled(t, text)
+			turn.inEachWindow(t, func(t *testing.T, window string, references, web bool) {
+				got, refs := turn.rewound(t, window)
+				turn.enter(t, got, refs, web)
+				if references {
+					require.Len(t, refs, 1)
+					require.Equal(t, refs[0].Placeholder, got)
+					require.Equal(t, text, turn.latest(t))
+				} else {
+					require.Equal(t, asMessage+text, got)
+				}
+			})
+		})
+	}
+	t.Run("a skill removed until it is sent", func(t *testing.T) {
+		text := "/env-forked now !`touch pasted-ran`"
+		turn := sendScheduled(t, text)
+		turn.inEachWindow(t, func(t *testing.T, window string, references, web bool) {
+			turn.ls.agent.replaceSkillState(nil, nil, nil, turn.ls.agent.workspace)
+			got, refs := turn.rewound(t, window)
+			withScheduledSkills(turn)
+			turn.enter(t, got, refs, web)
+			require.Equal(t, references, len(refs) == 1)
+			require.Contains(t, turn.latest(t), text)
+		})
+	})
+}
+
+// Any other scheduled skill comes back by name, its own shell commands included, whether or not a subagent ran it.
+func TestRewoundScheduledSkillComesBackByName(t *testing.T) {
+	for _, text := range []string{"/env now", "/env-forked now", "/own x", "/own-forked x", "/code-review high 42 --max-findings 3"} {
+		t.Run(text, func(t *testing.T) {
+			turn := sendScheduled(t, text)
+			require.Equal(t, text, turn.ls.agent.RewindCheckpoints()[0].Prompt)
+			turn.inEachWindow(t, func(t *testing.T, window string, _, web bool) {
+				got, refs := turn.rewound(t, window)
+				require.Equal(t, text, got)
+				require.Empty(t, refs)
+				turn.enter(t, got, refs, web)
+			})
+		})
+	}
+}
+
 // A client that takes no references gets the label of such a paste in a terminal, and its text on the web.
 func TestRewoundPasteOpensNoCommandWithoutReferences(t *testing.T) {
 	for name, content := range openings {

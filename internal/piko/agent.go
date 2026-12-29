@@ -6638,6 +6638,10 @@ func (a *Agent) rewindForOrigin(ctx context.Context, request serverapi.RewindReq
 		}
 		if mode != serverapi.RewindCode && cp.MessageID != "" {
 			sent := conversation[len(newMessages)]
+			// Sent by name, a scheduled skill would run the shell placeholders its arguments hold or complete, which the schedule left as text. One a subagent took can be removed now and back by then.
+			if messageScheduledRun(sent) != nil && (!a.slashInvocationResolves(result.Prompt) || !slices.Equal(a.shellCommandsOf(result.Prompt), a.scheduledCommandsOf(result.Prompt))) {
+				untyped = true
+			}
 			if untyped {
 				sent.AdditionalProperties = maps.Clone(sent.AdditionalProperties)
 				delete(sent.AdditionalProperties, skillInvocationMessageProperty)

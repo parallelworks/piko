@@ -664,9 +664,9 @@ func TestScheduledSkillArgumentsRunNoCommand(t *testing.T) {
 	}
 }
 
-// Files attach as they do for a skill whose placeholders ran: one the arguments name, or a command prints, but not one inside a placeholder that stays text.
+// Files attach as they do for a skill whose placeholders ran: one the arguments name, or a command prints, but not one inside a placeholder that stays text, or against its end.
 func TestScheduledSkillAttachesNoFileAPlaceholderInItsArgumentsNames(t *testing.T) {
-	const placeholder = "!`: @inside.txt x`"
+	const placeholder = "!`: @inside.txt x`@against.txt"
 	for _, tc := range []struct {
 		name       string
 		fork, hook bool
@@ -680,7 +680,7 @@ func TestScheduledSkillAttachesNoFileAPlaceholderInItsArgumentsNames(t *testing.
 				Name: "look", Description: "d", UserInvocable: true, Body: "Notes: !`cat notes.md`\nLook at $ARGS", Fork: tc.fork, Source: skilldef.SourceUser, Dir: skilldef.CanonicalDir(t.TempDir()),
 			}})
 			a.SetPermissionMode(t.Context(), permissions.ModeBypass)
-			for _, name := range []string{"written.txt", "printed.txt", "inside.txt"} {
+			for _, name := range []string{"written.txt", "printed.txt", "inside.txt", "against.txt"} {
 				testhome.WriteFile(t, filepath.Join(a.workspace, name), name)
 			}
 			testhome.WriteFile(t, filepath.Join(a.workspace, "notes.md"), "!`see @printed.txt first`")
@@ -708,6 +708,7 @@ func TestScheduledSkillAttachesNoFileAPlaceholderInItsArgumentsNames(t *testing.
 			require.Contains(t, sent.String(), "--- Contents of @written.txt ---")
 			require.Contains(t, sent.String(), "--- Contents of @printed.txt ---")
 			require.NotContains(t, sent.String(), "--- Contents of @inside.txt ---")
+			require.NotContains(t, sent.String(), "--- Contents of @against.txt ---")
 		})
 	}
 }
