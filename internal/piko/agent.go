@@ -7546,7 +7546,8 @@ func (a *Agent) ResolveCustomCommand(ctx context.Context, name, args string) (st
 	// The UserPromptExpansion hook fires later on the turn goroutine.
 	a.notePendingCommand(name, args)
 	trusted := a.skillRuntime.IsTrustedCommand(cmd)
-	prompt := expandSkillInvocation(ctx, a.engine, a.cwd(), a.disableSkillShell, trusted, cmd.AllowedTools, skilldef.ResolveCommandPrompt(cmd, args), a.repositoryBaseline())
+	resolved := skilldef.ResolveCommandPrompt(cmd, args)
+	prompt := keepPastes(resolved, expandSkillInvocation(ctx, a.engine, a.cwd(), a.disableSkillShell, trusted, cmd.AllowedTools, resolved, a.repositoryBaseline()), args)
 	if !trusted && (len(cmd.AllowedTools) > 0 || skilldef.DeclaresShell(cmd.Body)) {
 		prompt = fmt.Sprintf("[Command %q (%s) is untrusted. Its prompt was loaded, but allowed-tools and dynamic shell execution are disabled. Run /skills trust %s to enable them.]\n\n%s", cmd.Name, cmd.Source, cmd.Name, prompt)
 	}
