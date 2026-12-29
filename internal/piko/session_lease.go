@@ -13,6 +13,7 @@ import (
 
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/atomicfile"
+	"github.com/parallelworks/piko/internal/hostkey"
 	"github.com/parallelworks/piko/internal/process"
 	"github.com/parallelworks/piko/internal/statedirs"
 	"github.com/parallelworks/piko/problems"
@@ -88,9 +89,9 @@ func (l *SessionLease) stale() bool {
 // something.
 func (l *SessionLease) local() bool {
 	if l.Machine != "" {
-		return l.Machine == hostKey()
+		return l.Machine == hostkey.Current()
 	}
-	host, err := hostname()
+	host, err := hostkey.Hostname()
 	return err == nil && host != "" && l.Host == host
 }
 
@@ -105,7 +106,7 @@ func (l *SessionLease) sameProcess() bool {
 	if l.Proc != "" {
 		return l.Proc == processId
 	}
-	host, err := hostname()
+	host, err := hostkey.Hostname()
 	if err != nil {
 		return false
 	}
@@ -357,7 +358,7 @@ func (h *HeldSessionLease) Release() {
 func (h *HeldSessionLease) write() error {
 	// The hostname is read on every write, so a renamed machine shows its new
 	// name within a heartbeat.
-	lease := SessionLease{Host: currentHostname(), Machine: hostKey(), Pid: h.pid, Proc: processId, Token: h.token, AcquiredAt: h.acquired, HeartbeatAt: time.Now()}
+	lease := SessionLease{Host: currentHostname(), Machine: hostkey.Current(), Pid: h.pid, Proc: processId, Token: h.token, AcquiredAt: h.acquired, HeartbeatAt: time.Now()}
 	data, err := json.Marshal(lease)
 	if err != nil {
 		return fmt.Errorf("marshal lease: %w", err)

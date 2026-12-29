@@ -27,6 +27,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/parallelworks/foundation/problem"
 	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/hostkey"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/statedirs"
 	"github.com/parallelworks/piko/problems"
@@ -78,7 +79,7 @@ type daemonHandoff struct {
 // peerSocketPath is where a daemon handing its sessions over takes the
 // requests its successor forwards for them.
 func peerSocketPath(pid int) (string, error) {
-	return peerSocketPathFor(hostKey(), pid)
+	return peerSocketPathFor(hostkey.Current(), pid)
 }
 
 func peerSocketPathFor(key string, pid int) (string, error) {
@@ -97,7 +98,7 @@ func peerSocketPathFor(key string, pid int) (string, error) {
 // hostname an older build handing over named its socket by.
 func peerSockets() []string {
 	var out []string
-	for _, key := range slices.Compact([]string{hostKey(), currentHostname()}) {
+	for _, key := range slices.Compact([]string{hostkey.Current(), currentHostname()}) {
 		out = append(out, peerSocketsFor(key)...)
 	}
 	return out

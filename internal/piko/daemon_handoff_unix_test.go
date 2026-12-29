@@ -28,6 +28,7 @@ import (
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/claudecode"
+	"github.com/parallelworks/piko/internal/hostkey"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
@@ -64,7 +65,7 @@ func serveUnix(t *testing.T, path string, handler http.Handler) *http.Server {
 // holdLease records another live process on this machine as running id.
 func holdLease(t *testing.T, id string, pid int) {
 	t.Helper()
-	holdLeaseAs(t, id, SessionLease{Host: currentHostname(), Machine: hostKey(), Pid: pid})
+	holdLeaseAs(t, id, SessionLease{Host: currentHostname(), Machine: hostkey.Current(), Pid: pid})
 }
 
 // holdLeaseAs records lease's holder as running id, freshly.

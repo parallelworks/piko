@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/hostkey"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/stretchr/testify/require"
 )
@@ -180,7 +181,7 @@ func TestHandoffAbandonedTaskDoesNotDelayAnUpgradeUntilTTL(t *testing.T) {
 }
 
 func TestHandoffSweepRetiresUncommittedWaitAfterLeaseTakeover(t *testing.T) {
-	for _, machine := range []string{hostKey(), "another-host"} {
+	for _, machine := range []string{hostkey.Current(), "another-host"} {
 		t.Run(machine, func(t *testing.T) {
 			s, id := uncommittedTaskHandoff(t)
 			writeLeaseFile(t, id, SessionLease{Machine: machine, Pid: os.Getpid(), Token: "new-holder", HeartbeatAt: time.Now().Add(-2 * leaseStaleAfter)})
@@ -261,7 +262,7 @@ func TestHandoffRejectsLateTaskWaits(t *testing.T) {
 				require.True(t, s.beginHandoff())
 			}
 			id := NewSessionId()
-			writeLeaseFile(t, id, SessionLease{Machine: hostKey(), Pid: os.Getpid(), Token: "sender", HeartbeatAt: time.Now()})
+			writeLeaseFile(t, id, SessionLease{Machine: hostkey.Current(), Pid: os.Getpid(), Token: "sender", HeartbeatAt: time.Now()})
 			body := `{"mode":"read-only","taskHandoff":"late","taskWaits":[{"task":"task-1"}]}`
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/sessions/"+id+"/handoff", strings.NewReader(body))
 			req.Header.Set(daemonForwardedHeader, "1")

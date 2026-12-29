@@ -20,6 +20,7 @@ import (
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/host"
 	"github.com/parallelworks/piko/internal/atomicfile"
+	"github.com/parallelworks/piko/internal/hostkey"
 	"github.com/parallelworks/piko/internal/process"
 	"github.com/parallelworks/piko/procgroup"
 	"github.com/spf13/cobra"
@@ -52,7 +53,7 @@ type savedCommand struct {
 	SandboxHint string    `json:"sandboxHint,omitempty"`
 	Remote      bool      `json:"remote,omitempty"`
 	Started     time.Time `json:"started"`
-	// Machine is the hostKey of the machine it runs on, as sessions can share a store across machines.
+	// Machine is the hostkey.Current of the machine it runs on, as sessions can share a store across machines.
 	Machine string `json:"machine"`
 	Pid     int    `json:"pid"`
 }
@@ -321,7 +322,7 @@ func savedCommandStatus(folder string) (state savedCommandState, exitCode int, e
 func killSavedCommand(folder string) error {
 	// Read now, as a command only just starting had no pid when it was listed.
 	record, err := readCommandFile[savedCommand](folder, commandRecordFile)
-	if err != nil || record.Machine != hostKey() {
+	if err != nil || record.Machine != hostkey.Current() {
 		return err
 	}
 	if state, _, err := savedCommandStatus(folder); err != nil || state != savedCommandRunning {

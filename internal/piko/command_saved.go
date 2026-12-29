@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/parallelworks/piko/internal/hostkey"
 	"github.com/parallelworks/piko/internal/statedirs"
 	"github.com/rs/zerolog"
 )
@@ -95,7 +96,7 @@ func (r *shellTaskRegistry) startSaved(ctx context.Context, t *shellTask, worksp
 	r.mu.Unlock()
 	folder := filepath.Join(root, t.id)
 	exited, err := startCommandRunner(ctx, folder, savedCommand{
-		ID: t.id, Command: t.command, Description: t.description, SandboxHint: t.sandboxHint, Remote: t.remote, Started: t.started, Machine: hostKey(),
+		ID: t.id, Command: t.command, Description: t.description, SandboxHint: t.sandboxHint, Remote: t.remote, Started: t.started, Machine: hostkey.Current(),
 	}, cmd)
 	if errors.Is(err, errCommandNotStarted) {
 		zerolog.Ctx(ctx).Warn().Err(err).Msg("Running a background command under the daemon, which it won't outlive")
@@ -172,7 +173,7 @@ type foundCommand struct {
 func (c foundCommand) settled() bool { return commandSettled(c.folder) }
 
 // here reports that c ran on this machine, whose locks and pids say how it stands.
-func (c foundCommand) here() bool { return c.record.Machine == hostKey() }
+func (c foundCommand) here() bool { return c.record.Machine == hostkey.Current() }
 
 func (c foundCommand) running() bool {
 	state, _, err := savedCommandStatus(c.folder)
