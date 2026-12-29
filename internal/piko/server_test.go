@@ -271,14 +271,13 @@ func TestServerRenameForkDelete(t *testing.T) {
 	}
 }
 
-// A fork that fails partway, here at a plan it can't read, leaves nothing in the session list.
+// A fork that fails partway, here at a plan it can't read, leaves nothing in the session list and no files.
 func TestAForkThatFailsIsNotListed(t *testing.T) {
 	_, srv := newTestServer(t)
 	id := "20240101-000000-cccd"
+	seedSession(t, id, "origin")
+	seedSession(t, SubagentSessionId(id, "task-1"), "look around")
 	if err := SaveSession(&Session{Id: id, Model: "m", Workspace: "/w", PlanPath: t.TempDir(), CreatedAt: time.Now(), UpdatedAt: time.Now()}); err != nil {
-		t.Fatal(err)
-	}
-	if err := AppendMessageAs(id, parallelworks.ChatMessage{Role: "user", Content: "origin"}, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -291,6 +290,19 @@ func TestAForkThatFailsIsNotListed(t *testing.T) {
 	}
 	if !slices.Equal(listed, []string{id}) {
 		t.Errorf("the list holds %q, want only the session that was forked, %s", listed, id)
+	}
+	dir, err := SessionDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		if name := file.Name(); name != sessionIndexFile && !strings.HasPrefix(name, id) {
+			t.Errorf("the fork left %s", name)
+		}
 	}
 }
 

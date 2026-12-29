@@ -601,7 +601,7 @@ func TestAntigravityHomeIsProtected(t *testing.T) {
 				t.Errorf("protectedPathReason(%s) = %q, want %q", path, got, userSettingsReason)
 			}
 		}
-		if got := namesProtectedConfig("printf '{}' > "+filepath.Join(home, "config", "hooks.json"), ws, ws, nil); got != userSettingsReason {
+		if got := namesProtectedConfig("printf '{}' > '"+filepath.Join(home, "config", "hooks.json")+"'", ws, ws, nil); got != userSettingsReason {
 			t.Errorf("a shell write into the Antigravity folder %s = %q, want %q", home, got, userSettingsReason)
 		}
 	}

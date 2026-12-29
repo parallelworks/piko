@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -20,7 +21,7 @@ func workspaceWithATerminalHook(t *testing.T) (ws string, recorded func() string
 		t.Skip("command hooks need bash")
 	}
 	file := filepath.Join(t.TempDir(), "terminal")
-	ws = workspaceWithBashHooks(t, map[string][]string{"UserPromptSubmit": {`printf %s "$TERM_PROGRAM" > ` + file}})
+	ws = workspaceWithBashHooks(t, map[string][]string{"UserPromptSubmit": {`printf %s "$TERM_PROGRAM" > '` + file + `'`}})
 	return ws, func() string {
 		t.Helper()
 		terminal, err := os.ReadFile(file)
@@ -59,7 +60,10 @@ func TestHooksRunWithTheTerminalOfAClientThatWaitedForTheSession(t *testing.T) {
 		if err := AppendMessageAs(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, ""); err != nil {
 			t.Fatal(err)
 		}
+		t.Setenv("TERM_PROGRAM", "Apple_Terminal")
 		load := make(chan struct{})
+		finishLoad := sync.OnceFunc(func() { close(load) })
+		t.Cleanup(finishLoad)
 		rig.server.newClient = func() (*parallelworks.Client, error) {
 			<-load
 			return rig.sdk, nil
@@ -78,7 +82,7 @@ func TestHooksRunWithTheTerminalOfAClientThatWaitedForTheSession(t *testing.T) {
 		if rig.server.get(id) != nil || !rig.server.isCreating(id) {
 			t.Fatal("the session isn't loading, so neither client waits for the other")
 		}
-		close(load)
+		finishLoad()
 		for range 2 {
 			if err := <-opened; err != nil {
 				t.Fatal(err)
