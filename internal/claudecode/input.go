@@ -11,13 +11,13 @@ import (
 	"time"
 )
 
-// UserMessage is a person's message PW hands a running Claude Code; Claude Code echoes its UUID when the model receives it.
+// UserMessage is a user turn PW hands Claude Code; Claude Code echoes its UUID when the model receives it.
 type UserMessage struct {
 	UUID    string
 	Content any
 }
 
-// userFrame encodes a message for Claude Code's stdin. Claude Code adds the files and folders an @path in it names, without piko's rules for reading them, unless client_composed says to send the text as written. Only text with an @ takes it, since it also leaves out Claude Code's note on the word ultrathink.
+// userFrame encodes a message for Claude Code's stdin. Claude Code adds the files and folders an @path in it names, without piko's rules for reading them, unless client_composed says to send the text as written. Only text with an @ takes it, since it also leaves out what Claude Code adds of its own: a sentence on the word ultrathink and the token count.
 func userFrame(sessionID string, message UserMessage, fromPerson bool) ([]byte, error) {
 	frame := map[string]any{"type": "user", "session_id": sessionID, "parent_tool_use_id": nil, "message": map[string]any{"role": "user", "content": message.Content}}
 	if message.UUID != "" {
@@ -57,7 +57,7 @@ func newLiveInput(sessionID string, initial []byte) (*liveInput, io.Reader) {
 	return in, io.MultiReader(bytes.NewReader(initial), reader)
 }
 
-// Send returns once Claude Code has read the messages, so the request after the boundary carries them.
+// Send hands over messages a person wrote and returns once Claude Code has read them, so the request after the boundary carries them. Claude Code adds files to one it answers in a prompt of its own, and piko ends the run before that. They are marked all the same, so that it doesn't rest on timing or on Claude Code's version.
 func (in *liveInput) Send(ctx context.Context, messages []UserMessage) error {
 	in.mu.Lock()
 	if in.closed {

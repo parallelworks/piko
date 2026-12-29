@@ -218,8 +218,10 @@ func Main(ctx context.Context) {
 	streamed := make(chan json.RawMessage, 16)
 	if flag("--input-format") == "stream-json" {
 		var input struct {
-			Type    string `json:"type"`
-			Message struct {
+			Type           string          `json:"type"`
+			ClientComposed bool            `json:"client_composed"`
+			Origin         json.RawMessage `json:"origin"`
+			Message        struct {
 				Content json.RawMessage `json:"content"`
 			} `json:"message"`
 		}
@@ -238,7 +240,7 @@ func Main(ctx context.Context) {
 			if err != nil {
 				os.Exit(16)
 			}
-			_ = json.NewEncoder(f).Encode(map[string]any{"input": input.Message.Content, "resume": flag("--resume")})
+			_ = json.NewEncoder(f).Encode(map[string]any{"input": input.Message.Content, "resume": flag("--resume"), "clientComposed": input.ClientComposed, "origin": input.Origin})
 			_ = f.Close()
 		}
 	}

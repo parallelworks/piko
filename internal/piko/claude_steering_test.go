@@ -19,8 +19,10 @@ import (
 )
 
 type claudeLoggedExchange struct {
-	Input  json.RawMessage `json:"input"`
-	Resume string          `json:"resume"`
+	Input          json.RawMessage   `json:"input"`
+	Resume         string            `json:"resume"`
+	ClientComposed bool              `json:"clientComposed"`
+	Origin         map[string]string `json:"origin"`
 }
 
 func readClaudeExchangeLog(t *testing.T, path string) []claudeLoggedExchange {

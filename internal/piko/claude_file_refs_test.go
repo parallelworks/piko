@@ -18,6 +18,24 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// The message a run starts with can hold text nobody typed, such as a skill's, so it isn't marked as a person's.
+func TestClaudeRunSendsItsFirstMessageAsWritten(t *testing.T) {
+	a, _ := claudeCompletionAgent(t)
+	exchanges := filepath.Join(t.TempDir(), "exchanges.jsonl")
+	t.Setenv("PW_CLAUDE_EXCHANGE_LOG", exchanges)
+	for _, prompt := range []string{"see @notes.txt", "see the notes"} {
+		_, err := a.RunTurn(t.Context(), prompt)
+		require.NoError(t, err)
+	}
+	logged := readClaudeExchangeLog(t, exchanges)
+	require.Len(t, logged, 2)
+	require.True(t, logged[0].ClientComposed)
+	require.False(t, logged[1].ClientComposed)
+	for _, exchange := range logged {
+		require.Empty(t, exchange.Origin)
+	}
+}
+
 func TestNativeClaudeAgentSendsATypedFileOnce(t *testing.T) {
 	const typedFile, pastedFile, outsideFile = "typed-file-contents", "pasted-file-contents", "outside-file-contents"
 	var mu sync.Mutex
