@@ -857,6 +857,10 @@ func (a *Agent) pastedPrompt(text string) (typed string, pastes []serverapi.Past
 // savePasteOnce is SaveTextAttachment, naming the paste that already holds text when the session has one: a message can be rewound any number of times.
 func (a *Agent) savePasteOnce(text string) (tui.TextAttachment, error) {
 	text = serverapi.NormalizeNewlines(text)
+	// A paste saved while tools were on can be too large to send once they are off.
+	if err := a.checkPasteSize(int64(len(text))); err != nil {
+		return tui.TextAttachment{}, err
+	}
 	dir, err := appdirs.CachePath("code-pastes", a.pasteSession())
 	if err != nil {
 		return tui.TextAttachment{}, err

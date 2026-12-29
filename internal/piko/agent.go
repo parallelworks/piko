@@ -6654,7 +6654,8 @@ func (a *Agent) rewindForOrigin(ctx context.Context, request serverapi.RewindReq
 			case remote && result.Prompt == skillInvocationMessageText(sent) && messagePasteRecords(sent)[0].Offset == pasteNotInText:
 				// The web can't tell which paste a bare label names.
 				result.Prompt = a.pastedInto(result.Typed, result.Pastes)
-			case opensCommand(result.Prompt) && !opensCommand(result.Typed):
+			case opensCommand(result.Prompt) && !opensCommand(result.Typed) && !strings.HasPrefix(strings.TrimSpace(result.Prompt), "/*"):
+				// Only the web gets here. It sends code that opens with a block comment as a message, where a terminal answers that /* is no command.
 				result.Prompt = asMessage + result.Prompt
 			}
 		}

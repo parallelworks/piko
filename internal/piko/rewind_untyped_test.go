@@ -106,6 +106,8 @@ func (turn *pastedTurn) rewound(t *testing.T, window string) (string, []serverap
 	}
 }
 
+var rewindWindows = []string{"terminal", "older terminal", "web", "web with references"}
+
 // undo goes back to how the session was before its latest rewind.
 func (turn *pastedTurn) undo(t *testing.T) {
 	t.Helper()
@@ -116,7 +118,7 @@ func (turn *pastedTurn) undo(t *testing.T) {
 // inEachWindow has check rewind to the latest prompt from each window in turn, in one session.
 func (turn *pastedTurn) inEachWindow(t *testing.T, check func(t *testing.T, window string, references, web bool)) {
 	t.Helper()
-	for _, window := range []string{"terminal", "older terminal", "web", "web with references"} {
+	for _, window := range rewindWindows {
 		for _, mode := range []permissions.Mode{permissions.ModeBypass, permissions.ModeAcceptEdits} {
 			if !t.Run(window+"/"+mode.String(), func(t *testing.T) {
 				turn.ls.agent.SetPermissionMode(t.Context(), mode)
@@ -267,6 +269,24 @@ func TestRewoundPasteOpensNoCommandWithoutReferences(t *testing.T) {
 			require.Equal(t, turn.typed, text)
 		})
 	}
+	// No client reads a command in these, unless one is named for its opening *, and the web starts none that runs shell.
+	for _, content := range []string{"/* Copyright */\nint x;", "/**\n * docs\n */", "/*\uFEFFclear", "/*\x01clear", "/* !`touch pasted-ran` */"} {
+		t.Run(content, func(t *testing.T) {
+			turn := sendPasted(t, "PASTE", content)
+			text, refs := turn.rewound(t, "web")
+			require.Equal(t, content, text)
+			turn.enter(t, text, refs, true)
+			require.Equal(t, content, turn.latest(t))
+			turn.undo(t)
+			skills, _, _ := turn.ls.agent.skillStateSnapshot()
+			turn.ls.agent.replaceSkillState(skills, map[string]skilldef.Command{"*": {Name: "*", Body: "Read $ARGUMENTS", Source: skilldef.SourceUser}}, nil, turn.ls.agent.workspace)
+			text, refs = turn.rewound(t, "web")
+			turn.enter(t, text, refs, true)
+			turn.undo(t)
+			text, _ = turn.rewound(t, "older terminal")
+			require.Equal(t, turn.typed, text)
+		})
+	}
 	t.Run("a placeholder in the terminal's input alone", func(t *testing.T) {
 		turn := sendPasted(t, "/review high PASTE", "x !\x01`touch pasted-ran`")
 		text, refs := turn.rewound(t, "older terminal")
@@ -285,7 +305,7 @@ func TestRewindTellsTypedTextFromAHooksText(t *testing.T) {
 				for range turn.ls.agent.runTurnStreaming(t.Context(), typed, nil, nil) {
 				}
 				turn.ls.agent.WaitForTurn()
-				for _, window := range []string{"terminal", "older terminal", "web", "web with references"} {
+				for _, window := range rewindWindows {
 					text, refs := turn.rewound(t, window)
 					require.Equal(t, typed, text)
 					require.Empty(t, refs)
@@ -302,9 +322,12 @@ func TestRewindTellsTypedTextFromAHooksText(t *testing.T) {
 		require.Equal(t, references, len(refs) == 1)
 	})
 	turn = sendPasted(t, "list the files", "unused", withPromptHook(t, "s/list the files/show the files/"))
-	text, refs := turn.rewound(t, "terminal")
-	require.Equal(t, "show the files", text, "text that opens no command comes back as the model got it")
-	require.Empty(t, refs)
+	for _, window := range rewindWindows {
+		text, refs := turn.rewound(t, window)
+		require.Equal(t, "show the files", text, "text that opens no command comes back as the model got it")
+		require.Empty(t, refs)
+		turn.undo(t)
+	}
 }
 
 func TestRewoundHookTextThatCannotBeSavedComesBackAsText(t *testing.T) {
@@ -318,9 +341,24 @@ func TestRewoundHookTextThatCannotBeSavedComesBackAsText(t *testing.T) {
 	})
 }
 
+func TestRewoundHookTextTooLargeToSendAgainComesBackAsText(t *testing.T) {
+	turn := sendPasted(t, "PASTE", openings["clear"]+strings.Repeat("\nline", 6000), withPromptHook(t, "s/SECRET-VALUE/REDACTED/"))
+	want := turn.latest(t)
+	_, refs := turn.rewound(t, "terminal")
+	require.Len(t, refs, 1)
+	turn.undo(t)
+
+	setContextWindow(turn.ls.agent, 10_000)
+	turn.ls.agent.setToolsDisabled(true)
+	text, refs := turn.rewound(t, "terminal")
+	require.Equal(t, asMessage+want, text)
+	turn.enter(t, text, refs, false)
+	require.Equal(t, asMessage+want, turn.latest(t))
+}
+
 // The message sent after a rewind can be rewound in its turn, and undoing a rewind brings back the message it went back before.
 func TestRewoundHookTextCanBeRewoundAgain(t *testing.T) {
-	for _, window := range []string{"terminal", "older terminal"} {
+	for _, window := range rewindWindows {
 		turn := sendPasted(t, "PASTE", openings["skill"], withPromptHook(t, "s/SECRET-VALUE/REDACTED/"))
 		shown := userTexts(turn.ls.agent.ConversationHistory())
 		text, refs := turn.rewound(t, window)
@@ -330,7 +368,7 @@ func TestRewoundHookTextCanBeRewoundAgain(t *testing.T) {
 			again, againRefs := turn.rewound(t, window)
 			require.Equal(t, text, again)
 			require.Equal(t, refs, againRefs)
-			turn.enter(t, again, againRefs, false)
+			turn.enter(t, again, againRefs, strings.HasPrefix(window, "web"))
 		}
 	}
 }
