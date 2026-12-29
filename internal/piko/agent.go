@@ -6638,7 +6638,7 @@ func (a *Agent) rewindForOrigin(ctx context.Context, request serverapi.RewindReq
 					result.Typed, result.Pastes = a.pastedPrompt(result.Prompt, cp.TypedRefs)
 				}
 				result.Prompt = asMessage + result.Prompt
-			case untyped && references && cp.TypedRefs != nil && a.attachesMore(cmp.Or(result.Typed, result.Prompt), cp.TypedRefs):
+			case untyped && references && cp.TypedRefs != nil && a.attachesMore(result.Prompt, cp.TypedRefs):
 				// The text can hold a large paste's label, and then stays as it is if it can't be saved.
 				if typed, pastes := a.pastedPrompt(result.Prompt, cp.TypedRefs); typed != "" {
 					result.Typed, result.Pastes = typed, pastes

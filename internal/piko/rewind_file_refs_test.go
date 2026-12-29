@@ -1,6 +1,7 @@
 package piko
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -116,6 +117,7 @@ func TestRewoundHookTextWhoseFilesChangedSince(t *testing.T) {
 		files               []string
 		hook                string
 		since               func(*testing.T, *pastedTurn)
+		window              string
 		want                string
 		attached            []string
 		images              int
@@ -141,6 +143,8 @@ func TestRewoundHookTextWhoseFilesChangedSince(t *testing.T) {
 		{name: "typed file outside the workspace", prompt: "PASTE and @../outside.txt", paste: "SECRET-VALUE @pasted.txt", files: []string{"../outside.txt", "pasted.txt"}, want: "LABEL @../outside.txt"},
 		{name: "pasted file outside the workspace", prompt: "PASTE", paste: "SECRET-VALUE @../outside.txt", files: []string{"../outside.txt"}, want: "REDACTED @../outside.txt"},
 		{name: "name behind a character the terminal drops", prompt: "PASTE", paste: "SECRET-VALUE \x01@pasted.txt", files: []string{"pasted.txt"}, want: "LABEL"},
+		{name: "name behind a character only the terminal drops", prompt: "PASTE", paste: "SECRET-VALUE\f@pasted.txt", files: []string{"pasted.txt"}, window: "web with references", want: "LABEL"},
+		{name: "command that still exists", prompt: "/lead PASTE and @typed.txt", paste: "SECRET-VALUE", files: []string{"typed.txt"}, hook: "s/ and @typed.txt//", want: "/lead LABEL and @typed.txt"},
 		{name: "text that opens a command", prompt: "PASTE and @typed.txt", paste: "/clear SECRET-VALUE", files: []string{"typed.txt"}, want: "LABEL @typed.txt", attached: []string{"typed.txt"}},
 		{name: "image only in the paste", prompt: "PASTE and @shot.png", paste: "SECRET-VALUE '~/my shot.png'", files: []string{"~/my shot.png", "shot.png"}, want: "LABEL @shot.png", images: 1},
 	} {
@@ -153,8 +157,9 @@ func TestRewoundHookTextWhoseFilesChangedSince(t *testing.T) {
 			if tc.since != nil {
 				tc.since(t, turn)
 			}
-			text, refs := turn.rewound(t, "terminal")
-			turn.enter(t, text, refs, false)
+			window := cmp.Or(tc.window, "terminal")
+			text, refs := turn.rewound(t, window)
+			turn.enter(t, text, refs, window != "terminal")
 			files, images := turn.attached(t)
 			want := tc.want
 			if len(refs) > 0 {
@@ -254,13 +259,13 @@ func TestRewindReadsNoMoreFilesThanItNeeds(t *testing.T) {
 	for i := range 60 {
 		name := fmt.Sprintf("log-%d.txt", i)
 		require.NoError(t, os.WriteFile(filepath.Join(turn.ws, name), make([]byte, 1<<20), 0o600))
-		fmt.Fprintf(&text, "@%s @@ -1 +1 @@ ", name)
+		fmt.Fprintf(&text, "@%s ", name)
 	}
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 	require.True(t, turn.ls.agent.attachesMore(text.String(), nil))
 	runtime.ReadMemStats(&after)
-	require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(20<<20), "it read files past the first that attaches")
+	require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(5<<20), "it read files past the first that attaches")
 }
 
 // window is a terminal on the session, run as its program runs it.

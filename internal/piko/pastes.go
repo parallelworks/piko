@@ -858,6 +858,7 @@ func (a *Agent) pastedPrompt(text string, refs []string) (typed string, pastes [
 // attachesMore reports whether sending text would attach a file besides those typed names, which a terminal does itself for an image its input holds.
 func (a *Agent) attachesMore(text string, typed []string) bool {
 	input := terminalInput(text)
+	// The web keeps what a terminal's input drops, and a form feed there sets a name apart.
 	refs := append(fileRefs(text), fileRefs(input)...)
 	for _, token := range tui.PromptTokens(input) {
 		refs = append(refs, droppedImagePaths(token)...)
