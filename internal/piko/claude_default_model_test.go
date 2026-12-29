@@ -108,6 +108,8 @@ func TestASubagentOnClaudeCodesDefaultNamesItsModelFromTheSessionsCatalog(t *tes
 	installClaudeTestBinary(t)
 	discoveries := filepath.Join(t.TempDir(), "discoveries")
 	t.Setenv("PW_CLAUDE_MODELS_COUNT", discoveries)
+	// A known window keeps the session's window lookup, which runs in the background, out of the discovery count.
+	require.NoError(t, claudecode.RecordContextWindow("", "opus", 200_000))
 	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Backend: backendClaudeCode}, false, false)
 	require.NoError(t, err)
 	before, err := os.ReadFile(discoveries)
