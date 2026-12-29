@@ -66,7 +66,7 @@ type pasteRecord struct {
 const (
 	// pasteNotInText is a paste that went elsewhere, as to a skill's subagent.
 	pasteNotInText = -1
-	// pasteRewritten is a paste in a prompt a hook changed. No answer carries its text, which the hook may have taken out.
+	// pasteRewritten is a paste in a prompt a hook changed. No rewind's answer carries its text, which the hook may have taken out.
 	pasteRewritten = -2
 )
 
@@ -828,6 +828,12 @@ func (a *Agent) savedPaste(v serverapi.PasteView) (serverapi.PasteView, bool) {
 	saved, err := a.SaveTextAttachment(v.Text)
 	v.Id = saved.Id
 	return v, err == nil
+}
+
+// opensCommand reports whether a window takes text for a slash command, its own or a skill's, rather than a message.
+func opensCommand(text string) bool {
+	name, _, ok := serverapi.SplitSlashInvocation(text)
+	return ok && plausibleSlashName(name)
 }
 
 // shellCommandsOf is the shell commands sending typed would run: a window's own after a !, or those of the skill or custom command it names.

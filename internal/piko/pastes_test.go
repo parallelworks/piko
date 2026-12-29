@@ -602,16 +602,12 @@ func TestPasteAfterAPieceOfItsLabelReachesTheModel(t *testing.T) {
 	content := numberedPaste(50)
 	for _, tc := range []struct {
 		name, body, want string
-		forkedOnly       bool
 	}{
 		{name: "indexed arguments", body: "Fix $0 $1 $2.", want: "Fix [Pasted text #1.\n\nARGUMENTS: " + content},
 		{name: "cut output, named in the text", body: "Start: !`echo '$ARGUMENTS' | cut -c1-20`\n\nReview $ARGUMENTS.", want: "Start: [Pasted text #1 +50 \n\nReview " + content},
-		{name: "cut output only", body: "Start: !`echo '$ARGUMENTS' | cut -c1-20`", want: "Start: [Pasted text #1 +50 \n\nARGUMENTS: " + content, forkedOnly: true},
+		{name: "cut output only", body: "Start: !`echo '$ARGUMENTS' | cut -c1-20`", want: "Start: [Pasted text #1 +50 \n\nARGUMENTS: " + content},
 	} {
 		for _, kind := range []string{"skill", "command", "forked skill"} {
-			if tc.forkedOnly && kind != "forked skill" {
-				continue
-			}
 			t.Run(tc.name+"/"+kind, func(t *testing.T) {
 				prompt := ""
 				if kind == "forked skill" {

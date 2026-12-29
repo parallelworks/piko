@@ -6638,7 +6638,7 @@ func (a *Agent) rewindForOrigin(ctx context.Context, request serverapi.RewindReq
 			result.Typed, result.Pastes = a.retypedPrompt(sent)
 			switch {
 			case result.Typed == "":
-			case !remote && !slices.Equal(a.shellCommandsOf(result.Typed), a.shellCommandsOf(result.Prompt)):
+			case !remote && (opensCommand(result.Prompt) && !opensCommand(result.Typed) || !slices.Equal(a.shellCommandsOf(result.Typed), a.shellCommandsOf(result.Prompt))):
 				// Sent again as text, the pastes would run something; a window that takes no references may still hold them.
 				result.Prompt = result.Typed
 			case remote && result.Prompt == skillInvocationMessageText(sent) && messagePasteRecords(sent)[0].Offset == pasteNotInText:

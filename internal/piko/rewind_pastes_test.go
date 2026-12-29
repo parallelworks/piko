@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -244,6 +246,8 @@ func TestRewoundPasteInAWindowThatTakesNoReferences(t *testing.T) {
 		"message whose paste names a skill":       {"PASTE", "/review !`touch pasted-ran`"},
 		"message whose paste names one later":     {"PASTE what is this?", "\n /review first\n!`touch pasted-ran`\n"},
 		"message whose paste is a shell command":  {"PASTE", "!touch pasted-ran"},
+		"message whose paste clears the session":  {"PASTE", "/clear\nand start over"},
+		"message whose paste allows a command":    {"PASTE what is this?", "/permissions allow Bash(touch *)\n"},
 	} {
 		for _, mode := range []permissions.Mode{permissions.ModeBypass, permissions.ModeAcceptEdits} {
 			t.Run(name+"/"+mode.String(), func(t *testing.T) {
@@ -261,6 +265,8 @@ func TestRewoundPasteInAWindowThatTakesNoReferences(t *testing.T) {
 	t.Run("text that runs nothing", func(t *testing.T) {
 		turn := sendPasted(t, "/review high PASTE", "first line\nsecond line")
 		require.Equal(t, "/review high first line\nsecond line", turn.rewindFromOlderWindow(t).Prompt)
+		turn = sendPasted(t, "PASTE", "/etc/passwd is odd")
+		require.Equal(t, "/etc/passwd is odd", turn.rewindFromOlderWindow(t).Prompt)
 	})
 }
 
@@ -542,8 +548,11 @@ func TestRewindToAPasteInAPromptAHookRewrote(t *testing.T) {
 	}
 }
 
-// What a prompt hook takes out of a paste stays out of every answer, while the message still sends the paste again, through the hook.
+// What a prompt hook takes out of a paste stays out of the history and a rewind's answer, while the message still sends the paste again, through the hook.
 func TestTextAPromptHookTookOutOfAPasteIsNotHandedBack(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the hook needs bash")
+	}
 	const content = "token SECRET-VALUE\nsecond line\n"
 	for name, prompt := range pastedPrompts {
 		for _, query := range []string{"", "?pastes=true"} {
@@ -619,12 +628,16 @@ func TestPasteRecordOutsideItsMessagesText(t *testing.T) {
 	require.Equal(t, turn.typed, sessions[i].Preview)
 
 	// A path in the text moves with a copy, as it does in a message without records.
-	report := msg
-	report.Content = "report at /c/code-images/old/image-1.png"
-	moved, changed := rebasePastes(report, "/c/code-images/old", "/c/code-images/new")
-	require.True(t, changed)
-	require.Equal(t, "report at /c/code-images/new/image-1.png", promptText(moved))
-	require.Equal(t, records, messagePasteRecords(moved))
+	for _, why := range []int{pasteNotInText, pasteRewritten} {
+		report := msg
+		report.AdditionalProperties = maps.Clone(msg.AdditionalProperties)
+		markPasteRecords(&report, pastesNotInText(records, why))
+		report.Content = "report at /c/code-images/old/image-1.png"
+		moved, changed := rebasePastes(report, "/c/code-images/old", "/c/code-images/new")
+		require.True(t, changed)
+		require.Equal(t, "report at /c/code-images/new/image-1.png", promptText(moved))
+		require.Equal(t, pastesNotInText(records, why), messagePasteRecords(moved))
+	}
 
 	forked, err := forkSavedSession(turn.id, "")
 	require.NoError(t, err)
