@@ -57,11 +57,12 @@ func (c *claudeModelCache) forAccount(account string) *claudeModelCache {
 
 // loadConfig lists the models a session can switch to, which leaves out Claude Code's default; the cache keeps it for its effort levels.
 func (c *claudeModelCache) loadConfig(ctx context.Context, refresh bool, cfg claudecode.Config) ([]parallelworks.ModelEntry, error) {
-	models, _, err := c.load(ctx, refresh, cfg)
+	models, _, err := c.load(ctx, refresh, false, cfg)
 	return slices.DeleteFunc(models, func(model parallelworks.ModelEntry) bool { return model.ID == claudeCodeDefaultModel }), err
 }
 
-func (c *claudeModelCache) load(ctx context.Context, refresh bool, cfg claudecode.Config) ([]parallelworks.ModelEntry, string, error) {
+// load reads the catalog, or joins the fetch already reading it. waited says that this request has waited out another's fetch, so any running now began after this request.
+func (c *claudeModelCache) load(ctx context.Context, refresh, waited bool, cfg claudecode.Config) ([]parallelworks.ModelEntry, string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, "", err
 	}
@@ -81,7 +82,11 @@ func (c *claudeModelCache) load(ctx context.Context, refresh bool, cfg claudecod
 				return nil, "", err
 			}
 			if errors.Is(fetch.err, context.Canceled) || errors.Is(fetch.err, context.DeadlineExceeded) {
-				return c.load(ctx, refresh, cfg)
+				return c.load(ctx, refresh, true, cfg)
+			}
+			// The account may have signed in after the joined fetch began and before this request.
+			if !waited && errors.Is(fetch.err, claudecode.ErrNotSubscribed) {
+				return c.load(ctx, refresh, true, cfg)
 			}
 			return slices.Clone(fetch.models), fetch.recommended, fetch.err
 		}
@@ -113,13 +118,18 @@ func (c *claudeModelCache) load(ctx context.Context, refresh bool, cfg claudecod
 	return slices.Clone(fetch.models), fetch.recommended, err
 }
 
+// claudeRecommendedModelTimeout bounds how long a session's start or a turn waits to name Claude Code's default, which it can run on unnamed.
+const claudeRecommendedModelTimeout = 25 * time.Second
+
 // recommendedFor is the model Claude Code recommends for account, from the catalog kept for it; empty when Claude Code can't say, as while the account is signed out.
 func (c *claudeModelCache) recommendedFor(ctx context.Context, client *parallelworks.Client, account string) string {
 	cfg, err := claudeAccountConfig(client, account)
 	if err != nil {
 		return ""
 	}
-	_, recommended, err := c.forAccount(account).load(ctx, false, cfg)
+	ctx, cancel := context.WithTimeout(ctx, claudeRecommendedModelTimeout)
+	defer cancel()
+	_, recommended, err := c.forAccount(account).load(ctx, false, false, cfg)
 	if err != nil {
 		return ""
 	}
