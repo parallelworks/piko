@@ -16,6 +16,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/parallelworks/foundation/problem"
 	"github.com/parallelworks/piko/appdirs"
@@ -840,10 +842,30 @@ func (a *Agent) savedPaste(v serverapi.PasteView) (serverapi.PasteView, bool) {
 	return v, err == nil
 }
 
-// opensCommand reports whether a window takes text for a slash command, its own or a skill's, rather than a message.
+// asMessage opens a prompt handed back as text that a window would otherwise take for a command. Windows trim the text, so a space would not do.
+const asMessage = "Message: "
+
+// pastedPrompt is text saved as a paste, for a prompt nobody typed that a window would take for a command. The labels of images in it follow its own, since a window sends only the images its text names. It is empty when the text can't be saved.
+func (a *Agent) pastedPrompt(text string) (typed string, pastes []serverapi.PasteView) {
+	saved, err := a.SaveTextAttachment(text)
+	if err != nil {
+		return "", nil
+	}
+	typed = strings.Join(append([]string{saved.Placeholder}, serverapi.ImagePlaceholderPattern.FindAllString(text, -1)...), " ")
+	return typed, []serverapi.PasteView{{Placeholder: saved.Placeholder, Id: saved.Id, Lines: saved.Lines, Bytes: saved.Bytes}}
+}
+
+// opensCommand reports whether a window takes text for a shell command or a slash command, its own or a skill's, rather than a message.
 func opensCommand(text string) bool {
+	// A window's input drops these, which can leave a command.
+	text = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && !unicode.IsSpace(r) || r == utf8.RuneError || r == '\uFEFF' {
+			return -1
+		}
+		return r
+	}, text)
 	name, _, ok := serverapi.SplitSlashInvocation(text)
-	return ok && plausibleSlashName(name)
+	return ok && plausibleSlashName(name) || strings.HasPrefix(strings.TrimSpace(text), "!")
 }
 
 // shellCommandsOf is the shell commands sending typed would run: a window's own after a !, or those of the skill or custom command it names.
