@@ -325,6 +325,36 @@ func TestNamingClaudeCodesDefaultGivesUpOnAStalledModelList(t *testing.T) {
 	})
 }
 
+func TestATurnsNamingOfClaudeCodesDefaultCountsItsSignInCheckInTheLimit(t *testing.T) {
+	a, _ := claudeCompletionAgent(t)
+	a.SetModel(claudeCodeDefaultModel)
+	t.Setenv("PW_CLAUDE_COMPLETION_ERROR", "failed")
+	cfg, err := claudeAccountConfig(a.currentClient(), "work")
+	require.NoError(t, err)
+	// The account is last seen signed in, so naming goes on after its check stalls.
+	require.Error(t, claudecode.Complete(t.Context(), cfg, "helper request", func(claudecode.Event) error { return nil }))
+	synctest.Test(t, func(t *testing.T) {
+		stallClaudeSignInChecks(a)
+		a.claudeModels.forAccount("work").fetch = &claudeModelFetch{done: make(chan struct{})}
+		started := time.Now()
+		a.nameClaudeCodeDefault(claudecode.WaitOnceForSignIn(t.Context()))
+		require.Equal(t, claudeRecommendedModelTimeout, time.Since(started))
+		require.Equal(t, claudeCodeDefaultModel, a.Model())
+	})
+}
+
+// A session starts outside any turn, so naming its model waits no longer for a stalled sign-in check than listing the models does.
+func TestNamingANewSessionsModelNeedsNoSignInCheckOfItsOwn(t *testing.T) {
+	a, _ := claudeCompletionAgent(t)
+	synctest.Test(t, func(t *testing.T) {
+		begun, _ := stallClaudeSignInChecks(a)
+		cache := a.claudeModels.forAccount("work")
+		cache.recommended, cache.expires = "claude-code/opus", time.Now().Add(time.Minute)
+		require.Equal(t, "claude-code/opus", a.claudeModels.recommendedFor(t.Context(), a.currentClient(), "work"))
+		require.Zero(t, begun.Load())
+	})
+}
+
 func TestClaudeModelCacheConcurrentLoads(t *testing.T) {
 	setTestHome(t)
 	installClaudeTestBinary(t)

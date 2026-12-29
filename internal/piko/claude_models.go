@@ -189,7 +189,15 @@ func (a *Agent) nameClaudeCodeDefault(ctx context.Context) {
 	if a.Model() != claudeCodeDefaultModel {
 		return
 	}
-	if model := a.claudeModels.recommendedFor(ctx, a.currentClient(), a.ClaudeAccount()); model != "" {
+	ctx, cancel := context.WithTimeout(ctx, claudeRecommendedModelTimeout)
+	defer cancel()
+	client, account := a.currentClient(), a.ClaudeAccount()
+	// Another request's model list doesn't say that its sign-in check stalled, so the turn waits on the check itself.
+	cfg, err := claudeAccountConfig(client, account)
+	if err != nil || claudecode.CheckSubscription(ctx, cfg) != nil {
+		return
+	}
+	if model := a.claudeModels.recommendedFor(ctx, client, account); model != "" {
 		a.SetModel(model)
 	}
 }

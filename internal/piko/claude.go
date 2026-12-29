@@ -513,6 +513,7 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 		a.discardUnpreparedPrompt(prompt)
 		return "", err
 	}
+	ctx = claudecode.WaitOnceForSignIn(ctx)
 	a.syncClaudeAccount()
 	a.nameClaudeCodeDefault(ctx)
 	ctx, work := a.withTurnWork(ctx)

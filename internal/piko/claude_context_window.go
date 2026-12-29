@@ -11,14 +11,8 @@ import (
 	"github.com/parallelworks/piko/serverapi"
 )
 
-// claudeContextLookupTimeout leaves out the sign-in check ahead of the query, which claudeSignInWait bounds: cut as short, a slow check couldn't say that the account is signed out.
+// claudeContextLookupTimeout leaves out the sign-in check ahead of the query, which has its own limit: cut short, it couldn't say that the account is signed out.
 var claudeContextLookupTimeout = 10 * time.Second
-
-// claudeSignInWait is how long a lookup waits for the sign-in check, which goes on without it for the turn to join. Keep it just under subscriptionStatusTimeout in internal/claudecode, when a check gives up: past that, a turn waits for a second check after a stalled one, and well under it, a turn whose check is slow runs without the window.
-const claudeSignInWait = 14 * time.Second
-
-// errClaudeSignInUnanswered ends a lookup whose sign-in check hasn't said whether the account is signed in.
-var errClaudeSignInUnanswered = errors.New("Claude Code has not answered the sign-in check")
 
 // setClaudeContextWindow applies the window Claude Code reported for account's model.
 func (a *Agent) setClaudeContextWindow(account, model string, window int64) {
@@ -80,74 +74,50 @@ func (a *Agent) seedClaudeContextWindow() {
 	}
 }
 
-// claudeContextLookups tracks the agent's window lookups, which run one at a time.
-type claudeContextLookups struct {
-	running    chan struct{} // closed when the running lookup ends, so a turn can wait for it
-	started    int
-	refused    claudeContextLookup // the last that found its account without a Claude subscription
-	unanswered claudeContextLookup // the last that ended before the sign-in check answered
-}
-
-// claudeContextLookup names a lookup by its account and its place among those started.
-type claudeContextLookup struct {
-	account string
-	number  int
-}
-
-// resolveClaudeContextWindow asks Claude Code for a window it never reported, once per model, so the status and the first turn's compaction use it. A lookup that ends because the account isn't signed in with a subscription, the sign-in check doesn't answer or its caller is gone says nothing of the model, so the next request asks again.
+// resolveClaudeContextWindow asks Claude Code for a window it never reported, once per model, so the status and the first turn's compaction use it. Each request waits on the sign-in check itself before it takes the one try or waits on the lookup that did, so an account that isn't signed in with a subscription or a check that isn't answered leaves the try to the next.
 func (a *Agent) resolveClaudeContextWindow(ctx context.Context) {
-	a.modelMetadataMu.Lock()
-	earlier := a.claudeContextLookup.started
-	a.modelMetadataMu.Unlock()
-	var account, model string
-	waited := 0 // the first lookup this request waited on
+	var account, model, confirmed string
 	for {
 		a.seedClaudeContextWindow()
-		account = a.ClaudeAccount()
 		a.modelMetadataMu.Lock()
-		model = a.Model()
-		pending := a.claudeContextLookup.running
-		// Requests that waited together share the one lookup started after them; an earlier one may have checked the account before it signed in.
-		refused := a.claudeContextLookup.refused.account == account && a.claudeContextLookup.refused.number > earlier
-		// Another lookup would wait as long again for a stalled check, so this request goes on without the window.
-		unanswered := waited > 0 && a.claudeContextLookup.unanswered.account == account && a.claudeContextLookup.unanswered.number >= waited
-		if !serverapi.IsClaudeModel(model) || a.apiContextWindow > 0 || refused || unanswered || pending == nil && a.contextRefreshModel == model && a.contextRefreshTried {
+		account, model = a.ClaudeAccount(), a.Model()
+		pending := a.claudeContextLookup
+		if !serverapi.IsClaudeModel(model) || a.apiContextWindow > 0 || pending == nil && a.contextRefreshModel == model && a.contextRefreshTried {
 			a.modelMetadataMu.Unlock()
 			return
 		}
-		if pending == nil {
+		if pending == nil && confirmed == account {
 			break
 		}
-		if waited == 0 {
-			waited = a.claudeContextLookup.started
-		}
 		a.modelMetadataMu.Unlock()
+		if confirmed != account {
+			cfg, err := claudeAccountConfig(a.currentClient(), account)
+			if err != nil || claudecode.ConfirmSubscription(ctx, cfg) != nil {
+				return
+			}
+			confirmed = account
+			continue
+		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-pending:
+			// Another request may have failed since, which has the account checked again.
+			confirmed = ""
 		}
 	}
 	done := make(chan struct{})
-	a.claudeContextLookup.running, a.contextRefreshModel, a.contextRefreshTried = done, model, true
-	a.claudeContextLookup.started++
+	a.claudeContextLookup, a.contextRefreshModel, a.contextRefreshTried = done, model, true
 	a.modelMetadataMu.Unlock()
 	var window int64
 	var err error
 	defer func() {
-		refused, unanswered := errors.Is(err, claudecode.ErrNotSubscribed), errors.Is(err, errClaudeSignInUnanswered)
 		a.modelMetadataMu.Lock()
-		if refused {
-			a.claudeContextLookup.refused = claudeContextLookup{account, a.claudeContextLookup.started}
-		}
-		if unanswered {
-			a.claudeContextLookup.unanswered = claudeContextLookup{account, a.claudeContextLookup.started}
-		}
-		// The platform's catalog tracks its own tries here once the session leaves the model.
-		if (refused || unanswered || err != nil && ctx.Err() != nil) && a.contextRefreshModel == model {
+		// A caller that is gone, or an account signed out since the check, says nothing of the model. The platform's catalog tracks its own tries here once the session leaves the model.
+		if (err != nil && ctx.Err() != nil || errors.Is(err, claudecode.ErrNotSubscribed)) && a.contextRefreshModel == model {
 			a.contextRefreshTried = false
 		}
-		a.claudeContextLookup.running = nil
+		a.claudeContextLookup = nil
 		a.modelMetadataMu.Unlock()
 		close(done)
 	}()
@@ -162,19 +132,6 @@ func (a *Agent) lookUpClaudeContextWindow(ctx context.Context, account, model st
 		return 0, err
 	}
 	cfg.Model = strings.TrimPrefix(model, serverapi.ClaudeModelPrefix)
-	check, stop := context.WithTimeout(ctx, claudeSignInWait)
-	defer stop()
-	err = claudecode.CheckSubscription(check, cfg)
-	if err == nil {
-		// A check that gave up passes an account last seen signed in, though only once: this waits for another then, and costs nothing after a real pass.
-		err = claudecode.CheckSubscription(check, cfg)
-	}
-	if err != nil {
-		if ctx.Err() == nil && (check.Err() != nil || errors.Is(err, claudecode.ErrTimedOut)) {
-			return 0, errClaudeSignInUnanswered
-		}
-		return 0, err
-	}
 	ctx, cancel := context.WithTimeout(ctx, claudeContextLookupTimeout)
 	defer cancel()
 	window, err := claudecode.ContextWindow(ctx, cfg)
