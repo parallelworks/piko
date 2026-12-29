@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/parallelworks/piko/internal/backend"
 	"github.com/parallelworks/piko/internal/cliaccount"
 )
 
@@ -44,6 +45,8 @@ type entry[R any] struct {
 	fetchedAt time.Time
 	checkedAt time.Time
 	fetching  chan struct{}
+	// answered is the read that gave the last answer, by the channel fetching held while it ran.
+	answered chan struct{}
 }
 
 type Cache[R any] struct {
@@ -89,19 +92,22 @@ func (c *Cache[R]) Usage(ctx context.Context, name string, force bool) Row[R] {
 func (c *Cache[R]) read(ctx context.Context, names []string, waitFor func(*entry[R]) bool, force bool) []Row[R] {
 	c.mu.Lock()
 	entries := make([]*entry[R], len(names))
+	joined := make([]chan struct{}, len(names))
 	var pending []chan struct{}
 	for i, name := range names {
 		e := c.entries[name]
 		// An error is no answer to keep showing once asked again, as after a sign-in.
 		if e == nil || force && c.source.Err(e.read) != nil && e.fetching == nil {
-			e = &entry[R]{read: c.source.Pending(name)}
-			c.entries[name] = e
+			e = c.add(name)
 		}
 		var reset time.Time
 		e.read, reset = c.source.PassReset(e.read, c.now())
 		wait := waitFor(e)
 		// Once a check has followed the reset, the CLI's answer stands; asking again would loop on a stale reset time.
 		stale := force || e.checkedAt.Before(reset) || !c.fresh(e, wait)
+		if wait {
+			joined[i] = e.fetching
+		}
 		if stale && e.fetching == nil {
 			c.start(name, e)
 		}
@@ -111,12 +117,8 @@ func (c *Cache[R]) read(ctx context.Context, names []string, waitFor func(*entry
 		entries[i] = e
 	}
 	c.mu.Unlock()
-	for _, done := range pending {
-		select {
-		case <-done:
-		case <-ctx.Done():
-		}
-	}
+	await(ctx, pending)
+	await(ctx, c.readAgain(ctx, names, entries, joined))
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	out := make([]Row[R], len(entries))
@@ -125,6 +127,46 @@ func (c *Cache[R]) read(ctx context.Context, names []string, waitFor func(*entry
 		out[i] = Row[R]{Read: e.read, FetchedAt: e.fetchedAt, Refreshing: e.fetching != nil}
 	}
 	return out
+}
+
+func await(ctx context.Context, reads []chan struct{}) {
+	for _, done := range reads {
+		select {
+		case <-done:
+		case <-ctx.Done():
+		}
+	}
+}
+
+// readAgain answers the accounts whose joined read found them signed out from a read begun after the request, as they may have signed in between the two. Requests that joined together share it, and other failures stand, since a sign-in doesn't explain them.
+func (c *Cache[R]) readAgain(ctx context.Context, names []string, entries []*entry[R], joined []chan struct{}) []chan struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var pending []chan struct{}
+	for i, name := range names {
+		e, read := entries[i], joined[i]
+		if ctx.Err() != nil || read == nil || e.answered != read || !backend.IsSignInRequired(c.source.Err(e.read)) {
+			continue
+		}
+		// Forget or a refresh may have replaced the entry since, so any read of the new one began after this request.
+		if e = c.entries[name]; e == nil {
+			e = c.add(name)
+		}
+		entries[i] = e
+		if e.fetching == nil && (e.answered == nil || e.answered == read) {
+			c.start(name, e)
+		}
+		if e.fetching != nil {
+			pending = append(pending, e.fetching)
+		}
+	}
+	return pending
+}
+
+func (c *Cache[R]) add(name string) *entry[R] {
+	e := &entry[R]{read: c.source.Pending(name)}
+	c.entries[name] = e
+	return e
 }
 
 // fresh keeps an error only for cached reads: the panel polls while a row refreshes, so retrying one on every read never settles.
@@ -158,7 +200,7 @@ func (c *Cache[R]) start(name string, e *entry[R]) {
 		}
 		e.checkedAt = now
 		done := e.fetching
-		e.fetching = nil
+		e.answered, e.fetching = done, nil
 		c.mu.Unlock()
 		close(done)
 	}()
