@@ -2,6 +2,7 @@ package piko
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -72,16 +73,31 @@ func (a *Agent) seedClaudeContextWindow() {
 	}
 }
 
-// resolveClaudeContextWindow asks Claude Code for a window it never reported, once per model, so the status and the first turn's compaction use it.
+// claudeContextLookups tracks the agent's window lookups, which run one at a time.
+type claudeContextLookups struct {
+	running   chan struct{} // closed when the running lookup ends, so a turn can wait for it
+	started   int
+	signedOut struct { // the last lookup that found its account signed out, by its place among those started
+		account string
+		lookup  int
+	}
+}
+
+// resolveClaudeContextWindow asks Claude Code for a window it never reported, once per model, so the status and the first turn's compaction use it. A lookup that ends because the account is signed out or its caller is gone says nothing of the model, so the next request asks again.
 func (a *Agent) resolveClaudeContextWindow(ctx context.Context) {
+	a.modelMetadataMu.Lock()
+	earlier := a.claudeContextLookup.started
+	a.modelMetadataMu.Unlock()
 	var account, model string
 	for {
 		a.seedClaudeContextWindow()
 		account = a.ClaudeAccount()
 		a.modelMetadataMu.Lock()
 		model = a.Model()
-		pending := a.claudeContextLookup
-		if !serverapi.IsClaudeModel(model) || a.apiContextWindow > 0 || pending == nil && a.contextRefreshModel == model && a.contextRefreshTried {
+		pending := a.claudeContextLookup.running
+		// Requests that waited together share the one lookup started after them; an earlier one may have checked the account before it signed in.
+		signedOut := a.claudeContextLookup.signedOut.account == account && a.claudeContextLookup.signedOut.lookup > earlier
+		if !serverapi.IsClaudeModel(model) || a.apiContextWindow > 0 || signedOut || pending == nil && a.contextRefreshModel == model && a.contextRefreshTried {
 			a.modelMetadataMu.Unlock()
 			return
 		}
@@ -96,25 +112,39 @@ func (a *Agent) resolveClaudeContextWindow(ctx context.Context) {
 		}
 	}
 	done := make(chan struct{})
-	a.claudeContextLookup, a.contextRefreshModel, a.contextRefreshTried = done, model, true
+	a.claudeContextLookup.running, a.contextRefreshModel, a.contextRefreshTried = done, model, true
+	a.claudeContextLookup.started++
 	a.modelMetadataMu.Unlock()
-	defer func() {
-		a.modelMetadataMu.Lock()
-		a.claudeContextLookup = nil
-		a.modelMetadataMu.Unlock()
-		close(done)
-	}()
+	window, err := a.lookUpClaudeContextWindow(ctx, account, model)
+	if err == nil {
+		a.setClaudeContextWindow(account, model, window)
+	}
+	signedOut := errors.Is(err, claudecode.ErrSignInRequired)
+	a.modelMetadataMu.Lock()
+	if signedOut {
+		a.claudeContextLookup.signedOut.account, a.claudeContextLookup.signedOut.lookup = account, a.claudeContextLookup.started
+	}
+	// The platform's catalog tracks its own tries here once the session leaves the model.
+	if (signedOut || err != nil && ctx.Err() != nil) && a.contextRefreshModel == model {
+		a.contextRefreshTried = false
+	}
+	a.claudeContextLookup.running = nil
+	a.modelMetadataMu.Unlock()
+	close(done)
+}
+
+func (a *Agent) lookUpClaudeContextWindow(ctx context.Context, account, model string) (int64, error) {
 	cfg, err := claudeAccountConfig(a.currentClient(), account)
 	if err != nil {
-		return
+		return 0, err
 	}
 	cfg.Model = strings.TrimPrefix(model, serverapi.ClaudeModelPrefix)
 	ctx, cancel := context.WithTimeout(ctx, claudeContextLookupTimeout)
 	defer cancel()
 	window, err := claudecode.ContextWindow(ctx, cfg)
 	if err != nil {
-		return
+		return 0, err
 	}
 	_ = claudecode.RecordContextWindow(account, cfg.Model, window)
-	a.setClaudeContextWindow(account, model, window)
+	return window, nil
 }
