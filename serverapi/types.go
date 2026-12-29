@@ -395,6 +395,9 @@ type HistoryItem struct {
 	DurationMs int64 `json:"durationMs,omitempty"`
 	// Scheduled is set on a user item a scheduled task sent rather than a person.
 	Scheduled *ScheduledRun `json:"scheduled,omitempty"`
+	// Untyped is set on a user item whose text opens a command that no record says the user typed, such as one a prompt
+	// hook wrote. A window that offered it to send again would run it.
+	Untyped bool `json:"untyped,omitempty"`
 	// MessageId is set on a prompt or a steered note, as its user_message or user_note carried it.
 	MessageId string `json:"messageId,omitempty"`
 	// ReplyId is the reply the item is drawn in, as the live frames that drew it named it.

@@ -59,7 +59,12 @@ type TranscriptMessage = ChatMessage & {
   historyIndex?: number
   // What it was sent as, which its row keeps once the machine names the message.
   rowId?: string
+  // Opens a command the machine has no record of anyone typing.
+  untyped?: boolean
 }
+
+/** `untyped` comes from a platform that passes it on. */
+type MarkedItem = PwCodeHistoryItem & { untyped?: boolean }
 
 export interface TranscriptState {
   messages: TranscriptMessage[]
@@ -781,6 +786,7 @@ function reduceHistory(
               options.imageUrl
             ),
             historyIndex: index,
+            ...((item as MarkedItem).untyped ? { untyped: true } : {}),
           },
           replyId
         )

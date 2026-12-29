@@ -529,7 +529,9 @@ func appendHistory(hist []InputEntry, e InputEntry) []InputEntry {
 }
 
 // seedFromConversation appends a resumed conversation's typed user prompts, their pastes
-// tagged with session, skipping recorded command/shell blocks. A prompt already in hist
+// tagged with session, skipping recorded command/shell blocks and commands nobody typed, which
+// the input would run. A shell command the user typed is in hist, never among the prompts, so a !
+// tells one apart even where an older daemon marks nothing. A prompt already in hist
 // takes the resumed session's pastes rather than showing twice, unless it names more: the
 // session's history leaves out a paste that came from another one.
 func seedFromConversation(hist []InputEntry, items []HistoryItem, session string) []InputEntry {
@@ -538,7 +540,7 @@ func seedFromConversation(hist []InputEntry, items []HistoryItem, session string
 		at[h.Text] = i
 	}
 	for _, it := range items {
-		if it.Kind != "user" || it.Scheduled != nil || isRecordedBlock(it.Text) {
+		if it.Kind != "user" || it.Scheduled != nil || it.Untyped || isShellPrefix(it.Text) || isRecordedBlock(it.Text) {
 			continue
 		}
 		pastes := savedPasteRefs(it.Pastes, session)

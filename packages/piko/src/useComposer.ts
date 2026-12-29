@@ -3,7 +3,13 @@ import { DateTime } from 'luxon'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { type OnBranched, useBranch } from './useBranch'
 import type { Schemas } from './apiClient'
-import { type SlashAction, shellCommand, slashAction } from './command'
+import {
+  recordedCommand,
+  type SlashAction,
+  shellCommand,
+  slashAction,
+  untypedCommand,
+} from './command'
 import type { PwCodeApi } from './createPwCodeApi'
 import { machineUnreachable } from './machine'
 import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
@@ -41,17 +47,16 @@ export interface PwCodeComposerHistory {
   skip?: ((text: string) => boolean) | undefined
 }
 
-// The built-ins history records in place of a message; a skill's /name hangs its answer too, but was sent as one.
-const RECORDED_COMMAND = /^\/(?:compact|goal|plan)(?:\s|$)/
-
 /** What the reader typed into a conversation, oldest first: not the recorded
- *  commands and `!` runs, nor what the main session told a subagent. */
+ *  commands and `!` runs, nor what the main session told a subagent, nor a
+ *  command nobody typed. */
 export function typedPrompts(messages: readonly ChatMessage[]): string[] {
   return messages.flatMap(m =>
     m.role === 'user' &&
     m.content &&
     !m.pseudo &&
-    !(m.commandAnswer && RECORDED_COMMAND.test(m.content)) &&
+    !recordedCommand(m) &&
+    !untypedCommand(m) &&
     !m.author
       ? [m.content]
       : []

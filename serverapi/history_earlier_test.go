@@ -67,6 +67,13 @@ func TestTheEndOfHistoryCarriesWhatCameBeforeIt(t *testing.T) {
 	assert.Equal(t, todoArgs("latest"), Earlier(withNoList, 16).TodoArgs, "a tail call with no list leaves the earlier one pinned")
 }
 
+func TestTheEarlierPromptsLeaveOutTextNobodyTyped(t *testing.T) {
+	history := []HistoryItem{{Kind: "user", Text: "/review it"}, {Kind: "user", Text: "/review what a hook wrote", Untyped: true}, {Kind: "assistant", Text: "a"}}
+	earlier := Earlier(history, 3)
+	assert.Equal(t, []string{"/review it"}, earlier.Prompts)
+	assert.Equal(t, "/review what a hook wrote", earlier.Prompt, "its turn is still pinned under it")
+}
+
 // The composer keeps a hundred prompts and a hundred thousand characters of them, so no more is sent.
 func TestTheEarlierPromptsAreCappedAsTheComposerKeepsThem(t *testing.T) {
 	var history []HistoryItem

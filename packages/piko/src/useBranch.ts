@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Schemas } from './apiClient'
-import { invocationName } from './command'
+import { invocationName, untypedCommand } from './command'
 import type { PwCodeApi } from './createPwCodeApi'
 import { usePwCodeTranslations } from './messages'
 import type { PwCodeConversation } from './useConversation'
@@ -82,7 +82,8 @@ export function useBranch({
         draft?: PwCodeTakenBack
       }
     >()
-    for (const { id, role, historyIndex, content, pastes } of messages) {
+    for (const message of messages) {
+      const { id, role, historyIndex, content, pastes } = message
       if (
         historyIndex === undefined ||
         (role !== 'user' && role !== 'assistant')
@@ -100,7 +101,13 @@ export function useBranch({
         role === 'user'
           ? {
               body,
-              draft: { text: content ?? '', pastes: pastes ?? undefined },
+              draft: {
+                // The word keeps the composer from running it.
+                text: untypedCommand(message)
+                  ? `Message: ${content}`
+                  : (content ?? ''),
+                pastes: pastes ?? undefined,
+              },
             }
           : { body }
       )

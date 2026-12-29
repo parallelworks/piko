@@ -12,6 +12,7 @@ import {
   session,
 } from '../test/sessionHost'
 import { HELD_FOR_NEXT_VIEW_MS } from './sessionsApi'
+import type { PwCodeHistoryItem } from './types'
 import type { OnBranched } from './useBranch'
 
 const branchPath = '/api/code/machines/m1/sessions/s1/branch'
@@ -22,7 +23,7 @@ const answered = {
   text: 'They differ in one line.',
 }
 
-function branchable(prompt = asked) {
+function branchable(prompt: PwCodeHistoryItem = asked) {
   const host = hostApi()
   host.state.machine = machine({ branchMessages: true })
   host.state.detail = detail({
@@ -176,6 +177,33 @@ describe('branching from a message', () => {
       pastes: [paste],
     })
   })
+
+  it.each([
+    { text: '!touch ran', left: 'Message: !touch ran' },
+    { text: '/clear', left: 'Message: /clear' },
+    { text: '/review it', untyped: true, left: 'Message: /review it' },
+    { text: '/review it', left: '/review it' },
+    { text: '/notes.txt is odd', untyped: true, left: '/notes.txt is odd' },
+    {
+      kind: 'goal_view' as const,
+      toolName: '/goal fix the tests',
+      text: 'Goal set',
+      left: '/goal fix the tests',
+    },
+  ])(
+    'leaves $left for a prompt that reads $text',
+    async ({ left, ...prompt }) => {
+      const host = branchable({ kind: 'user', ...prompt })
+      const onBranched = vi.fn<OnBranched>()
+      const open = await opened(openSession(host, { onBranched }))
+      const { prompt: id } = await offered(open)
+
+      act(() => actionFor(open, id)?.onClick())
+
+      await waitFor(() => expect(onBranched).toHaveBeenCalledWith(copy))
+      expect(host.api.takeBranchDraft('s2')?.text).toBe(left)
+    }
+  )
 
   it("points the files the prompt attached at the copy's own", async () => {
     const attached = (session: string) => [

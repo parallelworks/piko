@@ -6707,6 +6707,12 @@ func (a *Agent) historyAfter(skip int) ([]serverapi.HistoryItem, int64) {
 	defer a.messagesMu.Unlock()
 	msgs := withSettledCalls(mergeDisplayHistory(a.conversationLocked(), a.displayHistory, skip), a.settledCalls)
 	items := messagesToHistory(msgs, a.decisions.snapshot())
+	if a.parentRoot != nil {
+		// A subagent takes every prompt as words and records none as a command, typed or not.
+		for i := range items {
+			items[i].Untyped = false
+		}
+	}
 	if p := a.announced; p != nil && !p.held {
 		items = append(items, p.item)
 	}
@@ -6807,7 +6813,7 @@ func messageHistory(msg parallelworks.ChatMessage, decisions map[string]serverap
 			return []serverapi.HistoryItem{item}
 		}
 		text, fromMain := splitMainMarker(text)
-		return []serverapi.HistoryItem{{Kind: "user", Text: text, FromMain: fromMain, Pastes: userMessagePastes(msg), Images: contentImagePreviews(msg.Content), Scheduled: messageScheduledRun(msg), MessageId: messageId(msg)}}
+		return []serverapi.HistoryItem{{Kind: "user", Text: text, FromMain: fromMain, Pastes: userMessagePastes(msg), Images: contentImagePreviews(msg.Content), Scheduled: messageScheduledRun(msg), Untyped: untypedPrompt(msg, text), MessageId: messageId(msg)}}
 	case "assistant":
 		var items []serverapi.HistoryItem
 		if msg.ReasoningContent != nil && strings.TrimSpace(*msg.ReasoningContent) != "" {
@@ -6836,6 +6842,11 @@ func messageHistory(msg parallelworks.ChatMessage, decisions map[string]serverap
 		return []serverapi.HistoryItem{item}
 	}
 	return nil
+}
+
+// untypedPrompt reports whether text, which history shows for msg, opens a command with no record that the user typed one, as when a prompt hook wrote it. A refused message is recorded as typed, and code that opens with a block comment is sent as words.
+func untypedPrompt(msg parallelworks.ChatMessage, text string) bool {
+	return messageDisplayKind(msg) == "" && skillInvocationMessageText(msg) == "" && opensCommand(text) && !strings.HasPrefix(strings.TrimSpace(text), "/*")
 }
 
 // stripFileRefContents collapses the @file bodies that resolveFileRefs inlines

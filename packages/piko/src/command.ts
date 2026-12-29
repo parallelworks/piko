@@ -1,3 +1,6 @@
+import type { ChatMessage } from '@parallelworks/ui/ai/headless'
+import { DAEMON_COMMANDS } from './daemonCommands'
+
 /** A command a session's palette lists. */
 export interface PwCodeSlashCommand {
   name: string
@@ -160,6 +163,32 @@ function argumentHint(c: PwCodeSlashCommand): string | undefined {
 export function shellCommand(text: string): string | null {
   const trimmed = text.trim()
   return trimmed.startsWith('!') ? trimmed.slice(1).trim() : null
+}
+
+// The built-ins history records in place of a message; a skill's /name hangs its answer too, but was sent as one.
+const RECORDED_COMMAND = /^\/(?:compact|goal|plan)(?:\s|$)/
+
+/** Whether a user message is the record of a built-in the reader ran. */
+export function recordedCommand({ content, commandAnswer }: ChatMessage) {
+  return !!commandAnswer && RECORDED_COMMAND.test(content ?? '')
+}
+
+/** Whether a user message opens a command that the reader never typed, as one
+ *  a prompt hook wrote can: a composer handed it back would run it. A session
+ *  takes no `!` or built-in as a message, so such text needs no mark. Only the
+ *  machine can tell a skill's name typed from one that was not, and marks the
+ *  latter `untyped`. */
+export function untypedCommand(
+  message: ChatMessage & { untyped?: boolean }
+): boolean {
+  const text = message.content ?? ''
+  const name = invocationName(text)
+  return (
+    !recordedCommand(message) &&
+    (shellCommand(text) !== null ||
+      (name !== undefined &&
+        (!!message.untyped || DAEMON_COMMANDS.includes(name))))
+  )
 }
 
 /** A proxy's 502 or 504 is not a problem, so it has no type: like the platform's no answer, it may have landed. */
