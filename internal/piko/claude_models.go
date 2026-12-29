@@ -83,6 +83,13 @@ func (c *claudeModelCache) load(ctx context.Context, refresh bool, cfg claudecod
 			if errors.Is(fetch.err, context.Canceled) || errors.Is(fetch.err, context.DeadlineExceeded) {
 				return c.load(ctx, refresh, cfg)
 			}
+			// The account may have signed in after the joined fetch began and before this request.
+			if errors.Is(fetch.err, claudecode.ErrSignInRequired) {
+				if err := claudecode.CheckSubscription(ctx, cfg); err != nil {
+					return nil, "", err
+				}
+				return c.load(ctx, refresh, cfg)
+			}
 			return slices.Clone(fetch.models), fetch.recommended, fetch.err
 		}
 	}

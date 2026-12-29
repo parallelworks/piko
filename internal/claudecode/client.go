@@ -487,14 +487,26 @@ func CheckSubscription(ctx context.Context, cfg Config) error {
 		cfg.Binary = "claude"
 	}
 	key := subscriptionCheckKey(cfg)
+	joined, err := shareSubscriptionCheck(ctx, cfg, key)
+	// The account may have signed in after the joined check began and before this request. That check has ended, so any running now began after this request.
+	if joined && errors.Is(err, ErrSignInRequired) {
+		_, err = shareSubscriptionCheck(ctx, cfg, key)
+	}
+	return err
+}
+
+// shareSubscriptionCheck joins the check running for key or starts one, and reports whether it joined.
+func shareSubscriptionCheck(ctx context.Context, cfg Config, key string) (bool, error) {
 	if recentlyPassed(key) {
-		return nil
+		return false, nil
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return false, err
 	}
+	joined := true
 	// A turn and its helper requests start together, so they share one check, which outlives a caller that gives up.
 	check := subscriptionChecks.flight.DoChan(key, func() (any, error) {
+		joined = false
 		if recentlyPassed(key) {
 			return nil, nil
 		}
@@ -507,9 +519,9 @@ func CheckSubscription(ctx context.Context, cfg Config) error {
 	})
 	select {
 	case result := <-check:
-		return result.Err
+		return joined, result.Err
 	case <-ctx.Done():
-		return ctx.Err()
+		return false, ctx.Err()
 	}
 }
 

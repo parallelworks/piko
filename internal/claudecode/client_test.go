@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/stretchr/testify/require"
 )
 
@@ -94,6 +95,17 @@ func TestClaudeSubprocess(t *testing.T) {
 		switch scenario {
 		case "slow-auth":
 			time.Sleep(time.Minute) //nolint:forbidigo // outlasts the status timeout, which the test shortens.
+		case "held-signed-out":
+			log := os.Getenv("PW_CLAUDE_TEST_AUTH_LOG")
+			if os.WriteFile(log+".held", nil, 0600) != nil {
+				os.Exit(3)
+			}
+			testwait.For(t, "the test to release the check", func() bool {
+				_, err := os.Stat(log + ".release")
+				return err == nil
+			})
+			fmt.Println(`{"loggedIn":false,"authMethod":"none"}`)
+			os.Exit(1)
 		case "signed-out", "signed-out-zero":
 			fmt.Println(`{"loggedIn":false,"authMethod":"none"}`)
 			if scenario == "signed-out" {
@@ -389,6 +401,47 @@ func TestConcurrentSubscriptionChecksShareOneStatusRun(t *testing.T) {
 	}
 	if n := checks(); n != 1 {
 		t.Fatalf("ran auth status %d times for concurrent checks, want 1", n)
+	}
+}
+
+// waitedContext records that something waits for it to end, which CheckSubscription does only once it has joined or started a check.
+type waitedContext struct {
+	context.Context
+	waited *atomic.Bool
+}
+
+func (c waitedContext) Done() <-chan struct{} {
+	c.waited.Store(true)
+	return c.Context.Done()
+}
+
+func TestASignedOutCheckBegunEarlierDoesNotAnswerALaterRequest(t *testing.T) {
+	for name, tt := range map[string]struct {
+		state string
+		want  error
+	}{
+		"signed in meanwhile": {state: "success"},
+		"still signed out":    {state: "signed-out", want: ErrSignInRequired},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, log, checks := countedAuthConfig(t, "success")
+			require.NoError(t, os.WriteFile(log+".state", []byte("held-signed-out"), 0600))
+			earlier, later := make(chan error, 1), make(chan error, 1)
+			go func() { earlier <- CheckSubscription(t.Context(), cfg) }()
+			testwait.For(t, "the first check to find the account signed out", func() bool {
+				_, err := os.Stat(log + ".held")
+				return err == nil
+			})
+			var joined atomic.Bool
+			go func() { later <- CheckSubscription(waitedContext{t.Context(), &joined}, cfg) }()
+			testwait.For(t, "the second request to join the first check", joined.Load)
+
+			require.NoError(t, os.WriteFile(log+".state", []byte(tt.state), 0600))
+			require.NoError(t, os.WriteFile(log+".release", nil, 0600))
+			require.ErrorIs(t, <-earlier, ErrSignInRequired)
+			require.ErrorIs(t, <-later, tt.want)
+			require.Equal(t, 2, checks(), "the second request asks Claude Code again exactly once")
+		})
 	}
 }
 

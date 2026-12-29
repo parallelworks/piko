@@ -170,6 +170,34 @@ func TestClaudeModelCacheRetriesAfterOwnerCancellation(t *testing.T) {
 	})
 }
 
+func TestClaudeModelCacheListsModelsAfterJoiningAFetchBegunWhileSignedOut(t *testing.T) {
+	setTestHome(t)
+	installClaudeTestBinary(t)
+	synctest.Test(t, func(t *testing.T) {
+		var cache claudeModelCache
+		release := make(chan struct{})
+		go func() {
+			_, err := cache.loadConfig(t.Context(), false, claudecode.Config{Policy: func(context.Context) error {
+				<-release
+				return claudecode.ErrSignInRequired
+			}})
+			if !errors.Is(err, claudecode.ErrSignInRequired) {
+				t.Errorf("fetch begun while signed out: error = %v, want sign-in required", err)
+			}
+		}()
+		synctest.Wait()
+		go func() {
+			models, err := cache.loadConfig(t.Context(), false, claudecode.Config{Policy: func(context.Context) error { return nil }})
+			if err != nil || len(models) != 2 {
+				t.Errorf("models once signed in = %+v, error = %v", models, err)
+			}
+		}()
+		synctest.Wait()
+		close(release)
+		synctest.Wait()
+	})
+}
+
 func TestClaudeModelCacheConcurrentLoads(t *testing.T) {
 	setTestHome(t)
 	installClaudeTestBinary(t)
