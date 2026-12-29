@@ -1943,15 +1943,18 @@ func TestStopHandsBackThePromptTheWindowShowedNoReplyTo(t *testing.T) {
 	}
 }
 
-// A daemon exiting under a turn that waits on a person says it stopped the turn; the user didn't.
+// A daemon exiting under a turn says it stopped the turn; the user didn't.
 func TestDaemonShutdownRecordsThatItStoppedTheTurn(t *testing.T) {
 	for name, tc := range map[string]struct {
 		call string
+		// started closes as a call the user allowed runs, for one the stop finds past its prompt.
+		started chan struct{}
 		// decided is what the call's streamed decisions say: a prompt cut short, or nothing for a question.
 		decided []string
 	}{
 		"question":          {call: `{"name":"AskUserQuestion","arguments":"{\"questions\":[{\"question\":\"Which database?\"}]}"}`},
 		"permission prompt": {call: `{"name":"Bash","arguments":"{\"command\":\"touch made-by-the-test\"}"}`, decided: []string{serverapi.DecisionAborted}},
+		"running call":      {call: `{"name":"mcp__db__migrate","arguments":"{}"}`, started: make(chan struct{}), decided: []string{serverapi.DecisionApproved}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var asked atomic.Bool
@@ -1965,11 +1968,29 @@ func TestDaemonShutdownRecordsThatItStoppedTheTurn(t *testing.T) {
 			rig := newClientTestRigWithModel(t, srv.URL)
 			id := rig.newSession(t)
 			ls := rig.server.get(id)
+			ls.agent.currentTools().AddTools([]ToolImpl{stubTool{name: "mcp__db__migrate", run: func(ctx context.Context) (string, error) {
+				close(tc.started)
+				<-ctx.Done()
+				return "", ctx.Err()
+			}}})
 
 			if _, err := newDaemonConn(rig.dial).sendMessage(t.Context(), id, serverapi.MessageRequest{Text: "set up the database"}); err != nil {
 				t.Fatal(err)
 			}
 			testwait.Within(t, 10*time.Second, "the call waits for an answer", func() bool { return len(ls.pendingApprovals()) == 1 })
+			if tc.started != nil {
+				if _, err := ls.answerApproval(ls.pendingApprovals()[0].Id, serverapi.ApprovalAnswer{Allowed: true}); err != nil {
+					t.Fatal(err)
+				}
+				testwait.Within(t, 10*time.Second, "the call to run", func() bool {
+					select {
+					case <-tc.started:
+						return true
+					default:
+						return false
+					}
+				})
+			}
 			rig.server.shutdownAll(reasonOther)
 
 			lines := sessionLines(t, id)
@@ -1989,7 +2010,7 @@ func TestDaemonShutdownRecordsThatItStoppedTheTurn(t *testing.T) {
 			if !slices.Equal(decided, tc.decided) {
 				t.Errorf("the call's streamed decisions are %q, want %q", decided, tc.decided)
 			}
-			if kept, ok := ls.agent.decisions.snapshot()["c1"]; ok {
+			if kept, ok := ls.agent.decisions.snapshot()["c1"]; ok && tc.started == nil {
 				t.Errorf("the session kept %+v as the call's decision, though nobody answered it", kept)
 			}
 		})

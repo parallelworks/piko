@@ -24,6 +24,7 @@ import (
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -1391,6 +1392,43 @@ func TestReapCleanSubagentWorktreesRemovesCleanWorktree(t *testing.T) {
 	root.reapCleanSubagentWorktrees(t.Context())
 	if _, err := os.Stat(wt.dir); !os.IsNotExist(err) {
 		t.Errorf("clean worktree was not reaped on close (stat err = %v)", err)
+	}
+}
+
+// A worktree kept past a restart still goes with the session once it holds no work, and one holding the subagent's own commit stays.
+func TestReapRemovesACleanWorktreeKeptPastARestart(t *testing.T) {
+	setTestHome(t)
+	repo := initTestRepo(t)
+	parentId := NewSessionId()
+	if err := SaveSession(&Session{Id: parentId, Workspace: repo}); err != nil {
+		t.Fatal(err)
+	}
+	worktrees := map[string]string{}
+	for _, taskId := range []string{"task-1", "task-2"} {
+		wt, err := addSubagentWorktree(t.Context(), repo, settings.WorktreeBaseHead)
+		if err != nil {
+			t.Fatal(err)
+		}
+		worktrees[taskId] = wt.dir
+		childId := SubagentSessionId(parentId, taskId)
+		if err := SaveSession(&Session{Id: childId, Description: taskId, Workspace: wt.workspace}); err != nil {
+			t.Fatal(err)
+		}
+		if err := AppendMessageAs(childId, parallelworks.ChatMessage{Role: "user", Content: "earlier work"}, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testhome.CommitEmpty(t, worktrees["task-2"], "the subagent's work")
+
+	a := NewAgent(AgentConfig{Workspace: repo, Mode: permissions.ModeBypass, SessionId: parentId})
+	a.rehydrateSubagents(t.Context())
+	a.reapCleanSubagentWorktrees(t.Context())
+
+	if _, err := os.Stat(worktrees["task-1"]); !os.IsNotExist(err) {
+		t.Errorf("the clean worktree outlived its session: %v", err)
+	}
+	if _, err := os.Stat(worktrees["task-2"]); err != nil {
+		t.Errorf("the worktree holding a commit was removed: %v", err)
 	}
 }
 
