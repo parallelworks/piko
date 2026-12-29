@@ -37,6 +37,18 @@ func answersAtOnce(t *testing.T, run func() string, release func()) string {
 	return ""
 }
 
+// toolAnswer is what tool answers, or the error it fails with.
+func toolAnswer(t *testing.T, tool ToolImpl, args map[string]any) string {
+	t.Helper()
+	raw, err := json.Marshal(args)
+	require.NoError(t, err)
+	out, err := tool.Execute(t.Context(), raw)
+	if err != nil {
+		return err.Error()
+	}
+	return out
+}
+
 // A read of a pipe or a terminal gives nothing until something writes to it, and stopping the turn doesn't end it.
 func TestFileToolsRefuseAPipeOrATerminal(t *testing.T) {
 	setTestHome(t)
@@ -60,14 +72,6 @@ func TestFileToolsRefuseAPipeOrATerminal(t *testing.T) {
 	a := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeBypass, Model: "m"})
 	notebooks := testAccess(a.engine, nil, "/")
 	notebooks.write.add("/", true)
-	answer := func(tool ToolImpl, args map[string]any) string {
-		raw, _ := json.Marshal(args)
-		out, err := tool.Execute(t.Context(), raw)
-		if err != nil {
-			return err.Error()
-		}
-		return out
-	}
 	for target, names := range map[string][]string{pipe: {"pipe.ipynb", "pipe-link"}, terminal.Name(): {terminal.Name(), "terminal-link"}} {
 		for _, name := range names {
 			for tool, run := range map[string]func() string{
@@ -77,10 +81,10 @@ func TestFileToolsRefuseAPipeOrATerminal(t *testing.T) {
 				},
 				"GrepSearch": func() string { return callTool(t, a, "GrepSearch", map[string]any{"path": name, "pattern": "a"}) },
 				"NotebookRead": func() string {
-					return answer(&NotebookReadTool{workspace: ws, access: notebooks}, map[string]any{"notebook_path": name})
+					return toolAnswer(t, &NotebookReadTool{workspace: ws, access: notebooks}, map[string]any{"notebook_path": name})
 				},
 				"NotebookEdit": func() string {
-					return answer(&NotebookEditTool{workspace: ws, access: notebooks}, map[string]any{"notebook_path": name, "cell_id": "a", "new_source": "b"})
+					return toolAnswer(t, &NotebookEditTool{workspace: ws, access: notebooks}, map[string]any{"notebook_path": name, "cell_id": "a", "new_source": "b"})
 				},
 			} {
 				t.Run(tool+" "+filepath.Base(name), func(t *testing.T) {
@@ -94,8 +98,8 @@ func TestFileToolsRefuseAPipeOrATerminal(t *testing.T) {
 	require.NotZero(t, info.Mode()&os.ModeNamedPipe, "the pipe is left as it was")
 }
 
-// What isn't a regular file but answers a read at once is read as before.
-func TestReadFileOnDevicesSocketsAndFolders(t *testing.T) {
+// What isn't a regular file but answers a read at once is answered as before.
+func TestFileToolsOnDevicesSocketsAndFolders(t *testing.T) {
 	setTestHome(t)
 	ws := fspath.Canonicalize(t.TempDir())
 	// A socket's path has a short limit, which the test's own folder can pass.
@@ -120,6 +124,20 @@ func TestReadFileOnDevicesSocketsAndFolders(t *testing.T) {
 		require.NoError(t, os.Symlink(target, link))
 		for _, path := range []string{target, link} {
 			require.Contains(t, callTool(t, a, "ReadFile", map[string]any{"path": path}), want, path)
+		}
+	}
+
+	// The others read a file whole, so they take no device, which could go on without end.
+	notebooks := testAccess(a.engine, nil, "/")
+	notebooks.write.add("/", true)
+	for target, want := range map[string]string{
+		"/dev/null": "open /dev/null: not a regular file",
+		folder:      "read " + folder + ": is a directory",
+	} {
+		for _, path := range []string{target, filepath.Join(ws, filepath.Base(target)+"-link")} {
+			require.Contains(t, callTool(t, a, "EditFile", map[string]any{"path": path, "old_string": "a", "new_string": "b"}), want, path)
+			require.Contains(t, toolAnswer(t, &NotebookReadTool{workspace: ws, access: notebooks}, map[string]any{"notebook_path": path}), want, path)
+			require.Contains(t, toolAnswer(t, &NotebookEditTool{workspace: ws, access: notebooks}, map[string]any{"notebook_path": path, "cell_id": "a", "new_source": "b"}), want, path)
 		}
 	}
 }

@@ -6,16 +6,18 @@ import (
 	"bytes"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/creack/pty"
 	"golang.org/x/sys/unix"
 )
 
-func TestReadFileReadsWhatAnswersAtOnce(t *testing.T) {
+func TestReadFileReadsARegularFile(t *testing.T) {
 	dir := t.TempDir()
 	want := bytes.Repeat([]byte("contents\n"), 10_000)
 	path, link := filepath.Join(dir, "file"), filepath.Join(dir, "link")
@@ -30,8 +32,9 @@ func TestReadFileReadsWhatAnswersAtOnce(t *testing.T) {
 			t.Errorf("ReadFile(%s) = %d bytes, %v, want %d", name, len(got), err, len(want))
 		}
 	}
-	if got, err := ReadFile(os.DevNull); err != nil || len(got) != 0 {
-		t.Errorf("ReadFile(%s) = %q, %v", os.DevNull, got, err)
+	// It stands in for /dev/zero, which a ReadFile that took devices would read without end.
+	if got, err := ReadFile(os.DevNull); !errors.Is(err, ErrNotRegular) {
+		t.Errorf("ReadFile(%s) = %q, %v, want %v", os.DevNull, got, err, ErrNotRegular)
 	}
 	if _, err := ReadFile(dir); !errors.Is(err, syscall.EISDIR) {
 		t.Errorf("ReadFile of a folder: %v", err)
@@ -115,5 +118,33 @@ func TestOpenedFileReadsAsOneOpenedPlainly(t *testing.T) {
 	flags, err := unix.FcntlInt(f.Fd(), unix.F_GETFL, 0)
 	if err != nil || flags&unix.O_NONBLOCK != 0 {
 		t.Errorf("flags = %#x, %v, want O_NONBLOCK clear", flags, err)
+	}
+}
+
+// A process that leads its session, as the daemon does, takes a terminal it opens for the session's own, and is ended when that terminal closes.
+func TestOpenedTerminalIsNotTheSessionsOwn(t *testing.T) {
+	const child = "PIKO_TEST_OPEN_TERMINAL"
+	if name := os.Getenv(child); name != "" {
+		if _, err := Open(name); !errors.Is(err, ErrNotRegular) {
+			t.Errorf("err = %v, want %v", err, ErrNotRegular)
+		}
+		// This names the session's own terminal, and doesn't open without one.
+		if f, err := os.OpenFile("/dev/tty", os.O_RDWR, 0); err == nil {
+			f.Close()
+			t.Error("the terminal became the session's own")
+		}
+		return
+	}
+	keyboard, terminal, err := pty.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer keyboard.Close()
+	defer terminal.Close()
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestOpenedTerminalIsNotTheSessionsOwn$")
+	cmd.Env = append(os.Environ(), child+"="+terminal.Name())
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Errorf("%v\n%s", err, out)
 	}
 }

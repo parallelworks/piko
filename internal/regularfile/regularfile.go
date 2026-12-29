@@ -12,7 +12,7 @@ import (
 	"golang.org/x/term"
 )
 
-// ErrNotRegular is why Open refuses a pipe or a terminal.
+// ErrNotRegular is why Open refuses a pipe or a terminal, and ReadFile a device too.
 var ErrNotRegular = errors.New("not a regular file")
 
 // Open is os.Open but for a pipe or a terminal, whose read waits until something writes to it. A folder or a device such as /dev/null opens as ever.
@@ -48,9 +48,10 @@ const (
 	leasePoll = 10 * time.Millisecond
 )
 
-// OpenUnchecked opens with open, given flags that keep a pipe from holding it, for a caller that checks what it opened. It is a plain open otherwise: it waits while another program gives up its lease on the file, and leaves reads free to wait as they would.
+// OpenUnchecked opens with open, given flags that keep a pipe from holding it and a terminal from becoming the session's own, for a caller that checks what it opened. It is a plain open otherwise: it waits while another program gives up its lease on the file, and leaves reads free to wait as they would.
 func OpenUnchecked(open func(flag int) (*os.File, error)) (*os.File, error) {
-	const flag = os.O_RDONLY | syscall.O_NONBLOCK
+	// Without O_NOCTTY, a terminal becomes the session's own when the process leads one, as the daemon does, which then ends when the terminal closes.
+	const flag = os.O_RDONLY | syscall.O_NONBLOCK | syscall.O_NOCTTY
 	f, err := open(flag)
 	// O_NONBLOCK fails the open of a leased file at once. It is tried again with the flag, as a pipe may be put there meanwhile.
 	for end := time.Now().Add(leaseWait); errors.Is(err, syscall.EAGAIN) && time.Now().Before(end); {
@@ -78,13 +79,20 @@ func setBlocking[FD ~int | ~uintptr](f *os.File, setNonblock func(fd FD, nonbloc
 	return cmp.Or(err, setErr)
 }
 
-// ReadFile is os.ReadFile for what Open opens.
+// ReadFile is os.ReadFile for a regular file. A device is refused, as one such as /dev/zero goes on without end. A folder isn't, as the error of reading one says what it is.
 func ReadFile(path string) ([]byte, error) {
 	f, err := Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() && !info.IsDir() {
+		return nil, &fs.PathError{Op: "open", Path: path, Err: ErrNotRegular}
+	}
 	return io.ReadAll(f)
 }
 
