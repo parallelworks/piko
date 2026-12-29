@@ -63,7 +63,7 @@ var terminalEnvAllowed = func() map[string]bool {
 
 const maxTerminalEnvValue = 1024
 
-// TerminalVars are the variables naming the terminal this process runs in.
+// TerminalVars are the variables naming the terminal this process runs in: empty, never nil, when none do.
 func TerminalVars() map[string]string {
 	return sanitizeTerminalEnv(Present(terminalEnvNames))
 }
@@ -90,7 +90,7 @@ type Terminal struct {
 	env map[string]string
 }
 
-// Set keeps the previous context when a client reports none.
+// Set keeps the previous context when env is nil, from a client that reports none, and clears it when env is empty.
 func (t *Terminal) Set(env map[string]string) {
 	if env == nil {
 		return
