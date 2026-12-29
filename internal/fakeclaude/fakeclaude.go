@@ -368,9 +368,10 @@ func Main(ctx context.Context) {
 		}
 		text = `{"outcome":"` + scenario + `","risk_level":"low","user_authorization":"high","rationale":"subscription review"}`
 	}
-	fmt.Printf("{\"type\":\"stream_event\",\"event\":{\"type\":\"message_start\",\"message\":{\"id\":\"answer-%d\"}}}\n", os.Getpid())
-	fmt.Printf("{\"type\":\"assistant\",\"message\":{\"id\":\"answer-%d\",\"usage\":{\"input_tokens\":4,\"output_tokens\":2},\"content\":[{\"type\":\"text\",\"text\":%q}]}}\n", os.Getpid(), text)
-	fmt.Println(`{"type":"stream_event","event":{"type":"message_stop"}}`)
+	answer := hooks.stream("Stop")
+	fmt.Fprintf(answer, "{\"type\":\"stream_event\",\"event\":{\"type\":\"message_start\",\"message\":{\"id\":\"answer-%d\"}}}\n", os.Getpid())
+	fmt.Fprintf(answer, "{\"type\":\"assistant\",\"message\":{\"id\":\"answer-%d\",\"usage\":{\"input_tokens\":4,\"output_tokens\":2},\"content\":[{\"type\":\"text\",\"text\":%q}]}}\n", os.Getpid(), text)
+	fmt.Fprintln(answer, `{"type":"stream_event","event":{"type":"message_stop"}}`)
 	stop, _ := json.Marshal(map[string]string{"hook_event_name": "Stop", "last_assistant_message": text})
 	if _, err := hooks.run(ctx, "Stop", stop); err != nil {
 		os.Exit(15)
@@ -577,11 +578,11 @@ func runSharedTools(ctx context.Context, env map[string]string, hooks *hookRunne
 		}
 	}
 	for _, part := range parts {
-		if err := json.NewEncoder(os.Stdout).Encode(map[string]any{"type": "assistant", "message": map[string]any{"id": messageID, "content": part}}); err != nil {
+		if err := json.NewEncoder(hooks.stream("PreToolUse")).Encode(map[string]any{"type": "assistant", "message": map[string]any{"id": messageID, "content": part}}); err != nil {
 			return false, err
 		}
 	}
-	if err := json.NewEncoder(os.Stdout).Encode(map[string]any{"type": "stream_event", "event": map[string]any{"type": "message_stop"}}); err != nil {
+	if err := json.NewEncoder(hooks.stream("PreToolUse")).Encode(map[string]any{"type": "stream_event", "event": map[string]any{"type": "message_stop"}}); err != nil {
 		return false, err
 	}
 	var batch []map[string]any
@@ -643,7 +644,7 @@ func runSharedTools(ctx context.Context, env map[string]string, hooks *hookRunne
 		resultEvent := map[string]any{"type": "user", "message": map[string]any{"content": []any{map[string]any{"type": "tool_result", "tool_use_id": id, "content": content, "is_error": result.IsError}}}}
 		if env["PW_CLAUDE_RESULTS_REVERSED"] == "1" {
 			reversed = append([]map[string]any{resultEvent}, reversed...)
-		} else if err := json.NewEncoder(os.Stdout).Encode(resultEvent); err != nil {
+		} else if err := json.NewEncoder(hooks.stream("PostToolBatch")).Encode(resultEvent); err != nil {
 			return false, err
 		}
 		batch = append(batch, map[string]any{"tool_name": name, "tool_use_id": id, "tool_input": call.Input, "tool_response": content})
@@ -664,7 +665,7 @@ func runSharedTools(ctx context.Context, env map[string]string, hooks *hookRunne
 		}
 	}
 	for _, resultEvent := range reversed {
-		if err := json.NewEncoder(os.Stdout).Encode(resultEvent); err != nil {
+		if err := json.NewEncoder(hooks.stream("PostToolBatch")).Encode(resultEvent); err != nil {
 			return false, err
 		}
 	}
