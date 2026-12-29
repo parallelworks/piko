@@ -1,6 +1,7 @@
 package piko
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -8,6 +9,7 @@ import (
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/serverapi"
+	"github.com/parallelworks/piko/settings"
 	"github.com/stretchr/testify/require"
 )
 
@@ -95,6 +97,74 @@ func TestARemoteClaudeAccountPickSendsTheMessageAtTheRemoteCeiling(t *testing.T)
 	awaitTurnsSettled(t, ls)
 	require.Len(t, feedEvents(ls, serverapi.EventUserMessage), 2)
 	require.True(t, ls.agent.engine.RemoteTurn(), "a remote pick sent a local message with the local user's grants")
+}
+
+// A message from the host that a remote sign-in sends again is held to what a remote sender may send.
+func TestSigningInSendsASkillAgainForWhoeverSignedIn(t *testing.T) {
+	for _, tc := range []struct {
+		name, text      string
+		remote, refused bool
+	}{
+		{name: "a skill that runs shell, signed in remotely", text: "/deploy", remote: true, refused: true},
+		{name: "arguments that run shell, signed in remotely", text: "/notes !`touch ran`", remote: true, refused: true},
+		{name: "a skill that runs shell, signed in at the host", text: "/deploy"},
+		{name: "a skill that runs none, signed in remotely", text: "/notes for friday", remote: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig, ls := lapsedSession(t)
+			noSaveErr(t, settings.SaveCodeRemoteMaxPermissionMode("bypass-permissions"))
+			ls.agent.SetPermissionModeByName(t.Context(), "bypass-permissions")
+			writeSkill(t, filepath.Join(rig.home, ".agents", "skills"), "deploy", "Deploy it. !`touch ran`")
+			writeSkill(t, filepath.Join(rig.home, ".agents", "skills"), "notes", "Write the notes.")
+			ls.agent.ReloadSkills(t.Context())
+			ran := filepath.Join(rig.ws, "ran")
+			signIn := func(remote bool) {
+				t.Helper()
+				_, err := ls.patchSettings(t.Context(), serverapi.SessionSettingsPatch{ClaudeAccount: new("work")}, remote)
+				require.NoError(t, err)
+				awaitTurnsSettled(t, ls)
+			}
+			_, err := rig.server.sendMessage(t.Context(), ls.id, serverapi.MessageRequest{Text: tc.text}, false)
+			require.NoError(t, err)
+			awaitTurnsSettled(t, ls)
+			require.Equal(t, claudecode.ErrSignInRequired.Error(), ls.failure())
+			if err := os.Remove(ran); err != nil {
+				require.ErrorIs(t, err, fs.ErrNotExist)
+			}
+
+			signIn(tc.remote)
+			require.Equal(t, []string{tc.text, tc.text}, shownMessages(ls))
+			ends := turnEnds(ls, feedEvents(ls, serverapi.EventUserMessage)[1].TurnId)
+			require.Len(t, ends, 1)
+			if !tc.refused {
+				require.Equal(t, "done", ends[0].Type, ends[0].Content)
+				require.Equal(t, 1, assistantReplies(ls))
+				if tc.remote {
+					require.NoFileExists(t, ran)
+				} else {
+					require.FileExists(t, ran)
+				}
+				return
+			}
+			_, refusal := ls.resolveUserPrompt(t.Context(), tc.text, true)
+			require.ErrorIs(t, refusal, errHostOnly)
+			require.Equal(t, "error", ends[0].Type)
+			require.Equal(t, refusal.Error(), ends[0].Content)
+			require.Zero(t, assistantReplies(ls))
+			require.NoFileExists(t, ran)
+
+			signIn(true)
+			signIn(false)
+			require.Len(t, shownMessages(ls), 2, "signing in again sent the refused message again")
+
+			_, err = rig.server.sendMessage(t.Context(), ls.id, serverapi.MessageRequest{Text: tc.text}, false)
+			require.NoError(t, err)
+			awaitTurnsSettled(t, ls)
+			require.Empty(t, ls.failure())
+			require.Equal(t, 1, assistantReplies(ls))
+			require.FileExists(t, ran)
+		})
+	}
 }
 
 func TestAClearedSessionForgetsTheMessageItsSignedOutAccountFailedOn(t *testing.T) {

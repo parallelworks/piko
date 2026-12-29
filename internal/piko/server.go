@@ -1745,6 +1745,9 @@ func (ls *liveSession) refuseAboveCeiling(ceiling permissions.Mode) error {
 type turnPrompt struct {
 	text    string
 	resolve func(ctx context.Context) string
+	// hostOnly says why a remote origin can't run the skill or command the message
+	// names, as its definition stands when called; nil for a message that names none.
+	hostOnly func() error
 	// remote marks a prompt submitted from a remote origin; the turn it starts
 	// runs with the engine's remote ceiling in force, so the local user's
 	// standing grants never execute on a remote origin's behalf.
@@ -1993,10 +1996,18 @@ func (ls *liveSession) resolveUserPrompt(ctx context.Context, text string, remot
 		// remote origin has no way to see or approve what that shell does, so the
 		// invocation is refused rather than run partially. The args are filled in
 		// before expansion, so a placeholder they hold or complete is refused too.
-		if remote && (skilldef.DeclaresShell(slashArgs) || agent.slashPromptDeclaresShell(slashName, slashArgs)) {
-			return turnPrompt{}, problems.HostOnly.Newf("/%s runs shell commands when it expands, so it can't be run remotely", slashName).WithCause(errHostOnly)
+		hostOnly := func() error {
+			if skilldef.DeclaresShell(slashArgs) || agent.slashPromptDeclaresShell(slashName, slashArgs) {
+				return problems.HostOnly.Newf("/%s runs shell commands when it expands, so it can't be run remotely", slashName).WithCause(errHostOnly)
+			}
+			return nil
 		}
-		return turnPrompt{text: text, remote: remote, resolve: func(ctx context.Context) string {
+		if remote {
+			if err := hostOnly(); err != nil {
+				return turnPrompt{}, err
+			}
+		}
+		return turnPrompt{text: text, remote: remote, hostOnly: hostOnly, resolve: func(ctx context.Context) string {
 			if p, ok := agent.ResolvePromptCommand(ctx, slashName, slashArgs); ok {
 				return p
 			}
@@ -2432,10 +2443,7 @@ func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelCauseF
 	pastes, err := ls.agent.resolvePastes(p.pastes)
 	if err != nil {
 		// A paste deleted since the message queued fails the turn rather than reaching the model as its placeholder.
-		ls.handleTurnMessage(AgentStreamEvent{Type: "error", Content: err.Error()}, p.turnId)
-		ls.finishTurn()
-		ls.maybeEmitState()
-		ls.armGoalCheck()
+		ls.failUnreadTurn(p.turnId, err)
 		return
 	}
 	ls.warnLoginSessionEnded()
@@ -2452,6 +2460,14 @@ func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelCauseF
 		// replays the event as a duplicate rather than missing the prompt.
 		ls.agent.announcePrompt(serverapi.HistoryItem{Kind: "user", Text: shown, TurnId: ev.TurnId, Pastes: ev.Pastes, Images: ev.Images, Scheduled: ev.Scheduled, MessageId: messageId, ReplyId: messageId})
 		ls.emit(ev)
+	}
+	// Checked when the message was sent too, but skills and commands can be reread
+	// while it waits, and a message from the host can be sent again by a remote sign-in.
+	if p.remote && p.hostOnly != nil {
+		if err := p.hostOnly(); err != nil {
+			ls.failUnreadTurn(p.turnId, err)
+			return
+		}
 	}
 	text, records := ls.agent.expandTurnPastes(p.value(ctx), pastes)
 	ch := ls.beginTurnStream(withScheduledTurn(withResumedWait(withUnattendedTurn(withTurnLabel(ctx, p.label), p.unattended), p.resumeWait), p.scheduleID, p.label.text), text, records, p.images)
@@ -2487,6 +2503,16 @@ func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelCauseF
 	// A standing goal decides whether this turn was the last one. Armed for every
 	// turn end, whatever else follows: the checker itself waits out a queued
 	// prompt, a fork, or background work.
+	ls.armGoalCheck()
+}
+
+// failUnreadTurn ends a turn on err before its agent runs, leaving its message out of the history as one no model read.
+func (ls *liveSession) failUnreadTurn(turnId string, err error) {
+	// A detail read past the terminal event must not show the message as waiting.
+	ls.agent.settleAnnouncedPrompt(turnId)
+	ls.handleTurnMessage(AgentStreamEvent{Type: "error", Content: err.Error()}, turnId)
+	ls.finishTurn()
+	ls.maybeEmitState()
 	ls.armGoalCheck()
 }
 
