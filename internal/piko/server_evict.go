@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/process"
+	"github.com/parallelworks/piko/internal/statedirs"
 )
 
 // claimIdle closes a hosted session that nothing is using: nothing running,
@@ -194,7 +195,7 @@ func untouchedSession(id string) bool {
 	if header.Name != "" || header.Goal != nil || len(header.Crons) > 0 || header.Worktree != nil || !readSessionView(id).empty() {
 		return false
 	}
-	worktrees, err := sessionWorktreesDir()
+	worktrees, err := statedirs.SessionWorktrees()
 	return err == nil && !strings.HasPrefix(header.Workspace, worktrees+string(filepath.Separator))
 }
 

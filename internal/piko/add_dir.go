@@ -15,6 +15,7 @@ import (
 	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
+	"github.com/parallelworks/piko/internal/statedirs"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -267,7 +268,7 @@ func (a *Agent) allowedDirectories() []serverapi.AllowedDirectory {
 	for _, dir := range a.AddedDirs() {
 		skip[fspath.Canonicalize(dir)] = true
 	}
-	if dir, err := PlanDir(); err == nil {
+	if dir, err := statedirs.Plans(); err == nil {
 		skip[fspath.CanonicalizeAncestor(dir)] = true
 	}
 	paths := map[string]bool{}

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/statedirs"
 	"github.com/stretchr/testify/require"
 )
 
@@ -37,7 +38,7 @@ func introduced(t *testing.T) bool {
 func TestPikoIsIntroducedOnceToSomeoneWhoUsedPwCode(t *testing.T) {
 	for name, kept := range map[string]string{
 		"a typed prompt":     filepath.Join("code-history", "0123456789abcdef.jsonl"),
-		"an earlier session": filepath.Join(sessionDirName, "20261201-090000-abcd1234.jsonl"),
+		"an earlier session": filepath.Join(statedirs.SessionsName, "20261201-090000-abcd1234.jsonl"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			state := introLaunch(t)
@@ -54,7 +55,7 @@ func TestPikoIsIntroducedOnceToSomeoneWhoUsedPwCode(t *testing.T) {
 func TestPikoIsNotIntroducedToSomeoneNew(t *testing.T) {
 	state := introLaunch(t)
 	created := "20261211-101500-feedbeef"
-	keep(t, filepath.Join(state, sessionDirName, created+".jsonl"))
+	keep(t, filepath.Join(state, statedirs.SessionsName, created+".jsonl"))
 	require.False(t, introducesPiko(sessionSpec{}, created), "the session this window just made is no sign of earlier use")
 	require.True(t, introduced(t), "someone new is remembered as told, so it doesn't show once they have sessions")
 

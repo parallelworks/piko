@@ -17,6 +17,7 @@ import (
 	"github.com/parallelworks/piko/internal/env"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitguard"
+	"github.com/parallelworks/piko/internal/statedirs"
 	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/ossandbox"
 	"github.com/parallelworks/piko/owngit"
@@ -97,7 +98,7 @@ func TestShellSandboxPolicy(t *testing.T) {
 		}
 	})
 	t.Run("piko's own worktree", func(t *testing.T) {
-		worktrees, err := sessionWorktreesDir()
+		worktrees, err := statedirs.SessionWorktrees()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -131,7 +132,7 @@ func TestShellSandboxPolicy(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = forceRemoveSubagentWorktree(context.WithoutCancel(t.Context()), main, wt.dir) })
-		subagents, err := appdirs.StatePath(subagentWorktreesDir)
+		subagents, err := appdirs.StatePath(statedirs.SubagentWorktreesName)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -155,7 +156,7 @@ func TestShellSandboxPolicy(t *testing.T) {
 		}
 	})
 	t.Run("a workspace elsewhere in pw's state", func(t *testing.T) {
-		inside, err := sessionDirPath()
+		inside, err := statedirs.Sessions()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -478,7 +479,7 @@ func TestShellSandboxPolicyWorktreeFolder(t *testing.T) {
 	testhome.WriteFile(t, filepath.Join(main, "sub", "f"), "x")
 	testhome.Git(t, main, "add", "sub/f")
 	testhome.Git(t, main, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "f")
-	worktrees, err := sessionWorktreesDir()
+	worktrees, err := statedirs.SessionWorktrees()
 	if err != nil {
 		t.Fatal(err)
 	}

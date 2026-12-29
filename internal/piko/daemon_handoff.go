@@ -28,6 +28,7 @@ import (
 	"github.com/parallelworks/foundation/problem"
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/statedirs"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/rs/zerolog"
@@ -233,7 +234,7 @@ func otherDaemons(ctx context.Context) map[int]string {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	out := map[int]string{}
-	for socket, status := range daemonsOn(ctx, stateDirSockets()) {
+	for socket, status := range daemonsOn(ctx, statedirs.Sockets()) {
 		if status.Pid == os.Getpid() || status.ProtocolVersion != serverapi.ProtocolVersion {
 			continue
 		}

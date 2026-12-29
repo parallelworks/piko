@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/parallelworks/piko/internal/statedirs"
 	"github.com/rs/zerolog"
 )
 
@@ -46,7 +47,7 @@ func (t *shellTask) output() retainedOutput {
 }
 
 func savedCommandsPath(sessionId string) (string, error) {
-	dir, err := sessionDirPath()
+	dir, err := statedirs.Sessions()
 	if err != nil {
 		return "", err
 	}
@@ -270,7 +271,7 @@ func stopSavedCommands(root string) {
 
 // sessionsWithSavedCommands lists the sessions that ever kept a command, whether or not one still needs anything.
 func sessionsWithSavedCommands() []string {
-	dir, err := sessionDirPath()
+	dir, err := statedirs.Sessions()
 	if err != nil {
 		return nil
 	}

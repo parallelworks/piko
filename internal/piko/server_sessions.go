@@ -17,6 +17,7 @@ import (
 	"github.com/parallelworks/piko/internal/gitrepo"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/statedirs"
 	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
@@ -454,7 +455,7 @@ func copyForkPlan(from, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	dir, err := PlanDir()
+	dir, err := statedirs.Plans()
 	if err != nil {
 		return "", err
 	}
@@ -672,7 +673,7 @@ func rebaseSubagentPastes(forkId string, dirs [][2]string) error {
 // discardForkedSession removes a half-built fork, whose id the caller never
 // learns: left behind it is a session nothing can reach and nothing deletes.
 func discardForkedSession(id string) {
-	if dir, err := sessionDirPath(); err == nil {
+	if dir, err := statedirs.Sessions(); err == nil {
 		_ = removeSessionFiles(dir, id)
 	}
 }
@@ -689,12 +690,12 @@ func deleteSession(id string) error {
 		// Still reap a leftover subagent tree and lease: the transcript write is
 		// lazy and best-effort, so a live session's children can exist without
 		// one, and nothing else reclaims them while retention is off.
-		if dir, dirErr := sessionDirPath(); dirErr == nil {
+		if dir, dirErr := statedirs.Sessions(); dirErr == nil {
 			_ = removeSessionFiles(dir, id)
 		}
 		return errSessionNotFound
 	}
-	dir, err := sessionDirPath()
+	dir, err := statedirs.Sessions()
 	if err != nil {
 		return err
 	}

@@ -13,6 +13,7 @@ import (
 	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/gitrepo"
 	"github.com/parallelworks/piko/internal/hooks"
+	"github.com/parallelworks/piko/internal/statedirs"
 	"github.com/parallelworks/piko/owngit"
 )
 
@@ -33,9 +34,6 @@ type subagentWorktree struct {
 // creates. It is the only evidence that a directory is a throwaway worktree
 // rather than a real checkout, so both removal and revival key on it.
 const subagentWorktreeTempPrefix = "pw-subagent-"
-
-// subagentWorktreesDir is the folder in pw's state holding them.
-const subagentWorktreesDir = "code-subagents"
 
 // isSubagentWorktreePath reports whether dir sits inside a throwaway worktree
 // addSubagentWorktree produced: <state>/code-subagents/pw-subagent-*/wt (or a subpath of it,
@@ -102,7 +100,7 @@ func addSubagentWorktree(ctx context.Context, workspace, baseRef string) (subage
 		return subagentWorktree{}, fmt.Errorf("not a git repository (or no commits): %s", workspace)
 	}
 	// In pw's state, not the temp folder, where a sandboxed command could rewrite the worktree's .git to point git at hooks it wrote.
-	parent, err := appdirs.MkdirStateTemp(subagentWorktreesDir, subagentWorktreeTempPrefix+"*")
+	parent, err := appdirs.MkdirStateTemp(statedirs.SubagentWorktreesName, subagentWorktreeTempPrefix+"*")
 	if err != nil {
 		return subagentWorktree{}, err
 	}

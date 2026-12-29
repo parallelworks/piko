@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/statedirs"
 	"github.com/parallelworks/piko/serverapi"
 )
 
@@ -81,7 +82,7 @@ func (d *approvedDirectories) snapshot() map[string]bool {
 func (d *approvedDirectories) roots() []string {
 	approved := d.snapshot()
 	maps.DeleteFunc(approved, func(_ string, subtree bool) bool { return !subtree })
-	if dir, err := PlanDir(); err == nil {
+	if dir, err := statedirs.Plans(); err == nil {
 		delete(approved, fspath.CanonicalizeAncestor(dir))
 	}
 	return slices.Sorted(maps.Keys(approved))

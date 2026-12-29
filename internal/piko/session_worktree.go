@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/owngit"
 )
@@ -22,11 +21,6 @@ type sessionWorktree struct {
 	dir    string
 	parent string
 	branch string
-}
-
-// sessionWorktreesDir is where earlier releases' agents list w made worktrees; sessions made then still work there.
-func sessionWorktreesDir() (string, error) {
-	return appdirs.StatePath("code-worktrees")
 }
 
 // gitAddWorktree checks out base in a new worktree at dir: on a new branch without an upstream when branch is set,

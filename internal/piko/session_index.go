@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/parallelworks/piko/internal/atomicfile"
+	"github.com/parallelworks/piko/internal/statedirs"
 )
 
 // The index caches per-session summaries keyed by the transcript's size+mtime,
@@ -101,7 +102,7 @@ func cachedSummary(id string) (SessionSummary, error) {
 
 // cachedListing is cachedSummary plus whether the listing hides the session.
 func cachedListing(id string) (SessionSummary, bool, error) {
-	dir, err := sessionDirPath()
+	dir, err := statedirs.Sessions()
 	if err != nil {
 		return SessionSummary{}, false, err
 	}

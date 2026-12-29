@@ -12,6 +12,7 @@ import (
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/hooks"
+	"github.com/parallelworks/piko/internal/statedirs"
 	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/serverapi"
 )
@@ -283,7 +284,7 @@ func TestASessionWithAWorktreeIsNeverUntouched(t *testing.T) {
 		t.Fatal("a session with a worktree is untouched")
 	}
 
-	worktrees, err := sessionWorktreesDir()
+	worktrees, err := statedirs.SessionWorktrees()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -21,6 +21,7 @@ import (
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/shellscan"
+	"github.com/parallelworks/piko/internal/statedirs"
 	"github.com/parallelworks/piko/settings"
 )
 
@@ -570,7 +571,7 @@ func TestRemoteTurnCantChangeUserSettings(t *testing.T) {
 	socket := filepath.Join(state, "code-test.sock")
 	trust := filepath.Join(state, "code-hooks-trust.json")
 	switchOff := filepath.Join(state, gitguard.SwitchOffDir, "switch-off-test")
-	sessions, err := sessionDirPath()
+	sessions, err := statedirs.Sessions()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -751,7 +752,7 @@ func TestRemoteTurnCantChangeUserSettings(t *testing.T) {
 		}
 	})
 	t.Run("a session in piko's own worktree", func(t *testing.T) {
-		worktrees, err := sessionWorktreesDir()
+		worktrees, err := statedirs.SessionWorktrees()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -770,7 +771,7 @@ func TestRemoteTurnCantChangeUserSettings(t *testing.T) {
 		refused(t, out)
 	})
 	t.Run("an isolated subagent's worktree", func(t *testing.T) {
-		subagents, err := appdirs.StatePath(subagentWorktreesDir)
+		subagents, err := appdirs.StatePath(statedirs.SubagentWorktreesName)
 		if err != nil {
 			t.Fatal(err)
 		}
