@@ -642,9 +642,14 @@ func runSharedTools(ctx context.Context, env map[string]string, hooks *hookRunne
 			}
 		}
 		resultEvent := map[string]any{"type": "user", "message": map[string]any{"content": []any{map[string]any{"type": "tool_result", "tool_use_id": id, "content": content, "is_error": result.IsError}}}}
+		// Only the last result is held for the batch hook, so waiting for the ones before it isn't enough.
+		stream := hooks.stream("PostToolBatch")
+		if i < len(calls)-1 {
+			stream = os.Stdout
+		}
 		if env["PW_CLAUDE_RESULTS_REVERSED"] == "1" {
 			reversed = append([]map[string]any{resultEvent}, reversed...)
-		} else if err := json.NewEncoder(hooks.stream("PostToolBatch")).Encode(resultEvent); err != nil {
+		} else if err := json.NewEncoder(stream).Encode(resultEvent); err != nil {
 			return false, err
 		}
 		batch = append(batch, map[string]any{"tool_name": name, "tool_use_id": id, "tool_input": call.Input, "tool_response": content})

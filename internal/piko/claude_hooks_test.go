@@ -122,7 +122,7 @@ func TestClaudeFallsBackToCommandHooksWhenItsSettingsRefuseTheHookURL(t *testing
 	require.FileExists(t, filepath.Join(a.workspace, "marker"))
 }
 
-// claudeHookWaits reports whether piko holds one of Claude Code's hooks until the stream catches up. Only the goroutines show it: the hook's handler stands at a select of this package's own.
+// claudeHookWaits reports whether piko holds one of Claude Code's hooks until the stream catches up. Only the goroutines show it: the hook's handler stands at a select of this package's own. If the wait moves to another package, the names here have to follow it.
 func claudeHookWaits() bool {
 	var stacks strings.Builder
 	_ = pprof.Lookup("goroutine").WriteTo(&stacks, 2)
@@ -172,7 +172,7 @@ func TestClaudeHooksThatOvertakeTheStream(t *testing.T) {
 				case got = <-turn:
 					return true
 				default:
-					// An earlier hook can wait too, when piko is slow to read the stream.
+					// Another hook can wait too, when piko is slow to read the stream.
 					_, err := os.Stat(filepath.Join(gate, "started"))
 					waited = err == nil && claudeHookWaits()
 					return waited
