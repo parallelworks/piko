@@ -1,9 +1,12 @@
 package reviewargs
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 )
+
+var pasteLabel = regexp.MustCompile(`\[Pasted [^\]]*\]`)
 
 func TestResolve(t *testing.T) {
 	cases := []struct {
@@ -37,13 +40,16 @@ func TestResolve(t *testing.T) {
 		{name: "default forgets the cap and is removed", args: "123 --max-findings default --fix", saved: Defaults{Level: "high", MaxFindings: "9"}, wantArgs: "high 123 --fix", wantNote: "reusing `high`", wantNext: Defaults{Level: "high"}},
 		{name: "a flag after the cap is not its value", args: "high --max-findings --fix", saved: Defaults{MaxFindings: "4"}, wantArgs: "high --fix --max-findings 4", wantNote: "had no effect", wantNext: Defaults{Level: "high", MaxFindings: "4"}},
 		{name: "a bare cap is ignored", args: "high --max-findings", wantArgs: "high", wantNote: "Using the usual limit", wantNext: Defaults{Level: "high"}},
+		{name: "a paste after the cap is not its value", args: "high --max-findings [Pasted text #1 +20 lines] --fix", wantArgs: "high [Pasted text #1 +20 lines] --fix", wantNote: "had no effect", wantNext: Defaults{Level: "high"}},
+		{name: "a paste against the cap's equals sign is not its value", args: "--max-findings=[Pasted text #1 +20 lines]", saved: Defaults{MaxFindings: "4"}, wantArgs: "medium [Pasted text #1 +20 lines] --max-findings 4", wantNote: "had no effect", wantNext: Defaults{MaxFindings: "4"}},
+		{name: "a paste against the cap's value", args: "low --max-findings 7[Pasted text #1 9 chars]", wantArgs: "low [Pasted text #1 9 chars] --max-findings 7", wantNext: Defaults{Level: "low", MaxFindings: "7"}},
 		{name: "invalid cap is ignored and not saved", args: "--max-findings 0", saved: Defaults{MaxFindings: "4"}, wantArgs: "medium --max-findings 4", wantNote: "had no effect", wantNext: Defaults{MaxFindings: "4"}},
 		{name: "signed cap is invalid", args: "low --max-findings +5", wantArgs: "low", wantNote: "had no effect", wantNext: Defaults{Level: "low"}},
 		{name: "cap is normalized", args: "low --max-findings 007", wantArgs: "low --max-findings 7", wantNext: Defaults{Level: "low", MaxFindings: "7"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, typed, _ := Resolve(tc.args, tc.saved, tc.effort)
+			got, typed, _ := Resolve(tc.args, pasteLabel, tc.saved, tc.effort)
 			gotArgs, note, _ := strings.Cut(got, "\n\n(piko: ")
 			if gotArgs != tc.wantArgs {
 				t.Errorf("args = %q, want %q", gotArgs, tc.wantArgs)
@@ -73,7 +79,7 @@ func TestEffortIsTheTypedOrSavedLevel(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, _, effort := Resolve(tc.args, Defaults{Level: tc.savedLevel}, tc.session)
+			_, _, effort := Resolve(tc.args, pasteLabel, Defaults{Level: tc.savedLevel}, tc.session)
 			if effort != tc.want {
 				t.Errorf("effort = %q, want %q", effort, tc.want)
 			}
