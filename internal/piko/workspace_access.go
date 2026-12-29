@@ -169,7 +169,7 @@ func (w *workspaceAccess) authorize(ctx context.Context, tool string, rawArgs js
 
 // hookDecision reports whether a PermissionRequest hook settled the call, with the denial text when it refused.
 func (w *workspaceAccess) hookDecision(ctx context.Context, tool string, rawArgs json.RawMessage, reason, denied string) (deny string, settled bool) {
-	allowed, feedback, resolved, notices := resolvePermissionRequest(ctx, w.hooks, tool, rawArgs, reason)
+	allowed, feedback, resolved, notices := hooks.ResolvePermissionRequest(ctx, w.hooks, tool, rawArgs, reason)
 	if w.notify != nil {
 		w.notify(notices...)
 	}
@@ -183,7 +183,7 @@ func (w *workspaceAccess) hookDecision(ctx context.Context, tool string, rawArgs
 }
 
 func (w *workspaceAccess) prompt(ctx context.Context, tool, target, reason string) error {
-	notifyPermissionPrompt(w.hooks, tool, reason)
+	hooks.NotifyPermissionPrompt(w.hooks, tool, reason)
 	command := tool + " " + target
 	if rej := refusal(w.confirm(ctx, tool, command, reason), command, reason); rej != nil {
 		return rej

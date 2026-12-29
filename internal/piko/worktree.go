@@ -623,7 +623,7 @@ func (a *Agent) approveWorktreePath(ctx context.Context, root string) error {
 	if mode == permissions.ModeBypass {
 		return nil
 	}
-	notifyPermissionPrompt(a.hooks, "EnterWorktree", enterWorktreeReason)
+	hooks.NotifyPermissionPrompt(a.hooks, "EnterWorktree", enterWorktreeReason)
 	command := "EnterWorktree " + root
 	if rej := refusal(a.confirm(ctx, "EnterWorktree", command, enterWorktreeReason), command, enterWorktreeReason); rej != nil {
 		return rej

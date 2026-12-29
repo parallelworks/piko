@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/stretchr/testify/require"
@@ -48,7 +49,7 @@ func TestHookStatusNamesOnlyAHookThatTakesAWhile(t *testing.T) {
 			})
 			args, err := json.Marshal(map[string]string{"command": "ls"})
 			require.NoError(t, err)
-			_, _, resolved, notices := resolvePermissionRequest(t.Context(), env.agent.hooks, "Bash", args, "")
+			_, _, resolved, notices := hooks.ResolvePermissionRequest(t.Context(), env.agent.hooks, "Bash", args, "")
 			require.False(t, resolved)
 			require.Empty(t, notices)
 

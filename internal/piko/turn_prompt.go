@@ -76,7 +76,7 @@ func (a *Agent) prepareTurnPrompt(ctx context.Context, userPrompt string, pastes
 		out := a.dispatchHook(ctx, hooks.UserPromptExpansion, hooks.UserPromptExpansionInput(pc.name, pc.args, userPrompt))
 		emitHookNotices(out, emit.notice)
 		if out.Block || !out.Continue {
-			msg := "Command /" + pc.name + " blocked by UserPromptExpansion hook: " + blockReason(out, "no reason given")
+			msg := "Command /" + pc.name + " blocked by UserPromptExpansion hook: " + hooks.Reason(out, "no reason given")
 			emit.notice("*" + msg + "*\n")
 			return preparedTurnPrompt{}, promptBlockedError{msg}
 		}
@@ -93,7 +93,7 @@ func (a *Agent) prepareTurnPrompt(ctx context.Context, userPrompt string, pastes
 		out := a.dispatchHook(ctx, hooks.UserPromptSubmit, hooks.UserPromptSubmitInput(userPrompt))
 		emitHookNotices(out, emit.notice)
 		if out.Block || !out.Continue {
-			msg := "Prompt blocked by UserPromptSubmit hook: " + blockReason(out, "no reason given")
+			msg := "Prompt blocked by UserPromptSubmit hook: " + hooks.Reason(out, "no reason given")
 			emit.notice("*" + msg + "*\n")
 			return preparedTurnPrompt{}, promptBlockedError{msg}
 		}

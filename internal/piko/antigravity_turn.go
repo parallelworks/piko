@@ -1080,7 +1080,7 @@ func (t *antigravityTurn) postToolBatch(batch []antigravityFinished) []string {
 	out := t.a.dispatchHook(t.toolCtx, hooks.PostToolBatch, hooks.PostToolBatchInput(calls))
 	emitHookNotices(out, t.emit.notice)
 	if !out.Continue || out.Block {
-		t.end(blockReason(out, "Turn ended by PostToolBatch hook."))
+		t.end(hooks.Reason(out, "Turn ended by PostToolBatch hook."))
 		return nil
 	}
 	return out.AdditionalContext

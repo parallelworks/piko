@@ -399,7 +399,7 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 	if needConfirm {
 		// A PermissionRequest hook can settle the dialog before it appears
 		// (including headless one-shot runs, which otherwise fail closed).
-		allowed, feedback, resolved, notices := resolvePermissionRequest(ctx, t.hooks, tool, rawArgs, reason)
+		allowed, feedback, resolved, notices := hooks.ResolvePermissionRequest(ctx, t.hooks, tool, rawArgs, reason)
 		t.notifyHookNotices(notices)
 		if resolved {
 			if !allowed {
@@ -418,7 +418,7 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 			}
 			return shellCall{}, fmt.Sprintf("Error: command requires confirmation but cannot prompt in this mode — %s.%s", reason, hint), nil
 		}
-		notifyPermissionPrompt(t.hooks, tool, reason)
+		hooks.NotifyPermissionPrompt(t.hooks, tool, reason)
 		if rej := refusal(t.ConfirmDangerous(ctx, tool, args.Command, reason), args.Command, reason); rej != nil {
 			return shellCall{}, "", rej
 		}

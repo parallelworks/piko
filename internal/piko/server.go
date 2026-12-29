@@ -1685,9 +1685,9 @@ func (ls *liveSession) refuseByHooks(ctx context.Context, command string, confir
 		if err != nil {
 			return nil, shellRefused("its PreToolUse hooks did not run: %v", err)
 		}
-		ls.warnHookNotices(hookNotices(out))
+		ls.warnHookNotices(hooks.Notices(out))
 		if out.Permission == hooks.PermissionDeny || out.Block || !out.Continue {
-			reason := blockReason(out, "blocked")
+			reason := hooks.Reason(out, "blocked")
 			engine.DispatchAsync(hooks.PermissionDenied, hooks.PermissionDeniedInput("Bash", "", args, reason, "hook"))
 			return nil, shellRefused("a PreToolUse hook denied it: %s", reason)
 		}
@@ -1703,7 +1703,7 @@ func (ls *liveSession) refuseByHooks(ctx context.Context, command string, confir
 	if !confirmed {
 		return preContext, nil
 	}
-	allowed, feedback, resolved, notices := resolvePermissionRequest(ctx, engine, "Bash", args, confirm)
+	allowed, feedback, resolved, notices := hooks.ResolvePermissionRequest(ctx, engine, "Bash", args, confirm)
 	// A PermissionRequest hook that failed to run lets the typed command through, so its failure must show.
 	ls.warnHookNotices(notices)
 	if resolved && !allowed {

@@ -516,9 +516,9 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 			preNotices = append(preNotices, "hook error: PreToolUse dispatch failed: "+err.Error())
 		}
 		preContext = out.AdditionalContext
-		preNotices = append(preNotices, hookNotices(out)...)
+		preNotices = append(preNotices, hooks.Notices(out)...)
 		if out.Permission == hooks.PermissionDeny || out.Block || !out.Continue {
-			reason := blockReason(out, "blocked")
+			reason := hooks.Reason(out, "blocked")
 			r.hooks.DispatchAsync(hooks.PermissionDenied, hooks.PermissionDeniedInput(name, useID, args, reason, "hook"))
 			denied := TextResult(fmt.Sprintf("Error: PreToolUse hook denied %s: %s", name, reason))
 			denied.HookNotices = preNotices
@@ -574,7 +574,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 				rej, _ := errors.AsType[*rejection](err)
 				return attachNotices(r.reviewDenied(name, useID, approvalArgs, rej.review)), nil
 			}
-		} else if allowed, feedback, resolved, notices := resolvePermissionRequest(ctx, r.hooks, name, approvalArgs, d.Reason); resolved {
+		} else if allowed, feedback, resolved, notices := hooks.ResolvePermissionRequest(ctx, r.hooks, name, approvalArgs, d.Reason); resolved {
 			preNotices = append(preNotices, notices...)
 			if !allowed {
 				denied := TextResult("Error: PermissionRequest hook denied " + name + ": " + feedback)
@@ -589,7 +589,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 				}
 				return attachNotices(TextResult(fmt.Sprintf("Error: %s requires confirmation but cannot prompt in this mode — re-run with --allowedTools %s or --permission-mode bypass-permissions.", name, name))), nil
 			}
-			notifyPermissionPrompt(r.hooks, name, d.Reason)
+			hooks.NotifyPermissionPrompt(r.hooks, name, d.Reason)
 			command := confirmPreview(t, name, approvalArgs)
 			if rej := refusal(r.confirm(ctx, name, command, d.Reason), command, d.Reason); rej != nil {
 				return attachNotices(r.rejected(ctx, name, useID, approvalArgs, rej)), nil
@@ -653,7 +653,7 @@ func (r *ToolRegistry) postToolUse(ctx context.Context, name, useID string, args
 	if err != nil {
 		result.HookNotices = append(result.HookNotices, "hook error: PostToolUse dispatch failed: "+err.Error())
 	}
-	result.HookNotices = append(result.HookNotices, hookNotices(out)...)
+	result.HookNotices = append(result.HookNotices, hooks.Notices(out)...)
 	if out.Block {
 		result.Text += "\n\nPostToolUse hook feedback: " + out.BlockReason
 	}
