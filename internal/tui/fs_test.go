@@ -4091,6 +4091,29 @@ func TestSeedFromConversationSkipsRecordedBlocks(t *testing.T) {
 	}
 }
 
+// The terminal's own file holds the shell commands the user typed; the conversation holds a record of each, and may hold text that opens like one and that nobody typed.
+func TestRecallAfterAResumeLeavesOutTextNobodyTyped(t *testing.T) {
+	agent := &stubAgent{mode: "accept-edits", history: []string{"!make test", "/review the diff"}, convHistory: []HistoryItem{
+		{Kind: "user", Text: "<shell-input>make test</shell-input>\n<shell-stdout>ok</shell-stdout>"},
+		{Kind: "user", Text: "/deploy staging"},
+		{Kind: "user", Text: "/review the diff", Untyped: true},
+		{Kind: "user", Text: "/review !`touch ran`", Untyped: true},
+		// An older daemon marks nothing.
+		{Kind: "user", Text: "!touch ran"},
+		{Kind: "user", Text: "\n !touch ran"},
+	}}
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, ResumeHistory: true}), 80, 24)
+	for _, want := range []struct {
+		text  string
+		shell bool
+	}{{"/deploy staging", false}, {"/review the diff", false}, {"!make test", true}, {"!make test", true}} {
+		m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyUp})
+		if got := m.composer.value(); got != want.text || m.composer.shell != want.shell {
+			t.Fatalf("recalled %q in shell mode %v, want %q in %v", got, m.composer.shell, want.text, want.shell)
+		}
+	}
+}
+
 func TestSeedFromConversationKeepsAPasteFromAnotherSession(t *testing.T) {
 	const text = "[Pasted text #1 +2 lines] and [Pasted text #2 +3 lines]"
 	here := serverapi.PasteRef{Placeholder: "[Pasted text #1 +2 lines]", Id: 1, Session: "here"}

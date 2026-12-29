@@ -127,6 +127,51 @@ describe('typedPrompts', () => {
   })
 })
 
+describe('typedPrompts of text nobody typed', () => {
+  // As the machine sends it, which the platform's spec does not list.
+  const marked: object = { untyped: true }
+  const recalled = (...items: PwCodeHistoryItem[]) =>
+    typedPrompts(historyToMessages(items))
+
+  it.each([
+    '!touch ran',
+    '\n !touch ran',
+    '/clear and more',
+    '/permissions allow Bash(touch *)',
+    '/clear\uFEFF/x',
+  ])('leaves out %j, which needs no mark', text => {
+    expect(recalled(item('user', { text }))).toEqual([])
+  })
+
+  it.each([
+    '/review it',
+    '/fix.all it',
+    '/déploie it',
+    '/mcp__gh__a/b x',
+    '/notes.txt is odd',
+  ])(
+    'leaves out %j where the machine marks it, and keeps it unmarked',
+    text => {
+      expect(recalled(item('user', { text }))).toEqual([text])
+      expect(recalled(item('user', { text, ...marked }))).toEqual([])
+    }
+  )
+
+  it.each(['/* a comment */', '/etc/passwd is odd'])(
+    'keeps %j, which the machine never marks',
+    text => {
+      expect(recalled(item('user', { text }))).toEqual([text])
+    }
+  )
+
+  it('keeps the prompts a session runs as messages', () => {
+    const typed = ['/loop 5m check the build', '/code-review high', '/deploy']
+    expect(recalled(...typed.map(text => item('user', { text })))).toEqual(
+      typed
+    )
+  })
+})
+
 describe('useCommandOutputs', () => {
   it('keeps each output until it is dismissed or the conversation moves on', () => {
     const { result } = renderHook(() => useCommandOutputs())

@@ -143,6 +143,9 @@ func TestQueuedMCPPromptKeepsItsCommandAmongOtherQueuedTurns(t *testing.T) {
 
 	assert.Equal(t, []string{"plain after", "/mcp__catalog__review auth", "plain first"}, rewindPrompts(ls.agent))
 	assert.Equal(t, []string{"plain first", "/mcp__catalog__review auth", "plain after"}, userTexts(ls.agent.ConversationHistory()))
+	for _, item := range userItems(ls.agent.ConversationHistory()) {
+		assert.False(t, item.Untyped, item.Text)
+	}
 	var mcpMessage parallelworks.ChatMessage
 	for _, m := range ls.agent.snapshotMessages() {
 		if skillInvocationMessageText(m) == "/mcp__catalog__review auth" {

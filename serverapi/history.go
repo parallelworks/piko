@@ -238,9 +238,9 @@ func opensTurn(item *HistoryItem) bool {
 }
 
 // typedPrompt is a prompt the reader typed, which the composer recalls: not one the main session
-// sent a subagent, nor a scheduled task's.
+// sent a subagent, nor a scheduled task's, nor a command that a prompt hook, say, wrote.
 func typedPrompt(item *HistoryItem) bool {
-	return opensTurn(item) && !item.FromMain && item.Scheduled == nil
+	return opensTurn(item) && !item.FromMain && item.Scheduled == nil && !item.Untyped
 }
 
 // recentPrompts is the last of history's typed prompts, oldest first, as many as a composer's
