@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testhome"
 )
@@ -173,7 +174,7 @@ func TestOwnGitViewsDoNotAuthorizeWorktreeOperations(t *testing.T) {
 	initGitViewRepo(t, repo)
 	a := NewAgent(AgentConfig{Workspace: repo, Mode: permissions.ModeAuto})
 	t.Cleanup(func() { a.Close(t.Context()) })
-	_, accepted := a.repositoryBaseline().check(repo)
+	_, accepted := a.repositoryBaseline().Check(repo)
 	wt, err := addSubagentWorktree(t.Context(), repo, "")
 	if err != nil {
 		t.Fatal(err)
@@ -194,7 +195,7 @@ func TestOwnGitViewsDoNotAuthorizeWorktreeOperations(t *testing.T) {
 	}
 	copied := &Session{Workspace: repo, PermissionMode: permissions.ModeAuto.String(), repositoryBaseline: &SessionRepositoryBaseline{Programs: accepted}}
 	place, err := placeFork(t.Context(), copied, false)
-	if err != nil || place.worktree != nil || !strings.Contains(place.shared, workspaceRepositoryChangedReason) {
+	if err != nil || place.worktree != nil || !strings.Contains(place.shared, gitguard.RepositoryChangedReason) {
 		t.Errorf("/fork = %+v, %v; want the shared checkout because the driver wasn't accepted", place, err)
 	}
 }
@@ -204,7 +205,7 @@ func TestOwnGitViewsInARepositoryMadeAfterTheBaseline(t *testing.T) {
 	repo := fspath.Canonicalize(t.TempDir())
 	a := NewAgent(AgentConfig{Workspace: repo, Mode: permissions.ModeAuto})
 	t.Cleanup(func() { a.Close(t.Context()) })
-	a.repositoryBaseline().check(repo)
+	a.repositoryBaseline().Check(repo)
 
 	initGitViewRepo(t, repo)
 	configureNotesFilter(t, repo)

@@ -15,7 +15,7 @@ import (
 
 // prepareSkillInvocation expands skill with args. invocation is what the user
 // typed to run it, empty for a model or scheduled call, which deduplicates.
-func prepareSkillInvocation(ctx context.Context, engine *permissions.Engine, workspace string, disableShell bool, runtime *SkillRuntime, skill skilldef.Skill, args, invocation string, baseline *repositoryBaseline) (string, bool) {
+func prepareSkillInvocation(ctx context.Context, engine *permissions.Engine, workspace string, disableShell bool, runtime *SkillRuntime, skill skilldef.Skill, args, invocation string, baseline *gitguard.Baseline) (string, bool) {
 	trusted := runtime.IsTrusted(skill)
 	resolved := skilldef.ResolvePrompt(skill, args)
 	prompt := keepPastes(resolved, expandSkillInvocation(ctx, engine, workspace, disableShell, trusted, skill.AllowedTools, resolved, baseline), args)
@@ -56,7 +56,7 @@ func untrustedSkillNotice(skill skilldef.Skill) string {
 	return fmt.Sprintf("[Skill %q (%s) is untrusted. Its instructions were loaded, but %s disabled. Run /skills trust %s to enable them.]\n\n", skill.Name, skill.Source, disabled, skill.Name)
 }
 
-func skillPreloadPrompt(ctx context.Context, engine *permissions.Engine, workspace string, disableShell bool, runtime *SkillRuntime, skill skilldef.Skill, remote bool, ceiling permissions.Mode, baseline *repositoryBaseline) string {
+func skillPreloadPrompt(ctx context.Context, engine *permissions.Engine, workspace string, disableShell bool, runtime *SkillRuntime, skill skilldef.Skill, remote bool, ceiling permissions.Mode, baseline *gitguard.Baseline) string {
 	trusted := runtime.IsTrusted(skill)
 	prompt := skilldef.ResolvePrompt(skill, "")
 	prompt = renderShellInjections(ctx, workspace, prompt, newShellInjectionGateForOrigin(engine, workspace, disableShell, trusted, remote, ceiling, baseline))
@@ -102,13 +102,13 @@ type shellInjectionGate func(command string) (origin shellOrigin, notice string)
 // newShellInjectionGate builds the gate shared by every invocation path: only
 // commands the permission engine allows without confirmation run, so a body
 // can never run more shell than the model's Bash tool could without prompting.
-func newShellInjectionGate(engine *permissions.Engine, workspace string, disabled, trusted bool, baseline *repositoryBaseline) shellInjectionGate {
+func newShellInjectionGate(engine *permissions.Engine, workspace string, disabled, trusted bool, baseline *gitguard.Baseline) shellInjectionGate {
 	return func(command string) (shellOrigin, string) {
 		return newShellInjectionGateForOrigin(engine, workspace, disabled, trusted, engine.RemoteTurn(), engine.RemoteCeiling(), baseline)(command)
 	}
 }
 
-func newShellInjectionGateForOrigin(engine *permissions.Engine, workspace string, disabled, trusted, remote bool, ceiling permissions.Mode, baseline *repositoryBaseline) shellInjectionGate {
+func newShellInjectionGateForOrigin(engine *permissions.Engine, workspace string, disabled, trusted, remote bool, ceiling permissions.Mode, baseline *gitguard.Baseline) shellInjectionGate {
 	return func(command string) (shellOrigin, string) {
 		if disabled {
 			return shellOrigin{}, shellDisabledNotice
@@ -132,8 +132,8 @@ func newShellInjectionGateForOrigin(engine *permissions.Engine, workspace string
 			return shellOrigin{}, fmt.Sprintf("[shell command skipped: %s]", reason)
 		case shellConfig, shellRisky:
 			// Preloaded skills go into the system prompt. Don't quote repository-controlled config there.
-			if strings.HasPrefix(reason, workspaceRepositoryChangedReason) {
-				reason = workspaceRepositoryChangedReason
+			if strings.HasPrefix(reason, gitguard.RepositoryChangedReason) {
+				reason = gitguard.RepositoryChangedReason
 			}
 			return shellOrigin{}, fmt.Sprintf("[shell command skipped: requires confirmation for %s]", reason)
 		case shellUnapproved:
@@ -157,7 +157,7 @@ var builtInSkillCommands = sync.OnceValue(func() map[string]bool {
 // expandSkillInvocation merges a skill or custom command's allowed-tools into
 // the engine's skill-grant list, then renders the body's shell placeholders;
 // the single wiring for every invocation path so the gating can't drift.
-func expandSkillInvocation(ctx context.Context, engine *permissions.Engine, workspace string, disableShell, trusted bool, allowedTools []string, prompt string, baseline *repositoryBaseline) string {
+func expandSkillInvocation(ctx context.Context, engine *permissions.Engine, workspace string, disableShell, trusted bool, allowedTools []string, prompt string, baseline *gitguard.Baseline) string {
 	// When skill shell is disabled the grants are skipped too: they exist only to
 	// pre-approve shell, so a repo the user doesn't trust can't escalate either way.
 	if !disableShell && trusted {

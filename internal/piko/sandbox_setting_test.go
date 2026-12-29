@@ -241,11 +241,11 @@ func sandboxedRegistry(t *testing.T, mode permissions.Mode, method ossandbox.Met
 	ws = fspath.Canonicalize(t.TempDir())
 	testhome.InitGit(t, ws)
 	reasons = new([]string)
-	baseline := &repositoryBaseline{}
+	baseline := &gitguard.Baseline{}
 	r = NewToolRegistry(ToolRegistryConfig{
 		Workspace:          ws,
 		Engine:             permissions.NewEngine(mode, nil),
-		RepositoryBaseline: func() *repositoryBaseline { return baseline },
+		RepositoryBaseline: func() *gitguard.Baseline { return baseline },
 		AutoReview: func(_ context.Context, req reviewRequest) reviewVerdict {
 			*reasons = append(*reasons, req.Reason)
 			return reviewVerdict{allowed: false, decision: serverapi.ToolDecision{Status: serverapi.DecisionDenied}}
@@ -334,12 +334,12 @@ func TestContainedCommandsKeepTheRepositoryBaseline(t *testing.T) {
 			testhome.Git(t, ws, "config", "core.hooksPath", "empty-hooks")
 			reason := ""
 			if method == ossandbox.MethodBwrap {
-				reason = workspaceRepositoryChangedReason
+				reason = gitguard.RepositoryChangedReason
 			}
 			checkSandboxReview(t, r, reasons, args, reason)
 			leave := true
 			args.DangerouslyDisableSandbox = &leave
-			checkSandboxReview(t, r, reasons, args, workspaceRepositoryChangedReason)
+			checkSandboxReview(t, r, reasons, args, gitguard.RepositoryChangedReason)
 		})
 	}
 }

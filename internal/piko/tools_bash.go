@@ -30,7 +30,7 @@ type BashTool struct {
 	engine    *permissions.Engine
 	hooks     *hooks.Engine
 	// baseline is the session's baseline of what the workspace's repository names for git to run; nil in tests that don't check it.
-	baseline func() *repositoryBaseline
+	baseline func() *gitguard.Baseline
 	// ConfirmDangerous is called for destructive or out-of-workspace commands; nil means fail closed.
 	ConfirmDangerous ConfirmFunc
 	review           *autoReviewer
@@ -301,10 +301,10 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 	// A child of a bypass session still validates in its own mode, so its refusals stand, but it asks no one.
 	bypass := mode == permissions.ModeBypass || t.engine.SessionBypass()
 	// make or a script runs git too, so every command is checked, whatever it names; bypass is the user's standing yes, as for the repository guard.
-	baseline := baselineOf(t.baseline)
-	baselineReason, baselineCurrent := "", []repositoryProgram(nil)
+	baseline := gitguard.BaselineOf(t.baseline)
+	baselineReason, baselineCurrent := "", []gitguard.RepositoryProgram(nil)
 	if mode != permissions.ModeBypass {
-		baselineReason, baselineCurrent = baseline.check(t.workspace)
+		baselineReason, baselineCurrent = baseline.Check(t.workspace)
 	}
 	// A contained git runs what the repository names inside the sandbox, but the check above still takes the baseline, or what a contained command planted, as through a config the repository includes from its working tree, would join it unasked at the first command that leaves.
 	if autoContained {
@@ -443,11 +443,11 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 
 	// The prompt named them, and whoever answered it said yes.
 	if baselineReason != "" {
-		baseline.adopt(baselineCurrent)
+		baseline.Adopt(baselineCurrent)
 	}
 	if strings.HasPrefix(configReason, gitguard.ProgramConfigReason) {
 		// Read without the Bash tool's env: the prompt shows env names, never values, so a value from env wasn't seen by whoever answered, and the next command's repository check asks about it.
-		baseline.expect(gitguard.ConfigPrograms(args.Command, workdir))
+		baseline.Expect(gitguard.ConfigPrograms(args.Command, workdir))
 	}
 
 	// The user's standing yes, or an approved prompt that named the programs a repository's config or hooks hold, lets them run.

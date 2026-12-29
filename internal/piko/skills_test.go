@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/testhome"
@@ -505,8 +506,8 @@ func TestRemoteBuiltInSkillAsksAboutAProgramTheRepositoryGained(t *testing.T) {
 	setTestHome(t)
 	ws := t.TempDir()
 	testhome.InitGit(t, ws)
-	baseline := &repositoryBaseline{}
-	baseline.check(ws)
+	baseline := &gitguard.Baseline{}
+	baseline.Check(ws)
 	testhome.Git(t, ws, "config", "core.fsmonitor", "touch fsmonitor-ran; false")
 	skill := loadSkills(ws)["security-review"]
 	engine := permissions.NewEngine(permissions.ModeBypass, nil)
@@ -514,7 +515,7 @@ func TestRemoteBuiltInSkillAsksAboutAProgramTheRepositoryGained(t *testing.T) {
 	engine.SetRemoteCeiling(permissions.ModeAcceptEdits)
 
 	got := expandSkillInvocation(t.Context(), engine, ws, false, true, skill.AllowedTools, skilldef.ResolvePrompt(skill, ""), baseline)
-	if !strings.Contains(got, workspaceRepositoryChangedReason) {
+	if !strings.Contains(got, gitguard.RepositoryChangedReason) {
 		t.Errorf("a remote /security-review ran git in a repository that gained a program:\n%s", got)
 	}
 	if _, err := os.Stat(filepath.Join(ws, "fsmonitor-ran")); err == nil {

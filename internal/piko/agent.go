@@ -31,6 +31,7 @@ import (
 	"github.com/parallelworks/piko/internal/backend"
 	"github.com/parallelworks/piko/internal/env"
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/inference"
 	"github.com/parallelworks/piko/internal/mcpclient"
@@ -371,7 +372,7 @@ type Agent struct {
 	instructionsRecorded map[string]bool
 	instructionsMu       sync.Mutex
 	// repoBaseline is what the workspace's repository named for git to run at session start; subagents use the root's.
-	repoBaseline *repositoryBaseline
+	repoBaseline *gitguard.Baseline
 	notesMu      sync.Mutex     // guards pendingNotes, pendingCommandRecords and send now
 	sendNowCuts  map[int]func() // cut the waits in progress on a reply or on calls that can move to the background
 	sendNowSeq   int
@@ -465,7 +466,7 @@ type AgentConfig struct {
 	Schedules          *scheduleManager
 	LogCtx             context.Context // carries the logger for what the agent cannot hand to a daemon
 
-	sharedBaseline   *repositoryBaseline
+	sharedBaseline   *gitguard.Baseline
 	resuming         bool // restore the baseline and worktree before taking any initial snapshot
 	approvedReadDirs *approvedDirectories
 	spawnIsolation   *worktreeIsolation
@@ -631,9 +632,9 @@ func NewAgent(cfg AgentConfig) *Agent {
 
 	a.repoBaseline = cfg.sharedBaseline
 	if a.repoBaseline == nil {
-		a.repoBaseline = &repositoryBaseline{record: a.recordRepositoryBaseline}
+		a.repoBaseline = &gitguard.Baseline{Record: a.recordRepositoryBaseline}
 		if !cfg.resuming {
-			a.repoBaseline.capture(a.workspace)
+			a.repoBaseline.Capture(a.workspace)
 		}
 	}
 	approvePlan, savePlan := a.planToolHooks()
@@ -6532,7 +6533,7 @@ func (a *Agent) resumeLoadedSession(ctx context.Context, session *Session, messa
 		a.SetModel(session.Model)
 	}
 	a.SeedSessionHeader(session)
-	a.repoBaseline.capture(a.cwd()) // A legacy session may have no recorded baseline.
+	a.repoBaseline.Capture(a.cwd()) // A legacy session may have no recorded baseline.
 	a.setToolsDisabled(a.disableToolsCfg)
 	sys := parallelworks.ChatMessage{Role: "system", Content: buildSystemPrompt(ctx, a.projectInstructions(ctx, a.cwd()), a.cwd(), a.engine.Mode(), a.planPathForPrompt(), a.currentTools(), skills, a.ToolsEffectivelyDisabled()) + a.promptSuffix()}
 	a.messagesMu.Lock()
@@ -7013,9 +7014,9 @@ func (a *Agent) runShortcut(ctx context.Context, command string, run shortcutRun
 	defer cancel()
 	// What agent work running beside it changes isn't the user's.
 	owned := run.owner && !a.agentWorkRunning()
-	var before []repositoryProgram
+	var before []gitguard.RepositoryProgram
 	if owned {
-		_, before = a.repositoryBaseline().check(a.cwd())
+		_, before = a.repositoryBaseline().Check(a.cwd())
 	}
 	task := a.shellTasks.newTask(command, "")
 	task.remote = !run.owner
@@ -7023,7 +7024,7 @@ func (a *Agent) runShortcut(ctx context.Context, command string, run shortcutRun
 	output, cause, err := a.shellTasks.foreground(runCtx, task, a.cwd(), run.shell, nil, run.sandbox, foregroundHooks{byUser: moved, watch: run.watch})
 	stopMoving()
 	if owned && !a.agentWorkRunning() {
-		a.repositoryBaseline().adoptMade(a.cwd(), before)
+		a.repositoryBaseline().AdoptMade(a.cwd(), before)
 	}
 	if err != nil {
 		return shortcutResult{output: output}, fmt.Errorf("%w: %w", errSessionClosed, err)

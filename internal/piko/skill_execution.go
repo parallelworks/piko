@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/textutil"
@@ -45,7 +46,7 @@ func skillGrantGate(engine *permissions.Engine, allowed []string) *permissions.E
 }
 
 // forkSkillRequest renders a context: fork skill as the whole task of a fresh subagent. The pastes args names go in after its shell placeholders run.
-func forkSkillRequest(ctx context.Context, engine *permissions.Engine, workspace string, disableShell, trusted bool, types []string, s skilldef.Skill, args string, pastes []resolvedPaste, fromUser bool, baseline *repositoryBaseline) (SubagentRequest, error) {
+func forkSkillRequest(ctx context.Context, engine *permissions.Engine, workspace string, disableShell, trusted bool, types []string, s skilldef.Skill, args string, pastes []resolvedPaste, fromUser bool, baseline *gitguard.Baseline) (SubagentRequest, error) {
 	agentType, err := forkSkillAgentType(s.Agent, types)
 	if err != nil {
 		return SubagentRequest{}, err
