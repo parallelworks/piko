@@ -27,6 +27,7 @@ import (
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/skilldef"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
@@ -272,38 +273,59 @@ func TestServerRenameForkDelete(t *testing.T) {
 	}
 }
 
-// A fork that fails partway, here at a plan it can't read, leaves nothing in the session list and no files.
+// A fork that fails partway leaves nothing in the session list and no files.
 func TestAForkThatFailsIsNotListed(t *testing.T) {
-	_, srv := newTestServer(t)
-	id := "20240101-000000-cccd"
-	seedSession(t, id, "origin")
-	seedSession(t, SubagentSessionId(id, "task-1"), "look around")
-	if err := SaveSession(&Session{Id: id, Model: "m", Workspace: "/w", PlanPath: t.TempDir(), CreatedAt: time.Now(), UpdatedAt: time.Now()}); err != nil {
-		t.Fatal(err)
-	}
+	const id = "20240101-000000-cccd"
+	for name, fail := range map[string]func(t *testing.T, dir string, header *Session){
+		"at a subagent's transcript that holds nothing": func(t *testing.T, dir string, _ *Session) {
+			testhome.WriteFile(t, filepath.Join(dir, id, "subagents", "agent-task-2.jsonl"), "")
+		},
+		"at a plan it can't read": func(t *testing.T, _ string, header *Session) { header.PlanPath = t.TempDir() },
+		// The repository's own hook runs between piko's two writes to the copy's transcript, and puts a folder in its place.
+		"at recording its worktree": func(t *testing.T, dir string, header *Session) {
+			header.Workspace = fspath.Canonicalize(t.TempDir())
+			testhome.InitGit(t, header.Workspace)
+			hook := filepath.Join(header.Workspace, ".git", "hooks", "post-checkout")
+			testhome.WriteFile(t, hook, fmt.Sprintf("#!/bin/sh\nfor f in '%s'/*.jsonl; do case $f in */%s.jsonl) ;; *) rm \"$f\" && mkdir \"$f\" ;; esac; done\n", dir, id))
+			if err := os.Chmod(hook, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, srv := newTestServer(t)
+			dir, err := SessionDir()
+			if err != nil {
+				t.Fatal(err)
+			}
+			seedSession(t, id, "origin")
+			seedSession(t, SubagentSessionId(id, "task-1"), "look around")
+			header := &Session{Id: id, Model: "m", Workspace: "/w", CreatedAt: time.Now(), UpdatedAt: time.Now()}
+			fail(t, dir, header)
+			if err := SaveSession(header); err != nil {
+				t.Fatal(err)
+			}
 
-	if status, body := postJSON(t, srv.URL+"/v1/sessions/"+id+"/fork", nil); status < 300 {
-		t.Fatalf("the fork went through: %d %s", status, body)
-	}
-	var listed []string
-	for _, session := range getJSON[[]serverapi.Session](t, srv.URL+"/v1/sessions") {
-		listed = append(listed, session.Id)
-	}
-	if !slices.Equal(listed, []string{id}) {
-		t.Errorf("the list holds %q, want only the session that was forked, %s", listed, id)
-	}
-	dir, err := SessionDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	files, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, file := range files {
-		if name := file.Name(); name != sessionIndexFile && !strings.HasPrefix(name, id) {
-			t.Errorf("the fork left %s", name)
-		}
+			if status, body := postJSON(t, srv.URL+"/v1/sessions/"+id+"/fork", nil); status < 300 {
+				t.Fatalf("the fork went through: %d %s", status, body)
+			}
+			var listed []string
+			for _, session := range getJSON[[]serverapi.Session](t, srv.URL+"/v1/sessions") {
+				listed = append(listed, session.Id)
+			}
+			if !slices.Equal(listed, []string{id}) {
+				t.Errorf("the list holds %q, want only the session that was forked, %s", listed, id)
+			}
+			files, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, file := range files {
+				if name := file.Name(); name != sessionIndexFile && !strings.HasPrefix(name, id) {
+					t.Errorf("the fork left %s", name)
+				}
+			}
+		})
 	}
 }
 

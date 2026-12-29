@@ -2,6 +2,8 @@ package piko
 
 import (
 	"context"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
@@ -26,6 +28,27 @@ func setShortStateDir(t *testing.T) {
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	t.Setenv("XDG_STATE_HOME", dir)
+}
+
+// serveOnDaemonSocket answers on this machine's daemon socket with handler, in a state directory of its own.
+func serveOnDaemonSocket(t *testing.T, handler http.Handler) {
+	t.Helper()
+	setShortStateDir(t)
+	socketPath, err := DaemonSocketPath()
+	if err != nil {
+		t.Skipf("socket path unusable in this environment: %v", err)
+	}
+	if err := appdirs.EnsureParent(socketPath); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", socketPath)
+	if err != nil {
+		t.Skipf("cannot bind test socket: %v", err)
+	}
+	server := &http.Server{Handler: handler}
+	go func() { _ = server.Serve(ln) }()
+	// Close leaves a listener open that Serve hasn't registered yet.
+	t.Cleanup(func() { _, _ = server.Close(), ln.Close() })
 }
 
 // The socket lock is the daemon's liveness signal: held from before the bind

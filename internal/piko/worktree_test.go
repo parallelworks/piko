@@ -40,12 +40,16 @@ func worktreeTestAgent(t *testing.T, mode permissions.Mode, confirm approval.Con
 	return a, repo
 }
 
-// attachUserHooks writes command hooks to the user's settings and gives a the engine they load into, as a session gets.
-func attachUserHooks(t *testing.T, a *Agent, commands map[hooks.Event]string) {
+// saveUserHooks writes command hooks to the user's settings, which a session loads as it opens.
+func saveUserHooks(t *testing.T, commands map[hooks.Event][]string) {
 	t.Helper()
 	events := map[string]any{}
-	for ev, command := range commands {
-		events[string(ev)] = []any{map[string]any{"hooks": []any{map[string]any{"type": "command", "command": command}}}}
+	for ev, list := range commands {
+		var group []any
+		for _, command := range list {
+			group = append(group, map[string]any{"type": "command", "command": command})
+		}
+		events[string(ev)] = []any{map[string]any{"hooks": group}}
 	}
 	raw, err := json.Marshal(map[string]any{"hooks": events})
 	if err != nil {
@@ -56,6 +60,16 @@ func attachUserHooks(t *testing.T, a *Agent, commands map[hooks.Event]string) {
 		t.Fatal(err)
 	}
 	testhome.WriteFile(t, path, string(raw))
+}
+
+// attachUserHooks saves a command hook for each event and gives a the engine they load into, as a session gets.
+func attachUserHooks(t *testing.T, a *Agent, commands map[hooks.Event]string) {
+	t.Helper()
+	lists := map[hooks.Event][]string{}
+	for ev, command := range commands {
+		lists[ev] = []string{command}
+	}
+	saveUserHooks(t, lists)
 	engine, warns := newHookEngine(t.Context(), a.workspace, a)
 	if len(warns) > 0 {
 		t.Fatalf("hook config: %v", warns)

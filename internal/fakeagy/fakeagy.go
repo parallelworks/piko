@@ -105,6 +105,8 @@ type Entry struct {
 	Steer bool `json:"steer,omitempty"`
 	// Account is the email the fake was signed in with, for a request that starts or resumes a conversation.
 	Account string `json:"account,omitempty"`
+	// Home is the folder the fake was given for its rules, hooks and conversations, for the request that opens its connection.
+	Home string `json:"home,omitempty"`
 }
 
 // ReadLog returns the entries the fake wrote to path.
@@ -304,7 +306,7 @@ func (f *fake) meta() acp.Meta {
 
 func (f *fake) Initialize(ctx context.Context, _ acp.InitializeRequest) (acp.InitializeResponse, error) {
 	script, _ := f.script()
-	f.log(Entry{Method: "initialize"})
+	f.log(Entry{Method: "initialize", Home: f.dir})
 	if script.StartGate != "" {
 		waitForFile(ctx, script.StartGate)
 	}
