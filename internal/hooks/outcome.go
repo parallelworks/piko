@@ -12,9 +12,14 @@ func Notices(out Outcome) []string {
 	return notices
 }
 
-// Reason is the first of an outcome's block, permission and stop reasons that isn't blank, or fallback.
+// Reason is the first of an outcome's block, denial and stop reasons that isn't blank, or fallback.
+// An allow or ask can come with a stop, and its reason isn't why the call is refused.
 func Reason(out Outcome, fallback string) string {
-	for _, r := range []string{out.BlockReason, out.PermissionReason, out.StopReason} {
+	var denial string
+	if out.Permission == PermissionDeny {
+		denial = out.PermissionReason
+	}
+	for _, r := range []string{out.BlockReason, denial, out.StopReason} {
 		if strings.TrimSpace(r) != "" {
 			return r
 		}
