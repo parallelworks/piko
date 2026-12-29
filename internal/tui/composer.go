@@ -149,6 +149,8 @@ type composer struct {
 	images     map[string]ImageAttachment
 	imageSeq   int
 	imageFocus string
+	// textImages are the image paths in the draft that stay as text, because a deny rule covers them or the rules can't be read.
+	textImages map[string]bool
 
 	// uploads holds the stand-ins of pastes still uploading, each replaced by
 	// the daemon's placeholder once it has saved the paste. uploadSeq is never

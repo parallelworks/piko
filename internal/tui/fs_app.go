@@ -604,7 +604,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.pasteText(msg.Content)
 		}
 		cmd := m.typeIntoComposer(msg)
-		m.composer.absorbDroppedImages(m.agent)
+		m.absorbDroppedImages()
 		m.refreshCompletions()
 		if nm, c := m.maybeStartAuthPromptFromInput(); c != nil {
 			return nm, c

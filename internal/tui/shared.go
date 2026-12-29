@@ -48,6 +48,8 @@ type AgentRunner interface {
 	// SaveImageAttachment writes a pasted image into the session's cache folder
 	// and returns the file path the transcript placeholder links to.
 	SaveImageAttachment(seq int, data []byte, mime string) (string, error)
+	// DeniesRead reports whether a deny rule of the session covers reading the file at path, which is on this machine.
+	DeniesRead(path string) (bool, error)
 	// SaveTextAttachment saves a collapsed paste with the session, which
 	// numbers it.
 	SaveTextAttachment(text string) (TextAttachment, error)

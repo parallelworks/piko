@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/png"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -301,5 +302,77 @@ func TestPastedNonImagePathStaysText(t *testing.T) {
 	}
 	if len(got.agent.(*stubAgent).savedImages) != 0 {
 		t.Fatal("a non-image path must not be attached")
+	}
+}
+
+func TestDeniedImagePathStaysText(t *testing.T) {
+	path := t.TempDir() + "/shot.png"
+	if err := os.WriteFile(path, tinyPNG(t), 0600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	stub := &stubAgent{deniedReads: []string{path}}
+	m := FSModel{composer: *newTestComposer(), agent: stub, sessions: []*agentSession{{}}}
+	u, _ := m.update(tea.PasteMsg{Content: "'" + path + "' " + path + " "})
+	got := u.(FSModel)
+	for _, key := range "look" {
+		u, _ = got.update(tea.KeyPressMsg{Code: key, Text: string(key)})
+		got = u.(FSModel)
+	}
+	if text := got.composer.textarea.Value(); text != "'"+path+"' "+path+" look" {
+		t.Fatalf("textarea = %q, want the path as text", text)
+	}
+	if len(stub.savedImages) != 0 {
+		t.Fatal("an image a deny rule covers was attached")
+	}
+	if len(stub.denyChecks) != 1 {
+		t.Errorf("the rules were read %d times for one path", len(stub.denyChecks))
+	}
+	var notices []string
+	for _, item := range got.sessions[0].items {
+		if notice, ok := item.(*noticeItem); ok {
+			notices = append(notices, notice.text)
+		}
+	}
+	if want := []string{"piko didn't attach " + path + ": a deny rule covers it."}; !slices.Equal(notices, want) {
+		t.Errorf("notices = %q, want %q", notices, want)
+	}
+}
+
+// The path still reaches the session, which reads the rules itself.
+func TestImagePathStaysTextWhenItsRulesCannotBeRead(t *testing.T) {
+	path := t.TempDir() + "/shot.png"
+	if err := os.WriteFile(path, tinyPNG(t), 0600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	stub := &stubAgent{denyCheckErr: errors.New("daemon unreachable")}
+	m := FSModel{composer: *newTestComposer(), agent: stub, sessions: []*agentSession{{}}}
+	u, _ := m.update(tea.PasteMsg{Content: path + " "})
+	got := u.(FSModel)
+	for _, key := range "look" {
+		u, _ = got.update(tea.KeyPressMsg{Code: key, Text: string(key)})
+		got = u.(FSModel)
+	}
+	if text := got.composer.textarea.Value(); text != path+" look" || len(stub.savedImages) != 0 {
+		t.Fatalf("textarea = %q with %d images attached, want the path as text", text, len(stub.savedImages))
+	}
+	if len(stub.denyChecks) != 1 {
+		t.Errorf("the rules were read %d times for one path", len(stub.denyChecks))
+	}
+}
+
+func TestImagePasteMarkerForADeniedFileAttachesNothing(t *testing.T) {
+	path := t.TempDir() + "/shot.png"
+	if err := os.WriteFile(path, tinyPNG(t), 0600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	stub := &stubAgent{deniedReads: []string{path}}
+	m := FSModel{composer: *newTestComposer(), agent: stub, sessions: []*agentSession{{}}}
+	u, _ := m.update(tea.PasteMsg{Content: imagePasteMarkerPrefix + path})
+	got := u.(FSModel)
+	if len(stub.savedImages) != 0 || got.composer.textarea.Value() != "" {
+		t.Fatalf("an image a deny rule covers was attached: %q", got.composer.textarea.Value())
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("the file was removed: %v", err)
 	}
 }

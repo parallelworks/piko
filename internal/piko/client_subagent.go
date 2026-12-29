@@ -60,6 +60,8 @@ func (c *childRunner) PermissionRules() (serverapi.PermissionRules, error) {
 	return c.root.PermissionRules()
 }
 
+func (c *childRunner) DeniesRead(path string) (bool, error) { return c.root.DeniesRead(path) }
+
 // CheckDirectory is the root's, whose session /add-dir opens a directory to.
 func (c *childRunner) CheckDirectory(ctx context.Context, path string) (serverapi.DirectoryCheck, error) {
 	return c.root.CheckDirectory(ctx, path)

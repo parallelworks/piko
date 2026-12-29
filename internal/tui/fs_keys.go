@@ -296,7 +296,7 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if msg.Text == ":" {
 		m.composer.completeEmojiShortcode()
 	}
-	m.composer.absorbDroppedImages(m.agent)
+	m.absorbDroppedImages()
 	m.refreshCompletions()
 	if nm, c := m.maybeStartAuthPromptFromInput(); c != nil {
 		return nm, c

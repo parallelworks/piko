@@ -93,6 +93,13 @@ func (c *composer) cacheImage(r AgentRunner, data []byte, mime string) (string, 
 }
 
 func (c *composer) attachImageFile(r AgentRunner, path string) error {
+	denied, err := r.DeniesRead(path)
+	if err != nil {
+		return err
+	}
+	if denied {
+		return errors.New("a deny rule covers it")
+	}
 	data, mime, err := readImageFile(path)
 	if err != nil {
 		return err
@@ -119,9 +126,11 @@ func readImageFile(path string) ([]byte, string, error) {
 	return data, mime, nil
 }
 
-func (c *composer) absorbDroppedImages(r AgentRunner) {
+// absorbDroppedImages attaches the images whose paths the draft holds and returns the paths it leaves there because a deny rule covers them, each once.
+func (c *composer) absorbDroppedImages(r AgentRunner) (denied []string) {
 	text := c.textarea.Value()
 	replaced := false
+	held := map[string]bool{}
 	for _, token := range promptTokenRe.FindAllString(text, -1) {
 		var path string
 		if len(token) >= 2 && (token[0] == '\'' || token[0] == '"') {
@@ -131,6 +140,21 @@ func (c *composer) absorbDroppedImages(r AgentRunner) {
 			path = token
 		}
 		if !filepath.IsAbs(path) || !clipimage.FileExts[strings.ToLower(filepath.Ext(path))] {
+			continue
+		}
+		if c.textImages[path] || held[path] {
+			held[path] = true
+			continue
+		}
+		if _, err := os.Stat(path); err != nil {
+			continue
+		}
+		// A path left in the text because the rules can't be read still reaches the session, which checks them itself.
+		if covered, err := r.DeniesRead(path); err != nil || covered {
+			held[path] = true
+			if covered {
+				denied = append(denied, path)
+			}
 			continue
 		}
 		data, mime, err := readImageFile(path)
@@ -144,9 +168,21 @@ func (c *composer) absorbDroppedImages(r AgentRunner) {
 		text = strings.Replace(text, token, placeholder, 1)
 		replaced = true
 	}
+	c.textImages = held
 	if replaced {
 		c.setInputCursorAtEnd(text)
 		c.noteBufferEdited()
+	}
+	return denied
+}
+
+func (m *FSModel) absorbDroppedImages() {
+	denied := m.composer.absorbDroppedImages(m.agent)
+	for _, path := range denied {
+		m.addNotice("piko didn't attach "+sanitizeLabel(path)+": a deny rule covers it.", dimStyle)
+	}
+	if len(denied) > 0 {
+		m.rebuild()
 	}
 }
 

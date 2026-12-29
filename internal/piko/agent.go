@@ -7332,9 +7332,10 @@ const fileRefContentsMarker = "\n\n--- Contents of @"
 // other readable workspace files have their contents inlined as text. Image refs
 // may point outside the workspace (e.g. @../shot.png or @~/Downloads/shot.png)
 // because the user is explicitly attaching a file, whereas text refs stay
-// workspace-bounded.
+// workspace-bounded, wherever a symbolic link leads. Neither attaches a file a
+// deny rule covers.
 func (a *Agent) resolveFileRefs(prompt string) (string, []ImageAttachment) {
-	return a.attachFileRefs(prompt, fileRefs(prompt))
+	return a.attachFileRefs(prompt, fileRefs(prompt), func(string) {})
 }
 
 // fileRefs are the files text names, as @paths or as image paths dropped into it.
@@ -7356,30 +7357,45 @@ func keptFileRefs(typed, text string) []string {
 	return slices.DeleteFunc(fileRefs(typed), func(ref string) bool { return !slices.Contains(named, ref) })
 }
 
-func (a *Agent) attachFileRefs(prompt string, refs []string) (string, []ImageAttachment) {
+// attachFileRefs adds the files refs name to prompt; notice tells the person which it leaves out.
+func (a *Agent) attachFileRefs(prompt string, refs []string, notice func(string)) (string, []ImageAttachment) {
 	var b strings.Builder
 	b.WriteString(prompt)
 	var images []ImageAttachment
 	seen := map[string]bool{}
 	cwd := a.cwd()
+	denials := newPathDenials(a.engine, cwd)
 	for _, ref := range refs {
 		if ref == "" || seen[ref] {
 			continue
 		}
 		seen[ref] = true
 
+		full := fspath.ExpandFrom(cwd, ref)
+		resolved := fspath.CanonicalizeAncestor(full)
+		if reason := denials.refRefused(cwd, full, resolved); reason != "" {
+			notice(unattachedNotice(ref, reason))
+			continue
+		}
 		if clipimage.FileExts[strings.ToLower(filepath.Ext(ref))] {
-			if img, ok := a.loadImageRef(ref); ok {
+			if img, ok := loadImageRef(cwd, ref, full, resolved); ok {
 				images = append(images, img)
 			}
 			continue
 		}
 
-		full := fspath.ExpandFrom(cwd, ref)
-		if rel, err := filepath.Rel(cwd, full); err != nil || strings.HasPrefix(rel, "..") {
-			continue // outside the workspace
+		if !fspath.Within(fspath.Canonicalize(cwd), resolved) {
+			if fspath.Within(cwd, full) {
+				notice(unattachedNotice(ref, "it leads outside the workspace through a symbolic link"))
+			}
+			continue
 		}
-		data, err := os.ReadFile(full)
+		f, err := openReadFile(cwd, "", resolved)
+		if err != nil {
+			continue
+		}
+		data, err := io.ReadAll(f)
+		f.Close()
 		if err != nil {
 			continue
 		}
@@ -7410,16 +7426,22 @@ func droppedImagePaths(prompt string) []string {
 
 // refs are read with prompt's pastes collapsed, so a pasted "@name" never pulls
 // a file into the turn.
-func (a *Agent) resolveTurnFileRefs(prompt string, refs []string, activation SessionSkillActivation, isSkillInvocation bool) (string, []ImageAttachment) {
+func (a *Agent) resolveTurnFileRefs(prompt string, refs []string, activation SessionSkillActivation, isSkillInvocation bool, notice func(string)) (string, []ImageAttachment) {
 	if isSkillInvocation {
 		refs = fileRefs(activation.Invocation)
 	}
-	return a.attachFileRefs(prompt, refs)
+	return a.attachFileRefs(prompt, refs, notice)
 }
 
-// loadImageRef reads an @path image reference and fits it to the model's budget.
-func (a *Agent) loadImageRef(ref string) (ImageAttachment, bool) {
-	img, ok := readFittedImage(fspath.ExpandFrom(a.cwd(), ref))
+// loadImageRef reads the image ref names, full as written and resolved as its
+// links lead, and fits it to the model's budget.
+func loadImageRef(cwd, ref, full, resolved string) (ImageAttachment, bool) {
+	f, err := openReadFile(cwd, "", resolved)
+	if err != nil {
+		return ImageAttachment{}, false
+	}
+	defer f.Close()
+	img, ok := readFittedImageFile(f, full)
 	if !ok {
 		return ImageAttachment{}, false
 	}
@@ -7427,18 +7449,9 @@ func (a *Agent) loadImageRef(ref string) (ImageAttachment, bool) {
 	return img, true
 }
 
-// readFittedImage reads an image file at an absolute path and fits it to the
-// model's budget, returning ok=false if it is not a readable image. The mime is
-// taken from the fitted bytes since fitting can re-encode them.
-func readFittedImage(path string) (ImageAttachment, bool) {
-	f, err := os.Open(path)
-	if err != nil {
-		return ImageAttachment{}, false
-	}
-	defer f.Close()
-	return readFittedImageFile(f, path)
-}
-
+// readFittedImageFile reads f, the image at path, and fits it to the model's
+// budget, returning ok=false if it is not a readable image. The mime is taken
+// from the fitted bytes since fitting can re-encode them.
 func readFittedImageFile(f *os.File, path string) (ImageAttachment, bool) {
 	fi, err := f.Stat()
 	if err != nil || fi.IsDir() || fi.Size() > maxRefImageReadBytes {
