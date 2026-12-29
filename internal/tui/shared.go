@@ -541,12 +541,7 @@ func seedFromConversation(hist []InputEntry, items []HistoryItem, session string
 		if it.Kind != "user" || it.Scheduled != nil || isRecordedBlock(it.Text) {
 			continue
 		}
-		var pastes []serverapi.PasteRef
-		for _, p := range it.Pastes {
-			if p.Id > 0 {
-				pastes = append(pastes, serverapi.PasteRef{Placeholder: p.Placeholder, Id: p.Id, Session: session})
-			}
-		}
+		pastes := savedPasteRefs(it.Pastes, session)
 		i, seen := at[it.Text]
 		switch {
 		case !seen:
@@ -557,6 +552,17 @@ func seedFromConversation(hist []InputEntry, items []HistoryItem, session string
 		}
 	}
 	return hist
+}
+
+// savedPasteRefs names the pastes of a message session recorded.
+func savedPasteRefs(views []PasteView, session string) []serverapi.PasteRef {
+	var refs []serverapi.PasteRef
+	for _, p := range views {
+		if p.Id > 0 {
+			refs = append(refs, serverapi.PasteRef{Placeholder: p.Placeholder, Id: p.Id, Session: session})
+		}
+	}
+	return refs
 }
 
 // isRecordedBlock reports whether a user message is a recorded slash-command or

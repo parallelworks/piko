@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
+import { createTakeBack, joinPastes } from '@parallelworks/ui/ai/headless'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { hostApi, intlWrapper } from '../test/sessionHost'
 import type { Schemas } from './apiClient'
 import { useRewind, useRewindKey } from './rewind'
+import { pasteRefs } from './sessionsApi'
+import type { PwCodeTakenBack } from './useTranscript'
 
 const session = '/api/code/machines/m1/sessions/s1'
 const point: Schemas['RewindCheckpoint'] = {
@@ -129,6 +132,62 @@ describe('useRewind', () => {
       expect(onClose).toHaveBeenCalledOnce()
     }
   )
+
+  describe('of a prompt with a paste', () => {
+    const label = '[Pasted text #1 +3 lines]'
+    // As the machine records it for a skill's subagent, without the text.
+    const paste = { placeholder: label, id: 1, lines: 3, bytes: 31 }
+    const reply = {
+      mode: 'conversation',
+      filesRestored: 0,
+      prompt: '/review high + old\n- new',
+    }
+
+    /** What the composer sends of the prompt the rewind gave back. */
+    async function resent(body: object) {
+      const { result, host, conversation } = panel()
+      host.state.routes[`POST ${session}/rewind`] = { body }
+      await waitFor(() => expect(result.current.points).toEqual([point]))
+      act(() => result.current.select(point))
+      await act(() => result.current.restore())
+      expect(conversation.restorePrompt).toHaveBeenCalledOnce()
+      const back: string | PwCodeTakenBack =
+        conversation.restorePrompt.mock.calls[0]?.[0]
+      const put = vi.fn()
+      await createTakeBack({
+        recall: () => ({
+          available: true,
+          take: () =>
+            Promise.resolve([typeof back === 'string' ? { text: back } : back]),
+        }),
+        box: () => ({ holds: () => false, put }),
+      }).take()
+      const [text, pastes] = put.mock.calls[0] ?? []
+      return { text: joinPastes(text, pastes), ...pasteRefs(pastes) }
+    }
+
+    it('gives back the label and its reference', async () => {
+      expect(
+        await resent({
+          ...reply,
+          typed: `/review high ${label}`,
+          pastes: [paste],
+        })
+      ).toEqual({
+        text: `/review high\n\n${label}`,
+        pastes: [{ placeholder: label, id: 1 }],
+      })
+    })
+
+    it('says which paste is gone, where the machine no longer holds it', async () => {
+      const typed = `/review high ${label} (no longer saved; paste it again)`
+      expect(await resent({ ...reply, typed })).toEqual({ text: typed })
+    })
+
+    it('gives back the text from a platform that passes on no references', async () => {
+      expect(await resent(reply)).toEqual({ text: reply.prompt })
+    })
+  })
 
   it('keeps a refused restore open without changing the composer', async () => {
     const { result, host, conversation, notify, onClose } = panel()

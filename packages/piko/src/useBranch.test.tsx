@@ -151,6 +151,32 @@ describe('branching from a message', () => {
     })
   })
 
+  it('leaves a paste the prompt names with it, though the prompt holds none of its text', async () => {
+    const paste = {
+      placeholder: '[Pasted text #1 +3 lines]',
+      id: 1,
+      lines: 3,
+      bytes: 31,
+    }
+    const prompt = {
+      kind: 'user' as const,
+      text: `/review ${paste.placeholder}`,
+      pastes: [paste],
+    }
+    const host = branchable(prompt)
+    const onBranched = vi.fn<OnBranched>()
+    const open = await opened(openSession(host, { onBranched }))
+    const { prompt: id } = await offered(open)
+
+    act(() => actionFor(open, id)?.onClick())
+
+    await waitFor(() => expect(onBranched).toHaveBeenCalledWith(copy))
+    expect(host.api.takeBranchDraft('s2')).toEqual({
+      text: prompt.text,
+      pastes: [paste],
+    })
+  })
+
   it("points the files the prompt attached at the copy's own", async () => {
     const attached = (session: string) => [
       `<video name="clip.mov" path="/home/carol/.cache/pw/code-files/${session}/file-1-clip.mov">`,

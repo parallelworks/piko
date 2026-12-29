@@ -421,9 +421,9 @@ func (c *daemonConn) approveReviewDenial(ctx context.Context, id, denialID strin
 func (c *daemonConn) rewind(ctx context.Context, id, checkpointID string, mode serverapi.RewindMode, client string) (*serverapi.RewindResponse, error) {
 	var out serverapi.RewindResponse
 	request := serverapi.RewindRequest{CheckpointId: checkpointID, Mode: mode}
-	// Older daemons reject new body fields but ignore the window header.
+	// Older daemons reject new body fields but ignore the window header and the query.
 	header := http.Header{"X-Piko-Client": {client}}
-	if err := c.callWithHeader(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/rewind", header, request, &out); err != nil {
+	if err := c.callWithHeader(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/rewind?pastes=true", header, request, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

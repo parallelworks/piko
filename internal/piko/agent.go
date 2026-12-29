@@ -6627,6 +6627,15 @@ func (a *Agent) rewindForOrigin(ctx context.Context, request serverapi.RewindReq
 		// A command renamed or removed since its turn would no longer run; what it sent still does.
 		if cp.Expanded != "" && !a.slashInvocationResolves(result.Prompt) {
 			result.Prompt = cp.Expanded
+		} else if mode != serverapi.RewindCode && cp.MessageID != "" {
+			sent := conversation[len(newMessages)]
+			result.Typed, result.Pastes = a.retypedPrompt(sent)
+			// For a client that takes no references: the web can't tell which paste a bare label names, while a local window may still hold it and can run the command.
+			if remote && result.Typed != "" && result.Prompt == skillInvocationMessageText(sent) {
+				result.Prompt = a.pastedInto(result.Typed, result.Pastes)
+			} else if !remote && a.shellTakesPaste(result.Typed, result.Pastes) {
+				result.Prompt = result.Typed
+			}
 		}
 		if mode != serverapi.RewindCode {
 			display = slices.DeleteFunc(display, func(message displayHistoryMessage) bool {

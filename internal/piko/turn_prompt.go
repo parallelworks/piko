@@ -97,8 +97,9 @@ func (a *Agent) prepareTurnPrompt(ctx context.Context, userPrompt string, pastes
 	if prepared.continuation {
 		return prepared, nil
 	}
-	if userPrompt != beforeHooks {
-		pastes = nil
+	rewritten := userPrompt != beforeHooks
+	if rewritten {
+		pastes = pastesNotInText(pastes)
 	}
 	prepared.typed = displayText(userPrompt, pastes)
 	prepared.activation, prepared.skill = activationRecordForEnvelope(a.skillRuntime.ActiveRecords(), userPrompt)
@@ -137,7 +138,10 @@ func (a *Agent) prepareTurnPrompt(ctx context.Context, userPrompt string, pastes
 		}
 	}
 	markSkillInvocationMessage(&prepared.message, prepared.invocation)
-	markPasteRecords(&prepared.message, pastes)
+	// A rewritten prompt with no command to show is what was typed.
+	if !rewritten || prepared.invocation != "" {
+		markPasteRecords(&prepared.message, pastes)
+	}
 	return prepared, nil
 }
 
@@ -215,7 +219,7 @@ func (p preparedTurnPrompt) rewindLabel() string {
 	text := promptText(p.message)
 	var pastes []string
 	for _, r := range messagePasteRecords(p.message) {
-		if r.Offset >= 0 && r.Offset+r.Length <= len(text) {
+		if r.within(text) {
 			pastes = append(pastes, r.Placeholder, text[r.Offset:r.Offset+r.Length])
 		}
 	}

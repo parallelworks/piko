@@ -2,10 +2,17 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Schemas } from './apiClient'
 import type { PwCodeApi } from './createPwCodeApi'
 import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
+import type { PwCodePasteView } from './types'
 import type { PwCodeConversation } from './useConversation'
 
 type Checkpoint = Schemas['RewindCheckpoint']
 type Mode = Schemas['AgentRewindBody']['mode']
+/** `typed` is the prompt with labels for its `pastes`, from a platform that
+ *  passes them on; `prompt` holds their text. */
+type Rewound = Schemas['AgentRewindResult'] & {
+  typed?: string
+  pastes?: PwCodePasteView[] | null
+}
 
 export function useRewindKey(enabled: boolean, open: () => void) {
   const [armed, arm] = useState(false)
@@ -286,9 +293,13 @@ export function useRewind({
     undoId,
     undoMode = switchMode(filesRestored > 0),
     prompt,
-  }: Schemas['AgentRewindResult']) => {
-    if (!point?.timeline && mode !== 'code' && prompt) {
-      conversation.restorePrompt(prompt)
+    typed,
+    pastes,
+  }: Rewound) => {
+    if (!point?.timeline && mode !== 'code' && (typed || prompt)) {
+      conversation.restorePrompt(
+        typed ? { text: typed, pastes: pastes ?? undefined } : prompt
+      )
     }
     const message = () => {
       if (point?.timeline) {
