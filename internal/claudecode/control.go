@@ -15,15 +15,18 @@ type controlError struct{ method, message string }
 
 func (e *controlError) Error() string { return fmt.Sprintf("Claude Code %s: %s", e.method, e.message) }
 
+// metadataTimeout leaves out the sign-in check ahead of the query, which has its own limit and can run twice: cut short, it couldn't say that the account is signed out.
+var metadataTimeout = 25 * time.Second
+
 func metadataRequest(ctx context.Context, cfg Config, query map[string]any) (json.RawMessage, error) {
-	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
-	defer cancel()
 	if cfg.Binary == "" {
 		cfg.Binary = "claude"
 	}
 	if err := CheckSubscription(ctx, cfg); err != nil {
 		return nil, err
 	}
+	ctx, cancel := context.WithTimeout(ctx, metadataTimeout)
+	defer cancel()
 	workspace, err := privateDir("metadata-")
 	if err != nil {
 		return nil, err

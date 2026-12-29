@@ -92,10 +92,7 @@ func TestClaudeSubprocess(t *testing.T) {
 				scenario = string(state)
 			}
 		}
-		switch scenario {
-		case "slow-auth":
-			time.Sleep(time.Minute) //nolint:forbidigo // outlasts the status timeout, which the test shortens.
-		case "held-signed-out":
+		if held, ok := strings.CutPrefix(scenario, "held-"); ok {
 			log := os.Getenv("PW_CLAUDE_TEST_AUTH_LOG")
 			if os.WriteFile(log+".held", nil, 0600) != nil {
 				os.Exit(3)
@@ -104,8 +101,11 @@ func TestClaudeSubprocess(t *testing.T) {
 				_, err := os.Stat(log + ".release")
 				return err == nil
 			})
-			fmt.Println(`{"loggedIn":false,"authMethod":"none"}`)
-			os.Exit(1)
+			scenario = held
+		}
+		switch scenario {
+		case "slow-auth":
+			time.Sleep(time.Minute) //nolint:forbidigo // outlasts the status timeout, which the test shortens.
 		case "signed-out", "signed-out-zero":
 			fmt.Println(`{"loggedIn":false,"authMethod":"none"}`)
 			if scenario == "signed-out" {
@@ -415,34 +415,64 @@ func (c waitedContext) Done() <-chan struct{} {
 	return c.Context.Done()
 }
 
-func TestASignedOutCheckBegunEarlierDoesNotAnswerALaterRequest(t *testing.T) {
+// joinHeldCheck holds a sign-in check open until request has joined it, then has Claude Code answer that check with scenario held and any later one with scenario next.
+func joinHeldCheck(t *testing.T, cfg Config, log, held, next string, request func(context.Context) error) (earlier, later error) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(log+".state", []byte("held-"+held), 0600))
+	first, second := make(chan error, 1), make(chan error, 1)
+	go func() { first <- CheckSubscription(t.Context(), cfg) }()
+	testwait.For(t, "the first check to ask Claude Code", func() bool {
+		_, err := os.Stat(log + ".held")
+		return err == nil
+	})
+	var joined atomic.Bool
+	go func() { second <- request(waitedContext{t.Context(), &joined}) }()
+	testwait.For(t, "the second request to join the first check", joined.Load)
+
+	require.NoError(t, os.WriteFile(log+".state", []byte(next), 0600))
+	require.NoError(t, os.WriteFile(log+".release", nil, 0600))
+	return <-first, <-second
+}
+
+func TestACheckBegunBeforeTheAccountChangedDoesNotAnswerALaterRequest(t *testing.T) {
 	for name, tt := range map[string]struct {
-		state string
-		want  error
+		held, next string
+		want       error
 	}{
-		"signed in meanwhile": {state: "success"},
-		"still signed out":    {state: "signed-out", want: ErrSignInRequired},
+		"signed in meanwhile":               {held: "signed-out", next: "success"},
+		"still signed out":                  {held: "signed-out", next: "signed-out", want: ErrSignInRequired},
+		"API key to subscription meanwhile": {held: "api-key", next: "success"},
+		"API key to signed out meanwhile":   {held: "api-key", next: "signed-out", want: ErrSignInRequired},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg, log, checks := countedAuthConfig(t, "success")
-			require.NoError(t, os.WriteFile(log+".state", []byte("held-signed-out"), 0600))
-			earlier, later := make(chan error, 1), make(chan error, 1)
-			go func() { earlier <- CheckSubscription(t.Context(), cfg) }()
-			testwait.For(t, "the first check to find the account signed out", func() bool {
-				_, err := os.Stat(log + ".held")
-				return err == nil
-			})
-			var joined atomic.Bool
-			go func() { later <- CheckSubscription(waitedContext{t.Context(), &joined}, cfg) }()
-			testwait.For(t, "the second request to join the first check", joined.Load)
-
-			require.NoError(t, os.WriteFile(log+".state", []byte(tt.state), 0600))
-			require.NoError(t, os.WriteFile(log+".release", nil, 0600))
-			require.ErrorIs(t, <-earlier, ErrSignInRequired)
-			require.ErrorIs(t, <-later, tt.want)
+			earlier, later := joinHeldCheck(t, cfg, log, tt.held, tt.next, func(ctx context.Context) error { return CheckSubscription(ctx, cfg) })
+			require.ErrorIs(t, earlier, ErrNotSubscribed)
+			require.ErrorIs(t, later, tt.want)
 			require.Equal(t, 2, checks(), "the second request asks Claude Code again exactly once")
 		})
 	}
+}
+
+func TestAJoinedCheckThatSaysNothingAboutTheAccountIsNotRepeated(t *testing.T) {
+	cfg, log, checks := countedAuthConfig(t, "success")
+	earlier, later := joinHeldCheck(t, cfg, log, "auth-failure", "success", func(ctx context.Context) error { return CheckSubscription(ctx, cfg) })
+	require.Error(t, earlier)
+	require.Equal(t, earlier, later)
+	require.Equal(t, 1, checks())
+}
+
+func TestSignInChecksThatOutlastTheMetadataLimitStillSayTheAccountIsSignedOut(t *testing.T) {
+	timeout := metadataTimeout
+	metadataTimeout = time.Nanosecond
+	t.Cleanup(func() { metadataTimeout = timeout })
+	cfg, log, checks := countedAuthConfig(t, "success")
+	_, err := joinHeldCheck(t, cfg, log, "signed-out", "signed-out", func(ctx context.Context) error {
+		_, err := DiscoverModels(ctx, cfg)
+		return err
+	})
+	require.ErrorIs(t, err, ErrSignInRequired)
+	require.Equal(t, 2, checks())
 }
 
 func TestSubscriptionCheckKeepsAPassWhenTheCallerGivesUp(t *testing.T) {

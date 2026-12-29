@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
+	"github.com/stretchr/testify/require"
 )
 
 func TestClaudeModelsFromDaemon(t *testing.T) {
@@ -170,32 +173,101 @@ func TestClaudeModelCacheRetriesAfterOwnerCancellation(t *testing.T) {
 	})
 }
 
-func TestClaudeModelCacheListsModelsAfterJoiningAFetchBegunWhileSignedOut(t *testing.T) {
+func TestClaudeModelCacheListsModelsAfterJoiningAFetchBegunBeforeTheAccountSignedIn(t *testing.T) {
 	setTestHome(t)
 	installClaudeTestBinary(t)
-	synctest.Test(t, func(t *testing.T) {
-		var cache claudeModelCache
-		release := make(chan struct{})
-		go func() {
-			_, err := cache.loadConfig(t.Context(), false, claudecode.Config{Policy: func(context.Context) error {
-				<-release
-				return claudecode.ErrSignInRequired
-			}})
-			if !errors.Is(err, claudecode.ErrSignInRequired) {
-				t.Errorf("fetch begun while signed out: error = %v, want sign-in required", err)
-			}
-		}()
-		synctest.Wait()
-		go func() {
-			models, err := cache.loadConfig(t.Context(), false, claudecode.Config{Policy: func(context.Context) error { return nil }})
-			if err != nil || len(models) != 2 {
-				t.Errorf("models once signed in = %+v, error = %v", models, err)
-			}
-		}()
-		synctest.Wait()
-		close(release)
-		synctest.Wait()
-	})
+	for name, refusal := range map[string]error{
+		"signed out":            claudecode.ErrSignInRequired,
+		"signed in another way": claudecode.ErrNotSubscribed,
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var cache claudeModelCache
+				release := make(chan struct{})
+				go func() {
+					_, err := cache.loadConfig(t.Context(), false, claudecode.Config{Policy: func(context.Context) error {
+						<-release
+						return refusal
+					}})
+					if !errors.Is(err, refusal) {
+						t.Errorf("fetch begun before the sign-in: error = %v, want %v", err, refusal)
+					}
+				}()
+				synctest.Wait()
+				go func() {
+					models, err := cache.loadConfig(t.Context(), false, claudecode.Config{Policy: func(context.Context) error { return nil }})
+					if err != nil || len(models) != 2 {
+						t.Errorf("models once signed in = %+v, error = %v", models, err)
+					}
+				}()
+				synctest.Wait()
+				close(release)
+				synctest.Wait()
+			})
+		})
+	}
+}
+
+func TestSignedOutClaudeModelLoadsShareOneSecondFetch(t *testing.T) {
+	for name, tt := range map[string]struct {
+		signedOut  string
+		refusal    error
+		firstEnded error
+	}{
+		"the account is signed out":             {signedOut: "1", firstEnded: claudecode.ErrSignInRequired},
+		"the first load is canceled":            {signedOut: "1", firstEnded: context.Canceled},
+		"an earlier check's pass still stands":  {refusal: claudecode.ErrSignInRequired, firstEnded: claudecode.ErrSignInRequired},
+		"canceled while an earlier pass stands": {refusal: claudecode.ErrSignInRequired, firstEnded: context.Canceled},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setTestHome(t)
+			installClaudeTestBinary(t)
+			t.Setenv("PW_CLAUDE_AUTH_SIGNED_OUT", tt.signedOut)
+			synctest.Test(t, func(t *testing.T) {
+				if tt.signedOut == "" {
+					require.NoError(t, claudecode.CheckSubscription(t.Context(), claudecode.Config{Policy: func(context.Context) error { return nil }}))
+				}
+				// Policy runs before each launch of Claude Code, and a signed-out load launches only its sign-in check.
+				var launches atomic.Int32
+				release := make(chan struct{})
+				cfg := claudecode.Config{Policy: func(ctx context.Context) error {
+					launches.Add(1)
+					select {
+					case <-release:
+						return tt.refusal
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				}}
+				var cache claudeModelCache
+				var loads sync.WaitGroup
+				load := func(ctx context.Context, want error) {
+					loads.Go(func() {
+						if _, err := cache.loadConfig(ctx, false, cfg); !errors.Is(err, want) {
+							t.Errorf("load error = %v, want %v", err, want)
+						}
+					})
+				}
+				first, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				load(first, tt.firstEnded)
+				synctest.Wait()
+				for range 4 {
+					load(t.Context(), claudecode.ErrSignInRequired)
+				}
+				synctest.Wait()
+				if errors.Is(tt.firstEnded, context.Canceled) {
+					cancel()
+				} else {
+					release <- struct{}{}
+				}
+				synctest.Wait()
+				close(release)
+				loads.Wait()
+				require.EqualValues(t, 2, launches.Load())
+			})
+		})
+	}
 }
 
 func TestClaudeModelCacheConcurrentLoads(t *testing.T) {

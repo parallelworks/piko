@@ -353,6 +353,9 @@ func executable(name string) string {
 	return installed
 }
 
+// ErrNotSubscribed is Claude Code answering that the account isn't signed in with a Claude subscription, whether signed out, as ErrSignInRequired is, or signed in another way.
+var ErrNotSubscribed = errors.New("Claude Code is not signed in with a Claude subscription")
+
 var ErrSignInRequired error = signInRequiredError{}
 
 type signInRequiredError struct{}
@@ -362,6 +365,8 @@ func (signInRequiredError) Error() string {
 }
 
 func (signInRequiredError) SignInRequired() bool { return true }
+
+func (signInRequiredError) Is(target error) bool { return target == ErrNotSubscribed }
 
 var subscriptionStatusTimeout = 15 * time.Second
 
@@ -477,7 +482,7 @@ func subscriptionStatus(parent context.Context, cfg Config) (AuthStatus, error) 
 		return status, fmt.Errorf("read Claude Code authentication status: %w", runErr)
 	}
 	if status.AuthMethod != "claude.ai" && status.AuthMethod != "oauth_token" {
-		return status, fmt.Errorf("Claude subscription authentication is required (active method: %s); sign in with /claude-code and remove overriding API keys or provider settings", status.AuthMethod)
+		return status, classedError{fmt.Errorf("Claude subscription authentication is required (active method: %s); sign in with /claude-code and remove overriding API keys or provider settings", status.AuthMethod), ErrNotSubscribed}
 	}
 	return status, nil
 }
@@ -489,7 +494,7 @@ func CheckSubscription(ctx context.Context, cfg Config) error {
 	key := subscriptionCheckKey(cfg)
 	joined, err := shareSubscriptionCheck(ctx, cfg, key)
 	// The account may have signed in after the joined check began and before this request. That check has ended, so any running now began after this request.
-	if joined && errors.Is(err, ErrSignInRequired) {
+	if joined && errors.Is(err, ErrNotSubscribed) {
 		_, err = shareSubscriptionCheck(ctx, cfg, key)
 	}
 	return err
