@@ -618,7 +618,7 @@ func Run(ctx context.Context, cfg Config, content any, emit func(Event) error) e
 }
 
 func runCLI(ctx context.Context, cfg Config, content any, emit func(Event) error) error {
-	input, err := json.Marshal(userFrame(cfg.SessionID, UserMessage{Content: content}))
+	input, err := userFrame(cfg.SessionID, UserMessage{Content: content}, false)
 	if err != nil {
 		return fmt.Errorf("encode Claude input: %w", err)
 	}
