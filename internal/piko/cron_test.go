@@ -295,6 +295,44 @@ func TestScheduledOriginIsStable(t *testing.T) {
 	}
 }
 
+func TestSelfPacedLoopRunsForWhoeverWroteItsPrompt(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		startedRemote, remote bool
+		prompt                string
+		wantPrompt            string
+		wantRemote            bool
+	}{
+		{name: "a remote turn rewrites the host's prompt", remote: true, prompt: "deploy", wantPrompt: "deploy", wantRemote: true},
+		{name: "a remote turn keeps the host's prompt", remote: true, wantPrompt: "check"},
+		{name: "a remote turn repeats the host's prompt", remote: true, prompt: "check", wantPrompt: "check"},
+		{name: "the host rewrites its own prompt", prompt: "deploy", wantPrompt: "deploy"},
+		{name: "the host rewrites a remote prompt", startedRemote: true, prompt: "deploy", wantPrompt: "deploy", wantRemote: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Date(2026, 9, 10, 12, 0, 0, 0, time.Local)
+			m := newScheduleManager(func() time.Time { return now })
+			a := NewAgent(AgentConfig{Workspace: t.TempDir()})
+			ls := &liveSession{agent: a, turnActive: true, schedules: m}
+			m.owner = ls
+			a.engine.SetRemoteTurn(tc.startedRemote)
+			if _, err := m.wakeup("check", time.Minute, false); err != nil {
+				t.Fatal(err)
+			}
+			a.engine.SetRemoteTurn(tc.remote)
+			if _, err := m.wakeup(tc.prompt, time.Minute, false); err != nil {
+				t.Fatal(err)
+			}
+			a.engine.SetRemoteTurn(false)
+			now = now.Add(time.Minute)
+			m.tick()
+			if len(ls.queued) != 1 || ls.queued[0].text != tc.wantPrompt || ls.queued[0].remote != tc.wantRemote {
+				t.Fatalf("queued %+v, want %q with remote=%t", ls.queued, tc.wantPrompt, tc.wantRemote)
+			}
+		})
+	}
+}
+
 func TestSchedulesInASessionWithoutAnAgentAreLocal(t *testing.T) {
 	m := newScheduleManager(time.Now)
 	m.owner = &liveSession{schedules: m}
