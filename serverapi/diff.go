@@ -2,9 +2,10 @@ package serverapi
 
 import (
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/parallelworks/piko/internal/regularfile"
 )
 
 // DiffStartLine is the 1-based line an EditFile hunk begins on, or 0 when ambiguous, since no number beats a wrong one.
@@ -24,7 +25,7 @@ func (f EditedFiles) file(path string) (string, bool) {
 	if kept, ok := f[path]; ok {
 		return kept.content, kept.read
 	}
-	data, err := os.ReadFile(path)
+	data, err := regularfile.ReadFile(path)
 	file := editedFile{content: string(data), read: err == nil}
 	if f != nil {
 		f[path] = file

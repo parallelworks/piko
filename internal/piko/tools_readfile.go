@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/regularfile"
 	"github.com/parallelworks/piko/serverapi"
 )
 
@@ -182,7 +183,9 @@ func (t *ReadFileTool) ExecuteResult(ctx context.Context, rawArgs json.RawMessag
 }
 
 func openReadFile(workspace, resourceRoot, resolved string) (*os.File, error) {
-	return openReadFileFlags(workspace, resourceRoot, resolved, os.O_RDONLY)
+	return regularfile.OpenWith(resolved, func(flag int) (*os.File, error) {
+		return openReadFileFlags(workspace, resourceRoot, resolved, flag)
+	})
 }
 
 func openReadFileFlags(workspace, resourceRoot, resolved string, flags int) (*os.File, error) {

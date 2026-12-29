@@ -20,6 +20,7 @@ import (
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitrepo"
 	"github.com/parallelworks/piko/internal/grep"
+	"github.com/parallelworks/piko/internal/regularfile"
 	"github.com/parallelworks/piko/serverapi"
 )
 
@@ -156,6 +157,12 @@ func (t *GrepTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 	if info, statErr := os.Stat(searchPath); statErr == nil && !info.IsDir() {
 		// The refusal above judged the one file.
 		denied = nil
+		// ripgrep reads any file it is given by name, and would wait at a pipe for the whole time limit.
+		if f, err := regularfile.Open(searchPath); err == nil {
+			f.Close()
+		} else if errors.Is(err, regularfile.ErrNotRegular) {
+			return "", err
+		}
 	}
 
 	// Resolve output mode.

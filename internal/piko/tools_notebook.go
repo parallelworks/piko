@@ -8,13 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"os"
 	"strings"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/notebookdoc"
+	"github.com/parallelworks/piko/internal/regularfile"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
@@ -128,7 +128,7 @@ func (f notebookFile) read(ctx context.Context) (*notebookdoc.Document, error) {
 			return nil, fmt.Errorf("the platform did not accept this session's sign-in when reading %s; run /auth and try again", f.path)
 		}
 	} else {
-		data, err = os.ReadFile(f.local)
+		data, err = regularfile.ReadFile(f.local)
 	}
 	if err != nil {
 		return nil, err
