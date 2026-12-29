@@ -47,10 +47,12 @@ func TestServeHoldsSocketLockUntilShutdownComplete(t *testing.T) {
 	served := make(chan error, 1)
 	go func() { served <- s.serve(ctx) }()
 
-	testwait.Within(t, 5*time.Second, "the daemon serves", func() bool { return socketAccepting(t.Context(), socketPath) })
-	if !socketAccepting(t.Context(), socketPath) {
-		t.Fatal("daemon never started serving")
-	}
+	// The socket accepts before Serve registers it, and until then a shutdown
+	// leaves it open. An answer shows that Serve has it.
+	testwait.Within(t, 5*time.Second, "the daemon answers", func() bool {
+		_, err := DaemonStatus(t.Context())
+		return err == nil
+	})
 	if held, err := appdirs.ProbeFileLock(socketPath); err != nil || !held {
 		t.Fatalf("a serving daemon must hold its socket lock (held=%v err=%v)", held, err)
 	}
