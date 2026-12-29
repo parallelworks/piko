@@ -232,9 +232,9 @@ built-in commands, MCP prompts, unknown skills, and skills with
 [Shell placeholders](#dynamic-context-injection) in the skill's own text run each time it
 fires. One in the arguments, or one that forms only when the arguments are filled in, isn't run,
 because the model writes the scheduled prompt and may copy text you pasted into it. For output
-that is fresh on each firing, put the placeholder in the skill. A command in the skill's own text
-gets the arguments as they are, so text in them can run as part of that command, even inside
-quotes.
+that is fresh on each firing, put the placeholder in the skill. As in any skill, a command in its
+own text gets the arguments as they are, so
+[text in them can run as part of it](#dynamic-context-injection).
 
 A schedule set up on a remote turn fires as a remote turn.
 
