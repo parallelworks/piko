@@ -76,15 +76,15 @@ func (a *Agent) seedClaudeContextWindow() {
 
 // claudeContextLookups tracks the agent's window lookups, which run one at a time.
 type claudeContextLookups struct {
-	running   chan struct{} // closed when the running lookup ends, so a turn can wait for it
-	started   int
-	signedOut struct { // the last lookup that found its account signed out, by its place among those started
+	running chan struct{} // closed when the running lookup ends, so a turn can wait for it
+	started int
+	refused struct { // the last lookup that found its account without a Claude subscription, by its place among those started
 		account string
 		lookup  int
 	}
 }
 
-// resolveClaudeContextWindow asks Claude Code for a window it never reported, once per model, so the status and the first turn's compaction use it. A lookup that ends because the account is signed out or its caller is gone says nothing of the model, so the next request asks again.
+// resolveClaudeContextWindow asks Claude Code for a window it never reported, once per model, so the status and the first turn's compaction use it. A lookup that ends because the account isn't signed in with a subscription or its caller is gone says nothing of the model, so the next request asks again.
 func (a *Agent) resolveClaudeContextWindow(ctx context.Context) {
 	a.modelMetadataMu.Lock()
 	earlier := a.claudeContextLookup.started
@@ -97,8 +97,8 @@ func (a *Agent) resolveClaudeContextWindow(ctx context.Context) {
 		model = a.Model()
 		pending := a.claudeContextLookup.running
 		// Requests that waited together share the one lookup started after them; an earlier one may have checked the account before it signed in.
-		signedOut := a.claudeContextLookup.signedOut.account == account && a.claudeContextLookup.signedOut.lookup > earlier
-		if !serverapi.IsClaudeModel(model) || a.apiContextWindow > 0 || signedOut || pending == nil && a.contextRefreshModel == model && a.contextRefreshTried {
+		refused := a.claudeContextLookup.refused.account == account && a.claudeContextLookup.refused.lookup > earlier
+		if !serverapi.IsClaudeModel(model) || a.apiContextWindow > 0 || refused || pending == nil && a.contextRefreshModel == model && a.contextRefreshTried {
 			a.modelMetadataMu.Unlock()
 			return
 		}
@@ -119,13 +119,13 @@ func (a *Agent) resolveClaudeContextWindow(ctx context.Context) {
 	var window int64
 	var err error
 	defer func() {
-		signedOut := errors.Is(err, claudecode.ErrSignInRequired)
+		refused := errors.Is(err, claudecode.ErrNotSubscribed)
 		a.modelMetadataMu.Lock()
-		if signedOut {
-			a.claudeContextLookup.signedOut.account, a.claudeContextLookup.signedOut.lookup = account, a.claudeContextLookup.started
+		if refused {
+			a.claudeContextLookup.refused.account, a.claudeContextLookup.refused.lookup = account, a.claudeContextLookup.started
 		}
 		// The platform's catalog tracks its own tries here once the session leaves the model.
-		if (signedOut || err != nil && ctx.Err() != nil) && a.contextRefreshModel == model {
+		if (refused || err != nil && ctx.Err() != nil) && a.contextRefreshModel == model {
 			a.contextRefreshTried = false
 		}
 		a.claudeContextLookup.running = nil

@@ -40,6 +40,7 @@ func newAntigravityUsageCache(ctx context.Context, policy func(context.Context) 
 			return antigravityUsageRead{account: serverapi.AntigravityAccount{Name: name}, err: err}
 		},
 		Err:       func(read antigravityUsageRead) error { return read.err },
+		SignIn:    backend.IsSignInRequired,
 		PassReset: passAntigravityResets,
 	}, time.Now)}
 }

@@ -383,16 +383,25 @@ func (u *heldUsage) count(name string) int {
 
 var errSignedOut = fmt.Errorf("read usage: %w", claudecode.ErrSignInRequired)
 
-func TestClaudeUsageCacheReadsOnceMoreForRequestsThatJoinedASignedOutRead(t *testing.T) {
-	for name, signsIn := range map[string]bool{"signed in meanwhile": true, "still signed out": false} {
+func TestClaudeUsageCacheReadsOnceMoreForRequestsThatJoinedAReadWithoutASubscription(t *testing.T) {
+	errAPIKey := fmt.Errorf("read usage: %w", claudecode.ErrNotSubscribed)
+	for name, test := range map[string]struct {
+		err     error
+		signsIn bool
+	}{
+		"signed in meanwhile":               {errSignedOut, true},
+		"still signed out":                  {errSignedOut, false},
+		"API key to subscription meanwhile": {errAPIKey, true},
+		"still on an API key":               {errAPIKey, false},
+	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				usage := newHeldUsage(errSignedOut)
+				usage := newHeldUsage(test.err)
 				cache := New(t.Context(), usage.fetch, formatTestUsage, time.Now)
 				names := []string{"default", "work"}
 				cache.Accounts(t.Context(), names, false, false)
 				synctest.Wait()
-				if signsIn {
+				if test.signsIn {
 					usage.signIn()
 				}
 				answers := make(chan Read, 12)
@@ -416,7 +425,7 @@ func TestClaudeUsageCacheReadsOnceMoreForRequestsThatJoinedASignedOutRead(t *tes
 				}
 				wrong := 0
 				for range cap(answers) {
-					if got := <-answers; got.Account.Refreshing || errors.Is(got.Err, claudecode.ErrSignInRequired) == signsIn {
+					if got := <-answers; got.Account.Refreshing || errors.Is(got.Err, test.err) == test.signsIn {
 						wrong++
 					}
 				}

@@ -4,6 +4,7 @@ package claudeusage
 import (
 	"cmp"
 	"context"
+	"errors"
 	"slices"
 	"time"
 
@@ -32,8 +33,9 @@ func New(ctx context.Context, fetch func(context.Context, string) Read, format f
 		Failed: func(name string, err error) Read {
 			return Read{Account: serverapi.ClaudeAccount{Name: name}, Err: err}
 		},
-		Err:  func(read Read) error { return read.Err },
-		Keep: keepLimits,
+		Err:    func(read Read) error { return read.Err },
+		SignIn: func(err error) bool { return errors.Is(err, claudecode.ErrNotSubscribed) },
+		Keep:   keepLimits,
 		PassReset: func(read Read, now time.Time) (Read, time.Time) {
 			return withoutPassedResets(read, now, format)
 		},

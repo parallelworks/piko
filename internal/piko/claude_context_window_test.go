@@ -123,18 +123,28 @@ func (w waitWatch) Done() <-chan struct{} {
 	return w.Context.Done()
 }
 
-func TestClaudeSignedOutTurnLeavesTheContextWindowToTheNextTurn(t *testing.T) {
-	a, _ := claudeCompletionAgent(t)
-	t.Setenv("PW_CLAUDE_CONTEXT_WINDOW", "1000000")
-	signIn := signOutClaudeAccount(t, "work")
-	_, err := a.RunTurn(t.Context(), "inspect")
-	require.ErrorIs(t, err, claudecode.ErrSignInRequired)
-	require.Zero(t, a.platformContextWindow())
+func TestClaudeTurnWithoutASubscriptionLeavesTheContextWindowToTheNextTurn(t *testing.T) {
+	for name, signOut := range map[string]func(*testing.T) (signIn func()){
+		"signed out": func(t *testing.T) func() { return signOutClaudeAccount(t, "work") },
+		"signed in with an API key": func(t *testing.T) func() {
+			t.Setenv("PW_CLAUDE_AUTH_METHOD", "api_key")
+			return func() { t.Setenv("PW_CLAUDE_AUTH_METHOD", "") }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, _ := claudeCompletionAgent(t)
+			t.Setenv("PW_CLAUDE_CONTEXT_WINDOW", "1000000")
+			signIn := signOut(t)
+			_, err := a.RunTurn(t.Context(), "inspect")
+			require.ErrorIs(t, err, claudecode.ErrNotSubscribed)
+			require.Zero(t, a.platformContextWindow())
 
-	signIn()
-	_, err = a.RunTurn(t.Context(), "inspect again")
-	require.NoError(t, err)
-	require.EqualValues(t, 1_000_000, a.platformContextWindow(), "the first signed-in turn ran without the model's window")
+			signIn()
+			_, err = a.RunTurn(t.Context(), "inspect again")
+			require.NoError(t, err)
+			require.EqualValues(t, 1_000_000, a.platformContextWindow(), "the first signed-in turn ran without the model's window")
+		})
+	}
 }
 
 func TestClaudeSignInCheckThatOutlastsTheContextLookupLimitIsNotTheOneTry(t *testing.T) {

@@ -8,7 +8,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/parallelworks/piko/internal/backend"
 	"github.com/parallelworks/piko/internal/cliaccount"
 )
 
@@ -26,6 +25,8 @@ type Source[R any] struct {
 	Pending func(name string) R
 	Failed  func(name string, err error) R
 	Err     func(R) error
+	// SignIn reports whether err says the account isn't signed in as its CLI needs, which a sign-in made since the read began would change.
+	SignIn func(err error) bool
 	// Keep is the row last with what next adds to it, when next is no answer to replace last's limits with. Nil replaces every answer.
 	Keep func(last, next R) (R, bool)
 	// PassReset is the row at now, with the limits whose window has reset shown as unused, and the latest reset it passed.
@@ -145,7 +146,7 @@ func (c *Cache[R]) readAgain(ctx context.Context, names []string, entries []*ent
 	var pending []chan struct{}
 	for i, name := range names {
 		e, read := entries[i], joined[i]
-		if ctx.Err() != nil || read == nil || e.answered != read || !backend.IsSignInRequired(c.source.Err(e.read)) {
+		if ctx.Err() != nil || read == nil || e.answered != read || !c.source.SignIn(c.source.Err(e.read)) {
 			continue
 		}
 		// Forget or a refresh may have replaced the entry since, so any read of the new one began after this request.
