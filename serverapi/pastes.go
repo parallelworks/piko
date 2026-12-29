@@ -7,7 +7,8 @@ import (
 	"unicode/utf8"
 )
 
-var PastePlaceholderRe = regexp.MustCompile(`\[Pasted text #(\d+)[^\]]*\]`)
+// PastePlaceholderRe stops at a second [, so a label cut short earlier in the text doesn't take in the whole one after it.
+var PastePlaceholderRe = regexp.MustCompile(`\[Pasted text #(\d+)[^\[\]]*\]`)
 
 // NormalizeNewlines converts CR line endings, which terminals such as iTerm2
 // send for newlines in a bracketed paste, to LF.

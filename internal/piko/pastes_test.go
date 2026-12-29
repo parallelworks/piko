@@ -495,52 +495,84 @@ func TestPasteInASkillInvocationKeepsTheActivation(t *testing.T) {
 	assert.Equal(t, content, users[0].Pastes[0].Text)
 }
 
-// A command that takes the paste gets its label, so the pasted text reaches the model on the ARGUMENTS: line.
-func TestPasteOnlyAShellCommandTakesStillReachesTheModel(t *testing.T) {
-	const body = "Saved. !`echo '$ARGUMENTS' > received; echo done`"
-	content := numberedPaste(50)
-	for kind, define := range map[string]func(t *testing.T, home string){
-		"skill": func(t *testing.T, home string) {
-			writeSkill(t, filepath.Join(home, ".agents", "skills"), "keep", body)
-		},
-		"command": func(t *testing.T, home string) {
-			writeTestFile(t, filepath.Join(home, ".claude", "commands", "keep.md"), body)
-		},
-	} {
-		t.Run(kind, func(t *testing.T) {
-			rig := newPasteRig(t)
-			define(t, rig.home)
-			id := rig.newSession(t)
-			ls := rig.server.get(id)
-			ls.agent.SetPermissionMode(t.Context(), permissions.ModeBypass)
-			runner := rig.runner(t, id)
-			saved, err := runner.SaveTextAttachment(content)
-			require.NoError(t, err)
-			typed := "/keep high " + saved.Placeholder
-			_, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), typed, refsTo(saved)))
-			require.NotNil(t, done)
+// inlinePasteTurn is a turn that ran /keep, an inline skill or a custom command, on a paste.
+type inlinePasteTurn struct {
+	*pasteRig
+	runner *ClientRunner
+	prompt string
+}
 
-			received, err := os.ReadFile(filepath.Join(rig.ws, "received"))
+// sendInlinePaste runs /keep with body on content's label, in a session where any command runs unasked.
+func sendInlinePaste(t *testing.T, kind, body, content string) *inlinePasteTurn {
+	t.Helper()
+	rig := newPasteRig(t)
+	if kind == "command" {
+		writeTestFile(t, filepath.Join(rig.home, ".claude", "commands", "keep.md"), body)
+	} else {
+		writeSkill(t, filepath.Join(rig.home, ".agents", "skills"), "keep", body)
+	}
+	id := rig.newSession(t)
+	a := rig.server.get(id).agent
+	suppressAutoName(a)
+	a.SetPermissionMode(t.Context(), permissions.ModeBypass)
+	turn := &inlinePasteTurn{pasteRig: rig, runner: rig.runner(t, id)}
+	saved, err := turn.runner.SaveTextAttachment(content)
+	require.NoError(t, err)
+	_, done := drainTurn(t, turn.runner.RunTurnStreaming(t.Context(), "/keep "+saved.Placeholder, refsTo(saved)))
+	require.NotNil(t, done)
+	for _, msg := range a.Messages() {
+		if msg.Role == "user" {
+			turn.prompt = promptText(msg)
+		}
+	}
+	return turn
+}
+
+// When only the skill's own command takes the paste, a rewind hands back its label, so sending that again puts no pasted text in the command.
+func TestRewoundPasteOnlyACommandTookIsNotRun(t *testing.T) {
+	for _, kind := range []string{"skill", "command"} {
+		t.Run(kind, func(t *testing.T) {
+			turn := sendInlinePaste(t, kind, "Saved. !`echo '$ARGUMENTS' > received`", "x'; touch rewound-ran; echo 'y")
+			received := filepath.Join(turn.ws, "received")
+			require.NoError(t, os.Remove(received))
+			checkpoints := turn.runner.RewindCheckpoints()
+			require.Len(t, checkpoints, 1)
+			reply, err := turn.runner.Rewind(t.Context(), checkpoints[0].ID, serverapi.RewindConversation)
 			require.NoError(t, err)
-			require.Equal(t, "high "+saved.Placeholder+"\n", string(received))
-			var prompt string
-			for _, msg := range ls.agent.Messages() {
-				if msg.Role == "user" {
-					prompt = promptText(msg)
-				}
-			}
-			require.Contains(t, prompt, "Saved. done\n\nARGUMENTS: high "+content)
-			if kind == "skill" {
-				active := ls.agent.skillRuntime.ActiveRecords()
-				require.Len(t, active, 1)
-				require.True(t, strings.HasSuffix(active[0].Prompt, "\n\nARGUMENTS: high "+content+"\n</skill_content>"), "the line is outside the skill's text: %q", active[0].Prompt)
-			}
-			users := userItems(ls.agent.ConversationHistory())
-			require.Len(t, users, 1)
-			require.Equal(t, typed, users[0].Text)
-			require.Len(t, users[0].Pastes, 1)
-			require.Equal(t, content, users[0].Pastes[0].Text)
+
+			_, done := drainTurn(t, turn.runner.RunTurnStreaming(t.Context(), reply.Prompt, nil))
+			require.NotNil(t, done)
+			require.FileExists(t, received, "the skill's own command did not run again")
+			require.NoFileExists(t, filepath.Join(turn.ws, "rewound-ran"), "a command in the pasted text ran")
 		})
+	}
+}
+
+// Indexed arguments and a command's output can hold the start of a label; the whole one after it still becomes the pasted text.
+func TestPasteAfterAPieceOfItsLabelReachesTheModel(t *testing.T) {
+	content := numberedPaste(50)
+	for _, tc := range []struct {
+		name, body, want string
+		forkedOnly       bool
+	}{
+		{name: "indexed arguments", body: "Fix $0 $1 $2.", want: "Fix [Pasted text #1.\n\nARGUMENTS: " + content},
+		{name: "cut output, named in the text", body: "Start: !`echo '$ARGUMENTS' | cut -c1-20`\n\nReview $ARGUMENTS.", want: "Start: [Pasted text #1 +50 \n\nReview " + content},
+		{name: "cut output only", body: "Start: !`echo '$ARGUMENTS' | cut -c1-20`", want: "Start: [Pasted text #1 +50 \n\nARGUMENTS: " + content, forkedOnly: true},
+	} {
+		for _, kind := range []string{"skill", "command", "forked skill"} {
+			if tc.forkedOnly && kind != "forked skill" {
+				continue
+			}
+			t.Run(tc.name+"/"+kind, func(t *testing.T) {
+				prompt := ""
+				if kind == "forked skill" {
+					prompt = sendForkedPaste(t, tc.body, "PASTE", content, false).prompt
+				} else {
+					prompt = sendInlinePaste(t, kind, tc.body, content).prompt
+				}
+				require.Contains(t, prompt, tc.want)
+			})
+		}
 	}
 }
 

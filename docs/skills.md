@@ -340,10 +340,13 @@ literal text rather than executed.
 A paste the message shows as a `[Pasted text #N …]` label goes in after the placeholders
 have run, so nothing in it runs, and a command that takes the argument gets the label. The
 label contains spaces and a `#`, so quote it in the command, as in
-`` !`echo '$ARGUMENTS'` ``. `$0`, `$1` and named arguments get only part of it. When only a
-command takes the paste, the pasted text follows on the `ARGUMENTS:` line. When a prompt hook
-changes the arguments of a `context: fork` skill and they hold a paste, none of them is read
-as a placeholder or split.
+`` !`echo '$ARGUMENTS'` ``. `$0`, `$1` and named arguments get only part of it.
+
+When only a command takes the paste, a `context: fork` skill gets the pasted text on the
+`ARGUMENTS:` line. Any other skill or custom command needs `$ARGUMENTS` outside the command
+as well. When a prompt hook changes the arguments of a `context: fork` skill and they hold a
+paste, they go in whole, as one paste: no placeholder in them runs, and `$0`, `$1` and named
+arguments get only part of its label.
 
 **Every command goes through the same permission engine and command classifier as the Bash
 tool.** A placeholder runs only when shell is allowed without prompting: plan mode never

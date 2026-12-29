@@ -17,8 +17,8 @@ import (
 // typed to run it, empty for a model or scheduled call, which deduplicates.
 func prepareSkillInvocation(ctx context.Context, engine *permissions.Engine, workspace string, disableShell bool, runtime *SkillRuntime, skill skilldef.Skill, args, invocation string, baseline *repositoryBaseline) (string, bool) {
 	trusted := runtime.IsTrusted(skill)
-	resolved := skilldef.ResolvePrompt(skill, args)
-	prompt := keepPastes(resolved, expandSkillInvocation(ctx, engine, workspace, disableShell, trusted, skill.AllowedTools, resolved, baseline), args)
+	prompt := skilldef.ResolvePrompt(skill, args)
+	prompt = expandSkillInvocation(ctx, engine, workspace, disableShell, trusted, skill.AllowedTools, prompt, baseline)
 	if !trusted {
 		prompt = untrustedSkillNotice(skill) + prompt
 	}
