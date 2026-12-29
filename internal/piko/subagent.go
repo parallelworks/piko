@@ -62,7 +62,7 @@ func stalledError(d time.Duration) error {
 // stopped making progress is reported as a failure with a reason instead of
 // being mistaken for a user stop (which is silent by design).
 func stallError(ctx context.Context, err error, d time.Duration) error {
-	if err == nil || !errors.Is(err, context.Canceled) || turnstop.ByUser(ctx) {
+	if err == nil || !errors.Is(err, context.Canceled) || turnstop.Stopped(ctx) {
 		return err
 	}
 	return stalledError(d)
@@ -762,7 +762,7 @@ func (a *Agent) liveSubagents() []*Agent {
 // work isn't discarded. Cancellation (interrupt/stop) and a wait handed to the next daemon keep their error.
 func preservePartialOutput(ctx context.Context, content string, err error, partial *strings.Builder, background bool) (string, error) {
 	_, handedOff := errors.AsType[*waitHandoff](err)
-	if err == nil || handedOff || turnstop.ByUser(ctx) || strings.TrimSpace(partial.String()) == "" {
+	if err == nil || handedOff || turnstop.Stopped(ctx) || strings.TrimSpace(partial.String()) == "" {
 		return content, err
 	}
 	content = partial.String() + "\n\n[subagent cut off by an error before finishing its task: " + err.Error() + "]"
@@ -1359,7 +1359,7 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 		switch {
 		case errors.Is(childCtx.Err(), context.DeadlineExceeded):
 			child.recordInterruptionReason("because its deadline expired", "")
-		case !turnstop.ByUser(childCtx):
+		case !turnstop.Stopped(childCtx):
 			child.recordInterruptionReason("because the task stopped making progress", "")
 		default:
 			child.recordInterruptionForTurn(childCtx, "")

@@ -12,12 +12,13 @@ import (
 // is the common case for a long delegated task. The cancel cause carries
 // DeadlineExceeded so the outcome reads as a stall rather than a user stop.
 // HoldStall stops the clock while a person is asked something or a nested turn, which keeps a clock of its own, is queued or runs.
-func WithStallTimeout(parent context.Context, d time.Duration) (context.Context, func(), func()) {
+// stop ends the clock and cancels the context, once the child is done with it.
+func WithStallTimeout(parent context.Context, d time.Duration) (_ context.Context, touch, stop func()) {
 	ctx, cancel := context.WithCancelCause(parent)
 	var mu sync.Mutex
 	holds := 0
 	timer := time.AfterFunc(d, func() { cancel(context.DeadlineExceeded) })
-	touch := func() {
+	touch = func() {
 		mu.Lock()
 		defer mu.Unlock()
 		if timer != nil && holds == 0 && ctx.Err() == nil {
@@ -38,7 +39,7 @@ func WithStallTimeout(parent context.Context, d time.Duration) (context.Context,
 			touch()
 		}
 	}
-	stop := func() {
+	stop = func() {
 		mu.Lock()
 		if timer != nil {
 			timer.Stop()

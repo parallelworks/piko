@@ -755,7 +755,7 @@ func toolErrorText(ctx context.Context, name string, err error) string {
 		if reason, ok := turnstop.Because(ctx); ok {
 			return turnstop.Interrupted(reason)
 		}
-		if !turnstop.ByUser(ctx) {
+		if !turnstop.Stopped(ctx) {
 			return fmt.Sprintf("%s was cut off before it finished: the turn ran out of time.", name)
 		}
 		return serverapi.UserInterruptedTool(name)

@@ -25,11 +25,11 @@ func Interrupted(reason string) string {
 	return "Tool execution was interrupted " + reason + "."
 }
 
-// ByUser reports whether a child's context died because the user (or
-// the calling turn) stopped it, as opposed to the stall watchdog firing. The
-// watchdog cancels with a DeadlineExceeded cause, so ctx.Err() alone reads
-// every stall as a cancellation. It is true of a stop with a Reason too, so ask
-// Because first.
-func ByUser(ctx context.Context) bool {
+// Stopped reports whether ctx was canceled by anything but the stall watchdog,
+// which cancels with a DeadlineExceeded cause, so ctx.Err() alone reads every
+// stall as a cancellation. It doesn't say that a person did it: Because names
+// the Reason of a stop that has one, and a call can be withdrawn with
+// ErrCallWithdrawn.
+func Stopped(ctx context.Context) bool {
 	return errors.Is(ctx.Err(), context.Canceled) && !errors.Is(context.Cause(ctx), context.DeadlineExceeded)
 }
