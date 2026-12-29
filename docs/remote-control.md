@@ -99,9 +99,15 @@ session runs in on Kubernetes:
 The remote API cannot change these settings, toggle a session's opt-in, or add standing grants.
 In `accept-edits` mode, remote shell and MCP actions require individual approval; in `auto`, the
 automatic reviewer answers those approvals, as it does locally. Remote turns
-do not use saved allowlists or skill grants to skip those prompts. Shell expansion without an
-approval step is unavailable through the remote API. A remote `!` command, once Allow remote
-shell commands is on, runs only what a remote one-time approval of the same Bash call could.
+do not use saved allowlists or skill grants to skip those prompts. A remote `!` command, once
+Allow remote shell commands is on, runs only what a remote one-time approval of the same Bash
+call could.
+
+A skill or custom command sent remotely is refused when it runs
+[shell placeholders](skills.md#dynamic-context-injection), other than a built-in skill's own.
+Scheduled prompts, and skills the model starts itself, are not refused on a remote turn. There
+a placeholder runs only if the turn's permission mode allows its command without asking;
+otherwise a notice takes its place.
 
 Raising the ceiling to `bypass-permissions` is an explicit host-owner choice that permits remote
 clients to select that mode and run tools without individual prompts. A session already above

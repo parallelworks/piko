@@ -229,6 +229,13 @@ A scheduled slash prompt expands `/loop` and any enabled, model-invocable skill.
 built-in commands, MCP prompts, unknown skills, and skills with
 `disable-model-invocation: true` remain plain text.
 
+[Shell placeholders](#dynamic-context-injection) in the skill's own text run each time it
+fires. One in the arguments, or one that forms only when the arguments are filled in, stays
+text, because the model writes the scheduled prompt and may copy text you pasted into it. For
+output that is fresh on each firing, put the placeholder in the skill.
+
+A schedule set up on a remote turn fires as a remote turn.
+
 This behavior was compared with the official Claude Code scheduled-tasks documentation
 on 2026-09-10. piko applies deterministic fire-time jitter and honors
 `CLAUDE_CODE_DISABLE_CRON=1`, which withholds `/loop` and the scheduling tools and prevents
@@ -335,7 +342,8 @@ as a single left-to-right pass. Command output is inserted verbatim and is **not
 re-scanned, so a command can't emit a placeholder for a later pass to expand. Commands run
 with `bash -c` in the workspace directory, each bounded by a 30-second timeout and 100 KB
 each of captured stdout and stderr. A ` ```! ` fence without a closing ` ``` ` is left as
-literal text rather than executed.
+literal text rather than executed. In a [scheduled prompt](#scheduled-prompts), only
+placeholders in the skill's own text run, not those its arguments hold or complete.
 
 A paste the message shows as a `[Pasted text #N …]` label goes in after the placeholders
 have run, so nothing in it runs, and a command that takes the argument gets the label. The
@@ -361,6 +369,11 @@ This applies to custom slash commands too (they accept the same `allowed-tools`
 frontmatter). To turn injection off entirely, set `"disableSkillShellExecution": true` in
 `.agents/settings.json` (or the user-level `~/.config/agents/settings.json`); every placeholder is then replaced with
 `[shell command execution disabled by policy]` instead of running.
+
+On a remote turn, the user allowlist and `allowed-tools` don't count, but a built-in skill's own
+commands are approved. A skill or custom command that someone sends remotely is refused if it
+runs any other placeholder. Scheduled prompts, and skills the model starts, are not refused
+there and rely on the permission check.
 
 ## Permissions: `allowed-tools`
 
