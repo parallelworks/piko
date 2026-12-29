@@ -39,7 +39,7 @@ func TestSendNowLetsGoOfEachToolThatCanFinishLater(t *testing.T) {
 		{
 			tool: "Bash",
 			args: func(_, started, release string) any {
-				return map[string]any{"command": fmt.Sprintf("touch %q; while [ ! -e %q ]; do sleep 0.05; done", started, release)}
+				return map[string]any{"command": fmt.Sprintf("touch %q; for _ in {1..1200}; do [ -e %q ] && break; sleep 0.05; done", started, release)}
 			},
 			letGo: "moved to the background with ID: bash-1",
 			later: "bash-1",
@@ -118,6 +118,8 @@ func TestSendNowLetsGoOfEachToolThatCanFinishLater(t *testing.T) {
 			skipModelMetadata(a)
 			// A subagent moves only in a session with a window to report to.
 			a.SetUISend(func(any) bool { return true })
+			// A session the daemon hosts runs on the tools a rebuild wires.
+			a.rebuildTools()
 			t.Cleanup(finish)
 
 			sendNowDuring(t, a, started, "check the logs too")
@@ -229,6 +231,9 @@ func TestASessionReadsItsSavedPasteUnasked(t *testing.T) {
 // addedFolder is a folder outside the ones every sandboxed command may write, which hold t.TempDir's.
 func addedFolder(t *testing.T) string {
 	t.Helper()
+	if tmp := fspath.Canonicalize(os.TempDir()); tmp == fspath.Canonicalize("/var/tmp") {
+		t.Skip("every sandboxed command may write in /var/tmp here")
+	}
 	dir, err := os.MkdirTemp("/var/tmp", "piko-added-")
 	if err != nil {
 		t.Fatal(err)
@@ -257,7 +262,7 @@ func TestASandboxedCommandWritesInAnAddedFolder(t *testing.T) {
 	}
 }
 
-// The sandbox isn't built with a folder commands write on PATH, so its refusal shows, on a machine with no sandbox too, that an added folder is one of them.
+// The sandbox refuses a PATH folder that is itself one of those commands may write, so its refusal shows, on a machine with no sandbox too, that an added folder is one of them.
 func TestTheSandboxIsToldOfAnAddedFolder(t *testing.T) {
 	setTestHome(t)
 	stubSandboxProbe(t, ossandbox.MethodSeatbelt, nil)
