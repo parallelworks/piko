@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/stretchr/testify/assert"
@@ -109,7 +110,7 @@ func TestWorkflowRestoredRoleWithDisjointToolsCannotInheritParentScope(t *testin
 				}
 				return workflowReply{Text: "scoped report acknowledged"}
 			}, func(rig *clientTestRig, request *serverapi.CreateSessionRequest) {
-				writeJSON(t, filepath.Join(rig.home, ".config", "pw", "code.json"), map[string]any{"subagentDepth": 2})
+				testhome.WriteJSON(t, filepath.Join(rig.home, ".config", "pw", "code.json"), map[string]any{"subagentDepth": 2})
 				dir := filepath.Join(rig.home, ".config", "agents", "agents")
 				require.NoError(t, os.MkdirAll(dir, 0o700))
 				require.NoError(t, os.WriteFile(filepath.Join(dir, "parent.md"), []byte("---\nname: parent\ndescription: Scoped parent\ntools: [Task, ReadFile]\n---\nDelegate scoped reading."), 0o600))

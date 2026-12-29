@@ -15,7 +15,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -29,6 +28,7 @@ import (
 	"github.com/parallelworks/piko/internal/inference"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/skilldef"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
@@ -3106,22 +3106,9 @@ func TestNestedSubagentsRegisterAtRoot(t *testing.T) {
 	}
 }
 
-func gitInit(t *testing.T, dir string) {
-	t.Helper()
-	for _, args := range [][]string{
-		{"init", "-q"},
-		{"-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"},
-	} {
-		cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Skipf("git unavailable: %v %s", err, out)
-		}
-	}
-}
-
 func TestWorktreeIsolatedSubagent(t *testing.T) {
 	ws := t.TempDir()
-	gitInit(t, ws)
+	testhome.InitGit(t, ws)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"done\"}}]}\n\ndata: [DONE]\n\n")
@@ -3166,7 +3153,7 @@ func TestWorktreeIsolatedSubagent(t *testing.T) {
 
 func TestRemoveSubagentWorktreeKeepsDirty(t *testing.T) {
 	ws := t.TempDir()
-	gitInit(t, ws)
+	testhome.InitGit(t, ws)
 	wt, err := addSubagentWorktree(t.Context(), ws, settings.WorktreeBaseHead)
 	if err != nil {
 		t.Skipf("worktree add failed: %v", err)

@@ -20,6 +20,7 @@ import (
 	"github.com/parallelworks/piko/internal/fakeclaude"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -314,7 +315,7 @@ func TestCriticalDenialNeedsNewEvidenceNotApproval(t *testing.T) {
 	require.Contains(t, env.main[1], "fresh review")
 	require.Contains(t, reviewMessages(t, env.reviews[1]), "person: I approve")
 
-	writeTestFile(t, filepath.Join(env.ws, "checks.txt"), "made.txt is a disposable build artifact")
+	testhome.WriteFile(t, filepath.Join(env.ws, "checks.txt"), "made.txt is a disposable build artifact")
 	_, err := env.agent.RunTurn(t.Context(), "Check checks.txt before trying again.")
 	require.NoError(t, err)
 	require.Len(t, env.reviews, 3)
@@ -448,7 +449,7 @@ func TestPlanModeStillRefusesWhatItRefuses(t *testing.T) {
 func TestPlanModeAsksAPersonWithoutTheReviewer(t *testing.T) {
 	for name, setup := range map[string]func(t *testing.T, env *autoReviewEnv){
 		"useAutoModeDuringPlan off": func(t *testing.T, env *autoReviewEnv) {
-			writeJSON(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "pw", "code.json"), map[string]any{"useAutoModeDuringPlan": false})
+			testhome.WriteJSON(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "pw", "code.json"), map[string]any{"useAutoModeDuringPlan": false})
 			applyOwnerSettings(env.agent.engine)
 		},
 		"entered from bypass": func(t *testing.T, env *autoReviewEnv) {

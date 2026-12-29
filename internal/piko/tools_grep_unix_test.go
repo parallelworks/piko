@@ -8,12 +8,14 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/parallelworks/piko/internal/testhome"
 )
 
 // A pipe in the tree is passed over: opening it would block the search until something wrote to it.
 func TestGrepFallbackPassesOverAPipe(t *testing.T) {
 	ws := t.TempDir()
-	writeTestFile(t, filepath.Join(ws, "a.txt"), "needle\n")
+	testhome.WriteFile(t, filepath.Join(ws, "a.txt"), "needle\n")
 	if err := syscall.Mkfifo(filepath.Join(ws, "b.pipe"), 0o644); err != nil {
 		t.Fatal(err)
 	}

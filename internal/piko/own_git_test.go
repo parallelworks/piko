@@ -14,6 +14,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/testhome"
 )
 
 // plantedRepo is a repository whose config names programs git runs: an fsmonitor git status runs, and a gpg program git log runs to show a signed commit's signature. Each leaves a file named after it in marks when it runs.
@@ -23,22 +24,22 @@ func plantedRepo(t *testing.T) (repo, marks string) {
 		t.Skip("needs git and sh")
 	}
 	repo, marks = t.TempDir(), t.TempDir()
-	runGit(t, repo, "init", "-q")
-	writeTestFile(t, filepath.Join(repo, "f"), "a\n")
-	runGit(t, repo, "add", "f")
-	runGit(t, repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "a")
+	testhome.Git(t, repo, "init", "-q")
+	testhome.WriteFile(t, filepath.Join(repo, "f"), "a\n")
+	testhome.Git(t, repo, "add", "f")
+	testhome.Git(t, repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "a")
 	commit := filepath.Join(t.TempDir(), "commit")
-	writeTestFile(t, commit, fmt.Sprintf("tree %s\nparent %s\nauthor t <t@t> 0 +0000\ncommitter t <t@t> 0 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----\n\nsigned\n",
-		runGit(t, repo, "rev-parse", "HEAD^{tree}"), runGit(t, repo, "rev-parse", "HEAD")))
-	runGit(t, repo, "update-ref", "HEAD", runGit(t, repo, "hash-object", "-t", "commit", "-w", commit))
+	testhome.WriteFile(t, commit, fmt.Sprintf("tree %s\nparent %s\nauthor t <t@t> 0 +0000\ncommitter t <t@t> 0 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----\n\nsigned\n",
+		testhome.Git(t, repo, "rev-parse", "HEAD^{tree}"), testhome.Git(t, repo, "rev-parse", "HEAD")))
+	testhome.Git(t, repo, "update-ref", "HEAD", testhome.Git(t, repo, "hash-object", "-t", "commit", "-w", commit))
 	gpg := filepath.Join(marks, "gpg.sh")
-	writeTestFile(t, gpg, "#!/bin/sh\ntouch "+filepath.Join(marks, "gpg")+"\nexit 1\n")
+	testhome.WriteFile(t, gpg, "#!/bin/sh\ntouch "+filepath.Join(marks, "gpg")+"\nexit 1\n")
 	if err := os.Chmod(gpg, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	runGit(t, repo, "config", "core.fsmonitor", "touch "+filepath.Join(marks, "fsmonitor")+"; false")
-	runGit(t, repo, "config", "log.showSignature", "true")
-	runGit(t, repo, "config", "gpg.program", gpg)
+	testhome.Git(t, repo, "config", "core.fsmonitor", "touch "+filepath.Join(marks, "fsmonitor")+"; false")
+	testhome.Git(t, repo, "config", "log.showSignature", "true")
+	testhome.Git(t, repo, "config", "gpg.program", gpg)
 	return repo, marks
 }
 
@@ -56,8 +57,8 @@ func ran(marks string) []string {
 func TestOwnGitRunsNothingARepositorysConfigNames(t *testing.T) {
 	repo, marks := plantedRepo(t)
 	// A hook set in config, which core.hooksPath doesn't reach, runs as git status writes an index it refreshed.
-	runGit(t, repo, "config", "hook.probe.command", "touch "+filepath.Join(marks, "hook"))
-	runGit(t, repo, "config", "hook.probe.event", "post-index-change")
+	testhome.Git(t, repo, "config", "hook.probe.command", "touch "+filepath.Join(marks, "hook"))
+	testhome.Git(t, repo, "config", "hook.probe.event", "post-index-change")
 	if err := os.Chtimes(filepath.Join(repo, "f"), time.Unix(1e9, 0), time.Unix(1e9, 0)); err != nil {
 		t.Fatal(err)
 	}
@@ -92,10 +93,10 @@ func TestOwnGitRefusesABareShapedWorkspace(t *testing.T) {
 		t.Skip("needs git and sh")
 	}
 	ws, marks := t.TempDir(), t.TempDir()
-	writeTestFile(t, filepath.Join(ws, "HEAD"), "ref: refs/heads/main\n")
-	writeTestFile(t, filepath.Join(ws, "objects", ".keep"), "")
-	writeTestFile(t, filepath.Join(ws, "refs", "heads", ".keep"), "")
-	writeTestFile(t, filepath.Join(ws, "config"), fmt.Sprintf("[core]\n\tbare = false\n\tworktree = %s\n\tfsmonitor = \"touch %s; false\"\n", ws, filepath.Join(marks, "fsmonitor")))
+	testhome.WriteFile(t, filepath.Join(ws, "HEAD"), "ref: refs/heads/main\n")
+	testhome.WriteFile(t, filepath.Join(ws, "objects", ".keep"), "")
+	testhome.WriteFile(t, filepath.Join(ws, "refs", "heads", ".keep"), "")
+	testhome.WriteFile(t, filepath.Join(ws, "config"), fmt.Sprintf("[core]\n\tbare = false\n\tworktree = %s\n\tfsmonitor = \"touch %s; false\"\n", ws, filepath.Join(marks, "fsmonitor")))
 	if got := getGitContext(t.Context(), ws); got != "" {
 		t.Errorf("git context in a bare-shaped folder = %q, want none", got)
 	}
@@ -108,7 +109,7 @@ func TestOwnGitRefusesABareShapedWorkspace(t *testing.T) {
 func TestOwnGitKeepsHooksWhenAddingAWorktree(t *testing.T) {
 	repo, marks := plantedRepo(t)
 	hook := filepath.Join(repo, ".git", "hooks", "post-checkout")
-	writeTestFile(t, hook, "#!/bin/sh\ntouch "+filepath.Join(marks, "post-checkout")+"\n")
+	testhome.WriteFile(t, hook, "#!/bin/sh\ntouch "+filepath.Join(marks, "post-checkout")+"\n")
 	if err := os.Chmod(hook, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -125,9 +126,9 @@ func TestOwnGitKeepsHooksWhenAddingAWorktree(t *testing.T) {
 
 func initGitViewRepo(t *testing.T, repo string) {
 	t.Helper()
-	gitInit(t, repo)
-	writeTestFile(t, filepath.Join(repo, ".gitattributes"), "notes.txt filter=notes\n")
-	writeTestFile(t, filepath.Join(repo, "notes.txt"), "before\n")
+	testhome.InitGit(t, repo)
+	testhome.WriteFile(t, filepath.Join(repo, ".gitattributes"), "notes.txt filter=notes\n")
+	testhome.WriteFile(t, filepath.Join(repo, "notes.txt"), "before\n")
 	git(t, repo, "add", ".gitattributes", "notes.txt")
 	git(t, repo, "commit", "-qm", "notes")
 }
@@ -136,16 +137,16 @@ func initGitViewRepo(t *testing.T, repo string) {
 func configureNotesFilter(t *testing.T, repo string) {
 	t.Helper()
 	config := filepath.Join(repo, ".git", "notes.config")
-	runGit(t, repo, "config", "include.path", "notes.config")
-	runGit(t, repo, "config", "--file", config, "filter.notes.clean", filepath.ToSlash(filepath.Join(t.TempDir(), "missing-notes-filter")))
-	runGit(t, repo, "config", "--file", config, "filter.notes.required", "true")
+	testhome.Git(t, repo, "config", "include.path", "notes.config")
+	testhome.Git(t, repo, "config", "--file", config, "filter.notes.clean", filepath.ToSlash(filepath.Join(t.TempDir(), "missing-notes-filter")))
+	testhome.Git(t, repo, "config", "--file", config, "filter.notes.required", "true")
 }
 
 func assertViewsShowNotes(t *testing.T, a *Agent, repo string) {
 	t.Helper()
-	config := runGit(t, repo, "config", "--local", "--includes", "--list")
+	config := testhome.Git(t, repo, "config", "--local", "--includes", "--list")
 	notes := filepath.Join(repo, "notes.txt")
-	writeTestFile(t, notes, "edited\n")
+	testhome.WriteFile(t, notes, "edited\n")
 	if err := os.Chtimes(notes, time.Unix(1e9, 0), time.Unix(1e9, 0)); err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +162,7 @@ func assertViewsShowNotes(t *testing.T, a *Agent, repo string) {
 	if err != nil || !strings.Contains(out, "Uncommitted changes:\n  notes.txt  +1 -1") {
 		t.Errorf("/diff = %q, %v; want the edited file", out, err)
 	}
-	if got := runGit(t, repo, "config", "--local", "--includes", "--list"); got != config {
+	if got := testhome.Git(t, repo, "config", "--local", "--includes", "--list"); got != config {
 		t.Errorf("the views changed the repository's Git config:\n got %s\nwant %s", got, config)
 	}
 }

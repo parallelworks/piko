@@ -11,6 +11,7 @@ import (
 	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -162,7 +163,7 @@ func TestAddDirectoryRemembersInLocalSettings(t *testing.T) {
 func TestSettingsDirectoriesWaitForWorkspaceTrust(t *testing.T) {
 	setTestHome(t)
 	ws, dir := t.TempDir(), t.TempDir()
-	writeJSON(t, filepath.Join(ws, ".agents", "settings.json"), map[string]any{"permissions": map[string]any{"additionalDirectories": []string{dir, "missing"}}})
+	testhome.WriteJSON(t, filepath.Join(ws, ".agents", "settings.json"), map[string]any{"permissions": map[string]any{"additionalDirectories": []string{dir, "missing"}}})
 	if got, _ := sessionAddDirs(ws, nil, nil); len(got) != 0 {
 		t.Fatalf("an unapproved workspace opened %q", got)
 	}

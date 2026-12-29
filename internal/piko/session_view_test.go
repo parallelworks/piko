@@ -15,6 +15,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
@@ -288,7 +289,7 @@ func worktreeOf(t *testing.T, url, id string) serverapi.SessionWorktree {
 func TestCreateSessionInWorktree(t *testing.T) {
 	_, srv := newTestServer(t)
 	repo := fspath.Canonicalize(t.TempDir())
-	gitInit(t, repo)
+	testhome.InitGit(t, repo)
 	worktrees := filepath.Join(repo, ".agents", "worktrees")
 
 	detail, random := postWorktreeSession(t, srv.URL, repo, "")
@@ -324,10 +325,10 @@ func TestCreateSessionInWorktree(t *testing.T) {
 		}
 	}
 	// A refusal removes only a worktree it made: fix-login, reopened, stays.
-	if got := runGit(t, repo, "branch", "--list", "--format=%(refname:short)", "worktree-*"); got != "worktree-fix-login\n"+random.Branch {
+	if got := testhome.Git(t, repo, "branch", "--list", "--format=%(refname:short)", "worktree-*"); got != "worktree-fix-login\n"+random.Branch {
 		t.Fatalf("worktree branches = %q, want only %s and worktree-fix-login", got, random.Branch)
 	}
-	if n := strings.Count(runGit(t, repo, "worktree", "list", "--porcelain"), "worktree "); n != 3 {
+	if n := strings.Count(testhome.Git(t, repo, "worktree", "list", "--porcelain"), "worktree "); n != 3 {
 		t.Fatalf("worktrees = %d, want the checkout, %s and fix-login", n, random.Name)
 	}
 }
@@ -335,7 +336,7 @@ func TestCreateSessionInWorktree(t *testing.T) {
 func TestWorktreeSessionShowsTheWorktreeBranch(t *testing.T) {
 	_, srv := newTestServer(t)
 	repo := fspath.Canonicalize(t.TempDir())
-	gitInit(t, repo)
+	testhome.InitGit(t, repo)
 	branch := workspaceBranch(repo)
 
 	detail, wt := postWorktreeSession(t, srv.URL, repo, "fix-login")
@@ -355,7 +356,7 @@ func TestWorktreeSessionShowsTheWorktreeBranch(t *testing.T) {
 func TestWorktreeStateSaysWhenAnotherSessionWorksThere(t *testing.T) {
 	_, srv := newTestServer(t)
 	repo := fspath.Canonicalize(t.TempDir())
-	gitInit(t, repo)
+	testhome.InitGit(t, repo)
 
 	first, wt := postWorktreeSession(t, srv.URL, repo, "fix-login")
 	if wt.Shared {

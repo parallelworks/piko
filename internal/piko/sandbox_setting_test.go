@@ -19,6 +19,7 @@ import (
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/ossandbox"
 	"github.com/parallelworks/piko/serverapi"
@@ -33,7 +34,7 @@ func writeUserCode(t *testing.T, content string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeTestFile(t, path, content)
+	testhome.WriteFile(t, path, content)
 }
 
 // The sandbox is a trust boundary: a workspace file may turn it on or close loopback, never the reverse.
@@ -59,7 +60,7 @@ func TestSandboxSettingIsOneWay(t *testing.T) {
 				writeUserCode(t, `{"sandbox":`+c.user+`}`)
 			}
 			if c.workspace != "" {
-				writeTestFile(t, filepath.Join(ws, ".agents", "settings.json"), `{"sandbox":`+c.workspace+`}`)
+				testhome.WriteFile(t, filepath.Join(ws, ".agents", "settings.json"), `{"sandbox":`+c.workspace+`}`)
 				noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
 			}
 			s := config.Load(ws)
@@ -71,7 +72,7 @@ func TestSandboxSettingIsOneWay(t *testing.T) {
 	t.Run("an untrusted workspace", func(t *testing.T) {
 		setTestHome(t)
 		ws := t.TempDir()
-		writeTestFile(t, filepath.Join(ws, ".agents", "settings.json"), `{"sandbox":{"enabled":true}}`)
+		testhome.WriteFile(t, filepath.Join(ws, ".agents", "settings.json"), `{"sandbox":{"enabled":true}}`)
 		if config.Load(ws).SandboxEnabled(false) {
 			t.Error("a workspace file the user hasn't trusted turned the sandbox on")
 		}
@@ -87,7 +88,7 @@ func sandboxedAgent(t *testing.T) (a *Agent, ws, home string) {
 	}
 	writeUserCode(t, `{"sandbox":{"enabled":true}}`)
 	ws = fspath.Canonicalize(t.TempDir())
-	gitInit(t, ws)
+	testhome.InitGit(t, ws)
 	a = NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAcceptEdits, ConfirmDangerous: func(context.Context, string, string, string) ConfirmResult {
 		return ConfirmResult{Allowed: true}
 	}})
@@ -124,7 +125,7 @@ func TestBashRunsSandboxed(t *testing.T) {
 	if got := callTool(t, a, "Bash", map[string]any{"command": `echo "[$PW_SANDBOX]"; git -c user.name=t -c user.email=t@t commit -q --allow-empty -m outside`, "dangerouslyDisableSandbox": true}); !strings.Contains(got, "[]") {
 		t.Errorf("dangerouslyDisableSandbox still ran it sandboxed: %q", got)
 	}
-	if got := runGit(t, ws, "log", "-1", "--format=%s"); got != "outside" {
+	if got := testhome.Git(t, ws, "log", "-1", "--format=%s"); got != "outside" {
 		t.Errorf("last commit = %q", got)
 	}
 
@@ -181,7 +182,7 @@ func TestBashRefusedWhenTheSandboxCantBeBuilt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeTestFile(t, cache, "")
+	testhome.WriteFile(t, cache, "")
 	ws := fspath.Canonicalize(t.TempDir())
 	a := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAuto})
 	t.Cleanup(func() { a.Close(t.Context()) })
@@ -238,7 +239,7 @@ func sandboxedRegistry(t *testing.T, mode permissions.Mode, method ossandbox.Met
 	stubSandboxProbe(t, method, nil)
 	writeUserCode(t, fmt.Sprintf(`{"sandbox":{"enabled":%t}}`, method != ""))
 	ws = fspath.Canonicalize(t.TempDir())
-	gitInit(t, ws)
+	testhome.InitGit(t, ws)
 	reasons = new([]string)
 	baseline := &repositoryBaseline{}
 	r = NewToolRegistry(ToolRegistryConfig{
@@ -293,8 +294,8 @@ func TestSandboxReviewUsesEnforcedPolicy(t *testing.T) {
 		t.Run(string(method), func(t *testing.T) {
 			r, ws, reasons := sandboxedRegistry(t, permissions.ModeAuto, method)
 			elsewhere := fspath.Canonicalize(t.TempDir())
-			runGit(t, ws, "init", "-q", "sub")
-			runGit(t, filepath.Join(ws, "sub"), "config", "include.path", "empty.conf")
+			testhome.Git(t, ws, "init", "-q", "sub")
+			testhome.Git(t, filepath.Join(ws, "sub"), "config", "include.path", "empty.conf")
 			for _, c := range []struct {
 				name                        string
 				args                        bashArgs
@@ -330,7 +331,7 @@ func TestContainedCommandsKeepTheRepositoryBaseline(t *testing.T) {
 			args := bashArgs{Command: "pwd"}
 			checkSandboxReview(t, r, reasons, args, "")
 			// Changing only the hooks path changes the baseline without introducing a program.
-			runGit(t, ws, "config", "core.hooksPath", "empty-hooks")
+			testhome.Git(t, ws, "config", "core.hooksPath", "empty-hooks")
 			reason := ""
 			if method == ossandbox.MethodBwrap {
 				reason = workspaceRepositoryChangedReason
@@ -363,7 +364,7 @@ func TestSandboxBuiltAgainOnceAnswered(t *testing.T) {
 			if err := os.RemoveAll(cache); err != nil {
 				t.Error(err)
 			}
-			writeTestFile(t, cache, "")
+			testhome.WriteFile(t, cache, "")
 			return ConfirmResult{Allowed: true}
 		},
 	})

@@ -20,6 +20,7 @@ import (
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/skilldef"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/ossandbox"
 	"github.com/parallelworks/piko/serverapi"
@@ -74,7 +75,7 @@ func TestSendNowLetsGoOfEachToolThatCanFinishLater(t *testing.T) {
 			started, release := filepath.Join(dir, "started"), filepath.Join(dir, "release")
 			released := make(chan struct{})
 			finish := sync.OnceFunc(func() {
-				writeTestFile(t, release, "")
+				testhome.WriteFile(t, release, "")
 				close(released)
 			})
 			// answerLate stands in for the page or the subagent's model, which answers once the test lets it.
@@ -150,7 +151,7 @@ func TestFileChangedHooksHearOfTheFileToolsChanges(t *testing.T) {
 		t.Run(tc.tool, func(t *testing.T) {
 			setTestHome(t)
 			ws := fspath.Canonicalize(t.TempDir())
-			writeTestFile(t, filepath.Join(ws, "notes.txt"), "old")
+			testhome.WriteFile(t, filepath.Join(ws, "notes.txt"), "old")
 			a := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAcceptEdits})
 			heard := filepath.Join(t.TempDir(), "heard")
 			// Renamed into place, so the test never reads half of it.

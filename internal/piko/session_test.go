@@ -13,29 +13,17 @@ import (
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/skilldef"
-	"github.com/parallelworks/piko/settings"
+	"github.com/parallelworks/piko/internal/testhome"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// setTestHome isolates the user home and the XDG dirs; the XDG_*_HOME vars must
-// be overridden too since paths prefers them over HOME, so a machine that
-// exports them would otherwise have tests read and write the real user config.
+// setTestHome gives the test a home of its own and, as it ends, stops the background commands it left, which outlive the server it shuts down.
 func setTestHome(t testing.TB) string {
 	t.Helper()
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home) // os.UserHomeDir reads USERPROFILE on Windows
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
-	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
-	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
-	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
-	// A test run inside a workspace would otherwise read the image's machine defaults. The user the test runs as stands
-	// in for the machine's administrator, who owns the file.
-	t.Cleanup(settings.UseSystemCode(filepath.Join(home, "etc", "pw", "code.json"), uint32(os.Getuid())))
-	resetOrgSettings(t)
-	t.Cleanup(stopEverySavedCommand) // Background commands outlive the server a test shuts down.
+	home := testhome.Set(t)
+	t.Cleanup(stopEverySavedCommand)
 	return home
 }
 

@@ -18,6 +18,7 @@ import (
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/skilldef"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -615,7 +616,7 @@ func TestPermissionRulesListEachRuleWithItsScopes(t *testing.T) {
 // Adding a user rule saves code.json, so the panel names it even while an older file still holds the rules.
 func TestPermissionRulesNameCodeJSONWhileAnOlderFileStandsIn(t *testing.T) {
 	home := setTestHome(t)
-	writeJSON(t, filepath.Join(home, ".config", "agents", "settings.json"), map[string]any{"permissions": map[string]any{"allow": []string{"Bash(make:*)"}}})
+	testhome.WriteJSON(t, filepath.Join(home, ".config", "agents", "settings.json"), map[string]any{"permissions": map[string]any{"allow": []string{"Bash(make:*)"}}})
 	agent := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
 
 	want := serverapi.PermissionScope{Scope: "user", Path: filepath.Join(home, ".config", "pw", "code.json")}
@@ -772,7 +773,7 @@ func TestHandlePermissionsRemoveTakesARuleNamedLikeANumberAsItsText(t *testing.T
 
 func TestHandlePermissionsAddIntoUnapprovedWorkspaceSaysSo(t *testing.T) {
 	agent := newPermissionsTestAgent(t)
-	writeJSON(t, settings.ProjectSettingsPath(agent.workspace, "settings.json"), map[string]any{"permissionMode": "bypass-permissions"})
+	testhome.WriteJSON(t, settings.ProjectSettingsPath(agent.workspace, "settings.json"), map[string]any{"permissionMode": "bypass-permissions"})
 
 	out, err := handlePermissions(t.Context(), agent, "add Bash(go test:*)")
 	if err != nil {

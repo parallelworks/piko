@@ -12,6 +12,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/serverapi"
 )
 
@@ -20,7 +21,7 @@ import (
 func worktreeSession(t *testing.T, s *appServer, mode string) (*liveSession, string, string) {
 	t.Helper()
 	repo := fspath.Canonicalize(t.TempDir())
-	gitInit(t, repo)
+	testhome.InitGit(t, repo)
 	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: repo, Model: "o:p/m", PermissionMode: mode, RemoteControl: new(true)}, false, false)
 	if err != nil {
 		t.Fatal(err)
@@ -29,7 +30,7 @@ func worktreeSession(t *testing.T, s *appServer, mode string) (*liveSession, str
 		t.Fatalf("enter: %q, %v", out, err)
 	}
 	root := ls.agent.worktree.Load().Root
-	writeTestFile(t, filepath.Join(root, "work.txt"), "work")
+	testhome.WriteFile(t, filepath.Join(root, "work.txt"), "work")
 	return ls, repo, root
 }
 

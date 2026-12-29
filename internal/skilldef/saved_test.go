@@ -7,11 +7,12 @@ import (
 	"testing"
 
 	"github.com/gofrs/flock"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/settings"
 )
 
 func TestApplySavedDisabledSkillsMatchesExactWinnerIdentity(t *testing.T) {
-	setTestHome(t)
+	testhome.Set(t)
 	project := Skill{Name: "deploy", Source: SourceProject, Dir: "/repo/.agents/skills/deploy"}
 	noSaveErr(t, SetDisabled(project, true))
 	skills := map[string]Skill{
@@ -33,7 +34,7 @@ func TestApplySavedDisabledSkillsMatchesExactWinnerIdentity(t *testing.T) {
 
 // Skill trust and opt-out decisions that land together keep each other's entry in the file.
 func TestConcurrentSkillDecisionsKeepEveryEntry(t *testing.T) {
-	setTestHome(t)
+	testhome.Set(t)
 	var wg sync.WaitGroup
 	for i := range 16 {
 		dir := filepath.Join(string(filepath.Separator), "skills", fmt.Sprintf("s%d", i))
@@ -64,7 +65,7 @@ func TestConcurrentSkillDecisionsKeepEveryEntry(t *testing.T) {
 
 // Trusting a skill or opting out of one canonicalizes every directory before the settings lock, so a hung mount holds up no other save.
 func TestSkillDirsAreCanonicalizedOutsideTheSettingsLock(t *testing.T) {
-	setTestHome(t)
+	testhome.Set(t)
 	stored := t.TempDir()
 	skill := Skill{Name: "s", Source: SourceUser, Dir: stored}
 	noSaveErr(t, SaveTrust(stored, "old"))

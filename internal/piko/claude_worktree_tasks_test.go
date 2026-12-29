@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/stretchr/testify/assert"
@@ -109,7 +110,7 @@ func TestWorkflowTaskWorktreeIsolationSurvivesRestartAndPreservesWork(t *testing
 					}
 				}, func(rig *clientTestRig, request *serverapi.CreateSessionRequest) {
 					request.AgentsJSON = `{"isolated":{"description":"Isolated file check","prompt":"Keep delegated changes in the isolated worktree.","tools":["ReadFile","WriteFile","Bash"],"isolation":"worktree"}}`
-					gitInit(t, rig.ws)
+					testhome.InitGit(t, rig.ws)
 					require.NoError(t, os.WriteFile(filepath.Join(rig.ws, "seed.txt"), []byte("original-worktree-evidence"), 0600))
 					taskFixtureGit(t, rig.ws, "add", "seed.txt")
 					taskFixtureGit(t, rig.ws, "-c", "user.name=PW", "-c", "user.email=pw-fixture@example.test", "commit", "-qm", "baseline")

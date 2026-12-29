@@ -14,6 +14,7 @@ import (
 	"testing/synctest"
 
 	"github.com/parallelworks/piko/internal/agentdef"
+	"github.com/parallelworks/piko/internal/testhome"
 )
 
 func userAgentDir(home string) string { return filepath.Join(home, ".config", "agents", "agents") }
@@ -138,7 +139,7 @@ func TestAgentCatalogIgnoresAFolderPastTheEntryLimit(t *testing.T) {
 	dir := filepath.Join(ws, ".agents", "agents")
 	writeAgentDef(t, dir, "reviewer", "---\ndescription: from the repo\n---\nR.")
 	for i := range agentdef.MaxEntriesPerRoot {
-		writeTestFile(t, filepath.Join(dir, "notes", fmt.Sprintf("%d.txt", i)), "")
+		testhome.WriteFile(t, filepath.Join(dir, "notes", fmt.Sprintf("%d.txt", i)), "")
 	}
 
 	_, notices := c.publish()

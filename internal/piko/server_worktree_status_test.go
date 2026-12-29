@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/serverapi"
 )
 
@@ -31,7 +32,7 @@ func TestWorktreeStatusUsesRequestOrigin(t *testing.T) {
 	}
 	assertStatus(remote.URL, false)
 	// An absent include changes what the baseline records without naming an executable.
-	appendConfig(t, filepath.Join(repo, ".git", "config"), "[include]\n\tpath = absent.conf\n")
+	testhome.AppendFile(t, filepath.Join(repo, ".git", "config"), "[include]\n\tpath = absent.conf\n")
 	assertStatus(remote.URL, true)
 	if ls.agent.engine.RemoteTurn() {
 		t.Fatal("remote status changed the origin of the turn")

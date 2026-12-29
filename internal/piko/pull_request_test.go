@@ -12,6 +12,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/testhome"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
@@ -123,7 +124,7 @@ func TestBashLinksOnlyThePullRequestACreateOpened(t *testing.T) {
 func TestBashLinksTheExistingPullRequestOfTheSessionsOwnWorktreeBranch(t *testing.T) {
 	setTestHome(t)
 	repo := fspath.Canonicalize(t.TempDir())
-	gitInit(t, repo)
+	testhome.InitGit(t, repo)
 	a := NewAgent(AgentConfig{Workspace: repo, SessionId: "20240101-000000-abef", Mode: permissions.ModeBypass})
 	if out := callTool(t, a, "EnterWorktree", map[string]any{"name": "feature"}); !strings.Contains(out, "Created worktree") {
 		t.Fatalf("EnterWorktree = %q", out)

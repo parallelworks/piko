@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/ossandbox"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -79,9 +80,9 @@ func TestSandboxedGoReadsTheUsersCache(t *testing.T) {
 		t.Setenv(name, value)
 	}
 	ws := fspath.Canonicalize(t.TempDir())
-	gitInit(t, ws)
-	writeTestFile(t, filepath.Join(ws, "go.mod"), "module example.com/m\n\ngo 1.24\n")
-	writeTestFile(t, filepath.Join(ws, "a", "a.go"), "package a\n\nconst A = 1\n")
+	testhome.InitGit(t, ws)
+	testhome.WriteFile(t, filepath.Join(ws, "go.mod"), "module example.com/m\n\ngo 1.24\n")
+	testhome.WriteFile(t, filepath.Join(ws, "a", "a.go"), "package a\n\nconst A = 1\n")
 	build := exec.CommandContext(t.Context(), "go", "build", "./...")
 	build.Dir = ws
 	out, err := build.CombinedOutput()
@@ -94,7 +95,7 @@ func TestSandboxedGoReadsTheUsersCache(t *testing.T) {
 	ok, output := runSandboxed(t, p, ws, "go build -buildvcs=false -v ./...")
 	assert.True(t, ok, output)
 	assert.Empty(t, output, "the user's cache holds the package")
-	writeTestFile(t, filepath.Join(ws, "b", "b.go"), "package b\n\nconst B = 2\n")
+	testhome.WriteFile(t, filepath.Join(ws, "b", "b.go"), "package b\n\nconst B = 2\n")
 	ok, output = runSandboxed(t, p, ws, "go build -buildvcs=false -v ./...")
 	assert.True(t, ok, output)
 	assert.Equal(t, "example.com/m/b\n", output)

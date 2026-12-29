@@ -13,6 +13,7 @@ import (
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/skilldef"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/ossandbox"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -60,7 +61,7 @@ func TestSandboxModeBuildApproval(t *testing.T) {
 			stubSandboxProbe(t, tc.method, nil)
 			writeUserCode(t, `{"sandbox":`+tc.owner+`}`)
 			if tc.workspace {
-				writeTestFile(t, filepath.Join(ws, ".agents", "settings.json"), `{"sandbox":{"enabled":true}}`)
+				testhome.WriteFile(t, filepath.Join(ws, ".agents", "settings.json"), `{"sandbox":{"enabled":true}}`)
 				noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
 			}
 			engine := permissions.NewEngine(tc.mode, nil)
@@ -121,7 +122,7 @@ func TestSandboxModeRemotePiko(t *testing.T) {
 			stubSandboxProbe(t, tc.method, tc.probeErr)
 			writeUserCode(t, `{"sandbox":`+tc.owner+`}`)
 			if tc.workspace {
-				writeTestFile(t, filepath.Join(ws, ".agents", "settings.json"), `{"sandbox":{"enabled":true}}`)
+				testhome.WriteFile(t, filepath.Join(ws, ".agents", "settings.json"), `{"sandbox":{"enabled":true}}`)
 				noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
 			}
 			engine := permissions.NewEngine(tc.mode, nil)

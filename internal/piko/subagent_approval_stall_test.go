@@ -19,6 +19,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/fakeagy"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/stretchr/testify/require"
@@ -349,7 +350,7 @@ func TestWorkflowSubagentWaitsForItsNestedOnePastItsStallBudget(t *testing.T) {
 				}
 				return workflowReply{Text: "ready"}
 			}, func(rig *clientTestRig, request *serverapi.CreateSessionRequest) {
-				writeJSON(t, filepath.Join(rig.home, ".config", "pw", "code.json"), map[string]any{"subagentDepth": 2})
+				testhome.WriteJSON(t, filepath.Join(rig.home, ".config", "pw", "code.json"), map[string]any{"subagentDepth": 2})
 				request.PermissionMode = tc.mode.String()
 			})
 			_, err := ls.submit(turnPrompt{text: "delegate the deploy", turnId: newTurnId()})

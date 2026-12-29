@@ -8,6 +8,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/parallelworks/piko/internal/testhome"
 )
 
 // A SKILL.md that is a FIFO (e.g. committed as a symlink to a pipe/device)
@@ -15,7 +17,7 @@ import (
 // would hang forever on the open.
 func TestLoadSkillsSkipsNonRegularSkillFile(t *testing.T) {
 	ws := t.TempDir()
-	setTestHome(t)
+	testhome.Set(t)
 	root := filepath.Join(ws, ".agents", "skills", "fifo-skill")
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		t.Fatal(err)
@@ -41,7 +43,7 @@ func TestLoadSkillsSkipsNonRegularSkillFile(t *testing.T) {
 
 func TestLoadSkillsSkipsNonDirectorySkillRoot(t *testing.T) {
 	ws := t.TempDir()
-	setTestHome(t)
+	testhome.Set(t)
 	root := filepath.Join(ws, ".agents", "skills")
 	if err := os.MkdirAll(filepath.Dir(root), 0o755); err != nil {
 		t.Fatal(err)

@@ -18,6 +18,7 @@ import (
 
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/internal/tui"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -504,7 +505,7 @@ func TestPasteOnlyAShellCommandTakesStillReachesTheModel(t *testing.T) {
 			writeSkill(t, filepath.Join(home, ".agents", "skills"), "keep", body)
 		},
 		"command": func(t *testing.T, home string) {
-			writeTestFile(t, filepath.Join(home, ".claude", "commands", "keep.md"), body)
+			testhome.WriteFile(t, filepath.Join(home, ".claude", "commands", "keep.md"), body)
 		},
 	} {
 		t.Run(kind, func(t *testing.T) {
@@ -556,7 +557,7 @@ func sendInlinePaste(t *testing.T, kind, body, content string) *inlinePasteTurn 
 	t.Helper()
 	rig := newPasteRig(t)
 	if kind == "command" {
-		writeTestFile(t, filepath.Join(rig.home, ".claude", "commands", "keep.md"), body)
+		testhome.WriteFile(t, filepath.Join(rig.home, ".claude", "commands", "keep.md"), body)
 	} else {
 		writeSkill(t, filepath.Join(rig.home, ".agents", "skills"), "keep", body)
 	}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/configdirs"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/stretchr/testify/require"
@@ -142,7 +143,7 @@ func TestLoadWarningIsFiledOnceUntilSomethingIsSaid(t *testing.T) {
 	s, _ := newTestServer(t)
 	path, err := configdirs.UserSettings()
 	require.NoError(t, err)
-	writeTestFile(t, path, `{"hooks":{"NotARealEvent":[]}}`)
+	testhome.WriteFile(t, path, `{"hooks":{"NotARealEvent":[]}}`)
 	id := NewSessionId()
 	ls, err := s.createSession(id, serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}, false, false)
 	require.NoError(t, err)

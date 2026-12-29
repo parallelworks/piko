@@ -16,6 +16,7 @@ import (
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/testhome"
 )
 
 // switchOffFixture is a workspace repository whose fsmonitor and post-index-change hook are the user's own, with a repository at each of names under it whose config and hooks plant the programs the switch-off covers. Each program leaves a file named after its repository and itself in marks.
@@ -23,16 +24,16 @@ func switchOffFixture(t *testing.T, names ...string) (ws, marks string) {
 	t.Helper()
 	ws, marks = fspath.Canonicalize(t.TempDir()), t.TempDir()
 	plant := func(dir, label string) {
-		gitRepoAt(t, dir, "user.email", label+"@local")
-		writeTestFile(t, filepath.Join(dir, "f"), "a\n")
-		runGit(t, dir, "add", "f")
-		commitEmpty(t, dir, "a")
+		testhome.RepoAt(t, dir, "user.email", label+"@local")
+		testhome.WriteFile(t, filepath.Join(dir, "f"), "a\n")
+		testhome.Git(t, dir, "add", "f")
+		testhome.CommitEmpty(t, dir, "a")
 		touch := func(what string) string { return "touch '" + filepath.Join(marks, label+"-"+what) + "'" }
-		runGit(t, dir, "config", "core.fsmonitor", touch("fsmonitor")+"; false")
-		runGit(t, dir, "config", "hook.probe.command", touch("confighook"))
-		runGit(t, dir, "config", "hook.probe.event", "post-index-change")
+		testhome.Git(t, dir, "config", "core.fsmonitor", touch("fsmonitor")+"; false")
+		testhome.Git(t, dir, "config", "hook.probe.command", touch("confighook"))
+		testhome.Git(t, dir, "config", "hook.probe.event", "post-index-change")
 		hook := filepath.Join(dir, ".git", "hooks", "post-index-change")
-		writeTestFile(t, hook, "#!/bin/sh\n"+touch("hook")+"\n")
+		testhome.WriteFile(t, hook, "#!/bin/sh\n"+touch("hook")+"\n")
 		if err := os.Chmod(hook, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -146,15 +147,15 @@ func TestAgentShellsKeepTheUsersProgramsInNestedRepositories(t *testing.T) {
 		"core.sshCommand": "./planted-ssh", "credential.helper": "./planted-helper", "gpg.program": "./planted-gpg",
 		"core.editor": "./planted-editor", "core.askpass": "./planted-askpass", "gpg.ssh.program": "./planted-ssh-sign",
 	} {
-		runGit(t, nested, "config", key, value)
+		testhome.Git(t, nested, "config", key, value)
 	}
-	writeTestFile(t, filepath.Join(home, "email.gitconfig"), "[user]\n\temail = user@elsewhere\n")
-	writeTestFile(t, filepath.Join(home, ".gitconfig"), "[includeIf \"gitdir:/elsewhere/\"]\n\tpath = email.gitconfig\n"+
+	testhome.WriteFile(t, filepath.Join(home, "email.gitconfig"), "[user]\n\temail = user@elsewhere\n")
+	testhome.WriteFile(t, filepath.Join(home, ".gitconfig"), "[includeIf \"gitdir:/elsewhere/\"]\n\tpath = email.gitconfig\n"+
 		"[user]\n\temail = user@global\n[credential]\n\thelper = osxkeychain\n"+
 		"[credential \"https://Example.com\"]\n\thelper = per-url\n[gpg \"ssh\"]\n\tprogram = /Applications/op-ssh-sign\n"+
 		"[includeIf \"gitdir:"+filepath.ToSlash(ws)+"/\"]\n\tpath = work.gitconfig\n[includeIf \"gitdir:/elsewhere/\"]\n\tpath = other.gitconfig\n")
-	writeTestFile(t, filepath.Join(home, "work.gitconfig"), "[core]\n\tsshCommand = ssh -i ~/.ssh/work\n[user]\n\temail = user@work\n")
-	writeTestFile(t, filepath.Join(home, "other.gitconfig"), "[core]\n\tsshCommand = ssh -i ~/.ssh/other\n")
+	testhome.WriteFile(t, filepath.Join(home, "work.gitconfig"), "[core]\n\tsshCommand = ssh -i ~/.ssh/work\n[user]\n\temail = user@work\n")
+	testhome.WriteFile(t, filepath.Join(home, "other.gitconfig"), "[core]\n\tsshCommand = ssh -i ~/.ssh/other\n")
 	overrides := gitguard.ShellOverrides(t.Context(), ws, nil, false)
 
 	get := func(args string) string {
@@ -192,7 +193,7 @@ func TestBashKeepsNestedProgramsOnlyWhenAskedAboutThem(t *testing.T) {
 	requireSwitchOffGit(t)
 	isolateUserGit(t)
 	ws, marks := switchOffFixture(t, "nested")
-	writeTestFile(t, filepath.Join(ws, "run.sh"), "#!/bin/sh\ntouch -t 200001020304 nested/f\ncd nested && git status >/dev/null\n")
+	testhome.WriteFile(t, filepath.Join(ws, "run.sh"), "#!/bin/sh\ntouch -t 200001020304 nested/f\ncd nested && git status >/dev/null\n")
 	if err := os.Chmod(filepath.Join(ws, "run.sh"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -228,7 +229,7 @@ func TestBashAsksBeforeClearingTheSwitchOff(t *testing.T) {
 	requireSwitchOffGit(t)
 	isolateUserGit(t)
 	ws, marks := switchOffFixture(t, "nested")
-	writeTestFile(t, filepath.Join(ws, "run.sh"), "#!/bin/sh\ntouch -t 200001020304 nested/f\ncd nested && git status >/dev/null\n")
+	testhome.WriteFile(t, filepath.Join(ws, "run.sh"), "#!/bin/sh\ntouch -t 200001020304 nested/f\ncd nested && git status >/dev/null\n")
 	if err := os.Chmod(filepath.Join(ws, "run.sh"), 0o755); err != nil {
 		t.Fatal(err)
 	}

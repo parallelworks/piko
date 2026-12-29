@@ -11,6 +11,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/skilldef"
+	"github.com/parallelworks/piko/internal/testhome"
 )
 
 func loadSkills(workspace string) map[string]skilldef.Skill {
@@ -450,13 +451,13 @@ func TestBuiltInSkillActivationSurvivesResume(t *testing.T) {
 func TestSecurityReviewSkillSeesTheBranchChanges(t *testing.T) {
 	setTestHome(t)
 	origin := t.TempDir()
-	gitInit(t, origin)
+	testhome.InitGit(t, origin)
 	ws := filepath.Join(t.TempDir(), "clone")
-	runGit(t, origin, "clone", "-q", origin, ws)
-	runGit(t, ws, "checkout", "-q", "-b", "feature")
-	writeTestFile(t, filepath.Join(ws, "handler.go"), "package main\n\nvar query = \"SELECT * FROM users WHERE name = '\" + name + \"'\"\n")
-	runGit(t, ws, "add", "handler.go")
-	runGit(t, ws, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "add the user lookup")
+	testhome.Git(t, origin, "clone", "-q", origin, ws)
+	testhome.Git(t, ws, "checkout", "-q", "-b", "feature")
+	testhome.WriteFile(t, filepath.Join(ws, "handler.go"), "package main\n\nvar query = \"SELECT * FROM users WHERE name = '\" + name + \"'\"\n")
+	testhome.Git(t, ws, "add", "handler.go")
+	testhome.Git(t, ws, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "add the user lookup")
 
 	skill := loadSkills(ws)["security-review"]
 	for _, mode := range []permissions.Mode{permissions.ModeReadOnly, permissions.ModeAcceptEdits, permissions.ModeBypass, permissions.ModePlan, permissions.ModeAuto} {
@@ -485,7 +486,7 @@ func TestSecurityReviewSkillSeesTheBranchChanges(t *testing.T) {
 func TestBuiltInSkillArgumentsKeepTheRemoteShellGate(t *testing.T) {
 	setTestHome(t)
 	ws := t.TempDir()
-	gitInit(t, ws)
+	testhome.InitGit(t, ws)
 	skill := loadSkills(ws)["security-review"]
 	engine := permissions.NewEngine(permissions.ModeBypass, nil)
 	engine.SetRemoteTurn(true)
@@ -503,10 +504,10 @@ func TestBuiltInSkillArgumentsKeepTheRemoteShellGate(t *testing.T) {
 func TestRemoteBuiltInSkillAsksAboutAProgramTheRepositoryGained(t *testing.T) {
 	setTestHome(t)
 	ws := t.TempDir()
-	gitInit(t, ws)
+	testhome.InitGit(t, ws)
 	baseline := &repositoryBaseline{}
 	baseline.check(ws)
-	runGit(t, ws, "config", "core.fsmonitor", "touch fsmonitor-ran; false")
+	testhome.Git(t, ws, "config", "core.fsmonitor", "touch fsmonitor-ran; false")
 	skill := loadSkills(ws)["security-review"]
 	engine := permissions.NewEngine(permissions.ModeBypass, nil)
 	engine.SetRemoteTurn(true)
@@ -524,7 +525,7 @@ func TestRemoteBuiltInSkillAsksAboutAProgramTheRepositoryGained(t *testing.T) {
 func TestSecurityReviewGrantDoesNotLetGitWriteAFile(t *testing.T) {
 	setTestHome(t)
 	ws := t.TempDir()
-	gitInit(t, ws)
+	testhome.InitGit(t, ws)
 	skill := loadSkills(ws)["security-review"]
 	for _, mode := range []permissions.Mode{permissions.ModeAcceptEdits, permissions.ModeAuto} {
 		engine := permissions.NewEngine(mode, nil)
@@ -571,30 +572,30 @@ func TestReviewSkillsReachAPullRequestThatIsNotCheckedOut(t *testing.T) {
 	for _, name := range []string{"code-review", "security-review"} {
 		t.Run(name, func(t *testing.T) {
 			origin := t.TempDir()
-			gitInit(t, origin)
-			runGit(t, origin, "branch", "-M", "canary")
+			testhome.InitGit(t, origin)
+			testhome.Git(t, origin, "branch", "-M", "canary")
 			ws := filepath.Join(t.TempDir(), "clone")
-			runGit(t, origin, "clone", "-q", origin, ws)
-			before := runGit(t, ws, "rev-parse", "HEAD")
+			testhome.Git(t, origin, "clone", "-q", origin, ws)
+			before := testhome.Git(t, ws, "rev-parse", "HEAD")
 
-			runGit(t, origin, "checkout", "-q", "--detach")
-			writeTestFile(t, filepath.Join(origin, "handler.go"), "package main\n")
+			testhome.Git(t, origin, "checkout", "-q", "--detach")
+			testhome.WriteFile(t, filepath.Join(origin, "handler.go"), "package main\n")
 			hook := filepath.Join(origin, ".husky", "post-index-change")
-			writeTestFile(t, hook, "#!/bin/sh\ntouch hook-ran\n")
+			testhome.WriteFile(t, hook, "#!/bin/sh\ntouch hook-ran\n")
 			if err := os.Chmod(hook, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			runGit(t, origin, "add", "handler.go", ".husky")
-			head := commitEmpty(t, origin, "add the handler")
-			runGit(t, ws, "config", "core.hooksPath", ".husky")
-			runGit(t, origin, "update-ref", "refs/pull/7/head", head)
-			runGit(t, origin, "checkout", "-q", "canary")
-			commitEmpty(t, origin, "canary moves on")
+			testhome.Git(t, origin, "add", "handler.go", ".husky")
+			head := testhome.CommitEmpty(t, origin, "add the handler")
+			testhome.Git(t, ws, "config", "core.hooksPath", ".husky")
+			testhome.Git(t, origin, "update-ref", "refs/pull/7/head", head)
+			testhome.Git(t, origin, "checkout", "-q", "canary")
+			testhome.CommitEmpty(t, origin, "canary moves on")
 
 			var output strings.Builder
 			for _, command := range skillShellCommands(t, loadSkills(ws)[name], pullRequestPlaceholders(head)...) {
 				if args, ok := strings.CutPrefix(command, "git "); ok {
-					output.WriteString(runGit(t, ws, strings.Fields(strings.ReplaceAll(args, "'", ""))...))
+					output.WriteString(testhome.Git(t, ws, strings.Fields(strings.ReplaceAll(args, "'", ""))...))
 				}
 			}
 
@@ -602,13 +603,13 @@ func TestReviewSkillsReachAPullRequestThatIsNotCheckedOut(t *testing.T) {
 				t.Errorf("the skill's commands did not show the pull request's change:\n%s", output.String())
 			}
 			fixes := filepath.Join(ws, ".agents", "worktrees", "fixes-7")
-			if got := runGit(t, fixes, "rev-parse", "HEAD"); got != head {
+			if got := testhome.Git(t, fixes, "rev-parse", "HEAD"); got != head {
 				t.Errorf("the worktree for fixes is at %s, want the pull request's head %s", got, head)
 			}
 			if _, err := os.Stat(filepath.Join(fixes, "hook-ran")); err == nil {
 				t.Error("making the worktree ran a hook the pull request added")
 			}
-			if got := runGit(t, ws, "rev-parse", "HEAD"); got != before {
+			if got := testhome.Git(t, ws, "rev-parse", "HEAD"); got != before {
 				t.Errorf("the user's checkout moved to %s", got)
 			}
 			if _, err := os.Stat(filepath.Join(ws, "handler.go")); err == nil {
@@ -621,7 +622,7 @@ func TestReviewSkillsReachAPullRequestThatIsNotCheckedOut(t *testing.T) {
 func TestSecurityReviewReadsAPullRequestWithoutAsking(t *testing.T) {
 	setTestHome(t)
 	ws := t.TempDir()
-	gitInit(t, ws)
+	testhome.InitGit(t, ws)
 	commands := skillShellCommands(t, loadSkills(ws)["security-review"], pullRequestPlaceholders("0123abc")...)
 	engine := permissions.NewEngine(permissions.ModeReadOnly, nil)
 	var reads int

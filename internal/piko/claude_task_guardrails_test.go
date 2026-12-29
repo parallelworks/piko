@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/stretchr/testify/assert"
@@ -287,7 +288,7 @@ func TestWorkflowNestedTasksKeepScopeDepthAndOwnershipWithOneSlot(t *testing.T) 
 					return workflowReply{Text: "task ownership respected"}
 				}
 			}, func(rig *clientTestRig, request *serverapi.CreateSessionRequest) {
-				writeJSON(t, filepath.Join(rig.home, ".config", "pw", "code.json"), map[string]any{"subagentDepth": 2, "subagentConcurrency": 1, "subagentDailyLimit": 7})
+				testhome.WriteJSON(t, filepath.Join(rig.home, ".config", "pw", "code.json"), map[string]any{"subagentDepth": 2, "subagentConcurrency": 1, "subagentDailyLimit": 7})
 				request.AgentsJSON = `{"delegator":{"description":"Nested parent","prompt":"nested-parent-role-evidence","tools":["Task","ReadFile"]},"leaf":{"description":"Nested leaf","prompt":"nested-leaf-role-evidence"}}`
 				require.NoError(t, os.WriteFile(filepath.Join(rig.ws, "evidence.txt"), []byte("guardrail-file-evidence"), 0600))
 			})

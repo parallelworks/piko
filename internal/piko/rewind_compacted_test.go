@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/chatcontent"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/stretchr/testify/require"
@@ -229,7 +230,7 @@ func TestRewindDropsWhatWasSaidAfterAnOlderVersionsReset(t *testing.T) {
 func TestRewindPastACompactionRestoresCode(t *testing.T) {
 	a := newRewindTestAgent(t)
 	path := filepath.Join(a.cwd(), "edit.txt")
-	writeTestFile(t, path, "before")
+	testhome.WriteFile(t, path, "before")
 	for _, prompt := range []string{"one", "two", "three", "four"} {
 		_, err := a.RunTurn(t.Context(), prompt)
 		require.NoError(t, err)

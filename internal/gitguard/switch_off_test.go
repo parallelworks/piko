@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/testhome"
 )
 
 // Together the patterns match every folder name but the ones left out.
@@ -97,7 +98,7 @@ func TestShellOverridesPutTheUsersEntriesAfterTheSwitchOff(t *testing.T) {
 // isolateUserGit has git read only the global config a test writes into the home it returns.
 func isolateUserGit(t *testing.T) string {
 	t.Helper()
-	home := setTestHome(t)
+	home := testhome.Set(t)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	for _, name := range []string{"GIT_CONFIG_COUNT", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_DIR", "GIT_WORK_TREE", "GIT_EDITOR", "GIT_SSH_COMMAND"} {
 		t.Setenv(name, "")

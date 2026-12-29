@@ -11,6 +11,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/serverapi"
 )
 
@@ -57,10 +58,10 @@ func forkedWorktree(t *testing.T, id string) *SessionWorktree {
 func TestForkWorksInAWorktreeOfItsOwn(t *testing.T) {
 	s, srv := newTestServer(t)
 	ls, repo, root := worktreeSession(t, s, "")
-	writeTestFile(t, filepath.Join(root, "committed.txt"), "done")
-	runGit(t, root, "add", "committed.txt")
-	runGit(t, root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "work")
-	head := runGit(t, root, "rev-parse", "HEAD")
+	testhome.WriteFile(t, filepath.Join(root, "committed.txt"), "done")
+	testhome.Git(t, root, "add", "committed.txt")
+	testhome.Git(t, root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "work")
+	head := testhome.Git(t, root, "rev-parse", "HEAD")
 	parent := ls.currentId()
 	for task, rec := range map[string]*SessionWorktree{
 		"here":      {Root: root, Dir: root},
@@ -74,7 +75,7 @@ func TestForkWorksInAWorktreeOfItsOwn(t *testing.T) {
 	forked := forkSessionThrough(t, srv.URL, parent, "")
 	wt := forkedWorktree(t, forked.Id)
 	if wt == nil || !strings.HasPrefix(wt.Name, "fork-") || wt.Branch != worktreeBranchPrefix+wt.Name ||
-		wt.Root != filepath.Join(repo, ".agents", "worktrees", wt.Name) || wt.Dir != wt.Root || wt.Hook || runGit(t, wt.Root, "rev-parse", "HEAD") != head {
+		wt.Root != filepath.Join(repo, ".agents", "worktrees", wt.Name) || wt.Dir != wt.Root || wt.Hook || testhome.Git(t, wt.Root, "rev-parse", "HEAD") != head {
 		t.Fatalf("the copy's worktree = %+v, want a new one at %s", wt, head)
 	}
 	want := "⑂ Forked this conversation into a new session in its own worktree at " + wt.Root + ", on branch " + wt.Branch +
@@ -118,10 +119,10 @@ func TestForkWorksInAWorktreeOfItsOwn(t *testing.T) {
 func TestForkWorksInTheSessionsDirectoryOfItsWorktree(t *testing.T) {
 	s, srv := newTestServer(t)
 	repo := fspath.Canonicalize(t.TempDir())
-	gitInit(t, repo)
-	writeTestFile(t, filepath.Join(repo, "pkg", "main.go"), "package main")
-	runGit(t, repo, "add", "pkg")
-	runGit(t, repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "pkg")
+	testhome.InitGit(t, repo)
+	testhome.WriteFile(t, filepath.Join(repo, "pkg", "main.go"), "package main")
+	testhome.Git(t, repo, "add", "pkg")
+	testhome.Git(t, repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "pkg")
 	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: filepath.Join(repo, "pkg"), Model: "o:p/m"}, false, false)
 	if err != nil {
 		t.Fatal(err)
@@ -194,7 +195,7 @@ func TestForkSharesTheCheckoutWhereItCantHaveAWorktree(t *testing.T) {
 func TestPlaceForkWithoutARecordedBaseline(t *testing.T) {
 	setTestHome(t)
 	repo := fspath.Canonicalize(t.TempDir())
-	gitInit(t, repo)
+	testhome.InitGit(t, repo)
 	copied := &Session{Id: NewSessionId(), Workspace: repo, PermissionMode: "accept-edits"}
 	place, err := placeFork(t.Context(), copied, true)
 	if err != nil || place.worktree != nil || !strings.Contains(place.shared, "no record") {
@@ -212,9 +213,9 @@ func TestPlaceForkChecksBothCheckouts(t *testing.T) {
 			setTestHome(t)
 			repo := fspath.Canonicalize(t.TempDir())
 			entered := filepath.Join(repo, ".agents", "worktrees", "entered")
-			gitInit(t, repo)
-			runGit(t, repo, "config", "extensions.worktreeConfig", "true")
-			runGit(t, repo, "worktree", "add", "--detach", entered, "HEAD")
+			testhome.InitGit(t, repo)
+			testhome.Git(t, repo, "config", "extensions.worktreeConfig", "true")
+			testhome.Git(t, repo, "worktree", "add", "--detach", entered, "HEAD")
 			copied := &Session{
 				Id: NewSessionId(), Workspace: repo, PermissionMode: "accept-edits", Worktree: &SessionWorktree{Root: entered, Dir: entered},
 				repositoryBaseline: &SessionRepositoryBaseline{Programs: workspaceRepositoryPrograms(repo)},
@@ -223,7 +224,7 @@ func TestPlaceForkChecksBothCheckouts(t *testing.T) {
 			if changed == "entered" {
 				dir = entered
 			}
-			runGit(t, dir, "config", "--worktree", "include.path", "absent.conf")
+			testhome.Git(t, dir, "config", "--worktree", "include.path", "absent.conf")
 			place, err := placeFork(t.Context(), copied, true)
 			if err != nil || place.worktree != nil || !strings.Contains(place.shared, "absent.conf") || copied.Worktree.Dir != entered {
 				t.Errorf("fork with a change in %s = %+v, %v; want to keep sharing %s", changed, place, err, entered)

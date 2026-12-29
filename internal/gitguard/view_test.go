@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -13,52 +12,8 @@ import (
 
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/testhome"
 )
-
-// setTestHome gives the test a home of its own, which holds the global git config the tests write and pw's state directory.
-func setTestHome(t testing.TB) string {
-	t.Helper()
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home) // os.UserHomeDir reads USERPROFILE on Windows
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
-	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
-	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
-	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
-	return home
-}
-
-func gitInit(t *testing.T, dir string) {
-	t.Helper()
-	for _, args := range [][]string{
-		{"init", "-q"},
-		{"-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"},
-	} {
-		cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Skipf("git unavailable: %v %s", err, out)
-		}
-	}
-}
-
-func runGit(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	out, err := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...).CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v: %v %s", args, err, out)
-	}
-	return strings.TrimSpace(string(out))
-}
-
-func writeTestFile(t *testing.T, path, content string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
 
 func openView(t *testing.T, dir string) *View {
 	t.Helper()
@@ -71,27 +26,27 @@ func openView(t *testing.T, dir string) *View {
 }
 
 func TestViewReadsWorktreeWithoutLiveConfig(t *testing.T) {
-	setTestHome(t)
+	testhome.Set(t)
 	repo := fspath.Canonicalize(t.TempDir())
-	gitInit(t, repo)
-	writeTestFile(t, filepath.Join(repo, "tracked"), "committed\n")
-	runGit(t, repo, "add", "tracked")
-	runGit(t, repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "tracked")
+	testhome.InitGit(t, repo)
+	testhome.WriteFile(t, filepath.Join(repo, "tracked"), "committed\n")
+	testhome.Git(t, repo, "add", "tracked")
+	testhome.Git(t, repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "tracked")
 	root := filepath.Join(t.TempDir(), "linked")
-	runGit(t, repo, "worktree", "add", "-qb", "feature/view", root)
+	testhome.Git(t, repo, "worktree", "add", "-qb", "feature/view", root)
 	root = fspath.Canonicalize(root)
 	global := filepath.Join(t.TempDir(), "global-ignore")
-	writeTestFile(t, global, "*.local\n")
-	runGit(t, root, "config", "--global", "core.excludesFile", global)
-	writeTestFile(t, filepath.Join(repo, ".git", "info", "exclude"), "*.private\n")
+	testhome.WriteFile(t, global, "*.local\n")
+	testhome.Git(t, root, "config", "--global", "core.excludesFile", global)
+	testhome.WriteFile(t, filepath.Join(repo, ".git", "info", "exclude"), "*.private\n")
 	for _, name := range []string{"keep.local", "keep.private", "visible"} {
-		writeTestFile(t, filepath.Join(root, name), name)
+		testhome.WriteFile(t, filepath.Join(root, name), name)
 	}
 	sub := filepath.Join(root, "sub")
 	if err := os.Mkdir(sub, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	index := runGit(t, root, "rev-parse", "--path-format=absolute", "--git-path", "index")
+	index := testhome.Git(t, root, "rev-parse", "--path-format=absolute", "--git-path", "index")
 	oldIndex, err := os.ReadFile(index)
 	if err != nil {
 		t.Fatal(err)
@@ -101,11 +56,11 @@ func TestViewReadsWorktreeWithoutLiveConfig(t *testing.T) {
 		t.Fatalf("view root %s, want %s", view.root, root)
 	}
 	// A setting added after the view was opened cannot reach its git commands.
-	runGit(t, root, "config", "view.marker", "written later")
+	testhome.Git(t, root, "config", "view.marker", "written later")
 	if _, err := view.Run(t.Context(), "config", "--get", "view.marker"); !gitViewExit(err, 1) {
 		t.Fatalf("private config lookup: %v", err)
 	}
-	writeTestFile(t, filepath.Join(root, "tracked"), "working tree\n")
+	testhome.WriteFile(t, filepath.Join(root, "tracked"), "working tree\n")
 	for _, tc := range []struct {
 		args []string
 		want string
@@ -136,10 +91,10 @@ func TestViewReadsWorktreeWithoutLiveConfig(t *testing.T) {
 }
 
 func TestViewDeclinesRedirectedWorktree(t *testing.T) {
-	setTestHome(t)
+	testhome.Set(t)
 	repo := t.TempDir()
-	gitInit(t, repo)
-	runGit(t, repo, "config", "core.worktree", t.TempDir())
+	testhome.InitGit(t, repo)
+	testhome.Git(t, repo, "config", "core.worktree", t.TempDir())
 	if v, err := NewView(t.Context(), repo); err == nil || errors.Is(err, ErrNotWorktree) {
 		if v != nil {
 			v.Close()
@@ -149,7 +104,7 @@ func TestViewDeclinesRedirectedWorktree(t *testing.T) {
 }
 
 func TestViewAcceptsAWorkspaceSpelledInAnotherCase(t *testing.T) {
-	setTestHome(t)
+	testhome.Set(t)
 	parent := fspath.Canonicalize(t.TempDir())
 	repo := filepath.Join(parent, "CaseRepo")
 	if err := os.Mkdir(repo, 0o700); err != nil {
@@ -159,7 +114,7 @@ func TestViewAcceptsAWorkspaceSpelledInAnotherCase(t *testing.T) {
 	if _, err := os.Stat(spelled); err != nil {
 		t.Skip("case-sensitive filesystem")
 	}
-	gitInit(t, repo)
+	testhome.InitGit(t, repo)
 	if v, err := NewView(t.Context(), spelled); err != nil {
 		t.Fatalf("view of %s: %v", spelled, err)
 	} else {
@@ -168,15 +123,15 @@ func TestViewAcceptsAWorkspaceSpelledInAnotherCase(t *testing.T) {
 }
 
 func TestViewReadsSplitIndex(t *testing.T) {
-	setTestHome(t)
+	testhome.Set(t)
 	for _, format := range []string{"sha1", "sha256"} {
 		t.Run(format, func(t *testing.T) {
 			repo := t.TempDir()
-			runGit(t, repo, "init", "--object-format="+format, "-q")
-			writeTestFile(t, filepath.Join(repo, "note"), "staged\n")
-			runGit(t, repo, "add", "note")
-			runGit(t, repo, "update-index", "--split-index")
-			base := runGit(t, repo, "rev-parse", "--path-format=absolute", "--shared-index-path")
+			testhome.Git(t, repo, "init", "--object-format="+format, "-q")
+			testhome.WriteFile(t, filepath.Join(repo, "note"), "staged\n")
+			testhome.Git(t, repo, "add", "note")
+			testhome.Git(t, repo, "update-index", "--split-index")
+			base := testhome.Git(t, repo, "rev-parse", "--path-format=absolute", "--shared-index-path")
 			stamp := time.Unix(1000000000, 0)
 			if err := os.Chtimes(base, stamp, stamp); err != nil {
 				t.Fatal(err)
@@ -196,18 +151,18 @@ func TestViewReadsSplitIndex(t *testing.T) {
 }
 
 func TestViewHomeWorktreeOmitsPrivateState(t *testing.T) {
-	home := setTestHome(t)
-	gitInit(t, home)
+	home := testhome.Set(t)
+	testhome.InitGit(t, home)
 	state, err := appdirs.StateDir()
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeTestFile(t, filepath.Join(state, "tracked-state"), "pw state")
-	writeTestFile(t, filepath.Join(home, "staged"), "user file")
-	runGit(t, home, "add", "--", filepath.Join(state, "tracked-state"), "staged")
+	testhome.WriteFile(t, filepath.Join(state, "tracked-state"), "pw state")
+	testhome.WriteFile(t, filepath.Join(home, "staged"), "user file")
+	testhome.Git(t, home, "add", "--", filepath.Join(state, "tracked-state"), "staged")
 	v := openView(t, home)
 	openView(t, home) // A concurrent view must also stay out of the result.
-	writeTestFile(t, filepath.Join(home, "visible"), "user file")
+	testhome.WriteFile(t, filepath.Join(home, "visible"), "user file")
 	for _, tc := range []struct {
 		args []string
 		want string
@@ -234,11 +189,11 @@ func TestViewVersionFloor(t *testing.T) {
 }
 
 func TestViewUnbornSHA256(t *testing.T) {
-	setTestHome(t)
+	testhome.Set(t)
 	repo := t.TempDir()
-	runGit(t, repo, "init", "--object-format=sha256", "-q")
-	writeTestFile(t, filepath.Join(repo, "new"), "new file")
-	runGit(t, repo, "add", "new")
+	testhome.Git(t, repo, "init", "--object-format=sha256", "-q")
+	testhome.WriteFile(t, filepath.Join(repo, "new"), "new file")
+	testhome.Git(t, repo, "add", "new")
 	v := openView(t, repo)
 	if obj, err := v.Run(t.Context(), "hash-object", "-t", "tree", "--stdin"); err != nil || len(strings.TrimSpace(obj)) != 64 {
 		t.Fatalf("hash in SHA-256 worktree: %q, %v", obj, err)

@@ -12,6 +12,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/parallelworks/piko/internal/skilldef"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -113,7 +114,7 @@ func TestQueuedMCPPromptKeepsItsCommandAmongOtherQueuedTurns(t *testing.T) {
 	rig := newClientTestRigWithModel(t, model.URL)
 	home, err := os.UserHomeDir()
 	require.NoError(t, err)
-	writeJSON(t, filepath.Join(home, ".config", "pw", "code.json"), map[string]any{"mcpServers": map[string]any{"catalog": map[string]any{"type": "http", "url": externalServer.URL}}})
+	testhome.WriteJSON(t, filepath.Join(home, ".config", "pw", "code.json"), map[string]any{"mcpServers": map[string]any{"catalog": map[string]any{"type": "http", "url": externalServer.URL}}})
 	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "o:p/model", PermissionMode: "accept-edits"}, false, false)
 	require.NoError(t, err)
 	skipModelMetadata(ls.agent)

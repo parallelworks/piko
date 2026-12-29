@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/serverapi"
 )
 
@@ -194,7 +195,7 @@ func TestDiffUncommittedIsNilOutsideAGitRepository(t *testing.T) {
 
 func TestDiffUncommittedListsEveryKindOfChange(t *testing.T) {
 	ws := t.TempDir()
-	gitInit(t, ws)
+	testhome.InitGit(t, ws)
 	if err := os.Mkdir(filepath.Join(ws, "folder"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -240,12 +241,12 @@ func TestDiffUncommittedInARepositoryWithNoCommits(t *testing.T) {
 func TestDiffRootGitlinkUpdate(t *testing.T) {
 	setTestHome(t)
 	ws := t.TempDir()
-	gitInit(t, ws)
+	testhome.InitGit(t, ws)
 	// The worktree only has the uninitialized directory. The root index owns both gitlink values.
 	if err := os.Mkdir(filepath.Join(ws, "dependency"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	n := len(runGit(t, ws, "rev-parse", "HEAD"))
+	n := len(testhome.Git(t, ws, "rev-parse", "HEAD"))
 	old, next := strings.Repeat("1", n), strings.Repeat("2", n)
 	git(t, ws, "update-index", "--add", "--cacheinfo", "160000,"+old+",dependency")
 	git(t, ws, "commit", "-qm", "record dependency")
@@ -261,12 +262,12 @@ func TestDiffRootGitlinkUpdate(t *testing.T) {
 func TestDiffTrackedFolderReplacedByALink(t *testing.T) {
 	setTestHome(t)
 	ws := t.TempDir()
-	gitInit(t, ws)
-	writeTestFile(t, filepath.Join(ws, "vendor", "lib.txt"), "tracked\n")
+	testhome.InitGit(t, ws)
+	testhome.WriteFile(t, filepath.Join(ws, "vendor", "lib.txt"), "tracked\n")
 	git(t, ws, "add", "vendor")
 	git(t, ws, "commit", "-qm", "vendor")
 	outside := t.TempDir()
-	writeTestFile(t, filepath.Join(outside, "lib.txt"), "outside\n")
+	testhome.WriteFile(t, filepath.Join(outside, "lib.txt"), "outside\n")
 	if err := os.RemoveAll(filepath.Join(ws, "vendor")); err != nil {
 		t.Fatal(err)
 	}
@@ -283,11 +284,11 @@ func TestDiffTrackedFolderReplacedByALink(t *testing.T) {
 func TestDiffUnavailableCommittedBlob(t *testing.T) {
 	setTestHome(t)
 	ws := t.TempDir()
-	gitInit(t, ws)
+	testhome.InitGit(t, ws)
 	setFiles(t, ws, map[string]string{"notes": "before\n"})
 	git(t, ws, "add", "notes")
 	git(t, ws, "commit", "-qm", "notes")
-	oid := runGit(t, ws, "rev-parse", "HEAD:notes")
+	oid := testhome.Git(t, ws, "rev-parse", "HEAD:notes")
 	git(t, ws, "rm", "-q", "notes")
 	if err := os.Remove(filepath.Join(ws, ".git", "objects", oid[:2], oid[2:])); err != nil {
 		t.Fatal(err)
@@ -303,7 +304,7 @@ func TestDiffUnavailableCommittedBlob(t *testing.T) {
 func TestDiffCommandListsTheChangedFiles(t *testing.T) {
 	setTestHome(t)
 	ws := t.TempDir()
-	gitInit(t, ws)
+	testhome.InitGit(t, ws)
 	a := NewAgent(AgentConfig{Model: "glm-4.6", Workspace: ws, SessionId: NewSessionId(), Mode: permissions.ModeAcceptEdits})
 	runDiffTurn(t, a.checkpoints, ws, "add a", map[string]string{"a.txt": "a\n"})
 

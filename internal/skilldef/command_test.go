@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"github.com/parallelworks/piko/internal/testhome"
 )
 
 func TestParseCommandFile(t *testing.T) {
@@ -42,7 +44,7 @@ func TestParseCommandFile(t *testing.T) {
 }
 
 func TestLoadCustomCommandsSourceAndHash(t *testing.T) {
-	home := setTestHome(t)
+	home := testhome.Set(t)
 	t.Setenv("XDG_CONFIG_HOME", "")
 	ws := t.TempDir()
 	writeCommand := func(dir, name, body string) {
@@ -77,7 +79,7 @@ func TestLoadCustomCommandsSourceAndHash(t *testing.T) {
 // A committed filename with control bytes or whitespace can't be typed as
 // /name and would render escapes in the palette, so it never loads.
 func TestLoadCustomCommandsRejectsUnrenderableNames(t *testing.T) {
-	setTestHome(t)
+	testhome.Set(t)
 	t.Setenv("XDG_CONFIG_HOME", "")
 	ws := t.TempDir()
 	dir := filepath.Join(ws, ".agents", "commands")
@@ -119,7 +121,7 @@ func TestResolveCommandPrompt(t *testing.T) {
 // The symlink refusal that protects workspace command dirs must not touch the
 // user-level dir, where a symlinked ~/.config dotfiles layout is legitimate.
 func TestLoadCustomCommandsFollowsSymlinkedUserDir(t *testing.T) {
-	setTestHome(t)
+	testhome.Set(t)
 	dirs := commandDirs("")
 	if len(dirs) == 0 {
 		t.Skip("no user-level command dir")

@@ -21,6 +21,7 @@ import (
 	"github.com/parallelworks/foundation/problem"
 	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/internal/notebookdoc"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -467,7 +468,7 @@ func TestWorkflowAgentPreloadKeepsRemotePermissionLimit(t *testing.T) {
 				home := rig.home
 				require.NotEmpty(t, home)
 				require.Equal(t, home, os.Getenv("HOME"))
-				writeJSON(t, filepath.Join(home, ".config", "pw", "code.json"), map[string]any{"permissions": map[string]any{"allow": []string{"Bash(touch preload-action)"}}})
+				testhome.WriteJSON(t, filepath.Join(home, ".config", "pw", "code.json"), map[string]any{"permissions": map[string]any{"allow": []string{"Bash(touch preload-action)"}}})
 				agents := filepath.Join(home, ".config", "agents", "agents")
 				require.NoError(t, os.MkdirAll(agents, 0o700))
 				require.NoError(t, os.WriteFile(filepath.Join(agents, "preloader.md"), []byte("---\nname: preloader\ndescription: Inspect preloaded context\nskills: [preload]\n---\nInspect the context."), 0o600))

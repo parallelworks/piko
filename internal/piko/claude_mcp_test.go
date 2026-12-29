@@ -14,7 +14,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -23,6 +22,7 @@ import (
 	"github.com/parallelworks/piko/internal/fakeclaude"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -95,7 +95,7 @@ func TestExternalMCPThroughNativeAndClaudeSessions(t *testing.T) {
 			rig := newClientTestRigWithModel(t, model.URL)
 			home, err := os.UserHomeDir()
 			require.NoError(t, err)
-			writeJSON(t, filepath.Join(home, ".config", "pw", "code.json"), map[string]any{"mcpServers": map[string]any{"catalog": map[string]any{"type": "http", "url": externalServer.URL, "headers": map[string]string{"X-Test-MCP-Auth": "fixture-access"}}}})
+			testhome.WriteJSON(t, filepath.Join(home, ".config", "pw", "code.json"), map[string]any{"mcpServers": map[string]any{"catalog": map[string]any{"type": "http", "url": externalServer.URL, "headers": map[string]string{"X-Test-MCP-Auth": "fixture-access"}}}})
 			modelName := "o:p/model"
 			if backend == "claude" {
 				installClaudeTestBinary(t)

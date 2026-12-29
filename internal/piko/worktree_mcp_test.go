@@ -13,6 +13,7 @@ import (
 	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/settings"
 	"github.com/stretchr/testify/assert"
@@ -56,11 +57,11 @@ func whereRepo(t *testing.T) (*Agent, string) {
 	t.Helper()
 	setTestHome(t)
 	repo := fspath.Canonicalize(t.TempDir())
-	gitInit(t, repo)
-	writeTestFile(t, filepath.Join(repo, ".mcp.json"), mcpServersJSON(t, map[string]any{"where": whereServer(t)}))
-	runGit(t, repo, "add", ".mcp.json")
-	runGit(t, repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "mcp")
-	writeTestFile(t, settings.ProjectSettingsPath(repo, "settings.json"), "{}")
+	testhome.InitGit(t, repo)
+	testhome.WriteFile(t, filepath.Join(repo, ".mcp.json"), mcpServersJSON(t, map[string]any{"where": whereServer(t)}))
+	testhome.Git(t, repo, "add", ".mcp.json")
+	testhome.Git(t, repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "mcp")
+	testhome.WriteFile(t, settings.ProjectSettingsPath(repo, "settings.json"), "{}")
 	require.NoError(t, settings.SaveWorkspaceSettingsTrust(repo, true))
 
 	a := NewAgent(AgentConfig{
@@ -89,7 +90,7 @@ func whereRuns(t *testing.T, a *Agent) string {
 func addWorktree(t *testing.T, repo, name string) string {
 	t.Helper()
 	wt := filepath.Join(repo, ".agents", "worktrees", name)
-	runGit(t, repo, "worktree", "add", "-q", "-b", name, wt)
+	testhome.Git(t, repo, "worktree", "add", "-q", "-b", name, wt)
 	return wt
 }
 
@@ -116,7 +117,7 @@ func TestAWorktreeWhoseMCPServersNobodyApprovedLeavesTheSessionsAlone(t *testing
 	require.Equal(t, repo, whereRuns(t, a))
 
 	wt := addWorktree(t, repo, "changed")
-	writeTestFile(t, filepath.Join(wt, ".mcp.json"), mcpServersJSON(t, map[string]any{
+	testhome.WriteFile(t, filepath.Join(wt, ".mcp.json"), mcpServersJSON(t, map[string]any{
 		"where": whereServer(t),
 		"other": map[string]any{"command": "pw-code-nonexistent-binary-xyz"},
 	}))
@@ -151,11 +152,11 @@ func TestMCPServersAt(t *testing.T) {
 			home := setTestHome(t)
 			writeUserSettings(t, home, map[string]any{"mcpServers": userServers})
 			launch, wt := fspath.Canonicalize(t.TempDir()), fspath.Canonicalize(t.TempDir())
-			writeTestFile(t, filepath.Join(launch, ".mcp.json"), mcpServersJSON(t, launchServers))
-			writeTestFile(t, settings.ProjectSettingsPath(launch, "settings.json"), "{}")
+			testhome.WriteFile(t, filepath.Join(launch, ".mcp.json"), mcpServersJSON(t, launchServers))
+			testhome.WriteFile(t, settings.ProjectSettingsPath(launch, "settings.json"), "{}")
 			require.NoError(t, settings.SaveWorkspaceSettingsTrust(launch, true))
 			if tc.servers != nil {
-				writeTestFile(t, filepath.Join(wt, ".mcp.json"), mcpServersJSON(t, tc.servers))
+				testhome.WriteFile(t, filepath.Join(wt, ".mcp.json"), mcpServersJSON(t, tc.servers))
 			}
 			if tc.approved != nil {
 				require.NoError(t, settings.SaveWorkspaceSettingsTrust(wt, *tc.approved))
@@ -178,7 +179,7 @@ func TestMCPServersAt(t *testing.T) {
 		home := setTestHome(t)
 		writeUserSettings(t, home, map[string]any{"mcpServers": userServers})
 		launch := fspath.Canonicalize(t.TempDir())
-		writeTestFile(t, filepath.Join(launch, ".mcp.json"), mcpServersJSON(t, launchServers))
+		testhome.WriteFile(t, filepath.Join(launch, ".mcp.json"), mcpServersJSON(t, launchServers))
 		servers, _, ok := config.MCPServersAt(launch, launch)
 		require.True(t, ok)
 		assert.Equal(t, config.Load(launch).MCPServers, servers)

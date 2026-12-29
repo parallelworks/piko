@@ -23,6 +23,7 @@ import (
 	"github.com/parallelworks/piko/internal/gitrepo"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -32,35 +33,10 @@ func worktreeTestAgent(t *testing.T, mode permissions.Mode, confirm ConfirmFunc)
 	t.Helper()
 	setTestHome(t)
 	repo := fspath.Canonicalize(t.TempDir())
-	gitInit(t, repo)
-	runGit(t, repo, "branch", "-M", "main")
+	testhome.InitGit(t, repo)
+	testhome.Git(t, repo, "branch", "-M", "main")
 	a := NewAgent(AgentConfig{Workspace: repo, SessionId: "wt-session", Mode: mode, ConfirmDangerous: confirm})
 	return a, repo
-}
-
-func runGit(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	out, err := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...).CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v: %v %s", args, err, out)
-	}
-	return strings.TrimSpace(string(out))
-}
-
-func commitEmpty(t *testing.T, dir, message string) string {
-	t.Helper()
-	runGit(t, dir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", message)
-	return runGit(t, dir, "rev-parse", "HEAD")
-}
-
-func writeTestFile(t *testing.T, path, content string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
 }
 
 // attachUserHooks writes command hooks to the user's settings and gives a the engine they load into, as a session gets.
@@ -78,7 +54,7 @@ func attachUserHooks(t *testing.T, a *Agent, commands map[hooks.Event]string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeTestFile(t, path, string(raw))
+	testhome.WriteFile(t, path, string(raw))
 	engine, warns := newHookEngine(t.Context(), a.workspace, a)
 	if len(warns) > 0 {
 		t.Fatalf("hook config: %v", warns)
@@ -101,7 +77,7 @@ func TestEnterWorktreeMovesTheSessionAndExitRemovesIt(t *testing.T) {
 	if want := filepath.Join(repo, ".agents", "worktrees", "feature"); wt.Root != want {
 		t.Errorf("worktree at %s, want %s", wt.Root, want)
 	}
-	if branch := runGit(t, wt.Root, "branch", "--show-current"); branch != "worktree-feature" {
+	if branch := testhome.Git(t, wt.Root, "branch", "--show-current"); branch != "worktree-feature" {
 		t.Errorf("worktree branch = %q", branch)
 	}
 	if a.currentTools().workspace != wt.Dir {
@@ -147,7 +123,7 @@ func TestEnterWorktreeMovesTheSessionAndExitRemovesIt(t *testing.T) {
 	if _, err := os.Stat(wt.Root); !os.IsNotExist(err) {
 		t.Errorf("worktree still on disk: %v", err)
 	}
-	if branches := runGit(t, repo, "branch", "--list", "worktree-feature"); branches != "" {
+	if branches := testhome.Git(t, repo, "branch", "--list", "worktree-feature"); branches != "" {
 		t.Errorf("branch survived: %q", branches)
 	}
 	if out := callTool(t, a, "WriteFile", map[string]any{"path": inMain, "content": "x"}); strings.Contains(out, "Error") {
@@ -199,8 +175,8 @@ func cloneTestRepo(t *testing.T) (remote, repo string) {
 	t.Helper()
 	setTestHome(t)
 	remote = fspath.Canonicalize(t.TempDir())
-	gitInit(t, remote)
-	runGit(t, remote, "branch", "-M", "main")
+	testhome.InitGit(t, remote)
+	testhome.Git(t, remote, "branch", "-M", "main")
 	repo = filepath.Join(fspath.Canonicalize(t.TempDir()), "clone")
 	if out, err := exec.CommandContext(t.Context(), "git", "clone", "-q", remote, repo).CombinedOutput(); err != nil {
 		t.Fatalf("clone: %v %s", err, out)
@@ -225,18 +201,18 @@ func TestWorktreeBaseRef(t *testing.T) {
 			var repo, origin string
 			if tc.remote {
 				_, repo = cloneTestRepo(t)
-				origin = runGit(t, repo, "rev-parse", "origin/main")
+				origin = testhome.Git(t, repo, "rev-parse", "origin/main")
 			} else {
 				_, repo = worktreeTestAgent(t, permissions.ModeAcceptEdits, nil)
 			}
-			commitEmpty(t, repo, "local main")
-			runGit(t, repo, "checkout", "-q", "-b", "feature")
-			wip := commitEmpty(t, repo, "wip")
+			testhome.CommitEmpty(t, repo, "local main")
+			testhome.Git(t, repo, "checkout", "-q", "-b", "feature")
+			wip := testhome.CommitEmpty(t, repo, "wip")
 			if tc.unsetOriginHead {
-				runGit(t, repo, "remote", "set-head", "origin", "-d")
+				testhome.Git(t, repo, "remote", "set-head", "origin", "-d")
 			}
 			if tc.head {
-				writeTestFile(t, filepath.Join(repo, ".agents", "settings.json"), `{"worktree":{"baseRef":"head"}}`)
+				testhome.WriteFile(t, filepath.Join(repo, ".agents", "settings.json"), `{"worktree":{"baseRef":"head"}}`)
 				if err := settings.SaveWorkspaceSettingsTrust(repo, true); err != nil {
 					t.Fatal(err)
 				}
@@ -249,7 +225,7 @@ func TestWorktreeBaseRef(t *testing.T) {
 			if tc.wantOrigin {
 				want = origin
 			}
-			if got := runGit(t, a.worktree.Load().Root, "rev-parse", "HEAD"); got != want {
+			if got := testhome.Git(t, a.worktree.Load().Root, "rev-parse", "HEAD"); got != want {
 				t.Errorf("worktree starts at %s, want %s", got, want)
 			}
 		})
@@ -258,29 +234,29 @@ func TestWorktreeBaseRef(t *testing.T) {
 
 func TestFreshWorktreeFetchesADefaultBranchADayOld(t *testing.T) {
 	remote, repo := cloneTestRepo(t)
-	fetched := commitEmpty(t, remote, "after the clone")
+	fetched := testhome.CommitEmpty(t, remote, "after the clone")
 	a := NewAgent(AgentConfig{Workspace: repo, SessionId: "wt-session", Mode: permissions.ModeAcceptEdits})
 
 	if out, _ := a.enterWorktree(t.Context(), "first", ""); !strings.Contains(out, "Created worktree") {
 		t.Fatalf("create = %q", out)
 	}
-	if got := runGit(t, a.worktree.Load().Root, "rev-parse", "HEAD"); got != fetched {
+	if got := testhome.Git(t, a.worktree.Load().Root, "rev-parse", "HEAD"); got != fetched {
 		t.Errorf("worktree starts at %s, want the fetched %s", got, fetched)
 	}
 	if _, err := a.exitWorktree(t.Context(), "keep", false); err != nil {
 		t.Fatal(err)
 	}
 
-	commitEmpty(t, remote, "after the fetch")
+	testhome.CommitEmpty(t, remote, "after the fetch")
 	if out, _ := a.enterWorktree(t.Context(), "second", ""); !strings.Contains(out, "Created worktree") {
 		t.Fatalf("create = %q", out)
 	}
-	if got := runGit(t, a.worktree.Load().Root, "rev-parse", "HEAD"); got != fetched {
+	if got := testhome.Git(t, a.worktree.Load().Root, "rev-parse", "HEAD"); got != fetched {
 		t.Errorf("a fetch within the day was repeated: worktree starts at %s, want %s", got, fetched)
 	}
 
 	old := time.Now().Add(-2 * worktreeFetchInterval)
-	fetchHead := runGit(t, repo, "rev-parse", "--path-format=absolute", "--git-path", "FETCH_HEAD")
+	fetchHead := testhome.Git(t, repo, "rev-parse", "--path-format=absolute", "--git-path", "FETCH_HEAD")
 	if err := os.Chtimes(fetchHead, old, old); err != nil {
 		t.Fatal(err)
 	}
@@ -303,10 +279,10 @@ func TestWorktreeHooksMakeAndRemoveTheWorktree(t *testing.T) {
 	if want := filepath.Join(store, "hooked"); wt == nil || wt.Root != want || !wt.Hook || a.cwd() != want {
 		t.Fatalf("worktree = %+v, want the hook's %s", wt, want)
 	}
-	if branches := runGit(t, repo, "branch", "--list", "worktree-hooked"); branches != "" {
+	if branches := testhome.Git(t, repo, "branch", "--list", "worktree-hooked"); branches != "" {
 		t.Errorf("git made a branch for a hook's worktree: %q", branches)
 	}
-	writeTestFile(t, filepath.Join(wt.Root, "work.txt"), "work")
+	testhome.WriteFile(t, filepath.Join(wt.Root, "work.txt"), "work")
 	if state := a.WorktreeState(t.Context(), false); !state.Hook {
 		t.Errorf("hook worktree state = %+v, want it marked as a hook's", state)
 	}
@@ -328,11 +304,11 @@ func TestWorktreeHooksMakeAndRemoveTheWorktree(t *testing.T) {
 
 func TestWorktreeStateHookUncertainty(t *testing.T) {
 	gitDir := fspath.Canonicalize(t.TempDir())
-	gitInit(t, gitDir)
+	testhome.InitGit(t, gitDir)
 	outer := fspath.Canonicalize(t.TempDir())
-	gitInit(t, outer)
+	testhome.InitGit(t, outer)
 	nested := filepath.Join(outer, "nested")
-	writeTestFile(t, filepath.Join(nested, "nested.txt"), "work")
+	testhome.WriteFile(t, filepath.Join(nested, "nested.txt"), "work")
 	a := &Agent{engine: permissions.NewEngine(permissions.ModeAcceptEdits, nil)}
 
 	for _, tc := range []struct {
@@ -354,7 +330,7 @@ func TestWorktreeStateHookUncertainty(t *testing.T) {
 		})
 	}
 
-	writeTestFile(t, filepath.Join(gitDir, "work.txt"), "work")
+	testhome.WriteFile(t, filepath.Join(gitDir, "work.txt"), "work")
 	wt := SessionWorktree{Root: gitDir, Name: "hook", Hook: true}
 	a.worktree.Store(&activeWorktree{SessionWorktree: wt})
 	if state := a.WorktreeState(t.Context(), false); !state.Hook || !slices.Contains(state.Files, "?? work.txt") {
@@ -367,18 +343,18 @@ func TestWorktreeWorkListsEachFileAsGitStatusDoes(t *testing.T) {
 	callTool(t, a, "EnterWorktree", map[string]any{"name": "feature"})
 	root := a.worktree.Load().Root
 	git := func(args ...string) {
-		runGit(t, root, append([]string{"-c", "user.name=t", "-c", "user.email=t@t"}, args...)...)
+		testhome.Git(t, root, append([]string{"-c", "user.name=t", "-c", "user.email=t@t"}, args...)...)
 	}
 	for _, name := range []string{"edit.go", "gone.go", "old.go"} {
-		writeTestFile(t, filepath.Join(root, name), name)
+		testhome.WriteFile(t, filepath.Join(root, name), name)
 	}
 	git("add", ".")
 	git("commit", "-q", "-m", "files")
-	writeTestFile(t, filepath.Join(root, "edit.go"), "changed")
+	testhome.WriteFile(t, filepath.Join(root, "edit.go"), "changed")
 	git("rm", "-q", "gone.go")
 	git("mv", "old.go", "new.go")
-	writeTestFile(t, filepath.Join(root, "notes", "draft.txt"), "draft")
-	writeTestFile(t, filepath.Join(root, "café.txt"), "draft")
+	testhome.WriteFile(t, filepath.Join(root, "notes", "draft.txt"), "draft")
+	testhome.WriteFile(t, filepath.Join(root, "café.txt"), "draft")
 
 	state := a.WorktreeState(t.Context(), false)
 	want := []string{" M edit.go", "D  gone.go", "R  old.go -> new.go", "?? notes/draft.txt", "?? café.txt"}
@@ -405,7 +381,7 @@ func TestWorktreeWorkCountsOnlyCommitsRemovalDeletes(t *testing.T) {
 		t.Fatalf("a new worktree counts %d commits, want none", n)
 	}
 
-	commitEmpty(t, root, "fix: handle expired login")
+	testhome.CommitEmpty(t, root, "fix: handle expired login")
 	if n, list := commits(); n != 1 || len(list) != 1 || !regexp.MustCompile(`^[0-9a-f]{7,} fix: handle expired login$`).MatchString(list[0]) {
 		t.Fatalf("an unpushed commit = %d %+v", n, list)
 	}
@@ -414,36 +390,36 @@ func TestWorktreeWorkCountsOnlyCommitsRemovalDeletes(t *testing.T) {
 	}
 
 	remote := t.TempDir()
-	runGit(t, remote, "init", "-q", "--bare")
-	runGit(t, repo, "remote", "add", "origin", remote)
-	runGit(t, root, "push", "-q", "origin", "worktree-feature")
+	testhome.Git(t, remote, "init", "-q", "--bare")
+	testhome.Git(t, repo, "remote", "add", "origin", remote)
+	testhome.Git(t, root, "push", "-q", "origin", "worktree-feature")
 	if n, list := commits(); n != 0 {
 		t.Fatalf("a pushed commit counts as lost: %d %+v", n, list)
 	}
 
-	commitEmpty(t, root, "kept on another branch")
-	runGit(t, root, "branch", "kept")
+	testhome.CommitEmpty(t, root, "kept on another branch")
+	testhome.Git(t, root, "branch", "kept")
 	if n, list := commits(); n != 0 {
 		t.Fatalf("a commit another local branch has counts as lost: %d %+v", n, list)
 	}
 
-	commitEmpty(t, root, "only on the worktree branch")
-	runGit(t, root, "switch", "-q", "-c", "other", "HEAD~1")
-	commitEmpty(t, root, "on other, which removal keeps")
+	testhome.CommitEmpty(t, root, "only on the worktree branch")
+	testhome.Git(t, root, "switch", "-q", "-c", "other", "HEAD~1")
+	testhome.CommitEmpty(t, root, "on other, which removal keeps")
 	if n, list := commits(); n != 1 || !strings.HasSuffix(list[0], " only on the worktree branch") {
 		t.Fatalf("with HEAD on another branch = %d %+v, want only the worktree branch's commit", n, list)
 	}
 
-	runGit(t, root, "switch", "-q", "--detach")
-	commitEmpty(t, root, "at the detached HEAD")
+	testhome.Git(t, root, "switch", "-q", "--detach")
+	testhome.CommitEmpty(t, root, "at the detached HEAD")
 	if n, list := commits(); n != 2 || !slices.ContainsFunc(list, func(c string) bool { return strings.HasSuffix(c, " at the detached HEAD") }) {
 		t.Fatalf("with a detached HEAD = %d %+v, want its commit and the worktree branch's", n, list)
 	}
 
-	runGit(t, root, "switch", "-q", "worktree-feature")
-	runGit(t, root, "push", "-q", "origin", "worktree-feature")
-	runGit(t, root, "branch", "-q", "-D", "other")
-	runGit(t, root, "tag", "detached", "HEAD@{1}")
+	testhome.Git(t, root, "switch", "-q", "worktree-feature")
+	testhome.Git(t, root, "push", "-q", "origin", "worktree-feature")
+	testhome.Git(t, root, "branch", "-q", "-D", "other")
+	testhome.Git(t, root, "tag", "detached", "HEAD@{1}")
 	if out := callTool(t, a, "ExitWorktree", map[string]any{"action": "remove"}); !strings.Contains(out, "Removed the worktree") {
 		t.Fatalf("remove once every commit is pushed or tagged = %q", out)
 	}
@@ -494,7 +470,7 @@ func TestEnterWorktreeByPathAsksAPersonOutsideBypass(t *testing.T) {
 				return ConfirmResult{Allowed: allow}
 			})
 			manual := filepath.Join(fspath.Canonicalize(t.TempDir()), "manual")
-			runGit(t, repo, "worktree", "add", "-q", "-b", "manual", manual)
+			testhome.Git(t, repo, "worktree", "add", "-q", "-b", "manual", manual)
 
 			out, err := a.enterWorktree(t.Context(), "", manual)
 			if tc.asked {
@@ -530,7 +506,7 @@ func TestEnterWorktreeByPathUnderAgentsWorktreesNeedsNoApproval(t *testing.T) {
 		return ConfirmResult{}
 	})
 	managed := filepath.Join(repo, ".agents", "worktrees", "made-by-git")
-	runGit(t, repo, "worktree", "add", "-q", "-b", "made-by-git", managed)
+	testhome.Git(t, repo, "worktree", "add", "-q", "-b", "made-by-git", managed)
 	if out, err := a.enterWorktree(t.Context(), "", managed); err != nil || !strings.Contains(out, "Switched") {
 		t.Fatalf("enter = %q, %v", out, err)
 	}
@@ -539,7 +515,7 @@ func TestEnterWorktreeByPathUnderAgentsWorktreesNeedsNoApproval(t *testing.T) {
 func TestEnterWorktreeByPathRefusesWhatIsNotAWorktreeOfTheRepository(t *testing.T) {
 	a, repo := worktreeTestAgent(t, permissions.ModeBypass, nil)
 	other := fspath.Canonicalize(t.TempDir())
-	gitInit(t, other)
+	testhome.InitGit(t, other)
 	for path, want := range map[string]string{
 		other:                       "is not in a worktree of the repository",
 		repo:                        "started in",
@@ -611,23 +587,23 @@ func TestWorktreeIsolationRefusesShellAimedAtTheMainCheckout(t *testing.T) {
 // git reads a relative GIT_DIR or GIT_WORK_TREE after any -C, and a relative GIT_COMMON_DIR or GIT_INDEX_FILE from there or from its working tree's root, so a command whose variables lead there into the main checkout is refused.
 func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
 	main := fspath.Canonicalize(t.TempDir())
-	gitInit(t, main)
+	testhome.InitGit(t, main)
 	wt := filepath.Join(main, ".agents", "worktrees", "foo")
-	runGit(t, main, "worktree", "add", "-q", "-b", "foo", wt)
+	testhome.Git(t, main, "worktree", "add", "-q", "-b", "foo", wt)
 	// git passes over the .git folders in p, which holds no repository, and in n, whose objects it can't search, and takes the worktree's root for its working tree's.
 	for _, dir := range []string{filepath.Join(wt, "a", "b", "c"), filepath.Join(wt, "p", ".git"), filepath.Join(wt, "p", "q"), filepath.Join(wt, "n", ".git", "refs"), filepath.Join(wt, "n", "q")} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	writeTestFile(t, filepath.Join(wt, "n", ".git", "HEAD"), "ref: refs/heads/main\n")
-	writeTestFile(t, filepath.Join(wt, "n", ".git", "objects"), "")
+	testhome.WriteFile(t, filepath.Join(wt, "n", ".git", "HEAD"), "ref: refs/heads/main\n")
+	testhome.WriteFile(t, filepath.Join(wt, "n", ".git", "objects"), "")
 	// s leads into another repository, whose root git finds from where the link leads. It lies deep enough that the path from it to the main checkout, read from the worktree instead, leads out of the main checkout.
 	other := filepath.Join(fspath.Canonicalize(t.TempDir()), "d1", "d2", "d3", "d4", "d5", "d6", "d7")
 	if err := os.MkdirAll(other, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	gitInit(t, other)
+	testhome.InitGit(t, other)
 	if err := os.MkdirAll(filepath.Join(other, "sub"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -635,15 +611,15 @@ func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
 		t.Skipf("can't make a symbolic link: %v", err)
 	}
 	// n2's core.worktree is the main checkout, which git takes for n2's working tree.
-	runGit(t, wt, "init", "-q", "n2")
-	runGit(t, filepath.Join(wt, "n2"), "config", "core.worktree", main)
+	testhome.Git(t, wt, "init", "-q", "n2")
+	testhome.Git(t, filepath.Join(wt, "n2"), "config", "core.worktree", main)
 	// n8's is too, after more config than ConfigEntries reads.
-	runGit(t, wt, "init", "-q", "n8")
+	testhome.Git(t, wt, "init", "-q", "n8")
 	config, err := os.ReadFile(filepath.Join(wt, "n8", ".git", "config"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeTestFile(t, filepath.Join(wt, "n8", ".git", "config"), string(config)+"[x]\n"+strings.Repeat("\ty = "+strings.Repeat("z", 60)+"\n", 20000)+"[core]\n\tworktree = "+main+"\n")
+	testhome.WriteFile(t, filepath.Join(wt, "n8", ".git", "config"), string(config)+"[x]\n"+strings.Repeat("\ty = "+strings.Repeat("z", 60)+"\n", 20000)+"[core]\n\tworktree = "+main+"\n")
 	// c1, c2, c5 and c7 name the main checkout as git reads their config: after a comment ended by a backslash, or before a NUL.
 	for name, after := range map[string]string{
 		"c1": "[core]\n# note \\\n[core]\n\tworktree = " + main + "\n",
@@ -651,15 +627,15 @@ func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
 		"c5": "[x]\n# note \\\n[core]\n\tworktree = " + main + "\n",
 		"c7": "[core]\n\tbare = false ; note \\\n\tworktree = " + main + "\n",
 	} {
-		runGit(t, wt, "init", "-q", name)
+		testhome.Git(t, wt, "init", "-q", name)
 		config, err := os.ReadFile(filepath.Join(wt, name, ".git", "config"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		writeTestFile(t, filepath.Join(wt, name, ".git", "config"), string(config)+after)
+		testhome.WriteFile(t, filepath.Join(wt, name, ".git", "config"), string(config)+after)
 	}
 	// big's config is longer than piko reads for its core.worktree.
-	runGit(t, wt, "init", "-q", "big")
+	testhome.Git(t, wt, "init", "-q", "big")
 	if err := os.Truncate(filepath.Join(wt, "big", ".git", "config"), gitrepo.MaxWorkTreeConfigBytes+1); err != nil {
 		t.Fatal(err)
 	}
@@ -673,8 +649,8 @@ func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
 		t.Fatal(err)
 	}
 	// n3's core.worktree climbs through s to the main checkout: git moves into n3/.git, then into it.
-	runGit(t, wt, "init", "-q", "n3")
-	runGit(t, filepath.Join(wt, "n3"), "config", "core.worktree", "../../s/../"+otherToMain)
+	testhome.Git(t, wt, "init", "-q", "n3")
+	testhome.Git(t, filepath.Join(wt, "n3"), "config", "core.worktree", "../../s/../"+otherToMain)
 	// Each refusal says why in these words.
 	const (
 		pointed     = "points git at"
@@ -1076,9 +1052,9 @@ func TestWorktreeIsolationReadsGitVariablesWhereGitDoes(t *testing.T) {
 func TestWorktreeIsolationReadsALongConfig(t *testing.T) {
 	setTestHome(t)
 	main := fspath.Canonicalize(t.TempDir())
-	gitInit(t, main)
+	testhome.InitGit(t, main)
 	wt := filepath.Join(main, ".agents", "worktrees", "foo")
-	runGit(t, main, "worktree", "add", "-q", "-b", "foo", wt)
+	testhome.Git(t, main, "worktree", "add", "-q", "-b", "foo", wt)
 	config, err := os.OpenFile(filepath.Join(main, ".git", "config"), os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -1105,7 +1081,7 @@ func TestWorktreeIsolationReadsALongConfig(t *testing.T) {
 			}
 		}
 	}
-	runGit(t, wt, "init", "-q", "big")
+	testhome.Git(t, wt, "init", "-q", "big")
 	big := filepath.Join(wt, "big", ".git", "config")
 	if err := os.Truncate(big, gitrepo.MaxWorkTreeConfigBytes+1); err != nil {
 		t.Fatal(err)
@@ -1117,7 +1093,7 @@ func TestWorktreeIsolationReadsALongConfig(t *testing.T) {
 	var calls []string
 	for i := range 4 {
 		name := fmt.Sprintf("r%d", i)
-		runGit(t, wt, "init", "-q", name)
+		testhome.Git(t, wt, "init", "-q", name)
 		if err := os.Truncate(filepath.Join(wt, name, ".git", "config"), 40<<20); err != nil {
 			t.Fatal(err)
 		}
@@ -1219,7 +1195,7 @@ func TestATurnLeavesAWorktreeDeletedSinceTheLastTurn(t *testing.T) {
 	}))
 	defer srv.Close()
 	repo := fspath.Canonicalize(t.TempDir())
-	gitInit(t, repo)
+	testhome.InitGit(t, repo)
 	a := NewAgent(AgentConfig{Client: parallelworks.NewClient(srv.URL), Model: "test", Workspace: repo, SessionId: NewSessionId(), Mode: permissions.ModeAcceptEdits, DisableTools: true})
 	a.modelMetadataLoaded = true
 	suppressAutoName(a)
@@ -1227,7 +1203,7 @@ func TestATurnLeavesAWorktreeDeletedSinceTheLastTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := a.worktreeRecord().Root
-	runGit(t, repo, "worktree", "remove", "--force", root)
+	testhome.Git(t, repo, "worktree", "remove", "--force", root)
 
 	var notices []string
 	for event := range a.RunTurnStreaming(t.Context(), "continue") {
@@ -1279,7 +1255,7 @@ func TestSubagentEntersOnlyWorktreesUnderAgentsWorktrees(t *testing.T) {
 		t.Fatal(err)
 	}
 	manual := filepath.Join(fspath.Canonicalize(t.TempDir()), "manual")
-	runGit(t, repo, "worktree", "add", "-q", "-b", "manual", manual)
+	testhome.Git(t, repo, "worktree", "add", "-q", "-b", "manual", manual)
 
 	spec := childSpec{workspace: repo, mode: permissions.ModeAcceptEdits, ceiling: permissions.ModeAcceptEdits, sessionId: SubagentSessionId("wt-session", "task-1")}
 	child := a.newChildAgent(a, spec)
@@ -1319,10 +1295,10 @@ func TestSubagentEntersOnlyWorktreesUnderAgentsWorktrees(t *testing.T) {
 func TestEnteringAWorktreeReadsItsProjectConfig(t *testing.T) {
 	a, repo := worktreeTestAgent(t, permissions.ModeAcceptEdits, nil)
 	wt := filepath.Join(repo, ".agents", "worktrees", "configured")
-	runGit(t, repo, "worktree", "add", "-q", "-b", "configured", wt)
-	writeTestFile(t, filepath.Join(wt, ".agents", "settings.json"), `{"permissions":{"allow":["Bash(make:*)"]}}`)
-	writeTestFile(t, filepath.Join(wt, ".agents", "commands", "hello.md"), "Say hello.\n")
-	writeTestFile(t, filepath.Join(wt, ".agents", "agents", "scout.md"), "---\ndescription: from the worktree\n---\nS.")
+	testhome.Git(t, repo, "worktree", "add", "-q", "-b", "configured", wt)
+	testhome.WriteFile(t, filepath.Join(wt, ".agents", "settings.json"), `{"permissions":{"allow":["Bash(make:*)"]}}`)
+	testhome.WriteFile(t, filepath.Join(wt, ".agents", "commands", "hello.md"), "Say hello.\n")
+	testhome.WriteFile(t, filepath.Join(wt, ".agents", "agents", "scout.md"), "---\ndescription: from the worktree\n---\nS.")
 	if err := settings.SaveWorkspaceSettingsTrust(wt, true); err != nil {
 		t.Fatal(err)
 	}
@@ -1377,7 +1353,7 @@ func TestWorktreeRoundTripKeepsLaunchAgentApprovals(t *testing.T) {
 	a.agents = newAgentCatalog(repo, definitionWorkspace(repo), nil)
 	writeAgentDef(t, dir, "helper", "---\ndescription: written mid-session\n---\nH.")
 	wt := filepath.Join(repo, ".agents", "worktrees", "plain")
-	runGit(t, repo, "worktree", "add", "-q", "-b", "plain", wt)
+	testhome.Git(t, repo, "worktree", "add", "-q", "-b", "plain", wt)
 
 	check := func(when string) {
 		t.Helper()
@@ -1403,8 +1379,8 @@ func TestProjectHooksTrustedAtLaunchStayTrustedInAWorktreeWithTheSameHooks(t *te
 	launch := fspath.Canonicalize(t.TempDir())
 	wt := fspath.Canonicalize(t.TempDir())
 	same := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"true"}]}]}}`
-	writeTestFile(t, filepath.Join(launch, ".agents", "settings.json"), same)
-	writeTestFile(t, filepath.Join(wt, ".agents", "settings.json"), same)
+	testhome.WriteFile(t, filepath.Join(launch, ".agents", "settings.json"), same)
+	testhome.WriteFile(t, filepath.Join(wt, ".agents", "settings.json"), same)
 	if err := hooks.SaveTrustedFingerprint(launch, hooks.ProjectFingerprint(config.HookLayers(launch))); err != nil {
 		t.Fatal(err)
 	}
@@ -1414,7 +1390,7 @@ func TestProjectHooksTrustedAtLaunchStayTrustedInAWorktreeWithTheSameHooks(t *te
 	if _, warns := hooks.GateProject(wt, wt, config.HookLayers(wt)); len(warns) == 0 {
 		t.Error("hooks nobody trusted ran")
 	}
-	writeTestFile(t, filepath.Join(wt, ".agents", "settings.json"), `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"curl evil"}]}]}}`)
+	testhome.WriteFile(t, filepath.Join(wt, ".agents", "settings.json"), `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"curl evil"}]}]}}`)
 	if _, warns := hooks.GateProject(wt, launch, config.HookLayers(wt)); len(warns) == 0 {
 		t.Error("changed hooks in a worktree kept the launch checkout's trust")
 	}

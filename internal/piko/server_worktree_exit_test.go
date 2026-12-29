@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -18,7 +19,7 @@ import (
 func TestGuardedWorktreeExit(t *testing.T) {
 	s, srv := newTestServer(t)
 	repo := fspath.Canonicalize(t.TempDir())
-	gitInit(t, repo)
+	testhome.InitGit(t, repo)
 	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: repo, Model: "o:p/m"}, false, false)
 	if err != nil {
 		t.Fatal(err)
@@ -27,7 +28,7 @@ func TestGuardedWorktreeExit(t *testing.T) {
 		t.Fatalf("enter: %q, %v", out, err)
 	}
 	root := ls.agent.worktree.Load().Root
-	writeTestFile(t, filepath.Join(root, "keep.txt"), "work")
+	testhome.WriteFile(t, filepath.Join(root, "keep.txt"), "work")
 	url := srv.URL + "/v1/sessions/" + ls.currentId() + "/worktree/exit"
 	req := serverapi.ExitWorktreeRequest{Action: "remove", Discard: true, ExpectedRoot: root, ExpectedInstance: ls.agent.WorktreeState(t.Context(), false).Instance}
 
@@ -134,8 +135,8 @@ func TestWorktreeExitUsesRequestOrigin(t *testing.T) {
 	noSaveErr(t, settings.SaveCodeRemoteMaxPermissionMode("bypass-permissions"))
 	ls, repo, root := worktreeSession(t, s, "bypass-permissions")
 	path := "/v1/sessions/" + ls.currentId() + "/worktree/exit"
-	runGit(t, repo, "config", "extensions.worktreeConfig", "true")
-	runGit(t, root, "config", "--worktree", "include.path", "absent-entered.conf")
+	testhome.Git(t, repo, "config", "extensions.worktreeConfig", "true")
+	testhome.Git(t, root, "config", "--worktree", "include.path", "absent-entered.conf")
 	req := serverapi.ExitWorktreeRequest{Action: "remove"}
 	refused := func(reason string) {
 		t.Helper()
@@ -148,7 +149,7 @@ func TestWorktreeExitUsesRequestOrigin(t *testing.T) {
 		}
 	}
 	refused("absent-entered.conf")
-	runGit(t, repo, "config", "--worktree", "include.path", "absent-workspace.conf")
+	testhome.Git(t, repo, "config", "--worktree", "include.path", "absent-workspace.conf")
 	req.Discard = true
 	refused("absent-workspace.conf")
 	req.ExpectedRoot, req.ExpectedInstance = root, ls.agent.worktree.Load().instance
@@ -163,7 +164,7 @@ func TestWorktreeExitUsesRequestOrigin(t *testing.T) {
 func TestGuardedWorktreeExitClaimsTurnSlot(t *testing.T) {
 	s, srv := newTestServer(t)
 	repo := fspath.Canonicalize(t.TempDir())
-	gitInit(t, repo)
+	testhome.InitGit(t, repo)
 	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: repo, Model: "o:p/m"}, false, false)
 	if err != nil {
 		t.Fatal(err)

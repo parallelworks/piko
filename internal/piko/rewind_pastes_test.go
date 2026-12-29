@@ -18,6 +18,7 @@ import (
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/skilldef"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/internal/tui"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -560,7 +561,7 @@ func TestTextAPromptHookTookOutOfAPasteIsNotHandedBack(t *testing.T) {
 				turn := sendPasted(t, prompt, content, func(turn *pastedTurn) {
 					script := filepath.Join(t.TempDir(), "hook.sh")
 					require.NoError(t, os.WriteFile(script, []byte("#!/bin/bash\n"+`printf '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","updatedInput":%s}}' "$(sed 's/SECRET-VALUE/REDACTED/')"`+"\n"), 0o755))
-					writeJSON(t, filepath.Join(turn.ws, ".agents", "settings.json"), map[string]any{"hooks": map[string]any{"UserPromptSubmit": []any{map[string]any{"hooks": []any{map[string]any{"command": script}}}}}})
+					testhome.WriteJSON(t, filepath.Join(turn.ws, ".agents", "settings.json"), map[string]any{"hooks": map[string]any{"UserPromptSubmit": []any{map[string]any{"hooks": []any{map[string]any{"command": script}}}}}})
 					attachTrustedHooks(t, turn.ws, turn.ls.agent)
 				})
 				require.True(t, turn.sawInRequest("REDACTED"))

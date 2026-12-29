@@ -2,7 +2,6 @@ package piko
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -20,20 +19,6 @@ import (
 	"github.com/parallelworks/piko/settings"
 	"github.com/rs/zerolog"
 )
-
-func writeJSON(t *testing.T, path string, v any) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	data, err := json.Marshal(v)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, data, 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
 
 func noSaveErr(t testing.TB, err error) {
 	t.Helper()

@@ -12,6 +12,7 @@ import (
 	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/skilldef"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/ossandbox"
 	"github.com/parallelworks/piko/settings"
 )
@@ -78,7 +79,7 @@ func TestRequiredSandboxSelection(t *testing.T) {
 func TestRequiredSandboxWorkspaceFollowsChild(t *testing.T) {
 	setTestHome(t)
 	ws := t.TempDir()
-	writeTestFile(t, filepath.Join(ws, ".agents", "settings.json"), `{"sandbox":{"requireFullForWeb":true}}`)
+	testhome.WriteFile(t, filepath.Join(ws, ".agents", "settings.json"), `{"sandbox":{"requireFullForWeb":true}}`)
 	if config.Load(ws).SandboxFullRequired(true) {
 		t.Fatal("untrusted settings applied")
 	}
@@ -102,7 +103,7 @@ func TestRequiredSandboxWorktreeFloor(t *testing.T) {
 	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
 	t.Cleanup(func() { a.Close(t.Context()) })
 	ws := t.TempDir()
-	writeTestFile(t, filepath.Join(ws, ".agents", "settings.json"), `{"sandbox":{"required":true}}`)
+	testhome.WriteFile(t, filepath.Join(ws, ".agents", "settings.json"), `{"sandbox":{"required":true}}`)
 	noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
 	a.switchWorktree(t.Context(), &activeWorktree{Root: ws, Dir: ws})
 	a.switchWorktree(t.Context(), nil)
