@@ -36,6 +36,15 @@ func promptMessageId(ctx context.Context) string {
 	return id
 }
 
+type refTextKey struct{}
+
+type promptRefText struct{ prompt, refText string }
+
+// withRefText has the turn that runs prompt read its @file references from refText, which shows a paste as its label.
+func withRefText(ctx context.Context, prompt, refText string) context.Context {
+	return context.WithValue(ctx, refTextKey{}, promptRefText{prompt, refText})
+}
+
 func (a *Agent) rollbackTurnSkill(activation SessionSkillActivation) {
 	a.skillRuntime.RollbackActivation(activation.Marker)
 	a.engine.ResetSkillAllowedTools()
@@ -93,8 +102,9 @@ func (a *Agent) prepareTurnPrompt(ctx context.Context, userPrompt string, pastes
 	if userPrompt != beforeHooks {
 		notInText = pasteRewritten
 	}
-	if forked, ok := a.runStagedFork(ctx, staged, userPrompt); ok {
-		userPrompt = forked
+	refs, _ := ctx.Value(refTextKey{}).(promptRefText)
+	if notice, refText, ok := a.runStagedFork(ctx, staged, userPrompt); ok {
+		userPrompt, refs = notice, promptRefText{notice, refText}
 	}
 
 	prepared := preparedTurnPrompt{prompt: userPrompt, continuation: userPrompt == "" && len(images) == 0}
@@ -108,7 +118,11 @@ func (a *Agent) prepareTurnPrompt(ctx context.Context, userPrompt string, pastes
 	prepared.typed = displayText(userPrompt, pastes)
 	prepared.activation, prepared.skill = activationRecordForEnvelope(a.skillRuntime.ActiveRecords(), userPrompt)
 	retained = prepared.skill && hasPending && prepared.activation.Marker == pending.Marker
-	expanded, refImages := a.resolveTurnFileRefs(userPrompt, prepared.typed, prepared.activation, prepared.skill)
+	refText := prepared.typed
+	if refs.prompt == userPrompt {
+		refText = refs.refText
+	}
+	expanded, refImages := a.resolveTurnFileRefs(userPrompt, refText, prepared.activation, prepared.skill)
 	images = append(images, refImages...)
 	var injected []string
 	for _, c := range a.drainHookContext() {

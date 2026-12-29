@@ -142,6 +142,8 @@ type Agent struct {
 	promptDropped bool
 	// unreadTask is a subagent's prompt that its last turn dropped unread, sent again ahead of its next follow-up; touched only in its turn window.
 	unreadTask string
+	// unreadRefText is unreadTask as its @file references are read.
+	unreadRefText string
 	// limitWaitHandoff, set by a daemon handing its sessions over, ends this agent's usage-limit or outage wait so the session can move.
 	limitWaitHandoff atomic.Bool
 	// /retry cancels only the current usage-limit sleep, never the turn or a later wait.
@@ -7387,12 +7389,12 @@ func droppedImagePaths(prompt string) []string {
 	return paths
 }
 
-// typed is the prompt as the person wrote it, pastes collapsed, so a pasted
-// "@name" never pulls a file into the turn.
-func (a *Agent) resolveTurnFileRefs(prompt, typed string, activation SessionSkillActivation, isSkillInvocation bool) (string, []ImageAttachment) {
+// refText is prompt with its pastes collapsed, so a pasted "@name" never pulls
+// a file into the turn.
+func (a *Agent) resolveTurnFileRefs(prompt, refText string, activation SessionSkillActivation, isSkillInvocation bool) (string, []ImageAttachment) {
 	if !isSkillInvocation {
-		resolved, images := a.resolveFileRefs(typed)
-		return prompt + strings.TrimPrefix(resolved, typed), images
+		resolved, images := a.resolveFileRefs(refText)
+		return prompt + strings.TrimPrefix(resolved, refText), images
 	}
 	resolvedInvocation, images := a.resolveFileRefs(activation.Invocation)
 	suffix := strings.TrimPrefix(resolvedInvocation, activation.Invocation)
