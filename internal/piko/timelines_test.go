@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/stretchr/testify/require"
@@ -14,9 +15,9 @@ import (
 func TestTimelineRecoversFilesAndCheckpointsAfterNewTurnsAndReload(t *testing.T) {
 	a := newRewindTestAgent(t)
 	path, added := filepath.Join(a.cwd(), "edit"), filepath.Join(a.cwd(), "added")
-	writeTestFile(t, path, "original")
+	testhome.WriteFile(t, path, "original")
 	id := checkpointEdits(t, a, path, added)
-	writeTestFile(t, path, "manual edits after the turn")
+	testhome.WriteFile(t, path, "manual edits after the turn")
 	require.NoError(t, os.Chmod(path, 0o751))
 	before := a.ConversationHistory()
 	points := a.RewindCheckpoints()
@@ -33,7 +34,7 @@ func TestTimelineRecoversFilesAndCheckpointsAfterNewTurnsAndReload(t *testing.T)
 	_, err = a.RunTurn(t.Context(), "a different plan")
 	require.NoError(t, err)
 	other := a.ConversationHistory()
-	writeTestFile(t, path, "different plan")
+	testhome.WriteFile(t, path, "different plan")
 	a.checkpoints = newCheckpointStore(a.sessionId, a.workspace)
 	header, messages, active, err := LoadSession(a.sessionId)
 	require.NoError(t, err)
@@ -132,7 +133,7 @@ func TestRemoteTimelineUndoChecksCurrentPermissions(t *testing.T) {
 	ls := rewindSession(t, rig)
 	a := ls.agent
 	path := filepath.Join(a.cwd(), "edit.txt")
-	writeTestFile(t, path, "before")
+	testhome.WriteFile(t, path, "before")
 	id := checkpointEdits(t, a, path)
 	requireRemoteRewind(t, rig, ls, id, serverapi.RewindCode, 1)
 	points := a.RewindCheckpoints()
@@ -159,7 +160,7 @@ func TestRemoteTimelineUndoChecksCurrentPermissions(t *testing.T) {
 func TestRewindReadOnlyTranscriptKeepsFilesAndHistory(t *testing.T) {
 	a := newRewindTestAgent(t)
 	path := filepath.Join(a.cwd(), "edit.txt")
-	writeTestFile(t, path, "before")
+	testhome.WriteFile(t, path, "before")
 	id := checkpointEdits(t, a, path)
 	before := a.ConversationHistory()
 	log, err := sessionFilePath(a.sessionId)
@@ -184,7 +185,7 @@ func TestTimelineSaveFailureLeavesWorkspaceAndConversationAlone(t *testing.T) {
 	before := a.ConversationHistory()
 	dir, err := a.checkpoints.dirPath()
 	require.NoError(t, err)
-	writeTestFile(t, filepath.Join(dir, "timelines"), "not a directory")
+	testhome.WriteFile(t, filepath.Join(dir, "timelines"), "not a directory")
 	_, err = a.Rewind(t.Context(), id, serverapi.RewindCodeAndConversation)
 	require.Error(t, err)
 	requireRewindContent(t, path, "after")

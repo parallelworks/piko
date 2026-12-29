@@ -12,6 +12,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/stretchr/testify/require"
 )
@@ -111,7 +112,7 @@ func TestWorkspaceFilePreview(t *testing.T) {
 	})
 	t.Run("hard link", func(t *testing.T) {
 		outside := filepath.Join(t.TempDir(), "other.md")
-		writeTestFile(t, outside, "outside the workspace")
+		testhome.WriteFile(t, outside, "outside the workspace")
 		require.NoError(t, os.Link(outside, filepath.Join(workspace, "hard-link.md")))
 		require.Equal(t, http.StatusNotFound, request(id, "hard-link.md", true).Code)
 	})
@@ -132,8 +133,8 @@ func TestWorkspaceFilePreview(t *testing.T) {
 		brokenID := NewSessionId()
 		brokenWorkspace := t.TempDir()
 		metadata := filepath.Join(brokenWorkspace, "broken-metadata")
-		runGit(t, brokenWorkspace, "init", "--separate-git-dir", metadata)
-		writeTestFile(t, filepath.Join(metadata, "notes.txt"), "Git metadata")
+		testhome.Git(t, brokenWorkspace, "init", "--separate-git-dir", metadata)
+		testhome.WriteFile(t, filepath.Join(metadata, "notes.txt"), "Git metadata")
 		require.NoError(t, os.Remove(filepath.Join(metadata, "HEAD")))
 		_, err := s.createSession(brokenID, serverapi.CreateSessionRequest{Workspace: brokenWorkspace, Model: "o:p/m", RemoteControl: new(true)}, false, false)
 		require.NoError(t, err)
@@ -155,21 +156,21 @@ func TestWorkspaceFilePreview(t *testing.T) {
 	})
 	t.Run("active worktree with separate Git metadata", func(t *testing.T) {
 		metadata := filepath.Join(workspace, "repository-metadata")
-		runGit(t, workspace, "init", "--separate-git-dir", metadata)
-		writeTestFile(t, filepath.Join(metadata, "notes.txt"), "Git metadata")
+		testhome.Git(t, workspace, "init", "--separate-git-dir", metadata)
+		testhome.WriteFile(t, filepath.Join(metadata, "notes.txt"), "Git metadata")
 		require.Equal(t, http.StatusForbidden, request(id, "repository-metadata/notes.txt", true).Code)
-		commitEmpty(t, workspace, "initial commit")
+		testhome.CommitEmpty(t, workspace, "initial commit")
 		worktree := filepath.Join(fspath.Canonicalize(t.TempDir()), "worktree")
-		runGit(t, workspace, "worktree", "add", "--detach", worktree)
-		writeTestFile(t, filepath.Join(worktree, "AGENTS.md"), "worktree version")
+		testhome.Git(t, workspace, "worktree", "add", "--detach", worktree)
+		testhome.WriteFile(t, filepath.Join(worktree, "AGENTS.md"), "worktree version")
 		ls.agent.worktree.Store(&activeWorktree{Dir: worktree, Root: worktree})
 		t.Cleanup(func() { ls.agent.worktree.Store(nil) })
 		out := request(id, "AGENTS.md", true)
 		require.Equal(t, http.StatusOK, out.Code, out.Body.String())
 		require.Contains(t, out.Body.String(), "worktree version")
 
-		runGit(t, workspace, "worktree", "remove", "--force", worktree)
-		writeTestFile(t, filepath.Join(worktree, "AGENTS.md"), "replacement directory")
+		testhome.Git(t, workspace, "worktree", "remove", "--force", worktree)
+		testhome.WriteFile(t, filepath.Join(worktree, "AGENTS.md"), "replacement directory")
 		require.Equal(t, http.StatusNotFound, request(id, "AGENTS.md", true).Code)
 	})
 	require.Equal(t, http.StatusNotFound, request(NewSessionId(), "AGENTS.md", true).Code)

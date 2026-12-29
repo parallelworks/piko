@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/skilldef"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
@@ -321,7 +322,7 @@ func TestQueuedRemoteBuiltInsStillRun(t *testing.T) {
 	for text, want := range reads {
 		t.Run(text, func(t *testing.T) {
 			q := newHeldQueue(t)
-			gitInit(t, q.rig.ws)
+			testhome.InitGit(t, q.rig.ws)
 			turnId := q.send(t, text, true)
 			q.ls.agent.ReloadSkills(t.Context())
 			q.release()
@@ -547,7 +548,7 @@ func (q *heldQueue) gainPlaceholder(t *testing.T, kind string, remote bool) (pre
 		} else {
 			dir := filepath.Join(q.rig.home, ".claude", "commands")
 			require.NoError(t, os.MkdirAll(dir, 0o755))
-			writeTestFile(t, filepath.Join(dir, "prep.md"), body)
+			testhome.WriteFile(t, filepath.Join(dir, "prep.md"), body)
 		}
 		q.ls.agent.ReloadSkills(t.Context())
 	}

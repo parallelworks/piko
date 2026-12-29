@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/stretchr/testify/assert"
@@ -43,7 +44,7 @@ func TestWorkflowRestoredGoalKeepsItsPermissionOrigin(t *testing.T) {
 						}
 						return workflowReply{Text: "the original goal authority was respected"}
 					}, func(rig *clientTestRig, request *serverapi.CreateSessionRequest) {
-						writeJSON(t, filepath.Join(rig.home, ".config", "pw", "code.json"), map[string]any{"permissions": map[string]any{"allow": []string{"Bash(touch restored-goal-action)"}}})
+						testhome.WriteJSON(t, filepath.Join(rig.home, ".config", "pw", "code.json"), map[string]any{"permissions": map[string]any{"allow": []string{"Bash(touch restored-goal-action)"}}})
 						request.PermissionMode, request.RemoteControl = "accept-edits", new(true)
 					})
 					_, _, err := ls.agent.setGoalFrom("Respect the original goal authority after restarting", scenario.origin)

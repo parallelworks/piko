@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/testhome"
 )
 
 // grepFiles is the files a files_with_matches search found, sorted, or its whole output when it found none.
@@ -135,10 +136,10 @@ func TestGrepOutsideWorkspaceUsesWorkspaceAccess(t *testing.T) {
 func TestGrepShowsPathsFromTheWorkspace(t *testing.T) {
 	ws, outside := t.TempDir(), t.TempDir()
 	file := filepath.Join(ws, "sub", "a.txt")
-	writeTestFile(t, file, "needle\n")
-	writeTestFile(t, filepath.Join(outside, "b.txt"), "needle\n")
+	testhome.WriteFile(t, file, "needle\n")
+	testhome.WriteFile(t, filepath.Join(outside, "b.txt"), "needle\n")
 	dotted := filepath.Join(ws, "..c.txt")
-	writeTestFile(t, dotted, "needle\n")
+	testhome.WriteFile(t, dotted, "needle\n")
 	for _, c := range []struct{ path, mode, want string }{
 		{filepath.Join(ws, "sub"), "files_with_matches", "Found 1 file\n" + filepath.Join("sub", "a.txt")},
 		{filepath.Join(ws, "sub"), "content", filepath.Join("sub", "a.txt") + ":1:needle"},
@@ -183,7 +184,7 @@ func TestGrepLeavesOutLongLines(t *testing.T) {
 	// A € is three bytes but one character; an emoji four bytes but two.
 	wide := strings.Repeat("\u20ac", 300) + "needle"
 	emoji := strings.Repeat("\U0001F600", 248) + "needle"
-	writeTestFile(t, path, "short needle\n"+strings.Repeat("x", 495)+" needle\n"+strings.Repeat("z", 501)+"\nneedle after\n"+edge+"\n"+wide+"\n"+emoji+"\n")
+	testhome.WriteFile(t, path, "short needle\n"+strings.Repeat("x", 495)+" needle\n"+strings.Repeat("z", 501)+"\nneedle after\n"+edge+"\n"+wide+"\n"+emoji+"\n")
 	after := 1
 	want := "1:short needle\n2:[Omitted long matching line]\n3-[Omitted long context line]\n4:needle after\n5:" + edge + "\n6:" + wide + "\n7:[Omitted long matching line]"
 	for how, out := range grepPaths(t, ws, grepArgs{Pattern: "needle", After: &after}, path, "content", 0, 250) {
@@ -198,7 +199,7 @@ func TestGrepLeavesOutLongLines(t *testing.T) {
 func TestGrepShowsANamedBinaryFile(t *testing.T) {
 	ws := t.TempDir()
 	path := filepath.Join(ws, "image.bin")
-	writeTestFile(t, path, "needle one\nmore\x00binary\nneedle two\n")
+	testhome.WriteFile(t, path, "needle one\nmore\x00binary\nneedle two\n")
 	for mode, want := range map[string]string{
 		"content":            "1:needle one\n4:needle two\nbinary file matches (found \"\\0\" byte around offset 15)",
 		"count":              "image.bin:2\n\nFound 2 total occurrences across 1 file.",
@@ -218,7 +219,7 @@ func TestGrepListsTheNewestFilesFirst(t *testing.T) {
 	changed := time.Now()
 	for i, name := range []string{"b.txt", "c.txt", "a.txt"} {
 		path := filepath.Join(ws, name)
-		writeTestFile(t, path, "needle\n")
+		testhome.WriteFile(t, path, "needle\n")
 		if err := os.Chtimes(path, changed, changed.Add(-time.Duration(i)*time.Hour)); err != nil {
 			t.Fatal(err)
 		}
@@ -233,7 +234,7 @@ func TestGrepListsTheNewestFilesFirst(t *testing.T) {
 // head_limit 0 shows every result.
 func TestGrepHeadLimitZeroShowsEveryResult(t *testing.T) {
 	ws := t.TempDir()
-	writeTestFile(t, filepath.Join(ws, "a.txt"), strings.Repeat("needle\n", 10_001))
+	testhome.WriteFile(t, filepath.Join(ws, "a.txt"), strings.Repeat("needle\n", 10_001))
 	zero := 0
 	raw, _ := json.Marshal(grepArgs{Pattern: "needle", OutputMode: "content", HeadLimit: &zero})
 	out, err := (&GrepTool{workspace: ws}).Execute(t.Context(), raw)
@@ -264,21 +265,21 @@ func TestGrepSearchesForAPatternThatStartsWithADash(t *testing.T) {
 // still reads it.
 func TestGrepFallbackReadsWhatGitDoesNotIgnore(t *testing.T) {
 	ws := t.TempDir()
-	gitInit(t, ws)
-	writeTestFile(t, filepath.Join(ws, ".gitignore"), "/build/\n/node_modules/\n/generated/\n")
-	writeTestFile(t, filepath.Join(ws, "src", "a.go"), "needle\n")
-	writeTestFile(t, filepath.Join(ws, "build", "b.go"), "needle\n")
-	writeTestFile(t, filepath.Join(ws, "generated", "tracked.go"), "needle\n")
+	testhome.InitGit(t, ws)
+	testhome.WriteFile(t, filepath.Join(ws, ".gitignore"), "/build/\n/node_modules/\n/generated/\n")
+	testhome.WriteFile(t, filepath.Join(ws, "src", "a.go"), "needle\n")
+	testhome.WriteFile(t, filepath.Join(ws, "build", "b.go"), "needle\n")
+	testhome.WriteFile(t, filepath.Join(ws, "generated", "tracked.go"), "needle\n")
 	if out, err := exec.CommandContext(t.Context(), "git", "-C", ws, "add", "-f", "generated/tracked.go").CombinedOutput(); err != nil {
 		t.Fatalf("track an ignored file: %v %s", err, out)
 	}
-	writeTestFile(t, filepath.Join(ws, "node_modules", "pkg", "c.go"), "needle\n")
-	writeTestFile(t, filepath.Join(ws, "image.bin"), "needle\x00\n")
+	testhome.WriteFile(t, filepath.Join(ws, "node_modules", "pkg", "c.go"), "needle\n")
+	testhome.WriteFile(t, filepath.Join(ws, "image.bin"), "needle\x00\n")
 	nested := filepath.Join(ws, "nested")
-	writeTestFile(t, filepath.Join(nested, ".gitignore"), "skip.go\n")
-	writeTestFile(t, filepath.Join(nested, "n.go"), "needle\n")
-	writeTestFile(t, filepath.Join(nested, "skip.go"), "needle\n")
-	gitInit(t, nested)
+	testhome.WriteFile(t, filepath.Join(nested, ".gitignore"), "skip.go\n")
+	testhome.WriteFile(t, filepath.Join(nested, "n.go"), "needle\n")
+	testhome.WriteFile(t, filepath.Join(nested, "skip.go"), "needle\n")
+	testhome.InitGit(t, nested)
 	tool := &GrepTool{workspace: ws}
 
 	out, err := tool.executeFallback(t.Context(), grepArgs{Pattern: "needle"}, ws, "files_with_matches", 250, 0, nil)
@@ -316,7 +317,7 @@ func TestSearchesStopAtTheirDeadline(t *testing.T) {
 // An uninitialized submodule, which git lists inside itself as ./, neither holds the search up nor hides the files after it.
 func TestGrepFallbackPassesAnUninitializedSubmodule(t *testing.T) {
 	ws := t.TempDir()
-	gitInit(t, ws)
+	testhome.InitGit(t, ws)
 	head, err := exec.CommandContext(t.Context(), "git", "-C", ws, "rev-parse", "HEAD").Output()
 	if err != nil {
 		t.Fatal(err)
@@ -327,7 +328,7 @@ func TestGrepFallbackPassesAnUninitializedSubmodule(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(ws, "sm"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	writeTestFile(t, filepath.Join(ws, "z.go"), "needle\n")
+	testhome.WriteFile(t, filepath.Join(ws, "z.go"), "needle\n")
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
@@ -365,7 +366,7 @@ func writeRipgrepFormatFixture(t *testing.T) string {
 		"m.txt": "start foo\nbar end\nfoo\nbar\nnothing\n",
 		"o.txt": "a foo\nbar foo\nbar\n",
 	} {
-		writeTestFile(t, filepath.Join(ws, name), text)
+		testhome.WriteFile(t, filepath.Join(ws, name), text)
 	}
 	return ws
 }
@@ -466,7 +467,7 @@ func TestGrepRipgrepPathFormatsResultsTheSame(t *testing.T) {
 func TestGrepFallbackMatchesGlobsAsRipgrepDoes(t *testing.T) {
 	ws := t.TempDir()
 	for _, name := range []string{"src/a.ts", "src/deep/b.ts", "lib/c.ts"} {
-		writeTestFile(t, filepath.Join(ws, filepath.FromSlash(name)), "needle\n")
+		testhome.WriteFile(t, filepath.Join(ws, filepath.FromSlash(name)), "needle\n")
 	}
 	for _, c := range []struct {
 		path, glob string
@@ -500,8 +501,8 @@ const grepLargeFileLines = (32<<20)/len("filler line\n") + 1
 func TestGrepFallbackFindsMatchesPastLongLines(t *testing.T) {
 	ws := t.TempDir()
 	long := strings.Repeat("x", 200<<10)
-	writeTestFile(t, filepath.Join(ws, "small.txt"), long+"\nneedle small\n")
-	writeTestFile(t, filepath.Join(ws, "big.txt"), long+"\n"+strings.Repeat("filler line\n", grepLargeFileLines)+"needle big\n"+long+" needle at the end")
+	testhome.WriteFile(t, filepath.Join(ws, "small.txt"), long+"\nneedle small\n")
+	testhome.WriteFile(t, filepath.Join(ws, "big.txt"), long+"\n"+strings.Repeat("filler line\n", grepLargeFileLines)+"needle big\n"+long+" needle at the end")
 	tool := &GrepTool{workspace: ws}
 
 	out, err := tool.executeFallback(t.Context(), grepArgs{Pattern: "needle"}, ws, "count", 250, 0, nil)
@@ -522,7 +523,7 @@ func TestGrepFallbackOrdersAndPagesResults(t *testing.T) {
 	changed := time.Now()
 	for i := range n {
 		path := filepath.Join(ws, fmt.Sprintf("f%04d.txt", i))
-		writeTestFile(t, path, "needle\nother\n")
+		testhome.WriteFile(t, path, "needle\nother\n")
 		// f0000 the newest, which is also its place in the listing, so only the newest-first order puts it first.
 		if err := os.Chtimes(path, changed, changed.Add(-time.Duration(n-i)*time.Second)); err != nil {
 			t.Fatal(err)
@@ -563,7 +564,7 @@ func TestGrepFallbackOrdersAndPagesResults(t *testing.T) {
 func TestGrepFallbackFiltersByRipgrepsFileTypes(t *testing.T) {
 	ws := t.TempDir()
 	for _, name := range []string{"app.jsx", "view.vue", "main.go", "MAIN.GO", "Makefile", "GNUmakefile", "lib.rb", "Gemfile", "notes.mdx", "x.c", "x.H", ".bashrc", "LICENSE-MIT", "Dockerfile.dev", "data.zzz"} {
-		writeTestFile(t, filepath.Join(ws, name), "needle\n")
+		testhome.WriteFile(t, filepath.Join(ws, name), "needle\n")
 	}
 	tool := &GrepTool{workspace: ws}
 	for fileType, want := range map[string][]string{
@@ -596,10 +597,10 @@ func TestGrepReadsHiddenFilesButNotVersionControlFolders(t *testing.T) {
 	for _, inGit := range []bool{false, true} {
 		ws := t.TempDir()
 		if inGit {
-			gitInit(t, ws)
+			testhome.InitGit(t, ws)
 		}
 		for _, name := range []string{".env", ".config/x.yml", "src/a.go", ".svn/pristine/a.go", ".hg/store/a.go", "sub/.jj/x"} {
-			writeTestFile(t, filepath.Join(ws, filepath.FromSlash(name)), "needle\n")
+			testhome.WriteFile(t, filepath.Join(ws, filepath.FromSlash(name)), "needle\n")
 		}
 		want := []string{".config/x.yml", ".env", "src/a.go"}
 		for i := range want {
@@ -691,7 +692,7 @@ func TestGrepStopsAtTheBufferANULArrivesIn(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			ws := t.TempDir()
-			writeTestFile(t, filepath.Join(ws, "f.txt"), c.data)
+			testhome.WriteFile(t, filepath.Join(ws, "f.txt"), c.data)
 			for mode, want := range c.want {
 				for how, out := range grepPaths(t, ws, c.args, ws, mode, 0, 250) {
 					if out != want {

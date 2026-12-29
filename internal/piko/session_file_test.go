@@ -12,6 +12,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/stretchr/testify/require"
@@ -84,8 +85,8 @@ func (f *sessionFileFixture) refuses(path string, status int, detail string) {
 func TestSessionFileServesWorkspaceBytes(t *testing.T) {
 	f := newSessionFileFixture(t, "project")
 	sheet := "PK\x03\x04\x00\xff spreadsheet"
-	writeTestFile(t, filepath.Join(f.workspace, "out", "Plan 100%.xlsx"), sheet)
-	writeTestFile(t, filepath.Join(f.workspace, "large.log"), strings.Repeat("x", maxWorkspacePreviewBytes*2))
+	testhome.WriteFile(t, filepath.Join(f.workspace, "out", "Plan 100%.xlsx"), sheet)
+	testhome.WriteFile(t, filepath.Join(f.workspace, "large.log"), strings.Repeat("x", maxWorkspacePreviewBytes*2))
 
 	f.serves("out/Plan 100%.xlsx", sheet)
 	header := f.get("out/Plan 100%.xlsx").Header()
@@ -110,7 +111,7 @@ func TestSessionFileHoldsWorkspaceFilesToThePreviewRules(t *testing.T) {
 	for name, content := range map[string]string{
 		".env": "TOKEN=x", ".git/config": "[remote]", "keys/id_ed25519": "x", "app/release.keystore": "x", "private.bin": "x",
 	} {
-		writeTestFile(t, filepath.Join(f.workspace, filepath.FromSlash(name)), content)
+		testhome.WriteFile(t, filepath.Join(f.workspace, filepath.FromSlash(name)), content)
 	}
 	f.agent.engine.SetRules([]permissions.Rule{denyRule("ReadFile(private.bin)")})
 	for _, name := range []string{".env", ".git/config", "keys/id_ed25519", "app/release.keystore", "private.bin"} {
@@ -141,20 +142,20 @@ func TestSessionFileFindsPrivateKeys(t *testing.T) {
 		"notes.txt":  "BMC host key:\n" + pem,
 		"store.data": "\xfe\xed\xfe\xed\x00\x00\x00\x02",
 	} {
-		writeTestFile(t, filepath.Join(f.workspace, name), content)
+		testhome.WriteFile(t, filepath.Join(f.workspace, name), content)
 		f.refuses(name, http.StatusForbidden, privateKeyDetail)
 	}
 	mention := strings.Repeat("x", 64<<10) + strings.TrimSpace(pem) + "\n"
-	writeTestFile(t, filepath.Join(f.workspace, "mention.txt"), mention)
+	testhome.WriteFile(t, filepath.Join(f.workspace, "mention.txt"), mention)
 	f.serves("mention.txt", mention)
 }
 
 func TestSessionFileOpensOnlyLinkedFilesElsewhere(t *testing.T) {
 	f := newSessionFileFixture(t, "project")
 	sheet := filepath.Join(f.home, "Downloads", "Mac Purchase Plan.xlsx")
-	writeTestFile(t, sheet, "sheet")
+	testhome.WriteFile(t, sheet, "sheet")
 	other := filepath.Join(f.home, "Downloads", "other.xlsx")
-	writeTestFile(t, other, "other")
+	testhome.WriteFile(t, other, "other")
 
 	f.refuses(sheet, http.StatusForbidden, notLinkedDetail)
 	// Whether an unlinked file exists stays unsaid.
@@ -191,13 +192,13 @@ func TestSessionFileRefusesLinkedPrivateFiles(t *testing.T) {
 	}
 	for _, name := range refused {
 		path := filepath.Join(f.home, filepath.FromSlash(name))
-		writeTestFile(t, path, "secret")
+		testhome.WriteFile(t, path, "secret")
 		f.refuses(path, http.StatusForbidden, notLinkedDetail)
 		f.link(path)
 		f.refuses(path, http.StatusForbidden, deniedDetail)
 	}
 	key := filepath.Join(f.home, "Documents", "notes.txt")
-	writeTestFile(t, key, "-----BEGIN RSA PRIVATE KEY-----\n")
+	testhome.WriteFile(t, key, "-----BEGIN RSA PRIVATE KEY-----\n")
 	f.link(key)
 	f.refuses(key, http.StatusForbidden, privateKeyDetail)
 
@@ -217,15 +218,15 @@ func TestSessionFileKeepsSystemFoldersOutOfAHomeWorkspace(t *testing.T) {
 		t.Skip("no private folder is known for this system")
 	}
 	f := newSessionFileFixture(t, "")
-	writeTestFile(t, filepath.Join(f.home, filepath.FromSlash(private)), "secret")
-	writeTestFile(t, filepath.Join(f.home, "Downloads", "plan.xlsx"), "sheet")
+	testhome.WriteFile(t, filepath.Join(f.home, filepath.FromSlash(private)), "secret")
+	testhome.WriteFile(t, filepath.Join(f.home, "Downloads", "plan.xlsx"), "sheet")
 	f.refuses(private, http.StatusForbidden, deniedDetail)
 	f.refuses(filepath.Join(f.home, filepath.FromSlash(private)), http.StatusForbidden, deniedDetail)
 	f.serves("Downloads/plan.xlsx", "sheet")
 
 	// One started inside such a folder was given it.
 	in := newSessionFileFixture(t, filepath.Dir(filepath.FromSlash(private)))
-	writeTestFile(t, filepath.Join(in.workspace, "notes.txt"), "notes")
+	testhome.WriteFile(t, filepath.Join(in.workspace, "notes.txt"), "notes")
 	in.serves("notes.txt", "notes")
 }
 
@@ -240,7 +241,7 @@ func TestSessionFileReadsOtherSpellingsOfAPathAsOne(t *testing.T) {
 	env := filepath.Join(f.workspace, ".env")
 	source := filepath.Join(f.workspace, "main.go")
 	for _, path := range []string{keychain, store, env, source, filepath.Join(f.workspace, "keys", "release.jks")} {
-		writeTestFile(t, path, "content")
+		testhome.WriteFile(t, path, "content")
 	}
 	if _, err := os.Stat(strings.ToUpper(keychain)); err != nil {
 		t.Skipf("the filesystem is case-sensitive: %v", err)
@@ -267,9 +268,9 @@ func TestSessionFileReadsOtherSpellingsOfAPathAsOne(t *testing.T) {
 func TestSessionFileFollowsLinkedFoldersInTheWorkspace(t *testing.T) {
 	f := newSessionFileFixture(t, ".agents/worktrees/project")
 	plan := filepath.Join(f.home, "Drive", "plan.xlsx")
-	writeTestFile(t, plan, "sheet")
-	writeTestFile(t, filepath.Join(f.home, ".ssh", "config"), "secret")
-	writeTestFile(t, filepath.Join(f.workspace, "real", "a.txt"), "a")
+	testhome.WriteFile(t, plan, "sheet")
+	testhome.WriteFile(t, filepath.Join(f.home, ".ssh", "config"), "secret")
+	testhome.WriteFile(t, filepath.Join(f.workspace, "real", "a.txt"), "a")
 	for name, target := range map[string]string{"data": filepath.Dir(plan), "ssh": filepath.Join(f.home, ".ssh"), "alias": "real"} {
 		if err := os.Symlink(target, filepath.Join(f.workspace, name)); err != nil {
 			t.Skipf("symlinks unavailable: %v", err)
@@ -292,13 +293,13 @@ func TestSessionFileFollowsLinkedFoldersInTheWorkspace(t *testing.T) {
 // A worktree session's links to the checkout it left stay closed, by any spelling, and never read the worktree's copy instead.
 func TestSessionFileKeepsToTheWorktree(t *testing.T) {
 	f := newSessionFileFixture(t, "project")
-	runGit(t, f.workspace, "init")
-	commitEmpty(t, f.workspace, "initial commit")
+	testhome.Git(t, f.workspace, "init")
+	testhome.CommitEmpty(t, f.workspace, "initial commit")
 	worktree := filepath.Join(f.home, "trees", "one")
-	runGit(t, f.workspace, "worktree", "add", "--detach", worktree)
+	testhome.Git(t, f.workspace, "worktree", "add", "--detach", worktree)
 	left := filepath.Join(f.workspace, "README.md")
-	writeTestFile(t, left, "main checkout")
-	writeTestFile(t, filepath.Join(worktree, "README.md"), "worktree")
+	testhome.WriteFile(t, left, "main checkout")
+	testhome.WriteFile(t, filepath.Join(worktree, "README.md"), "worktree")
 	f.serves(left, "main checkout")
 
 	// A request waiting out the switch is judged by where the session is after it.

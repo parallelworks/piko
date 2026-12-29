@@ -18,6 +18,7 @@ import (
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/inference"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -188,10 +189,10 @@ func TestEndpointResumeAndTrustedWorkspaceCannotOverrideProfiles(t *testing.T) {
 	endpoint := inference.Endpoint{URL: "http://host-only.invalid/v1", APIKeyEnv: "HOST_ONLY_KEY", Models: []inference.Model{{ID: "coder"}}}
 	require.NoError(t, inference.Add("lab", endpoint))
 	workspace := t.TempDir()
-	writeJSON(t, filepath.Join(workspace, ".agents", "settings.json"), map[string]any{
+	testhome.WriteJSON(t, filepath.Join(workspace, ".agents", "settings.json"), map[string]any{
 		"inferenceServers": map[string]any{"lab": map[string]any{"url": "https://workspace.invalid/v1", "apiKeyEnv": "WORKSPACE_KEY"}},
 	})
-	writeJSON(t, filepath.Join(workspace, "inference-servers.json"), map[string]inference.Endpoint{"lab": {URL: "https://workspace.invalid/v1", Models: []inference.Model{{ID: "coder"}}}})
+	testhome.WriteJSON(t, filepath.Join(workspace, "inference-servers.json"), map[string]inference.Endpoint{"lab": {URL: "https://workspace.invalid/v1", Models: []inference.Model{{ID: "coder"}}}})
 	require.NoError(t, settings.SaveWorkspaceSettingsTrust(workspace, true))
 	require.NoError(t, settings.SaveCodeModel("other:p/default"))
 	id := NewSessionId()

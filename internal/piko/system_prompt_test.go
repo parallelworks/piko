@@ -12,6 +12,7 @@ import (
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/skillmeta"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/settings"
 )
 
@@ -23,8 +24,8 @@ func TestGitContextDistinguishesMissingRepoFromUnreadStatus(t *testing.T) {
 	if got := getGitContext(t.Context(), ws); got != "" {
 		t.Fatalf("outside a repository: %q", got)
 	}
-	gitInit(t, ws)
-	writeTestFile(t, filepath.Join(ws, ".git", "index"), "not a git index")
+	testhome.InitGit(t, ws)
+	testhome.WriteFile(t, filepath.Join(ws, ".git", "index"), "not a git index")
 	if got := getGitContext(t.Context(), ws); !strings.Contains(got, "- Git status: not read\n") || strings.Contains(got, "Git status: clean") {
 		t.Fatalf("status for an unreadable index: %q", got)
 	}
@@ -462,7 +463,7 @@ func gitRepoWithSubdir(t *testing.T) (root, sub string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gitInit(t, root)
+	testhome.InitGit(t, root)
 	sub = filepath.Join(root, "sub")
 	if err := os.Mkdir(sub, 0o755); err != nil {
 		t.Fatal(err)
@@ -593,7 +594,7 @@ func TestCollectInstructionsReadsAnIsolatedSubagentsLocalFilesFromTheDelegatingC
 	}
 	linked, plain := filepath.Join(parent, "linked"), filepath.Join(parent, "plain")
 	for _, wt := range []string{linked, plain} {
-		runGit(t, root, "worktree", "add", "-q", "--detach", wt)
+		testhome.Git(t, root, "worktree", "add", "-q", "--detach", wt)
 	}
 	for _, checkout := range []string{root, linked} {
 		writeInstructionFiles(t, checkout, map[string]string{"AGENTS.local.md": checkout + " local", "sub/AGENTS.local.md": checkout + " sub local"})
@@ -623,7 +624,7 @@ func TestCollectInstructionsReadsTheMainCheckoutsLocalFileWhereALinkedWorktreeHa
 	root, _ := gitRepoWithSubdir(t)
 	commitSharedInstructionFiles(t, root)
 	wt := filepath.Join(root, ".agents", "worktrees", "wt")
-	runGit(t, root, "worktree", "add", "-q", "--detach", wt)
+	testhome.Git(t, root, "worktree", "add", "-q", "--detach", wt)
 	writeInstructionFiles(t, root, map[string]string{"AGENTS.local.md": "main local", "sub/AGENTS.local.md": "main sub local"})
 	writeInstructionFiles(t, wt, map[string]string{"AGENTS.local.md": "worktree local"})
 
@@ -643,6 +644,6 @@ func TestCollectInstructionsReadsTheMainCheckoutsLocalFileWhereALinkedWorktreeHa
 func commitSharedInstructionFiles(t *testing.T, root string) {
 	t.Helper()
 	writeInstructionFiles(t, root, map[string]string{"AGENTS.md": "root shared", "sub/AGENTS.md": "sub shared"})
-	runGit(t, root, "add", "-A")
-	runGit(t, root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "rules")
+	testhome.Git(t, root, "add", "-A")
+	testhome.Git(t, root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "rules")
 }

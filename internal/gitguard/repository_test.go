@@ -10,6 +10,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitrepo"
+	"github.com/parallelworks/piko/internal/testhome"
 )
 
 // The guard asks about git a command runs after setting a variable git reads to find its repository in a way its text doesn't spell out, and reads a file the command sources no more than it did.
@@ -18,8 +19,8 @@ func TestGitAsksWhenTheCommandSetsWhatGitReadsUnseen(t *testing.T) {
 		t.Skip("needs git, and reads commands as bash")
 	}
 	ws := fspath.Canonicalize(t.TempDir())
-	gitRepoAt(t, ws)
-	writeTestFile(t, filepath.Join(ws, ".venv", "bin", "activate"), "export GIT_DIR=elsewhere/.git\n")
+	testhome.RepoAt(t, ws)
+	testhome.WriteFile(t, filepath.Join(ws, ".venv", "bin", "activate"), "export GIT_DIR=elsewhere/.git\n")
 	for command, asks := range map[string]bool{
 		"read GIT_DIR < f; export GIT_DIR; git status": true,
 		"(( GIT_DIR = 5 )); git status":                true,
@@ -61,7 +62,7 @@ func TestLongWorkspaceConfig(t *testing.T) {
 		}
 	}
 	ws := fspath.Canonicalize(t.TempDir())
-	gitRepoAt(t, ws)
+	testhome.RepoAt(t, ws)
 	config, err := os.OpenFile(filepath.Join(ws, ".git", "config"), os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
 		t.Fatal(err)

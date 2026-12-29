@@ -13,6 +13,7 @@ import (
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/testhome"
 )
 
 // An allow rule for git config doesn't lift it, as one for a config file's path doesn't.
@@ -40,18 +41,6 @@ func TestBashConfirmsGitConfigNamingAProgram(t *testing.T) {
 	}
 }
 
-// gitRepoAt makes a real repository at dir, with config set from pairs.
-func gitRepoAt(t *testing.T, dir string, pairs ...string) {
-	t.Helper()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	runGit(t, dir, "init", "-q")
-	for i := 0; i+1 < len(pairs); i += 2 {
-		runGit(t, dir, "config", pairs[i], pairs[i+1])
-	}
-}
-
 // git status runs git in every submodule a nested repository's index records, though no .gitmodules lists it; its fsmonitor never runs unasked, even in plan mode.
 func TestAnIndexOnlySubmodulesFsmonitorNeverRunsUnasked(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil || runtime.GOOS == "windows" {
@@ -60,11 +49,11 @@ func TestAnIndexOnlySubmodulesFsmonitorNeverRunsUnasked(t *testing.T) {
 	setTestHome(t)
 	ws, marks, elsewhere := fspath.Canonicalize(t.TempDir()), t.TempDir(), t.TempDir()
 	x := filepath.Join(ws, "x")
-	gitRepoAt(t, x)
+	testhome.RepoAt(t, x)
 	// The submodule's .git file leads outside any .git folder, and nothing lists it but x's index.
-	runGit(t, elsewhere, "init", "-q", "--separate-git-dir", filepath.Join(elsewhere, "repo"), filepath.Join(x, "s"))
-	commit := commitEmpty(t, filepath.Join(x, "s"), "s")
-	runGit(t, filepath.Join(x, "s"), "config", "core.fsmonitor", "touch "+filepath.Join(marks, "ran")+"; false")
+	testhome.Git(t, elsewhere, "init", "-q", "--separate-git-dir", filepath.Join(elsewhere, "repo"), filepath.Join(x, "s"))
+	commit := testhome.CommitEmpty(t, filepath.Join(x, "s"), "s")
+	testhome.Git(t, filepath.Join(x, "s"), "config", "core.fsmonitor", "touch "+filepath.Join(marks, "ran")+"; false")
 	addGitlink(t, x, "", "s", commit)
 
 	asked := 0
@@ -106,14 +95,6 @@ func addGitlink(t *testing.T, repo, index, path, commit string) {
 	}
 }
 
-func writeHook(t *testing.T, dir, name string, mode os.FileMode) {
-	t.Helper()
-	writeTestFile(t, filepath.Join(dir, name), "#!/bin/sh\nexit 0\n")
-	if err := os.Chmod(filepath.Join(dir, name), mode); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // An approved tar unpacks a whole repository, fsmonitor and all, without naming a .git path; git status there, an inspection plan mode runs unasked, would run it.
 func TestAnUnpackedRepositorysFsmonitorNeverRunsUnasked(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil || runtime.GOOS == "windows" {
@@ -122,7 +103,7 @@ func TestAnUnpackedRepositorysFsmonitorNeverRunsUnasked(t *testing.T) {
 	setTestHome(t)
 	ws, marks := fspath.Canonicalize(t.TempDir()), t.TempDir()
 	src := filepath.Join(t.TempDir(), "x")
-	gitRepoAt(t, src, "core.fsmonitor", "touch "+filepath.Join(marks, "ran")+"; false")
+	testhome.RepoAt(t, src, "core.fsmonitor", "touch "+filepath.Join(marks, "ran")+"; false")
 	archive := filepath.Join(t.TempDir(), "x.tar")
 	if out, err := exec.CommandContext(t.Context(), "tar", "-cf", archive, "-C", filepath.Dir(src), "x").CombinedOutput(); err != nil {
 		t.Fatalf("tar: %v %s", err, out)

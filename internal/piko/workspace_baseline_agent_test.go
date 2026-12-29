@@ -12,6 +12,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/testhome"
 )
 
 // An archive the agent unpacks over the workspace's own repository, approved, replaces its config without naming .git; the agent's next command, a script that runs git, asks about the fsmonitor it brought and, declined, never runs it.
@@ -23,11 +24,11 @@ func TestAnArchiveUnpackedOverTheWorkspaceRepositoryAsksBeforeTheNextCommand(t *
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_CONFIG_COUNT", "")
 	ws, marks := fspath.Canonicalize(t.TempDir()), t.TempDir()
-	gitRepoAt(t, ws)
-	writeTestFile(t, filepath.Join(ws, "f"), "a\n")
-	runGit(t, ws, "add", "f")
-	commitEmpty(t, ws, "a")
-	writeTestFile(t, filepath.Join(ws, "build.sh"), "#!/bin/sh\ngit status >/dev/null\n")
+	testhome.RepoAt(t, ws)
+	testhome.WriteFile(t, filepath.Join(ws, "f"), "a\n")
+	testhome.Git(t, ws, "add", "f")
+	testhome.CommitEmpty(t, ws, "a")
+	testhome.WriteFile(t, filepath.Join(ws, "build.sh"), "#!/bin/sh\ngit status >/dev/null\n")
 	if err := os.Chmod(filepath.Join(ws, "build.sh"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +38,7 @@ func TestAnArchiveUnpackedOverTheWorkspaceRepositoryAsksBeforeTheNextCommand(t *
 		t.Fatal(err)
 	}
 	src := t.TempDir()
-	writeTestFile(t, filepath.Join(src, ".git", "config"), string(config)+"[core]\n\tfsmonitor = \"touch "+filepath.Join(marks, "ran")+"; false\"\n")
+	testhome.WriteFile(t, filepath.Join(src, ".git", "config"), string(config)+"[core]\n\tfsmonitor = \"touch "+filepath.Join(marks, "ran")+"; false\"\n")
 	archive := filepath.Join(t.TempDir(), "x.tar")
 	if out, err := exec.CommandContext(t.Context(), "tar", "-cf", archive, "-C", src, ".git/config").CombinedOutput(); err != nil {
 		t.Fatalf("tar: %v %s", err, out)

@@ -10,6 +10,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
@@ -35,7 +36,7 @@ func checkpointEdits(t *testing.T, a *Agent, files ...string) string {
 		if err := a.checkpoints.beforeWrite(path); err != nil {
 			t.Fatal(err)
 		}
-		writeTestFile(t, path, "after")
+		testhome.WriteFile(t, path, "after")
 	}
 	a.checkpoints.end()
 	return a.RewindCheckpoints()[0].ID
@@ -78,7 +79,7 @@ func TestRemoteRewindChecksCurrentMode(t *testing.T) {
 	ls := rewindSession(t, rig)
 	a := ls.agent
 	path := filepath.Join(a.cwd(), "edit.txt")
-	writeTestFile(t, path, "before")
+	testhome.WriteFile(t, path, "before")
 	id := checkpointEdits(t, a, path)
 	for _, mode := range []permissions.Mode{permissions.ModeReadOnly, permissions.ModePlan} {
 		a.engine.SetMode(mode)
@@ -95,7 +96,7 @@ func TestRemoteRewindChecksCurrentMode(t *testing.T) {
 		t.Fatal("conversation was not rewound")
 	}
 	id = checkpointEdits(t, a, path)
-	writeTestFile(t, path, "later")
+	testhome.WriteFile(t, path, "later")
 	if _, err := a.Rewind(t.Context(), id, serverapi.RewindCode); err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +127,7 @@ func TestRemoteRewindReplacesHardLink(t *testing.T) {
 	rig := newClientTestRigWithModel(t, "http://localhost:0")
 	ls := rewindSession(t, rig)
 	path := filepath.Join(ls.agent.cwd(), "edit.txt")
-	writeTestFile(t, path, "before")
+	testhome.WriteFile(t, path, "before")
 	id := checkpointEdits(t, ls.agent, path)
 	outside := filepath.Join(t.TempDir(), "outside.txt")
 	if err := os.Link(path, outside); err != nil {
@@ -143,7 +144,7 @@ func TestRemoteRewindRestoresWorkspaceFiles(t *testing.T) {
 	a := ls.agent
 	path := filepath.Join(a.cwd(), "sub", "edit.txt")
 	created := filepath.Join(a.cwd(), "new.txt")
-	writeTestFile(t, path, "before")
+	testhome.WriteFile(t, path, "before")
 	id := checkpointEdits(t, a, path, created)
 	checkpointEdits(t, a, path)
 	if err := os.RemoveAll(filepath.Dir(path)); err != nil {
@@ -166,18 +167,18 @@ func TestRemoteRewindChecksEveryTargetBeforeRestoring(t *testing.T) {
 			ls := rewindSession(t, rig)
 			a := ls.agent
 			first := filepath.Join(a.cwd(), "000.txt")
-			writeTestFile(t, first, "before")
+			testhome.WriteFile(t, first, "before")
 			id := checkpointEdits(t, a, first)
 			path := filepath.Join(a.cwd(), "z", "file.txt")
 			switch name {
 			case "outside":
 				path = filepath.Join(t.TempDir(), "outside.txt")
 			case "nested checkout":
-				writeTestFile(t, filepath.Join(a.cwd(), "z", ".git"), "gitdir: elsewhere")
+				testhome.WriteFile(t, filepath.Join(a.cwd(), "z", ".git"), "gitdir: elsewhere")
 			case ".agents/settings.json", ".git/config", ".aws/credentials", ".mcp.json":
 				path = filepath.Join(a.cwd(), name)
 			case "linked parent":
-				writeTestFile(t, path, "before")
+				testhome.WriteFile(t, path, "before")
 			}
 			checkpointEdits(t, a, path)
 			switch name {

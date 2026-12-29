@@ -11,6 +11,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitrepo"
+	"github.com/parallelworks/piko/internal/testhome"
 )
 
 // Reading a nested repository's config asks only about a setting git runs a program from, not the ordinary ones a write is still asked about.
@@ -160,61 +161,61 @@ func TestGitAsksAboutAProgrammedRepository(t *testing.T) {
 		t.Skip("needs git, and hooks by their executable bit")
 	}
 	ws := fspath.Canonicalize(t.TempDir())
-	gitRepoAt(t, ws, "core.fsmonitor", ".git/hooks/query-watchman")
+	testhome.RepoAt(t, ws, "core.fsmonitor", ".git/hooks/query-watchman")
 	at := func(name string) string { return filepath.Join(ws, name) }
 
-	gitRepoAt(t, at("monitored"), "core.fsmonitor", "touch x; false")
-	gitRepoAt(t, at("daemon"), "core.fsmonitor", "true")
-	gitRepoAt(t, at("ordinary"), "merge.ff", "false", "pager.branch", "false", "alias.co", "checkout", "diff.algorithm", "histogram", "gpg.format", "ssh")
-	gitRepoAt(t, at("indexhook"))
-	writeHook(t, at("indexhook/.git/hooks"), "post-index-change", 0o755)
-	gitRepoAt(t, at("committed"))
-	writeHook(t, at("committed/.git/hooks"), "pre-commit", 0o755)
-	writeHook(t, at("committed/.git/hooks"), "post-index-change.sample", 0o755)
-	gitRepoAt(t, at("unexecutable"))
-	writeHook(t, at("unexecutable/.git/hooks"), "pre-commit", 0o644)
-	gitRepoAt(t, at("husky"), "core.hooksPath", ".husky")
-	writeHook(t, at("husky/.husky"), "pre-commit", 0o755)
-	gitRepoAt(t, at("confighook"), "hook.probe.command", "touch x", "hook.probe.event", "post-index-change")
+	testhome.RepoAt(t, at("monitored"), "core.fsmonitor", "touch x; false")
+	testhome.RepoAt(t, at("daemon"), "core.fsmonitor", "true")
+	testhome.RepoAt(t, at("ordinary"), "merge.ff", "false", "pager.branch", "false", "alias.co", "checkout", "diff.algorithm", "histogram", "gpg.format", "ssh")
+	testhome.RepoAt(t, at("indexhook"))
+	testhome.WriteHook(t, at("indexhook/.git/hooks"), "post-index-change", 0o755)
+	testhome.RepoAt(t, at("committed"))
+	testhome.WriteHook(t, at("committed/.git/hooks"), "pre-commit", 0o755)
+	testhome.WriteHook(t, at("committed/.git/hooks"), "post-index-change.sample", 0o755)
+	testhome.RepoAt(t, at("unexecutable"))
+	testhome.WriteHook(t, at("unexecutable/.git/hooks"), "pre-commit", 0o644)
+	testhome.RepoAt(t, at("husky"), "core.hooksPath", ".husky")
+	testhome.WriteHook(t, at("husky/.husky"), "pre-commit", 0o755)
+	testhome.RepoAt(t, at("confighook"), "hook.probe.command", "touch x", "hook.probe.event", "post-index-change")
 	// A submodule's git directory lies in the workspace's own .git.
-	gitRepoAt(t, at(".git/modules/sub"), "core.fsmonitor", "touch x; false")
+	testhome.RepoAt(t, at(".git/modules/sub"), "core.fsmonitor", "touch x; false")
 	writeGitFile(t, at("sub"), "../.git/modules/sub/.git")
 	// git status runs git in a nested repository's submodules too: one kept in its modules folder, and one its .gitmodules places.
-	gitRepoAt(t, at("absorbed"))
-	gitRepoAt(t, at("absorbed/.git/modules/s"), "core.fsmonitor", "touch x; false")
-	gitRepoAt(t, at("listed"))
-	writeTestFile(t, at("listed/.gitmodules"), "[submodule \"e\"]\n\tpath = e\n")
-	gitRepoAt(t, at("listed/e"), "core.fsmonitor", "touch x; false")
+	testhome.RepoAt(t, at("absorbed"))
+	testhome.RepoAt(t, at("absorbed/.git/modules/s"), "core.fsmonitor", "touch x; false")
+	testhome.RepoAt(t, at("listed"))
+	testhome.WriteFile(t, at("listed/.gitmodules"), "[submodule \"e\"]\n\tpath = e\n")
+	testhome.RepoAt(t, at("listed/e"), "core.fsmonitor", "touch x; false")
 	// One only its index records: no .gitmodules lists it, and git keeps it in its own .git folder.
-	gitRepoAt(t, at("indexed"))
-	gitRepoAt(t, at("indexed/s"), "core.fsmonitor", "touch x; false")
-	commit := commitEmpty(t, at("indexed/s"), "s")
+	testhome.RepoAt(t, at("indexed"))
+	testhome.RepoAt(t, at("indexed/s"), "core.fsmonitor", "touch x; false")
+	commit := testhome.CommitEmpty(t, at("indexed/s"), "s")
 	addGitlink(t, at("indexed"), "", "s", commit)
 	// One only an index the command names records.
-	gitRepoAt(t, at("alternate"))
-	gitRepoAt(t, at("alternate/s"), "core.fsmonitor", "touch x; false")
+	testhome.RepoAt(t, at("alternate"))
+	testhome.RepoAt(t, at("alternate/s"), "core.fsmonitor", "touch x; false")
 	addGitlink(t, at("alternate"), at("alternate/alt"), "s", commit)
 	// One under the working tree core.worktree names, read from the .git folder.
-	gitRepoAt(t, at("relocated"), "core.worktree", "../../tree")
-	gitRepoAt(t, at("tree/m"), "core.fsmonitor", "touch x; false")
+	testhome.RepoAt(t, at("relocated"), "core.worktree", "../../tree")
+	testhome.RepoAt(t, at("tree/m"), "core.fsmonitor", "touch x; false")
 	addGitlink(t, at("relocated"), "", "m", commit)
 	// One under the working tree config.worktree names, which git reads with extensions.worktreeConfig.
-	gitRepoAt(t, at("perworktree"), "core.repositoryformatversion", "1", "extensions.worktreeConfig", "true")
-	gitRepoAt(t, at("tree2/m"), "core.fsmonitor", "touch x; false")
-	writeTestFile(t, at("perworktree/.git/config.worktree"), "[core]\n\tworktree = ../../tree2\n")
+	testhome.RepoAt(t, at("perworktree"), "core.repositoryformatversion", "1", "extensions.worktreeConfig", "true")
+	testhome.RepoAt(t, at("tree2/m"), "core.fsmonitor", "touch x; false")
+	testhome.WriteFile(t, at("perworktree/.git/config.worktree"), "[core]\n\tworktree = ../../tree2\n")
 	addGitlink(t, at("perworktree"), "", "m", commit)
 	// More submodules listed than piko reads repositories of, none checked out.
-	gitRepoAt(t, at("many"))
+	testhome.RepoAt(t, at("many"))
 	var modules strings.Builder
 	for i := range MaxSubmodules + 1 {
 		fmt.Fprintf(&modules, "[submodule \"m%d\"]\n\tpath = m%d\n", i, i)
 	}
-	writeTestFile(t, at("many/.gitmodules"), modules.String())
+	testhome.WriteFile(t, at("many/.gitmodules"), modules.String())
 	// One under the directory git runs in, its working tree when --git-dir names the repository and nothing names a tree.
-	gitRepoAt(t, at("gd"))
-	gitRepoAt(t, at("top/s2"), "core.fsmonitor", "touch x; false")
+	testhome.RepoAt(t, at("gd"))
+	testhome.RepoAt(t, at("top/s2"), "core.fsmonitor", "touch x; false")
 	addGitlink(t, at("gd"), "", "s2", commit)
-	gitRepoAt(t, at("large"))
+	testhome.RepoAt(t, at("large"))
 	large, err := os.OpenFile(at("large/.git/config"), os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -229,12 +230,12 @@ func TestGitAsksAboutAProgrammedRepository(t *testing.T) {
 		"aftercomment":      "[x]\n# note \\\n[core]\n\tfsmonitor = touch x; false\n",
 		"aftervaluecomment": "[core]\n\tbare = false ; note \\\n\tfsmonitor = touch x; false\n",
 	} {
-		gitRepoAt(t, at(name))
+		testhome.RepoAt(t, at(name))
 		config, err := os.ReadFile(at(name + "/.git/config"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		writeTestFile(t, at(name+"/.git/config"), string(config)+after)
+		testhome.WriteFile(t, at(name+"/.git/config"), string(config)+after)
 	}
 	monitored := ProgrammedRepositoryReason + ": " + at("monitored/.git/config") + " sets core.fsmonitor"
 	for _, c := range []struct{ command, want string }{
@@ -288,14 +289,14 @@ func TestGitAsksAboutTheCommonDirectoryAtTheWorkingTreesRoot(t *testing.T) {
 		t.Skip("needs git, and reads commands as bash")
 	}
 	ws := fspath.Canonicalize(t.TempDir())
-	gitRepoAt(t, ws)
+	testhome.RepoAt(t, ws)
 	at := func(name string) string { return filepath.Join(ws, name) }
 	// From a/b/c/d, where git starts, x and y lead to ordinary repositories; from the working tree's root, x leads to one whose config runs a program.
-	gitRepoAt(t, at("a/b/c/d/x"))
-	gitRepoAt(t, at("a/b/c/d/y"))
-	gitRepoAt(t, at("x"), "core.fsmonitor", "touch x; false")
-	gitRepoAt(t, at("a/b/c/x"), "core.fsmonitor", "touch x; false")
-	gitRepoAt(t, at("y"))
+	testhome.RepoAt(t, at("a/b/c/d/x"))
+	testhome.RepoAt(t, at("a/b/c/d/y"))
+	testhome.RepoAt(t, at("x"), "core.fsmonitor", "touch x; false")
+	testhome.RepoAt(t, at("a/b/c/x"), "core.fsmonitor", "touch x; false")
+	testhome.RepoAt(t, at("y"))
 	sets := func(repo string) string {
 		return ProgrammedRepositoryReason + ": " + filepath.Join(at(repo), ".git", "config") + " sets core.fsmonitor"
 	}
@@ -321,11 +322,11 @@ func TestGitAsksAboutTheRepositoryPastAFolderGitPassesOver(t *testing.T) {
 		t.Skip("needs git, and access(X_OK) as git reads it")
 	}
 	ws := fspath.Canonicalize(t.TempDir())
-	gitRepoAt(t, ws)
+	testhome.RepoAt(t, ws)
 	at := func(name string) string { return filepath.Join(ws, name) }
-	gitRepoAt(t, at("x"), "core.fsmonitor", "touch x; false")
-	writeTestFile(t, at("x/e/.git/HEAD"), "ref: refs/heads/main\n")
-	writeTestFile(t, at("x/e/.git/objects"), "")
+	testhome.RepoAt(t, at("x"), "core.fsmonitor", "touch x; false")
+	testhome.WriteFile(t, at("x/e/.git/HEAD"), "ref: refs/heads/main\n")
+	testhome.WriteFile(t, at("x/e/.git/objects"), "")
 	if err := os.MkdirAll(at("x/e/.git/refs"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -334,9 +335,9 @@ func TestGitAsksAboutTheRepositoryPastAFolderGitPassesOver(t *testing.T) {
 		t.Errorf("git -C x/e status = %q, want %q", got, want)
 	}
 	// One git passes over is read too: chmod +x on its objects makes git take it.
-	writeTestFile(t, at("y/.git/HEAD"), "ref: refs/heads/main\n")
-	writeTestFile(t, at("y/.git/objects"), "")
-	writeTestFile(t, at("y/.git/config"), "[core]\n\tfsmonitor = ./monitor\n")
+	testhome.WriteFile(t, at("y/.git/HEAD"), "ref: refs/heads/main\n")
+	testhome.WriteFile(t, at("y/.git/objects"), "")
+	testhome.WriteFile(t, at("y/.git/config"), "[core]\n\tfsmonitor = ./monitor\n")
 	if err := os.MkdirAll(at("y/.git/refs"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -352,7 +353,7 @@ func TestGitAsksAboutGitThatXargsFillsIn(t *testing.T) {
 		t.Skip("needs git, and reads commands as bash")
 	}
 	ws := fspath.Canonicalize(t.TempDir())
-	gitRepoAt(t, ws)
+	testhome.RepoAt(t, ws)
 	for _, command := range []string{
 		"echo core.fsmonitor ./x | xargs git config",
 		"echo --template=./t r | xargs git init",
@@ -371,8 +372,8 @@ func TestGitAsksAboutAScriptsVariablesPastAnUnlistedCommand(t *testing.T) {
 		t.Skip("needs git, and reads commands as bash")
 	}
 	ws := fspath.Canonicalize(t.TempDir())
-	gitRepoAt(t, ws)
-	gitRepoAt(t, filepath.Join(ws, "x"))
+	testhome.RepoAt(t, ws)
+	testhome.RepoAt(t, filepath.Join(ws, "x"))
 	if err := os.Rename(filepath.Join(ws, "x", ".git"), filepath.Join(ws, "x", ".g")); err != nil {
 		t.Fatal(err)
 	}
@@ -389,18 +390,6 @@ func TestGitAsksAboutAScriptsVariablesPastAnUnlistedCommand(t *testing.T) {
 	}
 }
 
-// gitRepoAt makes a real repository at dir, with config set from pairs.
-func gitRepoAt(t *testing.T, dir string, pairs ...string) {
-	t.Helper()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	runGit(t, dir, "init", "-q")
-	for i := 0; i+1 < len(pairs); i += 2 {
-		runGit(t, dir, "config", pairs[i], pairs[i+1])
-	}
-}
-
 // addGitlink records path as a submodule at commit in repo's index, or in index when it isn't "".
 func addGitlink(t *testing.T, repo, index, path, commit string) {
 	t.Helper()
@@ -412,18 +401,4 @@ func addGitlink(t *testing.T, repo, index, path, commit string) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("update-index: %v %s", err, out)
 	}
-}
-
-func writeHook(t *testing.T, dir, name string, mode os.FileMode) {
-	t.Helper()
-	writeTestFile(t, filepath.Join(dir, name), "#!/bin/sh\nexit 0\n")
-	if err := os.Chmod(filepath.Join(dir, name), mode); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func commitEmpty(t *testing.T, dir, message string) string {
-	t.Helper()
-	runGit(t, dir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", message)
-	return runGit(t, dir, "rev-parse", "HEAD")
 }

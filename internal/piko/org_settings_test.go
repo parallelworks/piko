@@ -13,6 +13,7 @@ import (
 	"github.com/parallelworks/foundation/problem"
 	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -58,7 +59,7 @@ func setOrgSettings(t *testing.T, settingsJSON string) {
 
 func writeUserSettings(t *testing.T, home string, v map[string]any) {
 	t.Helper()
-	writeJSON(t, filepath.Join(home, ".config", "pw", "code.json"), v)
+	testhome.WriteJSON(t, filepath.Join(home, ".config", "pw", "code.json"), v)
 }
 
 func TestTheTrailerToggleIsTheMembersUnlessTheOrganizationSetsIt(t *testing.T) {

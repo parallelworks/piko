@@ -24,6 +24,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
@@ -528,7 +529,7 @@ func TestRemoteOriginAddsSessionDirectoriesOnly(t *testing.T) {
 	remote := newTestRemoteBridge(t, local)
 	noSaveErr(t, settings.SaveCodeRemoteStart(true))
 	ws, created, saved, added := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
-	writeJSON(t, settings.ProjectSettingsPath(ws, "settings.local.json"), map[string]any{"permissions": map[string]any{"additionalDirectories": []string{saved}}})
+	testhome.WriteJSON(t, settings.ProjectSettingsPath(ws, "settings.local.json"), map[string]any{"permissions": map[string]any{"additionalDirectories": []string{saved}}})
 	noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
 	localSettings, err := os.ReadFile(settings.ProjectSettingsPath(ws, "settings.local.json"))
 	if err != nil {

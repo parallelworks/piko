@@ -14,6 +14,7 @@ import (
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
@@ -124,7 +125,7 @@ func TestWebFetchAllowedPrivateNetworksComeOnlyFromTheUserFile(t *testing.T) {
 	ws := t.TempDir()
 	writeUserSettings(t, home, map[string]any{"webFetchAllowedPrivateNetworks": []string{"198.18.0.0/15", "10.0.0.5", "not-a-range"}})
 	project := settings.ProjectSettingsPath(ws, "settings.json")
-	writeJSON(t, project, map[string]any{"webFetchAllowedPrivateNetworks": []string{"10.0.0.0/8"}})
+	testhome.WriteJSON(t, project, map[string]any{"webFetchAllowedPrivateNetworks": []string{"10.0.0.0/8"}})
 	noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
 
 	var invalid, ignored int

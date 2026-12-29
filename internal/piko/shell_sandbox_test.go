@@ -17,6 +17,7 @@ import (
 	"github.com/parallelworks/piko/internal/env"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitguard"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/ossandbox"
 	"github.com/parallelworks/piko/owngit"
 )
@@ -24,7 +25,7 @@ import (
 func TestShellSandboxPolicy(t *testing.T) {
 	home := fspath.Canonicalize(setTestHome(t))
 	ws := fspath.Canonicalize(t.TempDir())
-	gitInit(t, ws)
+	testhome.InitGit(t, ws)
 	extra := fspath.Canonicalize(t.TempDir())
 	p, err := shellSandboxPolicy(t.Context(), ws, []string{extra}, true)
 	if err != nil {
@@ -110,7 +111,7 @@ func TestShellSandboxPolicy(t *testing.T) {
 		}
 		contains("Unlocked", p.Unlocked, fspath.Canonicalize(inside))
 
-		writeTestFile(t, filepath.Join(inside, ".git"), "gitdir: /nowhere")
+		testhome.WriteFile(t, filepath.Join(inside, ".git"), "gitdir: /nowhere")
 		sub := filepath.Join(inside, "sub")
 		if err := os.MkdirAll(sub, 0o755); err != nil {
 			t.Fatal(err)
@@ -124,7 +125,7 @@ func TestShellSandboxPolicy(t *testing.T) {
 	})
 	t.Run("an isolated subagent's worktree", func(t *testing.T) {
 		main := fspath.Canonicalize(t.TempDir())
-		gitInit(t, main)
+		testhome.InitGit(t, main)
 		wt, err := addSubagentWorktree(t.Context(), main, "")
 		if err != nil {
 			t.Fatal(err)
@@ -189,7 +190,7 @@ func TestShellSandboxPolicy(t *testing.T) {
 	})
 	t.Run("links on the way to what's protected", func(t *testing.T) {
 		ws := fspath.Canonicalize(t.TempDir())
-		gitInit(t, ws)
+		testhome.InitGit(t, ws)
 		real := filepath.Join(fspath.Canonicalize(t.TempDir()), "real")
 		if err := os.Rename(filepath.Join(ws, ".git"), real); err != nil {
 			t.Fatal(err)
@@ -210,9 +211,9 @@ func TestShellSandboxPolicy(t *testing.T) {
 	})
 	t.Run("a linked worktree", func(t *testing.T) {
 		main := fspath.Canonicalize(t.TempDir())
-		gitInit(t, main)
+		testhome.InitGit(t, main)
 		linked := filepath.Join(fspath.Canonicalize(t.TempDir()), "wt")
-		runGit(t, main, "worktree", "add", "-q", linked)
+		testhome.Git(t, main, "worktree", "add", "-q", linked)
 		p, err := shellSandboxPolicy(t.Context(), linked, nil, true)
 		if err != nil {
 			t.Fatal(err)
@@ -230,7 +231,7 @@ func TestShellSandboxPolicy(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		writeTestFile(t, record, rel+"\n")
+		testhome.WriteFile(t, record, rel+"\n")
 		p, err = shellSandboxPolicy(t.Context(), main, nil, true)
 		if err != nil {
 			t.Fatal(err)
@@ -240,22 +241,22 @@ func TestShellSandboxPolicy(t *testing.T) {
 	t.Run("submodules", func(t *testing.T) {
 		inner, sub, super := fspath.Canonicalize(t.TempDir()), fspath.Canonicalize(t.TempDir()), fspath.Canonicalize(t.TempDir())
 		for _, dir := range []string{inner, sub, super} {
-			gitInit(t, dir)
+			testhome.InitGit(t, dir)
 		}
 		file := []string{"-c", "protocol.file.allow=always", "-c", "user.name=t", "-c", "user.email=t@t"}
-		runGit(t, sub, append(file, "submodule", "add", "-q", inner, "inner")...)
-		runGit(t, sub, append(file, "commit", "-qm", "inner")...)
-		runGit(t, super, append(file, "submodule", "add", "-q", sub, "lib/sub")...)
-		runGit(t, super, append(file, "submodule", "update", "-q", "--init", "--recursive")...)
+		testhome.Git(t, sub, append(file, "submodule", "add", "-q", inner, "inner")...)
+		testhome.Git(t, sub, append(file, "commit", "-qm", "inner")...)
+		testhome.Git(t, super, append(file, "submodule", "add", "-q", sub, "lib/sub")...)
+		testhome.Git(t, super, append(file, "submodule", "update", "-q", "--init", "--recursive")...)
 		p, err := shellSandboxPolicy(t.Context(), super, nil, true)
 		if err != nil {
 			t.Fatal(err)
 		}
 		contains("Git", p.Git, filepath.Join(super, ".git"), filepath.Join(super, "lib", "sub", ".git"), filepath.Join(super, "lib", "sub", "inner", ".git"))
 
-		runGit(t, super, append(file, "commit", "-qm", "sub")...)
+		testhome.Git(t, super, append(file, "commit", "-qm", "sub")...)
 		clone := filepath.Join(fspath.Canonicalize(t.TempDir()), "clone")
-		runGit(t, filepath.Dir(clone), append(file, "clone", "-q", super, clone)...)
+		testhome.Git(t, filepath.Dir(clone), append(file, "clone", "-q", super, clone)...)
 		p, err = shellSandboxPolicy(t.Context(), clone, nil, true)
 		if err != nil {
 			t.Fatal(err)
@@ -327,21 +328,21 @@ func TestShellSandboxPolicyConfines(t *testing.T) {
 	home := fspath.Canonicalize(setTestHome(t))
 	method := requireProtectedPaths(t)
 	ws := fspath.Canonicalize(t.TempDir())
-	gitInit(t, ws)
+	testhome.InitGit(t, ws)
 	codeFile := filepath.Join(home, ".config", "pw", "code.json")
-	writeTestFile(t, codeFile, "{}")
-	writeTestFile(t, filepath.Join(ws, ".git", "hooks", "pre-commit"), "orig")
-	writeTestFile(t, filepath.Join(ws, ".mcp.json"), "{}")
+	testhome.WriteFile(t, codeFile, "{}")
+	testhome.WriteFile(t, filepath.Join(ws, ".git", "hooks", "pre-commit"), "orig")
+	testhome.WriteFile(t, filepath.Join(ws, ".mcp.json"), "{}")
 	clone := filepath.Join(ws, "vendor", "clone")
 	if err := os.MkdirAll(clone, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	gitInit(t, clone)
+	testhome.InitGit(t, clone)
 	// In the temp folder, which sandboxed commands write.
 	credFile := filepath.Join(fspath.Canonicalize(t.TempDir()), "creds", ".credentials")
-	writeTestFile(t, credFile, "{}")
+	testhome.WriteFile(t, credFile, "{}")
 	t.Setenv("PW_CREDENTIALS_DIR", filepath.Dir(credFile))
-	head := runGit(t, ws, "rev-parse", "HEAD")
+	head := testhome.Git(t, ws, "rev-parse", "HEAD")
 	p, err := shellSandboxPolicy(t.Context(), ws, nil, true)
 	if err != nil {
 		t.Fatal(err)
@@ -374,7 +375,7 @@ func TestShellSandboxPolicyConfines(t *testing.T) {
 			t.Errorf("%s: ran=%v, want %v", command, got, want)
 		}
 	}
-	if got := runGit(t, ws, "rev-parse", "HEAD"); got != head {
+	if got := testhome.Git(t, ws, "rev-parse", "HEAD"); got != head {
 		t.Errorf("HEAD moved to %s", got)
 	}
 	if _, err := os.Stat(filepath.Join(ws, ".git", "commondir")); err == nil {
@@ -397,9 +398,9 @@ func TestShellSandboxPolicyIgnoresGitInTempAndCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	ws := fspath.Canonicalize(t.TempDir())
-	gitInit(t, ws)
+	testhome.InitGit(t, ws)
 	for _, dir := range []string{tmp, cache} {
-		writeTestFile(t, filepath.Join(dir, ".git"), "gitdir: /\n")
+		testhome.WriteFile(t, filepath.Join(dir, ".git"), "gitdir: /\n")
 	}
 	p, err := shellSandboxPolicy(t.Context(), ws, nil, true)
 	if err != nil {
@@ -419,7 +420,7 @@ func TestShellSandboxPolicyIgnoresGitInTempAndCache(t *testing.T) {
 func TestShellSandboxPolicyRefusesGitOnWritablePath(t *testing.T) {
 	setTestHome(t)
 	ws := fspath.Canonicalize(t.TempDir())
-	gitInit(t, ws)
+	testhome.InitGit(t, ws)
 	bin := filepath.Join(ws, ".venv", "bin")
 	if err := os.MkdirAll(bin, 0o755); err != nil {
 		t.Fatal(err)
@@ -473,10 +474,10 @@ func TestShellSandboxPolicyWorktreeFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	main := fspath.Canonicalize(t.TempDir())
-	gitInit(t, main)
-	writeTestFile(t, filepath.Join(main, "sub", "f"), "x")
-	runGit(t, main, "add", "sub/f")
-	runGit(t, main, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "f")
+	testhome.InitGit(t, main)
+	testhome.WriteFile(t, filepath.Join(main, "sub", "f"), "x")
+	testhome.Git(t, main, "add", "sub/f")
+	testhome.Git(t, main, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "f")
 	worktrees, err := sessionWorktreesDir()
 	if err != nil {
 		t.Fatal(err)
@@ -485,7 +486,7 @@ func TestShellSandboxPolicyWorktreeFolder(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(wt), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	runGit(t, main, "worktree", "add", "-q", "--detach", wt)
+	testhome.Git(t, main, "worktree", "add", "-q", "--detach", wt)
 	ws := fspath.Canonicalize(filepath.Join(wt, "sub"))
 	p, err := shellSandboxPolicy(t.Context(), ws, nil, true)
 	if err != nil {
@@ -507,9 +508,9 @@ func TestShellSandboxPolicyKeepsPathFoldersReadOnly(t *testing.T) {
 	setTestHome(t)
 	requireProtectedPaths(t)
 	ws := fspath.Canonicalize(t.TempDir())
-	gitInit(t, ws)
+	testhome.InitGit(t, ws)
 	venv := filepath.Join(ws, ".venv", "bin")
-	writeTestFile(t, filepath.Join(venv, "python"), "#!/bin/sh\n")
+	testhome.WriteFile(t, filepath.Join(venv, "python"), "#!/bin/sh\n")
 	modules := filepath.Join(ws, "node_modules", ".bin")
 	path := os.Getenv("PATH")
 	t.Setenv("PATH", strings.Join([]string{venv, modules, path}, string(os.PathListSeparator)))
@@ -564,12 +565,12 @@ func TestShellSandboxPolicyMissingSubmodule(t *testing.T) {
 	setTestHome(t)
 	requireProtectedPaths(t)
 	inner, super := fspath.Canonicalize(t.TempDir()), fspath.Canonicalize(t.TempDir())
-	gitInit(t, inner)
-	gitInit(t, super)
+	testhome.InitGit(t, inner)
+	testhome.InitGit(t, super)
 	file := []string{"-c", "protocol.file.allow=always", "-c", "user.name=t", "-c", "user.email=t@t"}
-	runGit(t, super, append(file, "submodule", "add", "-q", inner, "lib/sub")...)
-	runGit(t, super, append(file, "commit", "-qm", "sub")...)
-	runGit(t, super, "submodule", "deinit", "-q", "-f", "lib/sub")
+	testhome.Git(t, super, append(file, "submodule", "add", "-q", inner, "lib/sub")...)
+	testhome.Git(t, super, append(file, "commit", "-qm", "sub")...)
+	testhome.Git(t, super, "submodule", "deinit", "-q", "-f", "lib/sub")
 	if err := os.RemoveAll(filepath.Join(super, "lib", "sub")); err != nil {
 		t.Fatal(err)
 	}
@@ -609,17 +610,17 @@ func TestShellSandboxPolicyIgnoresPlantedGitDirs(t *testing.T) {
 	home := fspath.Canonicalize(setTestHome(t))
 	requireProtectedPaths(t)
 	ws := fspath.Canonicalize(t.TempDir())
-	gitInit(t, ws)
+	testhome.InitGit(t, ws)
 	codeFile := filepath.Join(home, ".config", "pw", "code.json")
-	writeTestFile(t, codeFile, "{}")
+	testhome.WriteFile(t, codeFile, "{}")
 	state, err := appdirs.StatePath()
 	if err != nil {
 		t.Fatal(err)
 	}
 	trust := filepath.Join(fspath.CanonicalizeAncestor(state), "code-hooks-trust.json")
-	writeTestFile(t, trust, "{}")
-	writeTestFile(t, filepath.Join(ws, "escape", ".git"), "gitdir: /proc\n")
-	writeTestFile(t, filepath.Join(ws, "reveal", ".git"), "gitdir: "+filepath.Dir(trust)+"\n")
+	testhome.WriteFile(t, trust, "{}")
+	testhome.WriteFile(t, filepath.Join(ws, "escape", ".git"), "gitdir: /proc\n")
+	testhome.WriteFile(t, filepath.Join(ws, "reveal", ".git"), "gitdir: "+filepath.Dir(trust)+"\n")
 	p, err := shellSandboxPolicy(t.Context(), ws, nil, true)
 	if err != nil {
 		t.Fatal(err)
@@ -707,7 +708,7 @@ func TestNestedGitPaths(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	writeTestFile(t, filepath.Join(root, "b", ".git"), "gitdir: x")
+	testhome.WriteFile(t, filepath.Join(root, "b", ".git"), "gitdir: x")
 	got := nestedGitPaths(root)
 	for _, want := range []string{"a/.git", "b/.git", "x/y/z/.git"} {
 		if !slices.Contains(got, filepath.Join(root, want)) {

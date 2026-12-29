@@ -2,37 +2,26 @@ package gitindex
 
 import (
 	"encoding/binary"
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-)
 
-func runGit(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	out, err := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...).Output()
-	if err != nil {
-		if exit, ok := errors.AsType[*exec.ExitError](err); ok {
-			t.Fatalf("git %v: %v %s", args, err, exit.Stderr)
-		}
-		t.Fatalf("git %v: %v", args, err)
-	}
-	return strings.TrimSpace(string(out))
-}
+	"github.com/parallelworks/piko/internal/testhome"
+)
 
 func updateGitlink(t *testing.T, repo, path, commit string) {
 	t.Helper()
-	runGit(t, repo, "update-index", "--add", "--cacheinfo", "160000,"+commit+","+path)
+	testhome.Git(t, repo, "update-index", "--add", "--cacheinfo", "160000,"+commit+","+path)
 }
 
 // gitlinks are the submodules git itself lists in repo's index.
 func gitlinks(t *testing.T, repo string) []string {
 	t.Helper()
 	var out []string
-	for line := range strings.Lines(runGit(t, repo, "ls-files", "-s")) {
+	for line := range strings.Lines(testhome.Git(t, repo, "ls-files", "-s")) {
 		if mode, rest, ok := strings.Cut(strings.TrimSpace(line), " "); ok && mode == "160000" {
 			_, path, _ := strings.Cut(rest, "\t")
 			out = append(out, path)
@@ -63,7 +52,7 @@ func TestSubmodulesReadsEveryIndexFormat(t *testing.T) {
 			repo := t.TempDir()
 			gitDir := filepath.Join(repo, ".git")
 			index := filepath.Join(gitDir, "index")
-			runGit(t, repo, append([]string{"init", "-q"}, c.init...)...)
+			testhome.Git(t, repo, append([]string{"init", "-q"}, c.init...)...)
 			hashLen := 20
 			if slices.Contains(c.init, "--object-format=sha256") {
 				hashLen = 32
@@ -74,10 +63,10 @@ func TestSubmodulesReadsEveryIndexFormat(t *testing.T) {
 				updateGitlink(t, repo, name, commit)
 			}
 			if c.version != 2 {
-				writeTestFile(t, filepath.Join(repo, "deeply/nested/path/file.txt"), "x")
-				runGit(t, repo, "add", "-N", "deeply/nested/path/file.txt")
+				testhome.WriteFile(t, filepath.Join(repo, "deeply/nested/path/file.txt"), "x")
+				testhome.Git(t, repo, "add", "-N", "deeply/nested/path/file.txt")
 			}
-			runGit(t, repo, append([]string{"update-index"}, c.args...)...)
+			testhome.Git(t, repo, append([]string{"update-index"}, c.args...)...)
 			if c.version != 0 {
 				if b, err := os.ReadFile(index); err != nil || len(b) < 8 || binary.BigEndian.Uint32(b[4:8]) != c.version {
 					t.Fatalf("git didn't write index version %d: %v", c.version, err)
@@ -87,7 +76,7 @@ func TestSubmodulesReadsEveryIndexFormat(t *testing.T) {
 				// Recorded after the split, so the shared index and the index each hold some.
 				updateGitlink(t, repo, "after/split", commit)
 			}
-			base := runGit(t, repo, "rev-parse", "--shared-index-path")
+			base := testhome.Git(t, repo, "rev-parse", "--shared-index-path")
 			var wantShared string
 			if base != "" {
 				wantShared = strings.TrimPrefix(filepath.Base(base), "sharedindex.")
@@ -103,16 +92,6 @@ func TestSubmodulesReadsEveryIndexFormat(t *testing.T) {
 				t.Errorf("Submodules = %v, %v; git lists %v", got, ok, want)
 			}
 		})
-	}
-}
-
-func writeTestFile(t *testing.T, path, content string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -146,7 +125,7 @@ func TestSubmodulesOfAMissingOrBrokenIndex(t *testing.T) {
 		"threaded": "DIRC\x00\x00\x00\x02\x00\x00\x00\x01" + indexEntry(gitlinkMode, "s", 1) + "EOIE\x00\x00\x00\x18" + strings.Repeat("\x00", 24) + checksum,
 	} {
 		path := filepath.Join(dir, name)
-		writeTestFile(t, path, content)
+		testhome.WriteFile(t, path, content)
 		if _, ok := Submodules(path, dir, 20); ok {
 			t.Errorf("%s read as an index", name)
 		}
@@ -160,11 +139,11 @@ func TestSubmodulesOfASplitIndex(t *testing.T) {
 	}
 	repo := t.TempDir()
 	gitDir := filepath.Join(repo, ".git")
-	runGit(t, repo, "init", "-q")
+	testhome.Git(t, repo, "init", "-q")
 	commit := strings.Repeat("a", 40)
-	writeTestFile(t, filepath.Join(repo, "r"), "x")
-	runGit(t, repo, "add", "r")
-	runGit(t, repo, "update-index", "--split-index")
+	testhome.WriteFile(t, filepath.Join(repo, "r"), "x")
+	testhome.Git(t, repo, "add", "r")
+	testhome.Git(t, repo, "update-index", "--split-index")
 	updateGitlink(t, repo, "r", commit)
 	if got, ok := Submodules(filepath.Join(gitDir, "index"), gitDir, 20); ok {
 		t.Errorf("a split index's replaced entry read as %v; git lists %v", got, gitlinks(t, repo))
@@ -173,7 +152,7 @@ func TestSubmodulesOfASplitIndex(t *testing.T) {
 	alt := filepath.Join(repo, "alt")
 	t.Setenv("GIT_INDEX_FILE", alt)
 	updateGitlink(t, repo, "s", commit)
-	runGit(t, repo, "update-index", "--split-index")
+	testhome.Git(t, repo, "update-index", "--split-index")
 	if got, ok := Submodules(alt, gitDir, 20); !ok || !slices.Equal(got, []string{"s"}) {
 		t.Errorf("a split index GIT_INDEX_FILE names = %v, %v; want [s] from its shared index in %s", got, ok, gitDir)
 	}

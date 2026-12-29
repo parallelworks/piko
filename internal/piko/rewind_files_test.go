@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/stretchr/testify/require"
 )
@@ -66,11 +67,11 @@ func TestAcceptedRewindRestoresWhatThePreviewListedAndLeavesTheRest(t *testing.T
 			deleted, reverted := filepath.Join(a.cwd(), "deleted.txt"), filepath.Join(a.cwd(), "reverted.txt")
 			outside := filepath.Join(t.TempDir(), "outside.txt")
 			for _, path := range []string{edited, deleted, reverted, outside} {
-				writeTestFile(t, path, "before")
+				testhome.WriteFile(t, path, "before")
 			}
 			id := checkpointEdits(t, a, edited, created, deleted, reverted, outside)
 			require.NoError(t, os.Remove(deleted))
-			writeTestFile(t, reverted, "before")
+			testhome.WriteFile(t, reverted, "before")
 
 			dir, err := a.checkpoints.dirPath()
 			require.NoError(t, err)
@@ -112,7 +113,7 @@ func TestAcceptedRewindRestoresWhatThePreviewListedAndLeavesTheRest(t *testing.T
 				requireRewindContent(t, outside, "before")
 				return
 			}
-			writeTestFile(t, reverted, "changed since the rewind")
+			testhome.WriteFile(t, reverted, "changed since the rewind")
 			undone := previewRewind(t, rig, ls, result.UndoID)
 			require.Len(t, undone.Changes.Files, 4, "a file the rewind had no need to change can need undoing later")
 			require.Empty(t, undone.Skipped)
@@ -129,15 +130,15 @@ func TestAcceptedRewindOfUnchangedFilesCanBeUndone(t *testing.T) {
 	rig := newClientTestRigWithModel(t, "http://localhost:0")
 	ls := rewindSession(t, rig)
 	path := filepath.Join(ls.agent.cwd(), "edit.txt")
-	writeTestFile(t, path, "before")
+	testhome.WriteFile(t, path, "before")
 	id := checkpointEdits(t, ls.agent, path)
-	writeTestFile(t, path, "before")
+	testhome.WriteFile(t, path, "before")
 	files := previewRewind(t, rig, ls, id)
 	require.Empty(t, files.Changes.Files)
 	status, result, body := acceptRewind(t, rig, ls, serverapi.RewindRequest{CheckpointId: id, Mode: serverapi.RewindCodeAndConversation, Revision: files.Revision})
 	require.Equal(t, http.StatusOK, status, body)
 	require.Zero(t, result.FilesRestored)
-	writeTestFile(t, path, "changed since the rewind")
+	testhome.WriteFile(t, path, "changed since the rewind")
 	status, _, body = acceptRewind(t, rig, ls, serverapi.RewindRequest{CheckpointId: result.UndoID, Mode: result.UndoMode})
 	require.Equal(t, http.StatusOK, status, body)
 	requireRewindContent(t, path, "before")
@@ -177,7 +178,7 @@ func TestRewindPreviewShowsNoContentsARemoteReaderIsRefused(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ls := rewindSession(t, rig)
 			path := filepath.Join(ls.agent.cwd(), tc.file)
-			writeTestFile(t, path, tc.before)
+			testhome.WriteFile(t, path, tc.before)
 			id := checkpointEdits(t, ls.agent, path)
 			ls.agent.engine.SetRules(tc.rules)
 			status, body := remoteRequest(t, rig, http.MethodGet, "/v1/sessions/"+ls.currentId()+"/checkpoints/"+id+"/files", nil)
@@ -197,11 +198,11 @@ func TestAcceptedRewindRefusesFilesChangedSinceThePreview(t *testing.T) {
 	ls := rewindSession(t, rig)
 	a := ls.agent
 	first, second := filepath.Join(a.cwd(), "first.txt"), filepath.Join(a.cwd(), "second.txt")
-	writeTestFile(t, first, "before")
-	writeTestFile(t, second, "before")
+	testhome.WriteFile(t, first, "before")
+	testhome.WriteFile(t, second, "before")
 	id := checkpointEdits(t, a, first, second)
 	for name, change := range map[string]func(){
-		"edited":       func() { writeTestFile(t, second, "my own edit") },
+		"edited":       func() { testhome.WriteFile(t, second, "my own edit") },
 		"removed":      func() { require.NoError(t, os.Remove(second)) },
 		"now denied":   func() { a.engine.SetRules([]permissions.Rule{denyRule("WriteFile(second.txt)")}) },
 		"mode changed": func() { require.NoError(t, os.Chmod(second, 0o600)) },
@@ -209,7 +210,7 @@ func TestAcceptedRewindRefusesFilesChangedSinceThePreview(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			a.engine.SetRules(nil)
 			require.NoError(t, os.RemoveAll(second))
-			writeTestFile(t, second, "after")
+			testhome.WriteFile(t, second, "after")
 			require.NoError(t, os.Chmod(second, 0o644))
 			files := previewRewind(t, rig, ls, id)
 			require.Len(t, files.Changes.Files, 2)
@@ -229,7 +230,7 @@ func TestRewindPreviewIsAcceptedForItsOwnCheckpointOnly(t *testing.T) {
 	rig := newClientTestRigWithModel(t, "http://localhost:0")
 	ls := rewindSession(t, rig)
 	path := filepath.Join(ls.agent.cwd(), "edit.txt")
-	writeTestFile(t, path, "before")
+	testhome.WriteFile(t, path, "before")
 	checkpointEdits(t, ls.agent)
 	first := ls.agent.RewindCheckpoints()
 	second := checkpointEdits(t, ls.agent, path)
@@ -265,7 +266,7 @@ func TestRewindPreviewSaysWhyItSkipsAFile(t *testing.T) {
 			case strings.HasPrefix(name, "."):
 				path = filepath.Join(a.cwd(), name)
 			case name == "nested checkout":
-				writeTestFile(t, filepath.Join(a.cwd(), "z", ".git"), "gitdir: elsewhere")
+				testhome.WriteFile(t, filepath.Join(a.cwd(), "z", ".git"), "gitdir: elsewhere")
 			}
 			id := checkpointEdits(t, a, path)
 			switch name {
@@ -302,7 +303,7 @@ func TestRewindPreviewNamesEveryFile(t *testing.T) {
 	for i := range maxPreviewedHunks + 5 {
 		names = append(names, fmt.Sprintf("file%03d.txt", i))
 		paths = append(paths, filepath.Join(ls.agent.cwd(), names[i]))
-		writeTestFile(t, paths[i], "before")
+		testhome.WriteFile(t, paths[i], "before")
 	}
 	files := previewRewind(t, rig, ls, checkpointEdits(t, ls.agent, paths...))
 	var listed []string

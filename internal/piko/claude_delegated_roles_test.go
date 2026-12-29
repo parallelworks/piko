@@ -24,6 +24,7 @@ import (
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/stretchr/testify/assert"
@@ -161,7 +162,7 @@ func TestWorkflowRestoredRoleKeepsChangedDefinitionLimits(t *testing.T) {
 						return workflowReply{Text: "mutable work acknowledged"}
 					}
 				}, func(rig *clientTestRig, _ *serverapi.CreateSessionRequest) {
-					writeJSON(t, filepath.Join(rig.home, ".config", "pw", "code.json"), map[string]any{"subagentDepth": 2})
+					testhome.WriteJSON(t, filepath.Join(rig.home, ".config", "pw", "code.json"), map[string]any{"subagentDepth": 2})
 					definition = filepath.Join(rig.home, ".config", "agents", "agents", "mutable.md")
 					require.NoError(t, os.MkdirAll(filepath.Dir(definition), 0o700))
 					require.NoError(t, os.WriteFile(definition, []byte("---\nname: mutable\ndescription: Mutable role\ntools: [ReadFile, WriteFile]\n---\noriginal-mutable-role-instructions"), 0o600))
@@ -282,7 +283,7 @@ esac
 						Command: "/bin/sh", Args: []string{script, capture, event.mode, filepath.Join(dir, "blocked-once")},
 					}}}}
 				}
-				writeJSON(t, filepath.Join(dir, "settings.json"), map[string]any{"hooks": events})
+				testhome.WriteJSON(t, filepath.Join(dir, "settings.json"), map[string]any{"hooks": events})
 				workspace := fspath.Canonicalize(rig.ws)
 				require.NoError(t, hooks.SaveTrustedFingerprint(workspace, hooks.ProjectFingerprint(config.HookLayers(workspace))))
 			})
@@ -420,7 +421,7 @@ func TestWorkflowDelegatedRoleKeepsSkillsAndMCPScopeAfterRestart(t *testing.T) {
 					return workflowReply{Text: "specialist work acknowledged"}
 				}
 			}, func(rig *clientTestRig, request *serverapi.CreateSessionRequest) {
-				writeJSON(t, filepath.Join(rig.home, ".config", "pw", "code.json"), map[string]any{"mcpServers": map[string]any{
+				testhome.WriteJSON(t, filepath.Join(rig.home, ".config", "pw", "code.json"), map[string]any{"mcpServers": map[string]any{
 					"shared": map[string]any{"type": "http", "url": shared.url, "headers": map[string]string{"X-Role-Auth": "shared-auth"}},
 				}})
 				request.AgentsJSON = fmt.Sprintf(`{"specialist":{"description":"Delegated specialist","prompt":"delegated-specialization-evidence","tools":["ReadFile","mcp__shared__inspect","mcp__inline__inspect"],"skills":["domain","hidden","missing"],"mcpServers":["shared",{"inline":{"type":"http","url":%q,"headers":{"X-Role-Auth":"inline-auth"}}}]}}`, inline.url)
@@ -525,7 +526,7 @@ func TestWorkflowSubtaskForkKeepsItsSnapshotAndGuardAfterRestart(t *testing.T) {
 					return workflowReply{Text: "resumed fork acknowledged"}
 				}
 			}, func(rig *clientTestRig, _ *serverapi.CreateSessionRequest) {
-				writeJSON(t, filepath.Join(rig.home, ".config", "pw", "code.json"), map[string]any{"subagentDepth": 2})
+				testhome.WriteJSON(t, filepath.Join(rig.home, ".config", "pw", "code.json"), map[string]any{"subagentDepth": 2})
 				require.NoError(t, os.WriteFile(filepath.Join(rig.ws, "evidence.txt"), []byte("fork-read-evidence"), 0o600))
 			})
 			t.Cleanup(releaseChild)

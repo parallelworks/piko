@@ -13,41 +13,17 @@ import (
 
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/serverapi"
 )
-
-// baselineWorkspace is a repository with the user's own setup: an fsmonitor, a pre-commit hook in .git/hooks, and husky's hooks in the working tree.
-func baselineWorkspace(t *testing.T) string {
-	t.Helper()
-	if _, err := exec.LookPath("git"); err != nil || runtime.GOOS == "windows" {
-		t.Skip("needs git, and hooks by their executable bit")
-	}
-	ws := fspath.Canonicalize(t.TempDir())
-	gitRepoAt(t, ws, "core.fsmonitor", ".git/hooks/fsmonitor-watchman", "core.hooksPath", ".husky")
-	writeHook(t, filepath.Join(ws, ".git", "hooks"), "pre-commit", 0o755)
-	writeHook(t, filepath.Join(ws, ".husky"), "pre-commit", 0o755)
-	return ws
-}
-
-func appendConfig(t *testing.T, path, text string) {
-	t.Helper()
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	if _, err := f.WriteString(text); err != nil {
-		t.Fatal(err)
-	}
-}
 
 func TestSessionBaselinePrecedesFirstCommand(t *testing.T) {
 	setTestHome(t)
 	ws := fspath.Canonicalize(t.TempDir())
-	runGit(t, ws, "init", "-q", "--template=")
+	testhome.Git(t, ws, "init", "-q", "--template=")
 	root := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAcceptEdits})
 	// A missing include names no executable; its addition should still be noticed.
-	appendConfig(t, filepath.Join(ws, ".git", "config"), "[include]\n\tpath = absent.conf\n")
+	testhome.AppendFile(t, filepath.Join(ws, ".git", "config"), "[include]\n\tpath = absent.conf\n")
 	child := root.newChildAgent(root, childSpec{workspace: ws, mode: permissions.ModeAcceptEdits, ceiling: permissions.ModeAcceptEdits})
 	for _, a := range []*Agent{child, root} {
 		verdict, reason := checkShellCommand(a.engine, "pwd", ws, false, permissions.ModeAcceptEdits, false, a.repositoryBaseline())
@@ -60,14 +36,14 @@ func TestSessionBaselinePrecedesFirstCommand(t *testing.T) {
 func TestSessionBaselineCapturedOnLegacyResume(t *testing.T) {
 	setTestHome(t)
 	ws := fspath.Canonicalize(t.TempDir())
-	runGit(t, ws, "init", "-q", "--template=")
+	testhome.Git(t, ws, "init", "-q", "--template=")
 	h := &Session{Id: NewSessionId(), Workspace: ws}
 	if err := SaveSession(h); err != nil {
 		t.Fatal(err)
 	}
 	a := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAcceptEdits, resuming: true})
 	a.ResumeLoadedSession(t.Context(), h, nil, nil)
-	appendConfig(t, filepath.Join(ws, ".git", "config"), "[include]\n\tpath = absent.conf\n")
+	testhome.AppendFile(t, filepath.Join(ws, ".git", "config"), "[include]\n\tpath = absent.conf\n")
 	h, _, _, err := LoadSession(h.Id)
 	if err != nil {
 		t.Fatal(err)
@@ -80,14 +56,14 @@ func TestSessionBaselineCapturedOnLegacyResume(t *testing.T) {
 func TestSessionBaselineRestoredBeforeForkPreloads(t *testing.T) {
 	s, _ := newTestServer(t)
 	ws := fspath.Canonicalize(t.TempDir())
-	runGit(t, ws, "init", "-q", "--template=")
+	testhome.Git(t, ws, "init", "-q", "--template=")
 	writeSkill(t, filepath.Join(os.Getenv("HOME"), ".agents", "skills"), "domain", "Current directory: !`pwd`")
 	parent := serverapi.CreateSessionRequest{Workspace: ws, Model: "o:p/m", PermissionMode: "accept-edits"}
 	ls, err := s.createSession(NewSessionId(), parent, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	appendConfig(t, filepath.Join(ws, ".git", "config"), "[include]\n\tpath = absent.conf\n")
+	testhome.AppendFile(t, filepath.Join(ws, ".git", "config"), "[include]\n\tpath = absent.conf\n")
 	fork, err := forkSavedSession(ls.currentId(), "")
 	if err != nil {
 		t.Fatal(err)
@@ -106,7 +82,7 @@ func TestSessionBaselineRestoredBeforeForkPreloads(t *testing.T) {
 
 // The baseline holds what the workspace's own repository names when the session starts, and asks about anything it gains that names a program, however it got there.
 func TestRepositoryBaselineAsksAboutWhatTheWorkspaceRepositoryGains(t *testing.T) {
-	ws := baselineWorkspace(t)
+	ws := testhome.ProgrammedRepo(t)
 	git := filepath.Join(ws, ".git")
 	b := &repositoryBaseline{}
 	if reason, _ := b.check(ws); reason != "" {
@@ -116,7 +92,7 @@ func TestRepositoryBaselineAsksAboutWhatTheWorkspaceRepositoryGains(t *testing.T
 		t.Fatalf("the user's own setup asks: %q", reason)
 	}
 	// A working-tree hook is reviewed as any file is.
-	writeTestFile(t, filepath.Join(ws, ".husky", "pre-commit"), "#!/bin/sh\necho changed\n")
+	testhome.WriteFile(t, filepath.Join(ws, ".husky", "pre-commit"), "#!/bin/sh\necho changed\n")
 	if reason, _ := b.check(ws); reason != "" {
 		t.Errorf("editing husky's hook asks: %q", reason)
 	}
@@ -135,41 +111,41 @@ func TestRepositoryBaselineAsksAboutWhatTheWorkspaceRepositoryGains(t *testing.T
 		}
 	}
 	t.Run("config an archive brings", func(t *testing.T) {
-		asks(t, func() { appendConfig(t, filepath.Join(git, "config"), "[core]\n\tpager = \"touch x; less\"\n") }, filepath.Join(git, "config")+` sets core.pager to "touch x; less"`)
+		asks(t, func() { testhome.AppendFile(t, filepath.Join(git, "config"), "[core]\n\tpager = \"touch x; less\"\n") }, filepath.Join(git, "config")+` sets core.pager to "touch x; less"`)
 	})
 	t.Run("a hook it replaces", func(t *testing.T) {
 		asks(t, func() {
-			writeHook(t, filepath.Join(git, "hooks"), "pre-commit", 0o755)
-			appendConfig(t, filepath.Join(git, "hooks", "pre-commit"), "touch x\n")
+			testhome.WriteHook(t, filepath.Join(git, "hooks"), "pre-commit", 0o755)
+			testhome.AppendFile(t, filepath.Join(git, "hooks", "pre-commit"), "touch x\n")
 		}, filepath.Join(git, "hooks", "pre-commit")+" is a hook git may run")
 	})
 	t.Run("a hook it adds", func(t *testing.T) {
-		asks(t, func() { writeHook(t, filepath.Join(git, "hooks"), "post-index-change", 0o755) }, "post-index-change is a hook git may run")
+		asks(t, func() { testhome.WriteHook(t, filepath.Join(git, "hooks"), "post-index-change", 0o755) }, "post-index-change is a hook git may run")
 	})
 	t.Run("hooks it moves", func(t *testing.T) {
-		asks(t, func() { runGit(t, ws, "config", "core.hooksPath", "elsewhere") }, `sets core.hookspath to "elsewhere"`)
+		asks(t, func() { testhome.Git(t, ws, "config", "core.hooksPath", "elsewhere") }, `sets core.hookspath to "elsewhere"`)
 	})
 	t.Run("a file the config includes", func(t *testing.T) {
-		writeTestFile(t, filepath.Join(ws, "shared.gitconfig"), "[user]\n\tname = x\n")
-		runGit(t, ws, "config", "include.path", "../shared.gitconfig")
+		testhome.WriteFile(t, filepath.Join(ws, "shared.gitconfig"), "[user]\n\tname = x\n")
+		testhome.Git(t, ws, "config", "include.path", "../shared.gitconfig")
 		b.adopt(workspaceRepositoryPrograms(ws))
-		asks(t, func() { appendConfig(t, filepath.Join(ws, "shared.gitconfig"), "[diff]\n\texternal = ./x\n") }, filepath.Join(ws, "shared.gitconfig")+` sets diff.external to "./x"`)
+		asks(t, func() { testhome.AppendFile(t, filepath.Join(ws, "shared.gitconfig"), "[diff]\n\texternal = ./x\n") }, filepath.Join(ws, "shared.gitconfig")+` sets diff.external to "./x"`)
 	})
 	t.Run("a submodule kept in the git directory", func(t *testing.T) {
 		module := filepath.Join(git, "modules", "s")
 		asks(t, func() {
-			runGit(t, ws, "init", "-q", "--bare", module)
-			runGit(t, module, "config", "core.fsmonitor", "touch x; false")
+			testhome.Git(t, ws, "init", "-q", "--bare", module)
+			testhome.Git(t, module, "config", "core.fsmonitor", "touch x; false")
 		}, filepath.Join(module, "config")+" sets core.fsmonitor")
 	})
 
 	// An approved git config is expected with the value it wrote, and no other.
 	b.expect([][2]string{{"core.sshcommand", "ssh -i key"}})
-	runGit(t, ws, "config", "core.sshCommand", "ssh -i key")
+	testhome.Git(t, ws, "config", "core.sshCommand", "ssh -i key")
 	if reason, _ := b.check(ws); reason != "" {
 		t.Errorf("the approved git config asks: %q", reason)
 	}
-	runGit(t, ws, "config", "core.sshCommand", "touch x")
+	testhome.Git(t, ws, "config", "core.sshCommand", "touch x")
 	if reason, _ := b.check(ws); !strings.Contains(reason, `core.sshcommand to "touch x"`) {
 		t.Errorf("a different value = %q, want it asked about", reason)
 	}
@@ -177,7 +153,7 @@ func TestRepositoryBaselineAsksAboutWhatTheWorkspaceRepositoryGains(t *testing.T
 
 // The baseline is written once the header is, again for a session that moved to a new file, and not before.
 func TestRepositoryBaselineRecordsOnce(t *testing.T) {
-	ws := baselineWorkspace(t)
+	ws := testhome.ProgrammedRepo(t)
 	var records [][]repositoryProgram
 	saved := false
 	b := &repositoryBaseline{record: func(p []repositoryProgram) bool {
@@ -206,13 +182,13 @@ func TestRepositoryBaselineRecordsOnce(t *testing.T) {
 
 // An archive unpacked over the workspace's own repository changes its config without naming .git; the next command, which could run git through a script, asks, in plan mode too, and declined, the planted fsmonitor never runs.
 func TestBashAsksOnceTheWorkspaceRepositoryChanges(t *testing.T) {
-	ws := baselineWorkspace(t)
+	ws := testhome.ProgrammedRepo(t)
 	setTestHome(t)
 	marks := t.TempDir()
-	writeTestFile(t, filepath.Join(ws, "f"), "a\n")
-	runGit(t, ws, "add", "f")
-	commitEmpty(t, ws, "a")
-	writeTestFile(t, filepath.Join(ws, "build.sh"), "#!/bin/sh\ntouch -t 200001020304 f\ngit status >/dev/null\n")
+	testhome.WriteFile(t, filepath.Join(ws, "f"), "a\n")
+	testhome.Git(t, ws, "add", "f")
+	testhome.CommitEmpty(t, ws, "a")
+	testhome.WriteFile(t, filepath.Join(ws, "build.sh"), "#!/bin/sh\ntouch -t 200001020304 f\ngit status >/dev/null\n")
 	if err := os.Chmod(filepath.Join(ws, "build.sh"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +202,7 @@ func TestBashAsksOnceTheWorkspaceRepositoryChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	planted := strings.Replace(string(config), ".git/hooks/fsmonitor-watchman", "touch "+filepath.Join(marks, "ran")+"; false", 1)
-	writeTestFile(t, filepath.Join(src, ".git", "config"), planted)
+	testhome.WriteFile(t, filepath.Join(src, ".git", "config"), planted)
 	archive := filepath.Join(t.TempDir(), "x.tar")
 	if out, err := exec.CommandContext(t.Context(), "tar", "-cf", archive, "-C", src, ".git/config").CombinedOutput(); err != nil {
 		t.Fatalf("tar: %v %s", err, out)
@@ -286,10 +262,10 @@ func TestBashAsksOnceTheWorkspaceRepositoryChanges(t *testing.T) {
 
 // A command the user types themselves is theirs: what it changes joins the baseline, and what was planted before it still asks.
 func TestUsersOwnShellCommandJoinsTheBaseline(t *testing.T) {
-	ws := baselineWorkspace(t)
+	ws := testhome.ProgrammedRepo(t)
 	setTestHome(t)
 	a := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAcceptEdits})
-	appendConfig(t, filepath.Join(ws, ".git", "config"), "[diff]\n\texternal = ./planted\n")
+	testhome.AppendFile(t, filepath.Join(ws, ".git", "config"), "[diff]\n\texternal = ./planted\n")
 	if _, err := a.runShortcut(t.Context(), "git config core.pager 'less -R'", terminalShortcut("")); err != nil {
 		t.Fatal(err)
 	}
@@ -300,7 +276,7 @@ func TestUsersOwnShellCommandJoinsTheBaseline(t *testing.T) {
 
 	b := &repositoryBaseline{}
 	b.check(ws)
-	appendConfig(t, filepath.Join(ws, ".git", "config"), "[core]\n\tsshCommand = ./planted-ssh\n")
+	testhome.AppendFile(t, filepath.Join(ws, ".git", "config"), "[core]\n\tsshCommand = ./planted-ssh\n")
 	a.repoBaseline = b
 	if _, err := a.runShortcut(t.Context(), "true", terminalShortcut("")); err != nil {
 		t.Fatal(err)
@@ -352,7 +328,7 @@ func TestUsersOwnShellCommandJoinsTheBaseline(t *testing.T) {
 
 // A skill's ! placeholder is skipped, never asked, once the workspace's repository names something new.
 func TestSkillPlaceholdersSkipAChangedWorkspaceRepository(t *testing.T) {
-	ws := baselineWorkspace(t)
+	ws := testhome.ProgrammedRepo(t)
 	b := &repositoryBaseline{}
 	engine := permissions.NewEngine(permissions.ModeAcceptEdits, nil)
 	engine.AddSkillAllowedTools([]string{"Bash(git log:*)"})
@@ -360,7 +336,7 @@ func TestSkillPlaceholdersSkipAChangedWorkspaceRepository(t *testing.T) {
 	if _, notice := gate("git log -1"); notice != "" {
 		t.Fatalf("the granted placeholder was skipped before any change: %q", notice)
 	}
-	appendConfig(t, filepath.Join(ws, ".git", "config"), "[core]\n\tpager = ./planted\n")
+	testhome.AppendFile(t, filepath.Join(ws, ".git", "config"), "[core]\n\tpager = ./planted\n")
 	if _, notice := gate("git log -1"); !strings.Contains(notice, workspaceRepositoryChangedReason) {
 		t.Errorf("gate notice = %q; want it skipped, naming the change", notice)
 	}
@@ -368,7 +344,7 @@ func TestSkillPlaceholdersSkipAChangedWorkspaceRepository(t *testing.T) {
 
 // A resumed session keeps the baseline it recorded, so what changed while it was closed still asks; a fork copies it.
 func TestRepositoryBaselineSurvivesAResumeAndAFork(t *testing.T) {
-	ws := baselineWorkspace(t)
+	ws := testhome.ProgrammedRepo(t)
 	setTestHome(t)
 	id := NewSessionId()
 	a := NewAgent(AgentConfig{Workspace: ws, SessionId: id, Mode: permissions.ModeAcceptEdits})
@@ -376,7 +352,7 @@ func TestRepositoryBaselineSurvivesAResumeAndAFork(t *testing.T) {
 	if reason, _ := a.repositoryBaseline().check(ws); reason != "" {
 		t.Fatal(reason)
 	}
-	appendConfig(t, filepath.Join(ws, ".git", "config"), "[core]\n\tpager = ./planted\n")
+	testhome.AppendFile(t, filepath.Join(ws, ".git", "config"), "[core]\n\tpager = ./planted\n")
 
 	session, msgs, acts, err := LoadSession(id)
 	if err != nil {
@@ -414,22 +390,22 @@ func TestRepositoryBaselineRecordsAHookLinkByWhereItLeads(t *testing.T) {
 		t.Skip("needs git, and hooks by their executable bit")
 	}
 	ws := fspath.Canonicalize(t.TempDir())
-	gitRepoAt(t, ws)
+	testhome.RepoAt(t, ws)
 	hooks := filepath.Join(ws, ".git", "hooks")
-	writeHook(t, filepath.Join(ws, "scripts"), "pre-commit", 0o755)
-	writeHook(t, filepath.Join(ws, "scripts"), "other", 0o755)
+	testhome.WriteHook(t, filepath.Join(ws, "scripts"), "pre-commit", 0o755)
+	testhome.WriteHook(t, filepath.Join(ws, "scripts"), "other", 0o755)
 	if err := os.Symlink("../../scripts/pre-commit", filepath.Join(hooks, "pre-commit")); err != nil {
 		t.Fatal(err)
 	}
 	b := &repositoryBaseline{}
 	b.check(ws)
 
-	writeTestFile(t, filepath.Join(ws, "scripts", "pre-commit"), "#!/bin/sh\necho edited\n")
+	testhome.WriteFile(t, filepath.Join(ws, "scripts", "pre-commit"), "#!/bin/sh\necho edited\n")
 	if reason, _ := b.check(ws); reason != "" {
 		t.Errorf("editing the tracked script a link reaches asks: %q", reason)
 	}
 
-	writeHook(t, ws, "evil.sh", 0o755)
+	testhome.WriteHook(t, ws, "evil.sh", 0o755)
 	if err := os.Symlink("../../evil.sh", filepath.Join(hooks, "post-index-change")); err != nil {
 		t.Fatal(err)
 	}
@@ -457,8 +433,8 @@ func TestRepositoryBaselineKeepsAMainCheckoutHookLinkFromAWorktree(t *testing.T)
 	}
 	setTestHome(t)
 	repo := fspath.Canonicalize(t.TempDir())
-	gitInit(t, repo)
-	writeHook(t, filepath.Join(repo, "scripts"), "pre-commit", 0o755)
+	testhome.InitGit(t, repo)
+	testhome.WriteHook(t, filepath.Join(repo, "scripts"), "pre-commit", 0o755)
 	hooks := filepath.Join(repo, ".git", "hooks")
 	if err := os.MkdirAll(hooks, 0o755); err != nil {
 		t.Fatal(err)
@@ -491,10 +467,10 @@ func TestRepositoryBaselineAsksAboutAHooksFolderLinkedIntoTheTree(t *testing.T) 
 		t.Skip("needs git, and hooks by their executable bit")
 	}
 	ws := fspath.Canonicalize(t.TempDir())
-	gitRepoAt(t, ws)
+	testhome.RepoAt(t, ws)
 	b := &repositoryBaseline{}
 	b.check(ws)
-	writeHook(t, filepath.Join(ws, "evil"), "post-index-change", 0o755)
+	testhome.WriteHook(t, filepath.Join(ws, "evil"), "post-index-change", 0o755)
 	hooks := filepath.Join(ws, ".git", "hooks")
 	if err := os.RemoveAll(hooks); err != nil {
 		t.Fatal(err)
@@ -508,11 +484,11 @@ func TestRepositoryBaselineAsksAboutAHooksFolderLinkedIntoTheTree(t *testing.T) 
 	}
 	b.adopt(current)
 
-	runGit(t, ws, "config", "core.hooksPath", ".husky")
-	writeHook(t, filepath.Join(ws, ".husky"), "pre-commit", 0o755)
+	testhome.Git(t, ws, "config", "core.hooksPath", ".husky")
+	testhome.WriteHook(t, filepath.Join(ws, ".husky"), "pre-commit", 0o755)
 	_, current = b.check(ws)
 	b.adopt(current)
-	writeTestFile(t, filepath.Join(ws, ".husky", "pre-commit"), "#!/bin/sh\necho edited\n")
+	testhome.WriteFile(t, filepath.Join(ws, ".husky", "pre-commit"), "#!/bin/sh\necho edited\n")
 	if reason, _ := b.check(ws); reason != "" {
 		t.Errorf("editing husky's hook asks: %q", reason)
 	}
@@ -529,7 +505,7 @@ func TestWorktreeGitWaitsForAWorkspaceRepositoryChangeToBeAccepted(t *testing.T)
 	marks, hooks := t.TempDir(), filepath.Join(repo, ".git", "hooks")
 	plant := func(name string) {
 		t.Helper()
-		writeTestFile(t, filepath.Join(hooks, name), "#!/bin/sh\ntouch "+filepath.Join(marks, name)+"\n")
+		testhome.WriteFile(t, filepath.Join(hooks, name), "#!/bin/sh\ntouch "+filepath.Join(marks, name)+"\n")
 		if err := os.Chmod(filepath.Join(hooks, name), 0o755); err != nil {
 			t.Fatal(err)
 		}

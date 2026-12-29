@@ -12,6 +12,7 @@ import (
 	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/shellscan"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/settings"
 )
 
@@ -28,7 +29,7 @@ func TestWindowsBashPathsNameUserSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	const original = `{"remoteControl":{"maxPermissionMode":"auto"}}`
-	writeTestFile(t, codeFile, original)
+	testhome.WriteFile(t, codeFile, original)
 	file := bashPath(codeFile)
 	dir, config := bashPath(filepath.Dir(codeFile)), bashPath(filepath.Join(home, ".config"))
 	onDrive := strings.TrimPrefix(file, "/")
@@ -85,7 +86,7 @@ func TestWindowsBashPathsNameUserSettings(t *testing.T) {
 		}
 		if got, _ := os.ReadFile(codeFile); string(got) != original {
 			t.Errorf("%s: changed the settings to %q", command, got)
-			writeTestFile(t, codeFile, original)
+			testhome.WriteFile(t, codeFile, original)
 		}
 	}
 	engine := permissions.NewEngine(permissions.ModeBypass, nil)
@@ -112,7 +113,7 @@ func TestWindowsBashPathsMeetTheOtherGuards(t *testing.T) {
 	home := setTestHome(t)
 	ws := t.TempDir()
 	key := filepath.Join(home, ".ssh", "id_test")
-	writeTestFile(t, key, "secret")
+	testhome.WriteFile(t, key, "secret")
 	engine := permissions.NewEngine(permissions.ModeBypass, nil)
 	engine.SetRules([]permissions.Rule{denyRule("ReadFile(~/.ssh/**)")})
 	for _, command := range []string{

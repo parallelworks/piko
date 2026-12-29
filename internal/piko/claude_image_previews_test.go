@@ -15,6 +15,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/parallelworks/piko/internal/claudecode"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -122,7 +123,7 @@ func TestWorkflowToolImagePreviewsAndHistorySurviveRestart(t *testing.T) {
 						require.NoError(t, os.WriteFile(filepath.Join(rig.ws, "diagram.png"), expected[0].Data, 0o600))
 						return
 					}
-					writeJSON(t, filepath.Join(rig.home, ".config", "pw", "code.json"), map[string]any{"mcpServers": map[string]any{
+					testhome.WriteJSON(t, filepath.Join(rig.home, ".config", "pw", "code.json"), map[string]any{"mcpServers": map[string]any{
 						"pictures": map[string]any{"type": "http", "url": external.url, "headers": map[string]string{"X-Preview-Auth": "fixture-auth"}},
 					}})
 				})
@@ -208,7 +209,7 @@ func TestWorkflowToolImagesSurviveAccountAndBackendHandoff(t *testing.T) {
 				}
 				_, err := claudecode.CreateAccountConfig(t.Context(), "work")
 				require.NoError(t, err)
-				writeJSON(t, filepath.Join(rig.home, ".config", "pw", "code.json"), map[string]any{"mcpServers": map[string]any{
+				testhome.WriteJSON(t, filepath.Join(rig.home, ".config", "pw", "code.json"), map[string]any{"mcpServers": map[string]any{
 					"pictures": map[string]any{"type": "http", "url": external.url, "headers": map[string]string{"X-Preview-Auth": "fixture-auth"}},
 				}})
 			})
