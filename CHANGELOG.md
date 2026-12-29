@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.18.1](https://github.com/parallelworks/piko/compare/v0.18.0...v0.18.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* a -p run killed while its prompt is queued leaves its commands running ([#207](https://github.com/parallelworks/piko/issues/207)) ([922e3f6](https://github.com/parallelworks/piko/commit/922e3f6c56b82516f96a63321e2f8120d45813f3))
+* a subagent fails with "stopped making progress" while the one it delegated to is still working ([#224](https://github.com/parallelworks/piko/issues/224)) ([afbaf82](https://github.com/parallelworks/piko/commit/afbaf82a12315e3b2d9d988d05ce25cf964d4f63))
+* a subagent Send now moves to the background still shows as a running task ([#212](https://github.com/parallelworks/piko/issues/212)) ([c8a3eda](https://github.com/parallelworks/piko/commit/c8a3eda079c2f1dfac6a26edd6b0bff23bede84b))
+* a subagent shows twice after Send now moves it to the background ([#206](https://github.com/parallelworks/piko/issues/206)) ([bc7a854](https://github.com/parallelworks/piko/commit/bc7a8541f2aac220fdee5b1d3ea6ba87377a465f))
+* subagents fail with "stopped making progress" when you take a while to approve their calls ([#223](https://github.com/parallelworks/piko/issues/223)) ([f41a9e5](https://github.com/parallelworks/piko/commit/f41a9e55a36ac26de45cfddcbfa5e17bcab7bd59))
+
 ## [0.18.0](https://github.com/parallelworks/piko/compare/v0.17.0...v0.18.0) (2026-12-24)
 
 
