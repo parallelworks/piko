@@ -100,7 +100,7 @@ func (a *Agent) runAntigravityTurn(ctx context.Context, prompt string, pastes []
 	var userMessage *parallelworks.ChatMessage
 	if !prepared.continuation {
 		if a.depth == 0 {
-			a.checkpoints.startTurn(emit, prepared.rewindLabel(), prepared.rewindExpanded(), a.MessageCount(), messageId(prepared.message), a.skillRuntime.ActiveRecords(), a.retained.nextOrder())
+			a.checkpoints.startTurn(emit, prepared.rewindLabel(), prepared.rewindExpanded(), a.MessageCount(), messageId(prepared.message), a.skillRuntime.ActiveRecords(), a.retained.nextOrder(), prepared.typedRefs...)
 		}
 		userMessage = &prepared.message
 		a.namePlanFile(ctx, displayText(prompt, pastes))

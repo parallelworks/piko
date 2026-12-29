@@ -43,7 +43,9 @@ type sessionCheckpoint struct {
 	ID     string `json:"id"`
 	Prompt string `json:"prompt"`
 	// Expanded is what the turn sent when Prompt is the slash command that produced it. It equals Prompt when a prompt hook or a schedule wrote that.
-	Expanded     string    `json:"expanded,omitempty"`
+	Expanded string `json:"expanded,omitempty"`
+	// TypedRefs are the files Expanded names that the message named outside its pastes, typed or in a custom command's own text, once a prompt hook changed it and nothing in the text tells them from the pastes'. Nil is any other turn, or one that didn't record them.
+	TypedRefs    []string  `json:"typedRefs,omitzero"`
 	CreatedAt    time.Time `json:"createdAt"`
 	MessageCount int       `json:"messageCount"`
 	// MessageID is the turn's user message, which a rewind finds wherever compaction or repair left it.
@@ -215,8 +217,8 @@ func pruneCheckpointBlobs(dir string, checkpoints []sessionCheckpoint) error {
 }
 
 // startTurn begins a checkpoint, and the first time one cannot be made tells the user that /rewind will not restore files.
-func (s *checkpointStore) startTurn(emit turnEmitter, prompt, expanded string, messageCount int, messageID string, activations []SessionSkillActivation, retainedOrder int) {
-	err := s.begin(prompt, expanded, messageCount, messageID, activations, retainedOrder)
+func (s *checkpointStore) startTurn(emit turnEmitter, prompt, expanded string, messageCount int, messageID string, activations []SessionSkillActivation, retainedOrder int, typedRefs ...string) {
+	err := s.begin(prompt, expanded, messageCount, messageID, activations, retainedOrder, typedRefs...)
 	if err == nil {
 		return
 	}
@@ -229,7 +231,7 @@ func (s *checkpointStore) startTurn(emit turnEmitter, prompt, expanded string, m
 	}
 }
 
-func (s *checkpointStore) begin(prompt, expanded string, messageCount int, messageID string, activations []SessionSkillActivation, retainedOrder int) error {
+func (s *checkpointStore) begin(prompt, expanded string, messageCount int, messageID string, activations []SessionSkillActivation, retainedOrder int, typedRefs ...string) error {
 	if s == nil {
 		return nil
 	}
@@ -244,7 +246,7 @@ func (s *checkpointStore) begin(prompt, expanded string, messageCount int, messa
 	}
 	id := strconv.FormatInt(time.Now().UnixNano(), 10)
 	checkpoints = append(checkpoints, sessionCheckpoint{
-		ID: id, Prompt: prompt, Expanded: expanded, CreatedAt: time.Now(), MessageCount: messageCount, MessageID: messageID, RetainedOrder: &retainedOrder,
+		ID: id, Prompt: prompt, Expanded: expanded, TypedRefs: typedRefs, CreatedAt: time.Now(), MessageCount: messageCount, MessageID: messageID, RetainedOrder: &retainedOrder,
 		Activations: append([]SessionSkillActivation(nil), activations...), Files: map[string]checkpointFile{},
 	})
 	if over := len(checkpoints) - maxCheckpoints; over > 0 {

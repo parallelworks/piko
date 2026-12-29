@@ -39,6 +39,9 @@ type ImageAttachment struct {
 
 var promptTokenRe = regexp.MustCompile(`'[^'\n]+'|"[^"\n]+"|[^\s'"]+`)
 
+// PromptTokens is text as the input splits it to find images dropped into it.
+func PromptTokens(text string) []string { return promptTokenRe.FindAllString(text, -1) }
+
 type clipboardImageMsg struct {
 	data []byte
 	mime string

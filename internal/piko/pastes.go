@@ -845,13 +845,56 @@ func (a *Agent) savedPaste(v serverapi.PasteView) (serverapi.PasteView, bool) {
 // asMessage opens a prompt handed back as text that a window would otherwise take for a command. Windows trim the text, so a space would not do.
 const asMessage = "Message: "
 
-// pastedPrompt is text as a paste, for a prompt nobody typed that a window would take for a command; empty when it can't be saved.
-func (a *Agent) pastedPrompt(text string) (typed string, pastes []serverapi.PasteView) {
+// pastedPrompt is text as a paste, for a prompt nobody typed that a window would take for a command or that names files nobody typed. A label attaches none, so the files in refs follow it. It is empty when the text can't be saved.
+func (a *Agent) pastedPrompt(text string, refs []string) (typed string, pastes []serverapi.PasteView) {
 	saved, err := a.savePasteOnce(text)
 	if err != nil {
 		return "", nil
 	}
-	return saved.Placeholder, []serverapi.PasteView{{Placeholder: saved.Placeholder, Id: saved.Id, Lines: saved.Lines, Bytes: saved.Bytes}}
+	typed = strings.TrimSpace(saved.Placeholder + " " + refText(refs))
+	return typed, []serverapi.PasteView{{Placeholder: saved.Placeholder, Id: saved.Id, Lines: saved.Lines, Bytes: saved.Bytes}}
+}
+
+// attachesMore reports whether sending text would attach a file besides those typed names, which a terminal does itself for an image its input holds.
+func (a *Agent) attachesMore(text string, typed []string) bool {
+	input := terminalInput(text)
+	// The web keeps what a terminal's input drops, and a form feed there sets a name apart.
+	refs := append(fileRefs(text), fileRefs(input)...)
+	for _, token := range tui.PromptTokens(input) {
+		refs = append(refs, droppedImagePaths(token)...)
+	}
+	seen := map[string]bool{}
+	for _, ref := range typed {
+		seen[ref] = true
+	}
+	return slices.ContainsFunc(refs, func(ref string) bool {
+		if seen[ref] {
+			return false
+		}
+		seen[ref] = true
+		named := refText([]string{ref})
+		expanded, images := a.resolveFileRefs(named)
+		return expanded != named || len(images) > 0
+	})
+}
+
+// refText is refs as text that fileRefs reads them back from. Only an image's path holds a space; it goes in quotes, first, or a quote in another name could pair with them.
+func refText(refs []string) string {
+	seen := map[string]bool{"": true}
+	var quoted, plain []string
+	for _, ref := range refs {
+		switch {
+		case seen[ref]:
+		case !strings.ContainsFunc(ref, unicode.IsSpace):
+			plain = append(plain, "@"+ref)
+		case strings.Contains(ref, `"`):
+			quoted = append(quoted, "'"+ref+"'")
+		default:
+			quoted = append(quoted, `"`+ref+`"`)
+		}
+		seen[ref] = true
+	}
+	return strings.Join(append(quoted, plain...), " ")
 }
 
 // savePasteOnce is SaveTextAttachment, naming the paste that already holds text when the session has one: a message can be rewound any number of times.
