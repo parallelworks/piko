@@ -61,6 +61,7 @@ func TestOutputRunsNoProgramARepositoryNames(t *testing.T) {
 			testhome.Git(t, dir, "config", "log.showSignature", "true")
 		}},
 		{name: "a folder shaped like a bare repository", read: []string{"status", "--porcelain"}, refused: true, plant: func(t *testing.T, dir, mark string) {
+			testhome.RequireGitSafeBare(t)
 			testhome.WriteFile(t, filepath.Join(dir, "HEAD"), "ref: refs/heads/main\n")
 			testhome.WriteFile(t, filepath.Join(dir, "objects", ".keep"), "")
 			testhome.WriteFile(t, filepath.Join(dir, "refs", "heads", ".keep"), "")

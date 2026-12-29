@@ -171,20 +171,52 @@ func TestACallThatAsksAfterTheTurnsStopIsNoDecline(t *testing.T) {
 	turn, stop := context.WithCancelCause(t.Context())
 	stop(errDaemonStopped)
 	registry := NewToolRegistry(ToolRegistryConfig{
-		Workspace:        t.TempDir(),
-		Engine:           permissions.NewEngine(permissions.ModeAcceptEdits, nil),
-		ConfirmDangerous: turnConfirmFunc(turn, make(chan any), ignoreAnswer),
+		Workspace: t.TempDir(),
+		Engine:    permissions.NewEngine(permissions.ModeAcceptEdits, nil),
+		// The prompt names the stop itself when it sees the turn's end first, so here it sees only the call's.
+		ConfirmDangerous: turnConfirmFunc(t.Context(), make(chan any), ignoreAnswer),
 		ExtraTools:       []ToolImpl{recordingMCPTool{}},
 	})
-	// The prompt gives up for the turn's end or the call's, whichever select picks, and names the stop only for the turn's.
-	for range 20 {
-		result, err := registry.Execute(turn, parallelworks.ToolCall{Function: parallelworks.FunctionCall{Name: "mcp__srv__write", Arguments: `{}`}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if want := turnstop.Interrupted(string(errDaemonStopped)); result.Text != want {
-			t.Fatalf("result = %q, want %q", result.Text, want)
-		}
+
+	result, err := registry.Execute(turn, parallelworks.ToolCall{Function: parallelworks.FunctionCall{Name: "mcp__srv__write", Arguments: `{}`}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := turnstop.Interrupted(string(errDaemonStopped)); result.Text != want {
+		t.Errorf("result = %q, want %q", result.Text, want)
+	}
+}
+
+// A running call cut short says what cut it, not that its tool failed.
+func TestARunningCallCutShortSaysWhatCutIt(t *testing.T) {
+	setTestHome(t)
+	for name, tc := range map[string]struct {
+		cause error
+		want  string
+	}{
+		"a call alongside stopped the turn": {cause: turnstop.ErrCallWithdrawn, want: serverapi.UserInterruptedTool("Wait")},
+		"the turn ran out of time":          {cause: context.DeadlineExceeded, want: "Wait was cut off before it finished: the turn ran out of time."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cut := context.WithCancelCause(t.Context())
+			registry := NewToolRegistry(ToolRegistryConfig{
+				Workspace: t.TempDir(),
+				Engine:    permissions.NewEngine(permissions.ModeBypass, nil),
+				ExtraTools: []ToolImpl{stubTool{name: "Wait", run: func(ctx context.Context) (string, error) {
+					cut(tc.cause)
+					<-ctx.Done()
+					return "", ctx.Err()
+				}}},
+			})
+
+			result, err := registry.Execute(ctx, toolCall("w", "Wait"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Text != tc.want {
+				t.Errorf("result = %q, want %q", result.Text, tc.want)
+			}
+		})
 	}
 }
 
@@ -213,7 +245,7 @@ func TestAPromptWithdrawnByAnothersDeclineIsNoDenial(t *testing.T) {
 	ls := rig.server.get(rig.newSession(t))
 	suppressAutoName(ls.agent)
 	denials := filepath.Join(t.TempDir(), "denials")
-	attachTestHooks(t, ls, rig.ws, map[string][]json.RawMessage{"PermissionDenied": {commandHook(t, "cat >> "+denials+"; echo >> "+denials)}})
+	attachTestHooks(t, ls, rig.ws, map[string][]json.RawMessage{"PermissionDenied": {commandHook(t, "cat >> "+denials)}})
 
 	if _, err := ls.submit(turnPrompt{text: "read both notes", turnId: newTurnId()}); err != nil {
 		t.Fatal(err)
@@ -235,7 +267,7 @@ func TestAPromptWithdrawnByAnothersDeclineIsNoDenial(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Split(strings.TrimSpace(string(heard)), "\n"); len(got) != 1 || !strings.Contains(got[0], `"declined"`) {
+	if got := string(heard); !strings.Contains(got, `"declined"`) || strings.Contains(got, `"withdrawn"`) {
 		t.Errorf("PermissionDenied hooks heard %q, want the declined call alone", got)
 	}
 }

@@ -1943,7 +1943,7 @@ func TestStopHandsBackThePromptTheWindowShowedNoReplyTo(t *testing.T) {
 	}
 }
 
-// A daemon exiting under a turn that waits on a person says it stopped the turn; the user didn't.
+// A daemon exiting under a turn says it stopped the turn; the user didn't.
 func TestDaemonShutdownRecordsThatItStoppedTheTurn(t *testing.T) {
 	for name, tc := range map[string]struct {
 		call string
@@ -1982,7 +1982,14 @@ func TestDaemonShutdownRecordsThatItStoppedTheTurn(t *testing.T) {
 				if _, err := ls.answerApproval(ls.pendingApprovals()[0].Id, serverapi.ApprovalAnswer{Allowed: true}); err != nil {
 					t.Fatal(err)
 				}
-				<-tc.started
+				testwait.Within(t, 10*time.Second, "the call to run", func() bool {
+					select {
+					case <-tc.started:
+						return true
+					default:
+						return false
+					}
+				})
 			}
 			rig.server.shutdownAll(reasonOther)
 

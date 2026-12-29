@@ -6,33 +6,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
-	"runtime"
-	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/testhome"
 )
-
-// requireGitSafeBare skips unless git reads safe.bareRepository, which came in 2.38.
-func requireGitSafeBare(t *testing.T) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("needs bash")
-	}
-	out, err := exec.CommandContext(t.Context(), "git", "--version").Output()
-	if err != nil {
-		t.Skip("needs git")
-	}
-	m := regexp.MustCompile(`(\d+)\.(\d+)`).FindStringSubmatch(string(out))
-	major, _ := strconv.Atoi(m[1])
-	minor, _ := strconv.Atoi(m[2])
-	if major < 2 || major == 2 && minor < 38 {
-		t.Skipf("git %s.%s predates safe.bareRepository", m[1], m[2])
-	}
-}
 
 // plantFsmonitor makes ws/bare a folder shaped like a bare repository whose config gives it a work tree and an fsmonitor that leaves ws/ran behind.
 func plantFsmonitor(t *testing.T, ws string) (marker string) {
@@ -55,7 +35,7 @@ func plantFsmonitor(t *testing.T, ws string) (marker string) {
 
 // Even in bypass mode, which runs it unasked, the agent's git refuses a bare repository it would find on its own, in each way the Bash tool runs a command and in a skill's placeholder.
 func TestAgentShellsRefuseAPlantedBareRepository(t *testing.T) {
-	requireGitSafeBare(t)
+	testhome.RequireGitSafeBare(t)
 	setTestHome(t)
 	t.Setenv("GIT_CONFIG_COUNT", "")
 	for name, tool := range map[string]func(ws string) *BashTool{
@@ -125,7 +105,7 @@ func TestAgentShellsRefuseAPlantedBareRepository(t *testing.T) {
 
 // git config the user's environment sets still applies, and the user's own ! command runs as their shell does, without the setting.
 func TestAgentShellsKeepTheUsersGitConfig(t *testing.T) {
-	requireGitSafeBare(t)
+	testhome.RequireGitSafeBare(t)
 	setTestHome(t)
 	ws := fspath.Canonicalize(t.TempDir())
 	if out, err := exec.CommandContext(t.Context(), "git", "init", "-q", ws).CombinedOutput(); err != nil {

@@ -174,7 +174,7 @@ func requireStoppedScheduleKept(t *testing.T, stopTurn func(ls *liveSession), ma
 	requireKept(t, messagesToHistory(mergeDisplayHistory(messages, session.displayHistory, 0), nil))
 	assert.False(t, slices.ContainsFunc(ls.agent.Messages(), func(m parallelworks.ChatMessage) bool {
 		text := chatcontent.Text(m.Content)
-		return strings.Contains(text, "check the open PRs") || strings.Contains(text, marker)
+		return strings.Contains(text, "check the open PRs") || strings.Contains(text, "[Request interrupted")
 	}), "the model never read the prompt, so its conversation holds neither it nor the stop")
 }
 

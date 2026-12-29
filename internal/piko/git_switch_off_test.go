@@ -91,7 +91,7 @@ func requireSwitchOffGit(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("needs sh")
 	}
-	requireGitSafeBare(t)
+	testhome.RequireGitSafeBare(t)
 	out, _ := exec.CommandContext(t.Context(), "git", "help", "--config").Output()
 	if !strings.Contains(string(out), "hook.<friendly-name>.command") {
 		t.Skip("needs git with hooks set in config")
