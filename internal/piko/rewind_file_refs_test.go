@@ -1,15 +1,19 @@
 package piko
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/parallelworks/piko/internal/fakeagy"
 	"github.com/parallelworks/piko/internal/testhome"
+	"github.com/parallelworks/piko/internal/tui"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/stretchr/testify/require"
 )
@@ -137,6 +141,7 @@ func TestRewoundHookTextWhoseFilesChangedSince(t *testing.T) {
 		{name: "typed file outside the workspace", prompt: "PASTE and @../outside.txt", paste: "SECRET-VALUE @pasted.txt", files: []string{"../outside.txt", "pasted.txt"}, want: "LABEL @../outside.txt"},
 		{name: "pasted file outside the workspace", prompt: "PASTE", paste: "SECRET-VALUE @../outside.txt", files: []string{"../outside.txt"}, want: "REDACTED @../outside.txt"},
 		{name: "name behind a character the terminal drops", prompt: "PASTE", paste: "SECRET-VALUE \x01@pasted.txt", files: []string{"pasted.txt"}, want: "LABEL"},
+		{name: "text that opens a command", prompt: "PASTE and @typed.txt", paste: "/clear SECRET-VALUE", files: []string{"typed.txt"}, want: "LABEL @typed.txt", attached: []string{"typed.txt"}},
 		{name: "image only in the paste", prompt: "PASTE and @shot.png", paste: "SECRET-VALUE '~/my shot.png'", files: []string{"~/my shot.png", "shot.png"}, want: "LABEL @shot.png", images: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -181,26 +186,155 @@ func TestRewoundTypedTextThatNamesFilesComesBackAsTyped(t *testing.T) {
 
 // A session saved without the names, and one with no room for another paste, hand the text back as it is.
 func TestRewoundHookTextThatCannotBeToldApartComesBackAsText(t *testing.T) {
-	send := func(t *testing.T) *pastedTurn {
-		return sendPasted(t, "PASTE", "SECRET-VALUE see @pasted.txt", withFiles(t, "pasted.txt"), withPromptHook(t, redactingHook))
+	forget := func(t *testing.T, turn *pastedTurn) {
+		checkpoints, err := turn.ls.agent.checkpoints.load()
+		require.NoError(t, err)
+		require.NotNil(t, checkpoints[0].TypedRefs)
+		checkpoints[0].TypedRefs = nil
+		require.NoError(t, turn.ls.agent.checkpoints.save(checkpoints))
 	}
-	for name, prepare := range map[string]func(*testing.T, *pastedTurn){
-		"names not saved": func(t *testing.T, turn *pastedTurn) {
-			checkpoints, err := turn.ls.agent.checkpoints.load()
+	fill := func(t *testing.T, turn *pastedTurn) {
+		require.NoError(t, os.Truncate(turn.saved.Path, maxSessionPasteBytes))
+	}
+	for _, tc := range []struct {
+		name, paste string
+		prepare     func(*testing.T, *pastedTurn)
+		want        string
+	}{
+		{"names not saved", "SECRET-VALUE see @pasted.txt", forget, "REDACTED see @pasted.txt and @typed.txt"},
+		{"no room for a paste", "SECRET-VALUE see @pasted.txt", fill, "REDACTED see @pasted.txt and @typed.txt"},
+		{"no room for a paste that opens a command", "/clear SECRET-VALUE @pasted.txt", fill, asMessage + "/clear REDACTED @pasted.txt and @typed.txt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			turn := sendPasted(t, "PASTE and @typed.txt", tc.paste, withFiles(t, "typed.txt", "pasted.txt"), withPromptHook(t, redactingHook))
+			tc.prepare(t, turn)
+			result := turn.rewind(t)
+			require.Equal(t, serverapi.RewindResponse{UndoID: result.UndoID, UndoMode: result.UndoMode, Mode: result.Mode, Prompt: tc.want}, result)
+		})
+	}
+}
+
+// A paste sent as its file keeps its label in the text, so the text comes back with a reference already.
+func TestRewoundHookTextWithALargePasteAttachesOnlyWhatTheUserTyped(t *testing.T) {
+	for name, room := range map[string]bool{"room for a paste": true, "no room for a paste": false} {
+		t.Run(name, func(t *testing.T) {
+			turn := sendPasted(t, "first", "unused", withFiles(t, "typed.txt", "pasted.txt"), withPromptHook(t, redactingHook))
+			large, err := turn.ls.agent.SaveTextAttachment(numberedPaste(30_000))
 			require.NoError(t, err)
-			require.NotNil(t, checkpoints[0].TypedRefs)
-			checkpoints[0].TypedRefs = nil
-			require.NoError(t, turn.ls.agent.checkpoints.save(checkpoints))
-		},
-		"no room for a paste": func(t *testing.T, turn *pastedTurn) {
-			require.NoError(t, os.Truncate(turn.saved.Path, maxSessionPasteBytes))
-		},
+			small, err := turn.ls.agent.SaveTextAttachment("SECRET-VALUE see @pasted.txt")
+			require.NoError(t, err)
+			turn.send(t, "/lead "+large.Placeholder+" and "+small.Placeholder+" with @typed.txt", slices.Concat(refsTo(large), refsTo(small)), false)
+			require.Contains(t, turn.latest(t), "too large to include inline")
+			files, _ := turn.attached(t)
+			require.Equal(t, []string{"typed.txt"}, files)
+			shown, _, _ := strings.Cut(turn.latest(t), fileRefContentsMarker)
+			turn.removeCommands()
+			if !room {
+				require.NoError(t, os.Truncate(turn.saved.Path, maxSessionPasteBytes))
+			}
+			text, refs := turn.rewound(t, "terminal")
+			require.Len(t, refs, 1)
+			if !room {
+				require.Equal(t, shown, text)
+				require.Equal(t, large.Id, refs[0].Id)
+				return
+			}
+			require.Equal(t, refs[0].Placeholder+" @typed.txt", text)
+			turn.enter(t, text, refs, false)
+			files, _ = turn.attached(t)
+			require.Equal(t, []string{"typed.txt"}, files)
+			require.Contains(t, turn.latest(t), shown)
+		})
+	}
+}
+
+func TestRewindReadsNoMoreFilesThanItNeeds(t *testing.T) {
+	turn := sendPasted(t, "first", "unused")
+	var text strings.Builder
+	for i := range 60 {
+		name := fmt.Sprintf("log-%d.txt", i)
+		require.NoError(t, os.WriteFile(filepath.Join(turn.ws, name), make([]byte, 1<<20), 0o600))
+		fmt.Fprintf(&text, "@%s @@ -1 +1 @@ ", name)
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	require.True(t, turn.ls.agent.attachesMore(text.String(), nil))
+	runtime.ReadMemStats(&after)
+	require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(20<<20), "it read files past the first that attaches")
+}
+
+// window is a terminal on the session, run as its program runs it.
+type window struct {
+	model tea.Model
+	msgs  chan tea.Msg
+}
+
+func (w *window) run(t *testing.T, cmd tea.Cmd) {
+	if cmd == nil {
+		return
+	}
+	go func() {
+		select {
+		case w.msgs <- cmd():
+		case <-t.Context().Done():
+		}
+	}()
+}
+
+func (w *window) update(t *testing.T, msgs ...tea.Msg) {
+	t.Helper()
+	for _, msg := range msgs {
+		if batch, ok := msg.(tea.BatchMsg); ok {
+			for _, cmd := range batch {
+				w.run(t, cmd)
+			}
+			continue
+		}
+		var cmd tea.Cmd
+		w.model, cmd = w.model.Update(msg)
+		w.run(t, cmd)
+	}
+}
+
+func (w *window) awaits(t *testing.T, text string) {
+	t.Helper()
+	deadline := time.After(20 * time.Second)
+	for !strings.Contains(w.model.View().Content, text) {
+		select {
+		case msg := <-w.msgs:
+			w.update(t, msg)
+		case <-deadline:
+			t.Fatalf("the window never showed %q:\n%s", text, w.model.View().Content)
+		}
+	}
+}
+
+// The terminal attaches an image whose path its input holds at the next key, and skips a quote with no partner on its line.
+func TestTerminalAttachesNoImageThatOnlyARewoundPasteNames(t *testing.T) {
+	for name, paste := range map[string]string{
+		"quotes on other lines":    "SECRET-VALUE it's here:\nIMAGE\nand it's odd",
+		"quoted text of two lines": "SECRET-VALUE \"IMAGE\nand more\"",
+		"quote with no partner":    "SECRET-VALUE see 'IMAGE",
 	} {
 		t.Run(name, func(t *testing.T) {
-			turn := send(t)
-			prepare(t, turn)
-			result := turn.rewind(t)
-			require.Equal(t, serverapi.RewindResponse{UndoID: result.UndoID, UndoMode: result.UndoMode, Mode: result.Mode, Prompt: "REDACTED see @pasted.txt"}, result)
+			image := filepath.Join(t.TempDir(), "pasted.png")
+			require.NoError(t, os.WriteFile(image, encodedPNG(t, 30, 10), 0o600))
+			turn := sendPasted(t, "PASTE", strings.ReplaceAll(paste, "IMAGE", image), withPromptHook(t, redactingHook))
+			_, images := turn.attached(t)
+			require.Zero(t, images)
+
+			w := &window{msgs: make(chan tea.Msg), model: tui.NewFullscreenModel(tui.Config{Ctx: t.Context(), Agent: turn.runner(t, turn.id), ResumeHistory: true})}
+			w.update(t, tea.WindowSizeMsg{Width: 120, Height: 40}, tea.KeyPressMsg{Code: tea.KeyEscape}, tea.KeyPressMsg{Code: tea.KeyEscape})
+			w.awaits(t, "Rewind")
+			w.update(t, tea.KeyPressMsg{Code: tea.KeyEnter}, tea.KeyPressMsg{Code: tea.KeyEnter})
+			w.awaits(t, "Conversation restored")
+			w.update(t, tea.KeyPressMsg{Code: '?', Text: "?"}, tea.KeyPressMsg{Code: tea.KeyEnter})
+			w.awaits(t, "answer")
+			awaitTurnsSettled(t, turn.ls)
+			require.Contains(t, turn.latest(t), "REDACTED")
+			require.Contains(t, turn.latest(t), "?")
+			_, images = turn.attached(t)
+			require.Zero(t, images)
 		})
 	}
 }

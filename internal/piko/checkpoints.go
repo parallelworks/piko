@@ -43,7 +43,7 @@ type sessionCheckpoint struct {
 	Prompt string `json:"prompt"`
 	// Expanded is what the turn sent when Prompt is the slash command that produced it. It equals Prompt when a prompt hook or a schedule wrote that.
 	Expanded string `json:"expanded,omitempty"`
-	// TypedRefs are the files Expanded names that the user typed, once a prompt hook changed a message with a paste and nothing in the text tells them from the paste's. Nil is any other turn, or one that didn't record them.
+	// TypedRefs are the files Expanded names that the message named outside its pastes, typed or in a custom command's own text, once a prompt hook changed it and nothing in the text tells them from the pastes'. Nil is any other turn, or one that didn't record them.
 	TypedRefs    []string  `json:"typedRefs,omitzero"`
 	CreatedAt    time.Time `json:"createdAt"`
 	MessageCount int       `json:"messageCount"`

@@ -6635,16 +6635,15 @@ func (a *Agent) rewindForOrigin(ctx context.Context, request serverapi.RewindReq
 			switch {
 			case untyped && opensCommand(cmp.Or(result.Typed, result.Prompt)):
 				if references {
-					result.Typed, result.Pastes = a.pastedPrompt(result.Prompt)
+					result.Typed, result.Pastes = a.pastedPrompt(result.Prompt, cp.TypedRefs)
 				}
 				result.Prompt = asMessage + result.Prompt
-			case result.Typed == "":
-				if untyped && references && cp.TypedRefs != nil && a.attachesMore(result.Prompt, cp.TypedRefs) {
-					// As text it would attach files that only its paste named; a label attaches none, so the typed ones follow it.
-					if result.Typed, result.Pastes = a.pastedPrompt(result.Prompt); result.Typed != "" {
-						result.Typed = strings.TrimSpace(result.Typed + " " + refText(cp.TypedRefs))
-					}
+			case untyped && references && cp.TypedRefs != nil && a.attachesMore(cmp.Or(result.Typed, result.Prompt), cp.TypedRefs):
+				// The text can hold a large paste's label, and then stays as it is if it can't be saved.
+				if typed, pastes := a.pastedPrompt(result.Prompt, cp.TypedRefs); typed != "" {
+					result.Typed, result.Pastes = typed, pastes
 				}
+			case result.Typed == "":
 			case !remote && (opensCommand(result.Prompt) && !opensCommand(result.Typed) || !slices.Equal(a.shellCommandsOf(result.Typed), a.shellCommandsOf(result.Prompt))):
 				// Sent again as text, the pastes would run something; a window that takes no references may still hold them.
 				result.Prompt = result.Typed
