@@ -28,13 +28,16 @@ func TestConversationRewindAcrossBackends(t *testing.T) {
 		for _, mode := range []serverapi.RewindMode{serverapi.RewindCode, serverapi.RewindConversation, serverapi.RewindCodeAndConversation} {
 			t.Run(model+"/"+string(mode), func(t *testing.T) {
 				var edit atomic.Bool
-				var lastRequest atomic.Value
+				var continued atomic.Value
 				modelServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					body, err := io.ReadAll(r.Body)
 					assert.NoError(t, err)
-					lastRequest.Store(string(body))
+					// The request that names the session can arrive during any turn, and quotes only the first prompt.
+					if strings.Contains(string(body), "continue-after-rewind") {
+						continued.Store(string(body))
+					}
 					w.Header().Set("Content-Type", "text/event-stream")
-					if edit.CompareAndSwap(true, false) {
+					if strings.Contains(string(body), "discard-second-marker") && edit.CompareAndSwap(true, false) {
 						_, _ = fmt.Fprint(w, sseToolCall("WriteFile", map[string]string{"path": "data.txt", "content": "after"}))
 					} else {
 						_, _ = fmt.Fprint(w, sseText("answer"))
@@ -114,7 +117,7 @@ func TestConversationRewindAcrossBackends(t *testing.T) {
 						require.NotEqual(t, oldClaude, current.ClaudeSessionID)
 					}
 				} else {
-					request = lastRequest.Load().(string)
+					request, _ = continued.Load().(string)
 				}
 				require.Contains(t, request, "retain-first-marker")
 				require.Equal(t, !conversation, strings.Contains(request, "discard-second-marker"))
