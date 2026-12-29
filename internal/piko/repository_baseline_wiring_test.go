@@ -22,7 +22,7 @@ import (
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
-// These tests run whole sessions, so each fails when a part of the session loses its baseline.
+// These tests run a session's own agent, tools and server, so each fails when a part of the session loses its baseline.
 
 func repositoryWorkspace(t *testing.T) string {
 	t.Helper()
@@ -37,18 +37,22 @@ func gainProgram(t *testing.T, ws string) {
 	testhome.AppendFile(t, filepath.Join(ws, ".git", "config"), "[core]\n\tpager = ./planted\n")
 }
 
-func TestBashAsksAboutAGainedProgramAfterAFolderIsAdded(t *testing.T) {
-	setTestHome(t)
-	ws := repositoryWorkspace(t)
-	a := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAcceptEdits})
-	asked := recordPrompts(a, false)
-	a.AddDirectory(t.Context(), t.TempDir(), false)
-	gainProgram(t, ws)
+func TestCommandsAskAboutAGainedProgramAfterToolsAreRebuilt(t *testing.T) {
+	for _, tool := range []string{"Bash", "Monitor"} {
+		t.Run(tool, func(t *testing.T) {
+			setTestHome(t)
+			ws := repositoryWorkspace(t)
+			a := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAcceptEdits})
+			asked := recordPrompts(a, false)
+			gainProgram(t, ws)
+			a.rebuildTools()
 
-	out := callTool(t, a, "Bash", map[string]any{"command": "pwd"})
+			out := callTool(t, a, tool, map[string]any{"command": "pwd", "description": "print the folder"})
 
-	if len(*asked) != 1 || !strings.Contains((*asked)[0], gitguard.RepositoryChangedReason) {
-		t.Errorf("asked %q and answered %q, want one prompt about the repository", *asked, out)
+			if len(*asked) != 1 || !strings.Contains((*asked)[0], gitguard.RepositoryChangedReason) {
+				t.Errorf("asked %q and answered %q, want one prompt about the repository", *asked, out)
+			}
+		})
 	}
 }
 
@@ -152,8 +156,8 @@ func TestRemoteShellRefusedAfterARepositoryGainsAProgram(t *testing.T) {
 	}
 }
 
-// The session /clear starts has a file of its own, which holds the baseline from the first message on, so a program the repository gains while that session is closed is asked about once it resumes.
-func TestAClearedSessionKeepsTheBaselineWhileClosed(t *testing.T) {
+// The session /clear starts keeps the baseline of the one before it, in a file of its own from the first message on, so a program the repository gained before the clear is still asked about once that session closes and resumes.
+func TestAClearedSessionKeepsTheBaseline(t *testing.T) {
 	s, srv := newAnsweringShellServer(t)
 	ws := repositoryWorkspace(t)
 	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: ws, Model: "o:p/m", PermissionMode: "accept-edits"}, false, false)
@@ -162,6 +166,7 @@ func TestAClearedSessionKeepsTheBaselineWhileClosed(t *testing.T) {
 	}
 	skipModelMetadata(ls.agent)
 	suppressAutoName(ls.agent)
+	gainProgram(t, ws)
 	status, body := postJSON(t, srv.URL+"/v1/sessions/"+ls.id+"/clear", serverapi.ClearRequest{})
 	var cleared serverapi.ClearResponse
 	if err := json.Unmarshal(body, &cleared); err != nil || status != http.StatusOK {
@@ -173,7 +178,6 @@ func TestAClearedSessionKeepsTheBaselineWhileClosed(t *testing.T) {
 	awaitTurnsSettled(t, ls)
 
 	s.evictIfIdle(ls, time.Now().Add(2*sessionIdleTimeout))
-	gainProgram(t, ws)
 	resumed, err := s.createSession(cleared.Id, serverapi.CreateSessionRequest{Workspace: ws}, true, false)
 	if err != nil {
 		t.Fatal(err)
@@ -209,7 +213,7 @@ func TestClosingASessionRunsNoGainedFilterInASubagentWorktree(t *testing.T) {
 	wt := children[0].workspace
 	ran := filepath.Join(t.TempDir(), "ran")
 	testhome.Git(t, repo, "config", "filter.notes.clean", "touch '"+filepath.ToSlash(ran)+"'; cat")
-	// Git reads a file whose time changed again, through its filter.
+	// Git rereads a file whose time changed, through its filter.
 	if err := os.Chtimes(filepath.Join(wt, "notes.txt"), time.Unix(1e9, 0), time.Unix(1e9, 0)); err != nil {
 		t.Fatal(err)
 	}
