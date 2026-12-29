@@ -63,15 +63,34 @@ func stalledError(d time.Duration) error {
 // A wall-clock deadline would instead kill a child that is still working, which
 // is the common case for a long delegated task. The cancel cause carries
 // DeadlineExceeded so the outcome reads as a stall rather than a user stop.
+// holdStall stops the clock while a person is asked something.
 func withStallTimeout(parent context.Context, d time.Duration) (context.Context, func(), func()) {
 	ctx, cancel := context.WithCancelCause(parent)
 	var mu sync.Mutex
+	holds := 0
 	timer := time.AfterFunc(d, func() { cancel(context.DeadlineExceeded) })
 	touch := func() {
 		mu.Lock()
 		defer mu.Unlock()
-		if timer != nil && ctx.Err() == nil {
+		if timer != nil && holds == 0 && ctx.Err() == nil {
 			timer.Reset(d)
+		}
+	}
+	hold := func() (release func()) {
+		// A turn waiting on this one waits for the same person.
+		releaseOuter := holdStall(parent)
+		mu.Lock()
+		defer mu.Unlock()
+		holds++
+		if timer != nil {
+			timer.Stop()
+		}
+		return func() {
+			mu.Lock()
+			holds--
+			mu.Unlock()
+			touch()
+			releaseOuter()
 		}
 	}
 	stop := func() {
@@ -83,7 +102,18 @@ func withStallTimeout(parent context.Context, d time.Duration) (context.Context,
 		mu.Unlock()
 		cancel(context.Canceled)
 	}
-	return ctx, touch, stop
+	return context.WithValue(ctx, stallHoldKey{}, hold), touch, stop
+}
+
+type stallHoldKey struct{}
+
+// holdStall stops the stall watchdog ctx runs under, and those of the turns waiting on it. Released, each starts over
+// with its whole budget, so a child that hangs after its answer is still cut off.
+func holdStall(ctx context.Context) (release func()) {
+	if hold, ok := ctx.Value(stallHoldKey{}).(func() func()); ok {
+		return hold()
+	}
+	return func() {}
 }
 
 // endedByUserStop reports whether a child's context died because the user (or
@@ -1703,7 +1733,10 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 	if req.skillActivation != nil {
 		child.skillRuntime.activate(*req.skillActivation, false, false)
 	}
-	content, err := runChildTurn(root, child, childCtx, req, taskFromMainMarker, nil)
+	content, err := runChildTurn(root, child, childCtx, req, taskFromMainMarker, func(turnCtx context.Context) {
+		// Armed again on the turn's own context, so a prompt holds its stall watchdog and is withdrawn with it.
+		child.SetInteractiveCallbacks(a.subagentConfirmFunc(turnCtx, req, child), nil, nil)
+	})
 	if stopped, ok := stoppedChildResult(ctx, req, content, err); ok {
 		return stopped, nil
 	}
@@ -2011,6 +2044,7 @@ func (a *Agent) subagentConfirmFunc(childCtx context.Context, req SubagentReques
 		if a.uiSend == nil {
 			return ConfirmResult{Unattended: true}
 		}
+		defer holdStall(childCtx)()
 		resp, taken := make(chan ConfirmResult, 1), make(chan struct{})
 		delivered := a.uiSend(confirmRequestMsg{
 			Tool:    tool,
