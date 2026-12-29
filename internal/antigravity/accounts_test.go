@@ -276,7 +276,7 @@ func TestSweepLoginsPassesOverOnlyAHeldLock(t *testing.T) {
 	accountFixture(t)
 	const wait = 100 * time.Millisecond
 	for name, tc := range map[string]struct {
-		// slow is how long the sweep takes to first try the lock, and taken has another take it by then.
+		// slow is how long lockLogin takes to first try the lock, and taken has another take it by then.
 		slow  time.Duration
 		taken bool
 		// heldFor is how long another holds the lock from when the sweep starts.
