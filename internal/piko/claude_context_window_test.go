@@ -300,7 +300,8 @@ func TestClaudeTurnGoesOnAfterAStalledSignInCheckOfAnAccountLastSeenSignedIn(t *
 						assert.NoError(t, claudecode.CheckSubscription(t.Context(), cfg))
 						cache.mu.Lock()
 						defer cache.mu.Unlock()
-						cache.fetch = nil
+						// Kept as load keeps a list, so a turn that comes later starts none of its own. Where interrupts are ignored, as in a script's background job, only a timer ends that list's process, and synctest's clock stands still until it ends.
+						cache.recommended, cache.expires, cache.fetch = fetch.recommended, time.Now().Add(5*time.Minute), nil
 						close(fetch.done)
 					}()
 					synctest.Sleep(5 * time.Second)

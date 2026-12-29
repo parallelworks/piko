@@ -40,7 +40,7 @@ func TestSandboxNpmCi(t *testing.T) {
 	setTestHome(t)
 	t.Run("refused without the flag", func(t *testing.T) {
 		cmd := newSandboxNpmCiCmd(func() *cobra.Command { t.Fatal("ran the sandbox without --registry-access"); return nil })
-		cmd.SetArgs(nil)
+		cmd.SetArgs([]string{}) // nil would take the test binary's own
 		cmd.SetOut(&bytes.Buffer{})
 		cmd.SetErr(&bytes.Buffer{})
 		if err := cmd.ExecuteContext(t.Context()); err == nil || !strings.Contains(err.Error(), "--registry-access") {
