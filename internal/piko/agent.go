@@ -7323,18 +7323,35 @@ const fileRefContentsMarker = "\n\n--- Contents of @"
 // because the user is explicitly attaching a file, whereas text refs stay
 // workspace-bounded.
 func (a *Agent) resolveFileRefs(prompt string) (string, []ImageAttachment) {
+	return a.attachFileRefs(prompt, fileRefs(prompt))
+}
+
+// fileRefs are the files text names, as @paths or as image paths dropped into it.
+func fileRefs(text string) []string {
+	var refs []string
+	for field := range strings.FieldsSeq(text) {
+		// Trim trailing prose punctuation so "look at @a.png, @b.png." resolves
+		// both refs; the picker inserts clean paths, so only hand-typed refs hit this.
+		if ref, ok := strings.CutPrefix(field, "@"); ok {
+			refs = append(refs, strings.TrimRight(ref, ",.;:!?)]}"))
+		}
+	}
+	return append(refs, droppedImagePaths(text)...)
+}
+
+// keptFileRefs are the files typed names that text still names.
+func keptFileRefs(typed, text string) []string {
+	named := fileRefs(text)
+	return slices.DeleteFunc(fileRefs(typed), func(ref string) bool { return !slices.Contains(named, ref) })
+}
+
+func (a *Agent) attachFileRefs(prompt string, refs []string) (string, []ImageAttachment) {
 	var b strings.Builder
 	b.WriteString(prompt)
 	var images []ImageAttachment
 	seen := map[string]bool{}
 	cwd := a.cwd()
-	for field := range strings.FieldsSeq(prompt) {
-		if !strings.HasPrefix(field, "@") || len(field) == 1 {
-			continue
-		}
-		// Trim trailing prose punctuation so "look at @a.png, @b.png." resolves
-		// both refs; the picker inserts clean paths, so only hand-typed refs hit this.
-		ref := strings.TrimRight(strings.TrimPrefix(field, "@"), ",.;:!?)]}")
+	for _, ref := range refs {
 		if ref == "" || seen[ref] {
 			continue
 		}
@@ -7361,15 +7378,6 @@ func (a *Agent) resolveFileRefs(prompt string) (string, []ImageAttachment) {
 		}
 		fmt.Fprintf(&b, fileRefContentsMarker+"%s ---\n%s", ref, string(data))
 	}
-	for _, ref := range droppedImagePaths(prompt) {
-		if seen[ref] {
-			continue
-		}
-		seen[ref] = true
-		if img, ok := a.loadImageRef(ref); ok {
-			images = append(images, img)
-		}
-	}
 	return b.String(), images
 }
 
@@ -7389,19 +7397,13 @@ func droppedImagePaths(prompt string) []string {
 	return paths
 }
 
-// refText is prompt with its pastes collapsed, so a pasted "@name" never pulls
+// refs are read with prompt's pastes collapsed, so a pasted "@name" never pulls
 // a file into the turn.
-func (a *Agent) resolveTurnFileRefs(prompt, refText string, activation SessionSkillActivation, isSkillInvocation bool) (string, []ImageAttachment) {
-	if !isSkillInvocation {
-		resolved, images := a.resolveFileRefs(refText)
-		return prompt + strings.TrimPrefix(resolved, refText), images
+func (a *Agent) resolveTurnFileRefs(prompt string, refs []string, activation SessionSkillActivation, isSkillInvocation bool) (string, []ImageAttachment) {
+	if isSkillInvocation {
+		refs = fileRefs(activation.Invocation)
 	}
-	resolvedInvocation, images := a.resolveFileRefs(activation.Invocation)
-	suffix := strings.TrimPrefix(resolvedInvocation, activation.Invocation)
-	if suffix == resolvedInvocation {
-		suffix = ""
-	}
-	return prompt + suffix, images
+	return a.attachFileRefs(prompt, refs)
 }
 
 // loadImageRef reads an @path image reference and fits it to the model's budget.

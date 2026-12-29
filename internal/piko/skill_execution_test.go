@@ -22,6 +22,7 @@ import (
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/skilldef"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/internal/tui"
 	"github.com/parallelworks/piko/serverapi"
@@ -617,6 +618,7 @@ func TestForkedSkillAttachesOnlyTheFilesTypedInItsArguments(t *testing.T) {
 		{name: "in the paste, beside a skill's own", body: "Follow @rules.txt for $ARGUMENTS", args: "PASTE", content: " @notes.txt and @shot.png\n"},
 		{name: "typed beside the paste", body: "Review $ARGUMENTS", args: "@notes.txt @shot.png PASTE", content: "see @other.txt\n", notes: 1, images: 1},
 		{name: "typed and in the paste", body: "Review $ARGUMENTS", args: "@notes.txt @shot.png PASTE", content: "see @notes.txt and @shot.png\n", notes: 1, images: 1},
+		{name: "typed without a paste", body: "Review $ARGUMENTS", args: "@notes.txt, @shot.png", content: "not sent", notes: 1, images: 1},
 	} {
 		for origin, remote := range map[string]bool{"host": false, "web": true} {
 			t.Run(tc.name+"/"+origin, func(t *testing.T) {
@@ -649,6 +651,35 @@ func TestForkedSkillAttachesOnlyTheFilesTypedInItsArguments(t *testing.T) {
 			})
 		}
 	}
+}
+
+// The main conversation's notice holds the subagent's report, so it attaches only the files that were typed and that it shows.
+func TestForkedSkillNoticeAttachesOnlyTypedFilesItShows(t *testing.T) {
+	agent, requests := newScriptedAgent(t, map[string]skilldef.Skill{
+		"review": {Name: "review", UserInvocable: true, Description: "d", Body: "Review $ARGUMENTS", Fork: true, ForegroundFork: true, Source: skilldef.SourceUser},
+	}, func(int) string {
+		return `{"choices":[{"delta":{"content":"see @report.txt, @typed.txt and \"~/my shot.png\""}}]}`
+	})
+	home, err := os.UserHomeDir()
+	require.NoError(t, err)
+	writeTestPNG(t, filepath.Join(home, "my shot.png"))
+	for _, name := range []string{"report.txt", "typed.txt", "unshown.txt"} {
+		testhome.WriteFile(t, filepath.Join(agent.workspace, name), name+" body")
+	}
+	prompt, ok := agent.ResolveSkill(t.Context(), "review", `@typed.txt @unshown.txt "~/my  shot.png"`)
+	require.True(t, ok)
+	_, err = agent.RunTurn(t.Context(), prompt)
+	require.NoError(t, err)
+
+	got := requests()
+	require.Len(t, got, 2)
+	main, err := json.Marshal(got[1].Messages)
+	require.NoError(t, err)
+	require.Contains(t, string(main), "see @report.txt")
+	require.NotContains(t, string(main), "report.txt body")
+	require.NotContains(t, string(main), "unshown.txt body")
+	require.Contains(t, string(main), "typed.txt body", "a file the user typed and the notice shows")
+	require.NotContains(t, string(main), "data:image/", "a file whose name only reads like the typed one")
 }
 
 // A prompt hook that blocks or replaces the prompt, or a turn that never starts, leaves no pasted text held for the skill.

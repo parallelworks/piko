@@ -59,11 +59,11 @@ func forkSkillRequest(ctx context.Context, engine *permissions.Engine, workspace
 	resolved := skilldef.ResolvePrompt(s, args)
 	remote, ceiling := skillOrigin(ctx, engine)
 	labeled := keepPastes(resolved, renderShellInjections(ctx, workspace, resolved, newShellInjectionGateForOrigin(gate, workspace, disableShell, trusted, remote, ceiling, baseline)), args)
-	if !trusted {
-		labeled = untrustedSkillNotice(s) + labeled
-	}
 	prompt, _ := expandPastes(labeled, pastes)
 	expandedArgs, _ := expandPastes(args, pastes)
+	if !trusted {
+		prompt = untrustedSkillNotice(s) + prompt
+	}
 	req := SubagentRequest{
 		ID:          mintSubagentId(),
 		Description: forkedSkillLabel(s.Name, expandedArgs),
@@ -132,14 +132,6 @@ func (a *Agent) forkedSkillRunning(name string) bool {
 	return slices.ContainsFunc(children, func(c *Agent) bool { return c.forkedSkill == name && c.turnActive() })
 }
 
-// forkNoticeRefText is the text notice's @file references are read from. notice shows the pastes in args expanded, so with one there only the typed words it shows count.
-func forkNoticeRefText(notice, args string, pastes []resolvedPaste) string {
-	if len(pastes) == 0 {
-		return notice
-	}
-	return strings.Join(slices.DeleteFunc(strings.Fields(args), func(word string) bool { return !strings.Contains(notice, word) }), " ")
-}
-
 const forkedSkillRuns = " runs as a subagent"
 
 // isForkedSkillTurnPrompt reports whether text is a forkedSkillTurnPrompt, which nobody typed.
@@ -205,12 +197,12 @@ func (a *Agent) keepForkPastes(prompt string, pastes []resolvedPaste) {
 	}
 }
 
-// runStagedFork starts staged when prompt is still its envelope, returning the turn's prompt in its place and the text its @file references are read from.
-func (a *Agent) runStagedFork(ctx context.Context, staged *stagedForkedSkill, prompt string) (notice, refText string, ok bool) {
+// runStagedFork starts staged when prompt is still its envelope, returning the turn's prompt in its place and the skill's arguments, with pastes as their labels.
+func (a *Agent) runStagedFork(ctx context.Context, staged *stagedForkedSkill, prompt string) (notice, args string, ok bool) {
 	if staged == nil {
 		return "", "", false
 	}
-	args, ok := strings.CutPrefix(prompt, forkedSkillOpen+strconv.Quote(staged.marker)+">")
+	args, ok = strings.CutPrefix(prompt, forkedSkillOpen+strconv.Quote(staged.marker)+">")
 	if !ok {
 		return "", "", false
 	}
@@ -221,8 +213,7 @@ func (a *Agent) runStagedFork(ctx context.Context, staged *stagedForkedSkill, pr
 	ctx, end := a.timeAsTools(ctx)
 	defer end()
 	out, err := a.runForkedSkillWithPastes(ctx, staged.skill, args, pastes, staged.fromUser)
-	notice = forkedSkillTurnPrompt(staged.skill.Name, out, err)
-	return notice, forkNoticeRefText(notice, args, pastes), true
+	return forkedSkillTurnPrompt(staged.skill.Name, out, err), args, true
 }
 
 // applySkillEffort holds a trusted inline skill's effort for the rest of the turn; a forked skill's goes to its subagent.
