@@ -21,6 +21,7 @@ import (
 	"github.com/parallelworks/piko/internal/backend"
 	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/hooks"
+	"github.com/parallelworks/piko/internal/hostkey"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -76,10 +77,10 @@ func runHandoffTestBackends() {
 
 func runHandoffTestDaemon() {
 	if name := os.Getenv(handoffTestHostnameEnv); name != "" {
-		hostname = func() (string, error) { return name, nil }
+		hostkey.Hostname = func() (string, error) { return name, nil }
 	}
 	if key := os.Getenv(handoffTestHostKeyEnv); key != "" {
-		hostKey = func() string { return key }
+		hostkey.Current = func() string { return key }
 	}
 	useHandoffTestBackends()
 	handoffCheckInterval, handoffReleaseInterval = 20*time.Millisecond, 10*time.Millisecond

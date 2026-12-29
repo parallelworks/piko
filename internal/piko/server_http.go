@@ -32,7 +32,6 @@ import (
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/antigravity"
 	"github.com/parallelworks/piko/internal/backend"
-	"github.com/parallelworks/piko/internal/env"
 	"github.com/parallelworks/piko/internal/hostkey"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/process"
@@ -49,20 +48,10 @@ const maxUnixSocketPath = 103
 // session to settle before reporting it busy.
 var quietWindowWait = 2 * time.Second
 
-// hostname is os.Hostname; tests replace it to rename the machine.
-var hostname = os.Hostname
-
-// hostKey is resolved once so the daemon keeps using the same files and leases
-// across a hostname change. A successor inherits its predecessor's key.
-var hostKey = sync.OnceValue(func() string {
-	inherited, _ := env.TakeDaemonHostKey()
-	return hostkey.Resolve(inherited, hostname)
-})
-
 // currentHostname is the machine's hostname now, which older builds named
 // state files and leases by, and what people see it as.
 func currentHostname() string {
-	return hostkey.HostnameOrLocal(hostname())
+	return hostkey.HostnameOrLocal(hostkey.Hostname())
 }
 
 // DaemonSocketPath returns the app-server's Unix socket path. Binding past the
@@ -74,7 +63,7 @@ func currentHostname() string {
 // bound it, so with one shared name a second node reads the first's live socket
 // as stale, unlinks it, and both daemons end up writing one session store.
 func DaemonSocketPath() (string, error) {
-	return daemonSocketPathFor(hostKey())
+	return daemonSocketPathFor(hostkey.Current())
 }
 
 func daemonSocketPathFor(key string) (string, error) {
@@ -2091,7 +2080,7 @@ func acquireSocketLock(ctx context.Context, socketPath string) (func(), error) {
 func (s *appServer) serve(ctx context.Context) error {
 	// Takes the key a daemon handing over passed in before a session's
 	// subprocesses could inherit it.
-	hostKey()
+	hostkey.Current()
 	socketPath, err := DaemonSocketPath()
 	if err != nil {
 		return err

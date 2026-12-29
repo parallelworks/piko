@@ -1,14 +1,10 @@
-// Package hostkey resolves the machine key used to distinguish daemons on a shared store.
+// Package hostkey holds the key and hostname this machine goes by, which tell machines on a shared store apart.
 package hostkey
 
 import "strings"
 
-// Resolve prefers a valid inherited key, then a platform hardware key,
+// resolve prefers a valid inherited key, then a platform hardware key,
 // then the hostname. Hostname is looked up only as a last resort.
-func Resolve(inherited string, hostname func() (string, error)) string {
-	return resolve(inherited, hardwareHostKey, hostname)
-}
-
 func resolve(inherited string, hardwareKey func() (string, bool), hostname func() (string, error)) string {
 	if validHostKey(inherited) {
 		return inherited

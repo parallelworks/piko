@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/hostkey"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/procgroup"
 	"github.com/stretchr/testify/require"
@@ -25,7 +26,7 @@ func startSavedCommand(t *testing.T, folder, command string, env ...string) {
 	cmd := exec.CommandContext(t.Context(), "bash", "-c", command)
 	cmd.Dir = t.TempDir()
 	cmd.Env = append(os.Environ(), env...)
-	_, err := startCommandRunner(t.Context(), folder, savedCommand{ID: "bash-1", Command: command, Started: time.Now(), Machine: hostKey()}, cmd)
+	_, err := startCommandRunner(t.Context(), folder, savedCommand{ID: "bash-1", Command: command, Started: time.Now(), Machine: hostkey.Current()}, cmd)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = killSavedCommand(folder) })
 }
@@ -37,7 +38,7 @@ func launchRunner(t *testing.T, folder, command string, out *os.File) {
 	require.NoError(t, err)
 	var launch bytes.Buffer
 	require.NoError(t, gob.NewEncoder(&launch).Encode(commandLaunch{
-		Folder: folder, Record: savedCommand{ID: "bash-1", Machine: hostKey()}, Path: bash, Args: []string{"bash", "-c", command}, Env: os.Environ(), Dir: t.TempDir(),
+		Folder: folder, Record: savedCommand{ID: "bash-1", Machine: hostkey.Current()}, Path: bash, Args: []string{"bash", "-c", command}, Env: os.Environ(), Dir: t.TempDir(),
 	}))
 	runner := exec.CommandContext(t.Context(), os.Args[0], commandRunnerArgs()...)
 	runner.Stdin, runner.Stdout = &launch, out
@@ -144,7 +145,7 @@ func TestAStartThatFailsHalfwayIsNotReportedAsNotStarted(t *testing.T) {
 			command := exec.CommandContext(t.Context(), "sleep", "300")
 			procgroup.Set(command)
 			require.NoError(t, command.Start())
-			record, replied := savedCommand{ID: "bash-1", Machine: hostKey()}, 0
+			record, replied := savedCommand{ID: "bash-1", Machine: hostkey.Current()}, 0
 			if tc.saved {
 				record.Pid = command.Process.Pid
 			}
@@ -178,7 +179,7 @@ const commandParentTestEnv = "PW_CODE_COMMAND_PARENT_TEST"
 func runCommandParent(folder string) {
 	cmd := exec.CommandContext(context.Background(), "bash", "-c", "echo started; while [ ! -f release ]; do sleep 0.05; done; echo finished; exit 7")
 	cmd.Dir = filepath.Dir(folder)
-	if _, err := startCommandRunner(context.Background(), folder, savedCommand{ID: "bash-1", Machine: hostKey()}, cmd); err != nil {
+	if _, err := startCommandRunner(context.Background(), folder, savedCommand{ID: "bash-1", Machine: hostkey.Current()}, cmd); err != nil {
 		fmt.Println(err)
 		os.Exit(1)
 	}
@@ -218,7 +219,7 @@ func TestACommandOutlivesTheProcessThatStartedIt(t *testing.T) {
 func TestACommandWhoseRunnerDiedIsLost(t *testing.T) {
 	setTestHome(t)
 	folder := t.TempDir()
-	record := savedCommand{ID: "bash-1", Pid: 1 << 30, Machine: hostKey()}
+	record := savedCommand{ID: "bash-1", Pid: 1 << 30, Machine: hostkey.Current()}
 	require.NoError(t, writeCommandFile(folder, commandRecordFile, record))
 	state, _, err := savedCommandStatus(folder)
 	require.NoError(t, err)

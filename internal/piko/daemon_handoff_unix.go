@@ -23,6 +23,7 @@ import (
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/host"
 	"github.com/parallelworks/piko/internal/env"
+	"github.com/parallelworks/piko/internal/hostkey"
 	"github.com/parallelworks/piko/internal/process"
 	"github.com/parallelworks/piko/serverapi"
 	"golang.org/x/sys/unix"
@@ -157,7 +158,7 @@ func startSuccessor(ctx context.Context, exe string, ln net.Listener, aliases []
 		return nil, err
 	}
 	defer closeFiles(sockets)
-	return spawnSuccessor(ctx, exe, os.Environ(), hostKey(), sockets, nil)
+	return spawnSuccessor(ctx, exe, os.Environ(), hostkey.Current(), sockets, nil)
 }
 
 func inheritableSockets(listeners []net.Listener) ([]*os.File, error) {
@@ -243,7 +244,7 @@ func (req *successorRequest) start(ctx context.Context, ln net.Listener, aliases
 	_ = conn.SetDeadline(time.Now().Add(2 * handoffReadyTimeout))
 	defer func() { _ = conn.SetDeadline(time.Time{}) }()
 	fmt.Fprintf(req.rw, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: %s\r\n%s: %s\r\n%s: %s\r\n\r\n",
-		successorUpgrade, takeoverHeader, takeoverValue(len(aliases)), hostKeyHeader, hostKey())
+		successorUpgrade, takeoverHeader, takeoverValue(len(aliases)), hostKeyHeader, hostkey.Current())
 	if err := req.rw.Flush(); err != nil {
 		return nil, err
 	}

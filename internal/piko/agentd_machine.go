@@ -10,13 +10,14 @@ import (
 
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/atomicfile"
+	"github.com/parallelworks/piko/internal/hostkey"
 	"github.com/parallelworks/piko/tunnel"
 )
 
 // machineIdPath carries the machine for the same reason the socket does: a
 // shared cluster home must not give every login node one identity.
 func machineIdPath() (string, error) {
-	return machineIdPathFor(hostKey())
+	return machineIdPathFor(hostkey.Current())
 }
 
 func machineIdPathFor(key string) (string, error) {

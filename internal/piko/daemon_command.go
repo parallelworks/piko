@@ -21,6 +21,7 @@ import (
 
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/internal/hostkey"
 	"github.com/parallelworks/piko/internal/process"
 	"github.com/parallelworks/piko/internal/stagedimage"
 	"github.com/parallelworks/piko/serverapi"
@@ -232,7 +233,7 @@ func newDaemonRunCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// Taken before anything here can start a subprocess, which would
 			// inherit the key a daemon handing over passed this one.
-			hostKey()
+			hostkey.Current()
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 			platformClient := daemonPlatformClient(ctx)
@@ -282,7 +283,7 @@ func daemonPlatformClient(ctx context.Context) func() (*parallelworks.Client, er
 // second node's start rotate the file out from under the first daemon's
 // inherited fd.
 func daemonLogPath() (string, error) {
-	return appdirs.StateFile("code-daemon-" + hostKey() + ".log")
+	return appdirs.StateFile("code-daemon-" + hostkey.Current() + ".log")
 }
 
 // maxDaemonLogBytes caps the daemon log, which carries every session's hook and
