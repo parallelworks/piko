@@ -320,11 +320,12 @@ func pastePointer(p resolvedPaste) string {
 	return fmt.Sprintf("%s (too large to include inline: %d lines, %d bytes; saved to %s — use ReadFile with offset/limit or GrepSearch on that path, which need no approval, rather than shell commands)", p.placeholder, p.lines, p.bytes, p.path)
 }
 
-// expandTurnPastes runs after skill expansion (keeping pastes out of its shell) and rewrites the envelope's record to match.
+// expandTurnPastes runs after skill expansion (keeping pastes out of its shell) and rewrites the envelope's record to match. A forked skill expands later, so it keeps the pastes to put in then.
 func (a *Agent) expandTurnPastes(prompt string, pastes []resolvedPaste) (string, []pasteRecord) {
 	expanded, records := expandPastes(prompt, pastes)
 	if len(records) > 0 {
 		a.skillRuntime.expandPendingEnvelope(prompt, expanded)
+		a.keepForkPastes(prompt, pastes)
 	}
 	return expanded, records
 }

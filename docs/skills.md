@@ -337,6 +337,9 @@ with `bash -c` in the workspace directory, each bounded by a 30-second timeout a
 each of captured stdout and stderr. A ` ```! ` fence without a closing ` ``` ` is left as
 literal text rather than executed.
 
+A paste the message shows as a `[Pasted text #N …]` label goes in after the placeholders
+have run, so nothing in it runs, and a command that takes the argument gets the label.
+
 **Every command goes through the same permission engine and command classifier as the Bash
 tool.** A placeholder runs only when shell is allowed without prompting: plan mode never
 executes; read-only requires an explicit user allow rule just like the Bash tool; in
