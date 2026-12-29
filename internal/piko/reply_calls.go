@@ -10,6 +10,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/inference"
+	"github.com/parallelworks/piko/internal/turnstop"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
@@ -274,7 +275,7 @@ func (r *replyCalls) run(c *replyCall) {
 	c.cut = cut
 	// A stop that landed after pump marked this call running, but before it could be cut, still cuts it.
 	if r.stopper != nil {
-		cut(errCallWithdrawn)
+		cut(turnstop.ErrCallWithdrawn)
 	}
 	r.mu.Unlock()
 	go func() {
@@ -296,10 +297,10 @@ func (r *replyCalls) run(c *replyCall) {
 			c.outcome = outcome
 			for _, o := range r.queue {
 				if o.running && o.cut != nil {
-					o.cut(errCallWithdrawn)
+					o.cut(turnstop.ErrCallWithdrawn)
 				}
 			}
-		case r.stopper != nil && errors.Is(context.Cause(ctx), errCallWithdrawn):
+		case r.stopper != nil && errors.Is(context.Cause(ctx), turnstop.ErrCallWithdrawn):
 			// A call the stop cut gets its rejection, as a call that hadn't started does.
 			outcome = toolCallOutcome{text: r.stopper.outcome.text}
 		}

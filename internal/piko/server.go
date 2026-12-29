@@ -31,6 +31,7 @@ import (
 	"github.com/parallelworks/piko/internal/prstatus"
 	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/textutil"
+	"github.com/parallelworks/piko/internal/turnstop"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -3136,7 +3137,7 @@ func (ls *liveSession) bridgeConfirm(m confirmRequestMsg) {
 	if !ok {
 		// The call's end can take the prompt down before the stop's takedown names why.
 		if stopped == "" && m.Call != nil {
-			stopped, _ = stoppedBecause(m.Call)
+			stopped, _ = turnstop.Because(m.Call)
 		}
 		result.stopped = stopped
 		return
@@ -4232,11 +4233,11 @@ func (s *appServer) shutdownAll(reason string) {
 	wg.Wait()
 }
 
-const errDaemonStopped stopReason = "because the piko daemon stopped"
+const errDaemonStopped turnstop.Reason = "because the piko daemon stopped"
 
 // cancelTurn stops the running turn with cause, which a later plain cancel, such as teardown's, keeps, and takes down
 // every prompt still waiting with it; the turn goes first, so a prompt the takedown wakes finds its call stopped.
-func (ls *liveSession) cancelTurn(cause stopReason) {
+func (ls *liveSession) cancelTurn(cause turnstop.Reason) {
 	ls.mu.Lock()
 	cancel := ls.turnCancel
 	ls.mu.Unlock()

@@ -38,6 +38,7 @@ import (
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/sleep"
 	"github.com/parallelworks/piko/internal/textutil"
+	"github.com/parallelworks/piko/internal/turnstop"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -3397,9 +3398,6 @@ func (a *Agent) executeTaskCall(ctx context.Context, call parallelworks.ToolCall
 	return a.executeToolCall(ctx, call)
 }
 
-// errCallWithdrawn cuts the rest of a run once one of its calls stops the turn, withdrawing a prompt one still waits at.
-var errCallWithdrawn = errors.New("a call alongside this one stopped the turn")
-
 // executeRecovered runs a call off the turn's goroutine, where the turn's recover can't keep its panic from ending the daemon.
 func (a *Agent) executeRecovered(ctx context.Context, call parallelworks.ToolCall) (outcome toolCallOutcome) {
 	defer func() {
@@ -5916,9 +5914,9 @@ func (a *Agent) recordInterruption() {
 	a.recordStop(serverapi.UserInterruptedTool, serverapi.InterruptedMarker, "")
 }
 
-// recordInterruptionForTurn records the stop that ended ctx's turn, naming the user only when no stopReason says otherwise.
+// recordInterruptionForTurn records the stop that ended ctx's turn, naming the user only when no turnstop.Reason says otherwise.
 func (a *Agent) recordInterruptionForTurn(ctx context.Context, turnId string) {
-	if reason, ok := stoppedBecause(ctx); ok {
+	if reason, ok := turnstop.Because(ctx); ok {
 		a.recordInterruptionReason(reason, turnId)
 		return
 	}
@@ -5927,31 +5925,17 @@ func (a *Agent) recordInterruptionForTurn(ctx context.Context, turnId string) {
 
 // recordInterruptionReason records a stop the user did not make, such as a task's expired deadline.
 func (a *Agent) recordInterruptionReason(reason, turnId string) {
-	a.recordStop(func(string) string { return interruptedBecause(reason) }, reasonMarker(reason), turnId)
+	a.recordStop(func(string) string { return turnstop.Interrupted(reason) }, reasonMarker(reason), turnId)
 }
 
 func reasonMarker(reason string) string { return "[Request interrupted " + reason + ".]" }
 
 // interruptionMarker is the marker recordInterruptionForTurn files for ctx's stop.
 func interruptionMarker(ctx context.Context) string {
-	if reason, ok := stoppedBecause(ctx); ok {
+	if reason, ok := turnstop.Because(ctx); ok {
 		return reasonMarker(reason)
 	}
 	return serverapi.InterruptedMarker
-}
-
-// stopReason is the cancel cause of a turn no person stopped; it completes "interrupted …".
-type stopReason string
-
-func (r stopReason) Error() string { return "interrupted " + string(r) }
-
-func stoppedBecause(ctx context.Context) (string, bool) {
-	r, ok := errors.AsType[stopReason](context.Cause(ctx))
-	return string(r), ok
-}
-
-func interruptedBecause(reason string) string {
-	return "Tool execution was interrupted " + reason + "."
 }
 
 func (a *Agent) recordStop(toolResult func(name string) string, marker, turnId string) {
@@ -6145,7 +6129,7 @@ func turnConfirmFunc(ctx context.Context, events chan<- any, remember func(ctx c
 			r = answerOnceStopped(resp, taken)
 		}
 		// The daemon answers a prompt it took down with its call; that answer is no person's decision.
-		if errors.Is(context.Cause(callCtx), errCallWithdrawn) {
+		if errors.Is(context.Cause(callCtx), turnstop.ErrCallWithdrawn) {
 			return ConfirmResult{}
 		}
 		if r.withdrawn && r.stopped == "" {
@@ -6168,7 +6152,7 @@ func answerOnceStopped(resp <-chan ConfirmResult, taken <-chan struct{}) Confirm
 
 // turnStopped carries the turn's stop reason, which the call's context can't give yet: the turn's is done before its cancel reaches the call's.
 func turnStopped(ctx context.Context) ConfirmResult {
-	reason, _ := stoppedBecause(ctx)
+	reason, _ := turnstop.Because(ctx)
 	return ConfirmResult{stopped: reason}
 }
 

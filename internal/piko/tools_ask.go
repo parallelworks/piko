@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/parallelworks/piko/internal/turnstop"
 	"github.com/parallelworks/piko/serverapi"
 )
 
@@ -112,8 +113,8 @@ func (t *AskUserTool) Execute(ctx context.Context, rawArgs json.RawMessage) (str
 			// The turn was interrupted while the prompt was open; keep the
 			// transcript clean rather than persisting a raw "context canceled".
 			text := "The user interrupted before answering the question."
-			if reason, ok := stoppedBecause(ctx); ok {
-				text = interruptedBecause(reason)
+			if reason, ok := turnstop.Because(ctx); ok {
+				text = turnstop.Interrupted(reason)
 			}
 			//nolint:nilerr // Interruption is represented in the tool result, not as a tool failure.
 			return text, nil

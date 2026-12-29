@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/parallelworks/piko/internal/turnstop"
 	"github.com/parallelworks/piko/serverapi"
 )
 
@@ -261,7 +262,7 @@ func (ls *liveSession) awaitGoalSlot(gen int64, prompt string) {
 // request can fix, and stops once the check is stranded.
 func (ls *liveSession) evaluateGoal(gen int64) (goalVerdict, error) {
 	for attempt := 0; ; attempt++ {
-		ctx, touch, stop := withStallTimeout(ls.ctx, goalCheckStallTimeout)
+		ctx, touch, stop := turnstop.WithStallTimeout(ls.ctx, goalCheckStallTimeout)
 		verdict, err := ls.agent.EvaluateGoal(ctx, touch)
 		stalled := errors.Is(context.Cause(ctx), context.DeadlineExceeded)
 		stop()

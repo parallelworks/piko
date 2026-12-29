@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/turnstop"
 	"github.com/stretchr/testify/require"
 )
 
@@ -78,7 +79,7 @@ func TestSubagentWaitsForAQueuedNestedTurnPastItsStallBudget(t *testing.T) {
 			w.Header().Set("Content-Type", "text/event-stream")
 			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"report\"}}]}\n\ndata: [DONE]\n\n")
 		})
-		waiting, _, stop := withStallTimeout(t.Context(), budget)
+		waiting, _, stop := turnstop.WithStallTimeout(t.Context(), budget)
 		defer stop()
 		_, endPromptedTurn := nested.beginTurn()
 		time.AfterFunc(3*budget, endPromptedTurn)

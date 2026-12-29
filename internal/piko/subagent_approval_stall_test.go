@@ -281,27 +281,6 @@ func TestSubagentsSharingAPromptWaitForItPastTheirStallBudget(t *testing.T) {
 	}
 }
 
-// Calls run at once can each ask, so the clock restarts only with the last answer.
-func TestStallHoldsNest(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		const budget = time.Minute
-		ctx, touch, stop := withStallTimeout(t.Context(), budget)
-		defer stop()
-		releaseFirst, releaseSecond := holdStall(ctx), holdStall(ctx)
-		synctest.Sleep(2 * budget)
-		touch()
-		releaseFirst()
-		synctest.Sleep(2 * budget)
-		require.NoError(t, ctx.Err())
-
-		releaseSecond()
-		synctest.Sleep(budget - time.Second)
-		require.NoError(t, ctx.Err())
-		synctest.Sleep(2 * time.Second)
-		require.ErrorIs(t, context.Cause(ctx), context.DeadlineExceeded)
-	})
-}
-
 // nestedCalls is what a subagent's nested one does past the budget of the subagent waiting on it.
 var nestedCalls = map[string]struct {
 	mode    permissions.Mode

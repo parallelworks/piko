@@ -21,6 +21,7 @@ import (
 	"github.com/parallelworks/piko/internal/bridgetool"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/textutil"
+	"github.com/parallelworks/piko/internal/turnstop"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
@@ -231,7 +232,7 @@ func (a *Agent) runAntigravityExchange(ctx context.Context, work *turnWork, user
 	turn.late.Wait()
 	cause := context.Cause(runCtx)
 	turn.stopParking()
-	withdrawTools(errCallWithdrawn)
+	withdrawTools(turnstop.ErrCallWithdrawn)
 	turn.waitTools(antigravityToolWithdrawWait)
 	toolEnded := errors.Is(cause, errAntigravityToolEnded) && ctx.Err() == nil
 	sentNow := errors.Is(cause, errSentNow) && ctx.Err() == nil
@@ -1141,7 +1142,7 @@ func (t *antigravityTurn) end(reason string) {
 
 // stop ends the turn at a call: the calls still running are withdrawn, and nothing agy says or calls after counts.
 func (t *antigravityTurn) stop() {
-	t.withdraw(errCallWithdrawn)
+	t.withdraw(turnstop.ErrCallWithdrawn)
 	t.cut(errAntigravityToolEnded)
 }
 
