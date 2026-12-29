@@ -1,6 +1,26 @@
 package hooks
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
+
+// The /hooks entry for a refused call gives the first line of the reason the refusal gives, once.
+func TestActivityGivesARefusalsReasonOnce(t *testing.T) {
+	for name, tc := range map[string]struct{ reply, want string }{
+		"deny":                               {`{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"not here"}}`, "not here"},
+		"deny with several lines":            {`{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"not here\nask the owner"}}`, "not here"},
+		"deny with a different block reason": {`{"decision":"block","reason":"too late","hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"not here"}}`, "too late"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := NewEngine(t.Context(), Config{}, Deps{})
+			e.recordActivity(PreToolUse, merge([]hookResult{interpret(PreToolUse, cmdDef("x"), execResult{stdout: []byte(tc.reply)})}))
+			if _, got, _ := strings.Cut(e.Activity()[0], " "); got != "PreToolUse → block: "+tc.want {
+				t.Errorf("entry = %q, want the reason %q", got, tc.want)
+			}
+		})
+	}
+}
 
 func TestReason(t *testing.T) {
 	const (
