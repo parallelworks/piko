@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -75,7 +76,7 @@ func (a *Agent) nameSession(ctx context.Context, request string) {
 		a.labelMu.Unlock()
 		return
 	}
-	nameCtx, release, ok := a.joinNamingLocked(context.WithoutCancel(ctx))
+	nameCtx, release, ok := a.joinNamingLocked(claudecode.WithoutSignInWait(context.WithoutCancel(ctx)))
 	if !ok {
 		a.labelMu.Unlock()
 		return

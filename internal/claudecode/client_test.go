@@ -18,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -539,6 +540,153 @@ func TestStalledSubscriptionCheckKeepsTheLastAnswer(t *testing.T) {
 	require.ErrorIs(t, CheckSubscription(t.Context(), cfg), ErrSignInRequired)
 	stalls()
 	require.ErrorIs(t, CheckSubscription(t.Context(), cfg), ErrTimedOut, "a stall after a signed-out answer")
+}
+
+// stalledAccount is an account whose sign-in checks Claude Code leaves unanswered: each ends just past its limit, as one ending with it could still pass.
+type stalledAccount struct {
+	Config
+	begun  atomic.Int32
+	answer chan error
+}
+
+func newStalledAccount(t *testing.T) *stalledAccount {
+	t.Helper()
+	account := &stalledAccount{Config: fakeConfig(t, "success"), answer: make(chan error, 1)}
+	account.Policy = func(context.Context) error {
+		account.begun.Add(1)
+		select {
+		case err := <-account.answer:
+			return err
+		case <-time.After(subscriptionStatusTimeout + time.Nanosecond):
+			return nil
+		}
+	}
+	return account
+}
+
+// answers has the next check end at once with err, or pass when it is nil.
+func (a *stalledAccount) answers(err error) { a.answer <- err }
+
+// waits is how long a request of ctx's waits on the account's sign-in, how many checks that begins and how it ends.
+func (a *stalledAccount) waits(ctx context.Context, request func(context.Context, Config) error) (time.Duration, int32, error) {
+	start, begun := time.Now(), a.begun.Load()
+	err := request(ctx, a.Config)
+	return time.Since(start).Round(time.Second), a.begun.Load() - begun, err
+}
+
+func TestATurnWaitsOutOneStalledCheck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		account := newStalledAccount(t)
+		expect := func(ctx context.Context, waited time.Duration, checks int32, want error, what string) {
+			t.Helper()
+			took, begun, err := account.waits(ctx, CheckSubscription)
+			require.ErrorIs(t, err, want, what)
+			require.Equal(t, waited, took, what)
+			require.Equal(t, checks, begun, what)
+		}
+		turn := WaitOnceForSignIn(t.Context())
+		expect(turn, subscriptionStatusTimeout, 1, ErrTimedOut, "a turn's first request")
+		expect(turn, 0, 0, ErrTimedOut, "the turn's next request")
+		expect(t.Context(), subscriptionStatusTimeout, 1, ErrTimedOut, "a request outside the turn")
+		expect(WaitOnceForSignIn(turn), subscriptionStatusTimeout, 1, ErrTimedOut, "a turn begun within the turn")
+		expect(WithoutSignInWait(turn), subscriptionStatusTimeout, 1, ErrTimedOut, "work that outlives the turn")
+
+		account.answers(nil)
+		expect(WaitOnceForSignIn(t.Context()), 0, 1, nil, "the next turn, once Claude Code answers")
+		expect(turn, 0, 0, nil, "a turn that waited a check out before another passed")
+	})
+}
+
+func TestATurnAsksAgainWhenItsStalledCheckNoLongerStands(t *testing.T) {
+	for name, since := range map[string]func(t *testing.T, turn context.Context, account *stalledAccount){
+		"a request failed": func(t *testing.T, turn context.Context, account *stalledAccount) {
+			_ = recheckAfterFailure(turn, account.Config, errors.New("request failed"))
+		},
+		"it is as old as a pass gets": func(*testing.T, context.Context, *stalledAccount) { synctest.Sleep(subscriptionCheckTTL) },
+		"a later check found the account signed out": func(t *testing.T, _ context.Context, account *stalledAccount) {
+			synctest.Sleep(time.Second)
+			account.answers(ErrSignInRequired)
+			require.ErrorIs(t, CheckSubscription(t.Context(), account.Config), ErrSignInRequired)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				account := newStalledAccount(t)
+				turn := WaitOnceForSignIn(t.Context())
+				require.ErrorIs(t, CheckSubscription(turn, account.Config), ErrTimedOut)
+				since(t, turn, account)
+				account.answers(ErrSignInRequired)
+				_, begun, err := account.waits(turn, CheckSubscription)
+				require.ErrorIs(t, err, ErrSignInRequired)
+				require.EqualValues(t, 1, begun)
+			})
+		})
+	}
+}
+
+func TestATurnsStalledCheckAnswersForItsAccountOnly(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stalled, other := newStalledAccount(t), newStalledAccount(t)
+		turn := WaitOnceForSignIn(t.Context())
+		require.ErrorIs(t, CheckSubscription(turn, stalled.Config), ErrTimedOut)
+		other.answers(nil)
+		require.NoError(t, CheckSubscription(turn, other.Config))
+		require.EqualValues(t, 1, other.begun.Load())
+	})
+}
+
+func TestAStalledCheckLetsAnAccountLastSeenSignedInGoOn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		account := newStalledAccount(t)
+		account.answers(nil)
+		require.NoError(t, CheckSubscription(t.Context(), account.Config))
+		_ = recheckAfterFailure(t.Context(), account.Config, errors.New("request failed"))
+
+		turn := WaitOnceForSignIn(t.Context())
+		for i, request := range []struct {
+			ask  func(context.Context, Config) error
+			want error
+		}{{CheckSubscription, nil}, {CheckSubscription, nil}, {ConfirmSubscription, ErrTimedOut}} {
+			took, begun, err := account.waits(turn, request.ask)
+			require.ErrorIs(t, err, request.want)
+			if i == 0 {
+				require.Equal(t, subscriptionStatusTimeout, took)
+				continue
+			}
+			require.Zero(t, took)
+			require.Zero(t, begun)
+		}
+	})
+}
+
+func TestARequestThatGivesUpLeavesItsStalledCheckToTheNext(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		account := newStalledAccount(t)
+		turn, interrupt := context.WithTimeout(WaitOnceForSignIn(t.Context()), 5*time.Second)
+		defer interrupt()
+		took, _, err := account.waits(turn, CheckSubscription)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Equal(t, 5*time.Second, took)
+		took, begun, err := account.waits(WaitOnceForSignIn(t.Context()), CheckSubscription)
+		require.ErrorIs(t, err, ErrTimedOut)
+		require.Equal(t, subscriptionStatusTimeout-5*time.Second, took)
+		require.Zero(t, begun)
+	})
+}
+
+func TestATurnThatWaitedOnAnothersWorkTakesTheStallThatEndedIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		account := newStalledAccount(t)
+		_, err := DiscoverModels(t.Context(), account.Config)
+		require.ErrorIs(t, err, ErrTimedOut)
+		turn := WaitOnceForSignIn(t.Context())
+		NoteSignInStall(turn, err)
+		NoteSignInStall(turn, errors.New("another failure"))
+		took, begun, err := account.waits(turn, CheckSubscription)
+		require.ErrorIs(t, err, ErrTimedOut)
+		require.Zero(t, took)
+		require.Zero(t, begun)
+	})
 }
 
 func TestSubscriptionStatusTimeoutSaysWhatTimedOut(t *testing.T) {

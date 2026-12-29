@@ -89,6 +89,7 @@ func (c *claudeModelCache) load(ctx context.Context, refresh, waited bool, cfg c
 			if !waited && errors.Is(fetch.err, claudecode.ErrNotSubscribed) {
 				return c.load(ctx, refresh, true, cfg)
 			}
+			claudecode.NoteSignInStall(ctx, fetch.err)
 			return slices.Clone(fetch.models), fetch.recommended, fetch.err
 		}
 	}
