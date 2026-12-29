@@ -18,6 +18,7 @@ import (
 	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/env"
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/gitrepo"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/shellscan"
@@ -220,12 +221,12 @@ func (a *Agent) leavesWorktrees() bool {
 // mainCheckoutRoot is the root of the main checkout of dir's repository, which its linked worktrees hang off, or ""
 // outside git.
 func mainCheckoutRoot(ctx context.Context, dir string) string {
-	if common, err := runGitCmd(ctx, dir, "rev-parse", "--path-format=absolute", "--git-common-dir"); err == nil {
+	if common, err := gitrepo.Output(ctx, dir, "rev-parse", "--path-format=absolute", "--git-common-dir"); err == nil {
 		if common = strings.TrimSpace(common); filepath.Base(common) == ".git" {
 			return fspath.Canonicalize(filepath.Dir(common))
 		}
 	}
-	if root := gitRoot(ctx, dir); root != "" {
+	if root := gitrepo.Root(ctx, dir); root != "" {
 		return fspath.Canonicalize(root)
 	}
 	return ""
@@ -244,7 +245,7 @@ func managedWorktreesDir(ctx context.Context, dir string) string {
 // itself a linked worktree, the main checkout it links to. Outside git it is the directory it started in.
 func worktreeMains(ctx context.Context, start string) []string {
 	var mains []string
-	for _, dir := range []string{gitRoot(ctx, start), mainCheckoutRoot(ctx, start)} {
+	for _, dir := range []string{gitrepo.Root(ctx, start), mainCheckoutRoot(ctx, start)} {
 		if dir == "" {
 			continue
 		}
@@ -264,7 +265,7 @@ func isDirectory(path string) bool {
 }
 
 func listWorktrees(ctx context.Context, dir string) []string {
-	out, err := runGitCmd(ctx, dir, "worktree", "list", "--porcelain")
+	out, err := gitrepo.Output(ctx, dir, "worktree", "list", "--porcelain")
 	if err != nil {
 		return nil
 	}
@@ -464,14 +465,14 @@ func worktreeBase(ctx context.Context, dir, baseRef string, fetch bool) (string,
 		if fetch {
 			refreshOriginHead(ctx, dir)
 		}
-		if ref, err := runGitCmd(ctx, dir, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"); err == nil {
+		if ref, err := gitrepo.Output(ctx, dir, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"); err == nil {
 			ref = strings.TrimSpace(ref)
-			if _, err := runGitCmd(ctx, dir, "rev-parse", "--verify", "--quiet", ref+"^{commit}"); err == nil {
+			if _, err := gitrepo.Output(ctx, dir, "rev-parse", "--verify", "--quiet", ref+"^{commit}"); err == nil {
 				return ref, nil
 			}
 		}
 	}
-	head, err := runGitCmd(ctx, dir, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+	head, err := gitrepo.Output(ctx, dir, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
 	if err != nil {
 		return "", fmt.Errorf("%s has no commit to start a worktree from", dir)
 	}
@@ -482,17 +483,17 @@ func worktreeBase(ctx context.Context, dir, baseRef string, fetch bool) (string,
 // hasn't recorded it, and fetches the branch when the repository went worktreeFetchInterval without a fetch. Both
 // together take at most worktreeFetchTimeout and never ask for a password, passphrase or host key.
 func refreshOriginHead(ctx context.Context, dir string) {
-	if _, err := runGitCmd(ctx, dir, "remote", "get-url", "origin"); err != nil {
+	if _, err := gitrepo.Output(ctx, dir, "remote", "get-url", "origin"); err != nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, worktreeFetchTimeout)
 	defer cancel()
-	ref, err := runGitCmd(ctx, dir, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
+	ref, err := gitrepo.Output(ctx, dir, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
 	if err != nil {
 		if quietGit(ctx, dir, "remote", "set-head", "origin", "--auto") != nil {
 			return
 		}
-		if ref, err = runGitCmd(ctx, dir, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"); err != nil {
+		if ref, err = gitrepo.Output(ctx, dir, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"); err != nil {
 			return
 		}
 	}
@@ -507,10 +508,10 @@ func refreshOriginHead(ctx context.Context, dir string) {
 // fetchedWithin reports whether dir's repository was fetched within d, by its own FETCH_HEAD or its main checkout's.
 func fetchedWithin(ctx context.Context, dir string, d time.Duration) bool {
 	var files []string
-	if own, err := runGitCmd(ctx, dir, "rev-parse", "--path-format=absolute", "--git-path", "FETCH_HEAD"); err == nil {
+	if own, err := gitrepo.Output(ctx, dir, "rev-parse", "--path-format=absolute", "--git-path", "FETCH_HEAD"); err == nil {
 		files = append(files, strings.TrimSpace(own))
 	}
-	if common, err := runGitCmd(ctx, dir, "rev-parse", "--path-format=absolute", "--git-common-dir"); err == nil {
+	if common, err := gitrepo.Output(ctx, dir, "rev-parse", "--path-format=absolute", "--git-common-dir"); err == nil {
 		files = append(files, filepath.Join(strings.TrimSpace(common), "FETCH_HEAD"))
 	}
 	return slices.ContainsFunc(files, func(f string) bool {
@@ -581,7 +582,7 @@ func (a *Agent) existingWorktree(ctx context.Context, path string, current *acti
 		return nil, fmt.Sprintf("Error: %s is not a directory.", dir), nil
 	}
 	root := ""
-	if top := gitRoot(ctx, dir); top != "" {
+	if top := gitrepo.Root(ctx, dir); top != "" {
 		root = fspath.Canonicalize(top)
 	}
 	if root == "" || !slices.Contains(listWorktrees(ctx, a.workspace), root) {
@@ -729,14 +730,14 @@ func readWorktreeWork(ctx context.Context, wt SessionWorktree, unaccepted func(d
 	var w worktreeWork
 	if reason := ownGitRefused(unaccepted, wt.Root); reason != "" {
 		w.failures = append(w.failures, "its status was not read, since reading it "+reason)
-	} else if status, err := runGitCmd(ctx, wt.Root, "-c", "core.quotePath=false", "status", "--porcelain", "--untracked-files=all"); err != nil {
+	} else if status, err := gitrepo.Output(ctx, wt.Root, "-c", "core.quotePath=false", "status", "--porcelain", "--untracked-files=all"); err != nil {
 		w.failures = append(w.failures, fmt.Sprintf("its status could not be read: %v", err))
 	} else {
 		w.fileCount, w.files = shownLines(status)
 	}
 	revs := []string{"HEAD"}
 	if wt.Branch != "" {
-		if _, err := runGitCmd(ctx, wt.Root, "rev-parse", "--verify", "--quiet", "refs/heads/"+wt.Branch); err == nil {
+		if _, err := gitrepo.Output(ctx, wt.Root, "rev-parse", "--verify", "--quiet", "refs/heads/"+wt.Branch); err == nil {
 			revs = append(revs, "refs/heads/"+wt.Branch)
 		}
 		revs = append(revs, "--not", "--exclude="+wt.Branch)
@@ -744,13 +745,13 @@ func readWorktreeWork(ctx context.Context, wt SessionWorktree, unaccepted func(d
 		revs = append(revs, "--not")
 	}
 	revs = append(revs, "--branches", "--remotes", "--tags", "--")
-	count, err := runGitCmd(ctx, wt.Root, append([]string{"rev-list", "--count"}, revs...)...)
+	count, err := gitrepo.Output(ctx, wt.Root, append([]string{"rev-list", "--count"}, revs...)...)
 	if err != nil {
 		w.failures = append(w.failures, fmt.Sprintf("its commits could not be read: %v", err))
 		return w
 	}
 	if w.commitCount, _ = strconv.Atoi(strings.TrimSpace(count)); w.commitCount > 0 {
-		log, _ := runGitCmd(ctx, wt.Root, append([]string{"log", "--format=%h %s", "-n", strconv.Itoa(worktreeWorkShown)}, revs...)...)
+		log, _ := gitrepo.Output(ctx, wt.Root, append([]string{"log", "--format=%h %s", "-n", strconv.Itoa(worktreeWorkShown)}, revs...)...)
 		_, w.commits = shownLines(log)
 	}
 	return w
@@ -889,7 +890,7 @@ func (a *Agent) WorktreeState(ctx context.Context, remote bool) serverapi.Sessio
 func worktreeState(ctx context.Context, wt SessionWorktree, unaccepted func(dir string) string) serverapi.SessionWorktree {
 	out := serverapi.SessionWorktree{Root: wt.Root, Name: wt.Name, Branch: wt.Branch, Hook: wt.Hook, Removable: wt.Name != "" && !wt.Hook}
 	// A hook's worktree that isn't its own checkout would report the status of the repository around it.
-	if wt.Name != "" && (!wt.Hook || fspath.Canonicalize(gitRoot(ctx, wt.Root)) == fspath.Canonicalize(wt.Root)) {
+	if wt.Name != "" && (!wt.Hook || fspath.Canonicalize(gitrepo.Root(ctx, wt.Root)) == fspath.Canonicalize(wt.Root)) {
 		work := readWorktreeWork(ctx, wt, unaccepted)
 		out.FileCount, out.Files, out.CommitCount, out.Commits = work.fileCount, work.files, work.commitCount, work.commits
 		out.Unchecked = len(work.failures) > 0

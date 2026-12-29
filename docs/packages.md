@@ -39,6 +39,7 @@ The application and its tests live in [`internal/piko`](../internal/piko).
 | Client/server protocol | [`serverapi`](../serverapi) defines wire types shared by the daemon and [`internal/tui`](../internal/tui) without importing the agent. Check the [npm client](../packages/piko/CONTRIBUTING.md) for corresponding types and reducers. |
 | Workspace diffs | [`workspace_diff.go`](../internal/piko/workspace_diff.go) reads checkpoints, files on disk and Git, through the read-only `View` in [`internal/gitguard`](../internal/gitguard). [`internal/filediff`](../internal/filediff) compares file versions, builds hunks and limits the file list. |
 | Git indexes | [`internal/gitindex`](../internal/gitindex) reads indexed submodule paths for the repository guard in [`internal/gitguard`](../internal/gitguard) and finds split-index links for its read-only Git view. |
+| Git repositories | [`internal/gitrepo`](../internal/gitrepo) reads folders as git does when it looks for a repository, and the settings a git config file holds. Its `Output` runs git for a command that only reads, with the options in [`owngit`](../owngit). |
 | Scheduled prompts | [`cron.go`](../internal/piko/cron.go) owns the scheduler and saved jobs. [`internal/cronspec`](../internal/cronspec) parses expressions and calculates times. |
 
 ## Compatibility checklist

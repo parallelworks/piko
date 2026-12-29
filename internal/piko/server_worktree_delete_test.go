@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/gitrepo"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/serverapi"
@@ -105,7 +106,7 @@ func TestDeleteSessionRemovesItsWorktree(t *testing.T) {
 	if _, err := os.Stat(root); !os.IsNotExist(err) {
 		t.Fatalf("the worktree is still there: %v", err)
 	}
-	if branches, _ := runGitCmd(t.Context(), repo, "branch", "--list", state.Branch); strings.TrimSpace(branches) != "" {
+	if branches, _ := gitrepo.Output(t.Context(), repo, "branch", "--list", state.Branch); strings.TrimSpace(branches) != "" {
 		t.Fatalf("the worktree's branch is still there: %q", branches)
 	}
 }
@@ -136,9 +137,7 @@ func TestUnloadedSessionWithoutItsWorktreeHasNone(t *testing.T) {
 	ls, repo, root := worktreeSession(t, s, "")
 	id := ls.currentId()
 	s.drop(id, reasonIdle)
-	if out, err := runGitCmd(t.Context(), repo, "worktree", "remove", "--force", root); err != nil {
-		t.Fatalf("remove the worktree by hand: %v %s", err, out)
-	}
+	testhome.Git(t, repo, "worktree", "remove", "--force", root)
 	if state := getJSON[serverapi.SessionWorktree](t, srv.URL+"/v1/sessions/"+id+"/worktree"); state.Root != "" || state.Removable {
 		t.Fatalf("a gone worktree reads as %+v", state)
 	}

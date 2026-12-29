@@ -18,6 +18,7 @@ import (
 	"github.com/parallelworks/foundation/problem"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitguard"
+	"github.com/parallelworks/piko/internal/gitrepo"
 	"github.com/parallelworks/piko/serverapi"
 )
 
@@ -108,7 +109,7 @@ func (a *Agent) openWorkspaceFile(ctx context.Context, name string, remote bool)
 		}
 		if !wt.Hook {
 			original := workspacePreviewGitRoots(ctx, a.workspace)
-			if len(original) != 2 || len(roots) != 2 || gitRoot(ctx, workspace) != wt.Root || original[1] != roots[1] {
+			if len(original) != 2 || len(roots) != 2 || gitrepo.Root(ctx, workspace) != wt.Root || original[1] != roots[1] {
 				return nil, errFileUnavailable
 			}
 		}
@@ -150,7 +151,7 @@ func lastParts(path, rel string) string {
 }
 
 func workspacePreviewGitRoots(ctx context.Context, workspace string) []string {
-	out, err := runGitCmd(ctx, workspace, "rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir")
+	out, err := gitrepo.Output(ctx, workspace, "rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir")
 	if err != nil {
 		return nil
 	}

@@ -19,6 +19,7 @@ import (
 	"github.com/parallelworks/piko/internal/env"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitguard"
+	"github.com/parallelworks/piko/internal/gitrepo"
 	"github.com/parallelworks/piko/internal/gocache"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/ossandbox"
@@ -330,7 +331,7 @@ func repositoryGitPaths(ctx context.Context, dir string) []string {
 	}
 	// git status enters a submodule and runs what its config names, so a .git written there would run a program.
 	for pending := []string{dir}; len(pending) > 0; pending = pending[1:] {
-		listing, err := runGitCmd(ctx, pending[0], "ls-files", "--stage", "-z")
+		listing, err := gitrepo.Output(ctx, pending[0], "ls-files", "--stage", "-z")
 		if err != nil {
 			continue
 		}

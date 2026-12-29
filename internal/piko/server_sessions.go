@@ -14,6 +14,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/atomicfile"
 	"github.com/parallelworks/piko/internal/chatcontent"
+	"github.com/parallelworks/piko/internal/gitrepo"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/textutil"
@@ -202,7 +203,7 @@ func placeFork(ctx context.Context, copied *Session, remote bool) (forkPlace, er
 		return forkPlace{shared: "this repository makes its worktrees with a WorktreeCreate hook, and /fork does not run that hook"}, nil
 	}
 	// Without the exclude, a repository that doesn't ignore .agents/ lists the worktrees made there as changes.
-	status, _ := runGitCmd(ctx, dir, "status", "--porcelain", "--untracked-files=normal", "--", ":(top,exclude).agents/worktrees")
+	status, _ := gitrepo.Output(ctx, dir, "status", "--porcelain", "--untracked-files=normal", "--", ":(top,exclude).agents/worktrees")
 	wt, err := forkWorktree(ctx, copied.Workspace, main, dir)
 	if err != nil {
 		//nolint:nilerr // A copy that can't have a worktree shares the checkout, and its line says why.

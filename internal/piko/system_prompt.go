@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -14,13 +13,12 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/config"
-	"github.com/parallelworks/piko/internal/env"
 	"github.com/parallelworks/piko/internal/gitguard"
+	"github.com/parallelworks/piko/internal/gitrepo"
 	"github.com/parallelworks/piko/internal/osinfo"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/textutil"
-	"github.com/parallelworks/piko/owngit"
 )
 
 // buildSystemPrompt advertises no tools when chatOnly, as a model told of tools it cannot call writes the call as text.
@@ -394,7 +392,7 @@ var prTemplateLocations = []string{
 // the git repo root (templates live under the root's .github/) and falls back to
 // the workspace when it isn't a git checkout.
 func collectPRTemplate(ctx context.Context, workspace string) string {
-	root := strings.TrimSpace(gitRoot(ctx, workspace))
+	root := strings.TrimSpace(gitrepo.Root(ctx, workspace))
 	if root == "" {
 		root = workspace
 	}
@@ -418,7 +416,7 @@ func collectPRTemplate(ctx context.Context, workspace string) string {
 }
 
 func instructionSearchDirs(ctx context.Context, workspace string) []string {
-	root := gitRoot(ctx, workspace)
+	root := gitrepo.Root(ctx, workspace)
 	if root == "" {
 		return []string{workspace}
 	}
@@ -439,14 +437,6 @@ func instructionSearchDirs(ctx context.Context, workspace string) []string {
 		dirs = append(dirs, dir)
 	}
 	return dirs
-}
-
-func gitRoot(ctx context.Context, dir string) string {
-	out, err := runGitCmd(ctx, dir, "rev-parse", "--show-toplevel")
-	if err != nil {
-		return ""
-	}
-	return filepath.Clean(strings.TrimSpace(out))
 }
 
 func getGitContext(ctx context.Context, workspace string) string {
@@ -488,17 +478,6 @@ func getGitContext(ctx context.Context, workspace string) string {
 	}
 
 	return b.String()
-}
-
-func runGitCmd(ctx context.Context, dir string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, owngit.Path(), owngit.ReadArgs(args...)...)
-	cmd.Dir = dir
-	cmd.Env = env.Child()
-	out, err := cmd.Output()
-	if err != nil {
-		return "", err
-	}
-	return string(out), nil
 }
 
 const baseInstructions = `You are a coding agent integrated into the Parallel Works ACTIVATE CLI (piko). You help users with software engineering tasks.

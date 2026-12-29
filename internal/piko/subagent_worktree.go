@@ -11,6 +11,7 @@ import (
 
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/config"
+	"github.com/parallelworks/piko/internal/gitrepo"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/owngit"
 )
@@ -85,7 +86,7 @@ func isolationStart(ctx context.Context, dir string) string {
 	if err != nil {
 		return ""
 	}
-	commit, err := runGitCmd(ctx, dir, "rev-parse", "--verify", "--quiet", base+"^{commit}")
+	commit, err := gitrepo.Output(ctx, dir, "rev-parse", "--verify", "--quiet", base+"^{commit}")
 	if err != nil {
 		return ""
 	}
@@ -120,7 +121,7 @@ func addSubagentWorktree(ctx context.Context, workspace, baseRef string) (subage
 	// delegator hands it resolves against the wrong directory.
 	workspaceDir := worktreeChildDir(ctx, workspace, dir)
 	// Gitignored files such as AGENTS.local.md exist only in the delegating checkout.
-	source := gitRoot(ctx, workspace)
+	source := gitrepo.Root(ctx, workspace)
 	if root := subagentWorktreeRoot(source); root != "" {
 		source = subagentWorktreeSource(root)
 	}
