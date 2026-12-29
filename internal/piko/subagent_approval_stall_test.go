@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -42,9 +43,10 @@ func (d deployTool) Execute(ctx context.Context, _ json.RawMessage) (string, err
 	}
 }
 
-// modelStep is one reply of a scripted agent: text, a call, or nothing at all until the request is dropped.
+// modelStep is one reply of a scripted agent: text, a call, a usage limit, or nothing at all until the request is dropped.
 type modelStep struct {
 	text, call, args string
+	limited          time.Duration
 	hangs            bool
 }
 
@@ -83,6 +85,11 @@ func scriptedAgents(script map[string][]modelStep) http.Handler {
 		mu.Unlock()
 		if step.hangs {
 			<-r.Context().Done()
+			return
+		}
+		if step.limited > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(int(step.limited.Seconds())))
+			w.WriteHeader(http.StatusTooManyRequests)
 			return
 		}
 		delta := map[string]any{"content": step.text}
@@ -294,76 +301,100 @@ func TestStallHoldsNest(t *testing.T) {
 	})
 }
 
-// A subagent on Claude Code waits, past its budget, on one it delegated to that waits for a person.
-func TestWorkflowSubagentWaitsForAnApprovalPastItsStallBudget(t *testing.T) {
-	const budget = 5 * time.Second
-	var parents, middles, leaves atomic.Int32
-	rig, ls := workflowRig(t, "claude", func(request workflowRequest) workflowReply {
-		if !strings.Contains(request.Body, "You are a subagent handling one delegated task.") {
-			switch parents.Add(1) {
-			case 1:
-				return workflowReply{Tool: "Task", Arguments: `{"description":"Deploy","prompt":"[job:middle]","background":false}`}
-			case 3:
-				id := taskIdPattern.FindStringSubmatch(request.Body)
-				return workflowReply{Tool: "Task", Arguments: fmt.Sprintf(`{"task_id":%q,"prompt":"go on","background":false}`, id[1])}
-			}
-			return workflowReply{Text: "noted"}
-		}
-		if jobPattern.FindStringSubmatch(request.Body)[1] == "leaf" {
-			if leaves.Add(1) == 1 {
-				return workflowReply{Tool: "Bash", Arguments: `{"command":"touch approved"}`}
-			}
-			return workflowReply{Text: "touched it"}
-		}
-		if middles.Add(1) == 2 {
-			return workflowReply{Tool: "Task", Arguments: `{"description":"Touch","prompt":"[job:leaf]","background":false}`}
-		}
-		return workflowReply{Text: "ready"}
-	}, func(rig *clientTestRig, request *serverapi.CreateSessionRequest) {
-		writeJSON(t, filepath.Join(rig.home, ".config", "pw", "code.json"), map[string]any{"subagentDepth": 2})
-		request.PermissionMode = "accept-edits"
-	})
-	_, err := ls.submit(turnPrompt{text: "delegate the deploy", turnId: newTurnId()})
-	require.NoError(t, err)
-	awaitTurnsSettled(t, ls)
-	children := ls.agent.liveSubagents()
-	require.Len(t, children, 1)
-	children[0].stallTimeout = budget
+// nestedCalls is what a subagent's nested one does past the budget of the subagent waiting on it.
+var nestedCalls = map[string]struct {
+	mode    permissions.Mode
+	command string
+}{
+	"to be approved": {permissions.ModeAcceptEdits, "touch touched"},
+	"to work":        {permissions.ModeBypass, "sleep 7 && touch touched"},
+}
 
-	_, err = ls.submit(turnPrompt{text: "have it go on", turnId: newTurnId()})
-	require.NoError(t, err)
+// approvePastBudget answers the nested subagent's prompt once the budget of the subagent waiting on it is over.
+func approvePastBudget(t *testing.T, ls *liveSession, mode permissions.Mode, budget time.Duration) {
+	t.Helper()
+	if mode == permissions.ModeBypass {
+		return
+	}
 	testwait.Within(t, 30*time.Second, "the nested subagent to ask", func() bool { return len(ls.pendingApprovals()) == 1 })
 	testwait.Never(t, budget+time.Second, "the prompt is withdrawn", func() bool { return len(ls.pendingApprovals()) == 0 })
 	allowTheApproval(t, ls)
-	testwait.Within(t, 30*time.Second, "both subagents to end", func() bool { return len(feedEvents(ls, "subagent_end")) == 3 })
-	awaitTurnsSettled(t, ls)
-	require.Empty(t, failedTasks(ls))
-	require.FileExists(t, filepath.Join(rig.ws, "approved"))
+}
+
+// A subagent on Claude Code waits, past its stall budget, for one it delegated to.
+func TestWorkflowSubagentWaitsForItsNestedOnePastItsStallBudget(t *testing.T) {
+	const budget = 5 * time.Second
+	for name, tc := range nestedCalls {
+		t.Run(name, func(t *testing.T) {
+			var parents, middles, leaves atomic.Int32
+			rig, ls := workflowRig(t, "claude", func(request workflowRequest) workflowReply {
+				if !strings.Contains(request.Body, "You are a subagent handling one delegated task.") {
+					switch parents.Add(1) {
+					case 1:
+						return workflowReply{Tool: "Task", Arguments: `{"description":"Deploy","prompt":"[job:middle]","background":false}`}
+					case 3:
+						id := taskIdPattern.FindStringSubmatch(request.Body)
+						return workflowReply{Tool: "Task", Arguments: fmt.Sprintf(`{"task_id":%q,"prompt":"go on","background":false}`, id[1])}
+					}
+					return workflowReply{Text: "noted"}
+				}
+				if jobPattern.FindStringSubmatch(request.Body)[1] == "leaf" {
+					if leaves.Add(1) == 1 {
+						return workflowReply{Tool: "Bash", Arguments: fmt.Sprintf(`{"command":%q}`, tc.command)}
+					}
+					return workflowReply{Text: "touched it"}
+				}
+				if middles.Add(1) == 2 {
+					return workflowReply{Tool: "Task", Arguments: `{"description":"Touch","prompt":"[job:leaf]","background":false}`}
+				}
+				return workflowReply{Text: "ready"}
+			}, func(rig *clientTestRig, request *serverapi.CreateSessionRequest) {
+				writeJSON(t, filepath.Join(rig.home, ".config", "pw", "code.json"), map[string]any{"subagentDepth": 2})
+				request.PermissionMode = tc.mode.String()
+			})
+			_, err := ls.submit(turnPrompt{text: "delegate the deploy", turnId: newTurnId()})
+			require.NoError(t, err)
+			awaitTurnsSettled(t, ls)
+			children := ls.agent.liveSubagents()
+			require.Len(t, children, 1)
+			children[0].stallTimeout = budget
+
+			_, err = ls.submit(turnPrompt{text: "have it go on", turnId: newTurnId()})
+			require.NoError(t, err)
+			approvePastBudget(t, ls, tc.mode, budget)
+			testwait.Within(t, 30*time.Second, "both subagents to end", func() bool { return len(feedEvents(ls, "subagent_end")) == 3 })
+			awaitTurnsSettled(t, ls)
+			require.Empty(t, failedTasks(ls))
+			require.FileExists(t, filepath.Join(rig.ws, "touched"))
+		})
+	}
 }
 
 // The same on Antigravity, whose tools run under a context of the turn's own.
-func TestAntigravitySubagentWaitsForAnApprovalPastItsStallBudget(t *testing.T) {
+func TestAntigravitySubagentWaitsForItsNestedOnePastItsStallBudget(t *testing.T) {
 	const budget = 2 * time.Second
-	installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{
-		{When: "[job:leaf]", Steps: []fakeagy.Step{{Call: "Bash", Args: json.RawMessage(`{"command":"touch approved"}`)}, {Say: "touched it"}}},
-		{When: "[job:middle]", Steps: []fakeagy.Step{{Call: "Task", Args: json.RawMessage(`{"description":"Touch","prompt":"[job:leaf]","background":false}`)}, {Say: "had it touched"}}},
-	}})
-	rig := newClientTestRig(t)
-	ls := newAntigravitySession(t, rig, "accept-edits")
-	root := ls.agent
-	root.SetSubagentDepthLimit(2)
-	child := root.newChildAgent(root, childSpec{taskId: "task-middle", sessionId: NewSessionId(), model: root.Model(), workspace: root.workspace, mode: permissions.ModeAcceptEdits, ceiling: permissions.ModeAcceptEdits, stallTimeout: budget})
-	t.Cleanup(func() { child.Close(t.Context()) })
+	for name, tc := range nestedCalls {
+		t.Run(name, func(t *testing.T) {
+			installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{
+				{When: "[job:leaf]", Steps: []fakeagy.Step{{Call: "Bash", Args: json.RawMessage(fmt.Sprintf(`{"command":%q}`, tc.command))}, {Say: "touched it"}}},
+				{When: "[job:middle]", Steps: []fakeagy.Step{{Call: "Task", Args: json.RawMessage(`{"description":"Touch","prompt":"[job:leaf]","background":false}`)}, {Say: "had it touched"}}},
+			}})
+			rig := newClientTestRig(t)
+			ls := newAntigravitySession(t, rig, tc.mode.String())
+			root := ls.agent
+			root.SetSubagentDepthLimit(2)
+			child := root.newChildAgent(root, childSpec{taskId: "task-middle", sessionId: NewSessionId(), model: root.Model(), workspace: root.workspace, mode: tc.mode, ceiling: tc.mode, stallTimeout: budget})
+			t.Cleanup(func() { child.Close(t.Context()) })
 
-	ended := make(chan error, 1)
-	go func() {
-		_, err := runChildTurn(root, child, t.Context(), SubagentRequest{ID: "task-middle", Description: "Deploy", Prompt: "[job:middle]"}, taskFromMainMarker, nil)
-		ended <- err
-	}()
-	testwait.Within(t, 20*time.Second, "the nested subagent to ask", func() bool { return len(ls.pendingApprovals()) == 1 })
-	testwait.Never(t, budget+time.Second, "the prompt is withdrawn", func() bool { return len(ls.pendingApprovals()) == 0 })
-	allowTheApproval(t, ls)
-	require.NoError(t, <-ended)
-	require.Empty(t, failedTasks(ls))
-	require.FileExists(t, filepath.Join(rig.ws, "approved"))
+			ended := make(chan error, 1)
+			go func() {
+				_, err := runChildTurn(root, child, t.Context(), SubagentRequest{ID: "task-middle", Description: "Deploy", Prompt: "[job:middle]"}, taskFromMainMarker, nil)
+				ended <- err
+			}()
+			approvePastBudget(t, ls, tc.mode, budget)
+			require.NoError(t, <-ended)
+			require.Empty(t, failedTasks(ls))
+			require.FileExists(t, filepath.Join(rig.ws, "touched"))
+		})
+	}
 }

@@ -63,7 +63,7 @@ func stalledError(d time.Duration) error {
 // A wall-clock deadline would instead kill a child that is still working, which
 // is the common case for a long delegated task. The cancel cause carries
 // DeadlineExceeded so the outcome reads as a stall rather than a user stop.
-// holdStall stops the clock while a person is asked something.
+// holdStall stops the clock while a person is asked something or a nested turn, which keeps a clock of its own, is queued or runs.
 func withStallTimeout(parent context.Context, d time.Duration) (context.Context, func(), func()) {
 	ctx, cancel := context.WithCancelCause(parent)
 	var mu sync.Mutex
@@ -77,8 +77,6 @@ func withStallTimeout(parent context.Context, d time.Duration) (context.Context,
 		}
 	}
 	hold := func() (release func()) {
-		// A turn waiting on this one waits for the same person.
-		releaseOuter := holdStall(parent)
 		mu.Lock()
 		defer mu.Unlock()
 		holds++
@@ -90,7 +88,6 @@ func withStallTimeout(parent context.Context, d time.Duration) (context.Context,
 			holds--
 			mu.Unlock()
 			touch()
-			releaseOuter()
 		}
 	}
 	stop := func() {
@@ -107,8 +104,8 @@ func withStallTimeout(parent context.Context, d time.Duration) (context.Context,
 
 type stallHoldKey struct{}
 
-// holdStall stops the stall watchdog ctx runs under, and those of the turns waiting on it. Released, each starts over
-// with its whole budget, so a child that hangs after its answer is still cut off.
+// holdStall stops the stall watchdog ctx runs under. Released, it starts over with its whole budget, so a child that
+// hangs after its answer is still cut off.
 func holdStall(ctx context.Context) (release func()) {
 	if hold, ok := ctx.Value(stallHoldKey{}).(func() func()); ok {
 		return hold()
@@ -1309,6 +1306,9 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 	}
 	defer func() { emitEnd(true, nil) }()
 
+	// The turn waiting on this one goes on after it, even once this one's own watchdog cuts it off. Held before the
+	// queue, where this one can wait behind a turn the user prompted.
+	defer holdStall(childCtx)()
 	prev, release := child.beginTurn()
 	if req.resumeWait != nil {
 		child.betweenTaskTurns.Store(false)
