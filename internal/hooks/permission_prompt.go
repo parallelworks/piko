@@ -7,7 +7,8 @@ import (
 
 // ResolvePermissionRequest lets a PermissionRequest hook settle a confirmation
 // before the dialog appears. resolved=false means show the dialog as usual;
-// notices carry the dispatch's user-facing hook errors and system messages.
+// feedback is the reason for a denial, which also fires the PermissionDenied
+// hooks; notices carry the dispatch's user-facing hook errors and system messages.
 func ResolvePermissionRequest(ctx context.Context, engine *Engine, tool string, args json.RawMessage, reason string) (allowed bool, feedback string, resolved bool, notices []string) {
 	if !engine.HasHooks(PermissionRequest) {
 		return false, "", false, nil

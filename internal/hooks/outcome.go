@@ -12,7 +12,7 @@ func Notices(out Outcome) []string {
 	return notices
 }
 
-// Reason picks the most specific reason from a blocking outcome.
+// Reason is the first of an outcome's block, permission and stop reasons that isn't blank, or fallback.
 func Reason(out Outcome, fallback string) string {
 	for _, r := range []string{out.BlockReason, out.PermissionReason, out.StopReason} {
 		if strings.TrimSpace(r) != "" {
