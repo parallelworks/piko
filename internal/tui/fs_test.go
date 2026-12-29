@@ -23,6 +23,7 @@ import (
 	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
+	"github.com/stretchr/testify/require"
 )
 
 func sizedFS(t *testing.T, m FSModel, w, h int) FSModel {
@@ -4088,6 +4089,16 @@ func TestSeedFromConversationSkipsRecordedBlocks(t *testing.T) {
 			t.Errorf("seedFromConversation[%d] = %q, want %q", i, got[i], want[i])
 		}
 	}
+}
+
+func TestSeedFromConversationKeepsAPasteFromAnotherSession(t *testing.T) {
+	const text = "[Pasted text #1 +2 lines] and [Pasted text #2 +3 lines]"
+	here := serverapi.PasteRef{Placeholder: "[Pasted text #1 +2 lines]", Id: 1, Session: "here"}
+	elsewhere := serverapi.PasteRef{Placeholder: "[Pasted text #2 +3 lines]", Id: 2, Session: "elsewhere"}
+	named := PasteView{Placeholder: here.Placeholder, Id: here.Id}
+	typed := []InputEntry{{Text: text, Pastes: []serverapi.PasteRef{here, elsewhere}}}
+	got := seedFromConversation(typed, []HistoryItem{{Kind: "user", Text: text, Pastes: []PasteView{named}}}, "here")
+	require.Equal(t, []InputEntry{{Text: text, Pastes: []serverapi.PasteRef{here, elsewhere}}}, got)
 }
 
 // TestFSResumeSkipsRecordedBlocksFromHistory covers the resume path: recorded

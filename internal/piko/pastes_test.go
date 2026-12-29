@@ -777,12 +777,39 @@ func TestMessageKeptAfterItsPasteWasDeletedStillNamesItsPastes(t *testing.T) {
 	require.Equal(t, text, users[0].Text)
 	require.Equal(t, want, users[0].Pastes)
 
-	var refs []serverapi.PasteRef
-	for _, paste := range users[0].Pastes {
-		refs = append(refs, serverapi.PasteRef{Placeholder: paste.Placeholder, Id: paste.Id, Session: id})
+	for client, session := range map[string]string{"terminal": id, "web, which names no session": ""} {
+		var refs []serverapi.PasteRef
+		for _, paste := range users[0].Pastes {
+			refs = append(refs, serverapi.PasteRef{Placeholder: paste.Placeholder, Id: paste.Id, Session: session})
+		}
+		_, err = ls.server.sendMessage(t.Context(), id, serverapi.MessageRequest{Text: text, Pastes: refs}, false)
+		require.EqualError(t, err, refusal, client)
 	}
-	_, err = ls.server.sendMessage(t.Context(), id, serverapi.MessageRequest{Text: text, Pastes: refs}, false)
-	require.EqualError(t, err, refusal)
+}
+
+// A label that doesn't fit the paste it was sent with is text, to a window that is open and to one opened later.
+func TestRefusedMessageNamesNoPasteItsLabelDoesNotFit(t *testing.T) {
+	rig := newPasteRig(t)
+	id := rig.newSession(t)
+	ls := rig.server.get(id)
+	saved, err := rig.runner(t, id).SaveTextAttachment(numberedPaste(40))
+	require.NoError(t, err)
+	label := serverapi.PastePlaceholder(saved.Id, numberedPaste(3))
+	pastes, err := ls.agent.sessionPastes([]serverapi.PasteRef{{Placeholder: label, Id: saved.Id}}, label, true)
+	require.NoError(t, err)
+	require.Len(t, pastes, 1)
+	_, err = ls.submit(turnPrompt{text: label, remote: true, turnId: newTurnId(), pastes: pastes, hostOnly: func() error { return errHostOnly }})
+	require.NoError(t, err)
+	awaitTurnsSettled(t, ls)
+	echo, ok := emittedEvent(ls, serverapi.EventUserMessage)
+	require.True(t, ok)
+	require.Empty(t, echo.Pastes)
+	detail, err := ls.server.sessionDetail(id)
+	require.NoError(t, err)
+	users := userItems(detail.History)
+	require.Len(t, users, 1)
+	require.Equal(t, label, users[0].Text)
+	require.Empty(t, users[0].Pastes)
 }
 
 // A draft shared from another window carries its pastes, so sending it from this window sends them.

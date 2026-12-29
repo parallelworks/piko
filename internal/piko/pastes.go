@@ -50,7 +50,7 @@ func errPasteGone(placeholder string) error {
 	return pasteRefused("%s is no longer saved; paste it again", placeholder)
 }
 
-// pasteRecord locates one expanded placeholder in the text the model got.
+// pasteRecord locates one paste in a message's text: what its placeholder expanded to, or the placeholder itself in a message no model read.
 type pasteRecord struct {
 	Placeholder string `json:"placeholder"`
 	Id          int    `json:"id"`
@@ -199,7 +199,7 @@ func (a *Agent) checkPasteSizes(pastes []sessionPaste) error {
 	return nil
 }
 
-// sessionPastes finds the saved pastes refs name; a tagged ref must resolve, so a recalled paste is never swapped or dropped.
+// sessionPastes finds the saved pastes refs name; a tagged ref, or one the history records, must resolve, so a recalled paste is never swapped or dropped.
 func (a *Agent) sessionPastes(refs []serverapi.PasteRef, text string, remote bool) ([]sessionPaste, error) {
 	current := a.pasteSession()
 	var out []sessionPaste
@@ -222,7 +222,7 @@ func (a *Agent) sessionPastes(refs []serverapi.PasteRef, text string, remote boo
 			info, err = os.Stat(path)
 		}
 		if err != nil || !info.Mode().IsRegular() {
-			if ref.Session != "" {
+			if ref.Session != "" || a.recordsPaste(ref) {
 				return nil, errPasteGone(ref.Placeholder)
 			}
 			continue
@@ -230,6 +230,13 @@ func (a *Agent) sessionPastes(refs []serverapi.PasteRef, text string, remote boo
 		out = append(out, sessionPaste{placeholder: ref.Placeholder, id: ref.Id, session: session, path: path, size: info.Size()})
 	}
 	return out, nil
+}
+
+// recordsPaste reports whether a message in the history names ref, which the web sends without its session.
+func (a *Agent) recordsPaste(ref serverapi.PasteRef) bool {
+	return slices.ContainsFunc(a.snapshotTranscript(), func(msg parallelworks.ChatMessage) bool {
+		return slices.ContainsFunc(messagePasteRecords(msg), func(r pasteRecord) bool { return r.Id == ref.Id && r.Placeholder == ref.Placeholder })
+	})
 }
 
 // adoptPaste copies another session's paste into this one, so the model's pointer outlives the session it came from.
@@ -417,7 +424,7 @@ func waitingPasteViews(pastes []sessionPaste) []serverapi.PasteView {
 	return out
 }
 
-// labelRecords names the pastes text shows only by label, so a window that sends the message again sends them too, or is told which one is gone. It leaves out another session's paste, whose id means nothing in this one.
+// labelRecords names the pastes text shows only by label, so a window that sends the message again sends them too, or is told which one is gone. It leaves out another session's paste, whose id means nothing in this one, and a label that doesn't fit its paste, which stays as typed.
 func (a *Agent) labelRecords(text string, pastes []sessionPaste) []pasteRecord {
 	session := a.pasteSession()
 	var records []pasteRecord
@@ -429,6 +436,9 @@ func (a *Agent) labelRecords(text string, pastes []sessionPaste) []pasteRecord {
 		}
 		r := pasteRecord{Placeholder: label, Id: pastes[i].id, Bytes: int(pastes[i].size), Offset: loc[0], Length: len(label)}
 		if data, err := os.ReadFile(pastes[i].path); err == nil {
+			if !labelFits(label, string(data)) {
+				continue
+			}
 			r.Lines = serverapi.PasteLines(string(data))
 		}
 		records = append(records, r)
