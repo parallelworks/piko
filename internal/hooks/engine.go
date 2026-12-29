@@ -395,7 +395,7 @@ func (e *Engine) recordActivity(ev Event, out Outcome) {
 	case !out.Continue:
 		entry += " → stop: " + out.StopReason
 	case out.Permission == PermissionDeny || out.Block:
-		entry += " → block: " + firstLine([]byte(out.BlockReason+out.PermissionReason))
+		entry += " → block: " + firstLine([]byte(Reason(out, "")))
 	case out.Permission != "":
 		entry += " → " + string(out.Permission)
 	case len(out.HookErrors) > 0:
