@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -80,7 +81,7 @@ func (c *composer) cacheImage(r AgentRunner, data []byte, mime string) (string, 
 	seq := c.imageSeq + 1
 	path, err := r.SaveImageAttachment(seq, fitted, mime)
 	if err != nil {
-		return "", err
+		return "", uploadError{err}
 	}
 	c.imageSeq = seq
 	placeholder := fmt.Sprintf("[Image #%d]", seq)
@@ -92,10 +93,22 @@ func (c *composer) cacheImage(r AgentRunner, data []byte, mime string) (string, 
 	return placeholder, nil
 }
 
+// uploadError is why the session didn't take an image, without the request it was sent in.
+type uploadError struct{ error }
+
+func (e uploadError) Error() string {
+	if request, ok := errors.AsType[*url.Error](e.error); ok {
+		return request.Err.Error()
+	}
+	return e.error.Error()
+}
+
+func (e uploadError) Unwrap() error { return e.error }
+
 func (c *composer) attachImageFile(r AgentRunner, path string) error {
 	denied, err := r.DeniesRead(path)
 	if err != nil {
-		return err
+		return errors.New("the session's rules couldn't be read")
 	}
 	if denied {
 		return errors.New("a deny rule covers it")
@@ -137,11 +150,12 @@ func readImageFile(path string) ([]byte, string, error) {
 	return data, mime, nil
 }
 
-// absorbDroppedImages attaches the images whose paths the draft holds and returns the paths it leaves there because a deny rule covers them, each once.
-func (c *composer) absorbDroppedImages(r AgentRunner) (denied []string) {
+// absorbDroppedImages attaches the images whose paths the draft holds. It returns the paths it leaves there because a deny rule covers them, and why an upload it will try again failed, each once.
+func (c *composer) absorbDroppedImages(r AgentRunner) (denied []string, failed error) {
 	text := c.textarea.Value()
 	replaced := false
 	held := map[string]bool{}
+	var rulesErr error
 	for _, token := range promptTokenRe.FindAllString(text, -1) {
 		var path string
 		if len(token) >= 2 && (token[0] == '\'' || token[0] == '"') {
@@ -153,24 +167,37 @@ func (c *composer) absorbDroppedImages(r AgentRunner) (denied []string) {
 		if !filepath.IsAbs(path) || !clipimage.FileExts[strings.ToLower(filepath.Ext(path))] {
 			continue
 		}
-		if c.textImages[path] || held[path] {
+		if _, tried := held[path]; tried {
+			continue
+		}
+		stays, told := c.textImages[path]
+		if stays {
 			held[path] = true
 			continue
 		}
 		if _, err := os.Stat(path); err != nil {
 			continue
 		}
-		covered, err := r.DeniesRead(path)
+		covered := false
+		if rulesErr == nil {
+			// Not asked again for the rest of a drop, as each request may take its whole time limit.
+			covered, rulesErr = r.DeniesRead(path)
+		}
 		if covered {
 			denied = append(denied, path)
 		}
 		var placeholder string
+		err := rulesErr
 		if err == nil && !covered {
 			placeholder, err = c.cacheImageFile(r, path)
 		}
 		if err != nil || covered {
-			// Tried once and not on every key: a path left in the text still reaches the session, which checks the rules itself.
-			held[path] = true
+			// Tried once and not on every key: a session on this machine reads a path left in the text itself, by its rules. One on another machine can't, so a failed upload there is tried again.
+			_, upload := errors.AsType[uploadError](err)
+			held[path] = !upload || !r.Remote()
+			if !held[path] && !told {
+				failed = err
+			}
 			continue
 		}
 		text = strings.Replace(text, token, placeholder, 1)
@@ -181,15 +208,18 @@ func (c *composer) absorbDroppedImages(r AgentRunner) (denied []string) {
 		c.setInputCursorAtEnd(text)
 		c.noteBufferEdited()
 	}
-	return denied
+	return denied, failed
 }
 
 func (m *FSModel) absorbDroppedImages() {
-	denied := m.composer.absorbDroppedImages(m.agent)
+	denied, failed := m.composer.absorbDroppedImages(m.agent)
 	for _, path := range denied {
 		m.addNotice("piko didn't attach "+sanitizeLabel(path)+": a deny rule covers it.", dimStyle)
 	}
-	if len(denied) > 0 {
+	if failed != nil {
+		m.addNotice("Could not attach image: "+failed.Error(), errorStyle)
+	}
+	if len(denied) > 0 || failed != nil {
 		m.rebuild()
 	}
 }

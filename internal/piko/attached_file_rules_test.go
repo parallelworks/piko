@@ -449,57 +449,101 @@ func TestTerminalGivesUpOnRulesThatNeverCome(t *testing.T) {
 }
 
 func TestLoopReadsItsPromptFromTheWorkspaceOnly(t *testing.T) {
-	outside := filepath.Join(t.TempDir(), "other.md")
-	require.NoError(t, os.WriteFile(outside, []byte("outside-contents"), 0o600))
+	builtIn := builtInLoopPrompt[:40]
+	const leadsOutside, denied = "it leads outside the workspace through a symbolic link", "a deny rule covers it"
 	for name, tc := range map[string]struct {
-		link, rules, contents, notice string
+		// args follow /loop, which uses loop.md only when they hold no prompt.
+		args string
+		// shared and own are what the workspace's and the user's loop.md are: "" for none, "file", or the file each is a link to.
+		shared, own string
+		// folder has the workspace's .claude be a link to the folder of shared.
+		folder bool
+		// added opens the folder outside with /add-dir, and home has the session work in the home folder.
+		added, home      bool
+		rules            string
+		contents, notice string
 	}{
-		"a file":                  {contents: "own-contents"},
-		"a link inside":           {link: "notes/loop.md", contents: "own-contents"},
-		"a link outside":          {link: outside, contents: builtInLoopPrompt[:40], notice: "it leads outside the workspace through a symbolic link"},
-		"a denied file":           {rules: "ReadFile(.claude/loop.md)", contents: builtInLoopPrompt[:40], notice: "a deny rule covers it"},
-		"a link to a denied file": {link: "notes/loop.md", rules: "ReadFile(notes/**)", contents: builtInLoopPrompt[:40], notice: "a deny rule covers where it leads through a symbolic link"},
+		"a file":                            {shared: "file", contents: "workspace-contents"},
+		"a link inside":                     {shared: "notes/loop.md", contents: "inside-contents"},
+		"a link outside":                    {shared: "outside", contents: builtIn, notice: leadsOutside},
+		"a folder outside":                  {shared: "outside", folder: true, contents: builtIn, notice: leadsOutside},
+		"a link into an added folder":       {shared: "outside", added: true, contents: "outside-contents"},
+		"a denied file":                     {shared: "file", rules: "ReadFile(.claude/loop.md)", contents: builtIn, notice: denied},
+		"a link to a denied file":           {shared: "notes/loop.md", rules: "ReadFile(notes/**)", contents: builtIn, notice: "a deny rule covers where it leads through a symbolic link"},
+		"the user's file":                   {own: "file", contents: "user-contents"},
+		"the user's link":                   {own: "outside", contents: "outside-contents"},
+		"the user's link at home":           {own: "outside", home: true, contents: "outside-contents"},
+		"the user's denied file at home":    {own: "file", home: true, rules: "ReadFile(~/.claude/loop.md)", contents: builtIn, notice: denied},
+		"an interval":                       {args: " 5m", shared: "outside", contents: builtIn, notice: leadsOutside},
+		"an interval in words":              {args: " every 2 hours", shared: "outside", contents: builtIn, notice: leadsOutside},
+		"a prompt":                          {args: " check the build", shared: "outside", contents: "check the build"},
+		"an interval and a prompt":          {args: " 5m check the build", shared: "outside", contents: "5m check the build"},
+		"a prompt and an interval in words": {args: " check the build every 2 hours", shared: "outside", contents: "check the build every 2 hours"},
+		"a prompt with a denied file":       {args: " 5m check the build", shared: "file", rules: "ReadFile(.claude/loop.md)", contents: "5m check the build"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var mu sync.Mutex
 			var bodies []string
+			var refused string
 			rig, ls := workflowRig(t, "native", func(request workflowRequest) workflowReply {
 				mu.Lock()
 				defer mu.Unlock()
 				bodies = append(bodies, request.Body)
 				return workflowReply{Text: "looping"}
-			}, func(rig *clientTestRig, _ *serverapi.CreateSessionRequest) {
-				rules, err := json.Marshal(map[string]any{"permissions": map[string]any{"deny": []string{tc.rules}}})
-				require.NoError(t, err)
-				writeFileContents(t, rig.ws, map[string]string{".agents/settings.local.json": string(rules), "notes/loop.md": "own-contents", ".claude/keep": ""})
-				loop := filepath.Join(rig.ws, ".claude", "loop.md")
-				switch {
-				case tc.link == "":
-					require.NoError(t, os.WriteFile(loop, []byte("own-contents"), 0o600))
-				case filepath.IsAbs(tc.link):
-					require.NoError(t, os.Symlink(tc.link, loop))
-				default:
-					require.NoError(t, os.Symlink(filepath.Join(rig.ws, tc.link), loop))
+			}, func(rig *clientTestRig, request *serverapi.CreateSessionRequest) {
+				outside := t.TempDir()
+				writeFileContents(t, outside, map[string]string{"loop.md": "outside-contents"})
+				writeFileContents(t, rig.ws, map[string]string{"notes/loop.md": "inside-contents"})
+				writeUserSettings(t, rig.home, map[string]any{"permissions": map[string]any{"deny": []string{tc.rules}}})
+				place := func(root, kind, contents string) {
+					target := filepath.Join(root, kind)
+					switch kind {
+					case "":
+						return
+					case "file":
+						writeFileContents(t, root, map[string]string{".claude/loop.md": contents})
+						return
+					case "outside":
+						target = filepath.Join(outside, "loop.md")
+					}
+					link := filepath.Join(root, ".claude", "loop.md")
+					if tc.folder {
+						target, link = filepath.Dir(target), filepath.Dir(link)
+					}
+					require.NoError(t, os.MkdirAll(filepath.Dir(link), 0o700))
+					require.NoError(t, os.Symlink(target, link))
+				}
+				place(rig.ws, tc.shared, "workspace-contents")
+				place(rig.home, tc.own, "user-contents")
+				refused = filepath.Join(fspath.Canonicalize(rig.ws), ".claude", "loop.md")
+				if tc.home {
+					request.Workspace = rig.home
+					refused = filepath.Join(rig.home, ".claude", "loop.md")
+				}
+				if tc.added {
+					request.AddDirs = []string{outside}
 				}
 			})
-			drainTurn(t, rig.runner(t, ls.id).RunTurnStreaming(t.Context(), "/loop", nil))
+			drainTurn(t, rig.runner(t, ls.id).RunTurnStreaming(t.Context(), "/loop"+tc.args, nil))
 			mu.Lock()
 			defer mu.Unlock()
 			require.NotEmpty(t, bodies)
 			require.Contains(t, bodies[0], tc.contents)
-			require.NotContains(t, bodies[0], "outside-contents")
-			var notices []string
+			for _, contents := range []string{"workspace-contents", "inside-contents", "outside-contents", "user-contents"} {
+				if contents != tc.contents {
+					require.NotContains(t, bodies[0], contents)
+				}
+			}
+			var want, notices []string
+			if tc.notice != "" {
+				want = []string{"*piko didn't attach `" + refused + "`: " + tc.notice + ".*"}
+			}
 			for _, item := range ls.agent.ConversationHistory() {
 				if item.Kind == "notice" {
 					notices = append(notices, item.Text)
 				}
 			}
-			if tc.notice == "" {
-				require.Empty(t, notices)
-				return
-			}
-			require.NotContains(t, bodies[0], "own-contents")
-			require.Equal(t, []string{"*piko didn't attach `" + filepath.Join(ls.agent.workspace, ".claude", "loop.md") + "`: " + tc.notice + ".*"}, notices)
+			require.Equal(t, want, notices)
 		})
 	}
 }

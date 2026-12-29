@@ -614,6 +614,7 @@ type PermissionRules struct {
 	Rules  []PermissionRule  `json:"rules"`
 	Scopes []PermissionScope `json:"scopes"`
 	// WorkingDirectory and Directories are the Workspace tab's: where the session works, then each directory added to it.
+	// For a request that names a subagent, WorkingDirectory is where the subagent works.
 	WorkingDirectory string           `json:"workingDirectory,omitempty"`
 	Directories      []AddedDirectory `json:"directories,omitempty"`
 	// Allowed are the directories approvals opened for the session.
