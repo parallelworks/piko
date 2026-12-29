@@ -2386,7 +2386,7 @@ func TestRemoteShellInjectingSkillRefused(t *testing.T) {
 		approvals: map[string]*pendingApproval{},
 	}
 
-	if !agent.slashPromptDeclaresShell("deploy") {
+	if !agent.slashPromptDeclaresShell("deploy", "") {
 		t.Fatal("the seeded skill should declare shell injections")
 	}
 	if _, err := ls.resolveUserPrompt(t.Context(), "/deploy", true); !errors.Is(err, errHostOnly) {
@@ -2394,6 +2394,100 @@ func TestRemoteShellInjectingSkillRefused(t *testing.T) {
 	}
 	if _, err := ls.resolveUserPrompt(t.Context(), "/deploy", false); err != nil {
 		t.Fatalf("the same invocation from a local origin must be accepted, got %v", err)
+	}
+}
+
+// A placeholder counts wherever it comes from: the body, the arguments, or the
+// two joined. Joined text that only resembles one is still accepted.
+func TestRemotePlaceholderCompletedByArgumentsRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, args string
+		argNames         []string // a custom command declares none, so these rows are a skill's alone
+		refused          bool
+	}{
+		{name: "whole placeholder sent", body: "Env: $ARGS", args: "!`git status`", refused: true},
+		{name: "command sent after the body's mark", body: "Env: !$ARGS", args: "`git status`", refused: true},
+		{name: "mark sent before the body's command", body: "Env: $ARGS`git status`", args: "!", refused: true},
+		{name: "indexed argument", body: "Env: !$1", args: "now \"`git status`\"", refused: true},
+		{name: "bracketed index", body: "Env: $ARGUMENTS[0]`git status`", args: "! now", refused: true},
+		{name: "named argument", body: "Env: !$command", args: "\"`git status`\"", argNames: []string{"command"}, refused: true},
+		{name: "named argument left out", body: "Env: !$note`git status`", argNames: []string{"note"}, refused: true},
+		{name: "fenced block", body: "```$ARGS\ngit status\n```", args: "!", refused: true},
+		{name: "fenced block never closed", body: "```$ARGS\ngit status", args: "!"},
+		{name: "blank command", body: "Env: !$ARGS", args: "``"},
+		{name: "argument kept literal by a backslash", body: "Env: !\\$ARGS", args: "`git status`"},
+		{name: "appended arguments", body: "Read this first!", args: "`git status`"},
+		{name: "mark at the end of a word", body: "Reply to `$ARGS`.", args: "wow!"},
+		{name: "prose with a code span", body: "Note: $ARGS", args: "wow! see `git status`"},
+	} {
+		check := func(kind string, config AgentConfig) {
+			t.Run(tc.name+"/"+kind, func(t *testing.T) {
+				config.Workspace, config.Mode = t.TempDir(), permissions.ModeAcceptEdits
+				ls := &liveSession{agent: NewAgent(config)}
+				text := slashInvocationText("env", tc.args)
+				if _, err := ls.resolveUserPrompt(t.Context(), text, false); err != nil {
+					t.Errorf("sent from the host: %v", err)
+				}
+				_, err := ls.resolveUserPrompt(t.Context(), text, true)
+				if tc.refused {
+					want := "/env runs shell commands when it expands, so it can't be run remotely"
+					if !errors.Is(err, errHostOnly) || !strings.Contains(err.Error(), want) {
+						t.Errorf("sent remotely: %v, want the host-only refusal %q", err, want)
+					}
+				} else if err != nil {
+					t.Errorf("sent remotely: %v", err)
+				}
+				if pending, ok := ls.agent.takePendingCommand(); ok {
+					t.Errorf("the check noted %+v as running", pending)
+				}
+			})
+		}
+		check("skill", AgentConfig{Skills: map[string]skilldef.Skill{"env": {
+			Name: "env", Description: "d", UserInvocable: true, Body: tc.body, Arguments: tc.argNames, Source: skilldef.SourceUser,
+		}}})
+		if tc.argNames == nil {
+			check("command", AgentConfig{CustomCommands: map[string]skilldef.Command{"env": {
+				Name: "env", Body: tc.body, Source: skilldef.SourceUser,
+			}}})
+		}
+	}
+}
+
+// A remote sender may run every built-in skill, whose own commands are compiled
+// in, with any arguments that hold no placeholder. This fails for a built-in body
+// written so that such arguments complete one.
+func TestRemoteBuiltInSkillsTakeOrdinaryArguments(t *testing.T) {
+	setTestHome(t)
+	skills := loadSkills(t.TempDir())
+	if len(skills) == 0 {
+		t.Fatal("no built-in skills loaded")
+	}
+	ls := &liveSession{agent: NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits, Skills: skills})}
+	for name, skill := range skills {
+		if skill.Source != skilldef.SourceBuiltin {
+			t.Fatalf("/%s is not built in", name)
+		}
+		for _, args := range []string{"", "123 --fix", "!", "`touch ran`", "wow! see `touch ran`"} {
+			if _, err := ls.resolveUserPrompt(t.Context(), slashInvocationText(name, args), true); err != nil {
+				t.Errorf("/%s %s: %v", name, args, err)
+			}
+		}
+		if _, err := ls.resolveUserPrompt(t.Context(), "/"+name+" !`touch ran`", true); !errors.Is(err, errHostOnly) {
+			t.Errorf("/%s with a placeholder in its arguments: %v, want the host-only refusal", name, err)
+		}
+	}
+}
+
+func TestRemoteBuiltInSkillPlaceholderCompletedByArgumentsRefused(t *testing.T) {
+	agent := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits, Skills: map[string]skilldef.Skill{"env": {
+		Name: "env", Description: "d", UserInvocable: true, Body: "!`git status`\nEnv: !$ARGS", Source: skilldef.SourceBuiltin,
+	}}})
+	ls := &liveSession{agent: agent}
+	if _, err := ls.resolveUserPrompt(t.Context(), "/env prod", true); err != nil {
+		t.Errorf("a built-in skill with only its own command: %v", err)
+	}
+	if _, err := ls.resolveUserPrompt(t.Context(), "/env `touch ran`", true); !errors.Is(err, errHostOnly) {
+		t.Errorf("a built-in skill whose arguments complete a placeholder: %v, want the host-only refusal", err)
 	}
 }
 

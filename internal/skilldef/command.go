@@ -26,6 +26,11 @@ type Command struct {
 	ContentHash  string // sha256 of the command file; trust is bound to it
 }
 
+// ResolveCommandPrompt is the prompt that runs the custom command with args.
+func ResolveCommandPrompt(c Command, args string) string {
+	return resolveBody(c.Body, args, nil)
+}
+
 type commandLocation struct {
 	dir    string
 	source Source

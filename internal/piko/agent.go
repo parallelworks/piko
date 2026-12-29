@@ -7528,11 +7528,7 @@ func (a *Agent) ResolveCustomCommand(ctx context.Context, name, args string) (st
 	// The UserPromptExpansion hook fires later on the turn goroutine.
 	a.notePendingCommand(name, args)
 	trusted := a.skillRuntime.IsTrustedCommand(cmd)
-	prompt, fullArgsConsumed := skilldef.ResolveTemplate(cmd.Body, args, nil)
-	if args != "" && !fullArgsConsumed {
-		prompt += "\n\nARGUMENTS: " + args
-	}
-	prompt = expandSkillInvocation(ctx, a.engine, a.cwd(), a.disableSkillShell, trusted, cmd.AllowedTools, prompt, a.repositoryBaseline())
+	prompt := expandSkillInvocation(ctx, a.engine, a.cwd(), a.disableSkillShell, trusted, cmd.AllowedTools, skilldef.ResolveCommandPrompt(cmd, args), a.repositoryBaseline())
 	if !trusted && (len(cmd.AllowedTools) > 0 || skilldef.DeclaresShell(cmd.Body)) {
 		prompt = fmt.Sprintf("[Command %q (%s) is untrusted. Its prompt was loaded, but allowed-tools and dynamic shell execution are disabled. Run /skills trust %s to enable them.]\n\n%s", cmd.Name, cmd.Source, cmd.Name, prompt)
 	}
@@ -7604,21 +7600,39 @@ func (a *Agent) HasSlashPrompt(name string) bool {
 	return ok
 }
 
-// slashPromptDeclaresShell reports whether /name's skill or custom command body
-// carries dynamic-context shell placeholders, so a caller can refuse the
-// expansion before it runs anything. A compiled-in body never counts.
-func (a *Agent) slashPromptDeclaresShell(name string) bool {
+// slashPromptDeclaresShell reports whether /name's skill or custom command
+// carries dynamic-context shell placeholders, in its body or once args are
+// filled in, so a caller can refuse the expansion before it runs anything. The
+// commands compiled into the built-in skills never count.
+func (a *Agent) slashPromptDeclaresShell(name, args string) bool {
 	if _, ok := promptSlashCommand(name); ok {
 		return false
 	}
 	skills, commands, _ := a.skillStateSnapshot()
 	if s, ok := skills[name]; ok {
-		return s.Source != skilldef.SourceBuiltin && skilldef.DeclaresShell(s.Body)
+		if s.Source == skilldef.SourceBuiltin {
+			s, args, _ = withCodeReviewDefaults(s, args, a.Effort())
+			return promptHoldsShell(skilldef.ResolvePrompt(s, args), builtInSkillCommands())
+		}
+		return skilldef.DeclaresShell(s.Body) || promptHoldsShell(skilldef.ResolvePrompt(s, args), nil)
 	}
 	if c, ok := commands[name]; ok {
-		return skilldef.DeclaresShell(c.Body)
+		return skilldef.DeclaresShell(c.Body) || promptHoldsShell(skilldef.ResolveCommandPrompt(c, args), nil)
 	}
 	return false
+}
+
+// promptHoldsShell reports whether expanding prompt would reach a shell command
+// that except doesn't list. It makes the scan expansion makes, so text that only
+// looks like a placeholder doesn't count, and neither does a blank command,
+// which expansion skips.
+func promptHoldsShell(prompt string, except map[string]bool) bool {
+	found := false
+	skilldef.MapShell(prompt, func(command string) string {
+		found = found || strings.TrimSpace(command) != "" && !except[command]
+		return ""
+	})
+	return found
 }
 
 func (a *Agent) ValidateSlashPrompt(name, args string) error {

@@ -103,6 +103,19 @@ func TestLoadCustomCommandsRejectsUnrenderableNames(t *testing.T) {
 	}
 }
 
+func TestResolveCommandPrompt(t *testing.T) {
+	for _, tc := range []struct{ body, args, want string }{
+		{"Deploy.", "", "Deploy."},
+		{"Deploy.", "to prod", "Deploy.\n\nARGUMENTS: to prod"},
+		{"Deploy $ARGS.", "to prod", "Deploy to prod."},
+		{"Deploy $1.", "to prod", "Deploy prod.\n\nARGUMENTS: to prod"},
+	} {
+		if got := ResolveCommandPrompt(Command{Body: tc.body}, tc.args); got != tc.want {
+			t.Errorf("ResolveCommandPrompt(%q, %q) = %q, want %q", tc.body, tc.args, got, tc.want)
+		}
+	}
+}
+
 // The symlink refusal that protects workspace command dirs must not touch the
 // user-level dir, where a symlinked ~/.config dotfiles layout is legitimate.
 func TestLoadCustomCommandsFollowsSymlinkedUserDir(t *testing.T) {

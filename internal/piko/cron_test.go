@@ -452,7 +452,7 @@ func TestLoopIsABuiltInPromptCommand(t *testing.T) {
 	if !a.HasSlashPrompt("loop") {
 		t.Fatal("HasSlashPrompt rejected the built-in")
 	}
-	if a.slashPromptDeclaresShell("loop") {
+	if a.slashPromptDeclaresShell("loop", "5m check CI") {
 		t.Error("a compiled-in body must not be treated as shell-declaring")
 	}
 	if !slices.Contains(a.SlashPromptNames(), "loop") {

@@ -652,13 +652,9 @@ func BundleHash(dir, expectedSkillHash string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// ResolvePrompt is the prompt that runs the skill with args. It appends ARGUMENTS: unless the body consumed the whole string, so indexed placeholders never drop the rest.
+// ResolvePrompt is the prompt that runs the skill with args.
 func ResolvePrompt(s Skill, args string) string {
-	body := s.Body
-	body, fullArgsConsumed := ResolveTemplate(body, args, s.Arguments)
-	if args != "" && !fullArgsConsumed {
-		body += "\n\nARGUMENTS: " + args
-	}
+	body := resolveBody(s.Body, args, s.Arguments)
 	compatibility := ""
 	if s.Compatibility != "" {
 		compatibility = "\nCompatibility requirements: " + s.Compatibility

@@ -19,6 +19,15 @@ func ResolveTemplate(body, args string, argNames []string) (out string, fullArgs
 	return out, fullArgsConsumed
 }
 
+// resolveBody fills args into body. It appends ARGUMENTS: unless the body consumed the whole string, so indexed placeholders never drop the rest.
+func resolveBody(body, args string, argNames []string) string {
+	body, fullArgsConsumed := ResolveTemplate(body, args, argNames)
+	if args != "" && !fullArgsConsumed {
+		body += "\n\nARGUMENTS: " + args
+	}
+	return body
+}
+
 // ValidateTemplateArgs rejects args with malformed quoting where body reads them one by one or puts them in a shell command. It runs no command.
 func ValidateTemplateArgs(body, args string, argNames []string) error {
 	if _, _, err := resolveTemplate(body, args, argNames); err != nil {
