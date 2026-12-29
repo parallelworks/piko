@@ -3,6 +3,7 @@ package piko
 import (
 	"github.com/parallelworks/piko/internal/reviewargs"
 	"github.com/parallelworks/piko/internal/skilldef"
+	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 )
 
@@ -21,7 +22,7 @@ func withCodeReviewDefaults(skill skilldef.Skill, args, sessionEffort string) (s
 	if c := settings.LoadCode().CodeReview; c != nil {
 		saved = *c
 	}
-	args, typed, effort := reviewargs.Resolve(args, reviewargs.Defaults(saved), sessionEffort)
+	args, typed, effort := reviewargs.Resolve(args, serverapi.PastePlaceholderRe, reviewargs.Defaults(saved), sessionEffort)
 	if effort != "" {
 		skill.Effort = effort
 	}

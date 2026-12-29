@@ -303,8 +303,9 @@ func TestResumingASubagentThatNeverReadItsTaskSendsTheTaskAgain(t *testing.T) {
 		return bodies[len(bodies)-1]
 	}
 
-	const task = "Review pr107 and apply the fixes (--fix)."
-	_, _, err := parent.runSubagent(t.Context(), SubagentRequest{ID: "task-1", Description: "/code-review xhigh pr107 --fix", Prompt: task, FromUser: true})
+	require.NoError(t, os.WriteFile(filepath.Join(parent.workspace, "notes.txt"), []byte("notes body"), 0o600))
+	const task = "Review pr107 and apply the fixes (--fix). Pasted: @notes.txt"
+	_, _, err := parent.runSubagent(t.Context(), SubagentRequest{ID: "task-1", Description: "/code-review xhigh pr107 --fix", Prompt: task, refText: "Review pr107", FromUser: true})
 	require.Error(t, err)
 	_, unread := errors.AsType[unreadTaskError](err)
 	require.True(t, unread, "error %v does not say the task went unread", err)
@@ -314,6 +315,7 @@ func TestResumingASubagentThatNeverReadItsTaskSendsTheTaskAgain(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, lastBody(), task)
 	require.Contains(t, lastBody(), "try again")
+	require.NotContains(t, lastBody(), "notes body", "a file only the paste names was attached")
 
 	_, _, err = parent.runSubagent(t.Context(), SubagentRequest{ID: "task-1", Prompt: "one more thing", Resume: true})
 	require.NoError(t, err)

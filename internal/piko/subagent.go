@@ -136,6 +136,7 @@ type SubagentRequest struct {
 	ID          string
 	Description string
 	Prompt      string
+	refText     string // Prompt with its pastes as labels, which its @file references are read from; "" reads Prompt
 	Type        string // optional custom agent type (subagent_type)
 	Model       string // per-invocation model; wins over the type's model and the session's
 	Background  bool   // detach from the calling turn; result queues for the next request
@@ -1381,19 +1382,20 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 		OnStreamProgress: touch,
 	})
 	prompt := mainAuthoredPrompt(marker, req)
+	refText := cmp.Or(req.refText, prompt)
 	turnCtx := childCtx
 	if req.resumeWait != nil {
-		prompt = ""
+		prompt, refText = "", ""
 		turnCtx = withResumedWait(childCtx, *req.resumeWait)
 	}
 	if child.unreadTask != "" {
-		prompt = child.unreadTask + "\n\n" + prompt
+		prompt, refText = child.unreadTask+"\n\n"+prompt, child.unreadRefText+"\n\n"+refText
 	}
-	content, err := child.RunTurn(turnCtx, prompt)
-	child.unreadTask = ""
+	content, err := child.RunTurn(withRefText(turnCtx, prompt, refText), prompt)
+	child.unreadTask, child.unreadRefText = "", ""
 	unread := err != nil && child.promptDropped
 	if unread {
-		child.unreadTask = prompt
+		child.unreadTask, child.unreadRefText = prompt, refText
 	}
 	// Direction queued mid-turn is only drained at a turn boundary, so a turn
 	// that ended text-only would strand it forever — a finished child runs no

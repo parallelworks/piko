@@ -84,6 +84,16 @@ func pastesNotInText(records []pasteRecord, why int) []pasteRecord {
 	return out
 }
 
+// relabelPastes is rewritten, what a hook made of text, with each paste it left as it was shown as its label.
+func relabelPastes(rewritten, text string, records []pasteRecord) string {
+	for _, r := range records {
+		if r.within(text) {
+			rewritten = strings.Replace(rewritten, text[r.Offset:r.Offset+r.Length], r.Placeholder, 1)
+		}
+	}
+	return rewritten
+}
+
 // sessionPaste is found at submit and adopted when its turn starts, so a message queued across /clear keeps its paste.
 type sessionPaste struct {
 	placeholder string

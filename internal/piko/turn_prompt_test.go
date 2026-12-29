@@ -1,17 +1,20 @@
 package piko
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/skilldef"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/stretchr/testify/require"
 )
 
@@ -299,5 +302,90 @@ func TestPromptHooksBlockForkedSkillsBeforeTheyStart(t *testing.T) {
 			require.Empty(t, *env.requests)
 			require.Empty(t, env.agent.liveSubagents())
 		})
+	}
+}
+
+// Once a hook changes a message that holds a paste, only a file typed outside the paste that the hook left named is attached.
+func TestPromptHookLeavesPastedReferencesUnattached(t *testing.T) {
+	const addsAWord = `s/"prompt":"/&Please: /`
+	for _, tc := range []struct {
+		name, typed, paste, hook string
+		want                     []string
+		image                    bool
+	}{
+		{name: "only in the paste", typed: "high PASTE", paste: "see @pasted.txt and @~/pasted.png\n", hook: addsAWord},
+		{name: "in a paste the hook changed", typed: "high PASTE", paste: "token @pasted.txt\n", hook: `s/token/redacted/`},
+		{name: "typed and left", typed: "@typed.txt, PASTE", paste: "see @pasted.txt\n", hook: `s/@typed.txt,/@typed.txt./`, want: []string{"typed.txt"}},
+		{name: "typed and changed", typed: "@typed.txt PASTE", paste: "a\n", hook: `s/@typed.txt/&.bak/`},
+		{name: "typed and taken out", typed: "@typed.txt PASTE", paste: "see @typed.txt\n", hook: `s/@typed.txt//`},
+		{name: "added by the hook", typed: "high PASTE", paste: "a\n", hook: `s/"prompt":"/&See @added.txt. /`},
+		{name: "quoted path", typed: "PASTE '~/my  shot.png'", paste: "don't\n", hook: addsAWord, image: true},
+	} {
+		for kind, invoke := range map[string]func(*Agent, string) (string, bool){
+			"plain message": func(_ *Agent, typed string) (string, bool) { return typed, true },
+			"inline skill":  func(a *Agent, typed string) (string, bool) { return a.ResolveSkill(t.Context(), "review", typed) },
+			"custom command": func(a *Agent, typed string) (string, bool) {
+				return a.ResolveCustomCommand(t.Context(), "check", typed)
+			},
+		} {
+			t.Run(tc.name+"/"+kind, func(t *testing.T) {
+				env := scriptedEnv(t, permissions.ModeBypass, `printf '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","updatedInput":%s}}' "$(sed '`+tc.hook+`')"`, `{"UserPromptSubmit":[{"hooks":[{"command":"SCRIPT"}]}]}`, sseText("done"))
+				a := env.agent
+				a.sessionId = NewSessionId()
+				suppressAutoName(a)
+				t.Cleanup(func() { a.Close(t.Context()) })
+				a.replaceSkillState(map[string]skilldef.Skill{
+					"review": {Name: "review", Description: "d", UserInvocable: true, Body: "Follow @own.txt for $ARGUMENTS", Source: skilldef.SourceUser, Dir: skilldef.CanonicalDir(t.TempDir())},
+				}, map[string]skilldef.Command{
+					"check": {Name: "check", Body: "Follow @own.txt for $ARGUMENTS", Source: skilldef.SourceUser},
+				}, nil, a.workspace)
+				files := []string{"pasted.txt", "typed.txt", "typed.txt.bak", "added.txt", "own.txt"}
+				for _, name := range files {
+					testhome.WriteFile(t, filepath.Join(env.ws, name), "body")
+				}
+				home, err := os.UserHomeDir()
+				require.NoError(t, err)
+				typedImage, err := base64.StdEncoding.DecodeString(claudeTestPNG)
+				require.NoError(t, err)
+				testhome.WriteFile(t, filepath.Join(home, "my  shot.png"), string(typedImage))
+				writeTestPNG(t, filepath.Join(home, "my shot.png"))
+				writeTestPNG(t, filepath.Join(home, "pasted.png"))
+
+				saved, err := a.SaveTextAttachment(tc.paste)
+				require.NoError(t, err)
+				typed := strings.ReplaceAll(tc.typed, "PASTE", saved.Placeholder)
+				found, err := a.sessionPastes(refsTo(saved), typed, false)
+				require.NoError(t, err)
+				pastes, err := a.resolvePastes(found)
+				require.NoError(t, err)
+				prompt, ok := invoke(a, typed)
+				require.True(t, ok)
+				text, records := a.expandTurnPastes(prompt, pastes)
+				for range a.runTurnStreaming(t.Context(), text, records, nil) {
+				}
+				a.WaitForTurn()
+
+				sent, err := json.Marshal(userMessage(t, a.snapshotMessages()).Content)
+				require.NoError(t, err)
+				var attached []string
+				for _, name := range files {
+					if strings.Contains(string(sent), "--- Contents of @"+name+" ---") {
+						attached = append(attached, name)
+					}
+				}
+				want := tc.want
+				if kind == "custom command" {
+					// A command's own text names files too, as it does without a hook.
+					want = append(slices.Clone(want), "own.txt")
+				}
+				require.Equal(t, want, attached)
+				images := 0
+				if tc.image {
+					images = 1
+					require.Contains(t, string(sent), claudeTestPNG)
+				}
+				require.Equal(t, images, strings.Count(string(sent), "data:image/"))
+			})
+		}
 	}
 }

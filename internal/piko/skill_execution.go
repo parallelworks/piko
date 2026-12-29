@@ -58,8 +58,8 @@ func forkSkillRequest(ctx context.Context, engine *permissions.Engine, workspace
 	}
 	resolved := skilldef.ResolvePrompt(s, args)
 	remote, ceiling := skillOrigin(ctx, engine)
-	prompt := keepPastes(resolved, renderShellInjections(ctx, workspace, resolved, newShellInjectionGateForOrigin(gate, workspace, disableShell, trusted, remote, ceiling, baseline)), args)
-	prompt, _ = expandPastes(prompt, pastes)
+	labeled := keepPastes(resolved, renderShellInjections(ctx, workspace, resolved, newShellInjectionGateForOrigin(gate, workspace, disableShell, trusted, remote, ceiling, baseline)), args)
+	prompt, _ := expandPastes(labeled, pastes)
 	expandedArgs, _ := expandPastes(args, pastes)
 	if !trusted {
 		prompt = untrustedSkillNotice(s) + prompt
@@ -68,6 +68,7 @@ func forkSkillRequest(ctx context.Context, engine *permissions.Engine, workspace
 		ID:          mintSubagentId(),
 		Description: forkedSkillLabel(s.Name, expandedArgs),
 		Prompt:      prompt,
+		refText:     labeled,
 		Type:        agentType,
 		Background:  !s.ForegroundFork,
 		FromUser:    fromUser,
@@ -196,23 +197,23 @@ func (a *Agent) keepForkPastes(prompt string, pastes []resolvedPaste) {
 	}
 }
 
-// runStagedFork starts staged when prompt is still its envelope, returning the turn's prompt in its place.
-func (a *Agent) runStagedFork(ctx context.Context, staged *stagedForkedSkill, prompt string) (string, bool) {
+// runStagedFork starts staged when prompt is still its envelope, returning the turn's prompt in its place and the skill's arguments, with pastes as their labels.
+func (a *Agent) runStagedFork(ctx context.Context, staged *stagedForkedSkill, prompt string) (notice, args string, ok bool) {
 	if staged == nil {
-		return "", false
+		return "", "", false
 	}
-	args, ok := strings.CutPrefix(prompt, forkedSkillOpen+strconv.Quote(staged.marker)+">")
+	args, ok = strings.CutPrefix(prompt, forkedSkillOpen+strconv.Quote(staged.marker)+">")
 	if !ok {
-		return "", false
+		return "", "", false
 	}
 	if args, ok = strings.CutSuffix(args, forkedSkillClose); !ok {
-		return "", false
+		return "", "", false
 	}
 	args, pastes := staged.unexpanded(args)
 	ctx, end := a.timeAsTools(ctx)
 	defer end()
 	out, err := a.runForkedSkillWithPastes(ctx, staged.skill, args, pastes, staged.fromUser)
-	return forkedSkillTurnPrompt(staged.skill.Name, out, err), true
+	return forkedSkillTurnPrompt(staged.skill.Name, out, err), args, true
 }
 
 // applySkillEffort holds a trusted inline skill's effort for the rest of the turn; a forked skill's goes to its subagent.

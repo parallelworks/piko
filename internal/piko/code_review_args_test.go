@@ -5,9 +5,11 @@ import (
 	"testing"
 
 	"github.com/parallelworks/piko/internal/skilldef"
+	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
+	"github.com/stretchr/testify/require"
 )
 
 func TestWithCodeReviewDefaultsOnlyTouchesBuiltInCodeReview(t *testing.T) {
@@ -129,5 +131,26 @@ func TestCodeReviewRunsAsAForkAtTheTypedLevel(t *testing.T) {
 	}
 	if main := got[len(got)-1]; main.Effort != serverapi.DefaultEffort {
 		t.Errorf("invoking turn effort = %q; the level belongs to the review subagent", main.Effort)
+	}
+}
+
+func TestCodeReviewGetsAPasteThatFollowsMaxFindings(t *testing.T) {
+	for _, flag := range []string{"--max-findings ", "--max-findings="} {
+		t.Run(flag, func(t *testing.T) {
+			rig := newPasteRig(t)
+			id := rig.newSession(t)
+			runner := rig.runner(t, id)
+			saved, err := runner.SaveTextAttachment("pasted diff\nits second line\n")
+			require.NoError(t, err)
+			_, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), "/code-review high "+flag+saved.Placeholder, refsTo(saved)))
+			require.NotNil(t, done)
+			var started serverapi.StreamEvent
+			testwait.For(t, "the review to start", func() (ok bool) {
+				started, ok = emittedEvent(rig.server.get(id), "subagent_start")
+				return ok
+			})
+			require.Contains(t, started.Args, "high pasted diff\nits second line\n")
+			require.Contains(t, started.Args, "`--max-findings` had no effect")
+		})
 	}
 }

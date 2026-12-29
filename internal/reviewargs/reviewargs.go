@@ -2,6 +2,7 @@
 package reviewargs
 
 import (
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -62,6 +63,23 @@ func whitespaceSpans(s string) []argSpan {
 	return spans
 }
 
+// wordSpans is whitespaceSpans with each match of pasteLabel a word of its own, even against another word.
+func wordSpans(s string, pasteLabel *regexp.Regexp) []argSpan {
+	var spans []argSpan
+	pos := 0
+	add := func(end int) {
+		for _, sp := range whitespaceSpans(s[pos:end]) {
+			spans = append(spans, argSpan{pos + sp.start, pos + sp.end})
+		}
+	}
+	for _, label := range pasteLabel.FindAllStringIndex(s, -1) {
+		add(label[0])
+		spans, pos = append(spans, argSpan{label[0], label[1]}), label[1]
+	}
+	add(len(s))
+	return spans
+}
+
 // withoutSpans cuts the dropped tokens and the whitespace after each, keeping
 // the rest of the text, newlines included, as typed.
 func withoutSpans(s string, spans []argSpan, drop []bool) string {
@@ -110,9 +128,10 @@ func parseFindingCap(value string) (string, bool) {
 // effort override. The last --max-findings wins. An omitted level falls back
 // to the saved level, then session effort, then medium. Session effort and
 // medium fallback leave the reviewer's effort alone (an empty override).
-func Resolve(args string, saved Defaults, sessionEffort string) (string, Choice, string) {
+// pasteLabel matches the label that stands for a paste, which no flag takes.
+func Resolve(args string, pasteLabel *regexp.Regexp, saved Defaults, sessionEffort string) (string, Choice, string) {
 	args = strings.TrimSpace(args)
-	spans := whitespaceSpans(args)
+	spans := wordSpans(args, pasteLabel)
 	drop := make([]bool, len(spans))
 	word := func(i int) string { return args[spans[i].start:spans[i].end] }
 
@@ -123,7 +142,7 @@ func Resolve(args string, saved Defaults, sessionEffort string) (string, Choice,
 		switch tok := word(i); {
 		case tok == maxFindingsFlag:
 			flagged = true
-			if i+1 < len(spans) && !strings.HasPrefix(word(i+1), "--") {
+			if i+1 < len(spans) && !strings.HasPrefix(word(i+1), "--") && !pasteLabel.MatchString(word(i+1)) {
 				drop[i] = true
 				i++
 				value = word(i)

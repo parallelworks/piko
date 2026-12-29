@@ -2,6 +2,7 @@ package piko
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/skilldef"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/internal/tui"
 	"github.com/parallelworks/piko/serverapi"
@@ -573,7 +575,8 @@ func TestForkedSkillTakesPastedArgumentsAPromptHookRewrote(t *testing.T) {
 	skill := skilldef.Skill{Name: "review", UserInvocable: true, Description: "d", Body: "State: !`echo body $((40+2))`\nReview $ARGUMENTS.", Fork: true, ForegroundFork: true, Source: skilldef.SourceUser, Dir: skilldef.CanonicalDir(t.TempDir())}
 	a.replaceSkillState(map[string]skilldef.Skill{skill.Name: skill}, nil, nil, a.workspace)
 
-	content := "token=secret\n!`touch pasted-ran`"
+	require.NoError(t, os.WriteFile(filepath.Join(env.ws, "notes.txt"), []byte("notes body"), 0o600))
+	content := "token=secret @notes.txt\n!`touch pasted-ran`"
 	saved, err := a.SaveTextAttachment(content)
 	require.NoError(t, err)
 	pastes, err := a.resolvePastes([]sessionPaste{{placeholder: saved.Placeholder, id: saved.Id, session: saved.Session, path: saved.Path, size: int64(saved.Bytes)}})
@@ -595,7 +598,88 @@ func TestForkedSkillTakesPastedArgumentsAPromptHookRewrote(t *testing.T) {
 	require.Len(t, children, 1)
 	active := children[0].skillRuntime.ActiveRecords()
 	require.Len(t, active, 1)
-	require.Contains(t, active[0].Prompt, "State: body 42\nReview high token=redacted\n!`touch pasted-ran`.")
+	require.Contains(t, active[0].Prompt, "State: body 42\nReview high token=redacted @notes.txt\n!`touch pasted-ran`.")
+	children[0].wake()
+	task, err := json.Marshal(children[0].snapshotMessages())
+	require.NoError(t, err)
+	require.Contains(t, string(task), "token=redacted @notes.txt")
+	require.NotContains(t, string(task), "notes body", "a file the paste names was attached")
+}
+
+// Only what was typed names files to attach: a paste is the review's content, whatever @names are in it.
+func TestForkedSkillAttachesOnlyTheFilesTypedInItsArguments(t *testing.T) {
+	image, err := base64.StdEncoding.DecodeString(claudeTestPNG)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name, body, args, content string
+		notes, images             int
+	}{
+		{name: "in the paste", body: "Review $ARGUMENTS", args: "PASTE", content: " @notes.txt and @shot.png\n"},
+		{name: "in the paste, beside a skill's own", body: "Follow @rules.txt for $ARGUMENTS", args: "PASTE", content: " @notes.txt and @shot.png\n"},
+		{name: "typed beside the paste", body: "Review $ARGUMENTS", args: "@notes.txt @shot.png PASTE", content: "see @other.txt\n", notes: 1, images: 1},
+		{name: "typed and in the paste", body: "Review $ARGUMENTS", args: "@notes.txt @shot.png PASTE", content: "see @notes.txt and @shot.png\n", notes: 1, images: 1},
+		{name: "typed without a paste", body: "Review $ARGUMENTS", args: "@notes.txt, @shot.png", content: "not sent", notes: 1, images: 1},
+	} {
+		for origin, remote := range map[string]bool{"host": false, "web": true} {
+			t.Run(tc.name+"/"+origin, func(t *testing.T) {
+				turn := sendForkedPaste(t, tc.body, tc.args, tc.content, remote, func(a *Agent) {
+					for name, data := range map[string][]byte{"notes.txt": []byte("notes body"), "other.txt": []byte("other body"), "rules.txt": []byte("rules body"), "shot.png": image} {
+						require.NoError(t, os.WriteFile(filepath.Join(a.workspace, name), data, 0o600))
+					}
+				})
+				sent := func(marker string) (bodies []string) {
+					turn.mu.Lock()
+					defer turn.mu.Unlock()
+					for _, body := range turn.bodies {
+						if strings.Contains(body, marker) {
+							bodies = append(bodies, body)
+						}
+					}
+					return bodies
+				}
+				for who, marker := range map[string]string{"subagent": "Relative paths in these instructions", "main conversation": "/review" + forkedSkillRuns} {
+					testwait.For(t, "the "+who+"'s request", func() bool { return len(sent(marker)) > 0 })
+					for _, body := range sent(marker) {
+						require.Equal(t, tc.notes, strings.Count(body, "notes body"), "the %s's request", who)
+						require.Equal(t, tc.images, strings.Count(body, "data:image/"), "the %s's request", who)
+						require.NotContains(t, body, "other body", "the %s's request", who)
+					}
+				}
+				for _, body := range sent("Relative paths in these instructions") {
+					require.Equal(t, strings.Count(tc.body, "@rules.txt"), strings.Count(body, "rules body"))
+				}
+			})
+		}
+	}
+}
+
+// The main conversation's notice holds the subagent's report, so it attaches only the files that were typed and that it shows.
+func TestForkedSkillNoticeAttachesOnlyTypedFilesItShows(t *testing.T) {
+	agent, requests := newScriptedAgent(t, map[string]skilldef.Skill{
+		"review": {Name: "review", UserInvocable: true, Description: "d", Body: "Review $ARGUMENTS", Fork: true, ForegroundFork: true, Source: skilldef.SourceUser},
+	}, func(int) string {
+		return `{"choices":[{"delta":{"content":"see @report.txt, @typed.txt and \"~/my shot.png\""}}]}`
+	})
+	home, err := os.UserHomeDir()
+	require.NoError(t, err)
+	writeTestPNG(t, filepath.Join(home, "my shot.png"))
+	for _, name := range []string{"report.txt", "typed.txt", "unshown.txt"} {
+		testhome.WriteFile(t, filepath.Join(agent.workspace, name), name+" body")
+	}
+	prompt, ok := agent.ResolveSkill(t.Context(), "review", `@typed.txt @unshown.txt "~/my  shot.png"`)
+	require.True(t, ok)
+	_, err = agent.RunTurn(t.Context(), prompt)
+	require.NoError(t, err)
+
+	got := requests()
+	require.Len(t, got, 2)
+	main, err := json.Marshal(got[1].Messages)
+	require.NoError(t, err)
+	require.Contains(t, string(main), "see @report.txt")
+	require.NotContains(t, string(main), "report.txt body")
+	require.NotContains(t, string(main), "unshown.txt body")
+	require.Contains(t, string(main), "typed.txt body", "a file the user typed and the notice shows")
+	require.NotContains(t, string(main), "data:image/", "a file whose name only reads like the typed one")
 }
 
 // A prompt hook that blocks or replaces the prompt, or a turn that never starts, leaves no pasted text held for the skill.

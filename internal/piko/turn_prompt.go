@@ -36,6 +36,15 @@ func promptMessageId(ctx context.Context) string {
 	return id
 }
 
+type refTextKey struct{}
+
+type promptRefText struct{ prompt, refText string }
+
+// withRefText has the turn that runs prompt read its @file references from refText, which shows a paste as its label.
+func withRefText(ctx context.Context, prompt, refText string) context.Context {
+	return context.WithValue(ctx, refTextKey{}, promptRefText{prompt, refText})
+}
+
 func (a *Agent) rollbackTurnSkill(activation SessionSkillActivation) {
 	a.skillRuntime.RollbackActivation(activation.Marker)
 	a.engine.ResetSkillAllowedTools()
@@ -93,8 +102,9 @@ func (a *Agent) prepareTurnPrompt(ctx context.Context, userPrompt string, pastes
 	if userPrompt != beforeHooks {
 		notInText = pasteRewritten
 	}
-	if forked, ok := a.runStagedFork(ctx, staged, userPrompt); ok {
-		userPrompt = forked
+	notice, forkArgs, forked := a.runStagedFork(ctx, staged, userPrompt)
+	if forked {
+		userPrompt = notice
 	}
 
 	prepared := preparedTurnPrompt{prompt: userPrompt, continuation: userPrompt == "" && len(images) == 0}
@@ -102,13 +112,27 @@ func (a *Agent) prepareTurnPrompt(ctx context.Context, userPrompt string, pastes
 		return prepared, nil
 	}
 	rewritten := userPrompt != beforeHooks
+	refs := fileRefs(displayText(userPrompt, pastes))
+	if sent, _ := ctx.Value(refTextKey{}).(promptRefText); sent.prompt == userPrompt {
+		refs = fileRefs(sent.refText)
+	} else if forked {
+		// The notice also holds the subagent's report, which nobody typed.
+		refs = keptFileRefs(forkArgs, userPrompt)
+	} else if rewritten && len(pastes) > 0 {
+		// Nothing tells a file the hook named from one in a paste it changed.
+		typed := displayText(beforeHooks, pastes)
+		if hasPending {
+			typed = pending.Invocation
+		}
+		refs = keptFileRefs(typed, relabelPastes(userPrompt, beforeHooks, pastes))
+	}
 	if rewritten {
 		pastes = pastesNotInText(pastes, notInText)
 	}
 	prepared.typed = displayText(userPrompt, pastes)
 	prepared.activation, prepared.skill = activationRecordForEnvelope(a.skillRuntime.ActiveRecords(), userPrompt)
 	retained = prepared.skill && hasPending && prepared.activation.Marker == pending.Marker
-	expanded, refImages := a.resolveTurnFileRefs(userPrompt, prepared.typed, prepared.activation, prepared.skill)
+	expanded, refImages := a.resolveTurnFileRefs(userPrompt, refs, prepared.activation, prepared.skill)
 	images = append(images, refImages...)
 	var injected []string
 	for _, c := range a.drainHookContext() {
