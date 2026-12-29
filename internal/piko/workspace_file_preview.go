@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 	"unicode"
 	"unicode/utf8"
 
@@ -19,6 +18,7 @@ import (
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/gitrepo"
+	"github.com/parallelworks/piko/internal/regularfile"
 	"github.com/parallelworks/piko/serverapi"
 )
 
@@ -269,7 +269,7 @@ func openPreviewFile(root *os.Root, rel string) (_ *os.File, err error) {
 		return nil, errFileUnavailable
 	}
 	// Nonblocking open keeps a replaced regular file from turning the request into a FIFO wait.
-	f, err := parent.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	f, err := regularfile.OpenUnchecked(func(flag int) (*os.File, error) { return parent.OpenFile(name, flag, 0) })
 	if err != nil {
 		return nil, errFileUnavailable
 	}

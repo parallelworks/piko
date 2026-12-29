@@ -9,6 +9,10 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+	"testing/synctest"
+	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestReadFileReadsWhatAnswersAtOnce(t *testing.T) {
@@ -52,25 +56,64 @@ func TestOpenLeavesAPipeUnopened(t *testing.T) {
 	}
 }
 
+// leased is how opening a file that another program holds a lease on fails with O_NONBLOCK.
+func leased(path string) error { return &os.PathError{Op: "open", Path: path, Err: syscall.EAGAIN} }
+
 func TestOpenRefusesAPipePutThereSince(t *testing.T) {
+	for name, waits := range map[string]int{"before the open": 0, "while it waits for a lease": 2} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "file")
+			if err := os.WriteFile(path, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			opens := 0
+			f, err := OpenWith(path, func(flag int) (*os.File, error) {
+				if flag&syscall.O_NONBLOCK == 0 {
+					t.Fatal("the open would wait for the pipe")
+				}
+				if opens++; opens <= waits {
+					return nil, leased(path)
+				}
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				if err := syscall.Mkfifo(path, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				return os.OpenFile(path, flag, 0)
+			})
+			if !errors.Is(err, ErrNotRegular) || opens != waits+1 {
+				f.Close()
+				t.Errorf("err = %v after %d opens, want %v after %d", err, opens, ErrNotRegular, waits+1)
+			}
+		})
+	}
+}
+
+// Linux ends a lease within 45 seconds, so an open that fails for longer is failing over something else.
+func TestOpenGivesUpOnAFileThatStaysLeased(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		_, err := OpenUnchecked(func(int) (*os.File, error) { return nil, leased("file") })
+		if waited := time.Since(start); !errors.Is(err, syscall.EAGAIN) || waited < 45*time.Second || waited > 2*time.Minute {
+			t.Errorf("err = %v after %v", err, waited)
+		}
+	})
+}
+
+// With O_NONBLOCK left on it, a network filesystem can fail a read that would wait for another client.
+func TestOpenedFileReadsAsOneOpenedPlainly(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "file")
 	if err := os.WriteFile(path, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	f, err := OpenWith(path, func(flag int) (*os.File, error) {
-		if err := os.Remove(path); err != nil {
-			t.Fatal(err)
-		}
-		if err := syscall.Mkfifo(path, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if flag&syscall.O_NONBLOCK == 0 {
-			t.Fatal("the open would wait for the pipe")
-		}
-		return os.OpenFile(path, flag, 0)
-	})
-	if !errors.Is(err, ErrNotRegular) {
-		f.Close()
-		t.Errorf("err = %v, want %v", err, ErrNotRegular)
+	f, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	flags, err := unix.FcntlInt(f.Fd(), unix.F_GETFL, 0)
+	if err != nil || flags&unix.O_NONBLOCK != 0 {
+		t.Errorf("flags = %#x, %v, want O_NONBLOCK clear", flags, err)
 	}
 }

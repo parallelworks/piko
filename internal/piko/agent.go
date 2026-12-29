@@ -19,7 +19,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/parallelworks/piko/internal/chatcontent"
@@ -7434,7 +7433,7 @@ func (a *Agent) resolveTurnFileRefs(prompt string, refs []string, activation Ses
 
 // openRegularFile opens a file for a prompt without waiting on a pipe, which would hold the turn until something wrote to it.
 func openRegularFile(cwd, resolved string) (*os.File, error) {
-	f, err := openReadFileFlags(cwd, "", resolved, os.O_RDONLY|syscall.O_NONBLOCK)
+	f, err := openReadFile(cwd, "", resolved)
 	if err != nil {
 		return nil, err
 	}

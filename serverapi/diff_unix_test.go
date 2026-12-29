@@ -26,9 +26,13 @@ func TestDiffStartLineOnAPipe(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Error("still waiting for something to write to the pipe")
-		if f, err := os.OpenFile(pipe, os.O_WRONLY, 0); err == nil {
+		if f, err := os.OpenFile(pipe, os.O_RDWR|syscall.O_NONBLOCK, 0); err == nil {
 			f.Close()
 		}
-		<-line
+		select {
+		case <-line:
+		case <-time.After(5 * time.Second):
+			t.Error("still waiting after something wrote to the pipe")
+		}
 	}
 }

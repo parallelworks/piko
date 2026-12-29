@@ -26,10 +26,15 @@ func answersAtOnce(t *testing.T, run func() string, release func()) string {
 	case got := <-answer:
 		return got
 	case <-time.After(5 * time.Second):
-		release()
-		require.Fail(t, "still waiting for something to write to the file", "then answered %q", <-answer)
-		return ""
 	}
+	release()
+	select {
+	case got := <-answer:
+		require.Fail(t, "waited for something to write to the file", "then answered %q", got)
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "still waiting after something wrote to the file")
+	}
+	return ""
 }
 
 // A read of a pipe or a terminal gives nothing until something writes to it, and stopping the turn doesn't end it.
@@ -43,7 +48,7 @@ func TestFileToolsRefuseAPipeOrATerminal(t *testing.T) {
 	t.Cleanup(func() { keyboard.Close(); terminal.Close() })
 	releases := map[string]func(){
 		pipe: func() {
-			if f, err := os.OpenFile(pipe, os.O_WRONLY, 0); err == nil {
+			if f, err := os.OpenFile(pipe, os.O_RDWR|syscall.O_NONBLOCK, 0); err == nil {
 				f.Close()
 			}
 		},

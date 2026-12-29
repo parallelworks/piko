@@ -1,12 +1,13 @@
 package regularfile
 
 import (
-	"bytes"
+	"cmp"
 	"errors"
 	"io"
 	"io/fs"
 	"os"
 	"syscall"
+	"time"
 
 	"golang.org/x/term"
 )
@@ -26,8 +27,7 @@ func OpenWith(path string, open func(flag int) (*os.File, error)) (*os.File, err
 	if info, err := os.Stat(path); err == nil && info.Mode()&fs.ModeNamedPipe != 0 {
 		return nil, refused
 	}
-	// O_NONBLOCK so that a pipe put there since doesn't hold the open.
-	f, err := open(os.O_RDONLY | syscall.O_NONBLOCK)
+	f, err := OpenUnchecked(open)
 	if err != nil {
 		return nil, err
 	}
@@ -42,6 +42,42 @@ func OpenWith(path string, open func(flag int) (*os.File, error)) (*os.File, err
 	return f, nil
 }
 
+// Linux has a program give up its lease on a file within 45 seconds of another opening it, unless /proc/sys/fs/lease-break-time says otherwise.
+const (
+	leaseWait = time.Minute
+	leasePoll = 10 * time.Millisecond
+)
+
+// OpenUnchecked opens with open, given flags that keep a pipe from holding it, for a caller that checks what it opened. It is a plain open otherwise: it waits while another program gives up its lease on the file, and leaves reads free to wait as they would.
+func OpenUnchecked(open func(flag int) (*os.File, error)) (*os.File, error) {
+	const flag = os.O_RDONLY | syscall.O_NONBLOCK
+	f, err := open(flag)
+	// O_NONBLOCK fails the open of a leased file at once. It is tried again with the flag, as a pipe may be put there meanwhile.
+	for end := time.Now().Add(leaseWait); errors.Is(err, syscall.EAGAIN) && time.Now().Before(end); {
+		time.Sleep(leasePoll)
+		f, err = open(flag)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := setBlocking(f, syscall.SetNonblock); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+// setBlocking clears the O_NONBLOCK f was opened with, which f.Fd leaves set and a network filesystem can fail a read over. setNonblock is syscall.SetNonblock, which takes an int, but a Handle on Windows.
+func setBlocking[FD ~int | ~uintptr](f *os.File, setNonblock func(fd FD, nonblocking bool) error) error {
+	conn, err := f.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var setErr error
+	err = conn.Control(func(fd uintptr) { setErr = setNonblock(FD(fd), false) })
+	return cmp.Or(err, setErr)
+}
+
 // ReadFile is os.ReadFile for what Open opens.
 func ReadFile(path string) ([]byte, error) {
 	f, err := Open(path)
@@ -49,12 +85,7 @@ func ReadFile(path string) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
-	var data bytes.Buffer
-	if info, err := f.Stat(); err == nil && info.Mode().IsRegular() {
-		data.Grow(int(info.Size()) + bytes.MinRead)
-	}
-	_, err = data.ReadFrom(f)
-	return data.Bytes(), err
+	return io.ReadAll(f)
 }
 
 // ReadCapped reads up to limit bytes of a regular file, following symlinks.
