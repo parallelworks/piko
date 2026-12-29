@@ -18,6 +18,7 @@ import (
 	"github.com/bmatcuk/doublestar/v4"
 	"github.com/parallelworks/piko/internal/env"
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/gitrepo"
 	"github.com/parallelworks/piko/internal/grep"
 	"github.com/parallelworks/piko/serverapi"
 )
@@ -426,7 +427,7 @@ func gitListedFiles(ctx context.Context, dir string) ([]string, bool) {
 	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 		return nil, false
 	}
-	inside, err := runGitCmd(ctx, dir, "rev-parse", "--is-inside-work-tree")
+	inside, err := gitrepo.Output(ctx, dir, "rev-parse", "--is-inside-work-tree")
 	if err != nil || strings.TrimSpace(inside) != "true" {
 		return nil, false
 	}
@@ -436,9 +437,9 @@ func gitListedFiles(ctx context.Context, dir string) ([]string, bool) {
 	listedIgnored := make(chan struct{})
 	go func() {
 		defer close(listedIgnored)
-		ignored, ignoredErr = runGitCmd(ctx, dir, "ls-files", "-z", "--cached", "--ignored", "--exclude-standard")
+		ignored, ignoredErr = gitrepo.Output(ctx, dir, "ls-files", "-z", "--cached", "--ignored", "--exclude-standard")
 	}()
-	out, err := runGitCmd(ctx, dir, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+	out, err := gitrepo.Output(ctx, dir, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
 	<-listedIgnored
 	if err != nil || ignoredErr != nil {
 		return nil, false

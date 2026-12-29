@@ -1,4 +1,4 @@
-// Package gitrepo reads folders as git does when it looks for a repository: which it takes for a git directory, where a .git file or link leads, where a git directory keeps its objects and config, which folder git takes for its working tree's root, and the settings a config file sets.
+// Package gitrepo reads folders as git does when it looks for a repository: which it takes for a git directory, where a .git file or link leads, where a git directory keeps its objects and config, which folder git takes for its working tree's root, and the settings a config file sets. Root and Output run git instead.
 package gitrepo
 
 import (

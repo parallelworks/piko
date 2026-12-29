@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/gitrepo"
 	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
@@ -46,7 +47,7 @@ func cleanupWorkflowWorktrees(t *testing.T, ls *liveSession, workspace, known st
 		if _, err := os.Stat(dir); os.IsNotExist(err) {
 			continue
 		}
-		if !isSubagentWorktreePath(dir) || gitRoot(ctx, subagentWorktreeSource(dir)) != gitRoot(ctx, workspace) {
+		if !isSubagentWorktreePath(dir) || gitrepo.Root(ctx, subagentWorktreeSource(dir)) != gitrepo.Root(ctx, workspace) {
 			t.Errorf("refusing to remove a worktree outside the test repository: %s", dir)
 			continue
 		}

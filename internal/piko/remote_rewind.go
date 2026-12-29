@@ -16,6 +16,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/filediff"
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/gitrepo"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 )
@@ -49,7 +50,7 @@ func errRewindReadOnly() error {
 func (a *Agent) planRemoteRestore(ctx context.Context, states map[string]checkpointFile) (*remoteRestore, error) {
 	workspace := a.cwd()
 	if wt := a.worktree.Load(); wt != nil {
-		if !fspath.Within(wt.Root, workspace) || lostWorktree(ctx, wt.SessionWorktree, a.workspace) != "" || !wt.Hook && gitRoot(ctx, workspace) != wt.Root {
+		if !fspath.Within(wt.Root, workspace) || lostWorktree(ctx, wt.SessionWorktree, a.workspace) != "" || !wt.Hook && gitrepo.Root(ctx, workspace) != wt.Root {
 			return nil, errRewindReadOnly()
 		}
 	}
