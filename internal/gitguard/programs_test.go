@@ -53,8 +53,8 @@ func TestConfigRunsProgram(t *testing.T) {
 		{"trailer.sign.command", "./x"}:                  true,
 		{"sendemail.smtpserver", "/usr/local/bin/msmtp"}: true,
 	} {
-		if got := ConfigRunsProgram(key[0], key[1]); got != want {
-			t.Errorf("ConfigRunsProgram(%q, %q) = %v, want %v", key[0], key[1], got, want)
+		if got := configRunsProgram(key[0], key[1]); got != want {
+			t.Errorf("configRunsProgram(%q, %q) = %v, want %v", key[0], key[1], got, want)
 		}
 	}
 	// A write is still checked against the broader list.
@@ -207,7 +207,7 @@ func TestGitAsksAboutAProgrammedRepository(t *testing.T) {
 	// More submodules listed than piko reads repositories of, none checked out.
 	testhome.RepoAt(t, at("many"))
 	var modules strings.Builder
-	for i := range MaxSubmodules + 1 {
+	for i := range maxSubmodules + 1 {
 		fmt.Fprintf(&modules, "[submodule \"m%d\"]\n\tpath = m%d\n", i, i)
 	}
 	testhome.WriteFile(t, at("many/.gitmodules"), modules.String())

@@ -1303,7 +1303,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		if err := agent.saveHeader(); err != nil {
 			agent.announceAs("warning", "save session header: "+err.Error())
 		} else {
-			agent.repoBaseline.flush() // An idle session may be forked or evicted before its first turn.
+			agent.repoBaseline.Flush() // An idle session may be forked or evicted before its first turn.
 		}
 	}
 	// After the resume, which replaces the history in memory with the file's.

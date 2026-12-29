@@ -228,13 +228,13 @@ func (w gitSwitchOffWriter) userPrograms(path string, depth int) (string, error)
 		case userProgramSetting(s):
 			writeGitSetting(&b, s.Section, s.Subsection, s.Name, s.Value)
 		case s.Section == "include" && s.Name == "path" && !s.HasSubsection:
-			included, err := w.userPrograms(IncludePath(s.Value, path), depth+1)
+			included, err := w.userPrograms(includePath(s.Value, path), depth+1)
 			if err != nil {
 				return "", err
 			}
 			b.WriteString(included)
 		case s.Section == "includeif" && s.Name == "path" && s.HasSubsection:
-			included, err := w.userPrograms(IncludePath(s.Value, path), depth+1)
+			included, err := w.userPrograms(includePath(s.Value, path), depth+1)
 			if err != nil {
 				return "", err
 			}
@@ -251,8 +251,8 @@ func (w gitSwitchOffWriter) userPrograms(path string, depth int) (string, error)
 	return b.String(), nil
 }
 
-// IncludePath is where an include's path points, as git reads it: ~/ from home, and a relative one from the folder of the file naming it.
-func IncludePath(value, from string) string {
+// includePath is where an include's path points, as git reads it: ~/ from home, and a relative one from the folder of the file naming it.
+func includePath(value, from string) string {
 	if rest, ok := strings.CutPrefix(value, "~/"); ok {
 		if home, err := os.UserHomeDir(); err == nil {
 			return filepath.Join(home, rest)

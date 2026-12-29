@@ -13,6 +13,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/atomicfile"
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/skilldef"
@@ -178,7 +179,7 @@ type ToolRegistryConfig struct {
 	// read without a prompt.
 	SessionFiles func(path string) bool
 	// RepositoryBaseline is the session's baseline of what the workspace's repository names for git to run.
-	RepositoryBaseline func() *repositoryBaseline
+	RepositoryBaseline func() *gitguard.Baseline
 	SpawnSubagent      SpawnSubagentFunc
 	StopTask           func(id string) string // root-only: TaskStop stops a background task Task started
 	// ApplySkillEffort sets an inline skill's effort for the rest of the turn.

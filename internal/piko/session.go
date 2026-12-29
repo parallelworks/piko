@@ -22,6 +22,7 @@ import (
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/atomicfile"
 	"github.com/parallelworks/piko/internal/chatcontent"
+	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/jsonkeep"
 	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/serverapi"
@@ -257,11 +258,11 @@ type SessionInstructions struct {
 
 // SessionRepositoryBaseline is what the workspace's repository named for git to run when the session started, with what it accepted since.
 type SessionRepositoryBaseline struct {
-	Programs []repositoryProgram `json:"programs"`
+	Programs []gitguard.RepositoryProgram `json:"programs"`
 }
 
 // AppendRepositoryBaseline records the whole baseline; the last line wins.
-func AppendRepositoryBaseline(sessionId string, programs []repositoryProgram) error {
+func AppendRepositoryBaseline(sessionId string, programs []gitguard.RepositoryProgram) error {
 	path, err := sessionFilePath(sessionId)
 	if err != nil {
 		return err

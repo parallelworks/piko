@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/serverapi"
@@ -216,9 +217,10 @@ func TestPlaceForkChecksBothCheckouts(t *testing.T) {
 			testhome.InitGit(t, repo)
 			testhome.Git(t, repo, "config", "extensions.worktreeConfig", "true")
 			testhome.Git(t, repo, "worktree", "add", "--detach", entered, "HEAD")
+			_, programs := (&gitguard.Baseline{}).Check(repo)
 			copied := &Session{
 				Id: NewSessionId(), Workspace: repo, PermissionMode: "accept-edits", Worktree: &SessionWorktree{Root: entered, Dir: entered},
-				repositoryBaseline: &SessionRepositoryBaseline{Programs: workspaceRepositoryPrograms(repo)},
+				repositoryBaseline: &SessionRepositoryBaseline{Programs: programs},
 			}
 			dir := repo
 			if changed == "entered" {

@@ -2,7 +2,6 @@ package gitguard
 
 import (
 	"fmt"
-	"iter"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -89,8 +88,8 @@ var gitProgramSettings = []*regexp.Regexp{
 	regexp.MustCompile(`^(?:sendemail|instaweb)\.`),
 }
 
-// ConfigRunsProgram reports a key a repository's config sets, to value, that has git run a program or read more config, by what git does with the value: an alias or a submodule's update only runs a program when it starts with !, a pager setting or core.fsmonitor only when it isn't a boolean, and a protocol setting matters unless it forbids it.
-func ConfigRunsProgram(key, value string) bool {
+// configRunsProgram reports a key a repository's config sets, to value, that has git run a program or read more config, by what git does with the value: an alias or a submodule's update only runs a program when it starts with !, a pager setting or core.fsmonitor only when it isn't a boolean, and a protocol setting matters unless it forbids it.
+func configRunsProgram(key, value string) bool {
 	key = strings.ToLower(key)
 	switch {
 	case key == "core.fsmonitor" || strings.HasPrefix(key, "pager."):
@@ -334,15 +333,12 @@ var gitHookNames = []string{
 	"p4-post-changelist", "p4-pre-submit", "post-index-change",
 }
 
-// HookNames lists the hooks git runs, from githooks(5).
-func HookNames() iter.Seq[string] { return slices.Values(gitHookNames) }
-
 const (
-	// MaxSubmodules caps the repositories read for one repository git uses: it and its submodules.
-	MaxSubmodules = 64
+	// maxSubmodules caps the repositories read for one repository git uses: it and its submodules.
+	maxSubmodules = 64
 	// maxModuleDirs caps the folders read looking for one repository's submodules.
 	maxModuleDirs = 256
-	// maxSubmodulePaths caps the paths an index or .gitmodules records that are looked at for a submodule, most of which may not be checked out; MaxSubmodules caps those that are.
+	// maxSubmodulePaths caps the paths an index or .gitmodules records that are looked at for a submodule, most of which may not be checked out; maxSubmodules caps those that are.
 	maxSubmodulePaths = 1024
 )
 
@@ -360,7 +356,7 @@ func programmedRepository(repo Repository, use hookUse, set commandGit) string {
 		if seen[next.GitDir] {
 			continue
 		}
-		if len(seen) == MaxSubmodules {
+		if len(seen) == maxSubmodules {
 			return repo.GitDir + " has more submodules than piko reads"
 		}
 		seen[next.GitDir] = true
@@ -383,7 +379,7 @@ func programmedRepository(repo Repository, use hookUse, set commandGit) string {
 // submodules are the repositories of repo's submodules: those in its modules folder, where git keeps them, and those its index or .gitmodules places in its working tree. The index is what git status and git diff go by; .gitmodules need not list a submodule it records. Says why when piko can't read them all.
 func submodules(repo Repository, set commandGit) ([]Repository, string) {
 	tooMany := repo.GitDir + " has more submodules than piko reads"
-	out, ok := ModuleRepositories(gitrepo.CommonDir(repo.GitDir))
+	out, ok := moduleRepositories(gitrepo.CommonDir(repo.GitDir))
 	if !ok {
 		return nil, tooMany
 	}
@@ -465,8 +461,8 @@ func submodules(repo Repository, set commandGit) ([]Repository, string) {
 	return out, ""
 }
 
-// ModuleRepositories are the submodule repositories git keeps in common's modules folder; false when there are more folders than piko reads.
-func ModuleRepositories(common string) ([]Repository, bool) {
+// moduleRepositories are the submodule repositories git keeps in common's modules folder; false when there are more folders than piko reads.
+func moduleRepositories(common string) ([]Repository, bool) {
 	var out []Repository
 	dirs, visited := []string{filepath.Join(common, "modules")}, 0
 	for len(dirs) > 0 {
@@ -508,7 +504,7 @@ func programmedGitDir(repo Repository, use hookUse) string {
 				hooks = HooksPath(entry.Value, repo)
 				continue
 			}
-			if ConfigRunsProgram(entry.Key, entry.Value) {
+			if configRunsProgram(entry.Key, entry.Value) {
 				return fmt.Sprintf("%s sets %s", file, entry.Key)
 			}
 		}

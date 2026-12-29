@@ -1,4 +1,4 @@
-// Package gitguard checks what git could run in a command without review: a program a repository's config, hooks or submodules name, git config a command writes that names one, and the git config that switches nested repositories' programs off in the agent's shell. It also opens a read-only view of a Git worktree.
+// Package gitguard checks what git could run in a command without review: a program a repository's config, hooks or submodules name, git config a command writes that names one, and the git config that switches nested repositories' programs off in the agent's shell. It also holds the baseline of what the workspace's own repository names, so that anything it gains is asked about, and opens a read-only view of a Git worktree.
 package gitguard
 
 import (
@@ -75,7 +75,7 @@ func UnprotectedRepository(command string, overrides map[string]string, workspac
 	}
 	for _, start := range starts {
 		// The config of a .git folder git passes over is read too: the command can make git take it.
-		passed, found, problem := DiscoveredRepositories(start, trusted)
+		passed, found, problem := discoveredRepositories(start, trusted)
 		if problem != "" {
 			return UnprotectedRepositoryReason + ": " + problem
 		}
@@ -128,14 +128,14 @@ type Repository struct {
 	GitDir, WorkTree string
 }
 
-// DiscoveredRepository looks up from start as git does for its repository, and returns the one it finds or says what makes it unprotected: a .git file or link that leads outside any .git directory, or a folder shaped like a bare repository. The zero repository when there is none.
-func DiscoveredRepository(start string, trusted []string) (found Repository, problem string) {
-	_, found, problem = DiscoveredRepositories(start, trusted)
+// discoveredRepository looks up from start as git does for its repository, and returns the one it finds or says what makes it unprotected: a .git file or link that leads outside any .git directory, or a folder shaped like a bare repository. The zero repository when there is none.
+func discoveredRepository(start string, trusted []string) (found Repository, problem string) {
+	_, found, problem = discoveredRepositories(start, trusted)
 	return found, problem
 }
 
-// DiscoveredRepositories is DiscoveredRepository with, nearest first, each .git folder on the way that is shaped like a repository but that git passes over: a command that makes its objects or refs searchable makes git take it.
-func DiscoveredRepositories(start string, trusted []string) (passed []Repository, found Repository, problem string) {
+// discoveredRepositories is discoveredRepository with, nearest first, each .git folder on the way that is shaped like a repository but that git passes over: a command that makes its objects or refs searchable makes git take it.
+func discoveredRepositories(start string, trusted []string) (passed []Repository, found Repository, problem string) {
 	for dir := fspath.CanonicalizeAncestor(start); ; dir = filepath.Dir(dir) {
 		dotGit := filepath.Join(dir, ".git")
 		if info, err := os.Lstat(dotGit); err == nil {

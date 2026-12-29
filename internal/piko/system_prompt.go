@@ -208,7 +208,7 @@ func (a *Agent) recordProjectInstructions() {
 	if a.parentRoot != nil || a.sessionId == "" {
 		return
 	}
-	a.repoBaseline.flush()
+	a.repoBaseline.Flush()
 	a.instructionsMu.Lock()
 	var pending []SessionInstructions
 	for workspace, text := range a.instructionSnapshots {
@@ -232,11 +232,11 @@ func (a *Agent) rerecordProjectInstructions() {
 	a.instructionsMu.Lock()
 	a.instructionsRecorded = nil
 	a.instructionsMu.Unlock()
-	a.repositoryBaseline().rerecord()
+	a.repositoryBaseline().Rerecord()
 }
 
 // repositoryBaseline is the session's baseline of what the workspace's repository names for git to run, which subagents share.
-func (a *Agent) repositoryBaseline() *repositoryBaseline {
+func (a *Agent) repositoryBaseline() *gitguard.Baseline {
 	return a.subagentRoot().repoBaseline
 }
 
@@ -249,12 +249,12 @@ func (a *Agent) unacceptedRepositoryChangeForOrigin(dir string, remote bool) str
 	if a.engine.Mode() == permissions.ModeBypass && !remote {
 		return ""
 	}
-	reason, _ := a.repositoryBaseline().check(dir)
+	reason, _ := a.repositoryBaseline().Check(dir)
 	return reason
 }
 
 // recordRepositoryBaseline writes the baseline to the session file once its header is there, as a line ahead of the header would leave the file without one; a subagent's lives in its root's.
-func (a *Agent) recordRepositoryBaseline(programs []repositoryProgram) bool {
+func (a *Agent) recordRepositoryBaseline(programs []gitguard.RepositoryProgram) bool {
 	if a.parentRoot != nil || a.sessionId == "" {
 		return false
 	}
@@ -266,11 +266,11 @@ func (a *Agent) recordRepositoryBaseline(programs []repositoryProgram) bool {
 
 // restoreRepositoryBaseline adopts the baseline a loaded session recorded.
 func (a *Agent) restoreRepositoryBaseline(session *Session) {
-	var programs []repositoryProgram
+	var programs []gitguard.RepositoryProgram
 	if session.repositoryBaseline != nil {
 		programs = session.repositoryBaseline.Programs
 	}
-	a.repoBaseline.restore(programs, session.repositoryBaseline != nil)
+	a.repoBaseline.Restore(programs, session.repositoryBaseline != nil)
 }
 
 // collectInstructionFiles discovers and reads instruction files.

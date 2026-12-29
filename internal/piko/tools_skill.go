@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/serverapi"
@@ -23,7 +24,7 @@ type SkillTool struct {
 	effort       func() string
 	runFork      func(context.Context, skilldef.Skill, string, bool) (string, error)
 	applyEffort  func(skilldef.Skill, bool)
-	baseline     func() *repositoryBaseline
+	baseline     func() *gitguard.Baseline
 }
 
 func (t *SkillTool) sessionEffort() string {
@@ -105,7 +106,7 @@ func (t *SkillTool) ExecuteResult(ctx context.Context, rawArgs json.RawMessage) 
 	if !t.runtime.CanActivate(s.Name) {
 		return TextResult(fmt.Sprintf("Error: active skill limit (%d) reached; ask the user to clear the session or disable an active skill before activating %q", maxActiveSkillPrompts, s.Name)), nil
 	}
-	prompt, activated := prepareSkillInvocation(ctx, t.engine, t.workspace, t.disableShell, t.runtime, s, skillArgs, "", baselineOf(t.baseline))
+	prompt, activated := prepareSkillInvocation(ctx, t.engine, t.workspace, t.disableShell, t.runtime, s, skillArgs, "", gitguard.BaselineOf(t.baseline))
 	if !activated && !t.runtime.IsActive(s.Name) {
 		return TextResult(fmt.Sprintf("Error: active skill limit (%d) reached; ask the user to clear the session or disable an active skill before activating %q", maxActiveSkillPrompts, s.Name)), nil
 	}

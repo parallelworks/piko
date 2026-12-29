@@ -26,7 +26,7 @@ const (
 )
 
 // checkShellCommand gates a command as the Bash tool does; approved settles its confirmations, never its refusals.
-func checkShellCommand(engine *permissions.Engine, command, workspace string, remote bool, ceiling permissions.Mode, approved bool, baseline *repositoryBaseline) (shellVerdict, string) {
+func checkShellCommand(engine *permissions.Engine, command, workspace string, remote bool, ceiling permissions.Mode, approved bool, baseline *gitguard.Baseline) (shellVerdict, string) {
 	if reason, ok := engine.Denylist().Denies("Bash", bashInput(command)); ok {
 		return shellBlocked, reason
 	}
@@ -59,7 +59,7 @@ func checkShellCommand(engine *permissions.Engine, command, workspace string, re
 		if reason := gitguard.UnprotectedRepository(command, nil, workspace, workspace); reason != "" {
 			return shellConfig, reason
 		}
-		if reason, _ := baseline.check(workspace); reason != "" {
+		if reason, _ := baseline.Check(workspace); reason != "" {
 			return shellConfig, reason
 		}
 	}
