@@ -47,7 +47,7 @@ func setHandoffTimings(t *testing.T) {
 }
 
 // unixServer closes its listener itself: Close on an http.Server leaves one
-// open that Serve hasn't registered yet.
+// open that Serve hasn't registered yet. Shutdown still does.
 type unixServer struct {
 	*http.Server
 	ln net.Listener
