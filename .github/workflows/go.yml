@@ -37,11 +37,40 @@ jobs:
       - name: Install ripgrep on macOS
         if: runner.os == 'macOS'
         run: brew install ripgrep
+      # Ubuntu's mirror on Azure sends some runners these packages at under 1 MB/s. The download never stalls, so apt's
+      # timeout doesn't move it to another mirror. GitHub's cache is fast on those runners too. A key per runner image
+      # keeps the packages matched to the ones the image has.
+      - name: Name the Linux package cache
+        if: runner.os == 'Linux'
+        id: packages
+        run: |
+          names='apparmor bubblewrap ffmpeg ripgrep'
+          echo "names=$names" >> "$GITHUB_OUTPUT"
+          echo "key=debs-${names// /-}-${ImageOS:?}-${ImageVersion:?}" >> "$GITHUB_OUTPUT"
+      - name: Restore the Linux packages
+        if: runner.os == 'Linux'
+        id: debs
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/debs/*.deb
+          key: ${{ steps.packages.outputs.key }}
       - name: Install ripgrep, bubblewrap and ffmpeg on Linux
         if: runner.os == 'Linux'
+        timeout-minutes: 10
+        env:
+          CACHED: ${{ steps.debs.outputs.cache-hit }}
+          PACKAGES: ${{ steps.packages.outputs.names }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y apparmor bubblewrap ffmpeg ripgrep
+          debs=$RUNNER_TEMP/debs
+          if [ "$CACHED" != true ]; then
+            read -ra packages <<<"$PACKAGES"
+            mkdir -p "$debs/partial"
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends --download-only \
+              -o Dir::Cache::archives="$debs" "${packages[@]}"
+          fi
+          # apt-get would ask the mirror for each of these files again before using it.
+          sudo dpkg -i "$debs"/*.deb
           rg --version
           ffmpeg -version | head -1
 
@@ -54,6 +83,13 @@ jobs:
           PROFILE
           /usr/bin/bwrap --new-session --die-with-parent --unshare-user --unshare-pid --unshare-ipc --unshare-net \
             --ro-bind / / --dev /dev --proc /proc -- /usr/bin/true
+      # Only canary saves, as with the Go cache below.
+      - name: Save the Linux packages
+        if: github.event_name == 'push' && runner.os == 'Linux' && matrix.shard == 0 && steps.debs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/debs/*.deb
+          key: ${{ steps.packages.outputs.key }}
       - name: Build
         if: matrix.shard == 0
         run: go build ./...
