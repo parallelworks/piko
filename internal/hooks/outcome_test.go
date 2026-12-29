@@ -21,6 +21,7 @@ func TestReason(t *testing.T) {
 		{"allow with a block that gives no reason", []string{allow, `{"decision":"block"}`}, "fallback"},
 		{"deny with stop", []string{stop, deny}, "not here"},
 		{"deny", []string{deny}, "not here"},
+		{"two denies", []string{deny, `{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"too late"}}`}, "not here\ntoo late"},
 		{"deny with a blank block reason", []string{`{"decision":"block","reason":" ","hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"not here"}}`}, "not here"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

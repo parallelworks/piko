@@ -71,7 +71,7 @@ func TestBashHookDenialNamesTheHook(t *testing.T) {
 	}
 }
 
-// One hook allows the command and another stops the turn: the refusal gives the stop's reason, not the allow's.
+// One hook allows the command and another replies continue: false, which refuses it: the refusal gives that hook's reason, not the allow's.
 func TestBashHookStopGivesItsOwnReason(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("hook tests need a shell")
