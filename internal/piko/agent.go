@@ -2716,7 +2716,7 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 	turnStart := len(a.messages)
 	a.messagesMu.Unlock()
 	if !continuation && a.depth == 0 {
-		a.checkpoints.startTurn(emit, prepared.rewindLabel(), prepared.rewindExpanded(), turnStart, messageId(userMsg), a.skillRuntime.ActiveRecords(), a.retained.nextOrder())
+		a.checkpoints.startTurn(emit, prepared.rewindLabel(), prepared.rewindExpanded(), turnStart, messageId(userMsg), a.skillRuntime.ActiveRecords(), a.retained.nextOrder(), prepared.typedRefs...)
 	}
 	stageUserMessage := func() {
 		if continuation {
@@ -6639,6 +6639,12 @@ func (a *Agent) rewindForOrigin(ctx context.Context, request serverapi.RewindReq
 				}
 				result.Prompt = asMessage + result.Prompt
 			case result.Typed == "":
+				if untyped && references && cp.TypedRefs != nil && a.attachesMore(result.Prompt, cp.TypedRefs) {
+					// As text it would attach files that only its paste named; a label attaches none, so the typed ones follow it.
+					if result.Typed, result.Pastes = a.pastedPrompt(result.Prompt); result.Typed != "" {
+						result.Typed = strings.TrimSpace(result.Typed + " " + refText(cp.TypedRefs))
+					}
+				}
 			case !remote && (opensCommand(result.Prompt) && !opensCommand(result.Typed) || !slices.Equal(a.shellCommandsOf(result.Typed), a.shellCommandsOf(result.Prompt))):
 				// Sent again as text, the pastes would run something; a window that takes no references may still hold them.
 				result.Prompt = result.Typed

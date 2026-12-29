@@ -854,6 +854,35 @@ func (a *Agent) pastedPrompt(text string) (typed string, pastes []serverapi.Past
 	return saved.Placeholder, []serverapi.PasteView{{Placeholder: saved.Placeholder, Id: saved.Id, Lines: saved.Lines, Bytes: saved.Bytes}}
 }
 
+// attachesMore reports whether sending text would attach a file besides those typed names.
+func (a *Agent) attachesMore(text string, typed []string) bool {
+	named := refText(append(fileRefs(text), fileRefs(terminalInput(text))...), typed...)
+	expanded, images := a.resolveFileRefs(named)
+	return expanded != named || len(images) > 0
+}
+
+// refText is refs but those in except as text that fileRefs reads them back from. Only an image's path holds a space; it goes in quotes, first, or a quote in another name could pair with them.
+func refText(refs []string, except ...string) string {
+	seen := map[string]bool{"": true}
+	for _, ref := range except {
+		seen[ref] = true
+	}
+	var quoted, plain []string
+	for _, ref := range refs {
+		switch {
+		case seen[ref]:
+		case !strings.ContainsFunc(ref, unicode.IsSpace):
+			plain = append(plain, "@"+ref)
+		case strings.Contains(ref, `"`):
+			quoted = append(quoted, "'"+ref+"'")
+		default:
+			quoted = append(quoted, `"`+ref+`"`)
+		}
+		seen[ref] = true
+	}
+	return strings.Join(append(quoted, plain...), " ")
+}
+
 // savePasteOnce is SaveTextAttachment, naming the paste that already holds text when the session has one: a message can be rewound any number of times.
 func (a *Agent) savePasteOnce(text string) (tui.TextAttachment, error) {
 	text = serverapi.NormalizeNewlines(text)

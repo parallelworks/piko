@@ -25,6 +25,8 @@ type preparedTurnPrompt struct {
 	skill        bool
 	// rewritten is set when a prompt hook changed the prompt, so nobody typed it as it is.
 	rewritten bool
+	// typedRefs is the checkpoint's TypedRefs.
+	typedRefs []string
 }
 
 type promptMessageIdKey struct{}
@@ -137,6 +139,7 @@ func (a *Agent) prepareTurnPrompt(ctx context.Context, userPrompt string, pastes
 			typed = pending.Invocation
 		}
 		refs = keptFileRefs(typed, relabelPastes(userPrompt, beforeHooks, pastes))
+		prepared.typedRefs = append([]string{}, refs...)
 	}
 	if prepared.rewritten {
 		pastes = pastesNotInText(pastes, notInText)
