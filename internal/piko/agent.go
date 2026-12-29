@@ -101,6 +101,8 @@ type Agent struct {
 	remoteControl atomic.Bool
 	// stagedFork is a forked skill a prompt invoked, held for that prompt's turn.
 	stagedFork atomic.Pointer[stagedForkedSkill]
+	// scheduledRefs is what the @file references of a scheduled skill's prompt are read from, held for that prompt's turn.
+	scheduledRefs atomic.Pointer[promptRefText]
 	// remoteLink is nil outside a daemon.
 	remoteLink   remoteControlLink
 	usage        *UsageTracker
@@ -7502,16 +7504,19 @@ func (a *Agent) ResolveScheduledPrompt(ctx context.Context, name, args, original
 		return original
 	}
 	s, args, _ = withCodeReviewDefaults(s, args, a.Effort())
+	// The model wrote them, and may have copied text the user pasted.
+	s.PlainArguments = true
 	if s.Fork {
 		// A scheduled prompt waits for its fork's result.
 		s.ForegroundFork = true
 		return a.stageForkedSkill(s, args, false)
 	}
 	a.applySkillEffort(s, a.skillRuntime.IsTrusted(s))
-	prompt, activated := prepareSkillInvocation(ctx, a.engine, a.cwd(), a.disableSkillShell, a.skillRuntime, s, args, "", a.repositoryBaseline())
+	prompt, refText, activated := prepareSkillInvocation(ctx, a.engine, a.cwd(), a.disableSkillShell, a.skillRuntime, s, args, "", a.repositoryBaseline())
 	if !activated && prompt == "" {
 		return original
 	}
+	a.scheduledRefs.Store(&promptRefText{prompt, refText})
 	return prompt
 }
 
@@ -7553,7 +7558,7 @@ func (a *Agent) ResolveSkill(ctx context.Context, name, args string) (string, bo
 		return a.stageForkedSkill(s, skillArgs, true), true
 	}
 	a.applySkillEffort(s, a.skillRuntime.IsTrusted(s))
-	prompt, _ := prepareSkillInvocation(ctx, a.engine, a.cwd(), a.disableSkillShell, a.skillRuntime, s, skillArgs, slashInvocationText(s.Name, args), a.repositoryBaseline())
+	prompt, _, _ := prepareSkillInvocation(ctx, a.engine, a.cwd(), a.disableSkillShell, a.skillRuntime, s, skillArgs, slashInvocationText(s.Name, args), a.repositoryBaseline())
 	return prompt, true
 }
 

@@ -15,16 +15,16 @@ import (
 
 // prepareSkillInvocation expands skill with args. invocation is what the user
 // typed to run it, empty for a model or scheduled call, which deduplicates.
-func prepareSkillInvocation(ctx context.Context, engine *permissions.Engine, workspace string, disableShell bool, runtime *SkillRuntime, skill skilldef.Skill, args, invocation string, baseline *gitguard.Baseline) (string, bool) {
+// refText is what the prompt's @file references are read from.
+func prepareSkillInvocation(ctx context.Context, engine *permissions.Engine, workspace string, disableShell bool, runtime *SkillRuntime, skill skilldef.Skill, args, invocation string, baseline *gitguard.Baseline) (prompt, refText string, activated bool) {
 	trusted := runtime.IsTrusted(skill)
-	resolved := skilldef.ResolvePrompt(skill, args)
-	prompt := keepPastes(resolved, expandSkillInvocation(ctx, engine, workspace, disableShell, trusted, skill.AllowedTools, resolved, baseline), args)
+	prompt, refText = expandSkill(ctx, workspace, skill, args, skillShellGate(ctx, engine, workspace, disableShell, trusted, skill.AllowedTools, baseline))
 	if !trusted {
 		prompt = untrustedSkillNotice(skill) + prompt
 	}
 	if ctx.Err() != nil {
 		engine.ResetSkillAllowedTools()
-		return "", false
+		return "", "", false
 	}
 	record := SessionSkillActivation{
 		Name: skill.Name, Prompt: prompt, Marker: newSkillActivationMarker(), Dir: skill.ResourceRoot(),
@@ -37,15 +37,34 @@ func prepareSkillInvocation(ctx context.Context, engine *permissions.Engine, wor
 		record, admitted = runtime.activatePending(record)
 		if !admitted {
 			engine.ResetSkillAllowedTools()
-			return "", false
+			return "", "", false
 		}
-		return skillActivationEnvelope(record), true
+		return skillActivationEnvelope(record), refText, true
 	}
-	record, activated := runtime.activate(record, true, true)
+	record, activated = runtime.activate(record, true, true)
 	if !activated {
-		return prompt, false
+		return prompt, refText, false
 	}
-	return skillActivationEnvelope(record), true
+	return skillActivationEnvelope(record), refText, true
+}
+
+// expandSkill fills args into skill's prompt and runs its shell placeholders through gate. refText is what the prompt's @file references are read from: a placeholder that stays text names none, as one that runs doesn't.
+func expandSkill(ctx context.Context, workspace string, skill skilldef.Skill, args string, gate shellInjectionGate) (prompt, refText string) {
+	if !skill.PlainArguments {
+		resolved := skilldef.ResolvePrompt(skill, args)
+		prompt = keepPastes(resolved, renderShellInjections(ctx, workspace, resolved, gate), args)
+		return prompt, prompt
+	}
+	// Each output goes in last, so it isn't read for placeholders in turn.
+	marker := newSkillActivationMarker()
+	var outputs []string
+	expanded := skilldef.ExpandPrompt(skill, args, func(command string) string {
+		standIn := fmt.Sprintf("%s.%d.", marker, len(outputs))
+		outputs = append(outputs, standIn, runShellInjection(ctx, workspace, command, gate))
+		return standIn
+	})
+	withOutputs := strings.NewReplacer(outputs...).Replace
+	return withOutputs(expanded), withOutputs(skilldef.MapShell(expanded, func(string) string { return "`" }))
 }
 
 func untrustedSkillNotice(skill skilldef.Skill) string {
@@ -154,17 +173,22 @@ var builtInSkillCommands = sync.OnceValue(func() map[string]bool {
 	return commands
 })
 
-// expandSkillInvocation merges a skill or custom command's allowed-tools into
-// the engine's skill-grant list, then renders the body's shell placeholders;
-// the single wiring for every invocation path so the gating can't drift.
+// expandSkillInvocation renders prompt's shell placeholders through skillShellGate.
 func expandSkillInvocation(ctx context.Context, engine *permissions.Engine, workspace string, disableShell, trusted bool, allowedTools []string, prompt string, baseline *gitguard.Baseline) string {
+	return renderShellInjections(ctx, workspace, prompt, skillShellGate(ctx, engine, workspace, disableShell, trusted, allowedTools, baseline))
+}
+
+// skillShellGate merges a skill or custom command's allowed-tools into the
+// engine's skill-grant list and gates its shell placeholders; the single
+// wiring for every invocation path so the gating can't drift.
+func skillShellGate(ctx context.Context, engine *permissions.Engine, workspace string, disableShell, trusted bool, allowedTools []string, baseline *gitguard.Baseline) shellInjectionGate {
 	// When skill shell is disabled the grants are skipped too: they exist only to
 	// pre-approve shell, so a repo the user doesn't trust can't escalate either way.
 	if !disableShell && trusted {
 		engine.AddSkillAllowedTools(allowedTools)
 	}
 	remote, ceiling := skillOrigin(ctx, engine)
-	return renderShellInjections(ctx, workspace, prompt, newShellInjectionGateForOrigin(engine, workspace, disableShell, trusted, remote, ceiling, baseline))
+	return newShellInjectionGateForOrigin(engine, workspace, disableShell, trusted, remote, ceiling, baseline)
 }
 
 // renderShellInjections replaces dynamic-context placeholders — inline !`cmd`

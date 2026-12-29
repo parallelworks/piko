@@ -31,6 +31,23 @@ func resolveBody(body, args string, argNames []string) string {
 	return body
 }
 
+// expandBody is resolveBody with the shell placeholders of body itself replaced by what run returns for their commands. It looks for them before args go in, so one that args hold or complete stays text.
+func expandBody(body, args string, argNames []string, run func(command string) string) string {
+	consumed := false
+	fill := func(text string) string {
+		text, full := ResolveTemplate(text, args, argNames)
+		consumed = consumed || full
+		return text
+	}
+	body = mapShell(body, fill, func(open, command, end string) string {
+		return mapLeadingShell(open+fill(command)+end, run)
+	})
+	if args != "" && !consumed {
+		body += argumentsLine + args
+	}
+	return body
+}
+
 // KeepArguments puts the parts of args that only a shell command took on expanded's ARGUMENTS: line. resolved is the prompt ResolvePrompt or ResolveCommandPrompt returned for args, and expanded is that prompt after its shell placeholders ran.
 func KeepArguments(resolved, expanded, args string, parts []string) string {
 	end := ""

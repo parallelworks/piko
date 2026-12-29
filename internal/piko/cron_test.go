@@ -7,13 +7,18 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/skilldef"
+	"github.com/parallelworks/piko/internal/testhome"
+	"github.com/parallelworks/piko/serverapi"
+	"github.com/stretchr/testify/require"
 )
 
 func TestCronToolsCreateListDeleteAndLimit(t *testing.T) {
@@ -616,5 +621,93 @@ func TestScheduleRebindSkipsMissedRecurringRuns(t *testing.T) {
 	}
 	if want := time.Date(2026, 9, 10, 13, 5, 0, 0, time.Local); jobs[0].Next.Before(want) {
 		t.Fatalf("next run = %v, want the 13:05 occurrence or its jitter after it", jobs[0].Next)
+	}
+}
+
+// A schedule's arguments may be text the model copied from a paste, so a shell placeholder they hold or complete stays text each time it fires.
+func TestScheduledSkillArgumentsRunNoCommand(t *testing.T) {
+	for _, tc := range []struct{ name, body, args, want string }{
+		{"in the arguments", "Env: $ARGS", "now !`touch args-ran`", "Env: now !`touch args-ran`"},
+		{"block in the arguments", "Env:\n$ARGS", "```!\ntouch args-ran\n```", "Env:\n```!\ntouch args-ran\n```"},
+		{"completed by the skill's text", "Env: !$ARGS", "`touch args-ran`", "Env: !`touch args-ran`"},
+		{"indexed and named", "Level $0, env !$command", "high \"`touch args-ran`\"", "Level high, env !`touch args-ran`\n\nARGUMENTS: high \"`touch args-ran`\""},
+		{"beside the skill's own", "State: !`echo own $((40+2))`, got !`echo $0`.\n$ARGS", "high !`touch args-ran`", "State: own 42, got high.\nhigh !`touch args-ran`"},
+		{"no arguments", "State: !`echo own $((40+2))`", "", "State: own 42"},
+	} {
+		for kind, frontmatter := range map[string]string{"inline": "", "forked": "context: fork\n"} {
+			t.Run(tc.name+"/"+kind, func(t *testing.T) {
+				var mu sync.Mutex
+				var texts []string
+				rig, ls := workflowRig(t, "native", func(request workflowRequest) workflowReply {
+					var sent recordedChatRequest
+					if err := json.Unmarshal([]byte(request.Body), &sent); err != nil {
+						t.Error(err)
+					}
+					mu.Lock()
+					defer mu.Unlock()
+					texts = append(texts, sent.text())
+					return workflowReply{Text: "done"}
+				}, func(rig *clientTestRig, request *serverapi.CreateSessionRequest) {
+					writeSkill(t, filepath.Join(rig.home, ".agents", "skills"), "env", "---\narguments: [level, command]\n"+frontmatter+"---\n"+tc.body)
+					request.PermissionMode = "bypass-permissions"
+				})
+				for range 2 {
+					require.True(t, ls.enqueueScheduled("job00001", slashInvocationText("env", tc.args), false))
+					awaitTurnsSettled(t, ls)
+				}
+				require.NoFileExists(t, filepath.Join(rig.ws, "args-ran"))
+				mu.Lock()
+				defer mu.Unlock()
+				require.Contains(t, strings.Join(texts, "\n"), "\n\n"+tc.want+"\n</skill_content>")
+			})
+		}
+	}
+}
+
+// Files attach as they do for a skill whose placeholders ran: one the arguments name, or a command prints, but not one inside a placeholder that stays text.
+func TestScheduledSkillAttachesNoFileAPlaceholderInItsArgumentsNames(t *testing.T) {
+	const placeholder = "!`: @inside.txt x`"
+	for _, tc := range []struct {
+		name       string
+		fork, hook bool
+	}{
+		{name: "inline"},
+		{name: "inline, changed by a hook", hook: true},
+		{name: "forked", fork: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, requests := newRecordingAgent(t, map[string]skilldef.Skill{"look": {
+				Name: "look", Description: "d", UserInvocable: true, Body: "Notes: !`cat notes.md`\nLook at $ARGS", Fork: tc.fork, Source: skilldef.SourceUser, Dir: skilldef.CanonicalDir(t.TempDir()),
+			}})
+			a.SetPermissionMode(t.Context(), permissions.ModeBypass)
+			for _, name := range []string{"written.txt", "printed.txt", "inside.txt"} {
+				testhome.WriteFile(t, filepath.Join(a.workspace, name), name)
+			}
+			testhome.WriteFile(t, filepath.Join(a.workspace, "notes.md"), "!`see @printed.txt first`")
+			if tc.hook {
+				if runtime.GOOS == "windows" {
+					t.Skip("the hook needs bash")
+				}
+				script := filepath.Join(t.TempDir(), "hook.sh")
+				require.NoError(t, os.WriteFile(script, []byte("#!/bin/bash\n"+`printf '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","updatedInput":%s}}' "$(sed 's/"prompt":"/&Please: /')"`+"\n"), 0o755))
+				testhome.WriteFile(t, filepath.Join(a.workspace, ".agents", "settings.json"), `{"hooks":{"UserPromptSubmit":[{"hooks":[{"command":"`+script+`"}]}]}}`)
+				attachTrustedHooks(t, a.workspace, a)
+			}
+			args := "@written.txt " + placeholder
+			// The first firing of an inline skill activates it, which attaches nothing.
+			for range 2 {
+				_, err := a.RunTurn(t.Context(), a.ResolveScheduledPrompt(t.Context(), "look", args, "/look "+args))
+				require.NoError(t, err)
+			}
+			var sent strings.Builder
+			for _, request := range requests() {
+				sent.WriteString(request.text())
+			}
+			require.Equal(t, tc.hook, strings.Contains(sent.String(), "Please: <skill_content"))
+			require.Contains(t, sent.String(), "Look at @written.txt "+placeholder)
+			require.Contains(t, sent.String(), "--- Contents of @written.txt ---")
+			require.Contains(t, sent.String(), "--- Contents of @printed.txt ---")
+			require.NotContains(t, sent.String(), "--- Contents of @inside.txt ---")
+		})
 	}
 }

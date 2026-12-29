@@ -3,6 +3,7 @@ package piko
 import (
 	"cmp"
 	"context"
+	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -68,6 +69,7 @@ func (a *Agent) prepareTurnPrompt(ctx context.Context, userPrompt string, pastes
 	}()
 	pc, command := a.takePendingCommand()
 	staged := a.stagedFork.Swap(nil)
+	scheduled := a.scheduledRefs.Swap(nil)
 	if command && a.hooks.HasHooks(hooks.UserPromptExpansion) {
 		out := a.dispatchHook(ctx, hooks.UserPromptExpansion, hooks.UserPromptExpansionInput(pc.name, pc.args, userPrompt))
 		emitHookNotices(out, emit.notice)
@@ -115,8 +117,16 @@ func (a *Agent) prepareTurnPrompt(ctx context.Context, userPrompt string, pastes
 	}
 	prepared.rewritten = userPrompt != beforeHooks
 	refs := fileRefs(displayText(userPrompt, pastes))
-	if sent, _ := ctx.Value(refTextKey{}).(promptRefText); sent.prompt == userPrompt {
+	sent, _ := ctx.Value(refTextKey{}).(promptRefText)
+	if scheduled != nil && scheduled.prompt == beforeHooks {
+		sent = *scheduled
+	}
+	if sent.prompt == userPrompt {
 		refs = fileRefs(sent.refText)
+	} else if sent.prompt != "" && sent.prompt == beforeHooks {
+		// A hook that changes a scheduled prompt leaves what only a placeholder in it names unattached.
+		read, all := fileRefs(sent.refText), fileRefs(sent.prompt)
+		refs = slices.DeleteFunc(refs, func(ref string) bool { return slices.Contains(all, ref) && !slices.Contains(read, ref) })
 	} else if forked {
 		// The notice also holds the subagent's report, which nobody typed.
 		refs = keptFileRefs(forkArgs, userPrompt)
@@ -179,6 +189,7 @@ func (a *Agent) prepareTurnPrompt(ctx context.Context, userPrompt string, pastes
 func (a *Agent) discardUnpreparedPrompt(prompt string) {
 	a.takePendingCommand()
 	a.stagedFork.Store(nil)
+	a.scheduledRefs.Store(nil)
 	if rec, ok := activationRecordForEnvelope(a.skillRuntime.ActiveRecords(), prompt); ok {
 		a.skillRuntime.RollbackActivation(rec.Marker)
 	}
