@@ -11,18 +11,28 @@ import (
 	"time"
 )
 
-// UserMessage is a user turn PW hands a running Claude Code; Claude Code echoes its UUID when the model receives it.
+// UserMessage is a person's message PW hands a running Claude Code; Claude Code echoes its UUID when the model receives it.
 type UserMessage struct {
 	UUID    string
 	Content any
 }
 
-func userFrame(sessionID string, message UserMessage) map[string]any {
+// userFrame encodes a message for Claude Code's stdin. Claude Code adds the files and folders an @path in it names, without piko's rules for reading them, unless client_composed says to send the text as written. Only text with an @ takes it, since it also leaves out Claude Code's note on the word ultrathink.
+func userFrame(sessionID string, message UserMessage, fromPerson bool) ([]byte, error) {
 	frame := map[string]any{"type": "user", "session_id": sessionID, "parent_tool_use_id": nil, "message": map[string]any{"role": "user", "content": message.Content}}
 	if message.UUID != "" {
 		frame["uuid"] = message.UUID
 	}
-	return frame
+	data, err := json.Marshal(frame)
+	if err != nil || !bytes.Contains(data, []byte("@")) {
+		return data, err
+	}
+	frame["client_composed"] = true
+	if fromPerson {
+		// Mid-turn, client_composed alone turns the message into a system note.
+		frame["origin"] = map[string]string{"kind": "human"}
+	}
+	return json.Marshal(frame)
 }
 
 var errInputClosed = errors.New("Claude Code no longer reads input")
@@ -58,14 +68,15 @@ func (in *liveInput) Send(ctx context.Context, messages []UserMessage) error {
 	id := "pw-input-" + strconv.Itoa(in.seq)
 	in.mu.Unlock()
 	var frames bytes.Buffer
-	encoder := json.NewEncoder(&frames)
 	for _, message := range messages {
-		if err := encoder.Encode(userFrame(in.sessionID, message)); err != nil {
+		frame, err := userFrame(in.sessionID, message, true)
+		if err != nil {
 			return err
 		}
+		frames.Write(append(frame, '\n'))
 	}
 	// Claude Code reads stdin in order, so its answer to any control request proves it holds the messages before it.
-	if err := encoder.Encode(map[string]any{"type": "control_request", "request_id": id, "request": map[string]any{"subtype": "mcp_status"}}); err != nil {
+	if err := json.NewEncoder(&frames).Encode(map[string]any{"type": "control_request", "request_id": id, "request": map[string]any{"subtype": "mcp_status"}}); err != nil {
 		return err
 	}
 	read := make(chan error, 1)

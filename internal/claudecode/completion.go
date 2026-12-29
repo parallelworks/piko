@@ -44,5 +44,7 @@ func runCompletion(ctx context.Context, cfg Config, prompt string, emit func(Eve
 		}
 		args = append(args, "--system-prompt-file", path)
 	}
+	// Claude Code adds the files an @path in the prompt names, and a helper's prompt quotes text nobody typed.
+	cfg.Env = append(environment(cfg), "CLAUDE_CODE_DISABLE_ATTACHMENTS=1")
 	return streamCLI(ctx, cfg, args, strings.NewReader(prompt), nil, emit)
 }
