@@ -6624,17 +6624,26 @@ func (a *Agent) rewindForOrigin(ctx context.Context, request serverapi.RewindReq
 		if err != nil {
 			return serverapi.RewindResponse{}, err
 		}
-		// A command renamed or removed since its turn would no longer run; what it sent still does.
-		if cp.Expanded != "" && !a.slashInvocationResolves(result.Prompt) {
+		// A command renamed or removed since its turn would no longer run; what it sent still does, unless a subagent took it and the message holds only a notice.
+		removed := cp.Expanded != "" && !a.slashInvocationResolves(result.Prompt) && !isForkedSkillTurnPrompt(cp.Expanded)
+		if removed {
 			result.Prompt = cp.Expanded
-		} else if mode != serverapi.RewindCode && cp.MessageID != "" {
+		}
+		if mode != serverapi.RewindCode && cp.MessageID != "" {
 			sent := conversation[len(newMessages)]
+			if removed {
+				sent.AdditionalProperties = maps.Clone(sent.AdditionalProperties)
+				delete(sent.AdditionalProperties, skillInvocationMessageProperty)
+			}
 			result.Typed, result.Pastes = a.retypedPrompt(sent)
-			// For a client that takes no references: the web can't tell which paste a bare label names, while a local window may still hold it and can run the command.
-			if remote && result.Typed != "" && result.Prompt == skillInvocationMessageText(sent) {
-				result.Prompt = a.pastedInto(result.Typed, result.Pastes)
-			} else if !remote && a.shellTakesPaste(result.Typed, result.Pastes) {
+			switch {
+			case result.Typed == "":
+			case !remote && !slices.Equal(a.shellCommandsOf(result.Typed), a.shellCommandsOf(result.Prompt)):
+				// Sent again as text, the pastes would run something; a window that takes no references may still hold them.
 				result.Prompt = result.Typed
+			case remote && result.Prompt == skillInvocationMessageText(sent) && messagePasteRecords(sent)[0].Offset == pasteNotInText:
+				// The web can't tell which paste a bare label names.
+				result.Prompt = a.pastedInto(result.Typed, result.Pastes)
 			}
 		}
 		if mode != serverapi.RewindCode {

@@ -61,20 +61,25 @@ type pasteRecord struct {
 	Length      int    `json:"length"`
 }
 
-// pasteNotInText is the Offset of a paste the message's command names and its text doesn't hold, as when a skill's subagent took it.
-// It is negative so that a version without this constant fails its bounds checks and shows the message as it does one without records.
-const pasteNotInText = -1
+// These are the Offset of a paste the message's command names and its text doesn't hold. They are negative so that a version
+// without them fails its bounds checks and leaves the text as it is; it still lists the paste, as one sent as its file.
+const (
+	// pasteNotInText is a paste that went elsewhere, as to a skill's subagent.
+	pasteNotInText = -1
+	// pasteRewritten is a paste in a prompt a hook changed. No answer carries its text, which the hook may have taken out.
+	pasteRewritten = -2
+)
 
 // within reports whether r locates a span of text.
 func (r pasteRecord) within(text string) bool {
 	return r.Offset >= 0 && r.Offset+r.Length <= len(text)
 }
 
-// pastesNotInText is records for a message whose command still names their pastes once its text no longer holds them.
-func pastesNotInText(records []pasteRecord) []pasteRecord {
+// pastesNotInText is records for a message whose command still names their pastes once its text no longer holds them, which why says.
+func pastesNotInText(records []pasteRecord, why int) []pasteRecord {
 	out := slices.Clone(records)
 	for i := range out {
-		out[i].Inline, out[i].Offset, out[i].Length = false, pasteNotInText, 0
+		out[i].Inline, out[i].Offset, out[i].Length = false, why, 0
 	}
 	return out
 }
@@ -653,7 +658,7 @@ func rebasePastes(msg parallelworks.ChatMessage, fromDir, toDir string) (paralle
 	}
 	records := messagePasteRecords(msg)
 	msg = mapTextParts(msg, func(text string, prompt bool) string {
-		if !prompt || len(records) == 0 || records[0].Offset == pasteNotInText {
+		if !prompt || len(records) == 0 || records[0].Offset < 0 {
 			return swap(text, from, to)
 		}
 		text, moved, ok := rebasePointers(text, from, to, records, filepath.Base(filepath.Dir(fromDir)) != "code-pastes")
@@ -800,7 +805,7 @@ func (a *Agent) retypedPrompt(msg parallelworks.ChatMessage) (typed string, past
 			pastes = append(pastes, v)
 			continue
 		}
-		typed = strings.ReplaceAll(typed, v.Placeholder, v.Placeholder+" (no longer saved; paste it again)")
+		typed = strings.ReplaceAll(typed, v.Placeholder, v.Placeholder+serverapi.PasteGone)
 	}
 	if !named {
 		return "", nil
@@ -808,7 +813,7 @@ func (a *Agent) retypedPrompt(msg parallelworks.ChatMessage) (typed string, past
 	return typed, pastes
 }
 
-// savedPaste is v as the session holds it, saved again from the text the model got when its file is gone or holds another paste.
+// savedPaste is v as the session holds it. When its file is gone or holds another paste, it is saved again from the text the model got; ok is false without that text or room for it.
 func (a *Agent) savedPaste(v serverapi.PasteView) (serverapi.PasteView, bool) {
 	path, err := appdirs.CachePath("code-pastes", a.pasteSession(), fmt.Sprintf("paste-%d.txt", v.Id))
 	if err == nil && v.Id > 0 {
@@ -825,17 +830,11 @@ func (a *Agent) savedPaste(v serverapi.PasteView) (serverapi.PasteView, bool) {
 	return v, err == nil
 }
 
-// shellTakesPaste reports whether a shell command in the skill or custom command typed names holds any of pastes, whose text would run as part of it.
-func (a *Agent) shellTakesPaste(typed string, pastes []serverapi.PasteView) bool {
-	without := typed
-	for _, p := range pastes {
-		without = strings.ReplaceAll(without, p.Placeholder, "")
-	}
-	return !slices.Equal(a.shellCommandsOf(typed), a.shellCommandsOf(without))
-}
-
-// shellCommandsOf is the shell commands the skill or custom command typed names would run.
+// shellCommandsOf is the shell commands sending typed would run: a window's own after a !, or those of the skill or custom command it names.
 func (a *Agent) shellCommandsOf(typed string) []string {
+	if command, ok := strings.CutPrefix(strings.TrimSpace(typed), "!"); ok {
+		return []string{command}
+	}
 	name, args, _ := serverapi.SplitSlashInvocation(typed)
 	skills, custom, _ := a.skillStateSnapshot()
 	prompt := ""

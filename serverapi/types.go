@@ -682,8 +682,9 @@ type RewindResponse struct {
 	UndoID string `json:"undoId,omitempty"`
 	// UndoMode is the mode that switches back to UndoID; an older daemon leaves it out, and restored files then mean code_and_conversation.
 	UndoMode RewindMode `json:"undoMode,omitempty"`
-	// Prompt is the message with its pastes' text in place of their labels, for a client that takes no references. A
-	// local request gets the label of one that only a skill's subagent took, or that a skill's shell command takes.
+	// Prompt is the message with its pastes' text in place of their labels, for a client that takes no references. It keeps
+	// the labels where a prompt hook changed them, and for a local request also where only a skill's subagent took the
+	// paste or its text would run something once typed.
 	Prompt string `json:"prompt"`
 	// Typed is the message as it was typed and Pastes what its labels name, for sending it again as it was sent. They are
 	// set for a message with pastes when the request's pastes query is true; an older daemon leaves them out.

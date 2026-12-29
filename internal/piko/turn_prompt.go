@@ -89,6 +89,10 @@ func (a *Agent) prepareTurnPrompt(ctx context.Context, userPrompt string, pastes
 		}
 		a.queueHookContext(out.AdditionalContext...)
 	}
+	notInText := pasteNotInText
+	if userPrompt != beforeHooks {
+		notInText = pasteRewritten
+	}
 	if forked, ok := a.runStagedFork(ctx, staged, userPrompt); ok {
 		userPrompt = forked
 	}
@@ -99,7 +103,7 @@ func (a *Agent) prepareTurnPrompt(ctx context.Context, userPrompt string, pastes
 	}
 	rewritten := userPrompt != beforeHooks
 	if rewritten {
-		pastes = pastesNotInText(pastes)
+		pastes = pastesNotInText(pastes, notInText)
 	}
 	prepared.typed = displayText(userPrompt, pastes)
 	prepared.activation, prepared.skill = activationRecordForEnvelope(a.skillRuntime.ActiveRecords(), userPrompt)

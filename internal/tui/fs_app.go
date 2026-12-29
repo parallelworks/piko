@@ -544,7 +544,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if !msg.timeline {
 				prompt := msg.result.Prompt
 				if msg.result.Typed != "" {
-					prompt = m.composer.bindEntry(InputEntry{Text: msg.result.Typed, Pastes: savedPasteRefs(msg.result.Pastes, m.agent.SessionId())})
+					prompt = m.composer.bindRewound(msg.result, m.agent.SessionId())
 				}
 				m.composer.setValue(prompt)
 			}

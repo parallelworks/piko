@@ -197,7 +197,7 @@ func sanitizeInactiveSkillMessages(messages []ChatMessageAlias, records []Sessio
 				delete(properties, skillActivationNameProperty)
 				// The paste offsets index into the content just replaced; the command the message shows still names them.
 				if records := messagePasteRecords(*message); len(records) > 0 {
-					properties[pastesProperty] = pastesNotInText(records)
+					properties[pastesProperty] = pastesNotInText(records, pasteNotInText)
 				}
 			}
 			if len(keptEmbedded) == 0 {

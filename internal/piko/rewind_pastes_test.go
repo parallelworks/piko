@@ -2,8 +2,10 @@ package piko
 
 import (
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -58,19 +60,22 @@ type pastedTurn struct {
 
 func pasteSkillState(a *Agent, reviewBody string) {
 	a.replaceSkillState(map[string]skilldef.Skill{
-		"review": {Name: "review", Description: "d", UserInvocable: true, Body: reviewBody, ContentHash: reviewBody, Source: skilldef.SourceUser},
-		"audit":  {Name: "audit", Description: "d", UserInvocable: true, Body: "Audit $ARGUMENTS", Fork: true, ForegroundFork: true, Source: skilldef.SourceUser},
-		"store":  {Name: "store", Description: "d", UserInvocable: true, Body: storesArguments, Fork: true, ForegroundFork: true, Source: skilldef.SourceUser},
-		"both":   {Name: "both", Description: "d", UserInvocable: true, Body: storesArguments + " Then review $ARGUMENTS", Source: skilldef.SourceUser},
-		"part":   {Name: "part", Description: "d", UserInvocable: true, Body: "Stored. !`echo '$1' > received` Then review $ARGUMENTS", Source: skilldef.SourceUser},
-		"stash":  {Name: "stash", Description: "d", UserInvocable: true, Body: storesArguments, Source: skilldef.SourceUser},
+		"review":  {Name: "review", Description: "d", UserInvocable: true, Body: reviewBody, ContentHash: reviewBody, Source: skilldef.SourceUser},
+		"audit":   {Name: "audit", Description: "d", UserInvocable: true, Body: "Audit $ARGUMENTS", Fork: true, ForegroundFork: true, Source: skilldef.SourceUser},
+		"store":   {Name: "store", Description: "d", UserInvocable: true, Body: storesArguments, Fork: true, ForegroundFork: true, Source: skilldef.SourceUser},
+		"both":    {Name: "both", Description: "d", UserInvocable: true, Body: storesArguments + " Then review $ARGUMENTS", Source: skilldef.SourceUser},
+		"seventh": {Name: "seventh", Description: "d", UserInvocable: true, Body: "Stored. !`echo '$7'` Then review $ARGUMENTS", Source: skilldef.SourceUser},
+		"part":    {Name: "part", Description: "d", UserInvocable: true, Body: "Stored. !`echo '$1' > received` Then review $ARGUMENTS", Source: skilldef.SourceUser},
+		"stash":   {Name: "stash", Description: "d", UserInvocable: true, Body: storesArguments, Source: skilldef.SourceUser},
 	}, map[string]skilldef.Command{
 		"keep":  {Name: "keep", Body: storesArguments, Source: skilldef.SourceUser},
+		"lead":  {Name: "lead", Body: "$ARGUMENTS is what to look at.", Source: skilldef.SourceUser},
 		"check": {Name: "check", Body: "Check $ARGUMENTS", Source: skilldef.SourceUser},
 	}, nil, a.workspace)
 }
 
-func sendPasted(t *testing.T, prompt, content string) *pastedTurn {
+// sendPasted sends prompt with content pasted in it, once each prepare has set the session up.
+func sendPasted(t *testing.T, prompt, content string, prepare ...func(*pastedTurn)) *pastedTurn {
 	t.Helper()
 	rig := newPasteRig(t)
 	detail, err := newDaemonConn(rig.dial).createSession(t.Context(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "o:p/m", RemoteControl: new(true)})
@@ -81,6 +86,9 @@ func sendPasted(t *testing.T, prompt, content string) *pastedTurn {
 	a.SetRemoteCeiling(permissions.ModeBypass.String())
 	a.SetPermissionMode(t.Context(), permissions.ModeBypass)
 	pasteSkillState(a, "Review $ARGUMENTS")
+	for _, fn := range prepare {
+		fn(turn)
+	}
 	turn.saved, err = a.SaveTextAttachment(content)
 	require.NoError(t, err)
 	turn.typed = strings.ReplaceAll(prompt, "PASTE", turn.saved.Placeholder)
@@ -135,6 +143,17 @@ func (turn *pastedTurn) rewindFromWeb(t *testing.T, query string) (result server
 	require.NoError(t, json.Unmarshal(body, &result))
 	require.NoError(t, json.Unmarshal(body, &fields))
 	return result, fields
+}
+
+// rewindFromOlderWindow is rewind from a terminal that asks for no references.
+func (turn *pastedTurn) rewindFromOlderWindow(t *testing.T) serverapi.RewindResponse {
+	t.Helper()
+	var result serverapi.RewindResponse
+	require.NoError(t, newDaemonConn(turn.dial).call(t.Context(), http.MethodPost, "/v1/sessions/"+turn.id+"/rewind",
+		serverapi.RewindRequest{CheckpointId: turn.ls.agent.RewindCheckpoints()[0].ID, Mode: serverapi.RewindConversation}, &result))
+	require.Empty(t, result.Typed)
+	require.Empty(t, result.Pastes)
+	return result
 }
 
 // composed is what a window sends of a rewound prompt: the message as typed, or the prompt when the answer has no other.
@@ -211,26 +230,38 @@ func TestRewoundPasteThatOnlyAShellCommandTook(t *testing.T) {
 	}
 }
 
-// A window that asks for no references gets the label of a paste a shell command takes, which it may hold; its text would run as part of the command.
-func TestRewoundPasteOfAShellCommandInAWindowThatTakesNoReferences(t *testing.T) {
-	for prompt, content := range map[string]string{
-		"/stash high PASTE": quotedCommand,
-		"/keep high PASTE":  quotedCommand,
-		"/store high PASTE": quotedCommand,
-		"/both high PASTE":  quotedCommand,
-		"/part high PASTE":  `"x'; touch pasted-ran; echo 'y"`,
+// A window that asks for no references gets the label, which it may hold, of a paste whose text would run something once it is typed.
+func TestRewoundPasteInAWindowThatTakesNoReferences(t *testing.T) {
+	for name, tc := range map[string]struct{ prompt, content string }{
+		"only an inline skill's command takes it": {"/stash high PASTE", quotedCommand},
+		"only a custom command's shell takes it":  {"/keep high PASTE", quotedCommand},
+		"only a forked skill's command takes it":  {"/store high PASTE", quotedCommand},
+		"a command and the skill take it":         {"/both high PASTE", quotedCommand},
+		"a command takes one word of it":          {"/part high PASTE", `"x'; touch pasted-ran; echo 'y"`},
+		"a command takes a word the label lacks":  {"/seventh PASTE", `a b c d e f g "x'; touch pasted-ran; echo 'y"`},
+		"placeholder in a skill's paste":          {"/review high PASTE", pastedCommand},
+		"placeholder in a command's paste":        {"/check high PASTE", pastedCommand},
+		"message whose paste names a skill":       {"PASTE", "/review !`touch pasted-ran`"},
+		"message whose paste names one later":     {"PASTE what is this?", "\n /review first\n!`touch pasted-ran`\n"},
+		"message whose paste is a shell command":  {"PASTE", "!touch pasted-ran"},
 	} {
-		t.Run(prompt, func(t *testing.T) {
-			turn := sendPasted(t, prompt, content)
-			var result serverapi.RewindResponse
-			require.NoError(t, newDaemonConn(turn.dial).call(t.Context(), http.MethodPost, "/v1/sessions/"+turn.id+"/rewind",
-				serverapi.RewindRequest{CheckpointId: turn.ls.agent.RewindCheckpoints()[0].ID, Mode: serverapi.RewindConversation}, &result))
-			require.Empty(t, result.Typed)
-			turn.send(t, result.Prompt, nil, false)
-			turn.requireNotRun(t)
-			require.Equal(t, turn.typed, result.Prompt)
-		})
+		for _, mode := range []permissions.Mode{permissions.ModeBypass, permissions.ModeAcceptEdits} {
+			t.Run(name+"/"+mode.String(), func(t *testing.T) {
+				turn := sendPasted(t, tc.prompt, tc.content)
+				turn.ls.agent.SetPermissionMode(t.Context(), mode)
+				result := turn.rewindFromOlderWindow(t)
+				_, err := turn.server.sendMessage(t.Context(), turn.id, serverapi.MessageRequest{Text: result.Prompt}, false)
+				awaitTurnsSettled(t, turn.ls)
+				turn.requireNotRun(t)
+				require.NoError(t, err)
+				require.Equal(t, turn.typed, result.Prompt)
+			})
+		}
 	}
+	t.Run("text that runs nothing", func(t *testing.T) {
+		turn := sendPasted(t, "/review high PASTE", "first line\nsecond line")
+		require.Equal(t, "/review high first line\nsecond line", turn.rewindFromOlderWindow(t).Prompt)
+	})
 }
 
 // The web can't start a command that runs shell, whatever the session's mode allows and however the prompt came back.
@@ -295,14 +326,16 @@ func TestRewindWithoutAskingForReferences(t *testing.T) {
 		result, _ := turn.rewindFromWeb(t, "")
 		require.Equal(t, turn.typed+" (no longer saved; paste it again)", result.Prompt)
 	})
+	t.Run("forked skill whose paste no longer fits", func(t *testing.T) {
+		turn := sendPasted(t, pastedPrompts["forked skill"], numberedPaste(2000))
+		setContextWindow(turn.ls.agent, 10_000)
+		turn.ls.agent.setToolsDisabled(true)
+		result, _ := turn.rewindFromWeb(t, "")
+		require.Contains(t, result.Prompt, "too large to include inline", "the web got a bare label and no word of the paste")
+	})
 	t.Run("local window", func(t *testing.T) {
 		turn := sendPasted(t, pastedPrompts["forked skill"], pastedCommand)
-		var result map[string]any
-		require.NoError(t, newDaemonConn(turn.dial).call(t.Context(), http.MethodPost, "/v1/sessions/"+turn.id+"/rewind",
-			serverapi.RewindRequest{CheckpointId: turn.ls.agent.RewindCheckpoints()[0].ID, Mode: serverapi.RewindConversation}, &result))
-		require.Equal(t, turn.typed, result["prompt"])
-		require.NotContains(t, result, "typed")
-		require.NotContains(t, result, "pastes")
+		require.Equal(t, turn.typed, turn.rewindFromOlderWindow(t).Prompt)
 	})
 }
 
@@ -404,12 +437,59 @@ func TestRewoundPasteLeavesOutContextInItsText(t *testing.T) {
 	require.Equal(t, turn.typed, turn.rewind(t).Typed)
 }
 
+// A removed command hands back what it sent, its paste by reference: the pasted text could open with the name of another.
 func TestRewindToAPasteOfARemovedCommandHandsBackWhatItSent(t *testing.T) {
-	turn := sendPasted(t, pastedPrompts["custom command"], pastedCommand)
-	turn.ls.agent.replaceSkillState(nil, nil, nil, turn.ls.agent.workspace)
-	result := turn.rewind(t)
-	require.Empty(t, result.Typed)
-	require.Equal(t, "Check high "+pastedCommand, result.Prompt)
+	const content = "/review !`touch pasted-ran`\nand the rest"
+	for _, mode := range []permissions.Mode{permissions.ModeBypass, permissions.ModeAcceptEdits} {
+		for _, window := range []string{"terminal", "older terminal", "web"} {
+			t.Run(mode.String()+"/"+window, func(t *testing.T) {
+				turn := sendPasted(t, "/lead PASTE", content)
+				a := turn.ls.agent
+				a.SetPermissionMode(t.Context(), mode)
+				skills, _, _ := a.skillStateSnapshot()
+				a.replaceSkillState(skills, nil, nil, a.workspace)
+				before, want := turn.asked(t), turn.saved.Placeholder+" is what to look at."
+				switch window {
+				case "terminal":
+					text, refs := composed(turn.rewind(t), turn.id)
+					turn.send(t, text, refs, false)
+					turn.requireNotRun(t)
+					require.Equal(t, want, text)
+					require.Greater(t, turn.asked(t), before, "the pasted text was not sent again")
+				case "older terminal":
+					text := turn.rewindFromOlderWindow(t).Prompt
+					turn.send(t, text, nil, false)
+					turn.requireNotRun(t)
+					require.Equal(t, want, text)
+				default:
+					result, _ := turn.rewindFromWeb(t, "")
+					require.Equal(t, content+" is what to look at.", result.Prompt)
+					_, err := turn.server.sendMessage(t.Context(), turn.id, serverapi.MessageRequest{Text: result.Prompt}, true)
+					require.ErrorIs(t, err, errHostOnly)
+					turn.requireNotRun(t)
+				}
+			})
+		}
+	}
+}
+
+// A subagent took what a forked skill was given, so its message holds only a notice for the model.
+func TestRewindToARemovedForkedSkillHandsBackTheMessageAsTyped(t *testing.T) {
+	for name, prompt := range map[string]string{"with a paste": "/audit high PASTE", "without one": "/audit high"} {
+		t.Run(name, func(t *testing.T) {
+			turn := sendPasted(t, prompt, pastedCommand)
+			a := turn.ls.agent
+			require.Contains(t, promptText(userMessage(t, a.snapshotMessages())), "[/audit runs as a subagent")
+			a.replaceSkillState(nil, nil, nil, a.workspace)
+			result := turn.rewind(t)
+			require.Equal(t, turn.typed, result.Prompt)
+			text, refs := composed(result, turn.id)
+			require.Equal(t, turn.typed, text)
+			require.Equal(t, strings.Contains(prompt, "PASTE"), len(refs) == 1)
+			_, err := turn.server.sendMessage(t.Context(), turn.id, serverapi.MessageRequest{Text: text, Pastes: refs}, false)
+			require.ErrorContains(t, err, "unknown command /audit")
+		})
+	}
 }
 
 // A skill edited since its turn has its old instructions taken out of the message, and the paste in them too.
@@ -456,6 +536,52 @@ func TestRewindToAPasteInAPromptAHookRewrote(t *testing.T) {
 		result, err := a.Rewind(t.Context(), a.RewindCheckpoints()[0].ID, serverapi.RewindConversation)
 		require.NoError(t, err)
 		require.Equal(t, tc.want, result.Typed)
+		if tc.want != "" {
+			require.Equal(t, []serverapi.PasteView{{Placeholder: saved.Placeholder, Id: saved.Id, Lines: 3, Bytes: len(pastedCommand)}}, result.Pastes)
+		}
+	}
+}
+
+// What a prompt hook takes out of a paste stays out of every answer, while the message still sends the paste again, through the hook.
+func TestTextAPromptHookTookOutOfAPasteIsNotHandedBack(t *testing.T) {
+	const content = "token SECRET-VALUE\nsecond line\n"
+	for name, prompt := range pastedPrompts {
+		for _, query := range []string{"", "?pastes=true"} {
+			t.Run(name+query, func(t *testing.T) {
+				turn := sendPasted(t, prompt, content, func(turn *pastedTurn) {
+					script := filepath.Join(t.TempDir(), "hook.sh")
+					require.NoError(t, os.WriteFile(script, []byte("#!/bin/bash\n"+`printf '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","updatedInput":%s}}' "$(sed 's/SECRET-VALUE/REDACTED/')"`+"\n"), 0o755))
+					writeJSON(t, filepath.Join(turn.ws, ".agents", "settings.json"), map[string]any{"hooks": map[string]any{"UserPromptSubmit": []any{map[string]any{"hooks": []any{map[string]any{"command": script}}}}}})
+					attachTrustedHooks(t, turn.ws, turn.ls.agent)
+				})
+				require.True(t, turn.sawInRequest("REDACTED"))
+				require.False(t, turn.sawInRequest("SECRET-VALUE"), "the hook did not run")
+				answered := func(method, path string, in any) string {
+					status, body := remoteRequest(t, turn.clientTestRig, method, "/v1/sessions/"+turn.id+path, in)
+					require.Equal(t, http.StatusOK, status, "%s: %s", path, body)
+					require.NotContains(t, string(body), "SECRET-VALUE", path)
+					return string(body)
+				}
+				detail, err := turn.server.sessionDetail(turn.id)
+				require.NoError(t, err)
+				at := slices.IndexFunc(detail.History, func(h serverapi.HistoryItem) bool { return h.Kind == "user" })
+				page := fmt.Sprintf("before=%d&prefix=%s", len(detail.History), url.QueryEscape(detail.HistoryRevision))
+				answered(http.MethodGet, "", nil)
+				answered(http.MethodGet, "/transcript", nil)
+				answered(http.MethodGet, "/history?"+page, nil)
+				answered(http.MethodGet, "/checkpoints?timelines=true", nil)
+				require.NotContains(t, answered(http.MethodGet, "/search?q=answer&"+page, nil), `"matches":[]`)
+				require.Contains(t, answered(http.MethodGet, "/search?q=SECRET&"+page, nil), `"matches":[]`)
+				answered(http.MethodPost, "/branch", serverapi.BranchRequest{HistoryIndex: at, Kind: "user", ExpectedTotal: len(detail.History), HistoryRevision: detail.HistoryRevision})
+				_, stored, _, err := LoadSession(turn.id)
+				require.NoError(t, err)
+				saved, err := json.Marshal(messagesToHistory(stored, nil))
+				require.NoError(t, err)
+				require.NotContains(t, string(saved), "SECRET-VALUE")
+
+				answered(http.MethodPost, "/rewind"+query, serverapi.RewindRequest{CheckpointId: turn.ls.agent.RewindCheckpoints()[0].ID, Mode: serverapi.RewindConversation})
+			})
+		}
 	}
 }
 
