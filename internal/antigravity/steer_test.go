@@ -7,6 +7,8 @@ import (
 	"io"
 	"reflect"
 	"slices"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -21,14 +23,22 @@ type agyRequest struct {
 	Method string
 }
 
-// playAgy is a Process whose agy the test plays, in a synctest bubble: asked holds what piko sent it, and write sends lines of its own, returning once piko has nothing left to do with them.
-func playAgy(t *testing.T) (p *Process, asked chan agyRequest, write func(lines ...string)) {
+// playedAgy is a Process whose agy the test plays, in a synctest bubble: asked holds what piko sent it.
+type playedAgy struct {
+	*Process
+	t      *testing.T
+	asked  chan agyRequest
+	toPiko *io.PipeWriter
+	exit   func()
+}
+
+func playAgy(t *testing.T) *playedAgy {
 	t.Helper()
 	fromPiko, toAgy := io.Pipe()
 	fromAgy, toPiko := io.Pipe()
-	p = &Process{client: newClient(), stdin: &input{WriteCloser: toAgy, broken: make(chan struct{})}, exited: make(chan struct{}), turns: map[string]*turn{}}
+	p := &Process{client: newClient(), stdin: &input{WriteCloser: toAgy, broken: make(chan struct{})}, exited: make(chan struct{}), stderr: &tail{limit: 1 << 10}, turns: map[string]*turn{}}
 	p.connect(fromAgy)
-	asked = make(chan agyRequest, 100)
+	agy := &playedAgy{Process: p, t: t, asked: make(chan agyRequest, 100), toPiko: toPiko, exit: sync.OnceFunc(func() { close(p.exited) })}
 	go func() {
 		requests := json.NewDecoder(fromPiko)
 		for {
@@ -36,25 +46,32 @@ func playAgy(t *testing.T) (p *Process, asked chan agyRequest, write func(lines 
 			if requests.Decode(&request) != nil {
 				return
 			}
-			asked <- request
+			agy.asked <- request
 		}
 	}()
 	t.Cleanup(func() {
-		close(p.exited)
+		agy.exit()
 		_ = toAgy.Close()
 		_ = toPiko.Close()
 	})
-	return p, asked, func(lines ...string) {
-		for _, line := range lines {
-			_, err := io.WriteString(toPiko, line+"\n")
-			require.NoError(t, err)
-		}
-		synctest.Wait()
+	return agy
+}
+
+// write sends lines of agy's, returning once piko has nothing left to do with them.
+func (a *playedAgy) write(lines ...string) {
+	for _, line := range lines {
+		_, err := io.WriteString(a.toPiko, line+"\n")
+		require.NoError(a.t, err)
 	}
+	synctest.Wait()
 }
 
 func agyAnswer(id json.RawMessage, stop acp.StopReason) string {
 	return fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"stopReason":%q}}`, id, stop)
+}
+
+func agyFails(id json.RawMessage, message string) string {
+	return fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":%q}}`, id, message)
 }
 
 func agySays(text string) string {
@@ -66,16 +83,14 @@ func TestSteerWaitsOutARefusedSteerBeforeIt(t *testing.T) {
 	for name, refusedFirst := range map[string]bool{"refused as the next is sent": true, "refused once both are queued": false} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				p, asked, write := playAgy(t)
-				refuse := func(id json.RawMessage) {
-					write(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"refused"}}`, id))
-				}
+				p := playAgy(t)
+				refuse := func(id json.RawMessage) { p.write(agyFails(id, "refused")) }
 				done := make(chan error, 1)
 				go func() {
 					_, err := p.Prompt(t.Context(), "s", []acp.ContentBlock{acp.TextBlock("go")}, func(acp.SessionUpdate) {})
 					done <- err
 				}()
-				first := (<-asked).ID
+				first := (<-p.asked).ID
 				type taken struct {
 					queued bool
 					err    error
@@ -87,7 +102,7 @@ func TestSteerWaitsOutARefusedSteerBeforeIt(t *testing.T) {
 						queued, err := p.Steer(t.Context(), "s", []acp.ContentBlock{acp.TextBlock(text)}, func() { moved = append(moved, text) })
 						result <- taken{queued, err}
 					}()
-					return (<-asked).ID, result
+					return (<-p.asked).ID, result
 				}
 				one, result := steer("one")
 				require.Equal(t, taken{queued: true}, <-result)
@@ -100,9 +115,9 @@ func TestSteerWaitsOutARefusedSteerBeforeIt(t *testing.T) {
 					refuse(one)
 				}
 				require.Empty(t, moved, "agy went on to a steer while the first prompt ran")
-				write(agyAnswer(first, acp.StopReasonEndTurn))
+				p.write(agyAnswer(first, acp.StopReasonEndTurn))
 				require.Equal(t, []string{"two"}, moved)
-				write(agyAnswer(two, acp.StopReasonEndTurn))
+				p.write(agyAnswer(two, acp.StopReasonEndTurn))
 				require.NoError(t, <-done)
 			})
 		})
@@ -126,103 +141,285 @@ func (c *lateToAnswers) Value(key any) any {
 	return c.Context.Value(key)
 }
 
-// Whoever waits for an answer can run after the updates that follow it, which must not pass for updates that came before it.
+// Whoever waits for an answer can run after the updates and the answers that follow it, which must not pass for ones that came before it.
 func TestSteeredTurnTakesAnswersInTheOrderAgySentThem(t *testing.T) {
 	const reason, earlier = "UNAVAILABLE (code 503): The model is overloaded.", "INTERNAL (code 500): Try again."
 	fails := func(reason string) string { return agySays(failedRequestMark + reason + "\n") }
-	const ended = acp.StopReasonEndTurn
+	const ended, cut = acp.StopReasonEndTurn, acp.StopReasonMaxTokens
 	for name, tc := range map[string]struct {
 		steers int
 		// writes is what agy sends once it has the prompt and every steer. It answers what that leaves open when it's cancelled.
 		writes func(ids []json.RawMessage) []string
 		reply  []string
-		failed string
+		// stop is how the turn ends, or failed why it fails.
+		stop    acp.StopReason
+		failed  string
+		refused bool
 	}{
 		"a failure agy leaves the steer unanswered after": {
-			1, func(ids []json.RawMessage) []string { return []string{agyAnswer(ids[0], ended), fails(reason)} }, nil, reason,
+			steers: 1, failed: reason,
+			writes: func(ids []json.RawMessage) []string { return []string{agyAnswer(ids[0], ended), fails(reason)} },
 		},
 		"a failure agy ends the turn after": {
-			1, func(ids []json.RawMessage) []string {
+			steers: 1, failed: reason,
+			writes: func(ids []json.RawMessage) []string {
 				return []string{agyAnswer(ids[0], ended), fails(reason), agyAnswer(ids[1], ended)}
-			}, nil, reason,
+			},
 		},
 		"a failure after a second steer": {
-			2, func(ids []json.RawMessage) []string {
+			steers: 2, failed: reason,
+			writes: func(ids []json.RawMessage) []string {
 				return []string{agyAnswer(ids[0], ended), agyAnswer(ids[1], ended), fails(reason)}
-			}, nil, reason,
+			},
 		},
 		"a failure that answers nothing until the cancel": {
-			1, func([]json.RawMessage) []string { return []string{fails(reason)} }, nil, reason,
+			steers: 1, failed: reason,
+			writes: func([]json.RawMessage) []string { return []string{fails(reason)} },
 		},
 		"a failure before the steer's reply": {
-			1, func(ids []json.RawMessage) []string {
+			steers: 1, reply: []string{"steered"}, stop: ended,
+			writes: func(ids []json.RawMessage) []string {
 				return []string{fails(earlier), agyAnswer(ids[0], ended), agySays("steered"), agyAnswer(ids[1], ended)}
-			}, []string{"steered"}, "",
+			},
 		},
 		"a failure before the steer's own": {
-			1, func(ids []json.RawMessage) []string {
+			steers: 1, failed: reason,
+			writes: func(ids []json.RawMessage) []string {
 				return []string{fails(earlier), agyAnswer(ids[0], ended), fails(reason), agyAnswer(ids[1], ended)}
-			}, nil, reason,
+			},
 		},
 		"a reply on each side of the answer": {
-			1, func(ids []json.RawMessage) []string {
+			steers: 1, reply: []string{"before", "after"}, stop: ended,
+			writes: func(ids []json.RawMessage) []string {
 				return []string{agySays("before"), agyAnswer(ids[0], ended), agySays("after"), agyAnswer(ids[1], ended)}
-			}, []string{"before", "after"}, "",
+			},
 		},
+		"an error that answers the steer": {
+			steers: 1, failed: reason,
+			writes: func(ids []json.RawMessage) []string {
+				return []string{agyAnswer(ids[0], ended), agyFails(ids[1], reason)}
+			},
+		},
+		"a steer cut at the model's limit": {
+			steers: 1, stop: cut,
+			writes: func(ids []json.RawMessage) []string {
+				return []string{agyAnswer(ids[0], ended), agyAnswer(ids[1], cut)}
+			},
+		},
+		"a steer refused before the turn ends": {
+			steers: 1, stop: ended, refused: true,
+			writes: func(ids []json.RawMessage) []string {
+				return []string{agyFails(ids[1], "refused"), agyAnswer(ids[0], ended)}
+			},
+		},
+	} {
+		for order, backward := range map[string]bool{"in order": false, "backward": true} {
+			t.Run(name+", heard of "+order, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					p := playAgy(t)
+					ctx := &lateToAnswers{Context: t.Context(), held: make(chan chan struct{})}
+					ctx.calls.Store(int32(1 + tc.steers))
+					var reply []string
+					var stop acp.StopReason
+					done, steered := make(chan error, 1), make(chan error, tc.steers)
+					go func() {
+						resp, err := p.Prompt(ctx, "s", []acp.ContentBlock{acp.TextBlock("go")}, func(u acp.SessionUpdate) {
+							reply = append(reply, u.AgentMessageChunk.Content.Text.Text)
+						})
+						stop = resp.StopReason
+						done <- err
+					}()
+					ids, held := []json.RawMessage{(<-p.asked).ID}, []chan struct{}{<-ctx.held}
+					for range tc.steers {
+						go func() {
+							_, err := p.Steer(t.Context(), "s", []acp.ContentBlock{acp.TextBlock("steer")}, func() {})
+							steered <- err
+						}()
+						ids, held = append(ids, (<-p.asked).ID), append(held, <-ctx.held)
+					}
+					lines := tc.writes(ids)
+					p.write(lines...)
+					if backward {
+						slices.Reverse(held)
+					}
+					for _, goOn := range held {
+						close(goOn)
+						synctest.Wait()
+					}
+
+					open := slices.DeleteFunc(ids, func(id json.RawMessage) bool {
+						return slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, `"id":`+string(id)+`,`) })
+					})
+					limit := time.After(time.Minute)
+					for over := false; !over; {
+						select {
+						case request := <-p.asked:
+							require.Equal(t, acp.AgentMethodSessionCancel, request.Method)
+							for _, id := range open {
+								p.write(agyAnswer(id, acp.StopReasonCancelled))
+							}
+							open = nil
+						case err := <-done:
+							if tc.failed == "" {
+								require.NoError(t, err)
+							} else {
+								require.EqualError(t, err, "Antigravity: "+tc.failed)
+							}
+							over = true
+						case <-limit:
+							t.Fatal("the turn still runs, and nothing told agy to stop")
+						}
+					}
+					require.Equal(t, tc.stop, stop)
+					require.Equal(t, tc.reply, reply)
+					for range tc.steers {
+						require.Equal(t, tc.refused, <-steered != nil, "whether agy refused the steer")
+					}
+				})
+			})
+		}
+	}
+}
+
+// lateToWait is a context whose Done, which Steer reads as it starts to wait, returns once ready closes.
+type lateToWait struct {
+	context.Context
+	ready chan struct{}
+}
+
+func (c lateToWait) Done() <-chan struct{} {
+	<-c.ready
+	return c.Context.Done()
+}
+
+// agy can have answered both prompts, and exited, by the time Steer starts to wait, and only the answers' order says whether it took the steer.
+func TestSteerTellsATakenSteerFromARefusedOne(t *testing.T) {
+	for name, tc := range map[string]struct {
+		writes  func(first, steer json.RawMessage) []string
+		exits   bool
+		refused string
+	}{
+		"taken": {writes: func(first, steer json.RawMessage) []string {
+			return []string{agyAnswer(first, acp.StopReasonEndTurn), agyAnswer(steer, acp.StopReasonEndTurn)}
+		}},
+		"taken by an agy that exits": {exits: true, writes: func(first, steer json.RawMessage) []string {
+			return []string{agyAnswer(first, acp.StopReasonEndTurn), agyAnswer(steer, acp.StopReasonEndTurn)}
+		}},
+		"refused": {refused: "Antigravity: busy", writes: func(first, steer json.RawMessage) []string {
+			return []string{agyFails(steer, "busy"), agyAnswer(first, acp.StopReasonEndTurn)}
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// A wait with several ends ready picks one at random, so a single run could pass by luck.
+			for range 30 {
+				synctest.Test(t, func(t *testing.T) {
+					p := playAgy(t)
+					done, steered := make(chan error, 1), make(chan error, 1)
+					go func() {
+						_, err := p.Prompt(t.Context(), "s", []acp.ContentBlock{acp.TextBlock("go")}, func(acp.SessionUpdate) {})
+						done <- err
+					}()
+					first := (<-p.asked).ID
+					late := lateToWait{t.Context(), make(chan struct{})}
+					go func() {
+						_, err := p.Steer(late, "s", []acp.ContentBlock{acp.TextBlock("steer")}, func() {})
+						steered <- err
+					}()
+					p.write(tc.writes(first, (<-p.asked).ID)...)
+					require.NoError(t, <-done)
+					if tc.exits {
+						p.exit()
+					}
+					close(late.ready)
+					if err := <-steered; tc.refused == "" {
+						require.NoError(t, err)
+					} else {
+						require.EqualError(t, err, tc.refused)
+					}
+				})
+			}
+		})
+	}
+}
+
+// piko sends a queued steer again unless it hears that agy went on to it, however the steer's own turn ends.
+func TestAQueuedSteerIsGoneOnToBeforeItsAnswer(t *testing.T) {
+	for name, tc := range map[string]struct {
+		answer func(id json.RawMessage) string
+		after  func(p *playedAgy)
+		failed string
+	}{
+		"it fails":           {func(id json.RawMessage) string { return agyFails(id, "busy") }, func(*playedAgy) {}, "Antigravity: busy"},
+		"agy's output ends":  {func(id json.RawMessage) string { return agyAnswer(id, acp.StopReasonEndTurn) }, func(p *playedAgy) { _ = p.toPiko.Close(); synctest.Wait() }, ""},
+		"agy exits after it": {func(id json.RawMessage) string { return agyAnswer(id, acp.StopReasonEndTurn) }, func(p *playedAgy) { p.exit() }, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				p, asked, write := playAgy(t)
+				p := playAgy(t)
 				ctx := &lateToAnswers{Context: t.Context(), held: make(chan chan struct{})}
-				ctx.calls.Store(int32(1 + tc.steers))
-				var reply []string
-				done, steered := make(chan error, 1), make(chan error, tc.steers)
+				ctx.calls.Store(2)
+				done := make(chan error, 1)
 				go func() {
-					_, err := p.Prompt(ctx, "s", []acp.ContentBlock{acp.TextBlock("go")}, func(u acp.SessionUpdate) {
-						reply = append(reply, u.AgentMessageChunk.Content.Text.Text)
-					})
+					_, err := p.Prompt(ctx, "s", []acp.ContentBlock{acp.TextBlock("go")}, func(acp.SessionUpdate) {})
 					done <- err
 				}()
-				ids, held := []json.RawMessage{(<-asked).ID}, []chan struct{}{<-ctx.held}
-				for range tc.steers {
-					go func() {
-						_, err := p.Steer(t.Context(), "s", []acp.ContentBlock{acp.TextBlock("steer")}, func() {})
-						steered <- err
-					}()
-					ids, held = append(ids, (<-asked).ID), append(held, <-ctx.held)
+				first, firstHeld := (<-p.asked).ID, <-ctx.held
+				moved, queued := false, make(chan bool, 1)
+				go func() {
+					held, err := p.Steer(t.Context(), "s", []acp.ContentBlock{acp.TextBlock("steer")}, func() { moved = true })
+					queued <- held && err == nil
+				}()
+				steer, steerHeld := (<-p.asked).ID, <-ctx.held
+				require.True(t, <-queued)
+				p.write(agyAnswer(first, acp.StopReasonEndTurn), tc.answer(steer))
+				tc.after(p)
+				close(firstHeld)
+				close(steerHeld)
+				synctest.Wait()
+				p.exit()
+				if err := <-done; tc.failed == "" {
+					require.NoError(t, err)
+				} else {
+					require.EqualError(t, err, tc.failed)
 				}
-				lines := tc.writes(ids)
-				write(lines...)
-				for _, goOn := range slices.Backward(held) {
-					close(goOn)
+				require.True(t, moved, "agy went on to the steer unnoticed")
+			})
+		})
+	}
+}
+
+func TestPromptTakesAnAnswerTheConnectionLeavesOut(t *testing.T) {
+	for name, tc := range map[string]struct {
+		answer func(id json.RawMessage) []string
+		// ends has agy's output end while piko still handles the update before the answer.
+		ends bool
+		err  error
+	}{
+		"its output ends right after the answer": {func(id json.RawMessage) []string { return []string{agyAnswer(id, acp.StopReasonEndTurn)} }, true, nil},
+		"its output ends without one":            {func(json.RawMessage) []string { return nil }, true, ErrExited},
+		"it writes the request's ID another way": {func(id json.RawMessage) []string {
+			return []string{agyAnswer(append(id, ".0"...), acp.StopReasonEndTurn)}
+		}, false, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := playAgy(t)
+				handling, done := make(chan struct{}), make(chan error, 1)
+				go func() {
+					_, err := p.Prompt(t.Context(), "s", []acp.ContentBlock{acp.TextBlock("go")}, func(acp.SessionUpdate) { <-handling })
+					done <- err
+				}()
+				p.write(append([]string{agySays("hi")}, tc.answer((<-p.asked).ID)...)...)
+				if tc.ends {
+					require.NoError(t, p.toPiko.Close())
 					synctest.Wait()
 				}
-
-				open := slices.DeleteFunc(ids, func(id json.RawMessage) bool { return slices.Contains(lines, agyAnswer(id, ended)) })
-				limit := time.After(time.Minute)
-				for over := false; !over; {
-					select {
-					case request := <-asked:
-						require.Equal(t, acp.AgentMethodSessionCancel, request.Method)
-						for _, id := range open {
-							write(agyAnswer(id, acp.StopReasonCancelled))
-						}
-						open = nil
-					case err := <-done:
-						if tc.failed == "" {
-							require.NoError(t, err)
-						} else {
-							require.EqualError(t, err, "Antigravity: "+tc.failed)
-						}
-						over = true
-					case <-limit:
-						t.Fatal("the turn still runs, and nothing told agy to stop")
-					}
+				close(handling)
+				synctest.Wait()
+				if tc.ends {
+					p.exit()
 				}
-				require.Equal(t, tc.reply, reply)
-				for range tc.steers {
-					require.NoError(t, <-steered, "a steer agy took passed for one it refused")
-				}
+				require.ErrorIs(t, <-done, tc.err)
 			})
 		})
 	}

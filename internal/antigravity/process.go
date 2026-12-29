@@ -143,7 +143,7 @@ func Start(ctx context.Context, cfg Config) (*Process, error) {
 
 // connect speaks to agy over the process's input and out, what agy writes.
 func (p *Process) connect(out io.Reader) {
-	p.conn = acp.NewClientSideConnection(p.client, p.stdin, newOutput(out))
+	p.conn = acp.NewClientSideConnection(p.client, p.stdin, newOutput(out, p.client.expects))
 	p.conn.SetLogger(slog.New(slog.DiscardHandler))
 }
 
@@ -280,7 +280,7 @@ func (p *Process) Prompt(ctx context.Context, id string, prompt []acp.ContentBlo
 	defer giveUp()
 	callCtx, cancelCall := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancelCall()
-	t := &turn{ctx: turnCtx, callCtx: callCtx, answers: make(chan answer), over: make(chan struct{})}
+	t := &turn{ctx: turnCtx, callCtx: callCtx, returned: make(chan struct{}), over: make(chan struct{})}
 	defer close(t.over)
 	t.replies = &replyUpdates{next: update, unanswered: func() {
 		if p.steered(t) {
@@ -370,35 +370,38 @@ func (p *Process) Steer(ctx context.Context, id string, prompt []acp.ContentBloc
 	p.mu.Unlock()
 	timer := time.NewTimer(steerAckWait)
 	defer timer.Stop()
+	exited := false
 	select {
 	case <-previous.done:
 	case <-timer.C:
 	case <-next.done:
-		// agy answered the steer while the prompt before it still ran, so it refused it.
-		return false, p.failure("steer the Antigravity turn", cmp.Or(next.err, errSteerRefused))
 	case <-ctx.Done():
 		return false, context.Cause(ctx)
 	case <-p.exited:
+		exited = true
+	}
+	// Whichever the wait ended on, agy can have answered more of the prompts by now.
+	p.mu.Lock()
+	refused := next.refused
+	// The prompt just before can be a queued steer agy refused while an earlier prompt still runs.
+	taken := !refused && !slices.ContainsFunc(before, (*sentPrompt).waits)
+	if !refused && !taken && !exited {
+		next.moved = moved
+	}
+	p.mu.Unlock()
+	switch {
+	case refused:
+		return false, p.failure("steer the Antigravity turn", cmp.Or(next.err, errSteerRefused))
+	case taken:
+		return false, nil
+	case exited:
 		return false, p.failure("steer the Antigravity turn", ErrExited)
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	// The prompt just before can be a queued steer agy refused while an earlier prompt still runs.
-	if !slices.ContainsFunc(before, (*sentPrompt).waits) {
-		return false, nil
-	}
-	next.moved = moved
 	return true, nil
 }
 
 // moveOn runs moved for each queued steer agy has gone on to, in the order they were sent.
 func (p *Process) moveOn(t *turn) {
-	select {
-	case <-p.conn.Done():
-		// The connection answered the turn's prompts as it closed, not agy.
-		return
-	default:
-	}
 	p.mu.Lock()
 	var moved []func()
 	for i, sent := range t.prompts[1:] {
@@ -406,8 +409,7 @@ func (p *Process) moveOn(t *turn) {
 		if t.prompts[i].waits() {
 			break
 		}
-		refused := !sent.waits() && sent.err != nil
-		if sent.moved != nil && !refused && t.ctx.Err() == nil {
+		if sent.moved != nil && !sent.refused && t.ctx.Err() == nil {
 			moved = append(moved, sent.moved)
 			sent.moved = nil
 		}
@@ -424,16 +426,22 @@ type turn struct {
 	// callCtx is what each prompt's request runs on, which outlasts ctx by cancelGrace.
 	callCtx context.Context
 	prompts []*sentPrompt
-	answers chan answer
-	replies *replyUpdates
-	// over closes when Prompt returns, so an answer it no longer waits for is let go.
+	// last is the prompt agy answered last.
+	last *sentPrompt
+	// returned gets a value as each prompt's request returns.
+	returned chan struct{}
+	replies  *replyUpdates
+	// over closes when Prompt returns, so a request it no longer waits for is let go.
 	over chan struct{}
 }
 
-// sentPrompt is a prompt sent to a turn; done closes once agy answers it, after err is set.
+// sentPrompt is a prompt sent to a turn; done closes once agy answers it, after resp or err is set.
 type sentPrompt struct {
 	done chan struct{}
+	resp acp.PromptResponse
 	err  error
+	// refused marks a steer agy answered before a prompt sent ahead of it, as agy answers those before it takes one.
+	refused bool
 	// moved is what a queued steer runs once agy goes on to it.
 	moved func()
 }
@@ -448,11 +456,6 @@ func (s *sentPrompt) waits() bool {
 	}
 }
 
-type answer struct {
-	resp acp.PromptResponse
-	err  error
-}
-
 // send sends the turn its next prompt; p.mu is held.
 func (p *Process) send(id string, t *turn, prompt []acp.ContentBlock) *sentPrompt {
 	sent := &sentPrompt{done: make(chan struct{})}
@@ -460,9 +463,12 @@ func (p *Process) send(id string, t *turn, prompt []acp.ContentBlock) *sentPromp
 	prompt = literal(withinMediaLimit(prompt))
 	go func() {
 		resp, err := p.ask(t, sent, acp.PromptRequest{SessionId: acp.SessionId(id), Prompt: prompt})
-		p.answered(t, sent, err)
+		// A closed connection's error is no answer of agy's.
+		if err == nil || !p.outputEnded() {
+			p.answered(t, sent, resp, err)
+		}
 		select {
-		case t.answers <- answer{resp: resp, err: err}:
+		case t.returned <- struct{}{}:
 		case <-t.over:
 		}
 	}()
@@ -475,20 +481,36 @@ func (p *Process) ask(t *turn, sent *sentPrompt, request acp.PromptRequest) (acp
 	written := sync.OnceFunc(p.stdin.asking.Unlock)
 	defer written()
 	p.stdin.asked = func(id string) {
-		p.client.expect(id, func(err error) { p.answered(t, sent, err) })
+		p.client.expect(id, func(resp acp.PromptResponse, err error) { p.answered(t, sent, resp, err) })
 		written()
 	}
 	return p.conn.Prompt(t.callCtx, request)
 }
 
-// answered records agy's answer to a prompt of the turn, or why it gets none, under the lock Steer adds one after it with. It runs again once the prompt's request returns, which changes nothing by then unless the connection closed or the request was given up.
-func (p *Process) answered(t *turn, sent *sentPrompt, err error) {
+// outputEnded reports whether the connection closed, once everything agy sent before is handled.
+func (p *Process) outputEnded() bool {
+	select {
+	case <-p.conn.Done():
+	default:
+		return false
+	}
+	select {
+	case <-p.client.ended:
+	case <-p.exited:
+	}
+	return true
+}
+
+// answered records agy's answer to a prompt of the turn, or why piko stopped waiting for one, under the lock Steer adds one after it with. It runs again once the prompt's request returns, which changes nothing by then unless the request was given up or agy wrote its ID another way.
+func (p *Process) answered(t *turn, sent *sentPrompt, resp acp.PromptResponse, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if !sent.waits() {
 		return
 	}
-	sent.err = err
+	sent.resp, sent.err = resp, err
+	sent.refused = slices.ContainsFunc(t.prompts[:slices.Index(t.prompts, sent)], (*sentPrompt).waits)
+	t.last = sent
 	close(sent.done)
 	// A turn given up over a failure still ends with it, though agy answers the prompts left with no error once it's cancelled.
 	if err == nil && t.ctx.Err() == nil && slices.ContainsFunc(t.prompts, (*sentPrompt).waits) {
@@ -591,35 +613,47 @@ func literal(prompt []acp.ContentBlock) []acp.ContentBlock {
 	return prompt
 }
 
-// await is the answer agy gave last, once it answered every prompt of the turn, with the usage of them all; or what the turn had once agy exited. agy answers the prompt before a steer it takes at once, so the last answer is the last prompt's, or that of the prompt before a steer it refused.
+// await is the turn's result, once the request of each of its prompts returned or agy exited.
 func (p *Process) await(id string, t *turn) (acp.PromptResponse, error) {
-	var usage *acp.Usage
-	answered := 0
-	for {
+	for returned := 1; ; returned++ {
+		exited := false
 		select {
-		case a := <-t.answers:
-			answered++
-			usage = addUsage(usage, a.resp.Usage)
-			p.moveOn(t)
-			if p.answeredAll(id, t, answered) {
-				a.resp.Usage = usage
-				return a.resp, a.err
-			}
+		case <-t.returned:
 		case <-p.exited:
-			return acp.PromptResponse{Usage: usage}, nil
+			exited = true
+		}
+		p.moveOn(t)
+		if p.returnedAll(id, t, returned) || exited {
+			return p.result(t)
 		}
 	}
 }
 
-// answeredAll reports whether agy answered every prompt sent to the turn, which ends it, so no later steer joins it.
-func (p *Process) answeredAll(id string, t *turn, answered int) bool {
+// returnedAll reports whether the request of every prompt sent to the turn returned, which ends it, so no later steer joins it.
+func (p *Process) returnedAll(id string, t *turn, returned int) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if answered < len(t.prompts) {
+	if returned < len(t.prompts) {
 		return false
 	}
 	p.endTurnLocked(id, t)
 	return true
+}
+
+// result is the answer agy sent last, with the usage of them all, or only that usage when agy left a prompt unanswered. agy answers the prompt before a steer it takes at once, so the last answer is the last prompt's, or that of the prompt before a steer it refused.
+func (p *Process) result(t *turn) (acp.PromptResponse, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var usage *acp.Usage
+	for _, sent := range t.prompts {
+		usage = addUsage(usage, sent.resp.Usage)
+	}
+	if slices.ContainsFunc(t.prompts, (*sentPrompt).waits) {
+		return acp.PromptResponse{Usage: usage}, nil
+	}
+	resp := t.last.resp
+	resp.Usage = usage
+	return resp, t.last.err
 }
 
 func (p *Process) endTurn(id string, t *turn) {

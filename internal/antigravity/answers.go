@@ -11,57 +11,73 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 )
 
-// answeredMethod is a notification of an answer, which output adds ahead of the answer itself. The connection handles notifications in the order they came, but wakes whoever waits for an answer on a goroutine of its own, which can run after the updates that follow it.
+// answeredMethod is a notification of the answer to a prompt, which output adds ahead of the answer itself. The connection handles notifications in the order they came, but wakes whoever waits for an answer on a goroutine of its own, which can run after the updates that follow it.
 const answeredMethod = "_piko/answered"
 
-// notice is what answeredMethod says of an answer: the ID of the request it's for, and Error when agy refused or failed that.
+// endedMethod is a notification that agy's output ended, which output adds after the last of it. The connection gives up on every answer as it closes, even one it read before.
+const endedMethod = "_piko/ended"
+
+// notice is the answer an answeredMethod tells of, by the ID of the request it's for: Result, or Error when agy refused or failed that.
 type notice struct {
-	ID    json.RawMessage   `json:"id"`
-	Error *acp.RequestError `json:"error,omitempty"`
+	ID     json.RawMessage   `json:"id"`
+	Result json.RawMessage   `json:"result,omitempty"`
+	Error  *acp.RequestError `json:"error,omitempty"`
 }
 
 // messageLimit is the longest message the connection reads.
 const messageLimit = 10 << 20
 
-// output is what agy writes, with an answeredMethod notification ahead of each answer.
+// output is what agy writes, with an answeredMethod notification ahead of each answer to a prompt and an endedMethod one at the end.
 type output struct {
-	lines  *bufio.Scanner
+	lines *bufio.Scanner
+	// prompt reports whether a request's ID is a prompt's.
+	prompt func(id string) bool
 	unread []byte
+	ended  bool
 }
 
-func newOutput(out io.Reader) *output {
+func newOutput(out io.Reader, prompt func(id string) bool) *output {
 	lines := bufio.NewScanner(out)
 	lines.Buffer(nil, messageLimit)
-	return &output{lines: lines}
+	return &output{lines: lines, prompt: prompt}
 }
 
 func (o *output) Read(b []byte) (int, error) {
 	if len(o.unread) == 0 {
-		if !o.lines.Scan() {
+		switch {
+		case o.ended:
 			return 0, cmp.Or(o.lines.Err(), io.EOF)
+		case o.lines.Scan():
+			line := o.lines.Bytes()
+			o.unread = slices.Concat(o.notice(line), line, []byte("\n"))
+		default:
+			o.ended = true
+			o.unread = notification(endedMethod, struct{}{})
 		}
-		line := o.lines.Bytes()
-		o.unread = slices.Concat(answerNotice(line), line, []byte("\n"))
 	}
 	n := copy(b, o.unread)
 	o.unread = o.unread[n:]
 	return n, nil
 }
 
-// answerNotice is the line that goes ahead of line, nil unless line is an answer.
-func answerNotice(line []byte) []byte {
+// notice is the line that goes ahead of line, nil unless line answers a prompt.
+func (o *output) notice(line []byte) []byte {
 	var message struct {
 		notice
 		Method string `json:"method"`
 	}
-	if json.Unmarshal(line, &message) != nil || message.ID == nil || message.Method != "" {
+	if json.Unmarshal(line, &message) != nil || message.Method != "" || !o.prompt(string(message.ID)) {
 		return nil
 	}
-	ahead, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": answeredMethod, "params": message.notice})
+	return notification(answeredMethod, message.notice)
+}
+
+func notification(method string, params any) []byte {
+	line, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": method, "params": params})
 	if err != nil {
 		return nil
 	}
-	return append(ahead, '\n')
+	return append(line, '\n')
 }
 
 // promptID is the ID of the prompt request b holds, "" when it's another message. It reads no further than it has to, as a prompt can hold many megabytes of images.
