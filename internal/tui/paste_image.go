@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -79,7 +80,7 @@ func (c *composer) attachImage(r AgentRunner, data []byte, mime string) error {
 func (c *composer) cacheImage(r AgentRunner, data []byte, mime string) (string, error) {
 	fitted, err := clipimage.Fit(data, maxPasteImageBytes, maxPasteImageDim)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("the image can't be read: %w", err)
 	}
 	seq := c.imageSeq + 1
 	path, err := r.SaveImageAttachment(seq, fitted, mime)
@@ -107,6 +108,16 @@ func (e uploadError) Error() string {
 }
 
 func (e uploadError) Unwrap() error { return e.error }
+
+// connectionFailed tells an upload that didn't get through from one the session answered with a refusal.
+func connectionFailed(err error) bool {
+	upload, ok := errors.AsType[uploadError](err)
+	if !ok {
+		return false
+	}
+	_, ok = errors.AsType[*url.Error](upload.error)
+	return ok
+}
 
 func (c *composer) attachImageFile(r AgentRunner, path string) error {
 	denied, err := r.DeniesRead(path)
@@ -153,11 +164,22 @@ func readImageFile(path string) ([]byte, string, error) {
 	return data, mime, nil
 }
 
-// absorbDroppedImages attaches the images whose paths the draft holds. It returns the paths it leaves there because a deny rule covers them, and why an upload it will try again failed, each once.
-func (c *composer) absorbDroppedImages(r AgentRunner) (denied []string, failed error) {
+// textImage is an image path the draft keeps as text.
+type textImage struct {
+	// retry has the upload tried again.
+	retry bool
+	// told are the reasons shown for it.
+	told []string
+}
+
+// unattachedImage is why an image a draft names isn't attached.
+type unattachedImage struct{ path, reason string }
+
+// absorbDroppedImages attaches the images whose paths the draft holds. It returns the paths it leaves there because a deny rule covers them, each once, and why it can't attach one to a session on another machine, each reason once.
+func (c *composer) absorbDroppedImages(r AgentRunner) (denied []string, failed []unattachedImage) {
 	text := c.textarea.Value()
 	replaced := false
-	held := map[string]bool{}
+	held := map[string]textImage{}
 	var rulesErr error
 	for _, token := range promptTokenRe.FindAllString(text, -1) {
 		var path string
@@ -173,9 +195,9 @@ func (c *composer) absorbDroppedImages(r AgentRunner) (denied []string, failed e
 		if _, tried := held[path]; tried {
 			continue
 		}
-		stays, told := c.textImages[path]
-		if stays {
-			held[path] = true
+		kept, tried := c.textImages[path]
+		if tried && !kept.retry {
+			held[path] = kept
 			continue
 		}
 		if _, err := os.Stat(path); err != nil {
@@ -195,12 +217,15 @@ func (c *composer) absorbDroppedImages(r AgentRunner) (denied []string, failed e
 			placeholder, err = c.cacheImageFile(r, path)
 		}
 		if err != nil || covered {
-			// Tried once and not on every key: a session on this machine reads a path left in the text itself, by its rules. One on another machine can't, so a failed upload there is tried again.
-			_, upload := errors.AsType[uploadError](err)
-			held[path] = !upload || !r.Remote()
-			if !held[path] && !told {
-				failed = err
+			// Tried once and not on every key: a session on this machine reads a path left in the text itself, by its rules. One on another machine can't, so the person is told why, and an upload is tried again once its connection may be back.
+			if r.Remote() && !covered {
+				kept.retry = connectionFailed(err)
+				if reason := err.Error(); !slices.Contains(kept.told, reason) {
+					kept.told = append(kept.told, reason)
+					failed = append(failed, unattachedImage{path, reason})
+				}
 			}
+			held[path] = kept
 			continue
 		}
 		text = strings.Replace(text, token, placeholder, 1)
@@ -219,10 +244,10 @@ func (m *FSModel) absorbDroppedImages() {
 	for _, path := range denied {
 		m.addNotice("piko didn't attach "+sanitizeLabel(path)+": a deny rule covers it.", dimStyle)
 	}
-	if failed != nil {
-		m.addNotice("Could not attach image: "+failed.Error(), errorStyle)
+	for _, image := range failed {
+		m.addNotice("Could not attach "+sanitizeLabel(filepath.Base(image.path))+": "+sanitizeLabel(image.reason), errorStyle)
 	}
-	if len(denied) > 0 || failed != nil {
+	if len(denied) > 0 || len(failed) > 0 {
 		m.rebuild()
 	}
 }

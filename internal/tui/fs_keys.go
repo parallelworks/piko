@@ -316,6 +316,10 @@ func (m FSModel) submitComposer() (tea.Model, tea.Cmd) {
 	if strings.TrimSpace(m.composer.textarea.Value()) == "" {
 		return m, nil
 	}
+	// The last chance for an image whose upload failed. A shell command keeps its paths.
+	if len(m.composer.textImages) > 0 && !m.composer.shell {
+		m.absorbDroppedImages()
+	}
 	text := strings.TrimSpace(m.composer.value())
 	if ph, uploading := m.composer.uploadingPaste(text); uploading {
 		m.composer.pasteSendWaiting = true

@@ -36,6 +36,7 @@ import (
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
+	"github.com/stretchr/testify/require"
 )
 
 // clientTestRig hosts a real appServer over httptest plus a fake model
@@ -3124,4 +3125,29 @@ func TestAFollowedFeedGetsAClearStillBufferedOnce(t *testing.T) {
 	if cleared != 1 {
 		t.Errorf("replay = %+v, want the clear exactly once", replay)
 	}
+}
+
+// The terminal tries an upload again only when its connection failed, which it tells from the session's refusal by the error.
+func TestImageUploadTellsALostConnectionFromARefusal(t *testing.T) {
+	rig := newClientTestRig(t)
+	var down atomic.Bool
+	runner, _, err := NewClientRunner(t.Context(), func(ctx context.Context) (net.Conn, error) {
+		if down.Load() {
+			return nil, errors.New("remote proxy exited: gone")
+		}
+		return rig.dial(ctx)
+	}, rig.sdk, rig.newSession(t), rig.ws, true)
+	require.NoError(t, err)
+	t.Cleanup(runner.Close)
+
+	var lost *url.Error
+	_, err = runner.SaveImageAttachment(1, nil, "image/png")
+	require.EqualError(t, err, "image data is required")
+	require.NotErrorAs(t, err, &lost)
+
+	down.Store(true)
+	runner.conn.http.CloseIdleConnections()
+	_, err = runner.SaveImageAttachment(1, []byte("image"), "image/png")
+	require.ErrorAs(t, err, &lost)
+	require.EqualError(t, lost.Err, "remote proxy exited: gone")
 }
