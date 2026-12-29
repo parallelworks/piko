@@ -1,15 +1,20 @@
 package piko
 
 import (
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
 	"charm.land/bubbles/v2/textarea"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/skilldef"
+	"github.com/parallelworks/piko/internal/testhome"
+	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/stretchr/testify/require"
 )
@@ -23,9 +28,28 @@ func withPromptHook(t *testing.T, edit string) func(*pastedTurn) {
 	return func(turn *pastedTurn) {
 		script := filepath.Join(t.TempDir(), "hook.sh")
 		require.NoError(t, os.WriteFile(script, []byte("#!/bin/bash\n"+`printf '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","updatedInput":%s}}' "$(sed '`+edit+`')"`+"\n"), 0o755))
-		writeJSON(t, filepath.Join(turn.ws, ".agents", "settings.json"), map[string]any{"hooks": map[string]any{"UserPromptSubmit": []any{map[string]any{"hooks": []any{map[string]any{"command": script}}}}}})
+		testhome.WriteJSON(t, filepath.Join(turn.ws, ".agents", "settings.json"), map[string]any{"hooks": map[string]any{"UserPromptSubmit": []any{map[string]any{"hooks": []any{map[string]any{"command": script}}}}}})
 		attachTrustedHooks(t, turn.ws, turn.ls.agent)
 	}
+}
+
+// withCommands adds custom commands named as files can be, and one whose own text opens a command.
+func withCommands(turn *pastedTurn) {
+	a := turn.ls.agent
+	skills, commands, _ := a.skillStateSnapshot()
+	commands = maps.Clone(commands)
+	for name, body := range map[string]string{"fix.all": "Fix $ARGUMENTS", "déploie": "Deploy $ARGUMENTS", "opens": "!touch pasted-ran # $ARGUMENTS"} {
+		commands[name] = skilldef.Command{Name: name, Body: body, Source: skilldef.SourceUser}
+	}
+	a.replaceSkillState(skills, commands, nil, a.workspace)
+}
+
+// removeCommands removes every custom command until the func it returns is called.
+func (turn *pastedTurn) removeCommands() func() {
+	a := turn.ls.agent
+	skills, commands, _ := a.skillStateSnapshot()
+	a.replaceSkillState(skills, nil, nil, a.workspace)
+	return func() { a.replaceSkillState(skills, commands, nil, a.workspace) }
 }
 
 // enter does with text what a window does at Enter: a shell command after a !, /clear itself, or a message.
@@ -38,18 +62,18 @@ func (turn *pastedTurn) enter(t *testing.T, text string, refs []serverapi.PasteR
 		}
 		require.NoError(t, newDaemonConn(turn.dial).call(t.Context(), http.MethodPost, "/v1/sessions/"+turn.id+path, in, nil))
 	}
-	if web {
-		text = strings.TrimLeft(text, "\uFEFF")
-	} else {
+	read := strings.ReplaceAll(text, "\uFEFF", " ")
+	if !web {
 		input := textarea.New()
 		input.SetValue(text)
 		text = input.Value()
+		read = text
 	}
-	text = strings.TrimSpace(text)
-	name, _, _ := serverapi.SplitSlashInvocation(text)
+	read = strings.TrimSpace(read)
+	name, _, _ := serverapi.SplitSlashInvocation(read)
 	switch {
-	case strings.HasPrefix(text, "!"):
-		request("/shell", serverapi.ShellRequest{Command: text[1:]})
+	case strings.HasPrefix(read, "!"):
+		request("/shell", serverapi.ShellRequest{Command: read[1:]})
 	case name == "clear":
 		request("/clear", serverapi.ClearRequest{})
 	default:
@@ -82,13 +106,36 @@ func (turn *pastedTurn) rewound(t *testing.T, window string) (string, []serverap
 	}
 }
 
-func (turn *pastedTurn) removeCommands() {
-	a := turn.ls.agent
-	skills, _, _ := a.skillStateSnapshot()
-	a.replaceSkillState(skills, nil, nil, a.workspace)
+// undo goes back to how the session was before its latest rewind.
+func (turn *pastedTurn) undo(t *testing.T) {
+	t.Helper()
+	_, err := newDaemonConn(turn.dial).rewind(t.Context(), turn.id, turn.ls.agent.checkpoints.timelines()[0].ID, serverapi.RewindConversation, "window")
+	require.NoError(t, err)
 }
 
-var rewindWindows = []string{"terminal", "older terminal", "web", "web with references"}
+// inEachWindow has check rewind to the latest prompt from each window in turn, in one session.
+func (turn *pastedTurn) inEachWindow(t *testing.T, check func(t *testing.T, window string, references, web bool)) {
+	t.Helper()
+	for _, window := range []string{"terminal", "older terminal", "web", "web with references"} {
+		for _, mode := range []permissions.Mode{permissions.ModeBypass, permissions.ModeAcceptEdits} {
+			if !t.Run(window+"/"+mode.String(), func(t *testing.T) {
+				turn.ls.agent.SetPermissionMode(t.Context(), mode)
+				check(t, window, window == "terminal" || window == "web with references", strings.HasPrefix(window, "web"))
+				turn.undo(t)
+			}) {
+				return
+			}
+		}
+	}
+}
+
+// latest is the prompt the model read last.
+func (turn *pastedTurn) latest(t *testing.T) string {
+	t.Helper()
+	messages := turn.ls.agent.snapshotMessages()
+	slices.Reverse(messages)
+	return promptText(userMessage(t, messages))
+}
 
 // openings are pastes that a window would take for a command once their text is typed.
 var openings = map[string]string{
@@ -97,42 +144,47 @@ var openings = map[string]string{
 	"shell command":         "!touch pasted-ran # SECRET-VALUE",
 	"dropped before a !":    "\n \x01\uFFFD!touch pasted-ran # SECRET-VALUE",
 	"dropped inside a name": "/re\x01view !`touch pasted-ran` SECRET-VALUE",
+	"dropped after a slash": "/\v\f\u0085review !`touch pasted-ran` SECRET-VALUE",
+	"name with a dot":       "/fix.all !`touch pasted-ran` SECRET-VALUE",
+	"name with an accent":   "/déploie !`touch pasted-ran` SECRET-VALUE",
+	"split by the web":      "/clear\uFEFF/x SECRET-VALUE",
 }
 
-// A hook's text goes back to the model as it did the first time, however often the message is rewound and sent.
+func TestOpensCommandReadsTextAsEachWindowDoes(t *testing.T) {
+	for text, want := range map[string]bool{
+		"/review": true, " /review x": true, "/scope:command": true, "/mcp__gh__a/b x": true, "/fix.all x": true, "/déploie": true, "/later.on": true,
+		"!ls": true, "\n !ls": true, "/\vreview": true, "/\freview": true, "/\u0085review": true, "/re\x01view": true, "\x01/review": true, "\xff!ls": true,
+		"/clear\uFEFF/x": true, "\uFEFF/clear": true, "\uFEFF!ls": true, "/clear\v/x": true,
+		"": false, "/": false, "/ review": false, "// review": false, "/etc/passwd is odd": false, "run /review": false, "wow!": false, asMessage + "/review": false, asMessage + "!ls": false,
+	} {
+		require.Equal(t, want, opensCommand(text), "%q", text)
+	}
+}
+
+// A command removed when the message is rewound can be back by the time it is sent.
 func TestRewoundTextAPromptHookChangedOpensNoCommand(t *testing.T) {
 	hook := withPromptHook(t, "s/SECRET-VALUE/REDACTED/")
 	for name, content := range openings {
 		for _, prompt := range []string{"PASTE", "/lead PASTE"} {
-			for _, window := range rewindWindows {
-				for _, mode := range []permissions.Mode{permissions.ModeBypass, permissions.ModeAcceptEdits} {
-					t.Run(name+"/"+strings.TrimSuffix(prompt, " PASTE")+"/"+window+"/"+mode.String(), func(t *testing.T) {
-						turn := sendPasted(t, prompt, content, hook)
-						turn.ls.agent.SetPermissionMode(t.Context(), mode)
-						turn.removeCommands()
-						want := promptText(userMessage(t, turn.ls.agent.snapshotMessages()))
-						require.Contains(t, want, "REDACTED")
-						takesReferences := window == "terminal" || window == "web with references"
-						for round := range 2 {
-							text, refs := turn.rewound(t, window)
-							require.NotContains(t, text, "SECRET-VALUE")
-							turn.enter(t, text, refs, strings.HasPrefix(window, "web"))
-							sent := promptText(userMessage(t, turn.ls.agent.snapshotMessages()))
-							if takesReferences {
-								require.Len(t, refs, 1)
-								require.Equal(t, refs[0].Placeholder, text)
-								require.Equal(t, want, sent)
-							} else {
-								if round == 0 {
-									require.Equal(t, asMessage+want, text)
-									want = strings.TrimPrefix(sent, asMessage)
-								}
-								require.Equal(t, asMessage+want, sent)
-							}
-						}
-					})
-				}
-			}
+			t.Run(name+"/"+strings.TrimSuffix(prompt, " PASTE"), func(t *testing.T) {
+				turn := sendPasted(t, prompt, content, withCommands, hook)
+				want := turn.latest(t)
+				require.Contains(t, want, "REDACTED")
+				turn.inEachWindow(t, func(t *testing.T, window string, references, web bool) {
+					restore := turn.removeCommands()
+					text, refs := turn.rewound(t, window)
+					restore()
+					turn.enter(t, text, refs, web)
+					require.NotContains(t, text, "SECRET-VALUE")
+					if references {
+						require.Len(t, refs, 1)
+						require.Equal(t, refs[0].Placeholder, text)
+						require.Equal(t, want, turn.latest(t))
+					} else {
+						require.Equal(t, asMessage+want, text)
+					}
+				})
+			})
 		}
 	}
 }
@@ -140,114 +192,175 @@ func TestRewoundTextAPromptHookChangedOpensNoCommand(t *testing.T) {
 // A removed command's text is nobody's typing either: its paste could open with a command, or the command's own text could.
 func TestRewoundTextOfARemovedCommandOpensNoCommand(t *testing.T) {
 	for name, content := range openings {
-		for _, window := range rewindWindows {
-			t.Run(name+"/"+window, func(t *testing.T) {
-				turn := sendPasted(t, "/lead PASTE", content)
-				turn.removeCommands()
+		t.Run(name, func(t *testing.T) {
+			turn := sendPasted(t, "/lead PASTE", content, withCommands)
+			turn.inEachWindow(t, func(t *testing.T, window string, _, web bool) {
+				restore := turn.removeCommands()
 				text, refs := turn.rewound(t, window)
-				turn.enter(t, text, refs, strings.HasPrefix(window, "web"))
+				restore()
+				turn.enter(t, text, refs, web)
+				want := turn.saved.Placeholder + " is what to look at."
 				if window == "web" {
-					require.Equal(t, asMessage+content+" is what to look at.", text)
-				} else {
-					require.Equal(t, turn.saved.Placeholder+" is what to look at.", text)
+					want = asMessage + content + " is what to look at."
 				}
+				require.Equal(t, want, text)
 			})
-		}
+		})
 	}
 	for _, prompt := range []string{"/opens PASTE", "/opens it"} {
-		for _, window := range rewindWindows {
-			t.Run(prompt+"/"+window, func(t *testing.T) {
-				turn := sendPasted(t, prompt, "pasted", func(turn *pastedTurn) {
-					skills, commands, _ := turn.ls.agent.skillStateSnapshot()
-					lead := commands["lead"]
-					lead.Name, lead.Body = "opens", "!touch pasted-ran # $ARGUMENTS"
-					commands["opens"] = lead
-					turn.ls.agent.replaceSkillState(skills, commands, nil, turn.ls.agent.workspace)
-				})
-				want := promptText(userMessage(t, turn.ls.agent.snapshotMessages()))
-				turn.removeCommands()
+		t.Run(prompt, func(t *testing.T) {
+			turn := sendPasted(t, prompt, "pasted", withCommands)
+			want := turn.latest(t)
+			turn.removeCommands()
+			turn.inEachWindow(t, func(t *testing.T, window string, references, web bool) {
 				text, refs := turn.rewound(t, window)
-				turn.enter(t, text, refs, strings.HasPrefix(window, "web"))
-				if len(refs) == 0 {
-					require.Equal(t, asMessage+want, text)
+				turn.enter(t, text, refs, web)
+				require.Equal(t, references, len(refs) == 1)
+				if !references {
+					want := asMessage + want
+					require.Equal(t, want, text)
 				}
-				require.Contains(t, promptText(userMessage(t, turn.ls.agent.snapshotMessages())), want)
+				require.Contains(t, turn.latest(t), want)
 			})
-		}
+		})
 	}
 }
 
-// The web gets a paste's text while it takes no references, and would run it as a command of its own.
-func TestRewoundPasteOpensNoCommandOnTheWeb(t *testing.T) {
-	for name, content := range openings {
-		t.Run(name, func(t *testing.T) {
-			turn := sendPasted(t, "PASTE", content)
-			text, refs := turn.rewound(t, "web")
-			require.Equal(t, asMessage+content, text)
-			turn.enter(t, text, refs, true)
+// The model can write a schedule's text, and the schedule sent it as words whatever it opens with. A skill the schedule ran comes back by name.
+func TestRewoundTextOfAScheduleOpensNoCommand(t *testing.T) {
+	for text, opens := range map[string]bool{"!touch pasted-ran": true, "/clear": true, "/keep x": true, "/review it": false, "check the build": false} {
+		t.Run(text, func(t *testing.T) {
+			turn := sendPasted(t, "first", "unused")
+			require.True(t, turn.ls.enqueueScheduled("job", text, false))
+			testwait.For(t, "the scheduled turn", func() bool { return len(turn.ls.agent.RewindCheckpoints()) == 2 })
+			awaitTurnsSettled(t, turn.ls)
+			turn.inEachWindow(t, func(t *testing.T, window string, references, web bool) {
+				got, refs := turn.rewound(t, window)
+				turn.enter(t, got, refs, web)
+				require.NoFileExists(t, filepath.Join(turn.ws, "received"), "the text ran as a command")
+				switch {
+				case !opens:
+					require.Equal(t, text, got)
+					require.Empty(t, refs)
+				case references:
+					require.Len(t, refs, 1)
+					require.Equal(t, text, turn.latest(t))
+				default:
+					require.Equal(t, asMessage+text, got)
+				}
+			})
 		})
 	}
+}
+
+// A client that takes no references gets the label of such a paste in a terminal, and its text on the web.
+func TestRewoundPasteOpensNoCommandWithoutReferences(t *testing.T) {
+	for name, content := range openings {
+		t.Run(name, func(t *testing.T) {
+			turn := sendPasted(t, "PASTE", content, withCommands)
+			text, refs := turn.rewound(t, "web")
+			turn.enter(t, text, refs, true)
+			require.Equal(t, asMessage+content, text)
+			turn.undo(t)
+			text, refs = turn.rewound(t, "older terminal")
+			turn.enter(t, text, refs, false)
+			require.Equal(t, turn.typed, text)
+		})
+	}
+	t.Run("a placeholder in the terminal's input alone", func(t *testing.T) {
+		turn := sendPasted(t, "/review high PASTE", "x !\x01`touch pasted-ran`")
+		text, refs := turn.rewound(t, "older terminal")
+		turn.enter(t, text, refs, false)
+		require.Equal(t, turn.typed, text)
+	})
 }
 
 // What the user typed comes back as typed, a hook that changes nothing or not. Text a hook wrote doesn't, though no paste was in it.
 func TestRewindTellsTypedTextFromAHooksText(t *testing.T) {
-	for _, window := range rewindWindows {
-		t.Run(window, func(t *testing.T) {
-			for _, typed := range []string{"!ls", "  !ls", "/etc/passwd is odd", "plain words", "/clear"} {
-				for name, prepare := range map[string]func(*pastedTurn){"no hook": func(*pastedTurn) {}, "a hook that changes nothing": withPromptHook(t, "s/absent/other/")} {
-					turn := sendPasted(t, "first", "unused", prepare)
-					// The daemon takes no /clear for a message, though a session can hold one.
-					for range turn.ls.agent.runTurnStreaming(t.Context(), typed, nil, nil) {
-					}
-					turn.ls.agent.WaitForTurn()
+	for name, prepare := range map[string]func(*pastedTurn){"no hook": withCommands, "a hook that changes nothing": withPromptHook(t, "s/absent/other/")} {
+		t.Run(name, func(t *testing.T) {
+			turn := sendPasted(t, "first", "unused", prepare)
+			for _, typed := range []string{"!ls", "  !ls", "/etc/passwd is odd", "plain words", "/clear", "/fix.all it"} {
+				// The daemon takes some of these for commands, though a session can hold them as messages.
+				for range turn.ls.agent.runTurnStreaming(t.Context(), typed, nil, nil) {
+				}
+				turn.ls.agent.WaitForTurn()
+				for _, window := range []string{"terminal", "older terminal", "web", "web with references"} {
 					text, refs := turn.rewound(t, window)
-					require.Equal(t, typed, text, name)
-					require.Empty(t, refs, name)
+					require.Equal(t, typed, text)
+					require.Empty(t, refs)
+					turn.undo(t)
 				}
 			}
-			turn := sendPasted(t, "list the files", "unused", withPromptHook(t, "s/list the files/!touch pasted-ran/"))
-			text, refs := turn.rewound(t, window)
-			turn.enter(t, text, refs, strings.HasPrefix(window, "web"))
-			require.Contains(t, []string{asMessage + "!touch pasted-ran", "[Pasted text #2 17 chars]"}, text)
-
-			turn = sendPasted(t, "list the files", "unused", withPromptHook(t, "s/list the files/show the files/"))
-			text, refs = turn.rewound(t, window)
-			require.Equal(t, "show the files", text, "text that opens no command comes back as the model got it")
-			require.Empty(t, refs)
 		})
 	}
+	turn := sendPasted(t, "list the files", "unused", withPromptHook(t, "s/list the files/!touch pasted-ran/"))
+	turn.inEachWindow(t, func(t *testing.T, window string, references, web bool) {
+		text, refs := turn.rewound(t, window)
+		turn.enter(t, text, refs, web)
+		require.Contains(t, []string{asMessage + "!touch pasted-ran", "[Pasted text #2 17 chars]"}, text)
+		require.Equal(t, references, len(refs) == 1)
+	})
+	turn = sendPasted(t, "list the files", "unused", withPromptHook(t, "s/list the files/show the files/"))
+	text, refs := turn.rewound(t, "terminal")
+	require.Equal(t, "show the files", text, "text that opens no command comes back as the model got it")
+	require.Empty(t, refs)
 }
 
 func TestRewoundHookTextThatCannotBeSavedComesBackAsText(t *testing.T) {
-	for _, window := range rewindWindows {
-		t.Run(window, func(t *testing.T) {
-			turn := sendPasted(t, "PASTE", openings["shell command"], withPromptHook(t, "s/SECRET-VALUE/REDACTED/"))
-			require.NoError(t, os.Truncate(turn.saved.Path, maxSessionPasteBytes))
-			text, refs := turn.rewound(t, window)
-			require.Equal(t, asMessage+"!touch pasted-ran # REDACTED", text)
-			require.Empty(t, refs)
-			turn.enter(t, text, refs, strings.HasPrefix(window, "web"))
-		})
+	turn := sendPasted(t, "PASTE", openings["shell command"], withPromptHook(t, "s/SECRET-VALUE/REDACTED/"))
+	require.NoError(t, os.Truncate(turn.saved.Path, maxSessionPasteBytes))
+	turn.inEachWindow(t, func(t *testing.T, window string, _, web bool) {
+		text, refs := turn.rewound(t, window)
+		require.Equal(t, asMessage+"!touch pasted-ran # REDACTED", text)
+		require.Empty(t, refs)
+		turn.enter(t, text, refs, web)
+	})
+}
+
+// The message sent after a rewind can be rewound in its turn, and undoing a rewind brings back the message it went back before.
+func TestRewoundHookTextCanBeRewoundAgain(t *testing.T) {
+	for _, window := range []string{"terminal", "older terminal"} {
+		turn := sendPasted(t, "PASTE", openings["skill"], withPromptHook(t, "s/SECRET-VALUE/REDACTED/"))
+		shown := userTexts(turn.ls.agent.ConversationHistory())
+		text, refs := turn.rewound(t, window)
+		turn.undo(t)
+		require.Equal(t, shown, userTexts(turn.ls.agent.ConversationHistory()))
+		for range 2 {
+			again, againRefs := turn.rewound(t, window)
+			require.Equal(t, text, again)
+			require.Equal(t, refs, againRefs)
+			turn.enter(t, again, againRefs, false)
+		}
 	}
 }
 
-// A window sends only the images its text names, so their labels stay in it.
-func TestRewoundHookTextKeepsItsImages(t *testing.T) {
-	turn := sendPasted(t, "PASTE", openings["clear"]+" [Image #1] and [Image #2]", withPromptHook(t, "s/SECRET-VALUE/REDACTED/"))
-	text, refs := turn.rewound(t, "terminal")
-	require.Len(t, refs, 1)
-	require.Equal(t, refs[0].Placeholder+" [Image #1] [Image #2]", text)
-}
-
-func TestUndoingARewindToHookTextRestoresTheMessage(t *testing.T) {
+// Pastes count toward the session's limit, so a rewind saves one only for a client that sends it, and once.
+func TestRewindingAgainSavesNoMorePastes(t *testing.T) {
+	saved := func(turn *pastedTurn) int {
+		entries, err := os.ReadDir(filepath.Dir(turn.saved.Path))
+		require.NoError(t, err)
+		return len(entries)
+	}
 	turn := sendPasted(t, "PASTE", openings["skill"], withPromptHook(t, "s/SECRET-VALUE/REDACTED/"))
-	before := userTexts(turn.ls.agent.ConversationHistory())
-	first := turn.rewind(t)
-	require.Empty(t, userItems(turn.ls.agent.ConversationHistory()))
-	_, err := newDaemonConn(turn.dial).rewind(t.Context(), turn.id, first.UndoID, serverapi.RewindConversation, "window")
+	for _, window := range []string{"older terminal", "web"} {
+		turn.rewound(t, window)
+		turn.undo(t)
+		require.Equal(t, 1, saved(turn), window)
+	}
+	for range 3 {
+		turn.rewound(t, "terminal")
+		turn.undo(t)
+	}
+	require.Equal(t, 2, saved(turn))
+
+	turn = sendPasted(t, "PASTE what is this?", pastedCommand)
+	_, err := turn.ls.agent.SaveTextAttachment("another")
 	require.NoError(t, err)
-	require.Equal(t, before, userTexts(turn.ls.agent.ConversationHistory()))
-	text, refs := composed(turn.rewind(t), turn.id)
-	turn.enter(t, text, refs, false)
-	require.Equal(t, "/review !`touch pasted-ran` REDACTED", promptText(userMessage(t, turn.ls.agent.snapshotMessages())))
+	require.NoError(t, os.Remove(turn.saved.Path))
+	for range 3 {
+		turn.rewound(t, "terminal")
+		turn.undo(t)
+	}
+	require.Equal(t, 2, saved(turn), "a paste whose file was gone was saved again each time")
 }

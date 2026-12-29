@@ -256,9 +256,9 @@ func (p preparedTurnPrompt) rewindLabel() string {
 	return strings.NewReplacer(pastes...).Replace(p.invocation)
 }
 
-// rewindExpanded is the prompt a rewind hands back in place of a label whose command no longer resolves, or one a prompt hook wrote.
+// rewindExpanded is the prompt a rewind hands back in place of a label whose command no longer resolves, or one the user didn't type, as a prompt hook or a schedule wrote it.
 func (p preparedTurnPrompt) rewindExpanded() string {
-	if p.rewindLabel() == p.prompt && !p.rewritten {
+	if p.rewindLabel() == p.prompt && !p.rewritten && messageScheduledRun(p.message) == nil {
 		return ""
 	}
 	return p.prompt

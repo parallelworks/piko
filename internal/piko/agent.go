@@ -6566,10 +6566,11 @@ func (a *Agent) rewindCheckpoints(timelines bool) []serverapi.RewindCheckpoint {
 }
 
 func (a *Agent) Rewind(ctx context.Context, checkpointID string, mode serverapi.RewindMode) (serverapi.RewindResponse, error) {
-	return a.rewindForOrigin(ctx, serverapi.RewindRequest{CheckpointId: checkpointID, Mode: mode}, false)
+	return a.rewindForOrigin(ctx, serverapi.RewindRequest{CheckpointId: checkpointID, Mode: mode}, false, true)
 }
 
-func (a *Agent) rewindForOrigin(ctx context.Context, request serverapi.RewindRequest, remote bool) (serverapi.RewindResponse, error) {
+// references says the client takes the answer's Typed and Pastes; without them, a paste saved for the answer would go unused.
+func (a *Agent) rewindForOrigin(ctx context.Context, request serverapi.RewindRequest, remote, references bool) (serverapi.RewindResponse, error) {
 	checkpointID, mode := request.CheckpointId, request.Mode
 	remoteRules := remote || request.Revision != ""
 	a.messagesMu.Lock()
@@ -6628,7 +6629,7 @@ func (a *Agent) rewindForOrigin(ctx context.Context, request serverapi.RewindReq
 			return serverapi.RewindResponse{}, err
 		}
 		// A command renamed or removed since its turn would no longer run; what it sent still does, unless a subagent took it and the message holds only a notice.
-		// untyped is a prompt the user never typed: what such a command sent, or what a prompt hook made of the message.
+		// untyped is a prompt the user never typed: what such a command sent, what a prompt hook made of the message, or a schedule's own text.
 		untyped := cp.Expanded != "" && (cp.Expanded == result.Prompt || !a.slashInvocationResolves(result.Prompt)) && !isForkedSkillTurnPrompt(cp.Expanded)
 		if untyped {
 			result.Prompt = cp.Expanded
@@ -6642,7 +6643,9 @@ func (a *Agent) rewindForOrigin(ctx context.Context, request serverapi.RewindReq
 			result.Typed, result.Pastes = a.retypedPrompt(sent)
 			switch {
 			case untyped && opensCommand(cmp.Or(result.Typed, result.Prompt)):
-				result.Typed, result.Pastes = a.pastedPrompt(result.Prompt)
+				if references {
+					result.Typed, result.Pastes = a.pastedPrompt(result.Prompt)
+				}
 				result.Prompt = asMessage + result.Prompt
 			case result.Typed == "":
 			case !remote && (opensCommand(result.Prompt) && !opensCommand(result.Typed) || !slices.Equal(a.shellCommandsOf(result.Typed), a.shellCommandsOf(result.Prompt))):

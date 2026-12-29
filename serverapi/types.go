@@ -688,7 +688,7 @@ type RewindResponse struct {
 	Prompt string `json:"prompt"`
 	// Typed is the message as it was typed and Pastes what its labels name, for sending it again as it was sent. They are
 	// set for a message with pastes when the request's pastes query is true; an older daemon leaves them out. Text nobody
-	// typed that would open a command, as a prompt hook or a removed command may leave, is one paste.
+	// typed that would open a command, as a prompt hook, a schedule or a removed command may leave, is one paste.
 	Typed         string      `json:"typed,omitempty"`
 	Pastes        []PasteView `json:"pastes,omitempty"`
 	FilesRestored int         `json:"filesRestored"`
