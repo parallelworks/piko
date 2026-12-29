@@ -55,15 +55,11 @@ func forkSkillRequest(ctx context.Context, engine *permissions.Engine, workspace
 	if grants && len(s.AllowedTools) > 0 {
 		gate = skillGrantGate(engine, s.AllowedTools)
 	}
-	prompt := skilldef.ResolvePrompt(s, args)
+	resolved := skilldef.ResolvePrompt(s, args)
 	remote, ceiling := skillOrigin(ctx, engine)
-	prompt = renderShellInjections(ctx, workspace, prompt, newShellInjectionGateForOrigin(gate, workspace, disableShell, trusted, remote, ceiling, baseline))
-	expandedArgs, pasted := expandPastes(args, pastes)
-	if slices.ContainsFunc(pasted, func(r pasteRecord) bool { return !strings.Contains(prompt, r.Placeholder) }) {
-		// Only a shell command took the paste, and it got the placeholder.
-		prompt += "\n\nARGUMENTS: " + args
-	}
+	prompt := keepPastes(resolved, renderShellInjections(ctx, workspace, resolved, newShellInjectionGateForOrigin(gate, workspace, disableShell, trusted, remote, ceiling, baseline)), args)
 	prompt, _ = expandPastes(prompt, pastes)
+	expandedArgs, _ := expandPastes(args, pastes)
 	if !trusted {
 		prompt = untrustedSkillNotice(s) + prompt
 	}
@@ -171,8 +167,8 @@ func (s *stagedForkedSkill) unexpanded(args string) (string, []resolvedPaste) {
 		return s.args, s.pastes
 	}
 	// A prompt hook rewrote them, so any part could be pasted text: they go in whole, as one paste.
-	placeholder := serverapi.PastePlaceholder(1, args)
-	return placeholder, []resolvedPaste{{placeholder: placeholder, inline: true, text: args}}
+	label := serverapi.PastePlaceholder(1, args)
+	return label, []resolvedPaste{{placeholder: label, inline: true, text: args}}
 }
 
 // stageForkedSkill returns the envelope the turn's prompt carries in the skill's place, around its arguments so prompt hooks see the pastes in them expanded.
@@ -191,12 +187,8 @@ func (a *Agent) keepForkPastes(prompt string, pastes []resolvedPaste) {
 	}
 }
 
-// runStagedFork starts the staged forked skill when prompt is still its envelope, returning the turn's prompt in its place.
-func (a *Agent) runStagedFork(ctx context.Context, prompt string) (string, bool) {
-	if !strings.HasPrefix(prompt, forkedSkillOpen) {
-		return "", false
-	}
-	staged := a.stagedFork.Swap(nil)
+// runStagedFork starts staged when prompt is still its envelope, returning the turn's prompt in its place.
+func (a *Agent) runStagedFork(ctx context.Context, staged *stagedForkedSkill, prompt string) (string, bool) {
 	if staged == nil {
 		return "", false
 	}

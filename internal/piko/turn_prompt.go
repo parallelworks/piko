@@ -56,6 +56,7 @@ func (a *Agent) prepareTurnPrompt(ctx context.Context, userPrompt string, pastes
 		}
 	}()
 	pc, command := a.takePendingCommand()
+	staged := a.stagedFork.Swap(nil)
 	if command && a.hooks.HasHooks(hooks.UserPromptExpansion) {
 		out := a.dispatchHook(ctx, hooks.UserPromptExpansion, hooks.UserPromptExpansionInput(pc.name, pc.args, userPrompt))
 		emitHookNotices(out, emit.notice)
@@ -88,7 +89,7 @@ func (a *Agent) prepareTurnPrompt(ctx context.Context, userPrompt string, pastes
 		}
 		a.queueHookContext(out.AdditionalContext...)
 	}
-	if forked, ok := a.runStagedFork(ctx, userPrompt); ok {
+	if forked, ok := a.runStagedFork(ctx, staged, userPrompt); ok {
 		userPrompt = forked
 	}
 
@@ -143,6 +144,7 @@ func (a *Agent) prepareTurnPrompt(ctx context.Context, userPrompt string, pastes
 // discardUnpreparedPrompt undoes what a slash invocation staged for a turn that ends before its prompt is prepared.
 func (a *Agent) discardUnpreparedPrompt(prompt string) {
 	a.takePendingCommand()
+	a.stagedFork.Store(nil)
 	if rec, ok := activationRecordForEnvelope(a.skillRuntime.ActiveRecords(), prompt); ok {
 		a.skillRuntime.RollbackActivation(rec.Marker)
 	}

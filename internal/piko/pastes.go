@@ -22,6 +22,7 @@ import (
 	"github.com/parallelworks/piko/internal/atomicfile"
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/tui"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -328,6 +329,11 @@ func (a *Agent) expandTurnPastes(prompt string, pastes []resolvedPaste) (string,
 		a.keepForkPastes(prompt, pastes)
 	}
 	return expanded, records
+}
+
+// keepPastes puts the paste labels in args that only a shell command took back into expanded, so the model still gets the pasted text. resolved is the prompt before its shell placeholders ran.
+func keepPastes(resolved, expanded, args string) string {
+	return skilldef.KeepArguments(resolved, expanded, args, serverapi.PastePlaceholderRe.FindAllString(args, -1))
 }
 
 // expandPastes swaps each resolved placeholder for what the model sees, recording where each landed.
