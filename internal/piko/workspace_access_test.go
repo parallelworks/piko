@@ -575,25 +575,35 @@ func TestRepositoryMetadataIsProtected(t *testing.T) {
 	}
 }
 
-// agy reads a session's rules, hooks and conversation from its Antigravity folder and runs outside the sandbox, so a write there confirms as one to the user's settings does.
+// agy reads its rules, hooks and conversation from its Antigravity folder and runs outside the sandbox, so a write there confirms as one to the user's settings does, whether the folder is a session's, a session's with no ID, or a run's without tools.
 func TestAntigravityHomeIsProtected(t *testing.T) {
 	setTestHome(t)
 	ws := fspath.Canonicalize(t.TempDir())
-	home, _, err := antigravityHome("session")
+	session, _, err := antigravityHome("session")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{
-		filepath.Join(string(home), "config", "AGENTS.md"),
-		filepath.Join(string(home), "antigravity-cli", "conversations", "c.db"),
-		filepath.Join(string(home), "piko.json"),
-	} {
-		if got, _ := protectedPathReason(ws, fspath.CanonicalizeAncestor(path)); got != userSettingsReason {
-			t.Errorf("protectedPathReason(%s) = %q, want %q", path, got, userSettingsReason)
-		}
+	temporary, _, err := antigravityHome("")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := namesProtectedConfig("printf '{}' > "+filepath.Join(string(home), "config", "hooks.json"), ws, ws, nil); got != userSettingsReason {
-		t.Errorf("a shell write into the Antigravity folder = %q, want %q", got, userSettingsReason)
+	scratch, err := antigravityScratch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, home := range []string{string(session), string(temporary), filepath.Join(scratch, "complete-1")} {
+		for _, path := range []string{
+			filepath.Join(home, "config", "AGENTS.md"),
+			filepath.Join(home, "antigravity-cli", "conversations", "c.db"),
+			filepath.Join(home, "piko.json"),
+		} {
+			if got, _ := protectedPathReason(ws, fspath.CanonicalizeAncestor(path)); got != userSettingsReason {
+				t.Errorf("protectedPathReason(%s) = %q, want %q", path, got, userSettingsReason)
+			}
+		}
+		if got := namesProtectedConfig("printf '{}' > '"+filepath.Join(home, "config", "hooks.json")+"'", ws, ws, nil); got != userSettingsReason {
+			t.Errorf("a shell write into the Antigravity folder %s = %q, want %q", home, got, userSettingsReason)
+		}
 	}
 }
 

@@ -271,6 +271,60 @@ func TestServerRenameForkDelete(t *testing.T) {
 	}
 }
 
+// A fork that fails partway, here at a plan it can't read, leaves nothing in the session list and no files.
+func TestAForkThatFailsIsNotListed(t *testing.T) {
+	_, srv := newTestServer(t)
+	id := "20240101-000000-cccd"
+	seedSession(t, id, "origin")
+	seedSession(t, SubagentSessionId(id, "task-1"), "look around")
+	if err := SaveSession(&Session{Id: id, Model: "m", Workspace: "/w", PlanPath: t.TempDir(), CreatedAt: time.Now(), UpdatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+
+	if status, body := postJSON(t, srv.URL+"/v1/sessions/"+id+"/fork", nil); status < 300 {
+		t.Fatalf("the fork went through: %d %s", status, body)
+	}
+	var listed []string
+	for _, session := range getJSON[[]serverapi.Session](t, srv.URL+"/v1/sessions") {
+		listed = append(listed, session.Id)
+	}
+	if !slices.Equal(listed, []string{id}) {
+		t.Errorf("the list holds %q, want only the session that was forked, %s", listed, id)
+	}
+	dir, err := SessionDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		if name := file.Name(); name != sessionIndexFile && !strings.HasPrefix(name, id) {
+			t.Errorf("the fork left %s", name)
+		}
+	}
+}
+
+// Deleting a session that has no transcript still removes its subagents' files and its lease.
+func TestDeleteWithoutATranscriptRemovesWhatIsLeft(t *testing.T) {
+	setTestHome(t)
+	id := "20240101-000000-ccce"
+	seedSession(t, SubagentSessionId(id, "task-1"), "look around")
+	writeLeaseFile(t, id, SessionLease{Host: "dead-node", Pid: 4242})
+
+	if err := deleteSession(id); !errors.Is(err, errSessionNotFound) {
+		t.Errorf("deleteSession = %v, want %v", err, errSessionNotFound)
+	}
+	dir, err := SessionDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if left, err := filepath.Glob(filepath.Join(dir, id+"*")); err != nil || len(left) > 0 {
+		t.Errorf("the delete left %q (%v)", left, err)
+	}
+}
+
 func TestServerApprovalRoundTrip(t *testing.T) {
 	s, srv := newTestServer(t)
 
