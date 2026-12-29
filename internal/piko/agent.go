@@ -3458,7 +3458,7 @@ func (a *Agent) finishToolBatch(ctx context.Context, calls []parallelworks.ToolC
 			})
 		}
 		if !out.Continue || out.Block {
-			return blockReason(out, "Turn ended by PostToolBatch hook."), true, pendingTokens
+			return hooks.Reason(out, "Turn ended by PostToolBatch hook."), true, pendingTokens
 		}
 	}
 	return "", false, pendingTokens
@@ -3517,7 +3517,7 @@ func (a *Agent) fireStopHook(ctx context.Context, emit turnEmitter, lastMessage 
 		}
 		return "", true
 	}
-	reason := blockReason(out, "continue working")
+	reason := hooks.Reason(out, "continue working")
 	if emit.onChunk != nil {
 		emit.onChunk("\n*" + string(ev) + " hook: continuing — " + reason + "*\n")
 	}
@@ -3642,7 +3642,7 @@ func (a *Agent) compactConversation(ctx context.Context, trigger, focus string) 
 	if a.hooks.HasHooks(hooks.PreCompact) {
 		out := a.dispatchHook(ctx, hooks.PreCompact, hooks.PreCompactInput(trigger, ""))
 		if out.Block || !out.Continue {
-			return blockReason(out, "compaction blocked by PreCompact hook"), false, nil
+			return hooks.Reason(out, "compaction blocked by PreCompact hook"), false, nil
 		}
 		if extra := strings.Join(out.AdditionalContext, "\n"); extra != "" {
 			if focus == "" {

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -188,39 +187,6 @@ func (a *Agent) notifyConfigChange(source, key, oldValue, newValue string) {
 	a.hooks.DispatchAsync(hooks.ConfigChange, hooks.ConfigChangeInput(source, key, oldValue, newValue))
 }
 
-// resolvePermissionRequest lets a PermissionRequest hook settle a confirmation
-// before the dialog appears. resolved=false means show the dialog as usual;
-// notices carry the dispatch's user-facing hook errors and system messages.
-func resolvePermissionRequest(ctx context.Context, engine *hooks.Engine, tool string, args json.RawMessage, reason string) (allowed bool, feedback string, resolved bool, notices []string) {
-	if !engine.HasHooks(hooks.PermissionRequest) {
-		return false, "", false, nil
-	}
-	out, err := engine.Dispatch(ctx, hooks.PermissionRequest, hooks.PermissionRequestInput(tool, args, reason))
-	notices = hookNotices(out)
-	if err != nil {
-		notices = append(notices, "hook error: PermissionRequest dispatch failed: "+err.Error())
-	}
-	switch {
-	case out.Permission == hooks.PermissionDeny || out.Block || !out.Continue:
-		denyReason := blockReason(out, "denied by PermissionRequest hook")
-		engine.DispatchAsync(hooks.PermissionDenied, hooks.PermissionDeniedInput(tool, "", args, denyReason, "hook"))
-		return false, denyReason, true, notices
-	case out.Permission == hooks.PermissionAllow:
-		return true, "", true, notices
-	default:
-		return false, "", false, notices
-	}
-}
-
-// notifyPermissionPrompt fires the permission_prompt notification right before
-// a confirmation dialog is shown.
-func notifyPermissionPrompt(engine *hooks.Engine, tool, reason string) {
-	if engine == nil {
-		return
-	}
-	engine.DispatchAsync(hooks.Notification, hooks.NotificationInput("permission_prompt", tool+" needs approval: "+reason))
-}
-
 // notePendingCommand records a custom-command expansion so the turn goroutine
 // can fire UserPromptExpansion (the expansion itself happens on the TUI thread).
 func (a *Agent) notePendingCommand(name, args string) {
@@ -283,7 +249,7 @@ func (a *Agent) dispatchSessionStart(source string) <-chan struct{} {
 	done := make(chan struct{})
 	dispatched := a.hooks.DispatchAsyncOutcome(hooks.SessionStart, hooks.SessionStartInput(source, a.Model()), func(out hooks.Outcome) {
 		a.queueHookContext(out.AdditionalContext...)
-		a.queueHookNotices(hookNotices(out)...)
+		a.queueHookNotices(hooks.Notices(out)...)
 		close(done)
 	})
 	if !dispatched {
@@ -318,7 +284,7 @@ func startHooks(ctx context.Context, agent *Agent, resumeSession *Session, print
 	fmt.Fprintln(os.Stderr, "hooks: running SessionStart hooks…")
 	out := agent.dispatchHook(ctx, hooks.SessionStart, hooks.SessionStartInput(source, agent.model))
 	agent.queueHookContext(out.AdditionalContext...)
-	notices := hookNotices(out)
+	notices := hooks.Notices(out)
 	if printText {
 		for _, n := range notices {
 			fmt.Fprintf(os.Stderr, "hook: %s\n", n)
@@ -418,22 +384,12 @@ func (a *Agent) drainHookNotices() []string {
 	return out
 }
 
-// hookNotices formats an outcome's user-facing notes (system messages and
-// non-blocking hook failures) for display.
-func hookNotices(out hooks.Outcome) []string {
-	notices := append([]string(nil), out.SystemMessages...)
-	for _, he := range out.HookErrors {
-		notices = append(notices, "hook error: "+he.Summary)
-	}
-	return notices
-}
-
 // emitHookNotices streams an outcome's notes as display-only chunks.
 func emitHookNotices(out hooks.Outcome, onChunk func(string)) {
 	if onChunk == nil {
 		return
 	}
-	for _, n := range hookNotices(out) {
+	for _, n := range hooks.Notices(out) {
 		onChunk("\n*" + n + "*\n")
 	}
 }
@@ -452,16 +408,6 @@ func updatedPrompt(raw []byte) (string, bool) {
 		return *obj.Prompt, true
 	}
 	return "", false
-}
-
-// blockReason picks the most specific reason from a blocking outcome.
-func blockReason(out hooks.Outcome, fallback string) string {
-	for _, r := range []string{out.BlockReason, out.PermissionReason, out.StopReason} {
-		if strings.TrimSpace(r) != "" {
-			return r
-		}
-	}
-	return fallback
 }
 
 // pendingCommand is a custom slash command expansion awaiting its
