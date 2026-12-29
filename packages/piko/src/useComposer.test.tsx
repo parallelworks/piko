@@ -139,20 +139,28 @@ describe('typedPrompts of text nobody typed', () => {
     '/clear and more',
     '/permissions allow Bash(touch *)',
     '/clear\uFEFF/x',
-  ])('leaves out %j, which no session takes as a message', text => {
+  ])('leaves out %j, which needs no mark', text => {
     expect(recalled(item('user', { text }))).toEqual([])
   })
 
-  it('leaves out a skill the machine marks, and keeps the same text typed', () => {
-    const text = '/review it'
-    expect(recalled(item('user', { text }))).toEqual([text])
-    expect(recalled(item('user', { text, ...marked }))).toEqual([])
-  })
-
-  it.each(['/notes.txt is odd', '/* a comment */', '/etc/passwd is odd'])(
-    'keeps %j, which the machine cannot tell from a command but no composer runs',
+  it.each([
+    '/review it',
+    '/fix.all it',
+    '/déploie it',
+    '/mcp__gh__a/b x',
+    '/notes.txt is odd',
+  ])(
+    'leaves out %j where the machine marks it, and keeps it unmarked',
     text => {
-      expect(recalled(item('user', { text, ...marked }))).toEqual([text])
+      expect(recalled(item('user', { text }))).toEqual([text])
+      expect(recalled(item('user', { text, ...marked }))).toEqual([])
+    }
+  )
+
+  it.each(['/* a comment */', '/etc/passwd is odd'])(
+    'keeps %j, which the machine never marks',
+    text => {
+      expect(recalled(item('user', { text }))).toEqual([text])
     }
   )
 

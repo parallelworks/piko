@@ -53,7 +53,7 @@ func TestHistoryLeavesTypedTextUnmarked(t *testing.T) {
 	restore := turn.removeCommands()
 	requireTyped(turn.typed)
 	restore()
-	for _, typed := range []string{"/review it", "/audit it", "plain words", "/etc/passwd is odd", "/* a comment */ explain"} {
+	for _, typed := range []string{"/review it", "/audit it", "/loop 5m check the build", "plain words", "/etc/passwd is odd", "/* a comment */ explain"} {
 		turn.send(t, typed, nil, false)
 		requireTyped(typed)
 	}
@@ -62,6 +62,27 @@ func TestHistoryLeavesTypedTextUnmarked(t *testing.T) {
 
 	child := &Agent{parentRoot: turn.ls.agent, messages: []parallelworks.ChatMessage{{Role: "user", Content: "/review it"}}}
 	require.False(t, child.ConversationHistory()[0].Untyped, "a subagent takes every prompt as words, so none is recorded as a command")
+}
+
+func TestCompactionKeepsAMarkAndAddsNoneToTypedText(t *testing.T) {
+	turn := sendPasted(t, "first", "unused", withPromptHook(t, "s|list the files|/review it|"))
+	for _, text := range []string{"second", "third", "/review it", "list the files"} {
+		turn.send(t, text, nil, false)
+	}
+	_, compacted, err := turn.ls.agent.CompactConversation(t.Context(), "")
+	require.NoError(t, err)
+	require.True(t, compacted)
+	_, stored, _, err := LoadSession(turn.id)
+	require.NoError(t, err)
+	for _, history := range [][]serverapi.HistoryItem{turn.ls.agent.ConversationHistory(), messagesToHistory(stored, nil)} {
+		users := userItems(history)
+		require.GreaterOrEqual(t, len(users), 2)
+		typed, written := users[len(users)-2], users[len(users)-1]
+		require.Equal(t, "/review it", typed.Text)
+		require.False(t, typed.Untyped)
+		require.Equal(t, "/review it", written.Text)
+		require.True(t, written.Untyped)
+	}
 }
 
 // A window leaves a schedule's prompt out of recall by its Scheduled, whatever it opens with.

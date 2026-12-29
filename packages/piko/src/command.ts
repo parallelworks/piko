@@ -173,11 +173,11 @@ export function recordedCommand({ content, commandAnswer }: ChatMessage) {
   return !!commandAnswer && RECORDED_COMMAND.test(content ?? '')
 }
 
-/** Whether a user message opens a command that the reader never typed, as one
- *  a prompt hook wrote can: a composer handed it back would run it. A session
- *  takes no `!` or built-in as a message, so such text needs no mark. Only the
- *  machine can tell a skill's name typed from one that was not, and marks the
- *  latter `untyped`. */
+/** Whether a user message opens a command with no record that the reader typed
+ *  it, as one a prompt hook wrote can: a composer handed it back would run it.
+ *  The machine marks these `untyped`. Text that opens with `!` or a built-in a
+ *  session refuses as a message counts without the mark, so what the reader
+ *  sent as `piko -p '!ls'` does too. */
 export function untypedCommand(
   message: ChatMessage & { untyped?: boolean }
 ): boolean {
@@ -185,9 +185,9 @@ export function untypedCommand(
   const name = invocationName(text)
   return (
     !recordedCommand(message) &&
-    (shellCommand(text) !== null ||
-      (name !== undefined &&
-        (!!message.untyped || DAEMON_COMMANDS.includes(name))))
+    (!!message.untyped ||
+      shellCommand(text) !== null ||
+      (name !== undefined && DAEMON_COMMANDS.includes(name)))
   )
 }
 

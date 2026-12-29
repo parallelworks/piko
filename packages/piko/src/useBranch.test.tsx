@@ -183,7 +183,19 @@ describe('branching from a message', () => {
     { text: '/clear', left: 'Message: /clear' },
     { text: '/review it', untyped: true, left: 'Message: /review it' },
     { text: '/review it', left: '/review it' },
-    { text: '/notes.txt is odd', untyped: true, left: '/notes.txt is odd' },
+    { text: '/fix.all it', untyped: true, left: 'Message: /fix.all it' },
+    { text: '/déploie it', untyped: true, left: 'Message: /déploie it' },
+    {
+      text: '/mcp__gh__a/b x',
+      untyped: true,
+      left: 'Message: /mcp__gh__a/b x',
+    },
+    {
+      text: '/notes.txt is odd',
+      untyped: true,
+      left: 'Message: /notes.txt is odd',
+    },
+    { text: '/notes.txt is odd', left: '/notes.txt is odd' },
     {
       kind: 'goal_view' as const,
       toolName: '/goal fix the tests',
