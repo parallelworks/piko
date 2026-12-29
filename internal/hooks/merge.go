@@ -1,5 +1,7 @@
 package hooks
 
+import "strings"
+
 // merge folds all hook results for one event into an Outcome. Results are in
 // config order; deterministic except updatedInput, where last-finished wins.
 func merge(results []hookResult) Outcome {
@@ -41,8 +43,9 @@ func merge(results []hookResult) Outcome {
 }
 
 // strongerPermission keeps the higher-severity decision: deny > ask > allow > "".
+// Of hooks that decide alike, the first that gives a reason is quoted.
 func strongerPermission(cur PermissionDecision, curReason string, next PermissionDecision, nextReason string) (PermissionDecision, string) {
-	if rank(next) > rank(cur) {
+	if rank(next) > rank(cur) || next == cur && strings.TrimSpace(curReason) == "" && strings.TrimSpace(nextReason) != "" {
 		return next, nextReason
 	}
 	return cur, curReason

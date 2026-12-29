@@ -158,6 +158,25 @@ func TestMergeRules(t *testing.T) {
 			t.Errorf("%+v", out)
 		}
 	})
+	t.Run("the first reason given for the decision is kept", func(t *testing.T) {
+		for _, tc := range []struct {
+			asks []string // each ask's reason, after an allow
+			want string
+		}{
+			{[]string{"", "touches prod"}, "touches prod"},
+			{[]string{" ", "touches prod"}, "touches prod"},
+			{[]string{"costs money", "touches prod"}, "costs money"},
+			{[]string{"", " "}, ""},
+		} {
+			results := []hookResult{{permission: PermissionAllow, permReason: "looks safe"}}
+			for _, reason := range tc.asks {
+				results = append(results, hookResult{permission: PermissionAsk, permReason: reason})
+			}
+			if out := merge(results); out.Permission != PermissionAsk || out.PermissionReason != tc.want {
+				t.Errorf("asks %q: %s with reason %q, want %q", tc.asks, out.Permission, out.PermissionReason, tc.want)
+			}
+		}
+	})
 	t.Run("any noContinue wins, block reasons join", func(t *testing.T) {
 		out := merge([]hookResult{
 			{block: true, blockReason: "one"},
