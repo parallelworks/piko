@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -43,6 +44,9 @@ type hookRunner struct {
 	down     []string
 	endpoint string
 	client   *http.Client
+	// first names the event whose hook goes out before the stream output it refers to, which held keeps meanwhile.
+	first, firstGate string
+	held             bytes.Buffer
 }
 
 func newHookRunner(env map[string]string, settings string) (*hookRunner, error) {
@@ -62,7 +66,7 @@ func newHookRunner(env map[string]string, settings string) (*hookRunner, error) 
 	if err := json.Unmarshal(data, &parsed); err != nil {
 		return nil, err
 	}
-	r := &hookRunner{handlers: map[string][]hookHandler{}, down: strings.Split(env["PW_CLAUDE_HOOK_DOWN"], ","), endpoint: env["PW_CODE_CLAUDE_HOOK_URL"], client: &http.Client{Transport: &http.Transport{Proxy: nil}}}
+	r := &hookRunner{handlers: map[string][]hookHandler{}, down: strings.Split(env["PW_CLAUDE_HOOK_DOWN"], ","), endpoint: env["PW_CODE_CLAUDE_HOOK_URL"], client: &http.Client{Transport: &http.Transport{Proxy: nil}}, first: env["PW_CLAUDE_HOOK_FIRST"], firstGate: env["PW_CLAUDE_HOOK_FIRST_GATE"]}
 	for event, groups := range parsed.Hooks {
 		for _, group := range groups {
 			r.handlers[event] = append(r.handlers[event], group.Hooks...)
@@ -83,6 +87,9 @@ func newHookRunner(env map[string]string, settings string) (*hookRunner, error) 
 
 // run answers one hook event as Claude Code does: a failure that blocks the action returns an error, and one that doesn't returns no output.
 func (r *hookRunner) run(ctx context.Context, event string, input []byte) ([]byte, error) {
+	if event == r.first && r.held.Len() > 0 {
+		return r.runFirst(ctx, event, input)
+	}
 	for _, handler := range r.handlers[event] {
 		switch handler.Type {
 		case "command":
@@ -106,6 +113,43 @@ func (r *hookRunner) run(ctx context.Context, event string, input []byte) ([]byt
 		}
 	}
 	return nil, nil
+}
+
+// stream is where the output that event's hook refers to goes.
+func (r *hookRunner) stream(event string) io.Writer {
+	if event == r.first {
+		return &r.held
+	}
+	return os.Stdout
+}
+
+// runFirst sends a hook and only then the output held for it: once piko answers, or once the test, which sees piko wait, releases PW_CLAUDE_HOOK_FIRST_GATE.
+func (r *hookRunner) runFirst(ctx context.Context, event string, input []byte) ([]byte, error) {
+	held := bytes.Clone(r.held.Bytes())
+	r.held.Reset()
+	if err := os.WriteFile(filepath.Join(r.firstGate, "started"), nil, 0600); err != nil {
+		return nil, err
+	}
+	var out []byte
+	var err error
+	answered, released := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(answered)
+		out, err = r.run(ctx, event, input)
+	}()
+	go func() {
+		defer close(released)
+		awaitFile(filepath.Join(r.firstGate, "release"))
+	}()
+	select {
+	case <-answered:
+	case <-released:
+	}
+	if _, writeErr := os.Stdout.Write(held); writeErr != nil {
+		return nil, writeErr
+	}
+	<-answered
+	return out, err
 }
 
 // command plays `pw code claude-hook`, which exits 2 and so blocks the action when it fails.
