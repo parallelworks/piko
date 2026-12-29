@@ -102,6 +102,8 @@ func (a *Agent) resolveClaudeContextWindow(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-pending:
+			// Another request may have failed since, which has the account checked again.
+			confirmed = ""
 		}
 	}
 	done := make(chan struct{})

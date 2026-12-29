@@ -361,6 +361,59 @@ func TestClaudeContextLookupFollowsAnAccountPickedDuringItsSignInCheck(t *testin
 	require.Contains(t, string(log), filepath.Join("accounts", "personal"))
 }
 
+func TestClaudeContextLookupChecksTheSignInAgainBeforeItTakesTheTry(t *testing.T) {
+	// Each case has a request pass its sign-in check, and then has that pass no longer count and the next check stall.
+	for name, pass := range map[string]func(t *testing.T, a *Agent, request func()) (begun *atomic.Int32, answer func()){
+		"another request failed while it waited on a lookup": func(t *testing.T, a *Agent, request func()) (*atomic.Int32, func()) {
+			_, answer := stallClaudeSignInChecks(a)
+			answer()
+			cfg, err := claudeAccountConfig(a.currentClient(), "work")
+			require.NoError(t, err)
+			require.NoError(t, claudecode.CheckSubscription(t.Context(), cfg))
+			running := func(lookup chan struct{}) {
+				a.modelMetadataMu.Lock()
+				defer a.modelMetadataMu.Unlock()
+				a.claudeContextLookup = lookup
+			}
+			ended := make(chan struct{})
+			running(ended)
+			go request()
+			synctest.Wait()
+			require.Error(t, claudecode.Complete(t.Context(), cfg, "helper request", func(claudecode.Event) error { return nil }))
+			begun, answer := stallClaudeSignInChecks(a)
+			running(nil)
+			close(ended)
+			return begun, answer
+		},
+		"another account was picked": func(_ *testing.T, a *Agent, request func()) (*atomic.Int32, func()) {
+			_, answerFirst := stallClaudeSignInChecks(a)
+			go request()
+			synctest.Wait()
+			a.changeTurnSettings(serverapi.SessionSettingsPatch{ClaudeAccount: new("personal")})
+			begun, answer := stallClaudeSignInChecks(a)
+			answerFirst()
+			return begun, answer
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, _ := claudeCompletionAgent(t)
+			_, err := claudecode.CreateAccountConfig(t.Context(), "personal")
+			require.NoError(t, err)
+			t.Setenv("PW_CLAUDE_CONTEXT_WINDOW", "1000000")
+			t.Setenv("PW_CLAUDE_COMPLETION_ERROR", "failed")
+			synctest.Test(t, func(t *testing.T) {
+				begun, answer := pass(t, a, func() { a.resolveClaudeContextWindow(t.Context()) })
+				synctest.Sleep(2 * claudeSignInCheckLimit)
+				require.EqualValues(t, 1, begun.Load(), "the request did not meet the stalled check")
+				require.Zero(t, a.platformContextWindow())
+				answer()
+				a.resolveClaudeContextWindow(t.Context())
+				require.EqualValues(t, 1_000_000, a.platformContextWindow(), "a stalled sign-in check used up the only lookup")
+			})
+		})
+	}
+}
+
 func TestClaudeContextLookupCutShortIsTriedAgain(t *testing.T) {
 	for name, cut := range map[string]func(t *testing.T, cfg claudecode.Config, interrupt func()) (mend func()){
 		"by its caller": func(_ *testing.T, _ claudecode.Config, interrupt func()) func() {
