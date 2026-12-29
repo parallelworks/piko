@@ -11,7 +11,8 @@ import (
 	"github.com/parallelworks/piko/serverapi"
 )
 
-const claudeContextLookupTimeout = 10 * time.Second
+// claudeContextLookupTimeout leaves out the sign-in check ahead of the query, which has its own limit: cut short, it couldn't say that the account is signed out.
+var claudeContextLookupTimeout = 10 * time.Second
 
 // setClaudeContextWindow applies the window Claude Code reported for account's model.
 func (a *Agent) setClaudeContextWindow(account, model string, window int64) {
@@ -142,6 +143,9 @@ func (a *Agent) lookUpClaudeContextWindow(ctx context.Context, account, model st
 		return 0, err
 	}
 	cfg.Model = strings.TrimPrefix(model, serverapi.ClaudeModelPrefix)
+	if err := claudecode.CheckSubscription(ctx, cfg); err != nil {
+		return 0, err
+	}
 	ctx, cancel := context.WithTimeout(ctx, claudeContextLookupTimeout)
 	defer cancel()
 	window, err := claudecode.ContextWindow(ctx, cfg)

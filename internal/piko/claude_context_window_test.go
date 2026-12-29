@@ -137,6 +137,22 @@ func TestClaudeSignedOutTurnLeavesTheContextWindowToTheNextTurn(t *testing.T) {
 	require.EqualValues(t, 1_000_000, a.platformContextWindow(), "the first signed-in turn ran without the model's window")
 }
 
+func TestClaudeSignInCheckThatOutlastsTheContextLookupLimitIsNotTheOneTry(t *testing.T) {
+	a, _ := claudeCompletionAgent(t)
+	t.Setenv("PW_CLAUDE_CONTEXT_WINDOW", "1000000")
+	signIn := signOutClaudeAccount(t, "work")
+	limit := claudeContextLookupTimeout
+	t.Cleanup(func() { claudeContextLookupTimeout = limit })
+	claudeContextLookupTimeout = 0
+	a.resolveClaudeContextWindow(t.Context())
+	require.Zero(t, a.platformContextWindow())
+
+	claudeContextLookupTimeout = limit
+	signIn()
+	a.resolveClaudeContextWindow(t.Context())
+	require.EqualValues(t, 1_000_000, a.platformContextWindow(), "a sign-in check slower than the limit used up the only lookup")
+}
+
 func TestClaudeContextLookupThatPanicsDoesNotHoldUpLaterRequests(t *testing.T) {
 	a, _ := claudeCompletionAgent(t)
 	cfg, err := claudeAccountConfig(a.currentClient(), "work")
