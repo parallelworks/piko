@@ -170,6 +170,8 @@ var errAskerStopped = errors.New("the spawn asking to run this agent definition 
 // approve records only the approved content, so a later edit is pending again.
 func (c *agentCatalog) approve(ctx context.Context, e agentEntry, ask func() (string, error)) (string, error) {
 	key := e.source.Key()
+	// The question may be another spawn's, whose answer this one waits for too.
+	defer holdStall(ctx)()
 	for {
 		answer := c.asking.DoChan(key, func() (any, error) {
 			c.mu.Lock()

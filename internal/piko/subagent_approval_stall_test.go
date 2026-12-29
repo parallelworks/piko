@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -185,22 +186,30 @@ func TestSubagentWaitsForItsApprovalPastItsStallBudget(t *testing.T) {
 
 // An answer restarts the watchdog rather than ending it: what hangs afterwards is cut off as ever.
 func TestSubagentThatHangsAfterItsApprovalIsCutOff(t *testing.T) {
+	hang := modelStep{hangs: true}
 	for name, tc := range map[string]struct {
-		takes time.Duration
-		leaf  []modelStep
+		takes  time.Duration
+		script map[string][]modelStep
 	}{
-		"in the call allowed":     {24 * time.Hour, []modelStep{deploy}},
-		"in the model's next try": {0, []modelStep{deploy, {hangs: true}}},
+		"in the call allowed": {24 * time.Hour, map[string][]modelStep{
+			"main": {delegate("leaf", false)}, "leaf": {deploy},
+		}},
+		"in the model's next try": {0, map[string][]modelStep{
+			"main": {delegate("leaf", false)}, "leaf": {deploy, hang},
+		}},
+		"in the subagent that waited on it": {0, map[string][]modelStep{
+			"main": {delegate("middle", false)}, "middle": {delegate("leaf", false), hang}, "leaf": {deploy, {text: "deployed it"}},
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				ls, _ := delegatingSession(t, tc.takes, map[string][]modelStep{"main": {delegate("leaf", false)}, "leaf": tc.leaf})
+				ls, _ := delegatingSession(t, tc.takes, tc.script)
 				submitTurn(t, ls, "deploy the build")
 				synctest.Sleep(3 * defaultSubagentStallTimeout)
 				allowTheApproval(t, ls)
 
 				synctest.Sleep(defaultSubagentStallTimeout - time.Second)
-				require.Empty(t, feedEvents(ls, "subagent_end"), "cut off before its budget ran out")
+				require.Empty(t, failedTasks(ls), "cut off before its budget ran out")
 				synctest.Sleep(2 * time.Second)
 				failed := failedTasks(ls)
 				require.Len(t, failed, 1)
@@ -228,6 +237,40 @@ func TestAStuckSubagentIsCutOffWhileAnotherWaitsForItsApproval(t *testing.T) {
 		require.EqualValues(t, 1, deployed.Load())
 		require.Len(t, failedTasks(ls), 1)
 	})
+}
+
+// Subagents that need the same answer share one prompt, and each waits for it past its budget.
+func TestSubagentsSharingAPromptWaitForItPastTheirStallBudget(t *testing.T) {
+	scout := func(job string) modelStep {
+		return modelStep{call: "Task", args: fmt.Sprintf(`{"description":%q,"prompt":"[job:%s]","subagent_type":"scout","background":false}`, job, job)}
+	}
+	outside := filepath.Join(t.TempDir(), "notes.txt")
+	require.NoError(t, os.WriteFile(outside, []byte("notes"), 0o600))
+	read := modelStep{call: "ReadFile", args: fmt.Sprintf(`{"path":%q}`, outside)}
+	for name, asks := range map[string][2]modelStep{
+		"to read outside the workspace":         {read, read},
+		"to run an agent definition just added": {scout("one"), scout("two")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ls, _ := delegatingSession(t, 0, map[string][]modelStep{
+					"main": {delegate("first", true), delegate("second", true)}, "first": {asks[0]}, "second": {asks[1]},
+				})
+				writeAgentDef(t, filepath.Join(ls.agent.workspace, ".agents", "agents"), "scout", "---\ndescription: new\n---\nS.")
+				submitTurn(t, ls, "look into it twice")
+				synctest.Sleep(3 * defaultSubagentStallTimeout)
+				pending := ls.pendingApprovals()
+				require.Len(t, pending, 1)
+				_, err := ls.answerApproval(pending[0].Id, serverapi.ApprovalAnswer{Allowed: true, AllowDir: true})
+				require.NoError(t, err)
+				synctest.Sleep(time.Second)
+				awaitTurnsSettled(t, ls)
+
+				require.Empty(t, failedTasks(ls))
+				require.GreaterOrEqual(t, len(feedEvents(ls, "subagent_end")), 2)
+			})
+		})
+	}
 }
 
 // Calls run at once can each ask, so the clock restarts only with the last answer.

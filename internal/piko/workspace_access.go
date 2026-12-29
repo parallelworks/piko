@@ -140,6 +140,8 @@ func (w *workspaceAccess) authorize(ctx context.Context, tool string, rawArgs js
 	}
 	set := w.set(kind)
 	root, _ := grantRoot(target)
+	// The prompt may be another agent's, whose answer this call waits for too.
+	defer holdStall(ctx)()
 	for {
 		pending, owner := set.begin(root)
 		if pending == nil {
