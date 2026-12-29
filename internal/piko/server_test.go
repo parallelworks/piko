@@ -15,6 +15,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,6 +31,7 @@ import (
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
+	"github.com/stretchr/testify/require"
 )
 
 func newTestServer(t testing.TB) (*appServer, *httptest.Server) {
@@ -2394,6 +2396,57 @@ func TestRemoteShellInjectingSkillRefused(t *testing.T) {
 	}
 	if _, err := ls.resolveUserPrompt(t.Context(), "/deploy", false); err != nil {
 		t.Fatalf("the same invocation from a local origin must be accepted, got %v", err)
+	}
+}
+
+// A scheduled prompt, or a skill the model starts, is not refused on a remote turn: the permission check
+// decides each placeholder there, without the grants that allow it at the host.
+func TestRemoteTurnChecksShellOfScheduledAndModelStartedSkills(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode   string
+		remote, runs bool
+	}{
+		{name: "host", mode: "accept-edits", runs: true},
+		{name: "remote", mode: "accept-edits", remote: true},
+		{name: "remote where any command runs unasked", mode: "bypass-permissions", remote: true, runs: true},
+	} {
+		for route, start := range map[string]func(*liveSession) bool{
+			"scheduled prompt": func(ls *liveSession) bool { return ls.enqueueScheduled("job00001", "/state", tc.remote) },
+			"skill the model starts": func(ls *liveSession) bool {
+				_, err := ls.submit(turnPrompt{text: "start it", remote: tc.remote, turnId: newTurnId()})
+				return err == nil
+			},
+		} {
+			for kind, frontmatter := range map[string]string{"inline": "", "forked": "context: fork\nbackground: false\n"} {
+				t.Run(tc.name+"/"+route+"/"+kind, func(t *testing.T) {
+					var mu sync.Mutex
+					var bodies []string
+					rig, ls := workflowRig(t, "native", func(request workflowRequest) workflowReply {
+						mu.Lock()
+						defer mu.Unlock()
+						bodies = append(bodies, request.Body)
+						if len(bodies) == 1 && route == "skill the model starts" {
+							return workflowReply{Tool: "Skill", Arguments: `{"name":"state"}`}
+						}
+						return workflowReply{Text: "done"}
+					}, func(rig *clientTestRig, request *serverapi.CreateSessionRequest) {
+						writeSkill(t, filepath.Join(rig.home, ".agents", "skills"), "state", "---\nallowed-tools: Bash(touch:*)\n"+frontmatter+"---\nTouched: !`touch state-ran`. Then go on.")
+						request.PermissionMode, request.AllowedTools = tc.mode, []string{"Bash"}
+					})
+					ls.agent.SetRemoteCeiling(tc.mode)
+					require.True(t, start(ls))
+					awaitTurnsSettled(t, ls)
+
+					mu.Lock()
+					defer mu.Unlock()
+					sent := strings.Join(bodies, "\n")
+					require.Contains(t, sent, ". Then go on.", "the skill was refused")
+					require.Equal(t, !tc.runs, strings.Contains(sent, "Touched: "+shellNotAllowedNotice))
+					_, err := os.Stat(filepath.Join(rig.ws, "state-ran"))
+					require.Equal(t, tc.runs, err == nil, "whether the command ran")
+				})
+			}
+		}
 	}
 }
 

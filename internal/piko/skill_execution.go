@@ -56,9 +56,8 @@ func forkSkillRequest(ctx context.Context, engine *permissions.Engine, workspace
 	if grants && len(s.AllowedTools) > 0 {
 		gate = skillGrantGate(engine, s.AllowedTools)
 	}
-	resolved := skilldef.ResolvePrompt(s, args)
 	remote, ceiling := skillOrigin(ctx, engine)
-	labeled := keepPastes(resolved, renderShellInjections(ctx, workspace, resolved, newShellInjectionGateForOrigin(gate, workspace, disableShell, trusted, remote, ceiling, baseline)), args)
+	labeled, refText := expandSkill(ctx, workspace, s, args, newShellInjectionGateForOrigin(gate, workspace, disableShell, trusted, remote, ceiling, baseline))
 	prompt, _ := expandPastes(labeled, pastes)
 	expandedArgs, _ := expandPastes(args, pastes)
 	if !trusted {
@@ -68,7 +67,7 @@ func forkSkillRequest(ctx context.Context, engine *permissions.Engine, workspace
 		ID:          mintSubagentId(),
 		Description: forkedSkillLabel(s.Name, expandedArgs),
 		Prompt:      prompt,
-		refText:     labeled,
+		refText:     refText,
 		Type:        agentType,
 		Background:  !s.ForegroundFork,
 		FromUser:    fromUser,

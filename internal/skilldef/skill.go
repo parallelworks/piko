@@ -52,6 +52,7 @@ type Skill struct {
 	Fork                   bool     // context: fork; runs as a fresh subagent with the skill as its task
 	Agent                  string   // subagent type a forked skill runs as; "" = the default type
 	ForegroundFork         bool     // background: false; the invoking turn waits for the fork's result
+	PlainArguments         bool     // set for a scheduled run, never by a definition: a shell placeholder its arguments hold or complete stays text
 	Model                  string   // model for a forked skill's subagent
 	Effort                 string   // effort for the rest of the invoking turn, or a fork's subagent
 	Body                   string   // markdown body (frontmatter stripped)
@@ -656,12 +657,20 @@ const skillPromptEnd = "\n</skill_content>"
 
 // ResolvePrompt is the prompt that runs the skill with args.
 func ResolvePrompt(s Skill, args string) string {
-	body := resolveBody(s.Body, args, s.Arguments)
+	return promptStart(s) + resolveBody(s.Body, args, s.Arguments) + skillPromptEnd
+}
+
+// ExpandPrompt is ResolvePrompt with the shell placeholders of s's own text replaced by what run returns for their commands. One that args hold or complete stays text.
+func ExpandPrompt(s Skill, args string, run func(command string) string) string {
+	return MapShell(promptStart(s), run) + expandBody(s.Body, args, s.Arguments, run) + skillPromptEnd
+}
+
+func promptStart(s Skill) string {
 	compatibility := ""
 	if s.Compatibility != "" {
 		compatibility = "\nCompatibility requirements: " + s.Compatibility
 	}
-	return fmt.Sprintf("<skill_content name=%q source=%q>\nSkill %q loaded from %s. Relative paths in these instructions resolve against that directory; open referenced files on demand with ReadFile, using absolute paths under it.%s\n\n%s"+skillPromptEnd, s.Name, s.Source, s.Name, strconv.Quote(s.ResourceRoot()), compatibility, body)
+	return fmt.Sprintf("<skill_content name=%q source=%q>\nSkill %q loaded from %s. Relative paths in these instructions resolve against that directory; open referenced files on demand with ReadFile, using absolute paths under it.%s\n\n", s.Name, s.Source, s.Name, strconv.Quote(s.ResourceRoot()), compatibility)
 }
 
 const maxSkillDescriptionLen = skillmeta.MaxDescriptionLen
