@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,8 +19,10 @@ import (
 
 	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/config"
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -124,7 +127,7 @@ func scriptedEnv(t *testing.T, mode permissions.Mode, script, hooksJSONTemplate 
 	if err := os.WriteFile(path, []byte("#!/bin/bash\n"+script+"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	return newHookTestEnv(t, mode, strings.ReplaceAll(hooksJSONTemplate, "SCRIPT", path), responses...)
+	return newHookTestEnv(t, mode, strings.ReplaceAll(hooksJSONTemplate, "SCRIPT", "'"+path+"'"), responses...)
 }
 
 // Untrusted project hooks must stay inert: no execution, a warning instead.
@@ -698,5 +701,100 @@ func TestHooksPreToolUseAskShowsTheBashCommand(t *testing.T) {
 	}
 	if tool != "Bash" || command != "touch asked-file" {
 		t.Errorf("prompt = (%q, %q), want (Bash, the command itself)", tool, command)
+	}
+}
+
+// A notification hook hears each time piko asks for approval, with the tool and the reason the dialog gives, so it can call back a user who looked away.
+func TestANotificationHookHearsEachRequestForApproval(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("hook e2e tests need bash")
+	}
+	setTestHome(t)
+	repo, outside := fspath.Canonicalize(t.TempDir()), fspath.Canonicalize(t.TempDir())
+	testhome.InitGit(t, repo)
+	worktree := filepath.Join(outside, "worktree")
+	testhome.Git(t, repo, "worktree", "add", "-q", worktree)
+	for tool, args := range map[string]map[string]any{
+		"Bash":          {"command": "touch made"},
+		"WriteFile":     {"path": filepath.Join(outside, "made"), "content": "x"},
+		"GlobSearch":    {"pattern": "*"},
+		"EnterWorktree": {"path": worktree},
+	} {
+		t.Run(tool, func(t *testing.T) {
+			var asked string
+			a := NewAgent(AgentConfig{
+				Workspace: repo, SessionId: NewSessionId(), Mode: permissions.ModeAcceptEdits, Rules: []permissions.Rule{askRule("GlobSearch")},
+				ConfirmDangerous: func(_ context.Context, tool, _, reason string) approval.Answer {
+					asked = tool + " needs approval: " + reason
+					return approval.Answer{}
+				},
+			})
+			file := filepath.Join(t.TempDir(), "notification.json")
+			attachUserHooks(t, a, map[hooks.Event]string{hooks.Notification: "cat >> '" + file + "'"})
+			if out := callTool(t, a, tool, args); asked == "" {
+				t.Fatalf("piko didn't ask, and answered %q", out)
+			}
+
+			a.hooks.Shutdown(5 * time.Second)
+			data, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatalf("the hook heard nothing: %v", err)
+			}
+			var heard struct {
+				Type    string `json:"notification_type"`
+				Message string
+			}
+			if err := json.Unmarshal(data, &heard); err != nil || heard.Type != "permission_prompt" || heard.Message != asked {
+				t.Errorf("the hook heard %s (%v), want one permission_prompt that says %q", data, err, asked)
+			}
+		})
+	}
+}
+
+// What a hook says, and why one fails, reaches the user whenever in the session it runs.
+func TestWhatAHookSaysReachesTheUser(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("hook e2e tests need bash")
+	}
+	const fails = `echo "no such account" >&2; exit 1`
+	want := []string{"heads up", "hook error: " + fails + " failed (exit 1): no such account"}
+	srv := httptest.NewServer(sseHandler(func(body string) (int, string) {
+		if strings.Contains(body, `"tools"`) && !strings.Contains(body, "call_1") {
+			return http.StatusOK, sseBashCall("true")
+		}
+		return http.StatusOK, sseText("done")
+	}))
+	t.Cleanup(srv.Close)
+	for name, tc := range map[string]struct {
+		event hooks.Event
+		held  bool
+	}{
+		"as a session starts":                     {event: hooks.SessionStart},
+		"as a session starts with its first turn": {event: hooks.SessionStart, held: true},
+		"during a turn":                           {event: hooks.UserPromptSubmit},
+		"before a tool":                           {event: hooks.PreToolUse},
+		"after a tool":                            {event: hooks.PostToolUse},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rig := newClientTestRigWithModel(t, srv.URL)
+			saveUserHooks(t, map[hooks.Event][]string{tc.event: {`echo '{"systemMessage":"heads up"}'`, fails}})
+			ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "o:p/m", PermissionMode: "bypass-permissions", HoldStartHooks: tc.held}, false, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ls.submit(turnPrompt{text: "hello", turnId: newTurnId()}); err != nil {
+				t.Fatal(err)
+			}
+			awaitTurnsSettled(t, ls)
+			var got []string
+			for _, item := range ls.agent.ConversationHistory() {
+				if item.Kind == "notice" {
+					got = append(got, strings.TrimPrefix(strings.Trim(item.Text, "*"), "hook: "))
+				}
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("the conversation shows the notices %q, want %q", got, want)
+			}
+		})
 	}
 }

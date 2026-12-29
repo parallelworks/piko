@@ -56,6 +56,7 @@ func TestPromptHooksRollbackPendingSkills(t *testing.T) {
 				_, err := env.agent.RunTurn(t.Context(), prompt)
 				_, blocked := errors.AsType[promptBlockedError](err)
 				require.True(t, blocked, "%v", err)
+				require.ErrorContains(t, err, event+" hook: blocked for testing")
 				require.True(t, env.agent.promptDropped)
 				require.False(t, env.agent.skillRuntime.IsActive(skill.Name))
 				require.False(t, env.agent.skillRuntime.AllowsResourceRead(filepath.Join(skill.Dir, "reference.md")))

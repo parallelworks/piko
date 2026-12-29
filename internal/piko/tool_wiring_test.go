@@ -1,6 +1,7 @@
 package piko
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -24,7 +25,6 @@ import (
 	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/ossandbox"
-	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
@@ -184,27 +184,58 @@ func TestFileChangedHooksHearOfTheFileToolsChanges(t *testing.T) {
 	}
 }
 
-// A PermissionRequest hook that fails while a file waits for approval is reported in the turn, beside the prompt it couldn't answer.
-func TestAFailedHookDuringAFileApprovalIsReported(t *testing.T) {
-	outside := filepath.Join(t.TempDir(), "notes.txt")
-	env := scriptedEnv(t, permissions.ModeAcceptEdits,
-		`echo "policy server unreachable" >&2; exit 1`,
-		`{"PermissionRequest":[{"hooks":[{"command":"SCRIPT"}]}]}`,
-		sseToolCall("WriteFile", map[string]string{"path": outside, "content": "hi"}),
-		sseText("done"))
-	asked := recordPrompts(env.agent, true)
-	var notices strings.Builder
-	env.agent.SetCallbacks(AgentCallbacks{OnNotice: func(notice string) { notices.WriteString(notice) }})
-
-	if _, err := env.agent.RunTurn(t.Context(), "write the notes"); err != nil {
-		t.Fatal(err)
+// A PermissionRequest hook answers for the person, whichever tool asks: a call it denies doesn't run, and the model reads why; one it allows runs unasked; one it leaves open is asked about. What it says, and why another fails, shows in the turn each time.
+func TestAPermissionRequestHookAnswersForEachTool(t *testing.T) {
+	write := func(path string) string {
+		return sseToolCall("WriteFile", map[string]string{"path": path, "content": "x"})
 	}
+	for name, tc := range map[string]struct {
+		call    func(path string) string
+		outside bool
+		rules   []permissions.Rule
+	}{
+		"a command":                    {call: func(path string) string { return sseBashCall("touch " + path) }},
+		"a file outside the workspace": {call: write, outside: true},
+		"a tool an ask rule covers":    {call: write, rules: []permissions.Rule{askRule("WriteFile")}},
+	} {
+		for _, answer := range []string{"deny", "allow", ""} {
+			t.Run(name+"/"+cmp.Or(answer, "no answer"), func(t *testing.T) {
+				path := "made"
+				if tc.outside {
+					path = filepath.Join(t.TempDir(), path)
+				}
+				env := scriptedEnv(t, permissions.ModeAcceptEdits,
+					`echo '{"systemMessage":"heads up","hookSpecificOutput":{"hookEventName":"PermissionRequest","permissionDecision":"`+answer+`","permissionDecisionReason":"not on a Friday"}}'`,
+					`{"PermissionRequest":[{"hooks":[{"command":"SCRIPT"},{"command":"echo 'policy server unreachable' >&2; exit 1"}]}]}`,
+					tc.call(path), sseText("done"))
+				env.agent.engine.SetRules(tc.rules)
+				asked := recordPrompts(env.agent, true)
+				var notices strings.Builder
+				env.agent.SetCallbacks(AgentCallbacks{OnNotice: func(notice string) { notices.WriteString(notice) }})
 
-	if len(*asked) != 1 || (*asked)[0] != serverapi.OutsideFileConfirmReason {
-		t.Errorf("prompts = %q, want one for the file outside the workspace", *asked)
-	}
-	if got := notices.String(); !strings.Contains(got, "policy server unreachable") {
-		t.Errorf("the turn's notices = %q, want the hook's error", got)
+				if _, err := env.agent.RunTurn(t.Context(), "make it"); err != nil {
+					t.Fatal(err)
+				}
+
+				if got, want := len(*asked) > 0, answer == ""; got != want {
+					t.Errorf("the person was asked %q, want a prompt: %v", *asked, want)
+				}
+				if !filepath.IsAbs(path) {
+					path = filepath.Join(env.ws, path)
+				}
+				if _, err := os.Stat(path); (err == nil) != (answer != "deny") {
+					t.Errorf("the call made its file: %v, want %v", err == nil, answer != "deny")
+				}
+				if last := (*env.requests)[len(*env.requests)-1]; strings.Contains(last, "not on a Friday") != (answer == "deny") {
+					t.Errorf("the model read the hook's reason: %v, want %v", answer != "deny", answer == "deny")
+				}
+				for _, want := range []string{"heads up", "policy server unreachable"} {
+					if got := notices.String(); !strings.Contains(got, want) {
+						t.Errorf("the turn's notices = %q, want %q", got, want)
+					}
+				}
+			})
+		}
 	}
 }
 
