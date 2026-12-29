@@ -22,6 +22,8 @@ type preparedTurnPrompt struct {
 	message      parallelworks.ChatMessage
 	activation   SessionSkillActivation
 	skill        bool
+	// rewritten is set when a prompt hook changed the prompt, so nobody typed it as it is.
+	rewritten bool
 }
 
 type promptMessageIdKey struct{}
@@ -111,14 +113,14 @@ func (a *Agent) prepareTurnPrompt(ctx context.Context, userPrompt string, pastes
 	if prepared.continuation {
 		return prepared, nil
 	}
-	rewritten := userPrompt != beforeHooks
+	prepared.rewritten = userPrompt != beforeHooks
 	refs := fileRefs(displayText(userPrompt, pastes))
 	if sent, _ := ctx.Value(refTextKey{}).(promptRefText); sent.prompt == userPrompt {
 		refs = fileRefs(sent.refText)
 	} else if forked {
 		// The notice also holds the subagent's report, which nobody typed.
 		refs = keptFileRefs(forkArgs, userPrompt)
-	} else if rewritten && len(pastes) > 0 {
+	} else if prepared.rewritten && len(pastes) > 0 {
 		// Nothing tells a file the hook named from one in a paste it changed.
 		typed := displayText(beforeHooks, pastes)
 		if hasPending {
@@ -126,7 +128,7 @@ func (a *Agent) prepareTurnPrompt(ctx context.Context, userPrompt string, pastes
 		}
 		refs = keptFileRefs(typed, relabelPastes(userPrompt, beforeHooks, pastes))
 	}
-	if rewritten {
+	if prepared.rewritten {
 		pastes = pastesNotInText(pastes, notInText)
 	}
 	prepared.typed = displayText(userPrompt, pastes)
@@ -167,7 +169,7 @@ func (a *Agent) prepareTurnPrompt(ctx context.Context, userPrompt string, pastes
 	}
 	markSkillInvocationMessage(&prepared.message, prepared.invocation)
 	// A rewritten prompt with no command to show is what was typed.
-	if !rewritten || prepared.invocation != "" {
+	if !prepared.rewritten || prepared.invocation != "" {
 		markPasteRecords(&prepared.message, pastes)
 	}
 	return prepared, nil
@@ -254,9 +256,9 @@ func (p preparedTurnPrompt) rewindLabel() string {
 	return strings.NewReplacer(pastes...).Replace(p.invocation)
 }
 
-// rewindExpanded is the prompt a rewind hands back in place of a label whose command no longer resolves.
+// rewindExpanded is the prompt a rewind hands back in place of a label whose command no longer resolves, or one the user didn't type, as a prompt hook or a schedule wrote it.
 func (p preparedTurnPrompt) rewindExpanded() string {
-	if p.rewindLabel() == p.prompt {
+	if p.rewindLabel() == p.prompt && !p.rewritten && messageScheduledRun(p.message) == nil {
 		return ""
 	}
 	return p.prompt

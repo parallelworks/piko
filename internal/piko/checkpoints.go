@@ -41,7 +41,7 @@ type checkpointFile struct {
 type sessionCheckpoint struct {
 	ID     string `json:"id"`
 	Prompt string `json:"prompt"`
-	// Expanded is what the turn sent when Prompt is the slash command that produced it.
+	// Expanded is what the turn sent when Prompt is the slash command that produced it. It equals Prompt when a prompt hook or a schedule wrote that.
 	Expanded     string    `json:"expanded,omitempty"`
 	CreatedAt    time.Time `json:"createdAt"`
 	MessageCount int       `json:"messageCount"`

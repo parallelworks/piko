@@ -470,9 +470,8 @@ func TestRewindToAPasteOfARemovedCommandHandsBackWhatItSent(t *testing.T) {
 					require.Equal(t, want, text)
 				default:
 					result, _ := turn.rewindFromWeb(t, "")
-					require.Equal(t, content+" is what to look at.", result.Prompt)
-					_, err := turn.server.sendMessage(t.Context(), turn.id, serverapi.MessageRequest{Text: result.Prompt}, true)
-					require.ErrorIs(t, err, errHostOnly)
+					require.Equal(t, asMessage+content+" is what to look at.", result.Prompt)
+					turn.send(t, result.Prompt, nil, true)
 					turn.requireNotRun(t)
 				}
 			})

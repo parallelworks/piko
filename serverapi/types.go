@@ -684,10 +684,11 @@ type RewindResponse struct {
 	UndoMode RewindMode `json:"undoMode,omitempty"`
 	// Prompt is the message with its pastes' text in place of their labels, for a client that takes no references. It keeps
 	// the labels where a prompt hook changed them, and for a local request also where only a skill's subagent took the
-	// paste or its text would run something once typed.
+	// paste or its text would run something once typed. Other text nobody typed that would open a command has a word before it.
 	Prompt string `json:"prompt"`
 	// Typed is the message as it was typed and Pastes what its labels name, for sending it again as it was sent. They are
-	// set for a message with pastes when the request's pastes query is true; an older daemon leaves them out.
+	// set for a message with pastes when the request's pastes query is true; an older daemon leaves them out. Text nobody
+	// typed that would open a command, as a prompt hook, a schedule or a removed command may leave, is one paste.
 	Typed         string      `json:"typed,omitempty"`
 	Pastes        []PasteView `json:"pastes,omitempty"`
 	FilesRestored int         `json:"filesRestored"`

@@ -387,7 +387,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 			return nil, problems.SessionBusy.New("session is mid-turn; retry once it settles")
 		}
 		defer ls.endFork()
-		result, err := ls.agent.rewindForOrigin(ctx, input.Body, remote)
+		result, err := ls.agent.rewindForOrigin(ctx, input.Body, remote, input.Pastes)
 		if err != nil {
 			return nil, mapSessionErr(err)
 		}

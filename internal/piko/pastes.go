@@ -16,6 +16,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/parallelworks/foundation/problem"
 	"github.com/parallelworks/piko/appdirs"
@@ -835,19 +837,75 @@ func (a *Agent) savedPaste(v serverapi.PasteView) (serverapi.PasteView, bool) {
 	if v.Text == "" {
 		return v, false
 	}
-	saved, err := a.SaveTextAttachment(v.Text)
+	saved, err := a.savePasteOnce(v.Text)
 	v.Id = saved.Id
 	return v, err == nil
 }
 
-// opensCommand reports whether a window takes text for a slash command, its own or a skill's, rather than a message.
-func opensCommand(text string) bool {
-	name, _, ok := serverapi.SplitSlashInvocation(text)
-	return ok && plausibleSlashName(name)
+// asMessage opens a prompt handed back as text that a window would otherwise take for a command. Windows trim the text, so a space would not do.
+const asMessage = "Message: "
+
+// pastedPrompt is text as a paste, for a prompt nobody typed that a window would take for a command; empty when it can't be saved.
+func (a *Agent) pastedPrompt(text string) (typed string, pastes []serverapi.PasteView) {
+	saved, err := a.savePasteOnce(text)
+	if err != nil {
+		return "", nil
+	}
+	return saved.Placeholder, []serverapi.PasteView{{Placeholder: saved.Placeholder, Id: saved.Id, Lines: saved.Lines, Bytes: saved.Bytes}}
 }
 
-// shellCommandsOf is the shell commands sending typed would run: a window's own after a !, or those of the skill or custom command it names.
+// savePasteOnce is SaveTextAttachment, naming the paste that already holds text when the session has one: a message can be rewound any number of times.
+func (a *Agent) savePasteOnce(text string) (tui.TextAttachment, error) {
+	text = serverapi.NormalizeNewlines(text)
+	// A paste saved while tools were on can be too large to send once they are off.
+	if err := a.checkPasteSize(int64(len(text))); err != nil {
+		return tui.TextAttachment{}, err
+	}
+	dir, err := appdirs.CachePath("code-pastes", a.pasteSession())
+	if err != nil {
+		return tui.TextAttachment{}, err
+	}
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		m := pasteFileRe.FindStringSubmatch(e.Name())
+		info, err := e.Info()
+		if m == nil || err != nil || info.Size() != int64(len(text)) {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
+		if data, err := os.ReadFile(path); err == nil && string(data) == text {
+			id, _ := strconv.Atoi(m[1])
+			return tui.TextAttachment{Id: id, Placeholder: serverapi.PastePlaceholder(id, text), Path: path, Session: a.pasteSession(), Lines: serverapi.PasteLines(text), Bytes: len(text)}, nil
+		}
+	}
+	return a.SaveTextAttachment(text)
+}
+
+// terminalInput is text once a terminal's input has dropped the characters it doesn't take, which can leave a command.
+func terminalInput(text string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && !strings.ContainsRune("\t\r\n", r) || r == utf8.RuneError {
+			return -1
+		}
+		return r
+	}, text)
+}
+
+// opensCommand reports whether a window could take text for a shell command or a slash command, its own, a skill's or one added later, rather than a message.
+func opensCommand(text string) bool {
+	// The web splits a command at a U+FEFF.
+	web := strings.ReplaceAll(text, "\uFEFF", " ")
+	return slices.ContainsFunc([]string{terminalInput(text), web}, func(text string) bool {
+		name, _, ok := serverapi.SplitSlashInvocation(text)
+		// A custom command is named for its file, so only a / rules a name out, or not even that for an MCP prompt.
+		named := ok && name != "" && (!strings.Contains(name, "/") || strings.HasPrefix(name, "mcp__"))
+		return named || strings.HasPrefix(strings.TrimSpace(text), "!")
+	})
+}
+
+// shellCommandsOf is the shell commands sending typed from a terminal would run: a window's own after a !, or those of the skill or custom command it names.
 func (a *Agent) shellCommandsOf(typed string) []string {
+	typed = terminalInput(typed)
 	if command, ok := strings.CutPrefix(strings.TrimSpace(typed), "!"); ok {
 		return []string{command}
 	}
