@@ -1746,7 +1746,9 @@ type turnPrompt struct {
 	text    string
 	resolve func(ctx context.Context) string
 	// hostOnly says why a remote origin can't run the skill or command the message
-	// names, as its definition stands when called; nil for a message that names none.
+	// names, as its definition stands when called. It is nil for a message that names
+	// none, for an MCP prompt, whose text runs no shell, and for a scheduled prompt,
+	// whose shell is left to the permission check.
 	hostOnly func() error
 	// remote marks a prompt submitted from a remote origin; the turn it starts
 	// runs with the engine's remote ceiling in force, so the local user's
@@ -2440,12 +2442,8 @@ func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelCauseF
 	if len(p.pastes) > 0 {
 		ls.agent.ensureModelMetadata(ctx)
 	}
+	// A paste deleted since the message queued fails the turn rather than reaching the model as its placeholder.
 	pastes, err := ls.agent.resolvePastes(p.pastes)
-	if err != nil {
-		// A paste deleted since the message queued fails the turn rather than reaching the model as its placeholder.
-		ls.failUnreadTurn(p.turnId, err)
-		return
-	}
 	ls.warnLoginSessionEnded()
 	// Emitted before expansion (which can run skill shell) so watchers show the
 	// message as it was typed, at the moment the turn starts. Auto-wake
@@ -2463,11 +2461,12 @@ func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelCauseF
 	}
 	// Checked when the message was sent too, but skills and commands can be reread
 	// while it waits, and a message from the host can be sent again by a remote sign-in.
-	if p.remote && p.hostOnly != nil {
-		if err := p.hostOnly(); err != nil {
-			ls.failUnreadTurn(p.turnId, err)
-			return
-		}
+	if err == nil && p.remote && p.hostOnly != nil {
+		err = p.hostOnly()
+	}
+	if err != nil {
+		ls.failUnreadTurn(ctx, p, pastes, err)
+		return
 	}
 	text, records := ls.agent.expandTurnPastes(p.value(ctx), pastes)
 	ch := ls.beginTurnStream(withScheduledTurn(withResumedWait(withUnattendedTurn(withTurnLabel(ctx, p.label), p.unattended), p.resumeWait), p.scheduleID, p.label.text), text, records, p.images)
@@ -2506,11 +2505,23 @@ func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelCauseF
 	ls.armGoalCheck()
 }
 
-// failUnreadTurn ends a turn on err before its agent runs, leaving its message out of the history as one no model read.
-func (ls *liveSession) failUnreadTurn(turnId string, err error) {
-	// A detail read past the terminal event must not show the message as waiting.
-	ls.agent.settleAnnouncedPrompt(turnId)
-	ls.handleTurnMessage(AgentStreamEvent{Type: "error", Content: err.Error()}, turnId)
+// failUnreadTurn ends p's turn on err before its agent runs. The history keeps the message and the error as it does
+// for any turn that failed before the model read its prompt, out of the conversation.
+func (ls *liveSession) failUnreadTurn(ctx context.Context, p turnPrompt, pastes []resolvedPaste, err error) {
+	end := AgentStreamEvent{Type: "error", Content: turnErrorText(err), ReplyID: promptMessageId(ctx)}
+	ls.mu.Lock()
+	closed := ls.closed
+	ls.mu.Unlock()
+	// A session dropped for a lost lease must never write again.
+	if !closed {
+		text, records := expandPastes(p.shown(), pastes)
+		ls.agent.recordDroppedPrompt(ctx, text, "", records, p.images)
+		ls.agent.recordFailure(withTerminalTurn(ctx, p.turnId), err)
+		end = ls.agent.withTurnEnd(end)
+	}
+	// A detail read past the terminal event must see only the history the turn kept.
+	ls.agent.settleAnnouncedPrompt(p.turnId)
+	ls.handleTurnMessage(end, p.turnId)
 	ls.finishTurn()
 	ls.maybeEmitState()
 	ls.armGoalCheck()

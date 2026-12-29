@@ -709,7 +709,7 @@ func TestPasteRefToAnotherSession(t *testing.T) {
 	require.ErrorIs(t, err, errInvalidSessionId)
 }
 
-// A message whose paste is deleted while it waits fails its turn, and the session says why.
+// A message whose paste is deleted while it waits fails its turn, and the session keeps the message and says why.
 func TestPasteDeletedWhileQueuedFailsItsTurn(t *testing.T) {
 	rig := newPasteRig(t)
 	id := rig.newSession(t)
@@ -721,14 +721,25 @@ func TestPasteDeletedWhileQueuedFailsItsTurn(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.Remove(saved.Path))
 
-	_, err = ls.submit(turnPrompt{text: text, turnId: newTurnId(), pastes: pastes})
+	turnId, gone := newTurnId(), saved.Placeholder+" is no longer saved; paste it again"
+	_, err = ls.submit(turnPrompt{text: text, turnId: turnId, pastes: pastes})
 	require.NoError(t, err)
 	waitFor(t, 5*time.Second, func() bool {
 		ls.mu.Lock()
 		defer ls.mu.Unlock()
 		return !ls.turnActive
 	}, "the failed turn kept the session busy")
-	assert.Equal(t, saved.Placeholder+" is no longer saved; paste it again", ls.failure())
+	assert.Equal(t, gone, ls.failure())
+	assert.Equal(t, []string{text}, shownMessages(ls))
+	ends := turnEnds(ls, turnId)
+	require.Len(t, ends, 1)
+	assert.Equal(t, gone, ends[0].Content)
+
+	ls = requireSurvivesRestart(t, rig.clientTestRig, ls, []string{"user: " + text, "error: " + gone})
+	_, err = ls.submit(turnPrompt{text: "never mind", turnId: newTurnId()})
+	require.NoError(t, err)
+	awaitTurnsSettled(t, ls)
+	assert.True(t, rig.sawInRequest("never mind"))
 	assert.False(t, rig.sawInRequest(saved.Placeholder), "the placeholder reached the model")
 }
 

@@ -152,6 +152,9 @@ func TestSigningInSendsASkillAgainForWhoeverSignedIn(t *testing.T) {
 			require.Equal(t, refusal.Error(), ends[0].Content)
 			require.Zero(t, assistantReplies(ls))
 			require.NoFileExists(t, ran)
+			require.Empty(t, dropLeadingSystem(ls.agent.snapshotMessages()), "the conversation holds what no model read")
+			failed := []string{"user: " + tc.text, "error: " + claudecode.ErrSignInRequired.Error(), "user: " + tc.text, "error: " + refusal.Error()}
+			require.Equal(t, failed, windowLines(t, ls))
 
 			signIn(true)
 			signIn(false)
@@ -163,6 +166,10 @@ func TestSigningInSendsASkillAgainForWhoeverSignedIn(t *testing.T) {
 			require.Empty(t, ls.failure())
 			require.Equal(t, 1, assistantReplies(ls))
 			require.FileExists(t, ran)
+			lines := windowLines(t, ls)
+			require.Len(t, lines, 6)
+			require.Equal(t, append(failed, "user: "+tc.text), lines[:5])
+			requireSurvivesRestart(t, rig, ls, lines)
 		})
 	}
 }

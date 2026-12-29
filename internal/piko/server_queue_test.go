@@ -16,6 +16,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/testwait"
+	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 	"github.com/stretchr/testify/require"
@@ -263,24 +264,7 @@ func TestQueuedMessageWhoseCommandGainedAPlaceholder(t *testing.T) {
 		for _, remote := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/remote=%t", kind, remote), func(t *testing.T) {
 				q := newHeldQueue(t)
-				define := func(body string) {
-					t.Helper()
-					if kind == "skill" {
-						writeSkill(t, filepath.Join(q.rig.home, ".agents", "skills"), "prep", body)
-					} else {
-						dir := filepath.Join(q.rig.home, ".claude", "commands")
-						require.NoError(t, os.MkdirAll(dir, 0o755))
-						writeTestFile(t, filepath.Join(dir, "prep.md"), body)
-					}
-					q.ls.agent.ReloadSkills(t.Context())
-				}
-				define("prepare-the-release")
-				prep := q.send(t, "/prep for friday", remote)
-				after := q.send(t, "then write the changelog", remote)
-				define("prepare-the-release !`touch ran`")
-				q.release()
-				awaitTurnsSettled(t, q.ls)
-
+				prep, after := q.gainPlaceholder(t, kind, remote)
 				require.Equal(t, []string{"hold the session", "/prep for friday", "then write the changelog"}, shownMessages(q.ls))
 				ran := filepath.Join(q.rig.ws, "ran")
 				if !remote {
@@ -304,16 +288,21 @@ func TestQueuedMessageWhoseCommandGainedAPlaceholder(t *testing.T) {
 				require.Empty(t, q.ls.agent.skillRuntime.ActiveRecords())
 				_, pending := q.ls.agent.takePendingCommand()
 				require.False(t, pending)
-				detail, err := q.rig.server.sessionDetail(q.ls.id)
-				require.NoError(t, err)
-				require.Equal(t, []string{"hold the session", "then write the changelog"}, userTexts(detail.History))
-				_, saved, _, err := LoadSession(q.ls.id)
-				require.NoError(t, err)
-				require.Equal(t, []string{"hold the session", "then write the changelog"}, userTexts(messagesToHistory(saved, nil)))
+				kept := []string{
+					"user: hold the session", "assistant: answered",
+					"user: /prep for friday", "error: " + refusal.Error(),
+					"user: then write the changelog", "assistant: answered",
+				}
+				require.Equal(t, kept, windowLines(t, q.ls))
 
 				q.send(t, "/prep for friday", false)
 				awaitTurnsSettled(t, q.ls)
 				require.FileExists(t, ran, "the host couldn't send the message itself")
+				q.ls = requireSurvivesRestart(t, q.rig, q.ls, append(kept, "user: /prep for friday", "assistant: answered"))
+				q.send(t, "what is left", false)
+				awaitTurnsSettled(t, q.ls)
+				require.Len(t, q.modelRead("what is left"), 1)
+				require.Empty(t, q.modelRead("/prep for friday", refusal.Error()), "a later turn read the refused message or why it was refused")
 			})
 		}
 	}
@@ -371,9 +360,142 @@ func TestRefusedMessageHandsTheSessionBackToItsGoal(t *testing.T) {
 	require.Equal(t, "error", ends[0].Type)
 	require.Equal(t, ends[0].Content, q.ls.failure())
 	require.False(t, q.ls.busy(time.Now()))
+	requireSurvivesRestart(t, q.rig, q.ls, []string{"user: hold the session", "assistant: answered", "user: /prep", "error: " + ends[0].Content})
+}
+
+// A window that opens while a message is being refused draws the message and the error once: what its read holds and
+// what the feed goes on to send carry the same names.
+func TestAWindowOpenedWhileAMessageIsRefused(t *testing.T) {
+	q := newHeldQueue(t)
+	q.release()
+	awaitTurnsSettled(t, q.ls)
+	saved, err := q.ls.agent.SaveTextAttachment("one\ntwo\n")
+	require.NoError(t, err)
+	text := "/prep " + saved.Placeholder
+	prep := turnPrompt{text: text, remote: true, turnId: newTurnId(), images: []ImageAttachment{{Placeholder: "[Image #1]", Mime: "image/png", Data: encodedPNG(t, 4, 4)}}}
+	prep.pastes, err = q.ls.agent.sessionPastes([]serverapi.PasteRef{{Placeholder: saved.Placeholder, Id: saved.Id}}, text, true)
+	require.NoError(t, err)
+	refusal := problems.HostOnly.New("refused").WithCause(errHostOnly)
+	var waiting, recorded *serverapi.SessionDetail
+	prep.hostOnly = func() error {
+		waiting, _ = q.rig.server.sessionDetail(q.ls.id)
+		return refusal
+	}
+	recordEnd := q.ls.agent.onTurnEnd
+	q.ls.agent.onTurnEnd = func(end AgentStreamEvent) *serverapi.TurnEnd {
+		recorded, _ = q.rig.server.sessionDetail(q.ls.id)
+		return recordEnd(end)
+	}
+	_, err = q.ls.submit(prep)
+	require.NoError(t, err)
+	awaitTurnsSettled(t, q.ls)
+
+	before := []string{"user: hold the session", "assistant: answered", "user: " + text}
+	after := append(slices.Clone(before), "error: refused")
+	sent := feedEvents(q.ls, serverapi.EventUserMessage)
+	echo := sent[len(sent)-1]
+	ends := turnEnds(q.ls, prep.turnId)
+	require.Len(t, ends, 1)
+	require.Equal(t, echo.MessageId, ends[0].ReplyId)
+	require.NotNil(t, ends[0].TurnEnd, "without the turn's line the terminal takes the error for one the history doesn't hold")
+
+	require.NotNil(t, waiting)
+	require.Equal(t, before, conversationLines(waiting.History))
+	require.Equal(t, prep.turnId, waiting.TurnId)
+	require.GreaterOrEqual(t, waiting.LastSeq, echo.Seq)
+	require.NotNil(t, recorded)
+	require.Equal(t, after, conversationLines(recorded.History))
+	require.Less(t, recorded.LastSeq, ends[0].Seq)
+	settled, err := q.rig.server.sessionDetail(q.ls.id)
+	require.NoError(t, err)
+	require.Equal(t, after, conversationLines(settled.History))
+	require.Empty(t, settled.TurnId)
+	for _, detail := range []*serverapi.SessionDetail{waiting, recorded, settled} {
+		message := detail.History[slices.IndexFunc(detail.History, func(it serverapi.HistoryItem) bool { return it.Text == text })]
+		require.Equal(t, echo.MessageId, message.MessageId)
+		require.Len(t, message.Images, 1)
+		require.Len(t, message.Pastes, 1)
+		require.Equal(t, "one\ntwo\n", message.Pastes[0].Text)
+		for _, item := range detail.History {
+			if item.Kind == "error" {
+				require.Equal(t, prep.turnId, item.TurnId)
+				require.Equal(t, echo.MessageId, item.ReplyId)
+			}
+		}
+	}
+	requireSurvivesRestart(t, q.rig, q.ls, after)
+}
+
+// A session that closes as its message is refused writes nothing: another process may hold its transcript by then.
+func TestAClosedSessionRecordsNoRefusal(t *testing.T) {
+	q := newHeldQueue(t)
+	q.release()
+	awaitTurnsSettled(t, q.ls)
+	before, err := q.rig.server.sessionDetail(q.ls.id)
+	require.NoError(t, err)
+	turnId := newTurnId()
+	_, err = q.ls.submit(turnPrompt{text: "/prep", remote: true, turnId: turnId, hostOnly: func() error {
+		q.ls.claimClose()
+		return problems.HostOnly.New("refused").WithCause(errHostOnly)
+	}})
+	require.NoError(t, err)
+	require.True(t, q.ls.waitPumpsSettled(20*time.Second))
+	require.Len(t, turnEnds(q.ls, turnId), 1)
+	q.rig.server.mu.Lock()
+	q.rig.server.unregisterLocked(q.ls)
+	q.rig.server.mu.Unlock()
+	q.ls.teardown(reasonLeaseLost)
+	after, err := q.rig.server.sessionDetail(q.ls.id)
+	require.NoError(t, err)
+	require.Equal(t, conversationLines(before.History), conversationLines(after.History))
+}
+
+// No model read a refused message, so it is no point to rewind to, and rewinding takes it with what follows the point.
+func TestRewindingAndBranchingAroundARefusedMessage(t *testing.T) {
+	q := newHeldQueue(t)
+	q.gainPlaceholder(t, "skill", true)
+	lines := windowLines(t, q.ls)
+	require.Len(t, lines, 6)
+	require.Equal(t, "user: /prep for friday", lines[2])
+	require.Contains(t, lines[3], "error: ")
+
 	detail, err := q.rig.server.sessionDetail(q.ls.id)
 	require.NoError(t, err)
-	require.Equal(t, []string{"hold the session"}, userTexts(detail.History))
+	at := slices.IndexFunc(detail.History, func(it serverapi.HistoryItem) bool { return it.Text == "/prep for friday" })
+	for _, tc := range []struct {
+		kind  string
+		index int
+		kept  []string
+	}{
+		{kind: "user", index: at, kept: lines[:2]},
+		{kind: "assistant", index: len(detail.History) - 1, kept: lines},
+	} {
+		fork, err := q.rig.server.branchSession(q.ls.id, serverapi.BranchRequest{HistoryIndex: tc.index, Kind: tc.kind, ExpectedTotal: len(detail.History), HistoryRevision: detail.HistoryRevision}, false)
+		require.NoError(t, err)
+		copied, err := q.rig.server.sessionDetail(fork.Id)
+		require.NoError(t, err)
+		require.Equal(t, tc.kept, conversationLines(copied.History))
+	}
+
+	rewindTo := func(prompt string) {
+		t.Helper()
+		points := q.ls.agent.rewindCheckpoints(false)
+		i := slices.IndexFunc(points, func(cp serverapi.RewindCheckpoint) bool { return cp.Prompt == prompt })
+		require.GreaterOrEqual(t, i, 0, "%q is not among %v", prompt, points)
+		_, err := q.ls.agent.Rewind(t.Context(), points[i].ID, serverapi.RewindConversation)
+		require.NoError(t, err)
+	}
+	require.ElementsMatch(t, []string{"hold the session", "then write the changelog"}, rewindPrompts(q.ls.agent))
+	rewindTo("then write the changelog")
+	require.Equal(t, lines[:4], windowLines(t, q.ls))
+	q.send(t, "start over", false)
+	awaitTurnsSettled(t, q.ls)
+	require.Equal(t, append(slices.Clone(lines[:4]), "user: start over", "assistant: answered"), windowLines(t, q.ls))
+	require.Len(t, q.modelRead("start over"), 1)
+	require.Empty(t, q.modelRead("/prep for friday", strings.TrimPrefix(lines[3], "error: ")))
+	rewindTo("hold the session")
+	require.Empty(t, windowLines(t, q.ls))
+	requireSurvivesRestart(t, q.rig, q.ls, nil)
 }
 
 // heldQueue is a session whose first turn waits on its model until release, so messages sent meanwhile queue. Both its
@@ -415,9 +537,32 @@ func newHeldQueue(t *testing.T) *heldQueue {
 	return q
 }
 
+// gainPlaceholder queues /prep and a message behind it, has /prep's definition gain a placeholder, then runs both.
+func (q *heldQueue) gainPlaceholder(t *testing.T, kind string, remote bool) (prep, after string) {
+	t.Helper()
+	define := func(body string) {
+		t.Helper()
+		if kind == "skill" {
+			writeSkill(t, filepath.Join(q.rig.home, ".agents", "skills"), "prep", body)
+		} else {
+			dir := filepath.Join(q.rig.home, ".claude", "commands")
+			require.NoError(t, os.MkdirAll(dir, 0o755))
+			writeTestFile(t, filepath.Join(dir, "prep.md"), body)
+		}
+		q.ls.agent.ReloadSkills(t.Context())
+	}
+	define("prepare-the-release")
+	prep = q.send(t, "/prep for friday", remote)
+	after = q.send(t, "then write the changelog", remote)
+	define("prepare-the-release !`touch ran`")
+	q.release()
+	awaitTurnsSettled(t, q.ls)
+	return prep, after
+}
+
 func (q *heldQueue) send(t *testing.T, text string, remote bool) (turnId string) {
 	t.Helper()
-	sent, err := q.rig.server.sendMessage(t.Context(), q.ls.id, serverapi.MessageRequest{Text: text}, remote)
+	sent, err := q.ls.server.sendMessage(t.Context(), q.ls.id, serverapi.MessageRequest{Text: text}, remote)
 	require.NoError(t, err)
 	return sent.TurnId
 }
@@ -442,4 +587,36 @@ func shownMessages(ls *liveSession) []string {
 func turnEnds(ls *liveSession, turnId string) []serverapi.StreamEvent {
 	ends := append(feedEvents(ls, "done"), feedEvents(ls, "error")...)
 	return slices.DeleteFunc(ends, func(ev serverapi.StreamEvent) bool { return ev.TurnId != turnId || ev.Id != "" })
+}
+
+// conversationLines is what was said in history, and what its turns failed on.
+func conversationLines(history []serverapi.HistoryItem) []string {
+	var lines []string
+	for _, item := range history {
+		if item.Kind == "user" || item.Kind == "assistant" || item.Kind == "error" {
+			lines = append(lines, item.Kind+": "+item.Text)
+		}
+	}
+	return lines
+}
+
+// windowLines is the conversationLines a window opened now shows.
+func windowLines(t *testing.T, ls *liveSession) []string {
+	t.Helper()
+	detail, err := ls.server.sessionDetail(ls.id)
+	require.NoError(t, err)
+	return conversationLines(detail.History)
+}
+
+// requireSurvivesRestart checks that a window shows want before the daemon restarts, while no daemon hosts the session,
+// and once the next one does, returning the session it hosts.
+func requireSurvivesRestart(t *testing.T, rig *clientTestRig, ls *liveSession, want []string) *liveSession {
+	t.Helper()
+	require.Equal(t, want, windowLines(t, ls), "live")
+	restarted := restartWorkflowSession(t, rig, ls.id)
+	unhosted, err := rig.server.sessionDetail(ls.id)
+	require.NoError(t, err)
+	require.Equal(t, want, conversationLines(unhosted.History), "read from the file")
+	require.Equal(t, want, windowLines(t, restarted), "after a restart")
+	return restarted
 }
