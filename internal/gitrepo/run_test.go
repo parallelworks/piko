@@ -65,7 +65,8 @@ func TestOutputRunsNoProgramARepositoryNames(t *testing.T) {
 			testhome.WriteFile(t, filepath.Join(dir, "HEAD"), "ref: refs/heads/main\n")
 			testhome.WriteFile(t, filepath.Join(dir, "objects", ".keep"), "")
 			testhome.WriteFile(t, filepath.Join(dir, "refs", "heads", ".keep"), "")
-			testhome.WriteFile(t, filepath.Join(dir, "config"), "[core]\n\tbare = false\n\tworktree = "+dir+"\n\tfsmonitor = \""+mark+"; false\"\n")
+			// Git reads the work tree only from a config that names its format version.
+			testhome.WriteFile(t, filepath.Join(dir, "config"), "[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = "+dir+"\n\tfsmonitor = \""+mark+"; false\"\n")
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
