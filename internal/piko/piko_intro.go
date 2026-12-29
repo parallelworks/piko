@@ -9,6 +9,7 @@ import (
 
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/inputhistory"
+	"github.com/parallelworks/piko/internal/statedirs"
 	"golang.org/x/term"
 )
 
@@ -43,7 +44,7 @@ func usedPwCodeBefore(created string) bool {
 	if inputhistory.HasEntries() {
 		return true
 	}
-	dir, err := sessionDirPath()
+	dir, err := statedirs.Sessions()
 	if err != nil {
 		return false
 	}

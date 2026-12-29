@@ -38,6 +38,7 @@ import (
 	"github.com/parallelworks/piko/internal/mcpclient"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/sleep"
+	"github.com/parallelworks/piko/internal/statedirs"
 	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/internal/turnstop"
 	"github.com/parallelworks/piko/problems"
@@ -588,7 +589,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 	}
 	// The plan directory sits outside the workspace, so without this every plan
 	// write would raise an out-of-workspace confirmation the user never asked for.
-	if dir, err := PlanDir(); err == nil {
+	if dir, err := statedirs.Plans(); err == nil {
 		// The directory may not exist yet; a write's target resolves through its deepest existing ancestor, so this must too.
 		canon := fspath.CanonicalizeAncestor(dir)
 		a.approvedReadDirs.add(canon, true)

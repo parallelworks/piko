@@ -36,6 +36,7 @@ import (
 	"github.com/parallelworks/piko/internal/hostkey"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/process"
+	"github.com/parallelworks/piko/internal/statedirs"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 )
@@ -164,22 +165,6 @@ func dialDaemon(ctx context.Context) (net.Conn, error) {
 // start one" into a timeout.
 const strayDaemonWait = time.Second
 
-// stateDirSockets lists the piko sockets in the state dir, whoever bound them.
-func stateDirSockets() []string {
-	dir, err := appdirs.StatePath()
-	if err != nil {
-		return nil
-	}
-	entries, _ := os.ReadDir(dir)
-	var out []string
-	for _, entry := range entries {
-		if name := entry.Name(); strings.HasPrefix(name, "code-") && strings.HasSuffix(name, ".sock") {
-			out = append(out, filepath.Join(dir, name))
-		}
-	}
-	return out
-}
-
 // strayDaemonSocket finds this machine's daemon on a socket not among named.
 // Linux names the socket after the hostname, so a machine renamed under its
 // daemon looks for it in the wrong place, as does a process on a Mac that
@@ -192,7 +177,7 @@ func strayDaemonSocket(ctx context.Context, named []string) (string, bool) {
 	defer cancel()
 	// A daemon handing over answers on a peer socket; its successor is the
 	// one serving the machine.
-	sockets := slices.DeleteFunc(stateDirSockets(), func(socket string) bool {
+	sockets := slices.DeleteFunc(statedirs.Sockets(), func(socket string) bool {
 		return slices.Contains(named, socket) || strings.Contains(filepath.Base(socket), ".peer-")
 	})
 	host, found := currentHostname(), ""

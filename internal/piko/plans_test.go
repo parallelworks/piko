@@ -8,6 +8,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/statedirs"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
@@ -79,9 +80,9 @@ func TestPlanDirIsPreApprovedForWrites(t *testing.T) {
 	setTestHome(t)
 	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModePlan})
 
-	dir, err := PlanDir()
+	dir, err := statedirs.Plans()
 	if err != nil {
-		t.Fatalf("PlanDir: %v", err)
+		t.Fatalf("statedirs.Plans: %v", err)
 	}
 	if !a.approvedWriteDirs.contains(fspath.CanonicalizeAncestor(filepath.Join(dir, "plan.md"))) {
 		t.Error("plan directory is not pre-approved for writes")
@@ -187,9 +188,9 @@ func TestSavedPlanAssignsNothing(t *testing.T) {
 	if a.planPath != "" {
 		t.Errorf("SavedPlan assigned a plan path: %q", a.planPath)
 	}
-	dir, err := PlanDir()
+	dir, err := statedirs.Plans()
 	if err != nil {
-		t.Fatalf("PlanDir: %v", err)
+		t.Fatalf("statedirs.Plans: %v", err)
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Errorf("SavedPlan created the plan directory: %v", err)
@@ -400,9 +401,9 @@ func TestResumeAdoptsTheSessionsPlanFile(t *testing.T) {
 		t.Fatalf("WritePlanFile: %v", err)
 	}
 
-	dir, err := PlanDir()
+	dir, err := statedirs.Plans()
 	if err != nil {
-		t.Fatalf("PlanDir: %v", err)
+		t.Fatalf("statedirs.Plans: %v", err)
 	}
 	entries, _ := os.ReadDir(dir)
 	if len(entries) != 1 {

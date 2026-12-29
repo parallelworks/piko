@@ -25,6 +25,7 @@ import (
 	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/jsonkeep"
 	"github.com/parallelworks/piko/internal/skilldef"
+	"github.com/parallelworks/piko/internal/statedirs"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
@@ -381,7 +382,7 @@ type SessionSummary struct {
 
 // SessionDir returns the sessions directory, creating it for a writer.
 func SessionDir() (string, error) {
-	dir, err := sessionDirPath()
+	dir, err := statedirs.Sessions()
 	if err != nil {
 		return "", fmt.Errorf("get state dir: %w", err)
 	}
@@ -391,16 +392,9 @@ func SessionDir() (string, error) {
 	return dir, nil
 }
 
-const sessionDirName = "code-sessions"
-
-// sessionDirPath resolves the sessions directory without creating it, for readers and removals.
-func sessionDirPath() (string, error) {
-	return appdirs.StatePath(sessionDirName)
-}
-
 // sessionFilePath resolves a transcript without creating its directory, which appendJSONL makes on the first write.
 func sessionFilePath(sessionId string) (string, error) {
-	dir, err := sessionDirPath()
+	dir, err := statedirs.Sessions()
 	if err != nil {
 		return "", err
 	}
@@ -421,7 +415,7 @@ func ListSubagentSessionIds(parentId string) []string {
 	if parentId == "" {
 		return nil
 	}
-	dir, err := sessionDirPath()
+	dir, err := statedirs.Sessions()
 	if err != nil {
 		return nil
 	}
@@ -1707,7 +1701,7 @@ func ListSessionsAndLeases() ([]SessionSummary, map[string]*SessionLease, error)
 }
 
 func readSessionDir() (string, []os.DirEntry, error) {
-	dir, err := sessionDirPath()
+	dir, err := statedirs.Sessions()
 	if err != nil {
 		return "", nil, err
 	}

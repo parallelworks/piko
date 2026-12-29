@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/statedirs"
 	"github.com/parallelworks/piko/internal/tui"
 	"github.com/parallelworks/piko/serverapi"
 )
@@ -363,7 +364,7 @@ func TestOneShotPlanModeDeniesTerminallyAndKeepsThePlan(t *testing.T) {
 		t.Fatal("the model never called ExitPlanMode, so the run proves nothing")
 	}
 
-	dir, err := PlanDir()
+	dir, err := statedirs.Plans()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -22,6 +22,7 @@ import (
 	"github.com/parallelworks/piko/internal/gitrepo"
 	"github.com/parallelworks/piko/internal/gocache"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/statedirs"
 	"github.com/parallelworks/piko/ossandbox"
 	"github.com/parallelworks/piko/owngit"
 	"github.com/parallelworks/piko/settings"
@@ -170,7 +171,7 @@ func shellSandboxPolicy(ctx context.Context, workspace string, writable []string
 		add(&p.StateReadable, filepath.Join(p.StateDir, name))
 	}
 	// piko's own worktrees, a session's and an isolated subagent's, are in its state directory; the rest of it stays locked whatever the workspace.
-	if dir := pwWorktreesDir(ws); dir != "" {
+	if dir := statedirs.WorktreesHolding(ws); dir != "" {
 		add(&p.Unlocked, ws)
 		// git reads the checkout from its root, above a workspace in one of its folders.
 		if root := filepath.Dir(gitguard.DotGitAbove(ws)); root != ws && fspath.UnderRoot(root, dir) {
@@ -210,24 +211,6 @@ func shellSandboxPolicy(ctx context.Context, workspace string, writable []string
 		}
 	}
 	return p, nil
-}
-
-// pwWorktreesDir is the folder of piko's own worktrees in its state directory holding ws, resolved, or "".
-func pwWorktreesDir(ws string) string {
-	sessions, err := sessionWorktreesDir()
-	if err != nil {
-		return ""
-	}
-	subagents, err := appdirs.StatePath(subagentWorktreesDir)
-	if err != nil {
-		return ""
-	}
-	for _, dir := range []string{fspath.CanonicalizeAncestor(sessions), fspath.CanonicalizeAncestor(subagents)} {
-		if fspath.UnderRoot(ws, dir) {
-			return dir
-		}
-	}
-	return ""
 }
 
 // symlinksAlong are path and the folders above it that are symlinks, each where the kernel finds it, in its folder's resolved path, as the sandbox matches paths.

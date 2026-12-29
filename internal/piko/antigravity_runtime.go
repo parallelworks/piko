@@ -19,6 +19,7 @@ import (
 	"github.com/parallelworks/piko/internal/antigravity"
 	"github.com/parallelworks/piko/internal/atomicfile"
 	"github.com/parallelworks/piko/internal/bridgetool"
+	"github.com/parallelworks/piko/internal/statedirs"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
@@ -74,15 +75,13 @@ type antigravityConversation struct {
 
 const antigravityCheckpointLimit = 20
 
-const antigravityStateDir = "antigravity"
-
 // antigravityHome is a session's folder for agy, temporary for a session with no ID. A subagent's ID is a path under its root session's, so its folder is inside the root's, which goes with the root's.
 func antigravityHome(sessionID string) (home antigravity.Home, temporary bool, err error) {
 	if !filepath.IsLocal(sessionID) {
-		dir, err := appdirs.MkdirStateTemp(antigravityStateDir, "session-")
+		dir, err := appdirs.MkdirStateTemp(statedirs.AntigravityName, "session-")
 		return antigravity.Home(dir), true, err
 	}
-	dir, err := appdirs.StatePath(antigravityStateDir, "sessions", sessionID)
+	dir, err := appdirs.StatePath(statedirs.AntigravityName, "sessions", sessionID)
 	if err != nil {
 		return "", false, err
 	}
@@ -91,7 +90,7 @@ func antigravityHome(sessionID string) (home antigravity.Home, temporary bool, e
 
 // sweepAntigravityLogins removes the logins a daemon that died left in its sessions' folders.
 func sweepAntigravityLogins(ctx context.Context) {
-	root, err := appdirs.StatePath(antigravityStateDir)
+	root, err := appdirs.StatePath(statedirs.AntigravityName)
 	if err != nil {
 		return
 	}
@@ -108,7 +107,7 @@ func removeAntigravityHome(sessionID string) error {
 	if !filepath.IsLocal(sessionID) {
 		return nil
 	}
-	dir, err := appdirs.StatePath(antigravityStateDir, "sessions", sessionID)
+	dir, err := appdirs.StatePath(statedirs.AntigravityName, "sessions", sessionID)
 	if err != nil {
 		return err
 	}
@@ -120,7 +119,7 @@ func copyRefusedImages(from, to string) {
 	if !filepath.IsLocal(from) || !filepath.IsLocal(to) {
 		return
 	}
-	dir, err := appdirs.StatePath(antigravityStateDir, "sessions", from)
+	dir, err := appdirs.StatePath(statedirs.AntigravityName, "sessions", from)
 	if err != nil {
 		return
 	}

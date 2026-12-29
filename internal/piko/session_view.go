@@ -15,6 +15,7 @@ import (
 
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/atomicfile"
+	"github.com/parallelworks/piko/internal/statedirs"
 )
 
 // SessionView is how the agents list shows a session. It lives in its own
@@ -41,7 +42,7 @@ func (v SessionView) empty() bool {
 const sessionViewSuffix = ".view"
 
 func sessionViewPath(id string) (string, error) {
-	dir, err := sessionDirPath()
+	dir, err := statedirs.Sessions()
 	if err != nil {
 		return "", err
 	}

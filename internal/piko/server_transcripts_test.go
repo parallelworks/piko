@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/chatcontent"
+	"github.com/parallelworks/piko/internal/statedirs"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/stretchr/testify/require"
@@ -83,7 +84,7 @@ func TestASavedTranscriptShowsWhatOtherFilesHoldNow(t *testing.T) {
 	workspace := t.TempDir()
 	source := filepath.Join(workspace, "a.go")
 	require.NoError(t, os.WriteFile(source, []byte("package a\n\nconst x = 2\n"), 0o600))
-	plans, err := PlanDir()
+	plans, err := statedirs.Plans()
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(plans, 0o700))
 	plan := filepath.Join(plans, "plan.md")

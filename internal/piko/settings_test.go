@@ -15,6 +15,7 @@ import (
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/skilldef"
+	"github.com/parallelworks/piko/internal/statedirs"
 	"github.com/parallelworks/piko/internal/tui"
 	"github.com/parallelworks/piko/settings"
 	"github.com/rs/zerolog"
@@ -171,7 +172,7 @@ func TestReadingStateCreatesNoDirectory(t *testing.T) {
 	hooks.TrustedFingerprint(ws)
 	LoadInputHistory(ws)
 	planBody(filepath.Join(ws, "plan.md"))
-	if _, err := PlanDir(); err != nil {
+	if _, err := statedirs.Plans(); err != nil {
 		t.Fatal(err)
 	}
 	NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModePlan})

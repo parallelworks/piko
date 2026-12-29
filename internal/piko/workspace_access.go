@@ -22,6 +22,7 @@ import (
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/shellscan"
+	"github.com/parallelworks/piko/internal/statedirs"
 	"github.com/parallelworks/piko/internal/turnstop"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -577,7 +578,7 @@ func userSettingsPaths() []string {
 
 // userStatePaths are the daemon's sockets, whose API changes the user's settings, the hooks the user trusted, the git config that keeps nested repositories' programs switched off, the session store, whose transcripts and records the reviewer trusts, and Antigravity's folders, whose agent, rules, hooks and conversations agy runs outside the sandbox and reads as the session's own.
 func userStatePaths() []string {
-	out := stateDirSockets()
+	out := statedirs.Sockets()
 	// Only the active product has worktrees or tool output this turn needs.
 	if dir, err := appdirs.OtherStatePath(); err == nil {
 		out = append(out, dir)
@@ -588,10 +589,10 @@ func userStatePaths() []string {
 	if p, err := appdirs.StatePath(gitguard.SwitchOffDir); err == nil {
 		out = append(out, p)
 	}
-	if p, err := sessionDirPath(); err == nil {
+	if p, err := statedirs.Sessions(); err == nil {
 		out = append(out, p)
 	}
-	if p, err := appdirs.StatePath(antigravityStateDir); err == nil {
+	if p, err := appdirs.StatePath(statedirs.AntigravityName); err == nil {
 		out = append(out, p)
 	}
 	return out
@@ -605,7 +606,7 @@ func userSettingsHolders(workspace string) []string {
 	}
 	workspace = fspath.Canonicalize(workspace)
 	// piko's own worktrees are in its state directory, so the exception would open it to every session started in one.
-	if pwWorktreesDir(workspace) != "" {
+	if statedirs.WorktreesHolding(workspace) != "" {
 		workspace = ""
 	}
 	var out []string

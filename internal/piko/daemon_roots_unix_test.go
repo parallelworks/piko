@@ -12,6 +12,7 @@ import (
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/host"
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/statedirs"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 	"github.com/stretchr/testify/require"
@@ -84,7 +85,7 @@ func TestDaemonProductRoots(t *testing.T) {
 	require.Equal(t, filepath.Join(state, app, "code-test.sock"), socket)
 	require.NoError(t, appdirs.EnsureParent(socket))
 	require.NoError(t, os.WriteFile(socket, nil, 0o600))
-	require.Equal(t, []string{socket}, stateDirSockets())
+	require.Equal(t, []string{socket}, statedirs.Sockets())
 
 	ws := t.TempDir()
 	policy, err := shellSandboxPolicy(t.Context(), ws, nil, false)

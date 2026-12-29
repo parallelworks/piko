@@ -6,11 +6,12 @@ import (
 	"testing"
 
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/statedirs"
 )
 
 func TestWritableShellRootsExcludeFileToolGrants(t *testing.T) {
 	setTestHome(t)
-	plans, err := PlanDir()
+	plans, err := statedirs.Plans()
 	if err != nil {
 		t.Fatal(err)
 	}

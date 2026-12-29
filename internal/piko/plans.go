@@ -13,6 +13,7 @@ import (
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/slug"
+	"github.com/parallelworks/piko/internal/statedirs"
 	"github.com/parallelworks/piko/serverapi"
 )
 
@@ -24,15 +25,6 @@ const (
 	// which is as much as identifies a plan in a directory listing.
 	planSlugWords = 5
 )
-
-// PlanDir returns the directory holding saved plans, without creating it: every
-// agent asks for the path to pre-approve it, and only a saved plan needs the
-// directory to exist. The final segment must stay "plans":
-// permissions.IsPlanFile recognizes a plan file by that path segment, which is
-// what lets plan mode write here without an allow rule.
-func PlanDir() (string, error) {
-	return appdirs.StatePath("plans")
-}
 
 // PlanFilePath returns this session's plan file, assigning one on first call.
 // It is a bare pet name until namePlanFile has a request to name it after: the
@@ -120,7 +112,7 @@ func (a *Agent) namePlanFile(ctx context.Context, request string) {
 // assignPlanPath sets the plan file, carrying an already-written plan over from
 // a previous name. Callers hold planMu.
 func (a *Agent) assignPlanPath(request string) {
-	dir, err := PlanDir()
+	dir, err := statedirs.Plans()
 	if err != nil {
 		return
 	}
@@ -248,7 +240,7 @@ func planBodyForRecord(invocation, path string) string {
 // the file is on this host: a viewer resolving the same path against its own
 // filesystem finds nothing, or another plan.
 func planBody(path string) string {
-	dir, err := PlanDir()
+	dir, err := statedirs.Plans()
 	if err != nil {
 		return ""
 	}

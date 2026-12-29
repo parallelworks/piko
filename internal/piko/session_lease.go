@@ -14,6 +14,7 @@ import (
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/atomicfile"
 	"github.com/parallelworks/piko/internal/process"
+	"github.com/parallelworks/piko/internal/statedirs"
 	"github.com/parallelworks/piko/problems"
 )
 
@@ -118,7 +119,7 @@ func (l *SessionLease) heldBy(h *HeldSessionLease) bool {
 }
 
 func leaseFilePath(sessionId string) (string, error) {
-	dir, err := sessionDirPath()
+	dir, err := statedirs.Sessions()
 	if err != nil {
 		return "", err
 	}

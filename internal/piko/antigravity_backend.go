@@ -17,6 +17,7 @@ import (
 	"github.com/parallelworks/piko/internal/backend"
 	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/logincli"
+	"github.com/parallelworks/piko/internal/statedirs"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -56,7 +57,7 @@ func antigravityConfig(account string) (antigravity.Config, error) {
 
 // antigravityScratch is the folder for agy's tool-less runs, such as listing models and naming a session, each in a folder of its own.
 func antigravityScratch() (string, error) {
-	dir, err := appdirs.StatePath(antigravityStateDir, "scratch")
+	dir, err := appdirs.StatePath(statedirs.AntigravityName, "scratch")
 	if err != nil {
 		return "", err
 	}

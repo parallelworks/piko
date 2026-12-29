@@ -18,6 +18,7 @@ import (
 
 	"github.com/parallelworks/foundation/fsutil"
 	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/statedirs"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
@@ -125,7 +126,7 @@ func (s *checkpointStore) dirPath() (string, error) {
 	if s.sessionID == "" {
 		return "", errors.New("this session has no checkpoints")
 	}
-	dir, err := sessionDirPath()
+	dir, err := statedirs.Sessions()
 	if err != nil {
 		return "", err
 	}
