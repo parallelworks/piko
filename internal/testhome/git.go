@@ -45,6 +45,14 @@ func CommitEmpty(t *testing.T, dir, message string) string {
 	return Git(t, dir, "rev-parse", "HEAD")
 }
 
+// CommitSigned commits what the index holds, on top of HEAD, with a signature no program made, which git runs gpg.program to check.
+func CommitSigned(t *testing.T, dir string) {
+	t.Helper()
+	commit := filepath.Join(t.TempDir(), "commit")
+	WriteFile(t, commit, "tree "+Git(t, dir, "write-tree")+"\nparent "+Git(t, dir, "rev-parse", "HEAD")+"\nauthor t <t@t> 0 +0000\ncommitter t <t@t> 0 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----\n\nsigned\n")
+	Git(t, dir, "update-ref", "HEAD", Git(t, dir, "hash-object", "-t", "commit", "-w", commit))
+}
+
 // RepoAt makes a repository with no commits at dir, making dir too, with config set from pairs of key and value.
 func RepoAt(t *testing.T, dir string, pairs ...string) {
 	t.Helper()

@@ -29,10 +29,7 @@ func plantedRepo(t *testing.T) (repo, marks string) {
 	testhome.WriteFile(t, filepath.Join(repo, "f"), "a\n")
 	testhome.Git(t, repo, "add", "f")
 	testhome.Git(t, repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "a")
-	commit := filepath.Join(t.TempDir(), "commit")
-	testhome.WriteFile(t, commit, fmt.Sprintf("tree %s\nparent %s\nauthor t <t@t> 0 +0000\ncommitter t <t@t> 0 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----\n\nsigned\n",
-		testhome.Git(t, repo, "rev-parse", "HEAD^{tree}"), testhome.Git(t, repo, "rev-parse", "HEAD")))
-	testhome.Git(t, repo, "update-ref", "HEAD", testhome.Git(t, repo, "hash-object", "-t", "commit", "-w", commit))
+	testhome.CommitSigned(t, repo)
 	gpg := filepath.Join(marks, "gpg.sh")
 	testhome.WriteFile(t, gpg, "#!/bin/sh\ntouch "+filepath.Join(marks, "gpg")+"\nexit 1\n")
 	if err := os.Chmod(gpg, 0o755); err != nil {
@@ -122,6 +119,65 @@ func TestOwnGitKeepsHooksWhenAddingAWorktree(t *testing.T) {
 	}
 	if got := ran(marks); len(got) > 0 {
 		t.Errorf("adding a worktree ran %v", got)
+	}
+}
+
+// The git behind a worktree runs no fsmonitor the repository names: the fetch and the checkout that make one, and the check for work before one goes, which runs no hook either.
+func TestOwnGitRunsNoProgramAroundAWorktree(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs sh")
+	}
+	_, repo := cloneTestRepo(t)
+	testhome.WriteFile(t, filepath.Join(repo, "f"), "a\n")
+	testhome.Git(t, repo, "add", "f")
+	testhome.Git(t, repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "f")
+	testhome.Git(t, repo, "push", "-q", "origin", "HEAD:refs/heads/files")
+	testhome.Git(t, repo, "remote", "set-head", "origin", "files")
+	marks := t.TempDir()
+	testhome.Git(t, repo, "config", "core.fsmonitor", "touch "+filepath.Join(marks, "fsmonitor")+"; false")
+	a := NewAgent(AgentConfig{Workspace: repo, SessionId: "wt-session", Mode: permissions.ModeAcceptEdits})
+	requireNone := func(did string) {
+		t.Helper()
+		if got := ran(marks); len(got) > 0 {
+			t.Fatalf("%s ran %v", did, got)
+		}
+	}
+
+	if out := callTool(t, a, "EnterWorktree", map[string]any{"name": "feature"}); !strings.Contains(out, "Created worktree") {
+		t.Fatalf("EnterWorktree = %q", out)
+	}
+	requireNone("EnterWorktree")
+	if out := callTool(t, a, "ExitWorktree", map[string]any{"action": "remove"}); !strings.Contains(out, "Removed the worktree") {
+		t.Fatalf("ExitWorktree = %q", out)
+	}
+	requireNone("ExitWorktree")
+
+	wt, err := a.addIsolationWorktree(t.Context(), "task-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireNone("making an isolated subagent's worktree")
+	hook := filepath.Join(repo, ".git", "hooks", "post-index-change")
+	testhome.WriteFile(t, hook, "#!/bin/sh\ntouch "+filepath.Join(marks, "hook")+"\n")
+	if err := os.Chmod(hook, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// git status runs the hook as it writes the index, which it does once a file's times change.
+	retime := func(dir string) {
+		if err := os.Chtimes(filepath.Join(dir, "f"), time.Unix(1e9, 0), time.Unix(1e9, 0)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	retime(wt.dir)
+	if !removeSubagentWorktreeIfClean(t.Context(), repo, wt, nil) {
+		t.Error("a clean subagent worktree was kept")
+	}
+	requireNone("removing an isolated subagent's worktree")
+
+	retime(repo)
+	testhome.Git(t, repo, "status")
+	if got := ran(marks); !slices.Equal(got, []string{"fsmonitor", "hook"}) {
+		t.Errorf("without the options, git status ran %v, so the test shows nothing", got)
 	}
 }
 

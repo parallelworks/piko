@@ -19,6 +19,7 @@ import (
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/internal/turnstop"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -161,6 +162,81 @@ func TestAPromptTheTurnsStopTookDownIsNoDecline(t *testing.T) {
 	}
 	if want := turnstop.Interrupted(string(errDaemonStopped)); result.Text != want {
 		t.Errorf("result = %q, want %q", result.Text, want)
+	}
+}
+
+// A call that reaches its prompt once the daemon stopped the turn is cut short too: nobody is left to ask, let alone to decline.
+func TestACallThatAsksAfterTheTurnsStopIsNoDecline(t *testing.T) {
+	setTestHome(t)
+	turn, stop := context.WithCancelCause(t.Context())
+	stop(errDaemonStopped)
+	registry := NewToolRegistry(ToolRegistryConfig{
+		Workspace:        t.TempDir(),
+		Engine:           permissions.NewEngine(permissions.ModeAcceptEdits, nil),
+		ConfirmDangerous: turnConfirmFunc(turn, make(chan any), ignoreAnswer),
+		ExtraTools:       []ToolImpl{recordingMCPTool{}},
+	})
+	// The prompt gives up for the turn's end or the call's, whichever select picks, and names the stop only for the turn's.
+	for range 20 {
+		result, err := registry.Execute(turn, parallelworks.ToolCall{Function: parallelworks.FunctionCall{Name: "mcp__srv__write", Arguments: `{}`}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := turnstop.Interrupted(string(errDaemonStopped)); result.Text != want {
+			t.Fatalf("result = %q, want %q", result.Text, want)
+		}
+	}
+}
+
+// A bare no stops the turn, which takes down the prompt of the call alongside: the hooks hear of the one denial somebody made.
+func TestAPromptWithdrawnByAnothersDeclineIsNoDenial(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("hook tests need a shell")
+	}
+	var calls []string
+	for i, id := range []string{"declined", "withdrawn"} {
+		args, err := json.Marshal(fmt.Sprintf(`{"path":%q}`, filepath.Join(t.TempDir(), "notes.txt")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		calls = append(calls, fmt.Sprintf(`{"index":%d,"id":%q,"function":{"name":"ReadFile","arguments":%s}}`, i, id, args))
+	}
+	var asked atomic.Bool
+	srv := httptest.NewServer(sseHandler(func(body string) (int, string) {
+		if !strings.Contains(body, "read both notes") || asked.Swap(true) {
+			return http.StatusOK, sseText("ok")
+		}
+		return http.StatusOK, `data: {"choices":[{"delta":{"tool_calls":[` + strings.Join(calls, ",") + `]}}]}` + "\n\ndata: [DONE]\n\n"
+	}))
+	t.Cleanup(srv.Close)
+	rig := newClientTestRigWithModel(t, srv.URL)
+	ls := rig.server.get(rig.newSession(t))
+	suppressAutoName(ls.agent)
+	denials := filepath.Join(t.TempDir(), "denials")
+	attachTestHooks(t, ls, rig.ws, map[string][]json.RawMessage{"PermissionDenied": {commandHook(t, "cat >> "+denials+"; echo >> "+denials)}})
+
+	if _, err := ls.submit(turnPrompt{text: "read both notes", turnId: newTurnId()}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Within(t, 10*time.Second, "both calls to ask", func() bool { return len(ls.pendingApprovals()) == 2 })
+	for _, pending := range ls.pendingApprovals() {
+		if pending.CallId == "declined" {
+			if _, err := ls.answerApproval(pending.Id, serverapi.ApprovalAnswer{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	awaitTurnsSettled(t, ls)
+	if left := ls.pendingApprovals(); len(left) != 0 {
+		t.Errorf("still asking %+v once the turn stopped", left)
+	}
+	ls.agent.Hooks().Shutdown(10 * time.Second)
+	heard, err := os.ReadFile(denials)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Split(strings.TrimSpace(string(heard)), "\n"); len(got) != 1 || !strings.Contains(got[0], `"declined"`) {
+		t.Errorf("PermissionDenied hooks heard %q, want the declined call alone", got)
 	}
 }
 

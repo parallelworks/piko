@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/gif"
@@ -520,6 +521,73 @@ func TestAntigravityStoppedCallRefusesTheCallsAfterIt(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(rig.ws, "after.txt")); err == nil {
 		t.Fatal("a call agy made after the user stopped the turn ran")
+	}
+}
+
+// A prompt the turn stops waiting for, at a decline alongside it or as agy dies, is withdrawn: the conversation doesn't say the user declined it.
+func TestAntigravityWithdrawsThePromptsItsTurnLeaves(t *testing.T) {
+	for name, tc := range map[string]struct {
+		leave func(t *testing.T, ls *liveSession, turn *antigravityTurn, last json.RawMessage)
+		// want is what the conversation holds for each call the reply makes.
+		want []string
+	}{
+		"at a decline alongside": {
+			leave: func(t *testing.T, ls *liveSession, turn *antigravityTurn, last json.RawMessage) {
+				// agy makes the read-only calls of a reply side by side, and the fake one after another.
+				alongside := make(chan struct{})
+				first := ls.pendingApprovals()[0].Id
+				go func() {
+					defer close(alongside)
+					turn.execute("ReadFile", last)
+				}()
+				testwait.Within(t, 10*time.Second, "the second call to ask", func() bool { return len(ls.pendingApprovals()) == 2 })
+				if _, err := ls.answerApproval(first, serverapi.ApprovalAnswer{}); err != nil {
+					t.Fatal(err)
+				}
+				testwait.Within(t, 10*time.Second, "the second call to end", func() bool {
+					select {
+					case <-alongside:
+						return true
+					default:
+						return false
+					}
+				})
+			},
+			want: []string{serverapi.RejectedToolUse(""), serverapi.UserInterruptedTool("ReadFile")},
+		},
+		"as agy dies": {
+			leave: func(_ *testing.T, _ *liveSession, turn *antigravityTurn, _ json.RawMessage) { turn.process.Shutdown() },
+			want:  []string{serverapi.UserInterruptedTool("ReadFile")},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var reads []fakeagy.Step
+			for range tc.want {
+				reads = append(reads, fakeagy.Step{Call: "ReadFile", Args: json.RawMessage(fmt.Sprintf(`{"path":%q}`, filepath.Join(t.TempDir(), "notes.txt")))})
+			}
+			installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "read both", Steps: []fakeagy.Step{{Batch: reads}}}}})
+			ls := newAntigravitySession(t, newClientTestRig(t), "accept-edits")
+			if _, err := ls.submit(turnPrompt{text: "read both", turnId: newTurnId()}); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Within(t, 20*time.Second, "the first call to ask", func() bool { return len(ls.pendingApprovals()) == 1 })
+
+			tc.leave(t, ls, ls.agent.antigravity.turn.Load(), reads[len(reads)-1].Args)
+			awaitTurnsSettled(t, ls)
+
+			var results []string
+			for _, m := range ls.agent.snapshotMessages() {
+				if m.Role == "tool" {
+					results = append(results, chatcontent.Text(m.Content))
+				}
+			}
+			if !slices.Equal(results, tc.want) {
+				t.Errorf("the calls' results = %q, want %q", results, tc.want)
+			}
+			if left := ls.pendingApprovals(); len(left) != 0 {
+				t.Errorf("still asking %+v once the turn ended", left)
+			}
+		})
 	}
 }
 

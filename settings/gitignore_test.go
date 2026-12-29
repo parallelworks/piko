@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -122,5 +123,28 @@ func TestAnMCPServerWrittenLocallyIsIgnored(t *testing.T) {
 	}
 	if !localSettingsIgnored(t, workspace) {
 		t.Error("git does not ignore the local settings file an MCP server was written to")
+	}
+}
+
+// The git that asks whether a repository ignores the file runs no fsmonitor the repository names.
+func TestIgnoreLocalSettingsRunsNoFsmonitor(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs sh")
+	}
+	home := isolatedGitHome(t)
+	workspace := gitRepo(t)
+	marked := filepath.Join(home, "marked")
+	git(t, workspace, "config", "core.fsmonitor", "touch "+marked+"; false")
+
+	ignoreLocalSettings(t.Context(), workspace)
+	if _, err := os.Stat(marked); err == nil {
+		t.Error("piko's git ran the repository's fsmonitor")
+	}
+
+	if !localSettingsIgnored(t, workspace) {
+		t.Error("git still does not ignore the local settings file")
+	}
+	if _, err := os.Stat(marked); err != nil {
+		t.Errorf("without the options, git check-ignore ran nothing, so the test shows nothing: %v", err)
 	}
 }

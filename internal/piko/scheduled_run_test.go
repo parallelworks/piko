@@ -110,6 +110,16 @@ func TestDroppedScheduledPromptStaysTheSchedules(t *testing.T) {
 // No window takes back a scheduled prompt stopped before the model read it, so the session keeps
 // it with its stop, as every window drew them, live and once reloaded, and the conversation leaves it out.
 func TestStoppedScheduledPromptStaysWithItsStop(t *testing.T) {
+	t.Run("by a person", func(t *testing.T) {
+		requireStoppedScheduleKept(t, func(ls *liveSession) { ls.interrupt() }, serverapi.InterruptedMarker)
+	})
+	t.Run("by the daemon", func(t *testing.T) {
+		requireStoppedScheduleKept(t, func(ls *liveSession) { ls.server.shutdownAll(reasonOther) }, "[Request interrupted because the piko daemon stopped.]")
+	})
+}
+
+func requireStoppedScheduleKept(t *testing.T, stopTurn func(ls *liveSession), marker string) {
+	t.Helper()
 	arrived, done := make(chan struct{}, 1), make(chan struct{})
 	var completions atomic.Int32
 	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -141,7 +151,7 @@ func TestStoppedScheduledPromptStaysWithItsStop(t *testing.T) {
 	awaitTurnsSettled(t, ls)
 	require.True(t, ls.enqueueScheduled("a82adb24", "check the open PRs", false))
 	testwait.For(t, "the scheduled turn to reach the model", func() bool { return len(arrived) > 0 })
-	ls.interrupt()
+	stopTurn(ls)
 	awaitTurnsSettled(t, ls)
 
 	requireKept := func(t *testing.T, history []serverapi.HistoryItem) {
@@ -153,7 +163,7 @@ func TestStoppedScheduledPromptStaysWithItsStop(t *testing.T) {
 		require.Greater(t, len(history), at+1, "the stop was dropped")
 		stop := history[at+1]
 		assert.Equal(t, "assistant", stop.Kind)
-		assert.Equal(t, serverapi.InterruptedMarker, stop.Text)
+		assert.Equal(t, marker, stop.Text)
 		assert.NotEmpty(t, stop.TurnId, "a window that seeds from this must know which turn's stop it already drew")
 	}
 	detail, err := ls.server.sessionDetail(ls.id)
@@ -164,7 +174,7 @@ func TestStoppedScheduledPromptStaysWithItsStop(t *testing.T) {
 	requireKept(t, messagesToHistory(mergeDisplayHistory(messages, session.displayHistory, 0), nil))
 	assert.False(t, slices.ContainsFunc(ls.agent.Messages(), func(m parallelworks.ChatMessage) bool {
 		text := chatcontent.Text(m.Content)
-		return strings.Contains(text, "check the open PRs") || strings.Contains(text, serverapi.InterruptedMarker)
+		return strings.Contains(text, "check the open PRs") || strings.Contains(text, marker)
 	}), "the model never read the prompt, so its conversation holds neither it nor the stop")
 }
 
