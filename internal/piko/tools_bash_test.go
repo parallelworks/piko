@@ -6,10 +6,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
 )
@@ -65,6 +67,28 @@ func TestBashHookDenialNamesTheHook(t *testing.T) {
 		},
 	}
 	if got, want := runBash(t, tool, "echo hello"), "Error: PermissionRequest hook denied Bash: denied by PermissionRequest hook"; got != want {
+		t.Errorf("result = %q, want %q", got, want)
+	}
+}
+
+// One hook allows the command and another stops the turn: the refusal gives the stop's reason, not the allow's.
+func TestBashHookStopGivesItsOwnReason(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("hook tests need a shell")
+	}
+	group := json.RawMessage(`{"hooks":[
+		{"command":"echo '{\"hookSpecificOutput\":{\"permissionDecision\":\"allow\",\"permissionDecisionReason\":\"looks safe\"}}'"},
+		{"command":"echo '{\"continue\":false,\"stopReason\":\"budget spent\"}'"}]}`)
+	cfg, warns := hooks.ParseConfig([]hooks.Layer{{Source: "test", UserLevel: true, Hooks: map[string][]json.RawMessage{"PermissionRequest": {group}}}})
+	if len(warns) > 0 {
+		t.Fatalf("hook config warnings: %v", warns)
+	}
+	tool := &BashTool{
+		workspace: t.TempDir(),
+		engine:    permissions.NewEngine(permissions.ModeAcceptEdits, nil),
+		hooks:     hooks.NewEngine(t.Context(), cfg, hooks.Deps{Workspace: t.TempDir()}),
+	}
+	if got, want := runBash(t, tool, "echo hello"), "Error: PermissionRequest hook denied Bash: budget spent"; got != want {
 		t.Errorf("result = %q, want %q", got, want)
 	}
 }
