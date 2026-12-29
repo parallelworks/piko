@@ -65,7 +65,7 @@ type Step struct {
 	Args json.RawMessage `json:"args,omitempty"`
 	// Unannounced skips the tool_call update a call normally comes with.
 	Unannounced bool `json:"unannounced,omitempty"`
-	// Batch announces these calls together, as the calls of one reply, then makes them one after another.
+	// Batch announces these calls together, as the calls of one reply, then makes them one after another once piko has all the announcements.
 	Batch []Step `json:"batch,omitempty"`
 	// Refuse, in a batch, reports the announced call failed with this text without making it, as agy answers a call it rejects.
 	Refuse string `json:"refuse,omitempty"`
@@ -597,6 +597,10 @@ func (f *fake) step(ctx context.Context, id string, n int, step Step, update fun
 			if !call.Unannounced {
 				announce(ids[i], call, update)
 			}
+		}
+		// piko answers a request once it has handled every update before it, so it knows each of the calls before it runs the first.
+		if _, err := f.conn.RequestPermission(ctx, acp.RequestPermissionRequest{SessionId: acp.SessionId(id), ToolCall: acp.ToolCallUpdate{ToolCallId: ids[0]}}); err != nil && ctx.Err() == nil {
+			return err
 		}
 		for i, call := range step.Batch {
 			if call.Refuse != "" {
