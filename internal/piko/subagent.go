@@ -63,7 +63,7 @@ func stalledError(d time.Duration) error {
 // A wall-clock deadline would instead kill a child that is still working, which
 // is the common case for a long delegated task. The cancel cause carries
 // DeadlineExceeded so the outcome reads as a stall rather than a user stop.
-// holdStall stops the clock while a person is asked something or a nested turn, which has a watchdog of its own, runs.
+// holdStall stops the clock while a person is asked something or a nested turn, which keeps a clock of its own, is queued or runs.
 func withStallTimeout(parent context.Context, d time.Duration) (context.Context, func(), func()) {
 	ctx, cancel := context.WithCancelCause(parent)
 	var mu sync.Mutex
@@ -1306,6 +1306,9 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 	}
 	defer func() { emitEnd(true, nil) }()
 
+	// The turn waiting on this one goes on after it, even once this one's own watchdog cuts it off. Held before the
+	// queue, where this one can wait behind a turn the user prompted.
+	defer holdStall(childCtx)()
 	prev, release := child.beginTurn()
 	if req.resumeWait != nil {
 		child.betweenTaskTurns.Store(false)
@@ -1324,8 +1327,6 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 		child.engine.SetRemoteTurn(child.spawnedRemotely)
 	}()
 	childCtx, _ = child.withTurnWork(childCtx)
-	// The turn waiting on this one goes on after it, even once this one's own watchdog cuts it off.
-	defer holdStall(childCtx)()
 	touch := func() {}
 	if child.stallTimeout > 0 {
 		var stop func()

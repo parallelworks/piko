@@ -1,6 +1,9 @@
 package piko
 
 import (
+	"context"
+	"fmt"
+	"net/http"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -65,6 +68,30 @@ func TestSubagentWaitsForItsNestedOnePastItsStallBudget(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A follow-up can queue behind a turn the user prompted on the nested subagent, and the subagent asking for it waits for both.
+func TestSubagentWaitsForAQueuedNestedTurnPastItsStallBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const budget = time.Minute
+		root, nested := stallTestAgents(t, budget, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"report\"}}]}\n\ndata: [DONE]\n\n")
+		})
+		waiting, _, stop := withStallTimeout(t.Context(), budget)
+		defer stop()
+		_, endPromptedTurn := nested.beginTurn()
+		time.AfterFunc(3*budget, endPromptedTurn)
+
+		content, err := runChildTurn(root, nested, waiting, SubagentRequest{ID: "task-1", Prompt: "go on"}, followUpFromMainMarker, nil)
+		require.NoError(t, err)
+		require.Equal(t, "report", content)
+
+		synctest.Sleep(budget - time.Second)
+		require.NoError(t, waiting.Err(), "cut off before its budget ran out")
+		synctest.Sleep(2 * time.Second)
+		require.ErrorIs(t, context.Cause(waiting), context.DeadlineExceeded)
+	})
 }
 
 // A stuck subagent is cut off alone: the ones waiting on it read its failure and go on with work of their own.
