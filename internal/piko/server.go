@@ -2453,7 +2453,11 @@ func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelCauseF
 		// Named here, before the agent records the prompt, so the event and the record name it alike.
 		messageId := newMessageId()
 		ctx = withPromptMessageId(ctx, messageId)
-		ev := serverapi.StreamEvent{Type: serverapi.EventUserMessage, TurnId: p.turnId, Content: shown, Pastes: resolvedPasteViews(pastes), Images: ls.agent.echoedImages.previews(p.images), Scheduled: scheduledRun(p.scheduleID), MessageId: messageId}
+		views := resolvedPasteViews(pastes)
+		if err != nil {
+			views = pasteViews(shown, ls.agent.labelRecords(shown, p.pastes))
+		}
+		ev := serverapi.StreamEvent{Type: serverapi.EventUserMessage, TurnId: p.turnId, Content: shown, Pastes: views, Images: ls.agent.echoedImages.previews(p.images), Scheduled: scheduledRun(p.scheduleID), MessageId: messageId}
 		// Announced before the event is numbered: a detail read in between
 		// replays the event as a duplicate rather than missing the prompt.
 		ls.agent.announcePrompt(serverapi.HistoryItem{Kind: "user", Text: shown, TurnId: ev.TurnId, Pastes: ev.Pastes, Images: ev.Images, Scheduled: ev.Scheduled, MessageId: messageId, ReplyId: messageId})
@@ -2515,6 +2519,9 @@ func (ls *liveSession) failUnreadTurn(ctx context.Context, p turnPrompt, pastes 
 	// A session dropped for a lost lease must never write again.
 	if !closed {
 		text, records := expandPastes(p.shown(), pastes)
+		if len(records) == 0 {
+			records = ls.agent.labelRecords(text, p.pastes)
+		}
 		ls.agent.recordDroppedPrompt(ctx, text, "", records, p.images)
 		ls.agent.recordFailure(withTerminalTurn(ctx, p.turnId), err)
 		end = ls.agent.withTurnEnd(end)

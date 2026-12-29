@@ -417,6 +417,25 @@ func waitingPasteViews(pastes []sessionPaste) []serverapi.PasteView {
 	return out
 }
 
+// labelRecords names the pastes text shows only by label, so a window that sends the message again sends them too, or is told which one is gone. It leaves out another session's paste, whose id means nothing in this one.
+func (a *Agent) labelRecords(text string, pastes []sessionPaste) []pasteRecord {
+	session := a.pasteSession()
+	var records []pasteRecord
+	for _, loc := range serverapi.PastePlaceholderRe.FindAllStringIndex(text, -1) {
+		label := text[loc[0]:loc[1]]
+		i := slices.IndexFunc(pastes, func(p sessionPaste) bool { return p.placeholder == label && p.session == session })
+		if i < 0 {
+			continue
+		}
+		r := pasteRecord{Placeholder: label, Id: pastes[i].id, Bytes: int(pastes[i].size), Offset: loc[0], Length: len(label)}
+		if data, err := os.ReadFile(pastes[i].path); err == nil {
+			r.Lines = serverapi.PasteLines(string(data))
+		}
+		records = append(records, r)
+	}
+	return records
+}
+
 func resolvedPasteViews(pastes []resolvedPaste) []serverapi.PasteView {
 	if len(pastes) == 0 {
 		return nil

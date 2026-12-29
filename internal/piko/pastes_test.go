@@ -743,6 +743,48 @@ func TestPasteDeletedWhileQueuedFailsItsTurn(t *testing.T) {
 	assert.False(t, rig.sawInRequest(saved.Placeholder), "the placeholder reached the model")
 }
 
+// A window that sends the kept message again names the pastes its labels stand for, so the gone one is refused instead of its label reaching the model.
+func TestMessageKeptAfterItsPasteWasDeletedStillNamesItsPastes(t *testing.T) {
+	rig := newPasteRig(t)
+	id := rig.newSession(t)
+	ls := rig.server.get(id)
+	runner := rig.runner(t, id)
+	gone, err := runner.SaveTextAttachment(numberedPaste(40))
+	require.NoError(t, err)
+	kept, err := runner.SaveTextAttachment(numberedPaste(50))
+	require.NoError(t, err)
+	text := kept.Placeholder + " against " + gone.Placeholder
+	pastes, err := ls.agent.sessionPastes(append(refsTo(gone), refsTo(kept)...), text, false)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(gone.Path))
+	_, err = ls.submit(turnPrompt{text: text, turnId: newTurnId(), pastes: pastes})
+	require.NoError(t, err)
+	awaitTurnsSettled(t, ls)
+
+	want := []tui.PasteView{
+		{Placeholder: kept.Placeholder, Id: kept.Id, Lines: kept.Lines, Bytes: kept.Bytes},
+		{Placeholder: gone.Placeholder, Id: gone.Id, Bytes: gone.Bytes},
+	}
+	echo, ok := emittedEvent(ls, serverapi.EventUserMessage)
+	require.True(t, ok)
+	require.Equal(t, want, echo.Pastes)
+	refusal := gone.Placeholder + " is no longer saved; paste it again"
+	ls = requireSurvivesRestart(t, rig.clientTestRig, ls, []string{"user: " + text, "error: " + refusal})
+	detail, err := ls.server.sessionDetail(id)
+	require.NoError(t, err)
+	users := userItems(detail.History)
+	require.Len(t, users, 1)
+	require.Equal(t, text, users[0].Text)
+	require.Equal(t, want, users[0].Pastes)
+
+	var refs []serverapi.PasteRef
+	for _, paste := range users[0].Pastes {
+		refs = append(refs, serverapi.PasteRef{Placeholder: paste.Placeholder, Id: paste.Id, Session: id})
+	}
+	_, err = ls.server.sendMessage(t.Context(), id, serverapi.MessageRequest{Text: text, Pastes: refs}, false)
+	require.EqualError(t, err, refusal)
+}
+
 // A draft shared from another window carries its pastes, so sending it from this window sends them.
 func TestDraftFromAnotherWindowSendsItsPastes(t *testing.T) {
 	rig := newPasteRig(t)
