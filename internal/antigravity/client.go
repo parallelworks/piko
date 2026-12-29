@@ -2,6 +2,7 @@ package antigravity
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"sync"
 
@@ -12,10 +13,42 @@ import (
 type client struct {
 	mu        sync.Mutex
 	listeners map[string]func(acp.SessionUpdate)
+	// expected are what to run at each prompt's answer, by its request's ID.
+	expected map[string]func(error)
 }
 
 func newClient() *client {
-	return &client{listeners: map[string]func(acp.SessionUpdate){}}
+	return &client{listeners: map[string]func(acp.SessionUpdate){}, expected: map[string]func(error){}}
+}
+
+// expect runs arrived once agy answers the request id, after every update agy sent before the answer and before any it sent later.
+func (c *client) expect(id string, arrived func(error)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.expected[id] = arrived
+}
+
+// HandleExtensionMethod takes output's notifications of answers.
+func (c *client) HandleExtensionMethod(_ context.Context, method string, params json.RawMessage) (any, error) {
+	if method != answeredMethod {
+		return nil, acp.NewMethodNotFound(method)
+	}
+	var answer notice
+	if err := json.Unmarshal(params, &answer); err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	arrived := c.expected[string(answer.ID)]
+	delete(c.expected, string(answer.ID))
+	c.mu.Unlock()
+	switch {
+	case arrived == nil:
+	case answer.Error != nil:
+		arrived(answer.Error)
+	default:
+		arrived(nil)
+	}
+	return nil, nil
 }
 
 func (c *client) listen(id string, update func(acp.SessionUpdate)) {

@@ -104,8 +104,7 @@ func Start(ctx context.Context, cfg Config) (*Process, error) {
 		p.err = err
 		close(p.exited)
 	}()
-	p.conn = acp.NewClientSideConnection(p.client, p.stdin, stdout)
-	p.conn.SetLogger(slog.New(slog.DiscardHandler))
+	p.connect(stdout)
 	// The connection can close under an agy that goes on, as over a message too long to read, which then answers nothing more.
 	go func() {
 		select {
@@ -140,6 +139,12 @@ func Start(ctx context.Context, cfg Config) (*Process, error) {
 	}
 	p.Images = init.AgentCapabilities.PromptCapabilities.Image
 	return p, nil
+}
+
+// connect speaks to agy over the process's input and out, what agy writes.
+func (p *Process) connect(out io.Reader) {
+	p.conn = acp.NewClientSideConnection(p.client, p.stdin, newOutput(out))
+	p.conn.SetLogger(slog.New(slog.DiscardHandler))
 }
 
 // Installed is ErrNotInstalled when agy can't be found.
@@ -454,7 +459,7 @@ func (p *Process) send(id string, t *turn, prompt []acp.ContentBlock) *sentPromp
 	t.prompts = append(t.prompts, sent)
 	prompt = literal(withinMediaLimit(prompt))
 	go func() {
-		resp, err := p.conn.Prompt(t.callCtx, acp.PromptRequest{SessionId: acp.SessionId(id), Prompt: prompt})
+		resp, err := p.ask(t, sent, acp.PromptRequest{SessionId: acp.SessionId(id), Prompt: prompt})
 		p.answered(t, sent, err)
 		select {
 		case t.answers <- answer{resp: resp, err: err}:
@@ -464,13 +469,29 @@ func (p *Process) send(id string, t *turn, prompt []acp.ContentBlock) *sentPromp
 	return sent
 }
 
-// answered records agy's answer to a prompt of the turn, under the lock Steer adds one after it with.
+// ask sends one of the turn's prompts and returns agy's answer, which is recorded in its place among agy's updates. Prompts are written one at a time, so the ID input reads off one is this one's.
+func (p *Process) ask(t *turn, sent *sentPrompt, request acp.PromptRequest) (acp.PromptResponse, error) {
+	p.stdin.asking.Lock()
+	written := sync.OnceFunc(p.stdin.asking.Unlock)
+	defer written()
+	p.stdin.asked = func(id string) {
+		p.client.expect(id, func(err error) { p.answered(t, sent, err) })
+		written()
+	}
+	return p.conn.Prompt(t.callCtx, request)
+}
+
+// answered records agy's answer to a prompt of the turn, or why it gets none, under the lock Steer adds one after it with. It runs again once the prompt's request returns, which changes nothing by then unless the connection closed or the request was given up.
 func (p *Process) answered(t *turn, sent *sentPrompt, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if !sent.waits() {
+		return
+	}
 	sent.err = err
 	close(sent.done)
-	if err == nil && slices.ContainsFunc(t.prompts, (*sentPrompt).waits) {
+	// A turn given up over a failure still ends with it, though agy answers the prompts left with no error once it's cancelled.
+	if err == nil && t.ctx.Err() == nil && slices.ContainsFunc(t.prompts, (*sentPrompt).waits) {
 		t.replies.drop()
 	}
 }
@@ -638,9 +659,15 @@ type input struct {
 	// broken closes at the first write that fails.
 	broken chan struct{}
 	once   sync.Once
+	// asking is held from before a prompt is sent until its request is written, which asked gets the ID of first.
+	asking sync.Mutex
+	asked  func(id string)
 }
 
 func (i *input) Write(b []byte) (int, error) {
+	if id := promptID(b); id != "" {
+		i.asked(id)
+	}
 	n, err := i.WriteCloser.Write(b)
 	if err != nil {
 		i.once.Do(func() { close(i.broken) })
