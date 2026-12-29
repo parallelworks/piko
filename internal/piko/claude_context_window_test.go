@@ -3,6 +3,7 @@ package piko
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -134,6 +135,27 @@ func TestClaudeSignedOutTurnLeavesTheContextWindowToTheNextTurn(t *testing.T) {
 	_, err = a.RunTurn(t.Context(), "inspect again")
 	require.NoError(t, err)
 	require.EqualValues(t, 1_000_000, a.platformContextWindow(), "the first signed-in turn ran without the model's window")
+}
+
+func TestClaudeContextLookupThatPanicsDoesNotHoldUpLaterRequests(t *testing.T) {
+	a, _ := claudeCompletionAgent(t)
+	cfg, err := claudeAccountConfig(a.currentClient(), "work")
+	require.NoError(t, err)
+	// The panic needs the lookup's own goroutine, and a sign-in check runs on another.
+	require.NoError(t, claudecode.CheckSubscription(t.Context(), cfg))
+	a.clientMu.Lock()
+	a.client = parallelworks.NewClient("https://example.test", parallelworks.WithHTTPClient(&http.Client{
+		Transport: streamRoundTripperFunc(func(*http.Request) (*http.Response, error) { panic("lookup") }),
+	}))
+	a.clientMu.Unlock()
+	require.PanicsWithValue(t, "lookup", func() { a.resolveClaudeContextWindow(t.Context()) })
+
+	ctx, stopWaiting := context.WithCancel(t.Context())
+	defer stopWaiting()
+	a.resolveClaudeContextWindow(waitWatch{ctx, func() {
+		t.Error("a later request waited on the lookup that panicked")
+		stopWaiting()
+	}})
 }
 
 func TestClaudeContextLookupsWaitingOnASignedOutOneShareTheNext(t *testing.T) {

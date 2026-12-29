@@ -115,22 +115,25 @@ func (a *Agent) resolveClaudeContextWindow(ctx context.Context) {
 	a.claudeContextLookup.running, a.contextRefreshModel, a.contextRefreshTried = done, model, true
 	a.claudeContextLookup.started++
 	a.modelMetadataMu.Unlock()
-	window, err := a.lookUpClaudeContextWindow(ctx, account, model)
-	if err == nil {
+	var window int64
+	var err error
+	defer func() {
+		signedOut := errors.Is(err, claudecode.ErrSignInRequired)
+		a.modelMetadataMu.Lock()
+		if signedOut {
+			a.claudeContextLookup.signedOut.account, a.claudeContextLookup.signedOut.lookup = account, a.claudeContextLookup.started
+		}
+		// The platform's catalog tracks its own tries here once the session leaves the model.
+		if (signedOut || err != nil && ctx.Err() != nil) && a.contextRefreshModel == model {
+			a.contextRefreshTried = false
+		}
+		a.claudeContextLookup.running = nil
+		a.modelMetadataMu.Unlock()
+		close(done)
+	}()
+	if window, err = a.lookUpClaudeContextWindow(ctx, account, model); err == nil {
 		a.setClaudeContextWindow(account, model, window)
 	}
-	signedOut := errors.Is(err, claudecode.ErrSignInRequired)
-	a.modelMetadataMu.Lock()
-	if signedOut {
-		a.claudeContextLookup.signedOut.account, a.claudeContextLookup.signedOut.lookup = account, a.claudeContextLookup.started
-	}
-	// The platform's catalog tracks its own tries here once the session leaves the model.
-	if (signedOut || err != nil && ctx.Err() != nil) && a.contextRefreshModel == model {
-		a.contextRefreshTried = false
-	}
-	a.claudeContextLookup.running = nil
-	a.modelMetadataMu.Unlock()
-	close(done)
 }
 
 func (a *Agent) lookUpClaudeContextWindow(ctx context.Context, account, model string) (int64, error) {
