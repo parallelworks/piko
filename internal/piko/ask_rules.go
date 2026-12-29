@@ -46,7 +46,7 @@ func (w *workspaceAccess) askPath(ctx context.Context, tool string, rawArgs json
 // shellAsk is why the ask rules confirm a command: one names it or a path it names, or could where a part is only known when it runs; "" when none does.
 func shellAsk(engine *permissions.Engine, command string, overrides map[string]string, workspace, workdir string) string {
 	ask := engine.Asklist()
-	if reason, ok := ask.Asks("Bash", bashInput(command)); ok {
+	if reason, ok := ask.Asks("Bash", permissions.BashInput(command)); ok {
 		return reason
 	}
 	return joinReasons([]string{ask.Unchecked(command, overrides), shellPathAsk(engine, command, overrides, workspace, workdir)})

@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,46 +14,6 @@ import (
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
-
-func TestSanitizeTerminalEnvKeepsOnlyAllowlistedPrintableValues(t *testing.T) {
-	got := sanitizeTerminalEnv(map[string]string{
-		"TERM_PROGRAM":     "iTerm.app",
-		"TMUX_PANE":        "%3",
-		"PATH":             "/tmp/evil",
-		"LD_PRELOAD":       "/tmp/evil.so",
-		"ITERM_SESSION_ID": "w0t0p0\nPATH=/tmp/evil",
-		"TERM_SESSION_ID":  strings.Repeat("a", maxTerminalEnvValue+1),
-	})
-	want := map[string]string{"TERM_PROGRAM": "iTerm.app", "TMUX_PANE": "%3"}
-	if len(got) != len(want) {
-		t.Fatalf("sanitized = %v, want %v", got, want)
-	}
-	for k, v := range want {
-		if got[k] != v {
-			t.Errorf("%s = %q, want %q", k, got[k], v)
-		}
-	}
-}
-
-func TestTerminalEnvStateReplacesTheDaemonsTerminal(t *testing.T) {
-	base := []string{"PATH=/usr/bin", "TERM_PROGRAM=Apple_Terminal", "TMUX=/tmp/daemon,1,0", "HOME=/home/u"}
-
-	var st terminalEnvState
-	if got := st.apply(base); !slices.Equal(got, []string{"PATH=/usr/bin", "HOME=/home/u"}) {
-		t.Fatalf("with nothing recorded, apply = %v; the daemon's terminal must not leak", got)
-	}
-
-	st.set(map[string]string{"TERM_PROGRAM": "ghostty", "PATH": "/tmp/evil"})
-	want := []string{"PATH=/usr/bin", "HOME=/home/u", "TERM_PROGRAM=ghostty"}
-	if got := st.apply(base); !slices.Equal(got, want) {
-		t.Fatalf("apply = %v, want %v", got, want)
-	}
-
-	st.set(nil)
-	if got := st.apply(base); !slices.Equal(got, want) {
-		t.Fatalf("after a nil report, apply = %v, want the previous context %v", got, want)
-	}
-}
 
 func TestSessionTerminalEnvIsTakenOnlyFromLocalOrigins(t *testing.T) {
 	s, _ := newTestServer(t)
@@ -68,7 +27,7 @@ func TestSessionTerminalEnvIsTakenOnlyFromLocalOrigins(t *testing.T) {
 		t.Fatal(err)
 	}
 	hookTerm := func() string {
-		for _, kv := range ls.agent.terminalEnv.apply(nil) {
+		for _, kv := range ls.agent.terminalEnv.Apply(nil) {
 			if v, ok := strings.CutPrefix(kv, "TERM_PROGRAM="); ok {
 				return v
 			}
@@ -103,7 +62,7 @@ func TestRemoteCreateIgnoresTerminalEnv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := ls.agent.terminalEnv.apply(nil); len(got) != 0 {
+	if got := ls.agent.terminalEnv.Apply(nil); len(got) != 0 {
 		t.Fatalf("remote create recorded %v", got)
 	}
 }
@@ -151,7 +110,7 @@ func TestEmptyTerminalReportClearsTheRecordedOne(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := s.get(detail.Id).agent.terminalEnv.get(); got["TMUX_PANE"] != "%7" {
+	if got := s.get(detail.Id).agent.terminalEnv.Get(); got["TMUX_PANE"] != "%7" {
 		t.Fatalf("after create, recorded %v", got)
 	}
 
@@ -160,7 +119,7 @@ func TestEmptyTerminalReportClearsTheRecordedOne(t *testing.T) {
 	if _, err := other.attach(t.Context(), detail.Id, ws, false); err != nil {
 		t.Fatal(err)
 	}
-	if got := s.get(detail.Id).agent.terminalEnv.get(); len(got) != 0 {
+	if got := s.get(detail.Id).agent.terminalEnv.Get(); len(got) != 0 {
 		t.Fatalf("a terminal with no terminal variables attached, yet %v is still recorded", got)
 	}
 }
@@ -185,7 +144,7 @@ func TestIdleEvictionKeepsTheSessionsTerminal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := ls.agent.terminalEnv.get()["TERM_PROGRAM"]; got != "iTerm.app" {
+	if got := ls.agent.terminalEnv.Get()["TERM_PROGRAM"]; got != "iTerm.app" {
 		t.Fatalf("re-adopted TERM_PROGRAM = %q, want iTerm.app", got)
 	}
 }

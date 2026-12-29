@@ -532,7 +532,7 @@ func TestSecurityReviewGrantDoesNotLetGitWriteAFile(t *testing.T) {
 		engine := permissions.NewEngine(mode, nil)
 		expandSkillInvocation(t.Context(), engine, ws, false, true, skill.AllowedTools, skilldef.ResolvePrompt(skill, ""), nil)
 		for _, command := range []string{"git diff --output=out.txt origin/HEAD...", "git log --output=out.txt origin/HEAD..."} {
-			if d := engine.Decide("Bash", bashInput(command)); !d.NeedsConfirm {
+			if d := engine.Decide("Bash", permissions.BashInput(command)); !d.NeedsConfirm {
 				t.Errorf("%s: after /security-review, %q runs without approval", mode, command)
 			}
 		}
@@ -632,7 +632,7 @@ func TestSecurityReviewReadsAPullRequestWithoutAsking(t *testing.T) {
 			continue
 		}
 		reads++
-		if d := engine.Decide("Bash", bashInput(command)); !d.Allow || d.NeedsConfirm {
+		if d := engine.Decide("Bash", permissions.BashInput(command)); !d.Allow || d.NeedsConfirm {
 			t.Errorf("%q needs approval: %+v", command, d)
 		}
 	}

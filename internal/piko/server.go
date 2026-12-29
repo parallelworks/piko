@@ -617,7 +617,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	if existing := s.get(id); existing != nil {
 		// A concurrent adoption built it while this one waited for the claim.
 		if !remote {
-			existing.agent.terminalEnv.set(req.TerminalEnv)
+			existing.agent.terminalEnv.Set(req.TerminalEnv)
 		}
 		return existing, nil
 	}
@@ -1255,10 +1255,10 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	agent.SetUISend(ls.handleAgentMessage)
 
 	if unloaded {
-		agent.terminalEnv.set(prev.terminalEnv)
+		agent.terminalEnv.Set(prev.terminalEnv)
 	}
 	if !remote {
-		agent.terminalEnv.set(req.TerminalEnv)
+		agent.terminalEnv.Set(req.TerminalEnv)
 	}
 	hookEngine, hookWarns := newHookEngine(s.ctx, ws, agent)
 	agent.AttachHooks(hookEngine)
@@ -1453,7 +1453,7 @@ func (s *appServer) ensureLive(id, workspace string, remote bool) (*liveSession,
 func (s *appServer) adopt(id string, req serverapi.CreateSessionRequest, remote bool) (*liveSession, error) {
 	if ls := s.get(id); ls != nil {
 		if !remote {
-			ls.agent.terminalEnv.set(req.TerminalEnv)
+			ls.agent.terminalEnv.Set(req.TerminalEnv)
 		}
 		return ls, nil
 	}
@@ -1619,7 +1619,7 @@ func (ls *liveSession) runRemoteShell(command string) (serverapi.ShellResponse, 
 		run.by = run.by.Add(-remoteShellPostHookTime)
 	}
 	run.after = func(output string) string {
-		result := ls.agent.Tools().postToolUse(hookCtx, "Bash", "", bashInput(command), TextResult(output))
+		result := ls.agent.Tools().postToolUse(hookCtx, "Bash", "", permissions.BashInput(command), TextResult(output))
 		ls.warnHookNotices(result.HookNotices)
 		if result.EndTurn {
 			stop = cmp.Or(result.EndReason, "a PostToolUse hook stopped it")
@@ -1665,7 +1665,7 @@ func (ls *liveSession) refuseRemoteShell(ctx context.Context, command string, ce
 	case shellAllowed, shellApproved:
 	default:
 		if engine := ls.agent.Hooks(); engine.HasHooks(hooks.PermissionDenied) {
-			engine.DispatchAsync(hooks.PermissionDenied, hooks.PermissionDeniedInput("Bash", "", bashInput(command), reason, "mode"))
+			engine.DispatchAsync(hooks.PermissionDenied, hooks.PermissionDeniedInput("Bash", "", permissions.BashInput(command), reason, "mode"))
 		}
 		if verdict == shellConfig {
 			return nil, shellRefused("it %s", reason)
@@ -1678,7 +1678,7 @@ func (ls *liveSession) refuseRemoteShell(ctx context.Context, command string, ce
 // refuseByHooks applies the owner's PreToolUse and PermissionRequest hooks, answering with PreToolUse's context for the model; a rewrite refuses, as what runs must be what was typed.
 func (ls *liveSession) refuseByHooks(ctx context.Context, command string, confirmed bool, confirm string) ([]string, error) {
 	engine := ls.agent.Hooks()
-	args := bashInput(command)
+	args := permissions.BashInput(command)
 	var preContext []string
 	if engine.HasHooks(hooks.PreToolUse) {
 		out, err := engine.Dispatch(ctx, hooks.PreToolUse, hooks.PreToolUseInput("Bash", "", args))
@@ -3981,7 +3981,7 @@ func (ls *liveSession) unloadRecord() unloadedSession {
 		effort:         ls.agent.Effort(),
 		allocation:     ls.agent.Allocation(),
 		remoteControl:  ls.agent.RemoteControl(),
-		terminalEnv:    ls.agent.terminalEnv.get(),
+		terminalEnv:    ls.agent.terminalEnv.Get(),
 		addDirs:        ls.agent.AddedDirs(),
 		startHooksHeld: ls.agent.startHooksHeld.Load(),
 	}
