@@ -326,3 +326,312 @@ func TestClaudeUsageCacheReadsAgainAfterAnErrorForUsage(t *testing.T) {
 		}
 	})
 }
+
+// heldUsage plays accounts whose reads fix their answer as they begin and give it once released.
+type heldUsage struct {
+	mu    sync.Mutex
+	err   error
+	begun map[string]int
+	held  map[string][]chan struct{}
+}
+
+func newHeldUsage(err error) *heldUsage {
+	return &heldUsage{err: err, begun: map[string]int{}, held: map[string][]chan struct{}{}}
+}
+
+func (u *heldUsage) fetch(ctx context.Context, name string) Read {
+	u.mu.Lock()
+	u.begun[name]++
+	read, release := Read{Account: serverapi.ClaudeAccount{Name: name}, Err: u.err}, make(chan struct{})
+	u.held[name] = append(u.held[name], release)
+	u.mu.Unlock()
+	select {
+	case <-release:
+	case <-ctx.Done():
+		read.Err = ctx.Err()
+	}
+	if read.Err == nil {
+		read.Account.WeeklyUsedPercent = new(7.0)
+	}
+	return read
+}
+
+func (u *heldUsage) signIn() {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.err = nil
+}
+
+// finish releases the oldest read held for each account named and waits for what follows from it.
+func (u *heldUsage) finish(names ...string) {
+	u.mu.Lock()
+	for _, name := range names {
+		if held := u.held[name]; len(held) > 0 {
+			close(held[0])
+			u.held[name] = held[1:]
+		}
+	}
+	u.mu.Unlock()
+	synctest.Wait()
+}
+
+func (u *heldUsage) count(name string) int {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.begun[name]
+}
+
+var errSignedOut = fmt.Errorf("read usage: %w", claudecode.ErrSignInRequired)
+
+func TestClaudeUsageCacheReadsOnceMoreForRequestsThatJoinedAReadWithoutASubscription(t *testing.T) {
+	errAPIKey := fmt.Errorf("read usage: %w", claudecode.ErrNotSubscribed)
+	for name, test := range map[string]struct {
+		err     error
+		signsIn bool
+	}{
+		"signed in meanwhile":               {errSignedOut, true},
+		"still signed out":                  {errSignedOut, false},
+		"API key to subscription meanwhile": {errAPIKey, true},
+		"still on an API key":               {errAPIKey, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				usage := newHeldUsage(test.err)
+				cache := New(t.Context(), usage.fetch, formatTestUsage, time.Now)
+				names := []string{"default", "work"}
+				cache.Accounts(t.Context(), names, false, false)
+				synctest.Wait()
+				if test.signsIn {
+					usage.signIn()
+				}
+				answers := make(chan Read, 12)
+				for i := range cap(answers) {
+					go func() {
+						if i%2 == 0 {
+							answers <- cache.Usage(t.Context(), "work", i%4 == 0)
+						} else {
+							answers <- cache.Accounts(t.Context(), names, true, false)[1]
+						}
+					}()
+				}
+				synctest.Wait()
+				usage.finish(names...)
+				if n := len(answers); n != 0 {
+					t.Fatalf("%d of %d requests took the answer of a read begun before them", n, cap(answers))
+				}
+				usage.finish(names...)
+				if n := len(answers); n != cap(answers) {
+					t.Fatalf("%d of %d requests were answered after one more read", n, cap(answers))
+				}
+				wrong := 0
+				for range cap(answers) {
+					if got := <-answers; got.Account.Refreshing || errors.Is(got.Err, test.err) == test.signsIn {
+						wrong++
+					}
+				}
+				if wrong != 0 {
+					t.Errorf("%d of %d answers did not match the account's sign-in", wrong, cap(answers))
+				}
+				for _, account := range names {
+					if n := usage.count(account); n != 2 {
+						t.Errorf("%s was read %d times, want the joined read and one more", account, n)
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestClaudeUsageCacheReadsOnceMoreForARefreshThatJoinedASignedOutRead(t *testing.T) {
+	for name, test := range map[string]struct {
+		signsIn   bool
+		refreshes int
+	}{
+		"signed in meanwhile":           {true, 1},
+		"still signed out":              {false, 1},
+		"pressed again before it ended": {false, 3},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				usage := newHeldUsage(errSignedOut)
+				cache := New(t.Context(), usage.fetch, formatTestUsage, time.Now)
+				panel := func(refresh bool) Read { return cache.Accounts(t.Context(), []string{"work"}, false, refresh)[0] }
+				panel(false)
+				synctest.Wait()
+				if test.signsIn {
+					usage.signIn()
+				}
+				for range test.refreshes {
+					panel(true)
+				}
+				usage.finish("work")
+				if row := panel(false); !row.Account.Refreshing || row.Err != nil || row.Account.SignInRequired || row.Account.FetchedAt != nil {
+					t.Errorf("before the refresh was answered, the row was %+v", row)
+				}
+				usage.finish("work")
+				if row := panel(false); row.Account.Refreshing || errors.Is(row.Err, claudecode.ErrSignInRequired) == test.signsIn {
+					t.Errorf("signed in = %v, but the row settled on %+v", test.signsIn, row)
+				}
+				if n := usage.count("work"); n != 2 {
+					t.Errorf("read %d times, want the joined read and one more", n)
+				}
+			})
+		})
+	}
+}
+
+func TestClaudeUsageCacheAnswersRequestsWaitingOnReadsThatRefreshesJoined(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		usage := newHeldUsage(errSignedOut)
+		cache := New(t.Context(), usage.fetch, formatTestUsage, time.Now)
+		names := []string{"work"}
+		first, joined := make(chan Read, 1), make(chan Read, 1)
+		go func() { first <- cache.Usage(t.Context(), "work", false) }()
+		synctest.Wait()
+		go func() { joined <- cache.Usage(t.Context(), "work", false) }()
+		synctest.Wait()
+		cache.Accounts(t.Context(), names, false, true)
+		usage.finish("work")
+		if len(first) != 1 || len(joined) != 0 {
+			t.Fatalf("after the first read, answered the request that began it = %v and the one that joined it = %v", len(first) == 1, len(joined) == 1)
+		}
+		cache.Accounts(t.Context(), names, false, true)
+		usage.finish("work")
+		if len(joined) != 1 {
+			t.Fatal("the request that joined the first read did not take the second's answer")
+		}
+		for _, got := range []Read{<-first, <-joined} {
+			if !errors.Is(got.Err, claudecode.ErrSignInRequired) {
+				t.Errorf("a request to an account still signed out was answered %+v", got)
+			}
+		}
+		usage.finish("work")
+		if n := usage.count("work"); n != 3 {
+			t.Errorf("read %d times, want the first read and one more for each refresh", n)
+		}
+	})
+}
+
+func TestClaudeUsageCacheReadsNoMoreForARefreshOfAForgottenAccount(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		usage := newHeldUsage(errSignedOut)
+		cache := New(t.Context(), usage.fetch, formatTestUsage, time.Now)
+		cache.Accounts(t.Context(), []string{"work"}, false, false)
+		cache.Accounts(t.Context(), []string{"work"}, false, true)
+		synctest.Wait()
+		cache.Forget("work")
+		usage.finish("work")
+		if n := usage.count("work"); n != 1 {
+			t.Errorf("read %d times, want no more once the account was forgotten", n)
+		}
+	})
+}
+
+func TestClaudeUsageCacheTakesTheNextReadThatEndedWhileARequestWaitedOnAnotherAccount(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		usage := newHeldUsage(errSignedOut)
+		cache := New(t.Context(), usage.fetch, formatTestUsage, time.Now)
+		names := []string{"default", "work"}
+		cache.Accounts(t.Context(), names, false, false)
+		synctest.Wait()
+		answers := make(chan []Read, 1)
+		go func() { answers <- cache.Accounts(t.Context(), names, true, false) }()
+		go cache.Usage(t.Context(), "work", false)
+		synctest.Wait()
+		usage.finish("work")
+		usage.finish("work")
+		usage.finish("default")
+		usage.finish("default")
+		if got := <-answers; !errors.Is(got[0].Err, claudecode.ErrSignInRequired) || !errors.Is(got[1].Err, claudecode.ErrSignInRequired) {
+			t.Errorf("accounts still signed out were answered %+v", got)
+		}
+		if n := usage.count("work"); n != 2 {
+			t.Errorf("read %d times, want the joined read and the one more another request asked for", n)
+		}
+	})
+}
+
+func TestClaudeUsageCacheFollowsAnAccountForgottenDuringAJoinedRead(t *testing.T) {
+	for name, asked := range map[string]bool{"no later request": false, "a later request reading it": true} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				usage := newHeldUsage(errSignedOut)
+				cache := New(t.Context(), usage.fetch, formatTestUsage, time.Now)
+				cache.Accounts(t.Context(), []string{"work"}, false, false)
+				synctest.Wait()
+				usage.signIn()
+				answer := make(chan Read, 1)
+				go func() { answer <- cache.Usage(t.Context(), "work", false) }()
+				synctest.Wait()
+				cache.Forget("work")
+				if asked {
+					cache.Accounts(t.Context(), []string{"work"}, false, false)
+				}
+				synctest.Wait()
+				usage.finish("work")
+				usage.finish("work")
+				if got := <-answer; got.Err != nil || weekly(got) != 7 {
+					t.Errorf("a request from after the sign-in was answered %+v", got)
+				}
+				if n := usage.count("work"); n != 2 {
+					t.Errorf("read %d times, want the joined read and one more", n)
+				}
+				if kept := cache.Accounts(t.Context(), []string{"work"}, false, false)[0]; weekly(kept) != 7 || kept.Account.Refreshing {
+					t.Errorf("the answer was not kept for the next request: %+v", kept)
+				}
+			})
+		})
+	}
+}
+
+func TestClaudeUsageCacheAnswersACallerThatLeavesAtOnce(t *testing.T) {
+	for name, wantReads := range map[string]int{"during the joined reads": 1, "during the next reads": 2} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				usage := newHeldUsage(errSignedOut)
+				cache := New(t.Context(), usage.fetch, formatTestUsage, time.Now)
+				names := []string{"default", "work"}
+				cache.Accounts(t.Context(), names, false, false)
+				synctest.Wait()
+				ctx, leave := context.WithCancel(t.Context())
+				defer leave()
+				answers := make(chan []Read, 1)
+				go func() { answers <- cache.Accounts(ctx, names, true, false) }()
+				synctest.Wait()
+				usage.finish("work")
+				if wantReads == 2 {
+					usage.finish("default")
+				}
+				leave()
+				synctest.Wait()
+				if len(answers) != 1 {
+					t.Error("a caller that left kept waiting")
+				}
+				if n := usage.count("work"); n != wantReads {
+					t.Errorf("read %d times, want %d", n, wantReads)
+				}
+				usage.finish(names...)
+			})
+		})
+	}
+}
+
+func TestClaudeUsageCacheReadsOnceForRequestsThatJoinedAnotherFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		usage := newHeldUsage(claudecode.ErrTimedOut)
+		cache := New(t.Context(), usage.fetch, formatTestUsage, time.Now)
+		cache.Accounts(t.Context(), []string{"work"}, false, false)
+		synctest.Wait()
+		answer := make(chan Read, 1)
+		go func() { answer <- cache.Usage(t.Context(), "work", false) }()
+		synctest.Wait()
+		usage.finish("work")
+		if n := usage.count("work"); n != 1 {
+			t.Errorf("read %d times, want the joined read alone", n)
+		}
+		usage.finish("work")
+		if got := <-answer; !errors.Is(got.Err, claudecode.ErrTimedOut) {
+			t.Errorf("answered %+v, want the failure", got)
+		}
+	})
+}

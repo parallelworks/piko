@@ -73,11 +73,19 @@ func Main(ctx context.Context) {
 			_ = os.WriteFile(signedOut, nil, 0600)
 			os.Exit(0)
 		}
-		if _, err := os.Stat(signedOut); err == nil || env["PW_CLAUDE_AUTH_SIGNED_OUT"] == "1" {
+		_, err := os.Stat(signedOut)
+		// A gated check holds what it read until the test releases it, as one still answering while the user signs in.
+		if gate := env["PW_CLAUDE_AUTH_GATE"]; gate != "" {
+			if os.WriteFile(filepath.Join(gate, "started"), nil, 0600) != nil {
+				os.Exit(24)
+			}
+			awaitFile(filepath.Join(gate, "release"))
+		}
+		if err == nil || env["PW_CLAUDE_AUTH_SIGNED_OUT"] == "1" {
 			fmt.Println(`{"loggedIn":false,"authMethod":"none"}`)
 			os.Exit(1)
 		}
-		fmt.Println(`{"loggedIn":true,"authMethod":"claude.ai"}`)
+		fmt.Printf("{\"loggedIn\":true,\"authMethod\":%q}\n", cmp.Or(env["PW_CLAUDE_AUTH_METHOD"], "claude.ai"))
 		os.Exit(0)
 	}
 	flag := func(name string) string {
