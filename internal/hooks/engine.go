@@ -16,9 +16,10 @@ type PromptCompleter interface {
 }
 
 // AgentRunner runs a bounded read-only mini agent and returns its verdict
-// (agent hooks).
+// (agent hooks). written is the hook's own text, without the event's input that
+// prompt also holds: only a file it names is attached.
 type AgentRunner interface {
-	RunHookAgent(ctx context.Context, prompt string) (ok bool, reason string, err error)
+	RunHookAgent(ctx context.Context, prompt, written string) (ok bool, reason string, err error)
 }
 
 // MCPCaller invokes an MCP tool (mcp_tool hooks). nil until MCP lands.

@@ -149,6 +149,8 @@ type composer struct {
 	images     map[string]ImageAttachment
 	imageSeq   int
 	imageFocus string
+	// textImages are the image paths in the draft that stay as text, because a deny rule covers them or they couldn't be attached; false is one whose upload is tried again.
+	textImages map[string]bool
 
 	// uploads holds the stand-ins of pastes still uploading, each replaced by
 	// the daemon's placeholder once it has saved the paste. uploadSeq is never
@@ -250,6 +252,7 @@ func (c *composer) restoreLastSent(lastSent string) {
 
 func (c *composer) clearDraft() {
 	c.textarea.Reset()
+	c.textImages = nil
 	// The selection goes with its text, or recalling that text would paint the old highlight again.
 	c.sel.clear()
 	c.shell = false
@@ -267,6 +270,7 @@ func (c composer) value() string {
 
 // setValue fills the input with a whole value, cursor at the end; a leading `!` means shell mode.
 func (c *composer) setValue(text string) {
+	c.textImages = nil
 	c.sel.clear()
 	c.shell = false
 	c.setInputCursorAtEnd(text)

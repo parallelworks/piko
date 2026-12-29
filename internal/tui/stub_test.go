@@ -112,7 +112,8 @@ type stubAgent struct {
 	history          []string // returned by LoadInputHistory
 	appended         []string // captures AppendInputHistory calls
 	turnImages       [][]ImageAttachment
-	savedImages      []ImageAttachment         // captures SaveImageAttachment calls
+	savedImages      []ImageAttachment // captures SaveImageAttachment calls
+	saveImageErr     error
 	savedTexts       []string                  // captures SaveTextAttachment calls
 	saveTextErr      error                     // returned by SaveTextAttachment
 	shellRan         []string                  // captures RunShellCommand calls
@@ -180,6 +181,9 @@ type stubAgent struct {
 	dirChecks          map[string]serverapi.DirectoryCheck // returned by CheckDirectory, by path
 	dirCheckErr        error
 	dirCheckCalls      []string // captures CheckDirectory paths
+	deniedReads        []string // paths a deny rule covers
+	denyChecks         []string // captures DeniesRead paths
+	denyCheckErr       error
 	rewindResult       RewindResult
 	rewindID           string
 	rewindMode         RewindMode
@@ -301,9 +305,17 @@ func (s *stubAgent) RunTurnStreaming(ctx context.Context, prompt string, pastes 
 }
 
 func (s *stubAgent) SaveImageAttachment(seq int, data []byte, mime string) (string, error) {
+	if s.saveImageErr != nil {
+		return "", s.saveImageErr
+	}
 	path := fmt.Sprintf("/tmp/stub/image-%d.png", seq)
 	s.savedImages = append(s.savedImages, ImageAttachment{Path: path, Mime: mime, Data: data})
 	return path, nil
+}
+
+func (s *stubAgent) DeniesRead(path string) (bool, error) {
+	s.denyChecks = append(s.denyChecks, path)
+	return slices.Contains(s.deniedReads, path), s.denyCheckErr
 }
 
 func (s *stubAgent) SaveTextAttachment(text string) (TextAttachment, error) {

@@ -47,7 +47,7 @@ func (a *Agent) checkerHooks(engine *hooks.Engine) *hooks.Engine {
 	})
 }
 
-func (r agentHookRunner) RunHookAgent(ctx context.Context, prompt string) (bool, string, error) {
+func (r agentHookRunner) RunHookAgent(ctx context.Context, prompt, written string) (bool, string, error) {
 	if err := checkTurnInference(ctx); err != nil {
 		return false, "", err
 	}
@@ -77,7 +77,7 @@ func (r agentHookRunner) RunHookAgent(ctx context.Context, prompt string) (bool,
 	recorder := a.usageRecorder(ctx, "hook_agent")
 	verifier.usageParent = &recorder
 	verifier.SetSystemPrompt("You are a verification agent. Inspect the workspace with the available read-only tools as needed, then answer the question you are given.")
-	reply, err := verifier.RunTurn(ctx, prompt)
+	reply, err := verifier.RunTurn(withRefText(ctx, prompt, written), prompt)
 	if err != nil {
 		return false, "", err
 	}

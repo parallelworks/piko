@@ -14,6 +14,7 @@ import (
 	"github.com/parallelworks/piko/internal/pathfold"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/shellscan"
+	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/settings"
 )
 
@@ -196,6 +197,32 @@ func (ds pathRules) refuse(workspace string, kind accessKind, requested, resolve
 		return "Error: " + deniedPathText(kind, requested, linked)
 	}
 	return ""
+}
+
+// refRefused says why the rules keep a file a prompt names from being attached; "" when none covers it.
+func (ds pathRules) refRefused(workspace, requested, resolved string) string {
+	_, linked, ok := ds.match(accessRead, fspath.Abs(workspace, requested), resolved)
+	switch {
+	case !ok:
+		return ""
+	case linked:
+		return "a deny rule covers where it leads through a symbolic link"
+	}
+	return "a deny rule covers it"
+}
+
+const leadsOutsideReason = "it leads outside the workspace through a symbolic link"
+
+// unattachedNotice tells the person that a file their prompt names isn't attached. The name is a code span, so it shows as it is.
+func unattachedNotice(ref, reason string) string {
+	name, fence := textutil.SanitizeMetadata(ref), "`"
+	if strings.Contains(name, fence) {
+		name = " " + name + " "
+	}
+	for strings.Contains(name, fence) {
+		fence += "`"
+	}
+	return "*piko didn't attach " + fence + name + fence + ": " + reason + ".*\n"
 }
 
 // walkDenied reports whether a search leaves out a walked entry: a symlink is judged by its target too.

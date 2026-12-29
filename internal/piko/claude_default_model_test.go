@@ -141,7 +141,7 @@ func TestReviewersAndHookAgentsOnClaudeCodesDefaultLookItUpInTheSessionsCatalog(
 	reviewer := ls.agent.newReviewer("")
 	t.Cleanup(func() { require.NoError(t, reviewer.Close(t.Context())) })
 	reviewer.nameClaudeCodeDefault(t.Context())
-	_, _, _ = (agentHookRunner{agent: ls.agent}).RunHookAgent(t.Context(), "verify")
+	_, _, _ = (agentHookRunner{agent: ls.agent}).RunHookAgent(t.Context(), "verify", "verify")
 	after, err := os.ReadFile(discoveries)
 	require.NoError(t, err)
 	require.Equal(t, string(before), string(after), "a reviewer or hook agent asked Claude Code for its models again")

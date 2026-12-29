@@ -402,9 +402,14 @@ func (c *daemonConn) reviewDenials(ctx context.Context, id string) ([]serverapi.
 	return out, nil
 }
 
-func (c *daemonConn) permissionRules(ctx context.Context, id string) (serverapi.PermissionRules, error) {
+// permissionRules are the session's rules, with the folder subId works in when it names a subagent; an older daemon answers with the session's.
+func (c *daemonConn) permissionRules(ctx context.Context, id, subId string) (serverapi.PermissionRules, error) {
 	var out serverapi.PermissionRules
-	err := c.call(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(id)+"/permission-rules", nil, &out)
+	path := "/v1/sessions/" + url.PathEscape(id) + "/permission-rules"
+	if subId != "" {
+		path += "?subagent=" + url.QueryEscape(subId)
+	}
+	err := c.call(ctx, http.MethodGet, path, nil, &out)
 	return out, err
 }
 

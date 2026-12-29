@@ -1,14 +1,18 @@
 package piko
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/parallelworks/piko/internal/env"
+	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/regularfile"
 )
 
 const maxLoopPromptBytes = 25_000
@@ -38,30 +42,44 @@ func handleLoop(_ context.Context, agent *Agent, args string) (string, error) {
 	if env.CronDisabled() {
 		return "", errors.New("scheduled tasks are disabled")
 	}
-	workspace := ""
-	if agent != nil {
-		workspace = agent.workspace
+	agent, args = cmp.Or(agent, &Agent{}), strings.TrimSpace(args)
+	prompt, notices := loopDefaultPrompt(agent)
+	if loopWithoutPrompt.MatchString(args) {
+		agent.announce(notices...)
 	}
-	return fmt.Sprintf(loopDirective, "`", strings.TrimSpace(args), loopDefaultPrompt(workspace)), nil
+	return fmt.Sprintf(loopDirective, "`", args, prompt), nil
 }
 
-func loopDefaultPrompt(workspace string) string {
-	paths := []string{filepath.Join(workspace, ".claude", "loop.md")}
+// loopWithoutPrompt matches arguments that hold at most an interval, as loopDirective reads one, so the default prompt is used.
+var loopWithoutPrompt = regexp.MustCompile(`(?i)^(?:\d+[smhd]|every\s+(?:\d+\s+)?(?:second|minute|hour|day)s?)?$`)
+
+// loopDefaultPrompt is the workspace's loop.md, the user's or the built-in one, with a notice for each it leaves out. The workspace's follows the rules for an @file: a link may not lead outside.
+func loopDefaultPrompt(agent *Agent) (prompt string, notices []string) {
+	paths, own := []string{filepath.Join(agent.workspace, ".claude", "loop.md")}, ""
 	if home, err := os.UserHomeDir(); err == nil {
-		paths = append(paths, filepath.Join(home, ".claude", "loop.md"))
+		own = filepath.Join(home, ".claude", "loop.md")
+		// They are one file when the session works in the home folder.
+		if fspath.CanonicalizeAncestor(own) == fspath.CanonicalizeAncestor(paths[0]) {
+			paths = nil
+		}
+		paths = append(paths, own)
 	}
+	denials := newPathDenials(agent.engine, agent.workspace)
 	for _, path := range paths {
-		data, err := os.ReadFile(path)
-		if err != nil {
+		resolved := fspath.CanonicalizeAncestor(path)
+		reason := denials.refRefused(agent.workspace, path, resolved)
+		if reason == "" && path != own && !fspath.Within(fspath.Canonicalize(agent.workspace), resolved) && !agent.approvedReadDirs.contains(resolved) {
+			reason = leadsOutsideReason
+		}
+		if reason != "" {
+			if _, err := os.Stat(path); err == nil {
+				notices = append(notices, unattachedNotice(path, reason))
+			}
 			continue
 		}
-		if len(data) > maxLoopPromptBytes {
-			data = data[:maxLoopPromptBytes]
+		if data, ok := regularfile.ReadCapped(resolved, maxLoopPromptBytes); ok && strings.TrimSpace(string(data)) != "" {
+			return string(data), notices
 		}
-		if strings.TrimSpace(string(data)) == "" {
-			continue
-		}
-		return string(data)
 	}
-	return builtInLoopPrompt
+	return builtInLoopPrompt, notices
 }

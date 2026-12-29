@@ -396,7 +396,8 @@ func (a *Agent) runReviewer(ctx context.Context, req reviewRequest) (reviewAsses
 		conv.agent.usageParent = &recorder
 		conv.agent.engine.CheckFor(a.engine, a.engine.RemoteTurn())
 		endInference := timeAsInference(ctx)
-		out, err = conv.agent.runTurn(ctx, prompt, nil, turnEmitter{
+		// The prompt quotes the conversation, so a file it names isn't one to attach.
+		out, err = conv.agent.runTurn(withRefText(ctx, prompt, ""), prompt, nil, turnEmitter{
 			onInferenceResult: func(result inferenceResultMetadata) { metadata = result },
 		}, nil)
 		endInference()

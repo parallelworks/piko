@@ -452,7 +452,7 @@ type fakeAgent struct {
 	reason string
 }
 
-func (f *fakeAgent) RunHookAgent(_ context.Context, prompt string) (bool, string, error) {
+func (f *fakeAgent) RunHookAgent(context.Context, string, string) (bool, string, error) {
 	return f.ok, f.reason, nil
 }
 
