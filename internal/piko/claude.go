@@ -25,6 +25,7 @@ import (
 	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/internal/inference"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/turnstop"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -314,11 +315,11 @@ func (a *Agent) claudeConfigWithTools(ctx context.Context, observed func(claudec
 						stopped = &outcome
 						for id, cutCall := range running {
 							if id != request.ID {
-								cutCall(errCallWithdrawn)
+								cutCall(turnstop.ErrCallWithdrawn)
 							}
 						}
 					}
-				case errors.Is(context.Cause(callCtx), errCallWithdrawn) && stopped != nil:
+				case errors.Is(context.Cause(callCtx), turnstop.ErrCallWithdrawn) && stopped != nil:
 					// A call the stop cut gets its rejection, as a call that hadn't started does.
 					outcome = toolCallOutcome{text: stopped.text}
 				}

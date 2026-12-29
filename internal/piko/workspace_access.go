@@ -22,6 +22,7 @@ import (
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/shellscan"
+	"github.com/parallelworks/piko/internal/turnstop"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 	"mvdan.cc/sh/v3/pattern"
@@ -141,7 +142,7 @@ func (w *workspaceAccess) authorize(ctx context.Context, tool string, rawArgs js
 	set := w.set(kind)
 	root, _ := grantRoot(target)
 	// The prompt may be another agent's, whose answer this call waits for too.
-	defer holdStall(ctx)()
+	defer turnstop.HoldStall(ctx)()
 	for {
 		pending, owner := set.begin(root)
 		if pending == nil {

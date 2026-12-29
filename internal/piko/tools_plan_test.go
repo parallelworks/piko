@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/turnstop"
 )
 
 func planTool(t *testing.T, mode permissions.Mode, approve PlanApprovalFunc) (*ExitPlanModeTool, *Agent) {
@@ -134,7 +135,7 @@ func TestExitPlanModeStoppedByTheDaemon(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
-	if !strings.HasPrefix(got, interruptedBecause(string(errDaemonStopped))+" The plan is saved at ") {
+	if !strings.HasPrefix(got, turnstop.Interrupted(string(errDaemonStopped))+" The plan is saved at ") {
 		t.Errorf("result = %q, want the daemon's stop and where the plan is", got)
 	}
 }

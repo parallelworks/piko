@@ -33,6 +33,7 @@ import (
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testwait"
+	"github.com/parallelworks/piko/internal/turnstop"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -924,7 +925,7 @@ func TestAntigravityCallAgyNeverAnnouncedBeforeTheTurnEndedIsNotRecorded(t *test
 	runCtx, cutRun := context.WithCancel(t.Context())
 	cutRun()
 	toolCtx, withdraw := context.WithCancelCause(t.Context())
-	withdraw(errCallWithdrawn)
+	withdraw(turnstop.ErrCallWithdrawn)
 	turn := &antigravityTurn{ctx: runCtx, toolCtx: toolCtx, changed: make(chan struct{}), calls: map[string]*antigravityCall{}}
 	result := turn.execute("ReadFile", json.RawMessage(`{"path":"notes.txt"}`))
 	if !result.IsError {

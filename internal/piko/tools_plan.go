@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/turnstop"
 )
 
 // PlanDecision answers a plan review: Mode is where approval leaves plan mode for, Clear restarts from the plan alone, and Plan may carry ctrl+g's edit.
@@ -78,8 +79,8 @@ func (t *ExitPlanModeTool) Execute(ctx context.Context, rawArgs json.RawMessage)
 	if err != nil {
 		if ctx.Err() != nil {
 			text := "The user interrupted before deciding on the plan. It is saved at " + path + "."
-			if reason, ok := stoppedBecause(ctx); ok {
-				text = interruptedBecause(reason) + " The plan is saved at " + path + "."
+			if reason, ok := turnstop.Because(ctx); ok {
+				text = turnstop.Interrupted(reason) + " The plan is saved at " + path + "."
 			}
 			//nolint:nilerr // Interruption is represented in the tool result, not as a tool failure.
 			return text, nil

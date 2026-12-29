@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	"github.com/parallelworks/piko/internal/agentdef"
+	"github.com/parallelworks/piko/internal/turnstop"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -171,7 +172,7 @@ var errAskerStopped = errors.New("the spawn asking to run this agent definition 
 func (c *agentCatalog) approve(ctx context.Context, e agentEntry, ask func() (string, error)) (string, error) {
 	key := e.source.Key()
 	// The question may be another spawn's, whose answer this one waits for too.
-	defer holdStall(ctx)()
+	defer turnstop.HoldStall(ctx)()
 	for {
 		answer := c.asking.DoChan(key, func() (any, error) {
 			c.mu.Lock()

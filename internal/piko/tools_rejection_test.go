@@ -19,6 +19,7 @@ import (
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/turnstop"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
@@ -158,7 +159,7 @@ func TestAPromptTheTurnsStopTookDownIsNoDecline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := interruptedBecause(string(errDaemonStopped)); result.Text != want {
+	if want := turnstop.Interrupted(string(errDaemonStopped)); result.Text != want {
 		t.Errorf("result = %q, want %q", result.Text, want)
 	}
 }

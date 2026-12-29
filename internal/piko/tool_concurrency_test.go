@@ -11,6 +11,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/testwait"
+	"github.com/parallelworks/piko/internal/turnstop"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
@@ -205,7 +206,7 @@ func TestAPromptEndsWithItsCall(t *testing.T) {
 	if req := (<-events).(confirmRequestMsg); req.Call != callCtx {
 		t.Fatal("the prompt doesn't name the call it lasts for")
 	}
-	cut(errCallWithdrawn)
+	cut(turnstop.ErrCallWithdrawn)
 	select {
 	case r := <-got:
 		if r.Allowed {
@@ -246,7 +247,7 @@ func TestAWithdrawnPromptRecordsNoDecision(t *testing.T) {
 	go func() { got <- confirm(callCtx, "GlobSearch", "GlobSearch /data/", outsideFileConfirmReason) }()
 	req := (<-events).(confirmRequestMsg)
 
-	cut(errCallWithdrawn)
+	cut(turnstop.ErrCallWithdrawn)
 	req.Result <- ConfirmResult{}
 
 	if r := <-got; r.Allowed {

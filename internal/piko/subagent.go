@@ -9,7 +9,6 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/parallelworks/piko/internal/agentdef"
@@ -18,6 +17,7 @@ import (
 	"github.com/parallelworks/piko/internal/inference"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/textutil"
+	"github.com/parallelworks/piko/internal/turnstop"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -58,74 +58,11 @@ func stalledError(d time.Duration) error {
 	return fmt.Errorf("%w for %s", errSubagentStalled, d)
 }
 
-// withStallTimeout cancels the returned context once d passes with no call to
-// touch, so only a child that has genuinely stopped making progress is cut off.
-// A wall-clock deadline would instead kill a child that is still working, which
-// is the common case for a long delegated task. The cancel cause carries
-// DeadlineExceeded so the outcome reads as a stall rather than a user stop.
-// holdStall stops the clock while a person is asked something or a nested turn, which keeps a clock of its own, is queued or runs.
-func withStallTimeout(parent context.Context, d time.Duration) (context.Context, func(), func()) {
-	ctx, cancel := context.WithCancelCause(parent)
-	var mu sync.Mutex
-	holds := 0
-	timer := time.AfterFunc(d, func() { cancel(context.DeadlineExceeded) })
-	touch := func() {
-		mu.Lock()
-		defer mu.Unlock()
-		if timer != nil && holds == 0 && ctx.Err() == nil {
-			timer.Reset(d)
-		}
-	}
-	hold := func() (release func()) {
-		mu.Lock()
-		defer mu.Unlock()
-		holds++
-		if timer != nil {
-			timer.Stop()
-		}
-		return func() {
-			mu.Lock()
-			holds--
-			mu.Unlock()
-			touch()
-		}
-	}
-	stop := func() {
-		mu.Lock()
-		if timer != nil {
-			timer.Stop()
-			timer = nil
-		}
-		mu.Unlock()
-		cancel(context.Canceled)
-	}
-	return context.WithValue(ctx, stallHoldKey{}, hold), touch, stop
-}
-
-type stallHoldKey struct{}
-
-// holdStall stops the stall watchdog ctx runs under. Released, it starts over with its whole budget, so a child that
-// hangs after its answer is still cut off.
-func holdStall(ctx context.Context) (release func()) {
-	if hold, ok := ctx.Value(stallHoldKey{}).(func() func()); ok {
-		return hold()
-	}
-	return func() {}
-}
-
-// endedByUserStop reports whether a child's context died because the user (or
-// the calling turn) stopped it, as opposed to the stall watchdog firing. The
-// watchdog cancels with a DeadlineExceeded cause, so ctx.Err() alone reads
-// every stall as a cancellation.
-func endedByUserStop(ctx context.Context) bool {
-	return errors.Is(ctx.Err(), context.Canceled) && !errors.Is(context.Cause(ctx), context.DeadlineExceeded)
-}
-
 // stallError re-labels the watchdog's cancellation as a stall, so a child that
 // stopped making progress is reported as a failure with a reason instead of
 // being mistaken for a user stop (which is silent by design).
 func stallError(ctx context.Context, err error, d time.Duration) error {
-	if err == nil || !errors.Is(err, context.Canceled) || endedByUserStop(ctx) {
+	if err == nil || !errors.Is(err, context.Canceled) || turnstop.ByUser(ctx) {
 		return err
 	}
 	return stalledError(d)
@@ -825,7 +762,7 @@ func (a *Agent) liveSubagents() []*Agent {
 // work isn't discarded. Cancellation (interrupt/stop) and a wait handed to the next daemon keep their error.
 func preservePartialOutput(ctx context.Context, content string, err error, partial *strings.Builder, background bool) (string, error) {
 	_, handedOff := errors.AsType[*waitHandoff](err)
-	if err == nil || handedOff || endedByUserStop(ctx) || strings.TrimSpace(partial.String()) == "" {
+	if err == nil || handedOff || turnstop.ByUser(ctx) || strings.TrimSpace(partial.String()) == "" {
 		return content, err
 	}
 	content = partial.String() + "\n\n[subagent cut off by an error before finishing its task: " + err.Error() + "]"
@@ -1309,7 +1246,7 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 
 	// The turn waiting on this one goes on after it, even once this one's own watchdog cuts it off. Held before the
 	// queue, where this one can wait behind a turn the user prompted.
-	defer holdStall(childCtx)()
+	defer turnstop.HoldStall(childCtx)()
 	prev, release := child.beginTurn()
 	if req.resumeWait != nil {
 		child.betweenTaskTurns.Store(false)
@@ -1331,7 +1268,7 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 	touch := func() {}
 	if child.stallTimeout > 0 {
 		var stop func()
-		childCtx, touch, stop = withStallTimeout(childCtx, child.stallTimeout)
+		childCtx, touch, stop = turnstop.WithStallTimeout(childCtx, child.stallTimeout)
 		defer stop()
 	}
 	// The turn's context dies with this call, and a confirm forwarder armed on
@@ -1422,7 +1359,7 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 		switch {
 		case errors.Is(childCtx.Err(), context.DeadlineExceeded):
 			child.recordInterruptionReason("because its deadline expired", "")
-		case !endedByUserStop(childCtx):
+		case !turnstop.ByUser(childCtx):
 			child.recordInterruptionReason("because the task stopped making progress", "")
 		default:
 			child.recordInterruptionForTurn(childCtx, "")
@@ -2044,7 +1981,7 @@ func (a *Agent) subagentConfirmFunc(childCtx context.Context, req SubagentReques
 		if a.uiSend == nil {
 			return ConfirmResult{Unattended: true}
 		}
-		defer holdStall(childCtx)()
+		defer turnstop.HoldStall(childCtx)()
 		resp, taken := make(chan ConfirmResult, 1), make(chan struct{})
 		delivered := a.uiSend(confirmRequestMsg{
 			Tool:    tool,
