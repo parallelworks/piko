@@ -375,7 +375,10 @@ func TestRequestGivesUpWhenEveryNewConnectionEnds(t *testing.T) {
 			for _, size := range []int{1, 64 << 10} {
 				t.Run(fmt.Sprintf("%d idle, %d arrives, %d bytes", idle, arrives, size), func(t *testing.T) {
 					synctest.Test(t, func(t *testing.T) {
-						var opened, arrived atomic.Int32
+						// Ends the calls if a connection never gets its request, or if the last call goes on opening connections.
+						ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+						defer cancel()
+						var opened, waiting, arrived atomic.Int32
 						ready := make(chan struct{})
 						dial, _ := dialRemoteProgram(t, func(channel ssh.Channel) {
 							requests := bufio.NewReader(channel)
@@ -392,11 +395,15 @@ func TestRequestGivesUpWhenEveryNewConnectionEnds(t *testing.T) {
 								exits("no space left on device\n", 1)(channel)
 								return
 							}
-							_, _ = http.ReadRequest(requests)
-							if n == idle {
+							if _, err := http.ReadRequest(requests); err == nil && waiting.Add(1) == idle {
 								close(ready)
 							}
-							<-ready
+							// Each waits until all have a request, as HTTP gives an idle one the request of another that is still being opened.
+							select {
+							case <-ready:
+							case <-ctx.Done():
+								return
+							}
 							_, _ = io.WriteString(channel, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
 							_ = channel.CloseWrite()
 							take()
@@ -405,16 +412,13 @@ func TestRequestGivesUpWhenEveryNewConnectionEnds(t *testing.T) {
 						var asked sync.WaitGroup
 						for range idle {
 							asked.Go(func() {
-								if err := conn.call(t.Context(), http.MethodGet, "/v1/status", nil, nil); err != nil {
+								if err := conn.call(ctx, http.MethodGet, "/v1/status", nil, nil); err != nil {
 									t.Error(err)
 								}
 							})
 						}
 						asked.Wait()
 						synctest.Wait()
-						// Ends the call if it goes on opening connections.
-						ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-						defer cancel()
 						err := conn.call(ctx, http.MethodPost, "/v1/sessions", make([]byte, size), nil)
 						require.ErrorContains(t, err, "remote proxy exited: no space left on device")
 						require.Equal(t, idle+1, opened.Load(), "connections opened")
