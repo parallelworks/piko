@@ -1838,6 +1838,221 @@ describe('usePwCodeComposer /archive', () => {
   })
 })
 
+describe('usePwCodeComposer sending what no answer comes for', () => {
+  const noAnswer = { status: 504, body: { code: 'upstream_no_answer' } }
+  const upload = '/api/code/machines/m1/sessions/s1/images'
+  const path = '/cache/s1/image-1.png'
+
+  /** The session with `text` sent and its answer lost. */
+  async function unanswered({
+    host = hostApi(),
+    turn = false,
+    text = 'merged',
+  } = {}) {
+    host.state.routes[`POST ${turn ? direction : messages}`] ??= noAnswer
+    const open = await opened(openSession(host, { showsUnsent: true }))
+    if (turn) {
+      turnRuns()
+    }
+    const accepted = await send(open, text)
+    const conversation = () => open.hook.result.current.conversation
+    const drawn = () => conversation().all.map(m => m.content)
+    const id = () => conversation().all.at(-1)?.id ?? ''
+    return { host, open, accepted, conversation, drawn, id }
+  }
+
+  it('keeps it where it was sent, never in the composer too, and settles it when it lands late', async () => {
+    const { open, accepted, drawn, id } = await unanswered()
+    expect(accepted).toBe(true)
+    expect(drawn()).toEqual(['merged'])
+    expect(composer(open).unsent.get(id())).toEqual({
+      state: 'failed',
+      text: 'refused: upstream_no_answer',
+    })
+    expect(notice(open)).toBeUndefined()
+    expect(composer(open).turn.running).toBe(false)
+
+    frames({ seq: 1, type: 'user_message', turnId: 't1', content: 'merged' })
+    expect(drawn()).toEqual(['merged'])
+    expect(composer(open).unsent.size).toBe(0)
+    expect(composer(open).handedBack).toBe(0)
+    expect(composer(open).turn.running).toBe(true)
+  })
+
+  it('gives it back when a stop ends the turn it landed as before the model read it', async () => {
+    const { open, drawn } = await unanswered()
+    frames(
+      { seq: 1, type: 'user_message', turnId: 't1', content: 'merged' },
+      { seq: 2, type: 'done', turnId: 't1', interrupted: true }
+    )
+    expect(composer(open).handedBack).toBe(1)
+    expect(drawn()).not.toContain('merged')
+  })
+
+  it('sends what is typed after it, and leaves it to be retried', async () => {
+    const { host, open, drawn, conversation } = await unanswered()
+    host.state.routes[`POST ${messages}`] = { body: { turnId: 't2' } }
+    expect(await send(open, 'and the docs')).toBe(true)
+    expect(host.posts(messages).map(p => p.body)).toMatchObject([
+      { text: 'merged' },
+      { text: 'and the docs' },
+    ])
+    expect(drawn()).toEqual(['and the docs', 'merged'])
+    expect(conversation().queued.map(m => m.content)).toEqual(['merged'])
+    expect(composer(open).unsent.size).toBe(1)
+  })
+
+  it.each([
+    ['settles', 'landed', true],
+    ['still shows', 'did not land', false],
+  ])(
+    '%s it once the session is opened again, when it %s',
+    async (_does, _when, landed) => {
+      const { host, open } = await unanswered()
+      open.leave()
+      if (landed) {
+        host.state.detail = detail({
+          history: [item('user', { text: 'merged' })],
+          lastSeq: 4,
+        })
+      }
+      const again = await opened(openSession(host, { showsUnsent: true }))
+      await waitFor(() =>
+        expect(composer(again).unsent.size).toBe(landed ? 0 : 1)
+      )
+      expect(
+        again.hook.result.current.conversation.all.map(m => m.content)
+      ).toEqual(['merged'])
+    }
+  )
+
+  it('sends it again under the same name on a retry', async () => {
+    const host = hostApi()
+    host.state.machine = machine({ sendIds: true })
+    let tries = 0
+    host.state.routes[`POST ${messages}`] = () => {
+      tries += 1
+      return tries === 1
+        ? noAnswer
+        : tries === 2
+          ? { status: 403, body: { code: 'forbidden' } }
+          : { body: { turnId: 't1' } }
+    }
+    const { open, accepted, drawn, id } = await unanswered({ host })
+    expect(accepted).toBe(true)
+    expect(composer(open).unsent.size).toBe(1)
+    act(() => composer(open).retryUnsent(id()))
+    await waitFor(() => expect(host.posts(messages)).toHaveLength(3))
+    await waitFor(() =>
+      expect(open.hook.result.current.conversation.sending).toBe(false)
+    )
+    const names = host
+      .posts(messages)
+      .map(p => (p.body as { sendId?: string }).sendId)
+    expect(names[0]).toBeTruthy()
+    expect(new Set(names).size).toBe(1)
+    expect(drawn()).toEqual(['merged'])
+    expect(composer(open).unsent.size).toBe(0)
+    expect(composer(open).turn.running).toBe(true)
+  })
+
+  it('does not send it again when a retry finds it in the session', async () => {
+    const { host, open, drawn, id } = await unanswered()
+    const held = id()
+    host.state.detail = detail({
+      history: [item('user', { text: 'merged' })],
+      lastSeq: 4,
+    })
+    act(() => composer(open).retryUnsent(held))
+    // The session's own copy takes its place.
+    await waitFor(() => expect(id()).not.toBe(held))
+    expect(drawn()).toEqual(['merged'])
+    expect(composer(open).unsent.size).toBe(0)
+    expect(host.posts(messages)).toHaveLength(1)
+  })
+
+  it('leaves it to be retried when the session cannot be read', async () => {
+    const { host, open, drawn, id } = await unanswered()
+    host.state.routes['GET /api/code/machines/m1/sessions/s1'] = {
+      status: 502,
+      body: { code: 'agents_unreachable' },
+    }
+    act(() => composer(open).retryUnsent(id()))
+    expect(composer(open).unsent.size).toBe(0)
+    await waitFor(() => expect(composer(open).unsent.size).toBe(1))
+    expect(drawn()).toEqual(['merged'])
+    expect(host.posts(messages)).toHaveLength(1)
+  })
+
+  it('gives it back, saying why, when a retry is refused', async () => {
+    const { host, open, drawn, id } = await unanswered()
+    host.state.routes[`POST ${messages}`] = {
+      status: 403,
+      body: { code: 'forbidden' },
+    }
+    act(() => composer(open).retryUnsent(id()))
+    await waitFor(() => expect(composer(open).handedBack).toBe(1))
+    expect(notice(open)).toBe('refused: forbidden')
+    expect(drawn()).toEqual([])
+    expect(composer(open).unsent.size).toBe(0)
+  })
+
+  it('goes back to the composer when taken back', async () => {
+    const { open, drawn } = await unanswered()
+    expect(composer(open).recall.available).toBe(true)
+    let taken: { text: string }[] = []
+    await act(async () => {
+      taken = await composer(open).recall.take()
+    })
+    expect(taken).toMatchObject([{ text: 'merged' }])
+    expect(drawn()).toEqual([])
+    expect(composer(open).unsent.size).toBe(0)
+    expect(composer(open).recall.available).toBe(false)
+  })
+
+  it('keeps a direction waiting on the turn until the model is handed it', async () => {
+    const { host, open, accepted, conversation } = await unanswered({
+      turn: true,
+    })
+    expect(accepted).toBe(true)
+    expect(host.posts(messages)).toEqual([])
+    const [queued] = conversation().queued
+    expect(queued?.content).toBe('merged')
+    expect(composer(open).unsent.get(queued?.id ?? '')?.text).toBe(
+      en.detail.steerUncertain
+    )
+    expect(composer(open).sendNow.available).toBe(false)
+
+    frames({ seq: 2, type: 'user_note', turnId: 't0', content: 'merged' })
+    expect(composer(open).unsent.size).toBe(0)
+    expect(conversation().all.map(m => m.content)).toEqual(['merged'])
+  })
+
+  it('keeps its image with it, and sends both on a retry', async () => {
+    const host = hostApi()
+    host.state.routes[`POST ${upload}`] = { body: { path } }
+    host.state.routes[`POST ${messages}`] = noAnswer
+    const open = await opened(openSession(host, { showsUnsent: true }))
+    act(() => open.hook.result.current.images.add([png()]))
+    await waitFor(() =>
+      expect(open.hook.result.current.images.images[0]?.saved).toBe(true)
+    )
+    expect(await send(open, 'compare these')).toBe(true)
+    const [message] = open.hook.result.current.conversation.all
+    expect(message?.attachments).toHaveLength(1)
+    expect(open.hook.result.current.images.images).toEqual([])
+
+    host.state.routes[`POST ${messages}`] = { body: { turnId: 't1' } }
+    act(() => composer(open).retryUnsent(message?.id ?? ''))
+    await waitFor(() => expect(host.posts(messages)).toHaveLength(2))
+    expect(host.posts(messages)[1]?.body).toMatchObject({
+      text: 'compare these [Image #1]',
+      images: [{ path }],
+    })
+    await waitFor(() => expect(composer(open).turn.running).toBe(true))
+  })
+})
+
 describe('usePwCodeComposer sending while an image goes up', () => {
   const upload = '/api/code/machines/m1/sessions/s1/images'
   const path = '/cache/s1/image-1.png'

@@ -1566,11 +1566,31 @@ export function appendUnsentMessage(
   if (unsent.steered && turnRunning(state)) {
     return { ...state, steered: [...state.steered, message] }
   }
-  return unsent.behind ||
-    turnRunning(state) ||
-    pendingMessages(state).length > 0
+  return placeUnsent(state, message, unsent.behind)
+}
+
+function placeUnsent(
+  state: TranscriptState,
+  message: ChatMessage,
+  behind = false
+): TranscriptState {
+  return behind || turnRunning(state) || pendingMessages(state).length > 0
     ? { ...state, queued: [...state.queued, message] }
     : { ...state, messages: [...state.messages, message] }
+}
+
+/** A message no answer came for, which starts no turn until the session shows it. */
+export function appendLostMessage(
+  state: TranscriptState,
+  lost: {
+    text: string
+    pastes?: MessagePaste[] | undefined
+    previews?: PwCodeImage[] | undefined
+  },
+  id: string
+): TranscriptState {
+  const { text, pastes, previews } = lost
+  return placeUnsent(state, userMessage(text, undefined, id, pastes, previews))
 }
 
 /** Waits for its own turn, which its echo begins. */
