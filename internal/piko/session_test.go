@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/parallelworks/piko/internal/atomicfile"
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/skilldef"
@@ -748,7 +749,7 @@ func TestCleanupOldSessionsReclaimsAbandonedWriteTemps(t *testing.T) {
 	if err := os.WriteFile(abandoned, []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	stale := time.Now().Add(-2 * writeTempStaleAfter)
+	stale := time.Now().Add(-2 * atomicfile.TempStaleAfter)
 	if err := os.Chtimes(abandoned, stale, stale); err != nil {
 		t.Fatal(err)
 	}

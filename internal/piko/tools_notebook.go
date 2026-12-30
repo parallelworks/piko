@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/parallelworks/piko/internal/atomicfile"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/notebookdoc"
 	"github.com/parallelworks/piko/internal/regularfile"
@@ -156,7 +157,7 @@ func (f notebookFile) write(ctx context.Context, doc *notebookdoc.Document) erro
 		_, err = f.client.PutRaw(ctx, f.remote, data)
 		return err
 	}
-	return atomicWrite(f.local, data)
+	return atomicfile.Replace(f.local, data)
 }
 
 func pairedNotebookNote(p *serverapi.NotebookPairing) string {

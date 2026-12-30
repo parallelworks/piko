@@ -18,6 +18,7 @@ import (
 
 	"github.com/parallelworks/foundation/fsutil"
 	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/atomicfile"
 	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/statedirs"
 	"github.com/parallelworks/piko/serverapi"
@@ -178,7 +179,7 @@ func saveCheckpointsIn(dir string, checkpoints []sessionCheckpoint) error {
 	if err := removeNonRegular(index); err != nil {
 		return err
 	}
-	if err := atomicWriteMode(index, data, 0o600); err != nil {
+	if err := atomicfile.ReplaceMode(index, data, 0o600); err != nil {
 		return err
 	}
 	return pruneCheckpointBlobs(filepath.Join(dir, "blobs"), checkpoints)
@@ -402,7 +403,7 @@ func storeSnapshot(dir string, data []byte, mode fs.FileMode) (state checkpointF
 	blobPath := filepath.Join(dir, "blobs", blob)
 	switch blobInfo, err := os.Lstat(blobPath); {
 	case errors.Is(err, os.ErrNotExist):
-		if err := atomicWriteMode(blobPath, data, 0o600); err != nil {
+		if err := atomicfile.ReplaceMode(blobPath, data, 0o600); err != nil {
 			return checkpointFile{}, false, err
 		}
 	case err != nil:
@@ -411,13 +412,13 @@ func storeSnapshot(dir string, data []byte, mode fs.FileMode) (state checkpointF
 		if err := os.RemoveAll(blobPath); err != nil {
 			return checkpointFile{}, false, err
 		}
-		if err := atomicWriteMode(blobPath, data, 0o600); err != nil {
+		if err := atomicfile.ReplaceMode(blobPath, data, 0o600); err != nil {
 			return checkpointFile{}, false, err
 		}
 	case blobInfo.Mode().Perm()&^0o600 != 0:
 		// One another user owns, or swapped for a symlink, cannot be narrowed in place.
 		if fsutil.TightenFile(blobPath, 0o600) != nil {
-			if err := atomicWriteMode(blobPath, data, 0o600); err != nil {
+			if err := atomicfile.ReplaceMode(blobPath, data, 0o600); err != nil {
 				return checkpointFile{}, false, err
 			}
 		}
@@ -516,7 +517,7 @@ func restoreCheckpointFiles(dir string, states map[string]checkpointFile) (int, 
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			return restored, err
 		}
-		if err := atomicWrite(path, data); err != nil {
+		if err := atomicfile.Replace(path, data); err != nil {
 			return restored, err
 		}
 		if state.Mode != 0 {

@@ -5,13 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"sync"
 
 	"github.com/parallelworks/piko/internal/approval"
-	"github.com/parallelworks/piko/internal/atomicfile"
 	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/modelimage"
@@ -727,26 +725,4 @@ func parseArgs[T any](raw json.RawMessage) (T, error) {
 		return args, fmt.Errorf("parse arguments: %w", err)
 	}
 	return args, nil
-}
-
-// atomicWrite writes via temp-file rename; preserves permission bits because a
-// rename replaces the inode and would otherwise strip +x. The unique temp name
-// inside atomicfile.WriteFile also keeps concurrent subagents writing one path from
-// truncating each other's in-flight temp, which a fixed suffix invited. Unique
-// names mean a killed write leaves a scratch file nothing overwrites, and the
-// session-store sweep never walks the user's workspace, so stale ones are
-// reclaimed here — once per directory per process, since only an earlier
-// killed process can have left any.
-func atomicWrite(path string, data []byte) error {
-	perm := os.FileMode(0o644)
-	if info, err := os.Stat(path); err == nil {
-		perm = info.Mode().Perm()
-	}
-	return atomicWriteMode(path, data, perm)
-}
-
-// atomicWriteMode is atomicWrite leaving path at perm whatever mode it had.
-func atomicWriteMode(path string, data []byte, perm os.FileMode) error {
-	reclaimStaleSiblingTemps(path)
-	return atomicfile.WriteFile(path, data, perm)
 }

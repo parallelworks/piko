@@ -16,7 +16,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/parallelworks/piko/appdirs"
@@ -473,7 +472,7 @@ func CleanupOldSessions(retentionDays int, keepId string) {
 	// any retention policy, just a file every listing has to read, so it goes
 	// even when retention is off.
 	reclaimOrphanLeases(dir, entries, leases)
-	reclaimWriteTemps(dir, entries)
+	atomicfile.ReclaimTemps(dir, entries)
 	reclaimUnsavedAttachments()
 	if retentionDays <= 0 {
 		return
@@ -535,50 +534,6 @@ func CleanupOldSessions(retentionDays int, keepId string) {
 	}
 }
 
-// writeTempStaleAfter is how long an atomic write's temp file has to sit before
-// it is treated as abandoned rather than as a publish still in flight.
-const writeTempStaleAfter = time.Hour
-
-// reclaimWriteTemps removes scratch files a killed process left between create
-// and rename. Nothing else ever matches them — a ".<id>.lease.pw-tmp-1234" is
-// not a ".lease" — so with a lease heartbeat publishing one every 20 seconds
-// per live session they would accumulate, and every listing scans past them.
-func reclaimWriteTemps(dir string, entries []os.DirEntry) {
-	cutoff := time.Now().Add(-writeTempStaleAfter)
-	for _, e := range entries {
-		if e.IsDir() || !atomicfile.IsTempName(e.Name()) {
-			continue
-		}
-		info, err := e.Info()
-		if err != nil || info.ModTime().After(cutoff) {
-			continue
-		}
-		_ = os.Remove(filepath.Join(dir, e.Name()))
-	}
-}
-
-// sweptTempDirs remembers directories this process already swept for abandoned
-// scratch files. The leak source is an earlier killed process (this one removes
-// its own temps on every error path), so once per directory is enough — a
-// per-write sweep would put a full ReadDir on every Write/Edit tool call.
-var sweptTempDirs sync.Map
-
-// reclaimStaleSiblingTemps removes abandoned atomic-write scratch files
-// around one target path, for writes into directories no store sweep ever
-// visits (the user's workspace). The age guard keeps a concurrent writer's
-// in-flight temp safe.
-func reclaimStaleSiblingTemps(path string) {
-	dir := filepath.Dir(path)
-	if _, swept := sweptTempDirs.LoadOrStore(dir, struct{}{}); swept {
-		return
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return
-	}
-	reclaimWriteTemps(dir, entries)
-}
-
 // reclaimOrphanLeases removes lease files whose transcript is gone and whose
 // holder is no longer live.
 func reclaimOrphanLeases(dir string, entries []os.DirEntry, leases map[string]*SessionLease) {
@@ -614,7 +569,7 @@ func sweepStateDirTemps() {
 	if err != nil {
 		return
 	}
-	reclaimWriteTemps(dir, entries)
+	atomicfile.ReclaimTemps(dir, entries)
 }
 
 // leaseHeldNow re-reads a session's lease at decision time and reports whether
