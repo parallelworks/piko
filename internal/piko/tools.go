@@ -462,8 +462,8 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 		preContext = out.AdditionalContext
 		preNotices = append(preNotices, hooks.Notices(out)...)
 		// A hook the turn's end cut off allowed nothing, whatever the others said.
-		if ctx.Err() != nil {
-			return attachNotices(notRun(ctx, name)), nil
+		if result, ended := notRun(ctx, name); ended {
+			return attachNotices(result), nil
 		}
 		if out.Permission == hooks.PermissionDeny || out.Block || !out.Continue {
 			reason := hooks.Reason(out, "blocked")
@@ -531,8 +531,8 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 			}
 		} else {
 			preNotices = append(preNotices, notices...)
-			if ctx.Err() != nil {
-				return attachNotices(notRun(ctx, name)), nil
+			if result, ended := notRun(ctx, name); ended {
+				return attachNotices(result), nil
 			}
 			if r.confirm == nil {
 				if d.AskRule {
@@ -548,8 +548,8 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 		}
 	}
 	// The turn can end during a prompt or a review too, and many tools never look: they write a file or schedule a task, or start work that outlives the turn.
-	if ctx.Err() != nil {
-		return attachNotices(notRun(ctx, name)), nil
+	if result, ended := notRun(ctx, name); ended {
+		return attachNotices(result), nil
 	}
 	callCtx, done, asked := movableCall(ctx, r.movesToBackground(t))
 	if asked {
@@ -573,8 +573,8 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 	if errors.Is(execErr, errNotRun) {
 		return attachNotices(TextResult(notRunNote)), nil
 	}
-	if errors.Is(execErr, errTurnEnded) {
-		return attachNotices(notRun(ctx, name)), nil
+	if result, ended := notRun(ctx, name); ended && errors.Is(execErr, errTurnEnded) {
+		return attachNotices(result), nil
 	}
 	if rej, ok := errors.AsType[*approval.Rejection](execErr); ok {
 		if rej.Review != nil {
@@ -724,15 +724,18 @@ func toolErrorText(ctx context.Context, name string, err error) string {
 // errTurnEnded is a call's own report that its turn ended while it was still being approved.
 var errTurnEnded = errors.New("not run: the turn ended first")
 
-// notRun is the result of a call whose turn ended before its tool began. It is an error, so that no window shows a write as made.
-func notRun(ctx context.Context, name string) ToolResult {
+// notRun is the result of a call whose tool hasn't begun, once its turn has ended. It is an error, so that no window shows a write as made.
+func notRun(ctx context.Context, name string) (result ToolResult, ended bool) {
+	if ctx.Err() == nil {
+		return ToolResult{}, false
+	}
 	text := serverapi.UserInterruptedToolBeforeRun(name)
 	if reason, ok := turnstop.Because(ctx); ok {
 		text = turnstop.Interrupted(reason) + " " + name + " did not run."
 	} else if !turnstop.Stopped(ctx) {
 		text = name + " did not run: the turn ran out of time."
 	}
-	return ToolResult{Text: text, IsError: true, notRun: true}
+	return ToolResult{Text: text, IsError: true, notRun: true}, true
 }
 
 // confirmPreview is what a call's confirmation prompt shows: the tool's own
