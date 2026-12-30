@@ -141,13 +141,17 @@ func TestACallWhoseTurnEndsDuringItsHookDoesNotRun(t *testing.T) {
 		cause error
 		want  func(tool string) string
 	}{
-		"not ended":                   {},
-		"the user's stop":             {context.Canceled, func(tool string) string { return "The user interrupted " + tool + " before it ran." }},
-		"a call alongside stopped it": {turnstop.ErrCallWithdrawn, func(tool string) string { return "The user interrupted " + tool + " before it ran." }},
-		"the daemon's stop": {errDaemonStopped, func(tool string) string {
-			return turnstop.Interrupted(string(errDaemonStopped)) + " " + tool + " did not run."
+		"not ended": {},
+		"the user's stop": {context.Canceled, func(tool string) string {
+			return "The user interrupted the check of " + tool + ", which did not run, before it finished."
 		}},
-		"a subagent that ran out of time": {context.DeadlineExceeded, func(tool string) string { return tool + " did not run: the turn ran out of time." }},
+		"a call alongside stopped it": {turnstop.ErrCallWithdrawn, func(tool string) string {
+			return "The user interrupted the check of " + tool + ", which did not run, before it finished."
+		}},
+		"the daemon's stop": {errDaemonStopped, func(tool string) string {
+			return "Error: " + tool + " did not run: the turn was interrupted because the piko daemon stopped."
+		}},
+		"a subagent that ran out of time": {context.DeadlineExceeded, func(tool string) string { return "Error: " + tool + " did not run: the turn ran out of time." }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			hook := newHeldHook(t)
@@ -243,7 +247,7 @@ func TestAStopDuringAWritesHookLeavesTheFileInEverySession(t *testing.T) {
 	}{
 		"the user": {
 			stop:   func(_ *testing.T, _ *clientTestRig, ls *liveSession) { ls.interruptTurn("", false) },
-			result: "The user interrupted WriteFile before it ran.", marker: serverapi.InterruptedMarker,
+			result: "The user interrupted the check of WriteFile, which did not run, before it finished.", marker: serverapi.InterruptedMarker,
 		},
 		"/clear": {
 			stop: func(t *testing.T, _ *clientTestRig, ls *liveSession) {
@@ -252,11 +256,11 @@ func TestAStopDuringAWritesHookLeavesTheFileInEverySession(t *testing.T) {
 					t.Fatal(err)
 				}
 			},
-			result: "The user interrupted WriteFile before it ran.", marker: serverapi.InterruptedMarker,
+			result: "The user interrupted the check of WriteFile, which did not run, before it finished.", marker: serverapi.InterruptedMarker,
 		},
 		"the daemon": {
 			stop:   func(_ *testing.T, rig *clientTestRig, _ *liveSession) { rig.server.shutdownAll(reasonOther) },
-			result: turnstop.Interrupted(string(errDaemonStopped)) + " WriteFile did not run.", marker: reasonMarker(string(errDaemonStopped)),
+			result: "Error: WriteFile did not run: the turn was interrupted because the piko daemon stopped.", marker: reasonMarker(string(errDaemonStopped)),
 		},
 	}
 	for backend, b := range backends {
@@ -335,7 +339,7 @@ func TestACallApprovedAsItsTurnEndsDoesNotRun(t *testing.T) {
 				if ran := exists(tc.effect); ran == stopped {
 					t.Errorf("ran %v with the result %q", ran, result.Text)
 				}
-				if want := serverapi.UserInterruptedToolBeforeRun(tc.tool); stopped && result.Text != want {
+				if want := turnstop.NotRun(ctx, tc.tool); stopped && result.Text != want {
 					t.Errorf("result = %q, want %q", result.Text, want)
 				}
 			})
@@ -410,7 +414,7 @@ func TestAnAnswerDoesNotStandInForAHookCutOff(t *testing.T) {
 				if exists(tc.effect) {
 					t.Errorf("the call ran after the turn ended: %q", result.Text)
 				}
-				if want := serverapi.UserInterruptedToolBeforeRun(tc.tool); result.Text != want {
+				if want := turnstop.NotRun(ctx, tc.tool); result.Text != want {
 					t.Errorf("result = %q, want %q", result.Text, want)
 				}
 				if len(asked) > 0 {

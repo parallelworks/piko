@@ -724,18 +724,12 @@ func toolErrorText(ctx context.Context, name string, err error) string {
 // errTurnEnded is a call's own report that its turn ended while it was still being approved.
 var errTurnEnded = errors.New("not run: the turn ended first")
 
-// notRun is the result of a call whose tool hasn't begun, once its turn has ended. It is an error, so that no window shows a write as made.
+// notRun is the result of a call whose tool hasn't begun, once its turn has ended. Its error flag reaches live windows only.
 func notRun(ctx context.Context, name string) (result ToolResult, ended bool) {
 	if ctx.Err() == nil {
 		return ToolResult{}, false
 	}
-	text := serverapi.UserInterruptedToolBeforeRun(name)
-	if reason, ok := turnstop.Because(ctx); ok {
-		text = turnstop.Interrupted(reason) + " " + name + " did not run."
-	} else if !turnstop.Stopped(ctx) {
-		text = name + " did not run: the turn ran out of time."
-	}
-	return ToolResult{Text: text, IsError: true, notRun: true}, true
+	return ToolResult{Text: turnstop.NotRun(ctx, name), IsError: true, notRun: true}, true
 }
 
 // confirmPreview is what a call's confirmation prompt shows: the tool's own

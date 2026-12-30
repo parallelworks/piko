@@ -25,6 +25,7 @@ import (
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testhome"
+	"github.com/parallelworks/piko/internal/turnstop"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -536,7 +537,7 @@ func TestEnterWorktreeApprovedAsItsTurnEndsStaysWhereItIs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := serverapi.UserInterruptedToolBeforeRun("EnterWorktree"); asked != 1 || a.worktree.Load() != nil || result.Text != want {
+	if want := turnstop.NotRun(turn, "EnterWorktree"); asked != 1 || a.worktree.Load() != nil || result.Text != want {
 		t.Errorf("asked %d times, now in %s, result = %q, want %q", asked, a.cwd(), result.Text, want)
 	}
 }

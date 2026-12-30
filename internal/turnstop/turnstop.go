@@ -4,6 +4,8 @@ package turnstop
 import (
 	"context"
 	"errors"
+
+	"github.com/parallelworks/piko/serverapi"
 )
 
 // ErrCallWithdrawn cuts the rest of a run once one of its calls stops the turn, withdrawing a prompt one still waits at.
@@ -23,6 +25,18 @@ func Because(ctx context.Context) (string, bool) {
 // Interrupted is the result of a tool call cut short for reason.
 func Interrupted(reason string) string {
 	return "Tool execution was interrupted " + reason + "."
+}
+
+// NotRun is the result of a call to tool that hadn't begun when ctx's turn ended. A replayed history has no error flag, so
+// every client judges by the text: it knows the wording of a user's stop, and "Error:".
+func NotRun(ctx context.Context, tool string) string {
+	if reason, ok := Because(ctx); ok {
+		return "Error: " + tool + " did not run: the turn was interrupted " + reason + "."
+	}
+	if !Stopped(ctx) {
+		return "Error: " + tool + " did not run: the turn ran out of time."
+	}
+	return serverapi.UserInterruptedTool("the check of " + tool + ", which did not run,")
 }
 
 // Stopped reports whether ctx was canceled by anything but the stall watchdog,
