@@ -29,8 +29,7 @@ func (c *stoppedAtCheck) Err() error {
 	err := c.Context.Err()
 	if c.checks.Add(-1) == 0 {
 		c.stop()
-		// Time passes in a bubble only once whatever the stop starts has nothing left to do.
-		time.Sleep(time.Nanosecond)
+		time.Sleep(time.Nanosecond) //nolint:forbidigo // synctest's fake clock: it moves on only once whatever the stop starts has nothing left to do
 	}
 	return err
 }
