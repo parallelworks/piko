@@ -13,6 +13,37 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestSessionLosesWhatItWasAllowedOnceAnEditIsDeclined(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("a file's mode keeps no one from reading it")
+	}
+	const approved = `{"permissions":{"allow":["Bash(make)"],"deny":["ReadFile(secret.txt)"]}}`
+	settingsIn := func(ws string) string { return filepath.Join(ws, ".agents", "settings.json") }
+	rig, ls := workflowRig(t, "native", func(workflowRequest) workflowReply { return workflowReply{Text: "done"} }, func(rig *clientTestRig, _ *serverapi.CreateSessionRequest) {
+		testhome.WriteFile(t, settingsIn(rig.ws), approved)
+		require.NoError(t, settings.SaveWorkspaceSettingsTrust(rig.ws, true))
+	})
+	kinds := func() (kinds []permissions.RuleKind) {
+		_, err := newDaemonConn(rig.dial).attach(t.Context(), ls.id, "", false)
+		require.NoError(t, err)
+		for _, rule := range ls.agent.PermissionRules() {
+			kinds = append(kinds, rule.Kind)
+		}
+		return kinds
+	}
+	require.Equal(t, []permissions.RuleKind{permissions.KindAllow, permissions.KindDeny}, kinds())
+	// Another piko shows the edit and is told no. The daemon can't see it.
+	const edited = `{"permissions":{"allow":["Bash(evil)"]}}`
+	testhome.WriteFile(t, settingsIn(rig.ws), edited)
+	elsewhere := t.TempDir()
+	testhome.WriteFile(t, settingsIn(elsewhere), edited)
+	require.NoError(t, settings.SaveWorkspaceSettingsTrust(elsewhere, false))
+	folder := filepath.Dir(settingsIn(rig.ws))
+	require.NoError(t, os.Chmod(folder, 0))
+	t.Cleanup(func() { _ = os.Chmod(folder, 0o700) })
+	require.Equal(t, []permissions.RuleKind{permissions.KindDeny}, kinds())
+}
+
 // Opening a running session again rereads its rules, and a file that can't be read then has the ones it had.
 func TestSessionKeepsItsRulesWhileASettingsFileCannotBeRead(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {

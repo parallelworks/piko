@@ -187,6 +187,58 @@ func TestUnreadFileKeepsTheWorkspacesApproval(t *testing.T) {
 	})
 }
 
+// answerElsewhere saves an answer for the content these files of ws have now, as another piko does, whose reading this process knows nothing of.
+func answerElsewhere(t *testing.T, ws string, files []string, allow bool) {
+	t.Helper()
+	elsewhere := t.TempDir()
+	writeText(t, filepath.Join(elsewhere, ".git", "HEAD"), "ref: refs/heads/main\n")
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		require.NoError(t, err)
+		rel, err := filepath.Rel(ws, file)
+		require.NoError(t, err)
+		writeText(t, filepath.Join(elsewhere, rel), string(data))
+	}
+	require.NoError(t, SaveWorkspaceSettingsTrust(elsewhere, allow))
+}
+
+// Whoever declined an edit saw what this process can't, so what was approved before it no longer stands in.
+func TestDeclinedEditThatCannotBeReadEndsTheOlderApproval(t *testing.T) {
+	unread := map[string]func(files []string) string{
+		"the file":           func(files []string) string { return files[1] },
+		"the folder it's in": func(files []string) string { return filepath.Dir(files[1]) },
+	}
+	for name, path := range unread {
+		t.Run(name, func(t *testing.T) {
+			ws, files := approvalFiles(t)
+			writeText(t, files[1], denySecret)
+			noSaveErr(t, SaveWorkspaceSettingsTrust(ws, true))
+			writeText(t, files[1], `{"permissionMode":"bypass-permissions"}`)
+			answerElsewhere(t, ws, files, false)
+			restore := makeUnreadable(t, path(files))
+			s := RecentSnapshot(t.Context(), ws)
+			require.False(t, s.Approved())
+			require.True(t, s.Decided(), "a session that runs would keep what it was allowed")
+			data, _ := s.Settings(files[1])
+			require.JSONEq(t, denySecret, string(data), "what it forbade stays forbidden")
+			restore()
+			writeText(t, files[1], denySecret)
+			require.True(t, LoadCode().WorkspaceTrusted(ws), "this content was approved")
+		})
+		t.Run(name+" after another answer", func(t *testing.T) {
+			ws, files := approvalFiles(t)
+			other, otherFiles := t.TempDir(), []string{files[0]}
+			writeText(t, files[0], `{"mcpServers":{"other":{"command":"x"}}}`)
+			answerElsewhere(t, ws, otherFiles, false)
+			noSaveErr(t, SaveWorkspaceSettingsTrust(ws, true))
+			writeText(t, filepath.Join(other, ".mcp.json"), `{"mcpServers":{"more":{"command":"y"}}}`)
+			noSaveErr(t, SaveWorkspaceSettingsTrust(other, true))
+			makeUnreadable(t, path(files))
+			require.True(t, LoadCode().WorkspaceTrusted(ws), "one was declined before the approval, the other approved")
+		})
+	}
+}
+
 // Nothing is known of settings that were never read, so there is nothing to keep.
 func TestSettingsNeverReadAreNotApproved(t *testing.T) {
 	xdgHome(t)

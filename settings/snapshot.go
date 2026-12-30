@@ -55,7 +55,9 @@ type Snapshot struct {
 	paths     []string // of files, in the order the digest takes them
 	unread    []error
 	digest    string // "" when nobody can have approved the files
-	tooLarge  map[string]bool
+	// declined says that the user declined some files since these could all be read. It may be what these hold now, so nothing in them is approved.
+	declined bool
+	tooLarge map[string]bool
 }
 
 type readResult struct {
@@ -84,6 +86,8 @@ type lastFile struct {
 type lastWhole struct {
 	digest string
 	files  map[string]coveredFile
+	// answers are all the user had given by then, for any workspace.
+	answers map[string]bool
 }
 
 var (
@@ -369,12 +373,23 @@ func (p *pass) snapshot(workspace string) *Snapshot {
 	switch {
 	case len(s.unread) == 0:
 		s.digest = hex.EncodeToString(h.Sum(nil))
-		lastWholes.Store(filepath.Clean(workspace), lastWhole{s.digest, s.files})
+		lastWholes.Store(filepath.Clean(workspace), lastWhole{s.digest, s.files, s.code.WorkspaceSettingsTrust})
+	case whole.digest != "" && declinedSince(whole.answers, s.code.WorkspaceSettingsTrust):
+		s.declined = true
 	case maps.Equal(s.files, whole.files):
 		// Every file is, or was last read, just as that digest has it.
 		s.digest = whole.digest
 	}
 	return s
+}
+
+func declinedSince(before, now map[string]bool) bool {
+	for digest, allow := range now {
+		if was, answered := before[digest]; !allow && (was || !answered) {
+			return true
+		}
+	}
+	return false
 }
 
 // takeSettings reads a settings file into the snapshot and the digest h.
@@ -501,7 +516,7 @@ func (s *Snapshot) Decided() bool { return s.decidedBy(s.code) }
 
 func (s *Snapshot) decidedBy(c CodeSettings) bool {
 	_, ok := c.WorkspaceSettingsTrust[s.digest]
-	return ok || len(s.files) == 0
+	return ok || s.declined || len(s.files) == 0
 }
 
 // Unread are the reasons why the snapshot can't tell what the user decided, or be decided on: files that are there, or may be, can't be read.
