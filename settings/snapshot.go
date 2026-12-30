@@ -219,15 +219,6 @@ func (p *pass) userFile(path string) ([]byte, error) {
 	return nil, err
 }
 
-// ReadUserFile reads a settings file of the user's own. For one that can't be read it returns what this process last read from it, with a StaleError.
-func ReadUserFile(path string) ([]byte, error) {
-	f := settle(regularfile.Wait, false, func(p *pass) readResult {
-		data, err := p.userFile(path)
-		return readResult{data, err}
-	})
-	return f.data, f.err
-}
-
 // content is what one file of a workspace holds.
 type content struct {
 	// head is what the digest holds of the file ahead of data, or in place of it.
@@ -389,7 +380,7 @@ func (p *pass) snapshot(workspace string) *Snapshot {
 // takeSettings reads a settings file into the snapshot and the digest h.
 func (s *Snapshot) takeSettings(p *pass, h hash.Hash, path, boundary string) readResult {
 	c, err := readContent(path, boundary)
-	if isMissing(err) {
+	if err != nil && !cantTell(err) {
 		forget(path)
 		return readResult{err: err}
 	}
@@ -420,7 +411,7 @@ func (s *Snapshot) takeSettings(p *pass, h hash.Hash, path, boundary string) rea
 // takeDefinition reads a command, an agent or a skill into the digest h.
 func (s *Snapshot) takeDefinition(p *pass, h hash.Hash, path, boundary string) {
 	c, err := readContent(path, boundary)
-	if isMissing(err) {
+	if err != nil && !cantTell(err) {
 		forget(path)
 		return
 	}

@@ -244,6 +244,21 @@ func TestNoAnswerIsSavedForAFileThatWasNotRead(t *testing.T) {
 	})
 }
 
+// It leads nowhere, so there is nothing to read behind it, and the rest can be approved.
+func TestLinkToItselfCountsAsNoFile(t *testing.T) {
+	xdgHome(t)
+	ws := t.TempDir()
+	writeText(t, filepath.Join(ws, ".mcp.json"), `{"mcpServers":{}}`)
+	if err := os.Symlink(".agents", filepath.Join(ws, ".agents")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	s := ReadSnapshot(t.Context(), ws)
+	require.NoError(t, s.Unread())
+	require.Equal(t, []string{filepath.Join(ws, ".mcp.json")}, s.Paths())
+	require.NoError(t, s.SaveAnswer(true))
+	require.True(t, LoadCode().WorkspaceTrusted(ws))
+}
+
 // Nothing in so large a file applies, so that is what the user approves, and what piko last read of a settings file keeps only its ask and deny rules.
 func TestFileTooLargeToCover(t *testing.T) {
 	for i, name := range map[int]string{1: "settings", 3: "command"} {

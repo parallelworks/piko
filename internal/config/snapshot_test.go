@@ -83,6 +83,29 @@ func TestApprovedDefinitionsLoad(t *testing.T) {
 	require.Equal(t, "Approved.", skills["deploy"].Body)
 }
 
+// The approval covers where a link leads, so what is there loads.
+func TestApprovedDefinitionsBehindLinksLoad(t *testing.T) {
+	ws, definitions := approvedWorkspace(t)
+	for i, link := range []string{"commands/linked.md", "agents/team/linked.md", "skills/linked"} {
+		path := filepath.Join(ws, ".agents", filepath.FromSlash(link))
+		target := definitions[i]
+		if i == 2 {
+			target = filepath.Dir(target)
+			testhome.WriteFile(t, definitions[i], "---\nname: linked\ndescription: d\n---\nApproved.")
+		}
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		if err := os.Symlink(target, path); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+	}
+	require.NoError(t, settings.SaveWorkspaceSettingsTrust(ws, true))
+	defs := config.Now(ws).Files.Definitions()
+	require.Contains(t, skilldef.LoadCommandsFrom(defs), "linked")
+	skills, _ := skilldef.LoadFrom(defs)
+	require.Contains(t, skills, "linked")
+	require.Equal(t, "Approved.", agentdef.LoadFrom(defs)["deploy"].Prompt)
+}
+
 func TestNothingUnapprovedAppliesWhileTheFilesChange(t *testing.T) {
 	ws, _ := approvedWorkspace(t)
 	path := filepath.Join(ws, ".agents", "settings.json")
