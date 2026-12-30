@@ -1,18 +1,23 @@
 package piko
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os/signal"
+	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/templates"
 	"github.com/spf13/cobra"
@@ -128,6 +133,9 @@ func sshExecDialer(client *ssh.Client, command string) DaemonDialer {
 	return func(ctx context.Context) (net.Conn, error) {
 		sess, err := client.NewSession()
 		if err != nil {
+			if _, refused := errors.AsType[*ssh.OpenChannelError](err); !refused {
+				err = errConnectionEnded
+			}
 			return nil, err
 		}
 		stdin, err := sess.StdinPipe()
@@ -146,65 +154,141 @@ func sshExecDialer(client *ssh.Client, command string) DaemonDialer {
 			sess.Close()
 			return nil, err
 		}
-		c := &sshExecConn{stdin: stdin, stdout: stdout, sess: sess}
+		c := &sshExecConn{stdin: stdin, stdout: stdout, sess: sess, exited: make(chan struct{}), closed: make(chan struct{})}
 		// A proxy that exits immediately (pw missing or outdated on the remote)
 		// surfaces its stderr instead of a bare EOF.
 		go func() {
+			defer close(c.exited)
 			err := sess.Wait()
-			c.mu.Lock()
-			defer c.mu.Unlock()
-			if err != nil && c.exitErr == nil {
-				msg := strings.TrimSpace(stderr.String())
-				if msg == "" {
-					msg = err.Error()
-				}
-				c.exitErr = fmt.Errorf("remote proxy exited: %s", msg)
+			select {
+			case <-c.closed:
+			default:
+				c.exitErr = exitReason(err, stderr.String())
 			}
 		}()
 		return c, nil
 	}
 }
 
+var errConnectionEnded = errors.New("the connection to the remote machine ended")
+
+// exitReason is why the remote proxy exited, from what Wait returned and what the proxy wrote to stderr. It is nil when the proxy exited without an error.
+func exitReason(err error, stderr string) error {
+	if err == nil {
+		return nil
+	}
+	wrote := lastWords(stderr)
+	// Most shells that can't run the proxy exit with one of these and say why last, so an error before that is from their greeting.
+	if exit, ok := errors.AsType[*ssh.ExitError](err); ok && (exit.ExitStatus() == 126 || exit.ExitStatus() == 127) {
+		wrote = plainEnd(ansi.Strip(stderr))
+	}
+	if _, ok := errors.AsType[*ssh.ExitMissingError](err); !ok {
+		return fmt.Errorf("remote proxy exited: %s", cmp.Or(wrote, lastWords(err.Error())))
+	}
+	if wrote == "" {
+		return errConnectionEnded
+	}
+	return fmt.Errorf("%w (the remote proxy wrote: %s)", errConnectionEnded, wrote)
+}
+
+// lastWordsWidth has the reason for an exit fit in a notice of 200 columns. After a lost connection the words can reach past that, but come after the reason.
+const lastWordsWidth = 170
+
+// errorLine starts an error, which help or a stack trace can follow. Go indents a panic that follows another, so the first of them starts the text.
+var errorLine = regexp.MustCompile(`(?m)^(?:Error|panic|fatal error): `)
+
+// lastWords is why a program exits, on one plain line: its last error and what follows, cut at the end. Without an error it is the end of text, after any notices and a shell's greeting. An error too long by itself keeps its end too, where it names its cause.
+func lastWords(text string) string {
+	text = ansi.Strip(text)
+	if starts := errorLine.FindAllStringIndex(text, -1); len(starts) > 0 {
+		text = text[starts[len(starts)-1][0]:]
+		line, _, _ := strings.Cut(text, "\n")
+		if ansi.StringWidth(plainLine(line)) <= lastWordsWidth {
+			return ansi.Truncate(plainLine(text), lastWordsWidth, "…")
+		}
+		text = line
+	}
+	return plainEnd(text)
+}
+
+// plainEnd is the end of text on one plain line.
+func plainEnd(text string) string {
+	words := plainLine(text)
+	return ansi.TruncateLeft(words, ansi.StringWidth(words)-lastWordsWidth, "…")
+}
+
+func plainLine(text string) string {
+	return strings.Join(strings.Fields(textutil.SanitizeMetadata(text)), " ")
+}
+
 // sshExecConn adapts an exec'd remote proxy's stdio to net.Conn. Deadlines are
 // no-ops: liveness comes from the SSH transport's own keepalive, and the event
 // pump reconnects on any read error.
 type sshExecConn struct {
-	stdin  io.WriteCloser
+	stdin  io.Writer
 	stdout io.Reader
 	sess   *ssh.Session
 
-	mu      sync.Mutex
+	// exited is closed once the proxy exited, with why in exitErr, unless Close came first.
+	exited  chan struct{}
 	exitErr error
+	closed  chan struct{}
+	closing sync.Once
+
+	// ended is set once the proxy's output has ended, and idle while nothing was written since its last output.
+	ended, idle atomic.Bool
 }
+
+// exitReasonWait is how long a failed read or write waits to hear why the proxy exited, which arrives right after the end of its output. A proxy that ends its output and goes on never says.
+const exitReasonWait = time.Second
 
 func (c *sshExecConn) Read(p []byte) (int, error) {
 	n, err := c.stdout.Read(p)
-	if err != nil {
-		if exit := c.takeExitErr(); exit != nil {
-			return n, exit
-		}
+	if n > 0 {
+		c.idle.Store(true)
 	}
-	return n, err
+	if err != nil {
+		c.ended.Store(true)
+	}
+	return n, c.because(err)
 }
 
+// Write writes nothing once the proxy's output has ended, as no answer can come. When the connection was idle, HTTP then sends the request on another one. For a large request it does so only after a plain EOF.
 func (c *sshExecConn) Write(p []byte) (int, error) {
-	n, err := c.stdin.Write(p)
-	if err != nil {
-		if exit := c.takeExitErr(); exit != nil {
-			return n, exit
-		}
+	idle := c.idle.Swap(false)
+	if !c.ended.Load() {
+		n, err := c.stdin.Write(p)
+		return n, c.because(err)
 	}
-	return n, err
+	if idle {
+		return 0, io.EOF
+	}
+	return 0, c.because(io.EOF)
 }
 
-func (c *sshExecConn) takeExitErr() error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.exitErr
+// because is why the proxy exited in place of err, the error of a read or write, or err when there is no telling.
+func (c *sshExecConn) because(err error) error {
+	if err == nil {
+		return nil
+	}
+	wait := time.NewTimer(exitReasonWait)
+	defer wait.Stop()
+	select {
+	case <-c.exited:
+	case <-c.closed:
+	case <-wait.C:
+	}
+	select {
+	case <-c.exited:
+		return cmp.Or(c.exitErr, err)
+	default:
+		return err
+	}
 }
 
+// Close ends the proxy's input with its channel. The SSH library has a data race when stdin is closed by itself during a write.
 func (c *sshExecConn) Close() error {
-	_ = c.stdin.Close()
+	c.closing.Do(func() { close(c.closed) })
 	return c.sess.Close()
 }
 
