@@ -379,7 +379,7 @@ func TestReadFileOpenRejectsSymlinkSwapAfterResolution(t *testing.T) {
 		t.Skipf("symlinks unsupported: %v", err)
 	}
 
-	f, err := openReadFile(ws, "", resolved)
+	f, err := openReadFile(t.Context(), ws, "", resolved)
 	if err == nil {
 		f.Close()
 		t.Fatal("workspace-rooted open followed a post-resolution symlink outside the workspace")
@@ -412,7 +412,7 @@ func TestReadFileOpenRootsWalkUpSkillResources(t *testing.T) {
 		t.Skipf("symlinks unsupported: %v", err)
 	}
 
-	f, err := openReadFile(workspace, resourceRoot, resolved)
+	f, err := openReadFile(t.Context(), workspace, resourceRoot, resolved)
 	if err == nil {
 		f.Close()
 		t.Fatal("walk-up skill resource open followed a post-resolution symlink outside its skill root")

@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/regularfile"
 	"github.com/parallelworks/piko/serverapi"
 )
 
@@ -101,7 +102,7 @@ func (t *ReadFileTool) ExecuteResult(ctx context.Context, rawArgs json.RawMessag
 		return TextResult(fmt.Sprintf("Error: %s is inside git's object store, which holds compressed binary objects rather than readable files. Use git to inspect history instead: `git show <rev>` for a commit, `git cat-file -p <sha>` for a raw object, `git log` for the sequence.", args.Path)), nil
 	}
 
-	f, err := openReadFile(t.workspace, resourceRoot, resolved)
+	f, err := openReadFile(ctx, t.workspace, resourceRoot, resolved)
 	if err != nil {
 		return ToolResult{}, fmt.Errorf("open file: %w", err)
 	}
@@ -181,8 +182,10 @@ func (t *ReadFileTool) ExecuteResult(ctx context.Context, rawArgs json.RawMessag
 	return TextResult(buf.String()), nil
 }
 
-func openReadFile(workspace, resourceRoot, resolved string) (*os.File, error) {
-	return openReadFileFlags(workspace, resourceRoot, resolved, os.O_RDONLY)
+func openReadFile(ctx context.Context, workspace, resourceRoot, resolved string) (*os.File, error) {
+	return regularfile.OpenWith(ctx, resolved, func(flag int) (*os.File, error) {
+		return openReadFileFlags(workspace, resourceRoot, resolved, flag)
+	})
 }
 
 func openReadFileFlags(workspace, resourceRoot, resolved string, flags int) (*os.File, error) {

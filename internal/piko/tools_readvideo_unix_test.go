@@ -73,7 +73,7 @@ func TestReadVideoRejectsSwappedFIFO(t *testing.T) {
 	read := videoRead{tool: &ReadVideoTool{workspace: ws}, path: path, file: info}
 	done := make(chan error, 1)
 	go func() {
-		f, err := read.open()
+		f, err := read.open(t.Context())
 		if f != nil {
 			f.Close()
 		}
@@ -102,7 +102,7 @@ func TestReadVideoRejectsAFIFOWithTheApprovedIdentity(t *testing.T) {
 	read := videoRead{tool: &ReadVideoTool{workspace: ws}, path: path, file: info}
 	done := make(chan error, 1)
 	go func() {
-		f, err := read.open()
+		f, err := read.open(t.Context())
 		if f != nil {
 			f.Close()
 		}

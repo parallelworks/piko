@@ -294,7 +294,7 @@ func TestLinkIntoAnAddedFolderIsAttached(t *testing.T) {
 	var notices []string
 	attach := func(prompt string) string {
 		notices = nil
-		text, _ := a.attachFileRefs(prompt, fileRefs(prompt), func(notice string) { notices = append(notices, notice) })
+		text, _ := a.attachFileRefs(t.Context(), prompt, fileRefs(prompt), func(notice string) { notices = append(notices, notice) })
 		return text
 	}
 
@@ -339,11 +339,11 @@ func TestUnattachedNoticeShowsTheNameAsWritten(t *testing.T) {
 		"a`b.txt":                      "`` a`b.txt ``",
 	} {
 		var notices []string
-		a.attachFileRefs("", []string{ref}, func(notice string) { notices = append(notices, notice) })
+		a.attachFileRefs(t.Context(), "", []string{ref}, func(notice string) { notices = append(notices, notice) })
 		require.Equal(t, []string{"*piko didn't attach " + want + ": a deny rule covers it.*\n"}, notices)
 	}
 	var notices []string
-	a.attachFileRefs("", fileRefs("@a.txt @./a.txt @"+a.workspace+"/a.txt @b.txt"), func(notice string) { notices = append(notices, notice) })
+	a.attachFileRefs(t.Context(), "", fileRefs("@a.txt @./a.txt @"+a.workspace+"/a.txt @b.txt"), func(notice string) { notices = append(notices, notice) })
 	require.Len(t, notices, 2, "one for each file")
 }
 

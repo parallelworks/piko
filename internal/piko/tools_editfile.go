@@ -5,11 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
+	"github.com/parallelworks/piko/internal/regularfile"
 	"github.com/parallelworks/piko/serverapi"
 )
 
@@ -91,7 +91,7 @@ func (t *EditFileTool) Execute(ctx context.Context, rawArgs json.RawMessage) (st
 		return deny, err
 	}
 
-	data, err := os.ReadFile(resolved)
+	data, err := regularfile.ReadFile(ctx, resolved)
 	if err != nil {
 		return "", fmt.Errorf("read file: %w", err)
 	}

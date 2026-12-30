@@ -19,7 +19,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/parallelworks/piko/internal/chatcontent"
@@ -38,6 +37,7 @@ import (
 	"github.com/parallelworks/piko/internal/inference"
 	"github.com/parallelworks/piko/internal/mcpclient"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/regularfile"
 	"github.com/parallelworks/piko/internal/sleep"
 	"github.com/parallelworks/piko/internal/statedirs"
 	"github.com/parallelworks/piko/internal/textutil"
@@ -7325,9 +7325,10 @@ const fileRefContentsMarker = "\n\n--- Contents of @"
 // may point outside the workspace (e.g. @../shot.png or @~/Downloads/shot.png)
 // because the user is explicitly attaching a file, whereas text refs stay
 // workspace-bounded, wherever a symbolic link leads, but for a folder open to the
-// file tools. Neither attaches a file a deny rule covers.
+// file tools. Neither attaches a file a deny rule covers. It doesn't wait for a
+// file another program holds a lease on.
 func (a *Agent) resolveFileRefs(prompt string) (string, []ImageAttachment) {
-	return a.attachFileRefs(prompt, fileRefs(prompt), func(string) {})
+	return a.attachFileRefs(regularfile.NoWait, prompt, fileRefs(prompt), func(string) {})
 }
 
 // fileRefs are the files text names, as @paths or as image paths dropped into it.
@@ -7350,7 +7351,10 @@ func keptFileRefs(typed, text string) []string {
 }
 
 // attachFileRefs adds the files refs name to prompt; notice tells the person which it leaves out.
-func (a *Agent) attachFileRefs(prompt string, refs []string, notice func(string)) (string, []ImageAttachment) {
+func (a *Agent) attachFileRefs(ctx context.Context, prompt string, refs []string, notice func(string)) (string, []ImageAttachment) {
+	// The files share one wait for programs that hold a lease on them, as each could take as long.
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
 	var b strings.Builder
 	b.WriteString(prompt)
 	var images []ImageAttachment
@@ -7377,7 +7381,7 @@ func (a *Agent) attachFileRefs(prompt string, refs []string, notice func(string)
 			continue
 		}
 		if clipimage.FileExts[strings.ToLower(filepath.Ext(ref))] {
-			if img, ok := loadImageRef(cwd, ref, full, resolved); ok {
+			if img, ok := loadImageRef(ctx, cwd, ref, full, resolved); ok {
 				images = append(images, img)
 			}
 			continue
@@ -7392,7 +7396,7 @@ func (a *Agent) attachFileRefs(prompt string, refs []string, notice func(string)
 				continue
 			}
 		}
-		f, err := openRegularFile(cwd, resolved)
+		f, err := openRegularFile(ctx, cwd, resolved)
 		if err != nil {
 			continue
 		}
@@ -7425,16 +7429,16 @@ func droppedImagePaths(prompt string) []string {
 
 // refs are read with prompt's pastes collapsed, so a pasted "@name" never pulls
 // a file into the turn.
-func (a *Agent) resolveTurnFileRefs(prompt string, refs []string, activation SessionSkillActivation, isSkillInvocation bool, notice func(string)) (string, []ImageAttachment) {
+func (a *Agent) resolveTurnFileRefs(ctx context.Context, prompt string, refs []string, activation SessionSkillActivation, isSkillInvocation bool, notice func(string)) (string, []ImageAttachment) {
 	if isSkillInvocation {
 		refs = fileRefs(activation.Invocation)
 	}
-	return a.attachFileRefs(prompt, refs, notice)
+	return a.attachFileRefs(ctx, prompt, refs, notice)
 }
 
 // openRegularFile opens a file for a prompt without waiting on a pipe, which would hold the turn until something wrote to it.
-func openRegularFile(cwd, resolved string) (*os.File, error) {
-	f, err := openReadFileFlags(cwd, "", resolved, os.O_RDONLY|syscall.O_NONBLOCK)
+func openRegularFile(ctx context.Context, cwd, resolved string) (*os.File, error) {
+	f, err := openReadFile(ctx, cwd, "", resolved)
 	if err != nil {
 		return nil, err
 	}
@@ -7447,8 +7451,8 @@ func openRegularFile(cwd, resolved string) (*os.File, error) {
 
 // loadImageRef reads the image ref names, full as written and resolved as its
 // links lead, and fits it to the model's budget.
-func loadImageRef(cwd, ref, full, resolved string) (ImageAttachment, bool) {
-	f, err := openRegularFile(cwd, resolved)
+func loadImageRef(ctx context.Context, cwd, ref, full, resolved string) (ImageAttachment, bool) {
+	f, err := openRegularFile(ctx, cwd, resolved)
 	if err != nil {
 		return ImageAttachment{}, false
 	}
