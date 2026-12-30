@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/stretchr/testify/require"
@@ -75,4 +76,36 @@ func TestBranchAfterTimelineSwitchKeepsOnlyPrefixSubagents(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, header.decisions, "discarded")
 	require.Equal(t, []string{"task-1", "task-2"}, ListSubagentSessionIds(id))
+}
+
+// A branch keeps the transcript of a subagent that went to the background, so its work can still be read and resumed there.
+func TestABranchKeepsItsBackgroundSubagents(t *testing.T) {
+	setTestHome(t)
+	s := newAppServer(t.Context(), parallelworks.NewClient("http://localhost:0"), "test")
+	defer s.shutdownAll("test")
+	for name, notice := range map[string]string{
+		"started there": backgroundStartedPrefix,
+		"moved there":   backgroundMovedPrefix,
+	} {
+		t.Run(name, func(t *testing.T) {
+			id, workspace, at := NewSessionId(), t.TempDir(), time.Now().Add(-time.Minute)
+			header := func(id string) SessionMessage {
+				return SessionMessage{Type: "session", Session: &Session{Id: id, Model: "model", Workspace: workspace}}
+			}
+			child := SubagentSessionId(id, "task-1")
+			appendLinesAt(t, child, at, header(child), messageLine("user", "audit it"), messageLine("assistant", "found a bug"))
+			appendLinesAt(t, id, at, header(id), messageLine("user", "delegate"),
+				SessionMessage{Type: "message", Message: &parallelworks.ChatMessage{Role: "assistant", ToolCalls: []parallelworks.ToolCall{toolCall("call", "Task")}}},
+				SessionMessage{Type: "message", Message: &parallelworks.ChatMessage{Role: "tool", ToolCallID: new("call"), Content: notice + " task-1 (audit)."}},
+				messageLine("assistant", "it is working"))
+
+			branch, err := s.fork(t.Context(), id, serverapi.ForkRequest{RequireIdle: true}, false)
+			require.NoError(t, err)
+			require.Equal(t, []string{"task-1"}, ListSubagentSessionIds(branch.Id))
+			_, kept, _, err := LoadSession(SubagentSessionId(branch.Id, "task-1"))
+			require.NoError(t, err)
+			require.Len(t, kept, 2)
+			require.Equal(t, "found a bug", chatcontent.Text(kept[1].Content))
+		})
+	}
 }

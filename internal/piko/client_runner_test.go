@@ -1343,6 +1343,24 @@ func TestDraftMirrorsToPeersOnly(t *testing.T) {
 	}, "the cleared draft never reached the watcher")
 }
 
+// Two windows that both launched without a session and then resumed the same one show each other's drafts, rather than
+// taking them for echoes of their own.
+func TestDraftsMirrorBetweenWindowsThatResumedTheSession(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	window := func() *ClientRunner {
+		r := NewDeferredClientRunner(t.Context(), rig.dial, rig.sdk, serverapi.CreateSessionRequest{Workspace: rig.ws}, rig.ws, false)
+		t.Cleanup(r.Close)
+		resumed, err := r.ResumeSession(t.Context(), id, false)
+		require.NoError(t, err)
+		resumed.StartFeed()
+		return r
+	}
+	typist, watcher := window(), window()
+	typist.SetDraft(tui.InputEntry{Text: "hello"})
+	require.Equal(t, "hello", awaitUI[tui.PeerDraftMsg](t, watcher).Text)
+}
+
 // A settings change from another client repaints idle windows: the state event
 // refreshes the cache and triggers a redraw.
 func TestClientRunnerStateChangeTriggersRefresh(t *testing.T) {
