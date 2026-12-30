@@ -69,6 +69,63 @@ func TestDeclinedCallSkipsToolHooks(t *testing.T) {
 	}
 }
 
+// An MCP call the reviewer or a person denies doesn't run: the model reads the reason, and so do the PermissionDenied hooks.
+func TestADeniedMCPCallDoesNotRun(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("hook tests need a shell")
+	}
+	const reason = "not on a Friday"
+	for name, tc := range map[string]struct {
+		mode           permissions.Mode
+		result, source string
+	}{
+		"by the reviewer": {mode: permissions.ModeAuto, result: reason, source: "auto"},
+		"by a person":     {mode: permissions.ModeAcceptEdits, result: serverapi.RejectedToolUse(reason), source: "user"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ran := false
+			registry := NewToolRegistry(ToolRegistryConfig{
+				Workspace:  t.TempDir(),
+				Engine:     permissions.NewEngine(tc.mode, nil),
+				AutoReview: func(context.Context, approval.Request) approval.Verdict { return approval.Verdict{Text: reason} },
+				ConfirmDangerous: func(context.Context, string, string, string) approval.Answer {
+					return approval.Answer{DenyMessage: reason}
+				},
+				ExtraTools: []ToolImpl{stubTool{name: "mcp__srv__write", run: func(context.Context) (string, error) {
+					ran = true
+					return "ok", nil
+				}}},
+			})
+			denied := filepath.Join(t.TempDir(), "denied.json")
+			cfg, warns := hooks.ParseConfig([]hooks.Layer{{Source: "test", UserLevel: true, Hooks: map[string][]json.RawMessage{"PermissionDenied": {commandHook(t, "cat > '"+denied+"'")}}}})
+			if len(warns) > 0 {
+				t.Fatalf("hook config warnings: %v", warns)
+			}
+			registry.hooks = hooks.NewEngine(t.Context(), cfg, hooks.Deps{Workspace: registry.workspace})
+
+			result, err := registry.Execute(t.Context(), toolCall("w", "mcp__srv__write"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ran || result.Text != tc.result {
+				t.Errorf("the call ran: %v, result = %q; want it denied with %q", ran, result.Text, tc.result)
+			}
+			registry.hooks.Shutdown(10 * time.Second)
+			data, err := os.ReadFile(denied)
+			if err != nil {
+				t.Fatalf("PermissionDenied never fired: %v", err)
+			}
+			var heard struct {
+				Reason       string `json:"reason"`
+				DenialSource string `json:"denial_source"`
+			}
+			if err := json.Unmarshal(data, &heard); err != nil || heard.Reason != reason || heard.DenialSource != tc.source {
+				t.Errorf("PermissionDenied = %s (%v), want the reason %q from %q", data, err, reason, tc.source)
+			}
+		})
+	}
+}
+
 // A rejection with nothing to go on stops the turn: no further model call, and the batch's later calls are rejected unasked.
 func TestBareRejectionStopsTheTurn(t *testing.T) {
 	cases := []struct {
