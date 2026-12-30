@@ -6641,7 +6641,12 @@ func (a *Agent) rewindForOrigin(ctx context.Context, request serverapi.RewindReq
 			switch {
 			case untyped && opensCommand(cmp.Or(result.Typed, result.Prompt)):
 				if references {
-					result.Typed, result.Pastes = a.pastedPrompt(result.Prompt, cp.TypedRefs)
+					refs := cp.TypedRefs
+					if result.Prompt != cp.Expanded {
+						// What a schedule wrote, without the text of the skill it names, which can name files of its own.
+						refs = fileRefsIn(refs, result.Prompt)
+					}
+					result.Typed, result.Pastes = a.pastedPrompt(result.Prompt, refs)
 				}
 				result.Prompt = asMessage + result.Prompt
 			case untyped && references && cp.TypedRefs != nil && a.attachesMore(result.Prompt, cp.TypedRefs):

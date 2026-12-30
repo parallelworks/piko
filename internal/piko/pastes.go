@@ -884,6 +884,21 @@ func (a *Agent) attachesMore(text string, typed []string) bool {
 	})
 }
 
+// fileRefsIn are those of refs, the files a skill's text names, that the line it was run with holds. The skill can have taken a name out of its quotes or put the @ before it.
+func fileRefsIn(refs []string, line string) []string {
+	held := fileRefs(line)
+	for word := range strings.FieldsSeq(strings.NewReplacer(`"`, " ", "'", " ").Replace(line)) {
+		held = append(held, strings.TrimRight(strings.TrimPrefix(word, "@"), ",.;:!?)]}"))
+	}
+	return slices.DeleteFunc(slices.Clone(refs), func(ref string) bool {
+		if strings.ContainsFunc(ref, unicode.IsSpace) {
+			// Only an image's path holds a space, and a stray quote in the line can pair with one of its own.
+			return !strings.Contains(line, ref)
+		}
+		return !slices.Contains(held, ref)
+	})
+}
+
 // refText is refs as text that fileRefs reads them back from. Only an image's path holds a space; it goes in quotes, first, or a quote in another name could pair with them.
 func refText(refs []string) string {
 	seen := map[string]bool{"": true}

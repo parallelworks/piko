@@ -351,6 +351,41 @@ func TestRewoundScheduledSkillKeepsItsFiles(t *testing.T) {
 	}
 }
 
+// The paste holds the schedule's line and not the skill's text, so the names only that text holds stay out.
+func TestRewoundScheduledSkillLeavesOutTheFilesOfItsOwnText(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, args string
+		want             string
+		files            []string
+		images           int
+	}{
+		{name: "a file and words of its own", body: "Follow @added.txt and document each @param and @returns. $ARGUMENTS", args: "in @typed.txt.", want: "LABEL @typed.txt", files: []string{"typed.txt"}},
+		{name: "a file both name", body: "Follow @typed.txt and document each @param. $ARGUMENTS", args: "in @typed.txt", want: "LABEL @typed.txt", files: []string{"typed.txt"}},
+		{name: "a name the skill takes out of its quotes", body: "Follow @added.txt. Look at $0.", args: `"@typed.txt"`, want: "LABEL @typed.txt", files: []string{"typed.txt"}},
+		{name: "a name the skill puts the @ before", body: "Follow @added.txt. Look at @$0.", args: "typed.txt", want: "LABEL @typed.txt", files: []string{"typed.txt"}},
+		{name: "an image after a stray quote", body: "Don't follow @added.txt. $ARGUMENTS", args: "it's '~/my shot.png'", want: `LABEL "~/my shot.png"`, images: 1},
+		{name: "no file in the line", body: "Follow @added.txt. $ARGUMENTS", args: "now", want: "LABEL"},
+	} {
+		for kind, fork := range map[string]bool{"inline": false, "run by a subagent": true} {
+			t.Run(tc.name+"/"+kind, func(t *testing.T) {
+				turn := sendPasted(t, "first", "unused", withFiles(t, "typed.txt", "added.txt", "~/my shot.png"), func(turn *pastedTurn) {
+					turn.ls.agent.replaceSkillState(map[string]skilldef.Skill{"own": {Name: "own", Description: "d", UserInvocable: true, Body: tc.body, Fork: fork, Source: skilldef.SourceUser}}, nil, nil, turn.ls.agent.workspace)
+				})
+				require.True(t, turn.ls.enqueueScheduled("job", "/own "+tc.args+" !`date`", false))
+				testwait.For(t, "the scheduled turn", func() bool { return len(turn.ls.agent.RewindCheckpoints()) == 2 })
+				awaitTurnsSettled(t, turn.ls)
+				got, refs := turn.rewound(t, "terminal")
+				turn.enter(t, got, refs, false)
+				require.Len(t, refs, 1)
+				require.Equal(t, strings.ReplaceAll(tc.want, "LABEL", refs[0].Placeholder), got)
+				files, images := turn.attached(t)
+				require.Equal(t, tc.files, files)
+				require.Equal(t, tc.images, images)
+			})
+		}
+	}
+}
+
 // Any other scheduled skill comes back by name, its own shell commands included, whether or not a subagent ran it.
 func TestRewoundScheduledSkillComesBackByName(t *testing.T) {
 	for _, text := range []string{"/env now", "/env-forked now", "/own x", "/own-forked x", "/code-review high 42 --max-findings 3"} {
