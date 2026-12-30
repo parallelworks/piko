@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -138,6 +139,20 @@ func TestToolImagesAreFittedOrLeftOut(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "image output\nTool image exceeds the 25MiB image limit.", result.Text)
 	require.Empty(t, result.Images)
+}
+
+// A damaged image still starts as a PNG does, but reaches the model neither from ReadFile nor from a prompt that names it.
+func TestADamagedImageIsNotSentToTheModel(t *testing.T) {
+	ws := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(ws, "shot.png"), encodedPNG(t, 20, 20)[:20], 0o600))
+
+	result, err := executeTool(t.Context(), &ReadFileTool{workspace: ws}, json.RawMessage(`{"path":"shot.png"}`))
+	require.NoError(t, err)
+	require.Empty(t, result.Images)
+	require.Equal(t, "Error: shot.png appears to be a binary file", result.Text)
+
+	_, images := (&Agent{workspace: ws}).resolveFileRefs("look at @shot.png")
+	require.Empty(t, images)
 }
 
 func TestImageEventCountsTowardReplayBudget(t *testing.T) {
