@@ -147,7 +147,6 @@ func TestIsGitDirReadsLikeGit(t *testing.T) {
 	}
 }
 
-// symlink links newname to oldname, or skips the test where the runner can't make links, as on Windows without the privilege.
 // git itself says which folder it takes, next to one that a program dropping white space takes.
 func TestGitFilesAreReadAsGitReadsThem(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil || runtime.GOOS == "windows" {
@@ -233,6 +232,7 @@ func TestRootKeepsTheWhiteSpaceOfItsName(t *testing.T) {
 	}
 }
 
+// symlink links newname to oldname, or skips the test where the runner can't make links, as on Windows without the privilege.
 func symlink(t *testing.T, oldname, newname string) {
 	t.Helper()
 	if err := os.Symlink(oldname, newname); err != nil {
