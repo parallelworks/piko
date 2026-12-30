@@ -568,6 +568,9 @@ func (a *Agent) approveWorktreePath(ctx context.Context, root string) error {
 	if rej := approval.Refusal(a.confirm(ctx, "EnterWorktree", command, enterWorktreeReason), command, enterWorktreeReason); rej != nil {
 		return rej
 	}
+	if ctx.Err() != nil {
+		return errTurnEnded
+	}
 	return nil
 }
 
