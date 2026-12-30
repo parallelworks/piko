@@ -297,6 +297,7 @@ func TestPathAskRuleAsksBeforeTheFileTools(t *testing.T) {
 		{name: "a write", tool: "WriteFile", args: map[string]string{"path": ".env", "content": "OTHER=1"}},
 		{name: "a search rooted there", tool: "GrepSearch", args: map[string]string{"pattern": "SECRET", "path": "app/.env"}},
 		{name: "a file search rooted there", tool: "GlobSearch", args: map[string]string{"pattern": "*", "path": "app/.env"}},
+		{name: "a file search rooted at a link", tool: "GlobSearch", args: map[string]string{"pattern": "*", "path": "env-link"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			setTestHome(t)
@@ -314,8 +315,8 @@ func TestPathAskRuleAsksBeforeTheFileTools(t *testing.T) {
 			if !slices.Equal(*asked, []string{"rule ReadFile(.env) says to ask"}) {
 				t.Errorf("asked %q", *asked)
 			}
-			if strings.Contains(got, "SECRET") {
-				t.Errorf("the declined call read the file: %q", got)
+			if !strings.Contains(got, "declined") || strings.Contains(got, "SECRET") {
+				t.Errorf("the declined call ran: %q", got)
 			}
 			if data, _ := os.ReadFile(filepath.Join(ws, ".env")); string(data) != "SECRET=1" {
 				t.Errorf("the declined call changed the file: %q", data)

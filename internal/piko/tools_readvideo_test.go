@@ -636,30 +636,33 @@ func TestReadVideoOutsideTheWorkspaceNeedsApproval(t *testing.T) {
 	}
 }
 
-// ReadVideo refuses a video a deny rule covers and asks about one an ask rule covers, before it looks at the file, so this needs no ffmpeg.
+// ReadVideo refuses a video a deny rule covers and asks about one an ask rule covers, as named or through a link, before it looks at the file, so this needs no ffmpeg.
 func TestReadVideoKeepsToTheRulesOnItsPath(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("ReadVideo is unavailable on Windows")
 	}
 	ws := t.TempDir()
 	writeFileContents(t, ws, map[string]string{"clip.mp4": "no video"})
-	args := json.RawMessage(`{"path":"clip.mp4"}`)
+	require.NoError(t, os.Symlink(filepath.Join(ws, "clip.mp4"), filepath.Join(ws, "link")))
+	for name, why := range map[string]string{"clip.mp4": "", "link": " (a deny rule covers where it leads through a symbolic link)"} {
+		args := json.RawMessage(`{"path":"` + name + `"}`)
 
-	denied := &ReadVideoTool{workspace: ws, access: testAccess(denyEngine("ReadFile(*.mp4)"), nil)}
-	res, err := denied.ExecuteResult(t.Context(), args)
-	require.NoError(t, err)
-	require.Equal(t, "Error: Permission to read "+filepath.Join(ws, "clip.mp4")+" has been denied.", res.Text)
+		denied := &ReadVideoTool{workspace: ws, access: testAccess(denyEngine("ReadFile(*.mp4)"), nil)}
+		res, err := denied.ExecuteResult(t.Context(), args)
+		require.NoError(t, err)
+		require.Equal(t, "Error: Permission to read "+filepath.Join(ws, name)+" has been denied"+why+".", res.Text)
 
-	engine := permissions.NewEngine(permissions.ModeBypass, nil)
-	engine.SetRules([]permissions.Rule{askRule("ReadFile(*.mp4)")})
-	var asked []string
-	covered := &ReadVideoTool{workspace: ws, access: testAccess(engine, func(_ context.Context, tool, _, reason string) approval.Answer {
-		asked = append(asked, tool+": "+reason)
-		return approval.Answer{DenyMessage: "not that one"}
-	})}
-	_, err = covered.ExecuteResult(t.Context(), args)
-	require.Equal(t, []string{"ReadVideo: rule ReadFile(*.mp4) says to ask"}, asked)
-	require.Equal(t, "not that one", declined(t, err))
+		engine := permissions.NewEngine(permissions.ModeBypass, nil)
+		engine.SetRules([]permissions.Rule{askRule("ReadFile(*.mp4)")})
+		var asked []string
+		covered := &ReadVideoTool{workspace: ws, access: testAccess(engine, func(_ context.Context, tool, _, reason string) approval.Answer {
+			asked = append(asked, tool+": "+reason)
+			return approval.Answer{DenyMessage: "not that one"}
+		})}
+		_, err = covered.ExecuteResult(t.Context(), args)
+		require.Equal(t, []string{"ReadVideo: rule ReadFile(*.mp4) says to ask"}, asked, name)
+		require.Equal(t, "not that one", declined(t, err))
+	}
 }
 
 func TestReadFileSendsVideosToReadVideo(t *testing.T) {
