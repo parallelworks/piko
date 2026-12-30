@@ -66,7 +66,7 @@ func (m *FSModel) endArchivedWork() bool {
 	m.dropPrompts(func(prompt) bool { return true })
 	root := m.sessions[0]
 	ran := false
-	var texts []string
+	var back []inputDraft
 	for _, s := range m.sessions {
 		ran = ran || s.working()
 		s.abortCompaction()
@@ -79,18 +79,18 @@ func (m *FSModel) endArchivedWork() bool {
 		s.endTurn()
 		s.endShell()
 		for _, n := range s.steered {
-			texts = append(texts, n.text)
+			back = append(back, inputDraft{text: n.text})
 			m.composer.restoreImages(n.images)
 		}
-		texts = append(texts, s.queued...)
+		back = append(back, m.composer.takeTyped(s.queued...)...)
 		s.steered, s.queued = nil, nil
 		if s != root && strings.TrimSpace(s.draft.text) != "" {
-			texts = append(texts, s.draft.text)
+			back = append(back, s.draft)
 			s.draft = inputDraft{}
 		}
 	}
 	m.markSubagentsInterrupted(true)
-	m.returnToDraft(root, texts)
+	m.returnToDraft(root, back)
 	return ran
 }
 

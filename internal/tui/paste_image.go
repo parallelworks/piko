@@ -266,15 +266,10 @@ func (c *composer) absorbDroppedImages(r AgentRunner, sending bool) (denied []st
 }
 
 // shellCommand is the command typed as text, with the images dropped into it as their paths, as a command takes none.
-func (c *composer) shellCommand(text string) string {
-	command := serverapi.ImagePlaceholderPattern.ReplaceAllStringFunc(text, func(placeholder string) string {
+func (c composer) shellCommand(text string) string {
+	return serverapi.ImagePlaceholderPattern.ReplaceAllStringFunc(text, func(placeholder string) string {
 		return cmp.Or(c.droppedPaths[placeholder], placeholder)
 	})
-	if c.typedCommands == nil {
-		c.typedCommands = map[string]inputDraft{}
-	}
-	c.typedCommands[command] = inputDraft{text, c.droppedPaths}
-	return command
 }
 
 // forgetNamed forgets the paths of the placeholders in text about to be inserted, which may replace the dropped image's own.

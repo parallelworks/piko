@@ -120,6 +120,12 @@ type inputDraft struct {
 	droppedPaths map[string]string
 }
 
+// typedCommand is a queued shell command with the draft it was typed as.
+type typedCommand struct {
+	command string
+	draft   inputDraft
+}
+
 // composer is the message input: the textarea, input history, pasted images and the typeaheads.
 type composer struct {
 	textarea         textarea.Model
@@ -158,8 +164,8 @@ type composer struct {
 	imageFocus string
 	// droppedPaths is the path, quotes included, of each image dropped into this very text, by its placeholder. Any other placeholder may stand for another image, as each window and session numbers its own.
 	droppedPaths map[string]string
-	// typedCommands is the draft each shell command was typed as, which one taken back from the queue is again.
-	typedCommands map[string]inputDraft
+	// typedCommands are the shell commands the sessions' queues hold, in the order they were queued.
+	typedCommands []typedCommand
 	// textImages are the image paths the draft keeps as text, because a deny rule covers them or they couldn't be attached.
 	textImages map[string]textImage
 
@@ -297,22 +303,32 @@ func (c *composer) setDraft(d inputDraft) {
 	c.droppedPaths = d.droppedPaths
 }
 
-// joinDraft puts texts taken back ahead of d, each command as it was typed.
-func (c composer) joinDraft(texts []string, d inputDraft) inputDraft {
-	paths := map[string]string{}
-	maps.Copy(paths, d.droppedPaths)
-	var parts []string
+// takeTyped returns what each text leaving a queue was typed as.
+func (c *composer) takeTyped(texts ...string) []inputDraft {
+	var drafts []inputDraft
 	for _, text := range texts {
-		if typed, ok := c.typedCommands[text]; ok {
-			text = typed.text
-			maps.Copy(paths, typed.droppedPaths)
+		draft := inputDraft{text: text}
+		if i := slices.IndexFunc(c.typedCommands, func(t typedCommand) bool { return t.command == text }); i >= 0 {
+			draft = c.typedCommands[i].draft
+			c.typedCommands = slices.Delete(c.typedCommands, i, i+1)
 		}
-		parts = append(parts, text)
+		drafts = append(drafts, draft)
 	}
+	return drafts
+}
+
+// joinDrafts puts what was taken back ahead of d.
+func joinDrafts(back []inputDraft, d inputDraft) inputDraft {
 	if strings.TrimSpace(d.text) != "" {
-		parts = append(parts, d.text)
+		back = append(back, d)
 	}
-	return inputDraft{strings.Join(parts, "\n"), paths}
+	var texts []string
+	paths := map[string]string{}
+	for _, draft := range back {
+		texts = append(texts, draft.text)
+		maps.Copy(paths, draft.droppedPaths)
+	}
+	return inputDraft{strings.Join(texts, "\n"), paths}
 }
 
 // setInputCursorAtEnd replaces the text and keeps the mode.

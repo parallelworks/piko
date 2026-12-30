@@ -339,6 +339,7 @@ func (m FSModel) submitComposer() (tea.Model, tea.Cmd) {
 		m.composer.clearDraft()
 		return m.sendToSubagent(target, body)
 	}
+	typed := inputDraft{text, m.composer.droppedPaths}
 	if isShellPrefix(text) {
 		text = m.composer.shellCommand(text)
 	}
@@ -387,6 +388,9 @@ func (m FSModel) submitComposer() (tea.Model, tea.Cmd) {
 			return m.steerCurrent(text)
 		}
 		s.queued = append(s.queued, text)
+		if isShellPrefix(text) {
+			m.composer.typedCommands = append(m.composer.typedCommands, typedCommand{text, typed})
+		}
 		return m, nil
 	}
 	if m.cur().phase() != phaseIdle {
@@ -432,7 +436,7 @@ func (m *FSModel) recallQueuedToInput() bool {
 	texts, read := m.withdrawPending(s)
 	// The turn runs on, so the user_note already on its way draws these; drawing them here too shows them twice.
 	s.steered = read
-	return m.returnToDraft(s, texts)
+	return m.returnToDraft(s, m.composer.takeTyped(texts...))
 }
 
 // escStopsViewedChild leaves Esc to a `!` shell and to a typed draft's clear.
@@ -458,15 +462,15 @@ func (m *FSModel) stopAllAgents() {
 	// Ahead of the stop, as for one session. The children are dismissed below, so what waited on them
 	// or was typed into them comes back in main's input too.
 	m.switchSession(0)
-	texts := m.takeBackPending(m.sessions[0])
+	back := m.composer.takeTyped(m.takeBackPending(m.sessions[0])...)
 	for _, s := range m.sessions[1:] {
-		texts = append(texts, m.takeBackPending(s)...)
+		back = append(back, m.composer.takeTyped(m.takeBackPending(s)...)...)
 		if strings.TrimSpace(s.draft.text) != "" {
-			texts = append(texts, s.draft.text)
+			back = append(back, s.draft)
 			s.draft = inputDraft{}
 		}
 	}
-	m.returnToDraft(m.cur(), texts)
+	m.returnToDraft(m.cur(), back)
 	m.stopAllSessions(true)
 }
 
@@ -513,6 +517,7 @@ func (m *FSModel) dismissSession(idx int) {
 	if idx == m.active {
 		m.switchSession(0)
 	}
+	m.composer.takeTyped(s.queued...)
 	delete(m.sessionByID, s.id)
 	m.sessions = append(m.sessions[:idx:idx], m.sessions[idx+1:]...)
 	if idx < m.active {
@@ -534,6 +539,7 @@ func (m *FSModel) stopAllSessions(stopChildren bool) {
 		m.finalizeStreamingFor(s)
 		s.queued, s.steered = nil, nil
 	}
+	m.composer.typedCommands = nil
 	if stopChildren {
 		m.sessions[0].agent.StopAllSubagents()
 		m.markSubagentsInterrupted(true)

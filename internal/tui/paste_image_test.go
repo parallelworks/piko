@@ -715,8 +715,7 @@ func TestDraftThatIsNoShellCommandAfterAllKeepsItsImages(t *testing.T) {
 func TestQueuedShellCommandTakenBackKeepsItsImages(t *testing.T) {
 	stub := &stubAgent{subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{}}}
 	m, paths := draftOnDisk(t, stub, "shot.png", "my [Image #1].png")
-	m, _ = updated(m, SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan"})
-	m, _ = updated(m, SubagentEventMsg{Type: "subagent_end", ID: "task-1", Summary: "done"})
+	m = withIdleSubagent(m)
 	m, _ = updated(m, TurnStartedMsg{Session: rootSessionID, Events: make(chan any), Cancel: func() {}})
 	m = pasteInto(t, m, paths[0]+" "+paths[1])
 	m.composer.textarea.MoveToBegin()
@@ -746,6 +745,165 @@ func TestQueuedShellCommandTakenBackKeepsItsImages(t *testing.T) {
 	submit(t, typeFS(t, m, "Now "))
 	if want := []string{"Now cat [Image #1] [Image #2]"}; !slices.Equal(stub.turnPrompts, want) || len(stub.turnImages[0]) != 2 || stub.saveImageTries != 2 {
 		t.Errorf("sent %q with %d images after %d uploads, want %q with the two uploaded", stub.turnPrompts, len(stub.turnImages[0]), stub.saveImageTries, want)
+	}
+}
+
+// withIdleSubagent adds a subagent on child whose task is over.
+func withIdleSubagent(m FSModel) FSModel {
+	m, _ = updated(m, SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan"})
+	m, _ = updated(m, SubagentEventMsg{Type: "subagent_end", ID: "task-1", Summary: "done"})
+	return m
+}
+
+// dropCommand drops an image into an empty draft and types command in front of it.
+func dropCommand(t *testing.T, m FSModel, command, path string) FSModel {
+	t.Helper()
+	m = pasteInto(t, m, path+" ")
+	m.composer.textarea.MoveToBegin()
+	return typeFS(t, m, command)
+}
+
+// A subagent out of view gets its waiting command as a message, which carries the images the command was typed with.
+func TestShellCommandSentToASubagentAsAMessageCarriesItsImages(t *testing.T) {
+	enter := tea.KeyPressMsg{Code: tea.KeyEnter}
+	child := &stubAgent{}
+	stub := &stubAgent{subagentsByID: map[string]AgentRunner{"task-1": child}}
+	m, paths := draftOnDisk(t, stub, "shot.png")
+	m, _ = updated(m, SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan"})
+	m.switchSession(1)
+	// The same command twice, each with the image dropped into it.
+	for range 2 {
+		m = fsKey(t, dropCommand(t, m, "!open ", paths[0]), enter)
+	}
+	m.switchSession(0)
+
+	for _, ended := range []tea.Msg{SubagentEventMsg{Type: "subagent_end", ID: "task-1", Summary: "done"}, agentTurnDoneMsg{Session: "task-1"}} {
+		next, cmd := updated(m, ended)
+		m = deliverStart(t, next, cmd)
+	}
+	if want := []string{"!open [Image #1]", "!open [Image #2]"}; !slices.Equal(child.turnPrompts, want) {
+		t.Fatalf("sent %q, want %q", child.turnPrompts, want)
+	}
+	for i, images := range child.turnImages {
+		if want := fmt.Sprintf("[Image #%d]", i+1); len(images) != 1 || images[0].Placeholder != want {
+			t.Errorf("message %d carries %d images, want %s", i+1, len(images), want)
+		}
+	}
+
+	// The image went with the message, so what a turn that ends before the model reads it gives back is the command that names the file.
+	m.switchSession(1)
+	m, _ = updated(m, agentErrorMsg{Err: errors.New("overloaded"), Session: "task-1"})
+	if got, want := m.composer.value(), "!open "+paths[0]; got != want {
+		t.Errorf("after a failure, input = %q, want %q", got, want)
+	}
+	m = fsKey(t, m, tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	m, _ = updated(m, SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan"})
+	m = fsKey(t, dropCommand(t, m, "!open ", paths[0]), enter)
+	m.switchSession(0)
+	next, cmd := updated(m, SubagentEventMsg{Type: "subagent_end", ID: "task-1", Summary: "done"})
+	m = deliverStart(t, next, cmd)
+	m.stopSession(1)
+	if got, want := m.sessions[1].draft.text, "!open "+paths[0]; got != want {
+		t.Errorf("after a stop, draft = %q, want %q", got, want)
+	}
+}
+
+// However a command leaves its queue, the window keeps neither its draft nor the images only that draft holds.
+func TestCommandThatLeftItsQueueIsForgotten(t *testing.T) {
+	for name, leave := range map[string]func(m FSModel, child *agentSession) FSModel{
+		"run": func(m FSModel, child *agentSession) FSModel {
+			child.taskRunning = false
+			next, cmd := m.drainQueue(nil)
+			collectCmdMsgs(cmd)
+			return next.(FSModel)
+		},
+		"sent as a message": func(m FSModel, _ *agentSession) FSModel {
+			m.switchSession(0)
+			m, _ = updated(m, SubagentEventMsg{Type: "subagent_end", ID: "task-1", Summary: "done"})
+			return m
+		},
+		"taken back, then cleared": func(m FSModel, _ *agentSession) FSModel {
+			m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyUp})
+			return fsKey(t, m, tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+		},
+		"row dismissed": func(m FSModel, child *agentSession) FSModel {
+			child.taskRunning = false
+			m.stopSession(1)
+			return m
+		},
+		"conversation cleared": func(m FSModel, _ *agentSession) FSModel {
+			m, _ = updated(m, SessionClearedMsg{Text: "cleared"})
+			return m
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stub := &stubAgent{subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{}}}
+			m, paths := draftOnDisk(t, stub, "shot.png")
+			m, _ = updated(m, SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan"})
+			m.switchSession(1)
+			m = fsKey(t, dropCommand(t, m, "!open ", paths[0]), tea.KeyPressMsg{Code: tea.KeyEnter})
+			child := m.sessions[1]
+			if want := []string{"!open " + paths[0]}; !slices.Equal(child.queued, want) || len(m.composer.typedCommands) != 1 {
+				t.Fatalf("queued %q with %d remembered, want %q", child.queued, len(m.composer.typedCommands), want)
+			}
+			m = leave(m, child)
+			m.switchSession(0)
+			m = submit(t, typeFS(t, m, "go on"))
+			if len(m.composer.typedCommands) != 0 || len(m.composer.images) != 0 {
+				t.Errorf("%d commands and %d images kept, want none", len(m.composer.typedCommands), len(m.composer.images))
+			}
+		})
+	}
+}
+
+// draftsMoveToMain are the two ways a draft typed in a subagent comes to the main input.
+var draftsMoveToMain = map[string]func(FSModel) FSModel{
+	"all agents stopped": func(m FSModel) FSModel {
+		m.stopAllAgents()
+		m, _ = updated(m, tea.FocusMsg{})
+		return m
+	},
+	"session archived": func(m FSModel) FSModel {
+		m, _ = updated(m, SessionArchivedMsg{At: archivedAt()})
+		m.archived = false
+		return m
+	},
+}
+
+// Only a command still in a queue is the draft it was typed as. One recalled from the history reads the same, but holds no images.
+func TestRecalledCommandIsNotTheQueuedOneItReadsAs(t *testing.T) {
+	up, enter := tea.KeyPressMsg{Code: tea.KeyUp}, tea.KeyPressMsg{Code: tea.KeyEnter}
+	for name, move := range draftsMoveToMain {
+		t.Run(name, func(t *testing.T) {
+			stub := &stubAgent{subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{}}}
+			m, paths := draftOnDisk(t, stub, "shot.png")
+			m = withIdleSubagent(m)
+			m = submit(t, dropCommand(t, m, "!open ", paths[0]))
+			m.cur().endShell()
+			// Another message frees the image of the command that ran.
+			m = submit(t, typeFS(t, m, "go on"))
+			m.cur().endTurn()
+
+			m.switchSession(1)
+			sent := move(fsKey(t, fsKey(t, m, up), up))
+			sent.composer.textarea.MoveToBegin()
+			submit(t, fsKey(t, sent, tea.KeyPressMsg{Code: tea.KeyBackspace}))
+			if want := []string{"go on", "open [Image #2]"}; !slices.Equal(stub.turnPrompts, want) || len(stub.turnImages[1]) != 1 {
+				t.Errorf("sent %q with images %v, want %q with the image", stub.turnPrompts, stub.turnImages, want)
+			}
+		})
+		t.Run(name+", with the same command queued", func(t *testing.T) {
+			stub := &stubAgent{subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{}}}
+			m, paths := draftOnDisk(t, stub, "shot.png")
+			m = withIdleSubagent(m)
+			m, _ = updated(m, TurnStartedMsg{Session: rootSessionID, Events: make(chan any), Cancel: func() {}})
+			m = fsKey(t, dropCommand(t, m, "!open ", paths[0]), enter)
+			m.switchSession(1)
+			m = move(fsKey(t, m, up))
+			if got, want := m.composer.value(), "!open [Image #1]\n!open "+paths[0]; got != want {
+				t.Errorf("input = %q, want %q", got, want)
+			}
+		})
 	}
 }
 
@@ -826,12 +984,21 @@ func stoppedShell(t *testing.T, m FSModel, write func(FSModel) FSModel) FSModel 
 // Wherever the draft goes, the path of each image dropped into it goes with it.
 func TestDraftSetAsideKeepsItsImagePaths(t *testing.T) {
 	up, down := tea.KeyPressMsg{Code: tea.KeyUp}, tea.KeyPressMsg{Code: tea.KeyDown}
+	fromSubagent := func(how string) func(FSModel, func(FSModel) FSModel) FSModel {
+		return func(m FSModel, drop func(FSModel) FSModel) FSModel {
+			m = withIdleSubagent(m)
+			m.switchSession(1)
+			return draftsMoveToMain[how](drop(m))
+		}
+	}
 	for name, tc := range map[string]struct {
 		setAside func(m FSModel, drop func(FSModel) FSModel) FSModel
 		want     string
 	}{
-		"for a subagent":  {func(m FSModel, drop func(FSModel) FSModel) FSModel { return throughSubagent(t, drop(m)) }, "open %s"},
-		"for the history": {func(m FSModel, drop func(FSModel) FSModel) FSModel { return fsKey(t, fsKey(t, drop(m), up), down) }, "open %s"},
+		"in a subagent, all agents stopped": {fromSubagent("all agents stopped"), "open %s"},
+		"in a subagent, session archived":   {fromSubagent("session archived"), "open %s"},
+		"for a subagent":                    {func(m FSModel, drop func(FSModel) FSModel) FSModel { return throughSubagent(t, drop(m)) }, "open %s"},
+		"for the history":                   {func(m FSModel, drop func(FSModel) FSModel) FSModel { return fsKey(t, fsKey(t, drop(m), up), down) }, "open %s"},
 		"under a command handed back": {func(m FSModel, drop func(FSModel) FSModel) FSModel {
 			return stoppedShell(t, m, drop)
 		}, "ls\n!open %s"},
@@ -984,6 +1151,15 @@ func TestPlaceholderOfAnotherImageStaysInTheCommand(t *testing.T) {
 			},
 			front: "!open ",
 			want:  "open [Image #1]",
+		},
+		"recalled in a subagent, ahead of the image's own as all agents stop": {
+			history: []string{"!open [Image #1]"},
+			write: func(t *testing.T, m FSModel) FSModel {
+				m = withIdleSubagent(m)
+				m.switchSession(1)
+				return draftsMoveToMain["all agents stopped"](fsKey(t, m, up))
+			},
+			want: "open [Image #1]\n[Image #1]",
 		},
 		"typed in a subagent's draft that reads the same": {
 			write: func(t *testing.T, m FSModel) FSModel {
