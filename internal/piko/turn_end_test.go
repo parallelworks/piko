@@ -243,7 +243,7 @@ func TestTurnLineStaysOnTheReplyWhenARecordArrivesAtTheTurnsEnd(t *testing.T) {
 	s, _ := newTestServerFor(t, newShellTurnServer(t).URL)
 	ls := newRemoteShellSession(t, s, t.TempDir())
 	// A recorded command typed while a turn runs waits for the turn's end.
-	ls.agent.queueCommandRecord(parallelworks.ChatMessage{Role: "user", Content: "<command-input>/cost</command-input>\n<command-stdout>$0.01</command-stdout>"})
+	ls.agent.queueCommandRecord(commandRecord{session: ls.id, message: parallelworks.ChatMessage{Role: "user", Content: "<command-input>/cost</command-input>\n<command-stdout>$0.01</command-stdout>"}})
 	if _, err := ls.submit(turnPrompt{text: "hello", turnId: newTurnId()}); err != nil {
 		t.Fatal(err)
 	}

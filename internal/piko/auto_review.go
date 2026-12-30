@@ -1019,7 +1019,7 @@ func (a *Agent) ApproveReviewDenial(id string) error {
 		return problem.Status(http.StatusNotFound, "that denial is gone or was already approved")
 	}
 	approved, _ := json.MarshalIndent(map[string]any{"action": json.RawMessage(reviewActionJSON(e.req)), "outcome": "allowed"}, "", "  ")
-	a.RecordCommandOutput("approve", "", "The user approved, by hand, one action the auto-reviewer had denied. The approval covers that exact action only, in the circumstances where it was first proposed, and not similar actions with different data or targets.\n\n"+string(approved))
+	a.recordCommandIn(e.session, "approve", "", "The user approved, by hand, one action the auto-reviewer had denied. The approval covers that exact action only, in the circumstances where it was first proposed, and not similar actions with different data or targets.\n\n"+string(approved))
 	return nil
 }
 

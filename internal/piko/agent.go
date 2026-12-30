@@ -400,7 +400,7 @@ type Agent struct {
 	noteSeq      int
 	// pendingCommandRecords holds slash-command records taken mid-turn, delivered
 	// at the turn's own boundary.
-	pendingCommandRecords []parallelworks.ChatMessage
+	pendingCommandRecords []commandRecord
 	// unsentShellRecord marks a `!` record appended since the last turn, so the
 	// promptless turn that follows it has input to send even with no queued work.
 	unsentShellRecord atomic.Bool
@@ -5651,12 +5651,22 @@ func (a *Agent) noteHandovers(notes []userNote, emit turnEmitter) []handover {
 	return handovers
 }
 
+// commandRecord is a slash command's record and the session it was filed in.
+type commandRecord struct {
+	session string
+	message parallelworks.ChatMessage
+}
+
 // queueCommandRecord holds a slash-command record until the turn's next clean
-// boundary; see RecordCommandOutput.
-func (a *Agent) queueCommandRecord(msg parallelworks.ChatMessage) {
+// boundary; see RecordCommandOutput. It refuses one whose session /clear has left.
+func (a *Agent) queueCommandRecord(r commandRecord) bool {
 	a.notesMu.Lock()
-	a.pendingCommandRecords = append(a.pendingCommandRecords, msg)
-	a.notesMu.Unlock()
+	defer a.notesMu.Unlock()
+	if r.session != a.SessionId() {
+		return false
+	}
+	a.pendingCommandRecords = append(a.pendingCommandRecords, r)
+	return true
 }
 
 // commandRecordsDeliveredMsg announces records that reach the conversation only
@@ -5668,14 +5678,20 @@ func (a *Agent) deliverPendingCommandRecords() {
 }
 
 // takeCommandRecords takes the slash-command records taken mid-turn; windows reseed once the last joins the conversation.
+// One whose session /clear has left goes to that session's file instead.
 func (a *Agent) takeCommandRecords() []handover {
+	session := a.SessionId()
 	a.notesMu.Lock()
 	records := a.pendingCommandRecords
 	a.pendingCommandRecords = nil
 	a.notesMu.Unlock()
 	handovers := make([]handover, 0, len(records))
-	for _, msg := range records {
-		handovers = append(handovers, handover{message: msg})
+	for _, r := range records {
+		if r.session != session {
+			a.fileMessage(r.session, r.message)
+			continue
+		}
+		handovers = append(handovers, handover{message: r.message})
 	}
 	if n := len(handovers); n > 0 {
 		handovers[n-1].joined = func() {
@@ -6515,6 +6531,8 @@ func (a *Agent) startFreshSession(id string) {
 	a.session = nil
 	a.headerSaved = false
 	a.headerMu.Unlock()
+	// Now rather than at the next turn: the session left can be opened again, or in use elsewhere, before that.
+	a.deliverPendingCommandRecords()
 	a.checkpoints.setSession(id)
 	a.skillRuntime.SetSessionID(id)
 }
@@ -7118,6 +7136,12 @@ func (a *Agent) runShortcut(ctx context.Context, command string, run shortcutRun
 // outside a turn saves the header itself, or a session the user added context to
 // would sort in the picker behind sessions nothing happened in.
 func (a *Agent) RecordCommandOutput(name, args, output string) bool {
+	return a.recordCommandIn(a.SessionId(), name, args, output)
+}
+
+// recordCommandIn is RecordCommandOutput for a command given in session. Once /clear has left that session, the record
+// goes to its file and joins no conversation.
+func (a *Agent) recordCommandIn(session, name, args, output string) bool {
 	if !serverapi.RecordsOutput(name) || strings.TrimSpace(output) == "" {
 		return false
 	}
@@ -7129,14 +7153,20 @@ func (a *Agent) RecordCommandOutput(name, args, output string) bool {
 		Role:    "user",
 		Content: fmt.Sprintf("<command-input>%s</command-input>\n<command-stdout>%s</command-stdout>", cmd, output),
 	}
-	if a.turnActive() {
-		a.queueCommandRecord(msg)
+	opensReply(&msg, "")
+	if a.turnActive() && a.queueCommandRecord(commandRecord{session: session, message: msg}) {
 		return false
 	}
-	msg, session := a.rememberMessage(msg)
+	a.messagesMu.Lock()
+	joined := session == a.SessionId()
+	if joined {
+		a.joinReplyLocked(&msg)
+		a.messages = append(a.messages, msg)
+	}
+	a.messagesMu.Unlock()
 	a.fileMessage(session, msg)
 	a.saveHeaderOf(session)
-	return true
+	return joined
 }
 
 // planViewRecord translates a recorded /plan block into the display record a
