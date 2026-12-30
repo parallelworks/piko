@@ -371,7 +371,7 @@ func (ls *liveSession) goalCommand(args string, remote bool, client string) (str
 	// follow-up call would leave the session with turns and nothing explaining
 	// them. A bare edit only fetches the condition for the asker to rewrite.
 	if !goalWord(strings.TrimSpace(args), "edit") {
-		ls.recordCommandOutput("goal", args, output, client)
+		ls.recordCommandOutput(ls.agent.SessionId(), "goal", args, output, client)
 	}
 	// A replaced, cleared, or paused goal must not have the previous one's check
 	// start a turn for it. A bare read decides nothing, so it must not strand the

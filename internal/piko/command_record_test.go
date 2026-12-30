@@ -67,21 +67,27 @@ func (s *recordSession) post(ctx context.Context, route string, body any) error 
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.rig.httpServer.URL+"/v1/sessions/"+s.ls.currentId()+"/"+route, bytes.NewReader(data))
+	_, err = s.send(ctx, s.ls.currentId(), route, "application/json", data)
+	return err
+}
+
+// send is post for a window that knows the session by an id it can have left, answering with what the daemon said.
+func (s *recordSession) send(ctx context.Context, session, route, kind string, body []byte) (answer string, err error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.rig.httpServer.URL+"/v1/sessions/"+session+"/"+route, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return "", err
 	}
-	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Type", kind)
 	resp, err := s.rig.httpServer.Client().Do(req)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode >= http.StatusMultipleChoices {
-		answer, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("%s: %s", resp.Status, answer)
+	data, err := io.ReadAll(resp.Body)
+	if err == nil && resp.StatusCode >= http.StatusMultipleChoices {
+		err = fmt.Errorf("%s: %s", resp.Status, data)
 	}
-	return nil
+	return string(data), err
 }
 
 // busyWith are what holds the session as a turn does, and ends without handing over what was recorded meanwhile.

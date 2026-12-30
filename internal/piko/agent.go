@@ -3745,7 +3745,12 @@ func (a *Agent) SessionId() string {
 // SaveImageAttachment writes a pasted image into the session's cache folder so
 // the transcript placeholder can link to it.
 func (a *Agent) SaveImageAttachment(seq int, data []byte, mime string) (string, error) {
-	path, err := appdirs.CacheFile("code-images", a.pasteSession(), fmt.Sprintf("image-%d.%s", seq, imageExt(mime)))
+	return saveImageIn(a.pasteSession(), seq, data, mime)
+}
+
+// saveImageIn is SaveImageAttachment for an upload to session, which /clear can have left since.
+func saveImageIn(session string, seq int, data []byte, mime string) (string, error) {
+	path, err := appdirs.CacheFile("code-images", session, fmt.Sprintf("image-%d.%s", seq, imageExt(mime)))
 	if err != nil {
 		return "", err
 	}

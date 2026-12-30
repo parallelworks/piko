@@ -134,7 +134,12 @@ func (b *uploadBody) Read(p []byte) (int, error) {
 
 // SaveFileAttachment streams body into the session's next numbered file, which the agent's tools read without asking.
 func (a *Agent) SaveFileAttachment(name string, body io.Reader) (serverapi.FileUploadResponse, error) {
-	up, err := a.reserveAttachedFile(attachedFileName(name))
+	return saveFileIn(a.pasteSession(), name, body)
+}
+
+// saveFileIn is SaveFileAttachment for an upload to session, which /clear can have left since.
+func saveFileIn(session, name string, body io.Reader) (serverapi.FileUploadResponse, error) {
+	up, err := reserveAttachedFile(session, attachedFileName(name))
 	if err != nil {
 		return serverapi.FileUploadResponse{}, err
 	}
@@ -161,8 +166,7 @@ func (a *Agent) SaveFileAttachment(name string, body io.Reader) (serverapi.FileU
 }
 
 // reserveAttachedFile creates the session's next file under its partial name and measures what the session's files hold.
-func (a *Agent) reserveAttachedFile(name string) (*attachedFileUpload, error) {
-	session := a.pasteSession()
+func reserveAttachedFile(session, name string) (*attachedFileUpload, error) {
 	dir, err := appdirs.CachePath("code-files", session)
 	if err != nil {
 		return nil, err

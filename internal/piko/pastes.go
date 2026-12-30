@@ -135,13 +135,17 @@ func (a *Agent) ownsSessionFile(path string) bool {
 
 // SaveTextAttachment saves a collapsed paste under the session's next paste number.
 func (a *Agent) SaveTextAttachment(text string) (tui.TextAttachment, error) {
+	return a.saveTextIn(a.pasteSession(), text)
+}
+
+// saveTextIn is SaveTextAttachment for an upload to session, which /clear can have left since.
+func (a *Agent) saveTextIn(session, text string) (tui.TextAttachment, error) {
 	text = serverapi.NormalizeNewlines(text)
 	if err := a.checkPasteSize(int64(len(text))); err != nil {
 		return tui.TextAttachment{}, err
 	}
 	a.pasteMu.Lock()
 	defer a.pasteMu.Unlock()
-	session := a.pasteSession()
 	dir, err := appdirs.CachePath("code-pastes", session)
 	if err != nil {
 		return tui.TextAttachment{}, err
