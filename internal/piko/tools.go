@@ -1,6 +1,7 @@
 package piko
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -47,6 +48,8 @@ type ToolResult struct {
 	skillActivation *skilldef.Activation
 	// stopsTurn marks a rejection with nothing to go on, which stops the turn at this call.
 	stopsTurn bool
+	// notRun marks a call whose turn ended before its tool began.
+	notRun bool
 	// pullRequests are the URLs successful `gh pr create`, `glab mr create` or pushes that create a merge request printed, read before hooks and the size cap change Text.
 	pullRequests []string
 }
@@ -459,6 +462,10 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 		}
 		preContext = out.AdditionalContext
 		preNotices = append(preNotices, hooks.Notices(out)...)
+		// A hook the turn's end cut off allowed nothing, whatever the others said.
+		if result, ended := notRun(ctx, name); ended {
+			return attachNotices(result), nil
+		}
 		if out.Permission == hooks.PermissionDeny || out.Block || !out.Continue {
 			reason := hooks.Reason(out, "blocked")
 			r.hooks.DispatchAsync(hooks.PermissionDenied, hooks.PermissionDeniedInput(name, useID, args, reason, "hook"))
@@ -525,6 +532,9 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 			}
 		} else {
 			preNotices = append(preNotices, notices...)
+			if result, ended := notRun(ctx, name); ended {
+				return attachNotices(result), nil
+			}
 			if r.confirm == nil {
 				if d.AskRule {
 					return attachNotices(TextResult(fmt.Sprintf("Error: %s requires confirmation but cannot prompt in this mode — %s.", name, d.Reason))), nil
@@ -537,6 +547,10 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 				return attachNotices(r.rejected(ctx, name, useID, approvalArgs, rej)), nil
 			}
 		}
+	}
+	// The turn can end during a prompt or a review too, and many tools never look: they write a file or schedule a task, or start work that outlives the turn.
+	if result, ended := notRun(ctx, name); ended {
+		return attachNotices(result), nil
 	}
 	callCtx, done, asked := movableCall(ctx, r.movesToBackground(t))
 	if asked {
@@ -559,6 +573,9 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 	}
 	if errors.Is(execErr, errNotRun) {
 		return attachNotices(TextResult(notRunNote)), nil
+	}
+	if result, ended := notRun(ctx, name); ended && errors.Is(execErr, errTurnEnded) {
+		return attachNotices(result), nil
 	}
 	if rej, ok := errors.AsType[*approval.Rejection](execErr); ok {
 		if rej.Review != nil {
@@ -634,11 +651,9 @@ const unattendedDenialReason = "no approval surface in this session; permission 
 // rejected is a declined call's result; the call never ran, so no PostToolUse hook sees it.
 func (r *ToolRegistry) rejected(ctx context.Context, name, useID string, args json.RawMessage, rej *approval.Rejection) ToolResult {
 	// Nobody declined a prompt the daemon closed on its way out.
-	if reason, ok := turnstop.Because(ctx); ok {
-		return TextResult(turnstop.Interrupted(reason))
-	}
-	if rej.Stopped != "" {
-		return TextResult(turnstop.Interrupted(rej.Stopped))
+	reason, _ := turnstop.Because(ctx)
+	if reason = cmp.Or(reason, rej.Stopped); reason != "" {
+		return ToolResult{Text: turnstop.Reason(reason).NotRun(name), IsError: true, notRun: true}
 	}
 	// Nor one withdrawn because a call alongside it stopped the turn; the batch gives it that call's result.
 	if errors.Is(context.Cause(ctx), turnstop.ErrCallWithdrawn) {
@@ -659,6 +674,10 @@ func (r *ToolRegistry) rejected(ctx context.Context, name, useID string, args js
 
 // reviewDenied is a call the auto reviewer refused; the model reads the reviewer's reason, not a user's answer.
 func (r *ToolRegistry) reviewDenied(name, useID string, args json.RawMessage, v *approval.Verdict) ToolResult {
+	// Nobody denied a call whose turn ended during the review, whose text says so.
+	if v.Decision.Status == serverapi.DecisionAborted {
+		return ToolResult{Text: v.Text, IsError: true, notRun: true}
+	}
 	r.hooks.DispatchAsync(hooks.PermissionDenied, hooks.PermissionDeniedInput(name, useID, args, v.Text, "auto"))
 	result := TextResult(v.Text)
 	if v.Warning != "" {
@@ -694,15 +713,20 @@ func systemReminder(s string) string { return "<system-reminder>" + s + "</syste
 // raw "context canceled" reads to the model as a transient error worth retrying.
 func toolErrorText(ctx context.Context, name string, err error) string {
 	if ctx.Err() != nil {
-		if reason, ok := turnstop.Because(ctx); ok {
-			return turnstop.Interrupted(reason)
-		}
-		if !turnstop.Stopped(ctx) {
-			return fmt.Sprintf("%s was cut off before it finished: the turn ran out of time.", name)
-		}
-		return serverapi.UserInterruptedTool(name)
+		return turnstop.Unfinished(ctx, name)
 	}
 	return fmt.Sprintf("Error executing %s: %s", name, err.Error())
+}
+
+// errTurnEnded is a call's own report that its turn ended before it did anything: while it was still being approved, or a subagent's task was put together.
+var errTurnEnded = errors.New("not run: the turn ended first")
+
+// notRun is the result of a call whose tool hasn't begun, once its turn has ended. Its error flag reaches live windows only.
+func notRun(ctx context.Context, name string) (result ToolResult, ended bool) {
+	if ctx.Err() == nil {
+		return ToolResult{}, false
+	}
+	return ToolResult{Text: turnstop.NotRun(ctx, name), IsError: true, notRun: true}, true
 }
 
 // confirmPreview is what a call's confirmation prompt shows: the tool's own

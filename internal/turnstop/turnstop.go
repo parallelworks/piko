@@ -4,6 +4,8 @@ package turnstop
 import (
 	"context"
 	"errors"
+
+	"github.com/parallelworks/piko/serverapi"
 )
 
 // ErrCallWithdrawn cuts the rest of a run once one of its calls stops the turn, withdrawing a prompt one still waits at.
@@ -20,9 +22,42 @@ func Because(ctx context.Context) (string, bool) {
 	return string(r), ok
 }
 
-// Interrupted is the result of a tool call cut short for reason.
+// Interrupted is the result of a question or a plan whose prompt was cut short for reason, which a person reads as its answer.
 func Interrupted(reason string) string {
 	return "Tool execution was interrupted " + reason + "."
+}
+
+// NotRun is the result of a call to tool that hadn't begun when ctx's turn ended. A replayed history has no error flag, so
+// every client judges by the text: it knows the wording of a user's stop, and "Error:".
+func NotRun(ctx context.Context, tool string) string {
+	if reason, ok := Because(ctx); ok {
+		return Reason(reason).NotRun(tool)
+	}
+	if !Stopped(ctx) {
+		return "Error: " + tool + " did not run: the turn ran out of time."
+	}
+	return serverapi.UserInterruptedTool("the check of " + tool + ", which did not run,")
+}
+
+// Unfinished is the result of a call to tool still open when ctx's turn ended, which may have done part of its work or none.
+func Unfinished(ctx context.Context, tool string) string {
+	if reason, ok := Because(ctx); ok {
+		return Reason(reason).Unfinished(tool)
+	}
+	if !Stopped(ctx) {
+		return "Error: " + tool + " did not finish: the turn ran out of time."
+	}
+	return serverapi.UserInterruptedTool(tool)
+}
+
+// NotRun is the package's NotRun for a turn that ended for r.
+func (r Reason) NotRun(tool string) string {
+	return "Error: " + tool + " did not run: the turn was " + r.Error() + "."
+}
+
+// Unfinished is the package's Unfinished for a turn that ended for r.
+func (r Reason) Unfinished(tool string) string {
+	return "Error: " + tool + " did not finish: the turn was " + r.Error() + "."
 }
 
 // Stopped reports whether ctx was canceled by anything but the stall watchdog,

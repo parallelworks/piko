@@ -107,7 +107,7 @@ func (w *workspaceAccess) authorize(ctx context.Context, tool string, rawArgs js
 				}
 				continue
 			case <-ctx.Done():
-				return "Error: " + outside + " was interrupted by user", nil
+				return "", errTurnEnded
 			}
 		}
 		err := w.prompt(ctx, tool, target, outsideFileConfirmReason)
@@ -133,10 +133,17 @@ func (w *workspaceAccess) hookDecision(ctx context.Context, tool string, rawArgs
 }
 
 func (w *workspaceAccess) prompt(ctx context.Context, tool, target, reason string) error {
+	if ctx.Err() != nil {
+		return errTurnEnded
+	}
 	hooks.NotifyPermissionPrompt(w.hooks, tool, reason)
 	command := tool + " " + target
 	if rej := approval.Refusal(w.confirm(ctx, tool, command, reason), command, reason); rej != nil {
 		return rej
+	}
+	// A yes can come with the turn's end, and the tool behind it doesn't look again.
+	if ctx.Err() != nil {
+		return errTurnEnded
 	}
 	return nil
 }

@@ -1977,10 +1977,12 @@ func TestDaemonShutdownRecordsThatItStoppedTheTurn(t *testing.T) {
 		started chan struct{}
 		// decided is what the call's streamed decisions say: a prompt cut short, or nothing for a question.
 		decided []string
+		// result is what the conversation records for the call.
+		result string
 	}{
-		"question":          {call: `{"name":"AskUserQuestion","arguments":"{\"questions\":[{\"question\":\"Which database?\"}]}"}`},
-		"permission prompt": {call: `{"name":"Bash","arguments":"{\"command\":\"touch made-by-the-test\"}"}`, decided: []string{serverapi.DecisionAborted}},
-		"running call":      {call: `{"name":"mcp__db__migrate","arguments":"{}"}`, started: make(chan struct{}), decided: []string{serverapi.DecisionApproved}},
+		"question":          {result: "Tool execution was interrupted because the piko daemon stopped.", call: `{"name":"AskUserQuestion","arguments":"{\"questions\":[{\"question\":\"Which database?\"}]}"}`},
+		"permission prompt": {result: "Error: Bash did not run: the turn was interrupted because the piko daemon stopped.", call: `{"name":"Bash","arguments":"{\"command\":\"touch made-by-the-test\"}"}`, decided: []string{serverapi.DecisionAborted}},
+		"running call":      {result: "Error: mcp__db__migrate did not finish: the turn was interrupted because the piko daemon stopped.", call: `{"name":"mcp__db__migrate","arguments":"{}"}`, started: make(chan struct{}), decided: []string{serverapi.DecisionApproved}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var asked atomic.Bool
@@ -2021,7 +2023,7 @@ func TestDaemonShutdownRecordsThatItStoppedTheTurn(t *testing.T) {
 
 			lines := sessionLines(t, id)
 			want := []string{
-				"tool: Tool execution was interrupted because the piko daemon stopped.",
+				"tool: " + tc.result,
 				"assistant: [Request interrupted because the piko daemon stopped.]",
 			}
 			if len(lines) < len(want) || !slices.Equal(lines[len(lines)-len(want):], want) {

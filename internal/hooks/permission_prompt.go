@@ -23,6 +23,9 @@ func ResolvePermissionRequest(ctx context.Context, engine *Engine, tool string, 
 		denyReason := Reason(out, "denied by PermissionRequest hook")
 		engine.DispatchAsync(PermissionDenied, PermissionDeniedInput(tool, "", args, denyReason, "hook"))
 		return false, denyReason, true, notices
+	// The turn ended with a hook still judging the call, so another one's allow doesn't settle it.
+	case ctx.Err() != nil:
+		return false, "", false, notices
 	case out.Permission == PermissionAllow:
 		return true, "", true, notices
 	default:

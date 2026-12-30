@@ -3,6 +3,7 @@ package piko
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -98,6 +99,9 @@ func (t *SkillTool) ExecuteResult(ctx context.Context, rawArgs json.RawMessage) 
 			return TextResult(fmt.Sprintf("Error: skill %q runs as a subagent, and subagents are not available here", s.Name)), nil
 		}
 		out, err := t.runFork(ctx, s, skillArgs, false)
+		if errors.Is(err, errTurnEnded) {
+			return ToolResult{}, err
+		}
 		if err != nil {
 			return TextResult(fmt.Sprintf("Error: skill %q could not run its subagent: %v", s.Name, err)), nil
 		}

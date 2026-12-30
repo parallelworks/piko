@@ -218,29 +218,31 @@ func TestAPromptTheTurnsStopTookDownIsNoDecline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := turnstop.Interrupted(string(errDaemonStopped)); result.Text != want {
-		t.Errorf("result = %q, want %q", result.Text, want)
+	if want := errDaemonStopped.NotRun("Bash"); result.Text != want || !result.notRun {
+		t.Errorf("result = %q (not run %v), want %q", result.Text, result.notRun, want)
 	}
 }
 
-// A call that reaches its prompt once the daemon stopped the turn is cut short too: nobody is left to ask, let alone to decline.
-func TestACallThatAsksAfterTheTurnsStopIsNoDecline(t *testing.T) {
+// A call that reaches its prompt as the daemon stops the turn is cut short too: nobody is left to ask, let alone to decline.
+func TestACallThatAsksAsItsTurnIsStoppedIsNoDecline(t *testing.T) {
 	setTestHome(t)
 	turn, stop := context.WithCancelCause(t.Context())
-	stop(errDaemonStopped)
 	registry := NewToolRegistry(ToolRegistryConfig{
 		Workspace: t.TempDir(),
 		Engine:    permissions.NewEngine(permissions.ModeAcceptEdits, nil),
-		// The prompt names the stop itself when it sees the turn's end first, so here it sees only the call's.
-		ConfirmDangerous: turnConfirmFunc(t.Context(), make(chan any), ignoreAnswer),
-		ExtraTools:       []ToolImpl{recordingMCPTool{}},
+		ConfirmDangerous: func(ctx context.Context, tool, command, reason string) approval.Answer {
+			stop(errDaemonStopped)
+			// The prompt names the stop itself when it sees the turn's end first, so here it sees only the call's.
+			return turnConfirmFunc(t.Context(), make(chan any), ignoreAnswer)(ctx, tool, command, reason)
+		},
+		ExtraTools: []ToolImpl{recordingMCPTool{}},
 	})
 
 	result, err := registry.Execute(turn, parallelworks.ToolCall{Function: parallelworks.FunctionCall{Name: "mcp__srv__write", Arguments: `{}`}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := turnstop.Interrupted(string(errDaemonStopped)); result.Text != want {
+	if want := errDaemonStopped.NotRun("mcp__srv__write"); result.Text != want {
 		t.Errorf("result = %q, want %q", result.Text, want)
 	}
 }
@@ -253,7 +255,7 @@ func TestARunningCallCutShortSaysWhatCutIt(t *testing.T) {
 		want  string
 	}{
 		"a call alongside stopped the turn": {cause: turnstop.ErrCallWithdrawn, want: serverapi.UserInterruptedTool("Wait")},
-		"the turn ran out of time":          {cause: context.DeadlineExceeded, want: "Wait was cut off before it finished: the turn ran out of time."},
+		"the turn ran out of time":          {cause: context.DeadlineExceeded, want: "Error: Wait did not finish: the turn ran out of time."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx, cut := context.WithCancelCause(t.Context())
