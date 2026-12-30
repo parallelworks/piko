@@ -169,7 +169,9 @@ func TestPathAskRuleAsksBeforeTheNotebookTools(t *testing.T) {
 			require.NotContains(t, out, "df = load()", "the declined call read the notebook")
 			data, err := os.ReadFile(pairing.Path)
 			require.NoError(t, err)
-			require.Equal(t, testNotebook, string(data), "the declined call changed the notebook")
+			if string(data) != testNotebook {
+				t.Fatal("the declined call changed the notebook bytes")
+			}
 		})
 	}
 }
