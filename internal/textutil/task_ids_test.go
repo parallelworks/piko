@@ -13,3 +13,11 @@ func TestCompareTaskIdsSortsByNumber(t *testing.T) {
 		t.Errorf("sorted = %q, want %q", ids, want)
 	}
 }
+
+func TestParseSubagentSeqReadsOnlyATaskId(t *testing.T) {
+	for id, want := range map[string]int64{"task-12": 12, "12": 0, "task-x": 0} {
+		if got, ok := ParseSubagentSeq(id); got != want || ok != (want != 0) {
+			t.Errorf("ParseSubagentSeq(%q) = %d, %v, want %d", id, got, ok, want)
+		}
+	}
+}

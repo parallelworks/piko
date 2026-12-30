@@ -4,6 +4,7 @@ import "bytes"
 
 const MaxCommandOutput = 100 * 1024 // 100KB
 
+// BoundedOutput keeps the first MaxCommandOutput bytes written to it. It isn't safe for concurrent use.
 type BoundedOutput struct {
 	buf       bytes.Buffer
 	Truncated bool
