@@ -144,6 +144,53 @@ func TestNotebookEditAskRuleNamesTarget(t *testing.T) {
 	}
 }
 
+// An ask rule on a notebook's path asks before either tool opens it, whether the call names the notebook, a link to it or means the paired one.
+func TestPathAskRuleAsksBeforeTheNotebookTools(t *testing.T) {
+	for name, c := range map[string]struct {
+		tool, named string
+		args        map[string]string
+	}{
+		"a read of the paired notebook":   {tool: "NotebookRead", args: map[string]string{}},
+		"a read that names it":            {tool: "NotebookRead", named: "demo.ipynb", args: map[string]string{}},
+		"a read that names a link to it":  {tool: "NotebookRead", named: "link.ipynb", args: map[string]string{}},
+		"an edit of the paired notebook":  {tool: "NotebookEdit", args: map[string]string{"cell_id": "load", "new_source": "1 + 1"}},
+		"an edit that names it":           {tool: "NotebookEdit", named: "demo.ipynb", args: map[string]string{"cell_id": "load", "new_source": "1 + 1"}},
+		"an edit that names a link to it": {tool: "NotebookEdit", named: "link.ipynb", args: map[string]string{"cell_id": "load", "new_source": "1 + 1"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setTestHome(t)
+			dir, pairing := writeTestNotebook(t)
+			require.NoError(t, os.Symlink(pairing.Path, filepath.Join(dir, "link.ipynb")))
+			if c.named != "" {
+				c.args["notebook_path"] = filepath.Join(dir, c.named)
+			}
+			a := NewAgent(AgentConfig{Workspace: dir, Mode: permissions.ModeBypass, Rules: []permissions.Rule{askRule("ReadFile(demo.ipynb)")}, Notebook: pairing})
+			asked := recordPrompts(a, false)
+			out := callTool(t, a, c.tool, c.args)
+			require.Equal(t, []string{"rule ReadFile(demo.ipynb) says to ask"}, *asked)
+			require.NotContains(t, out, "df = load()", "the declined call read the notebook")
+			data, err := os.ReadFile(pairing.Path)
+			require.NoError(t, err)
+			if string(data) != testNotebook {
+				t.Fatal("the declined call changed the notebook bytes")
+			}
+		})
+	}
+}
+
+func TestNotebookReadOutsideTheWorkspaceNeedsApproval(t *testing.T) {
+	setTestHome(t)
+	ws, pairing := writeTestNotebook(t)
+	_, outside := writeTestNotebook(t)
+	a := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAcceptEdits, Notebook: pairing})
+	for _, allowed := range []bool{false, true} {
+		asked := recordPrompts(a, allowed)
+		out := callTool(t, a, "NotebookRead", map[string]string{"notebook_path": outside.Path})
+		require.Equal(t, []string{outsideFileConfirmReason}, *asked)
+		require.Equal(t, allowed, strings.Contains(out, "df = load()"), "allowed %v: %s", allowed, out)
+	}
+}
+
 func TestNotebookEditRejectsAmbiguousArguments(t *testing.T) {
 	dir, paired := writeTestNotebook(t)
 	edit := &NotebookEditTool{workspace: dir, pairing: paired}

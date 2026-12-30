@@ -24,6 +24,7 @@ import (
 	"github.com/parallelworks/piko/internal/shellscan"
 	"github.com/parallelworks/piko/internal/statedirs"
 	"github.com/parallelworks/piko/settings"
+	"github.com/stretchr/testify/require"
 )
 
 func TestConfigFileWritesConfirm(t *testing.T) {
@@ -832,6 +833,51 @@ func TestRemoteTurnCantReplaceALinkedSettingsHolder(t *testing.T) {
 		if !changesUserSettings(v, command, ws, ws, nil) {
 			t.Errorf("changesUserSettings(%q) = false, want true", command)
 		}
+	}
+}
+
+// What a web turn is refused reaches the PermissionDenied hooks with the reason the model reads. A call that isn't
+// refused meets a declined prompt, so no command here runs.
+func TestRemoteTurnRefusalsReachPermissionDeniedHooks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("hook tests need a shell")
+	}
+	setTestHome(t)
+	codeFile, err := settings.ReadPath()
+	require.NoError(t, err)
+	for name, c := range map[string]struct {
+		tool, reason string
+		args         map[string]string
+	}{
+		"a file tool changing the user's settings": {"WriteFile", remoteSettingsRefusal, map[string]string{"path": codeFile, "content": "x"}},
+		"a command changing the user's settings":   {"Bash", remoteSettingsRefusal, map[string]string{"command": "echo x > '" + codeFile + "'"}},
+		"a command opening a local session":        {"Bash", remoteSessionRefusal, map[string]string{"command": "pw code -p x"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
+			a.engine.SetRemoteCeiling(permissions.ModeBypass)
+			a.engine.SetRemoteTurn(true)
+			denied := filepath.Join(t.TempDir(), "denied.json")
+			attachUserHooks(t, a, map[hooks.Event]string{hooks.PermissionDenied: "cat >> '" + denied + "'"})
+			asked := recordPrompts(a, false)
+
+			require.Equal(t, "Error: "+c.reason+".", callTool(t, a, c.tool, c.args))
+			require.Empty(t, *asked)
+			a.hooks.Shutdown(10 * time.Second)
+			data, err := os.ReadFile(denied)
+			require.NoError(t, err, "the hook heard nothing")
+			var heard struct {
+				Tool   string            `json:"tool_name"`
+				Input  map[string]string `json:"tool_input"`
+				Reason string            `json:"reason"`
+				Source string            `json:"denial_source"`
+			}
+			require.NoError(t, json.Unmarshal(data, &heard), "the hook heard %s, want one denial", data)
+			require.Equal(t, c.tool, heard.Tool)
+			require.Equal(t, c.args, heard.Input)
+			require.Equal(t, c.reason, heard.Reason)
+			require.Equal(t, "mode", heard.Source)
+		})
 	}
 }
 

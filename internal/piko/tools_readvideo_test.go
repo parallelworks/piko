@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,6 +23,7 @@ import (
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/modelimage"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/stretchr/testify/require"
 )
 
 func TestPlanVideoFrames(t *testing.T) {
@@ -631,6 +633,35 @@ func TestReadVideoOutsideTheWorkspaceNeedsApproval(t *testing.T) {
 	res, err = tool.ExecuteResult(t.Context(), args)
 	if err != nil || len(res.Images) == 0 || !slices.Equal(asked, []string{"ReadVideo"}) {
 		t.Fatalf("an approved read: %d frames, asked %v, %q, %v", len(res.Images), asked, res.Text, err)
+	}
+}
+
+// ReadVideo refuses a video a deny rule covers and asks about one an ask rule covers, as named or through a link, before it looks at the file, so this needs no ffmpeg.
+func TestReadVideoKeepsToTheRulesOnItsPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("ReadVideo is unavailable on Windows")
+	}
+	ws := t.TempDir()
+	writeFileContents(t, ws, map[string]string{"clip.mp4": "no video"})
+	require.NoError(t, os.Symlink(filepath.Join(ws, "clip.mp4"), filepath.Join(ws, "link")))
+	for name, why := range map[string]string{"clip.mp4": "", "link": " (a deny rule covers where it leads through a symbolic link)"} {
+		args := json.RawMessage(`{"path":"` + name + `"}`)
+
+		denied := &ReadVideoTool{workspace: ws, access: testAccess(denyEngine("ReadFile(*.mp4)"), nil)}
+		res, err := denied.ExecuteResult(t.Context(), args)
+		require.NoError(t, err)
+		require.Equal(t, "Error: Permission to read "+filepath.Join(ws, name)+" has been denied"+why+".", res.Text)
+
+		engine := permissions.NewEngine(permissions.ModeBypass, nil)
+		engine.SetRules([]permissions.Rule{askRule("ReadFile(*.mp4)")})
+		var asked []string
+		covered := &ReadVideoTool{workspace: ws, access: testAccess(engine, func(_ context.Context, tool, _, reason string) approval.Answer {
+			asked = append(asked, tool+": "+reason)
+			return approval.Answer{DenyMessage: "not that one"}
+		})}
+		_, err = covered.ExecuteResult(t.Context(), args)
+		require.Equal(t, []string{"ReadVideo: rule ReadFile(*.mp4) says to ask"}, asked, name)
+		require.Equal(t, "not that one", declined(t, err))
 	}
 }
 
