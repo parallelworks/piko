@@ -704,3 +704,26 @@ func TestLinkedWorktreeMetadataIsProtected(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentsWorktreesFolderIsNotProtectedConfig(t *testing.T) {
+	testhome.Set(t)
+	repo := fspath.Canonicalize(t.TempDir())
+	if reason, _ := ProtectedPathReason(repo, filepath.Join(repo, ".agents", "worktrees", "x", "a.go")); reason != "" {
+		t.Errorf("a file in a worktree under .agents/worktrees reads as protected: %s", reason)
+	}
+	if reason, _ := ProtectedPathReason(repo, filepath.Join(repo, ".agents", "settings.json")); reason == "" {
+		t.Error(".agents/settings.json is no longer protected")
+	}
+	for command, protected := range map[string]bool{
+		"rm -rf .agents/worktrees/x":                  false,
+		"touch .agents/worktrees/x/a.go":              false,
+		"ls .agents/worktrees/*/src":                  false,
+		"cat .agents/worktrees/*/../../settings.json": true,
+		"rm .agents/settings.json":                    true,
+		"ls .agents/*":                                true,
+	} {
+		if got := NamesProtectedConfig(command, repo, repo, nil); (got != "") != protected {
+			t.Errorf("%q: %q, want protected=%v", command, got, protected)
+		}
+	}
+}
