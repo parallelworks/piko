@@ -1018,7 +1018,10 @@ func (m *FSModel) loadActive() {
 		m.reflowMarkdown()
 	}
 	// Each session keeps its own draft, so a half-typed prompt stays with the agent it was meant for.
-	m.composer.setDraft(s.draft)
+	if m.composer.value() != s.draft.text {
+		m.composer.setValue(s.draft.text)
+	}
+	m.composer.droppedPaths = s.draft.droppedPaths
 	m.rebuild()
 }
 

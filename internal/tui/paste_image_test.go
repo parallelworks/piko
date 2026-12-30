@@ -1194,6 +1194,25 @@ func TestPlaceholderOfAnotherImageStaysInTheCommand(t *testing.T) {
 	}
 }
 
+// A draft that reads the same as the one left is not written again, which would move the cursor and drop the selection.
+func TestSwitchToADraftThatReadsTheSameKeepsTheCursor(t *testing.T) {
+	stub := &stubAgent{subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{}}}
+	m, _ := draftOnDisk(t, stub)
+	m = withIdleSubagent(m)
+	m = typeFS(t, m, "look here")
+	m.switchSession(1)
+	m = typeFS(t, m, "look here")
+	m.composer.textarea.MoveToBegin()
+	for range len("look") {
+		m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyRight, Mod: tea.ModShift})
+	}
+	m.switchSession(0)
+	m, _ = updated(m, tea.FocusMsg{})
+	if got, column := m.composer.textarea.SelectedText(), m.composer.textarea.Column(); got != "look" || column != len("look") {
+		t.Errorf("selected %q with the cursor at %d, want %q and %d", got, column, "look", len("look"))
+	}
+}
+
 // Another window's `!` leaves the shared draft as that window has it.
 func TestSharedDraftThatBecomesAShellCommandIsNotChanged(t *testing.T) {
 	stub := &stubAgent{}
