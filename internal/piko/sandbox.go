@@ -115,3 +115,28 @@ func grantRoot(target string) (root string, subtree bool) {
 	root, subtree = serverapi.GrantRoot(target)
 	return fspath.Canonicalize(root), subtree
 }
+
+// nonNilDirSet guarantees a non-nil map so it can be shared across registry
+// rebuilds and accumulate runtime approvals in place.
+func nonNilDirSet(set map[string]bool) map[string]bool {
+	if set == nil {
+		return map[string]bool{}
+	}
+	return set
+}
+
+// approvedDirSet canonicalizes --add-dir entries into the approved-dirs set.
+func approvedDirSet(dirs []string) map[string]bool {
+	if len(dirs) == 0 {
+		return nil
+	}
+	set := make(map[string]bool, len(dirs))
+	for _, d := range dirs {
+		abs, err := filepath.Abs(d)
+		if err != nil {
+			continue
+		}
+		set[fspath.Canonicalize(abs)] = true
+	}
+	return set
+}

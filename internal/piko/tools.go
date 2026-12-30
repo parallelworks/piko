@@ -6,14 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 
 	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/atomicfile"
-	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
@@ -389,31 +387,6 @@ func (r *ToolRegistry) RemoveTools(names []string) {
 	for _, n := range names {
 		delete(r.tools, n)
 	}
-}
-
-// nonNilDirSet guarantees a non-nil map so it can be shared across registry
-// rebuilds and accumulate runtime approvals in place.
-func nonNilDirSet(set map[string]bool) map[string]bool {
-	if set == nil {
-		return map[string]bool{}
-	}
-	return set
-}
-
-// approvedDirSet canonicalizes --add-dir entries into the approved-dirs set.
-func approvedDirSet(dirs []string) map[string]bool {
-	if len(dirs) == 0 {
-		return nil
-	}
-	set := make(map[string]bool, len(dirs))
-	for _, d := range dirs {
-		abs, err := filepath.Abs(d)
-		if err != nil {
-			continue
-		}
-		set[fspath.Canonicalize(abs)] = true
-	}
-	return set
 }
 
 // visible returns the tools offered to the model, read per request so a deny
