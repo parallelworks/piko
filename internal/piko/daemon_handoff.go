@@ -899,7 +899,8 @@ type socketServer struct {
 	stopped   bool
 }
 
-// start serves ln until Shutdown. ended, if not nil, gets the error Serve returns.
+// start serves ln until Shutdown. ended, if not nil, gets the error Serve returns. A server that has stopped closes ln
+// instead, and doesn't call ended.
 func (s *socketServer) start(ln net.Listener, ended func(error)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
