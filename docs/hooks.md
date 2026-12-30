@@ -118,7 +118,8 @@ Default timeout is **600s**, with shorter defaults for `SessionEnd` (30s), `User
 (seconds) on any hook to override. On timeout the hook's process group is killed.
 
 Stopping the turn also cuts off the hooks it waits on. A tool call whose `PreToolUse` or
-`PermissionRequest` hook is cut off doesn't run.
+`PermissionRequest` hook is cut off doesn't run, and a prompt whose `UserPromptSubmit` or
+`UserPromptExpansion` hook is cut off doesn't reach a model.
 
 ## Supported events
 

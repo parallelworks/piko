@@ -74,6 +74,7 @@ func (a *Agent) prepareTurnPrompt(ctx context.Context, userPrompt string, pastes
 	pc, command := a.takePendingCommand()
 	staged := a.stagedFork.Swap(nil)
 	scheduled := a.scheduledRefs.Swap(nil)
+	var hookContext []string
 	if command && a.hooks.HasHooks(hooks.UserPromptExpansion) {
 		out := a.dispatchHook(ctx, hooks.UserPromptExpansion, hooks.UserPromptExpansionInput(pc.name, pc.args, userPrompt))
 		emitHookNotices(out, emit.notice)
@@ -87,7 +88,7 @@ func (a *Agent) prepareTurnPrompt(ctx context.Context, userPrompt string, pastes
 				userPrompt = p
 			}
 		}
-		a.queueHookContext(out.AdditionalContext...)
+		hookContext = append(hookContext, out.AdditionalContext...)
 	}
 
 	// A child's task prompt is model-authored, so it bypasses UserPromptSubmit.
@@ -104,8 +105,13 @@ func (a *Agent) prepareTurnPrompt(ctx context.Context, userPrompt string, pastes
 				userPrompt = p
 			}
 		}
-		a.queueHookContext(out.AdditionalContext...)
+		hookContext = append(hookContext, out.AdditionalContext...)
 	}
+	// A hook the turn's end cut off could have refused the prompt, so nothing sees it, and the context the next prompt is owed stays for that one.
+	if err := ctx.Err(); err != nil {
+		return preparedTurnPrompt{}, err
+	}
+	a.queueHookContext(hookContext...)
 	notInText := pasteNotInText
 	if userPrompt != beforeHooks {
 		notInText = pasteRewritten

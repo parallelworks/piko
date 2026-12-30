@@ -16,10 +16,12 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/approval"
+	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/fakeagy"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/internal/turnstop"
 	"github.com/parallelworks/piko/serverapi"
@@ -419,5 +421,75 @@ func TestAnAnswerDoesNotStandInForAHookCutOff(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A prompt goes nowhere once the turn ends during its hook, which could have refused it: not to the model that names the session either. What the next prompt is owed waits for it, without what the hooks said about this one.
+func TestAPromptWhoseTurnEndsDuringItsHookGoesNowhere(t *testing.T) {
+	hook := newHeldHook(t)
+	env := newHookTestEnv(t, permissions.ModeAcceptEdits, `{}`, sseText("answer"))
+	trustProjectHooks(t, env.ws, map[string]string{
+		"UserPromptExpansion": "echo about-the-command",
+		"UserPromptSubmit":    hook.command(),
+	})
+	attachTrustedHooks(t, env.ws, env.agent)
+	env.agent.sessionId = NewSessionId()
+	env.agent.queueHookContext("owed-to-the-next-prompt")
+	env.agent.notePendingCommand("review", "the release notes")
+
+	ctx, stop := context.WithCancel(t.Context())
+	events := env.agent.RunTurnStreaming(ctx, "review the release notes")
+	hook.awaitStart(t)
+	stop()
+	for range events {
+	}
+	if namingAttempted(env.agent) {
+		t.Error("the session was named after a prompt its hook was still judging")
+	}
+	if len(*env.requests) != 0 {
+		t.Errorf("a model was asked %q", *env.requests)
+	}
+	if messages := nonSystemMessages(env.agent.snapshotMessages()); len(messages) != 0 {
+		t.Errorf("the conversation kept %+v", messages)
+	}
+
+	if err := os.WriteFile(hook.letGo, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.agent.RunTurn(t.Context(), "another question"); err != nil {
+		t.Fatal(err)
+	}
+	prompt := chatcontent.Text(nonSystemMessages(env.agent.snapshotMessages())[0].Content)
+	if !strings.Contains(prompt, "owed-to-the-next-prompt") || strings.Contains(prompt, "about-the-command") {
+		t.Errorf("the next prompt reads %q", prompt)
+	}
+}
+
+// A skill that runs in a subagent starts none once the turn ends during the prompt's hook: in the background, as by default, it would work on after the stop.
+func TestASkillsSubagentDoesNotStartOnceItsPromptIsStopped(t *testing.T) {
+	for _, stopped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stopped %v", stopped), func(t *testing.T) {
+			hook := newHeldHook(t)
+			env := newHookTestEnv(t, permissions.ModeAcceptEdits, `{}`, sseText("answer"))
+			trustProjectHooks(t, env.ws, map[string]string{"UserPromptSubmit": hook.command()})
+			attachTrustedHooks(t, env.ws, env.agent)
+			env.agent.uiSend = func(any) bool { return true }
+			prompt := env.agent.stageForkedSkill(skilldef.Skill{Name: "look", Body: "Look around.", Fork: true}, "", true)
+
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			events := env.agent.RunTurnStreaming(ctx, prompt)
+			hook.awaitStart(t)
+			if stopped {
+				stop()
+			} else if err := os.WriteFile(hook.letGo, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for range events {
+			}
+			if started := subagentStarted(env.agent); started == stopped {
+				t.Errorf("the skill's subagent started: %v", started)
+			}
+		})
 	}
 }
