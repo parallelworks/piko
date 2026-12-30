@@ -271,6 +271,9 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	case "backspace":
 		if !m.composer.textarea.HasSelection() && m.composer.leaveShellMode() {
+			// The text is a message now, so it attaches the images it names by path.
+			m.absorbDroppedImages(false)
+			m.composer.textarea.MoveToBegin()
 			return m, nil
 		}
 	case "up":
@@ -335,6 +338,9 @@ func (m FSModel) submitComposer() (tea.Model, tea.Cmd) {
 		m.composer.recordHistory(m.agent, text)
 		m.composer.clearDraft()
 		return m.sendToSubagent(target, body)
+	}
+	if isShellPrefix(text) {
+		text = m.composer.withDroppedPaths(text)
 	}
 	if !isAuthSlashCommand(text) {
 		m.composer.recordHistory(m.agent, text)

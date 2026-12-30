@@ -897,7 +897,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case PeerDraftMsg:
 		// Update's tail applies it once the composer can take it.
-		m.peerDraft = InputEntry(msg)
+		m.peerDraft = InputEntry{Text: msg.Text, Pastes: msg.Pastes}
 		m.peerDraftPending = true
 		return m, nil
 

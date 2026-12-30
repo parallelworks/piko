@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 
@@ -149,6 +150,8 @@ type composer struct {
 	images     map[string]ImageAttachment
 	imageSeq   int
 	imageFocus string
+	// recalledPaths is what a command gets for each placeholder of a recalled text, whose images are no longer held.
+	recalledPaths map[string]string
 	// textImages are the image paths the draft keeps as text, because a deny rule covers them or they couldn't be attached.
 	textImages map[string]textImage
 
@@ -253,6 +256,7 @@ func (c *composer) restoreLastSent(lastSent string) {
 func (c *composer) clearDraft() {
 	c.textarea.Reset()
 	c.textImages = nil
+	c.recalledPaths = nil
 	// The selection goes with its text, or recalling that text would paint the old highlight again.
 	c.sel.clear()
 	c.shell = false
@@ -271,6 +275,7 @@ func (c composer) value() string {
 // setValue fills the input with a whole value, cursor at the end; a leading `!` means shell mode.
 func (c *composer) setValue(text string) {
 	c.textImages = nil
+	c.recalledPaths = nil
 	c.sel.clear()
 	c.shell = false
 	c.setInputCursorAtEnd(text)
@@ -290,7 +295,7 @@ func (c *composer) setInputCursorAtEnd(text string) {
 	c.textarea.MoveToEnd()
 }
 
-// enterShellMode takes a `!` typed or pasted at the start of the input as shell mode, dropping it from the text. A command takes no images, so it gets the paths of those dropped into the draft.
+// enterShellMode takes a `!` typed or pasted at the start of the input as shell mode, dropping it from the text.
 func (c *composer) enterShellMode() {
 	v := c.textarea.Value()
 	if c.shell || !isShellPrefix(v) {
@@ -300,7 +305,7 @@ func (c *composer) enterShellMode() {
 	// A `!` typed before the text leaves the cursor right after it, at the start of the command.
 	typedFirst := c.textarea.Line() == 0 && c.textarea.Column() == len([]rune(v[:cut]))
 	c.shell = true
-	c.setInputCursorAtEnd(c.withDroppedPaths(v[cut:]))
+	c.setInputCursorAtEnd(v[cut:])
 	if typedFirst {
 		c.textarea.MoveToBegin()
 	}
@@ -335,7 +340,7 @@ func atLastRow(ta *textarea.Model) bool {
 }
 
 func (c *composer) recordHistory(r AgentRunner, text string) {
-	entry := InputEntry{Text: text, Pastes: c.pasteRefs(text)}
+	entry := InputEntry{Text: text, Pastes: c.pasteRefs(text), dropped: c.droppedPaths(text)}
 	prev := len(c.inputHistory)
 	c.inputHistory = appendHistory(c.inputHistory, entry)
 	if len(c.inputHistory) > prev {
@@ -357,7 +362,7 @@ func (c *composer) historyPrev() bool {
 	for i := c.historyIdx - 1; i >= 0; i-- {
 		if c.recallable(i) {
 			c.historyIdx = i
-			c.setValue(c.bindEntry(c.inputHistory[i]))
+			c.recall(c.inputHistory[i])
 			break
 		}
 	}
@@ -376,10 +381,19 @@ func (c *composer) historyNext() bool {
 	if c.historyIdx == len(c.inputHistory) {
 		c.setValue(c.historyDraft)
 	} else {
-		c.setValue(c.bindEntry(c.inputHistory[c.historyIdx]))
+		c.recall(c.inputHistory[c.historyIdx])
 	}
 	c.textarea.MoveToBegin()
 	return true
+}
+
+// recall fills the input with a history entry. Its placeholders name the images it was sent with, never the draft's own.
+func (c *composer) recall(e InputEntry) {
+	c.setValue(c.bindEntry(e))
+	c.recalledPaths = map[string]string{}
+	for _, placeholder := range serverapi.ImagePlaceholderPattern.FindAllString(e.Text, -1) {
+		c.recalledPaths[placeholder] = cmp.Or(e.dropped[placeholder], placeholder)
+	}
 }
 
 // recallable is false for a message in a walk begun in shell mode, which recalls only shell commands.

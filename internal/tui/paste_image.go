@@ -254,6 +254,7 @@ func (c *composer) absorbDroppedImages(r AgentRunner, sending bool) (denied []st
 		image := c.images[placeholder]
 		image.dropped = token
 		c.images[placeholder] = image
+		delete(c.recalledPaths, placeholder)
 		text = strings.Replace(text, token, placeholder, 1)
 		replaced = true
 	}
@@ -265,11 +266,24 @@ func (c *composer) absorbDroppedImages(r AgentRunner, sending bool) (denied []st
 	return denied, failed, waiting
 }
 
-// withDroppedPaths is text with the draft's images back as the paths they were dropped as.
-func (c composer) withDroppedPaths(text string) string {
-	return serverapi.ImagePlaceholderPattern.ReplaceAllStringFunc(text, func(placeholder string) string {
-		return cmp.Or(c.images[placeholder].dropped, placeholder)
-	})
+// withDroppedPaths is a shell command with the images dropped into its draft as the paths they came as. An image that came without one keeps its placeholder.
+func (c composer) withDroppedPaths(command string) string {
+	return serverapi.ImagePlaceholderPattern.ReplaceAllStringFunc(command, c.droppedPath)
+}
+
+func (c composer) droppedPath(placeholder string) string {
+	return cmp.Or(c.recalledPaths[placeholder], c.images[placeholder].dropped, placeholder)
+}
+
+// droppedPaths is what a message's placeholders become if it is recalled as a shell command. A command has its paths already.
+func (c composer) droppedPaths(text string) map[string]string {
+	paths := map[string]string{}
+	if !isShellPrefix(text) {
+		for _, placeholder := range serverapi.ImagePlaceholderPattern.FindAllString(text, -1) {
+			paths[placeholder] = c.droppedPath(placeholder)
+		}
+	}
+	return paths
 }
 
 // absorbDroppedImages leaves a shell command's paths alone, as the command runs with them.
