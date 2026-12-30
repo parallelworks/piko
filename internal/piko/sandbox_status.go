@@ -49,3 +49,8 @@ func describeShellSandbox(s serverapi.ShellSandbox) string {
 		return "off by default in " + s.Mode + " mode"
 	}
 }
+
+func (a *Agent) pinWorkspaceSandbox() {
+	r := config.Load(a.cwd()).WorkspaceSandboxRequirements()
+	a.engine.TightenSandbox(r.Required, r.RequireFullForWeb)
+}

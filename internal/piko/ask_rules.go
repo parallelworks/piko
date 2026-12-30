@@ -1,11 +1,6 @@
 package piko
 
 import (
-	"context"
-	"encoding/json"
-
-	"github.com/parallelworks/piko/internal/fspath"
-	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/shellscan"
 )
@@ -18,29 +13,6 @@ func newPathAsks(engine *permissions.Engine, workspace string) pathRules {
 		return nil
 	}
 	return anchorPathRules(engine.Asklist().PathRules(), workspace)
-}
-
-// askPath asks before a file tool touches a path an ask rule covers, as requested or as resolved; neither bypass, a hook's allow nor the reviewer answers it. It returns escaped still to settle, or nil after a person's yes: that prompt names the resolved path, so a link can't hide where it leads, while a hook is never shown it.
-func (w *workspaceAccess) askPath(ctx context.Context, tool string, rawArgs json.RawMessage, workspace string, kind accessKind, requested, resolved string, escaped error) (deny string, outside, err error) {
-	if w == nil || hooks.AskAnswered(ctx) {
-		return "", escaped, nil
-	}
-	requested = fspath.Abs(workspace, requested)
-	d, _, ok := newPathAsks(w.engine, workspace).match(kind, requested, resolved)
-	if !ok {
-		return "", escaped, nil
-	}
-	reason := permissions.AskReason(d.rule)
-	if deny, settled := w.hookDecision(ctx, tool, rawArgs, reason, tool+" "+requested); settled {
-		return deny, escaped, nil
-	}
-	if w.confirm == nil {
-		return "Error: " + tool + " requires confirmation but cannot prompt in this mode — " + reason + ".", escaped, nil
-	}
-	if err := w.prompt(ctx, tool, resolved, reason); err != nil {
-		return "", escaped, err
-	}
-	return "", nil, nil
 }
 
 // shellAsk is why the ask rules confirm a command: one names it or a path it names, or could where a part is only known when it runs; "" when none does.

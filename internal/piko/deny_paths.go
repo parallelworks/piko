@@ -174,23 +174,6 @@ func deniedPathText(kind accessKind, path string, linked bool) string {
 	return "Permission to " + verb + " " + path + " has been denied."
 }
 
-func (w *workspaceAccess) pathDenials(workspace string) pathRules {
-	if w == nil {
-		return nil
-	}
-	return newPathDenials(w.engine, workspace)
-}
-
-// denyPath is a file tool's error for a path a deny rule covers, as requested (made absolute, .. folded) or as resolved; "" when none does.
-func (w *workspaceAccess) denyPath(workspace string, kind accessKind, requested, resolved string) string {
-	if w != nil && kind == accessWrite {
-		if refused := w.isolation.refuseWrite(resolved); refused != "" {
-			return refused
-		}
-	}
-	return w.pathDenials(workspace).refuse(workspace, kind, requested, resolved)
-}
-
 func (ds pathRules) refuse(workspace string, kind accessKind, requested, resolved string) string {
 	requested = fspath.Abs(workspace, requested)
 	if _, linked, ok := ds.match(kind, requested, resolved); ok {
