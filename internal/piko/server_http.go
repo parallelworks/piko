@@ -2151,7 +2151,7 @@ func (s *appServer) serve(ctx context.Context) error {
 	defer requestShutdown()
 	s.requestShutdown = requestShutdown
 	handler := s.handler()
-	server := &http.Server{
+	server := &socketServer{
 		Handler: managedRemote(handler),
 		// A connection that opens and never finishes its headers otherwise holds
 		// a goroutine for the daemon's life; the platform tunnel makes that
@@ -2166,16 +2166,16 @@ func (s *appServer) serve(ctx context.Context) error {
 	}
 	errCh := make(chan error, 1)
 	main := &mainListener{socket: socketPath, aliases: aliases, serve: func(dl *daemonListener) {
-		go func() {
-			if err := server.Serve(dl); !dl.handedOver.Load() {
+		server.start(dl, func(err error) {
+			if !dl.handedOver.Load() {
 				errCh <- err
 			}
-		}()
+		})
 	}}
 	main.ln = &daemonListener{Listener: ln}
 	main.serve(main.ln)
 	for _, alias := range aliases {
-		go func() { _ = server.Serve(alias) }()
+		server.start(alias, nil)
 	}
 	go func() { _ = tunnelServer.Serve(s.tunnel.streams) }()
 	tunnelDone := make(chan struct{})

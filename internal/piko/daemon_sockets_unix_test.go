@@ -1,0 +1,177 @@
+//go:build !windows
+
+package piko
+
+import (
+	"context"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/hostkey"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
+	"github.com/stretchr/testify/require"
+)
+
+// heldServe holds back Serve on this process's daemon sockets, as a slow computer can.
+type heldServe struct {
+	reached, returned chan struct{}
+	release           func()
+}
+
+func holdServe(t *testing.T) *heldServe {
+	t.Helper()
+	start, serve := make(chan struct{}), serveListener
+	h := &heldServe{reached: make(chan struct{}, 8), returned: make(chan struct{}, 8), release: sync.OnceFunc(func() { close(start) })}
+	serveListener = func(server *http.Server, ln net.Listener) error {
+		h.reached <- struct{}{}
+		<-start
+		defer func() { h.returned <- struct{}{} }()
+		return serve(server, ln)
+	}
+	t.Cleanup(func() {
+		h.release()
+		serveListener = serve
+	})
+	return h
+}
+
+func awaitSignal(t *testing.T, signal <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-signal:
+	case <-time.After(15 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+	}
+}
+
+// A daemon stopped before it serves removes its socket while it still holds
+// the lock, and a Serve that starts after that leaves the next daemon's alone.
+func TestDaemonStoppedBeforeItServesRemovesItsSocket(t *testing.T) {
+	setTestHome(t)
+	setShortStateDir(t)
+	socket, err := DaemonSocketPath()
+	if err != nil {
+		t.Skipf("socket path unusable in this environment: %v", err)
+	}
+	held := holdServe(t)
+	s := newAppServer(t.Context(), parallelworks.NewClient("http://localhost:0"), "test")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	served := make(chan error, 1)
+	go func() { served <- s.serve(ctx) }()
+	awaitSignal(t, held.reached, "the daemon to start serving")
+	require.FileExists(t, socket)
+
+	begun, finish := holdTeardown(t, hostedSession(t, s))
+	cancel()
+	awaitSignal(t, begun, "the session's teardown")
+	require.NoFileExists(t, socket)
+	locked, err := appdirs.ProbeFileLock(socket)
+	require.NoError(t, err)
+	require.True(t, locked, "the lock is free before the session is torn down")
+	finish()
+	awaitServed(t, served, "the daemon did not exit")
+
+	next, unlock, err := claimDaemonSocket(t.Context(), socket)
+	require.NoError(t, err)
+	t.Cleanup(unlock)
+	t.Cleanup(func() { _ = next.Close() })
+	held.release()
+	awaitSignal(t, held.returned, "the late Serve to return")
+	require.True(t, socketAccepting(t.Context(), socket), "the late Serve removed the next daemon's socket")
+}
+
+// A daemon can hand over and exit before it serves. Its peer socket goes, and
+// the socket it handed over stays with the successor.
+func TestHandoverBeforeTheOldDaemonServesRemovesOnlyItsPeerSocket(t *testing.T) {
+	setTestHome(t)
+	setShortStateDir(t)
+	held := holdServe(t)
+	s, socket, served := serveUpdatableDaemon(t, t.Context())
+	// The socket accepts while the daemon still has a umask that would keep the copy made below from running.
+	awaitSignal(t, held.reached, "the daemon to start serving")
+	peer, err := peerSocketPath(os.Getpid())
+	require.NoError(t, err)
+
+	successor := updateDaemonBinary(t, s)
+	awaitServed(t, served, "the old daemon did not exit with nothing to hand over")
+	require.NoFileExists(t, peer)
+	held.release()
+	for _, which := range []string{"first", "second"} {
+		awaitSignal(t, held.returned, "Serve to return on the "+which+" of the daemon's socket and its peer socket")
+	}
+	require.FileExists(t, socket)
+	status, err := DaemonStatus(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, successor, status.Pid)
+}
+
+// A daemon process that took over two sockets and is stopped before it serves
+// either removes both.
+func TestSuccessorStoppedBeforeItServesRemovesEverySocket(t *testing.T) {
+	setTestHome(t)
+	setShortStateDir(t)
+	socket, err := DaemonSocketPath()
+	if err != nil {
+		t.Skipf("socket path unusable in this environment: %v", err)
+	}
+	require.NoError(t, appdirs.EnsureParent(socket))
+	alias := filepath.Join(filepath.Dir(socket), "code-alias.sock")
+	var listeners []net.Listener
+	for _, path := range []string{socket, alias} {
+		ln, err := listenOwnerOnly(t.Context(), path)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = ln.Close() })
+		listeners = append(listeners, ln)
+	}
+	unlinkOnClose(listeners, false)
+	files, err := inheritableSockets(listeners)
+	require.NoError(t, err)
+	defer closeFiles(files)
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	t.Setenv(handoffTestDaemonEnv, "1")
+	t.Setenv(handoffTestServeHeldEnv, "1")
+	var daemon int
+	exited, err := spawnSuccessor(t.Context(), exe, os.Environ(), hostkey.Current(), files, func(pid int) error {
+		daemon = pid
+		return nil
+	})
+	require.NoError(t, err)
+	running := true
+	t.Cleanup(func() {
+		if running {
+			_ = syscall.Kill(daemon, syscall.SIGKILL)
+		}
+	})
+
+	require.NoError(t, syscall.Kill(daemon, syscall.SIGTERM))
+	awaitServed(t, exited, "the daemon did not exit")
+	running = false
+	require.NoFileExists(t, socket)
+	require.NoFileExists(t, alias)
+}
+
+// A daemon takes its socket back when its successor dies. One that is already
+// past closing its sockets closes that one too.
+func TestSocketTakenBackAfterShutdownIsClosed(t *testing.T) {
+	setShortStateDir(t)
+	socket, err := DaemonSocketPath()
+	if err != nil {
+		t.Skipf("socket path unusable in this environment: %v", err)
+	}
+	require.NoError(t, appdirs.EnsureParent(socket))
+	holdServe(t)
+	server := &socketServer{}
+	main := &mainListener{socket: socket, serve: func(dl *daemonListener) { server.start(dl, nil) }}
+	require.NoError(t, server.Shutdown(t.Context()))
+	require.NoError(t, main.relisten(t.Context()))
+	require.NoFileExists(t, socket)
+}

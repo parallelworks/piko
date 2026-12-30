@@ -887,6 +887,50 @@ func (s *appServer) followPeerList(ctx context.Context, socket string) {
 	}
 }
 
+// serveListener is (*http.Server).Serve; tests replace it to have it start late.
+var serveListener = (*http.Server).Serve
+
+// socketServer serves the daemon's sockets. An http.Server that shuts down closes only the listeners Serve has
+// registered, and Serve runs in its own goroutine, so this keeps the listeners it is given and closes them itself.
+type socketServer struct {
+	http.Server
+	mu        sync.Mutex
+	listeners []net.Listener
+	stopped   bool
+}
+
+// start serves ln until Shutdown. ended, if not nil, gets the error Serve returns.
+func (s *socketServer) start(ln net.Listener, ended func(error)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped {
+		_ = ln.Close()
+		return
+	}
+	s.listeners = append(s.listeners, ln)
+	serve := serveListener
+	go func() {
+		err := serve(&s.Server, ln)
+		if ended != nil {
+			ended(err)
+		}
+	}()
+}
+
+// Shutdown closes listeners that may be closed already, by Serve or for a successor. A Unix listener unlinks its path
+// only the first time, before it stops accepting, and another daemon binds the path only once nothing accepts there,
+// so closing one again never removes that daemon's socket.
+func (s *socketServer) Shutdown(ctx context.Context) error {
+	err := s.Server.Shutdown(ctx)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stopped = true
+	for _, ln := range s.listeners {
+		_ = ln.Close()
+	}
+	return err
+}
+
 // daemonListener is the main socket's listener; handedOver marks the one this
 // daemon closed for its successor, whose Serve returning is no failure.
 type daemonListener struct {
@@ -951,7 +995,7 @@ func (s *appServer) beginHandoff() bool {
 }
 
 // watchForUpdate hands the daemon over once pw is updated under it, or to a successor a local client starts.
-func (s *appServer) watchForUpdate(ctx context.Context, server *http.Server, main *mainListener) {
+func (s *appServer) watchForUpdate(ctx context.Context, server *socketServer, main *mainListener) {
 	if !handoffSupported {
 		return
 	}
@@ -987,7 +1031,7 @@ func (s *appServer) watchForUpdate(ctx context.Context, server *http.Server, mai
 	}
 }
 
-func (s *appServer) handOverToClient(ctx context.Context, server *http.Server, main *mainListener, req *successorRequest) error {
+func (s *appServer) handOverToClient(ctx context.Context, server *socketServer, main *mainListener, req *successorRequest) error {
 	if s.handoff.Load() != nil || s.signingIn() || !s.beginHandoff() {
 		return problem.Status(http.StatusConflict, "the daemon is handing over already, or is waiting on an account sign-in or a background task; try again once it finishes")
 	}
@@ -1200,7 +1244,7 @@ func replacementBackends(ctx context.Context, exe string) (serverapi.Status, err
 
 // handOver starts the successor on the daemon socket, stops accepting there,
 // and drains this daemon's sessions into it.
-func (s *appServer) handOver(ctx context.Context, server *http.Server, main *mainListener, next successor) error {
+func (s *appServer) handOver(ctx context.Context, server *socketServer, main *mainListener, next successor) error {
 	peerPath, err := peerSocketPath(os.Getpid())
 	if err != nil {
 		return err
@@ -1242,7 +1286,7 @@ func (s *appServer) handOver(ctx context.Context, server *http.Server, main *mai
 	h := &daemonHandoff{mainSocket: main.socket, keepsTaskWaits: !successorTakesTaskWaits(ctx, main.socket), keepsCommands: !successorTakesCommands(ctx, main.socket)}
 	s.handoff.Store(h)
 	s.tunnel.nudge(false)
-	go func() { _ = server.Serve(peer) }()
+	server.start(peer, nil)
 	go s.drainForHandoff(ctx, h)
 	go func() {
 		err := <-exited
