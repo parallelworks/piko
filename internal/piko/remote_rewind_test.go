@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -220,6 +221,9 @@ func TestRemoteRewindConfinedToActiveWorktree(t *testing.T) {
 	requireRewindContent(t, path, "work")
 	main := filepath.Join(repo, "main.txt")
 	id = checkpointEdits(t, ls.agent, main)
+	if skipped := previewRewind(t, rig, ls, id).Skipped; !slices.Equal(skipped, []serverapi.RewindSkippedFile{{Path: main, Reason: serverapi.RewindSkipOtherCheckout}}) {
+		t.Errorf("the preview skips %+v, want %s as a file of the checkout the session left", skipped, main)
+	}
 	requireRemoteRewind(t, rig, ls, id, serverapi.RewindCode, -1)
 	requireRewindContent(t, main, "after")
 	id = checkpointEdits(t, ls.agent, path)

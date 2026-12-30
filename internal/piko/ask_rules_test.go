@@ -296,6 +296,7 @@ func TestPathAskRuleAsksBeforeTheFileTools(t *testing.T) {
 		{name: "an edit", tool: "EditFile", args: map[string]string{"path": ".env", "old_string": "SECRET", "new_string": "OTHER"}},
 		{name: "a write", tool: "WriteFile", args: map[string]string{"path": ".env", "content": "OTHER=1"}},
 		{name: "a search rooted there", tool: "GrepSearch", args: map[string]string{"pattern": "SECRET", "path": "app/.env"}},
+		{name: "a file search rooted there", tool: "GlobSearch", args: map[string]string{"pattern": "*", "path": "app/.env"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			setTestHome(t)

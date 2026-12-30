@@ -189,6 +189,28 @@ func TestAddDirSeedsWriteTools(t *testing.T) {
 	}
 }
 
+// A directory an agent is given by a symbolic link's path opens to the file tools by that path and by the one it leads to.
+func TestAddDirsFollowASymbolicLink(t *testing.T) {
+	setTestHome(t)
+	dir, link := t.TempDir(), filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits, AddDirs: []string{link}})
+	asked := recordPrompts(a, false)
+	for _, path := range []string{filepath.Join(link, "out.txt"), filepath.Join(dir, "out.txt")} {
+		if out := callTool(t, a, "WriteFile", map[string]string{"path": path, "content": "hello"}); !strings.Contains(out, "Wrote") {
+			t.Errorf("write to %s = %q", path, out)
+		}
+		if out := callTool(t, a, "ReadFile", map[string]string{"path": path}); !strings.Contains(out, "hello") {
+			t.Errorf("read of %s = %q", path, out)
+		}
+	}
+	if len(*asked) != 0 {
+		t.Errorf("asked %q, want nothing asked about an added directory", *asked)
+	}
+}
+
 func TestBashDirApprovalGrantsNothing(t *testing.T) {
 	setTestHome(t)
 	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
