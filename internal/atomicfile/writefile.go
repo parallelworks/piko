@@ -27,7 +27,7 @@ var chmodTemp = (*os.File).Chmod
 
 // WriteFile publishes data through a temp file in the same directory, so a
 // reader (possibly on another host over a shared filesystem) never sees a torn
-// record.
+// record. It leaves other writes' abandoned temporary files alone.
 func WriteFile(path string, data []byte, perm os.FileMode) error {
 	tmp, err := fsutil.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+TempMarker, perm)
 	if err != nil {

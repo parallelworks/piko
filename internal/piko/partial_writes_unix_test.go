@@ -23,7 +23,8 @@ func TestAWriteThatStopsMidwayLeavesTheOldFileWhole(t *testing.T) {
 	const child = "PIKO_TEST_FILE_SIZE_LIMIT"
 	if os.Getenv(child) == "" {
 		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$")
-		cmd.Env = append(os.Environ(), child+"=1")
+		// The child's folders go with this test's, also when the child is killed.
+		cmd.Env = append(os.Environ(), child+"=1", "TMPDIR="+t.TempDir())
 		out, err := cmd.CombinedOutput()
 		require.NoError(t, err, "%s", out)
 		return

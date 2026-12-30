@@ -36,8 +36,8 @@ func TestReplaceKeepsAFilesMode(t *testing.T) {
 	}
 }
 
-// A killed write leaves its temporary file in the user's folder. The next write there removes it, but neither one that
-// can still be in flight nor a file that only looks like one.
+// A killed write leaves its temporary file in the user's folder. A later process's first write there removes it, but
+// neither one that can still be in flight nor a file that only looks like one.
 func TestReplaceRemovesWhatAKilledWriteLeft(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Now()

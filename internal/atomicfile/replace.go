@@ -7,7 +7,9 @@ import (
 	"time"
 )
 
-// Replace writes via temp-file rename; preserves permission bits because a
+// Replace is ReplaceMode with the mode path already has, or 0644 for a new file.
+//
+// It writes via temp-file rename; preserves permission bits because a
 // rename replaces the inode and would otherwise strip +x. The unique temp name
 // inside WriteFile also keeps concurrent subagents writing one path from
 // truncating each other's in-flight temp, which a fixed suffix invited. Unique
@@ -23,7 +25,9 @@ func Replace(path string, data []byte) error {
 	return ReplaceMode(path, data, perm)
 }
 
-// ReplaceMode is Replace leaving path at perm whatever mode it had.
+// ReplaceMode is WriteFile for a folder nothing else sweeps, such as the user's
+// workspace or a session's checkpoints: this process's first write there also
+// removes abandoned temporary files. path gets perm, whatever mode it had.
 func ReplaceMode(path string, data []byte, perm os.FileMode) error {
 	reclaimStaleSiblingTemps(path)
 	return WriteFile(path, data, perm)
