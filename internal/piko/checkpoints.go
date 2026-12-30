@@ -46,7 +46,7 @@ type sessionCheckpoint struct {
 	Prompt string `json:"prompt"`
 	// Expanded is what the turn sent when Prompt is the slash command that produced it. It equals Prompt when a prompt hook or a schedule wrote that.
 	Expanded string `json:"expanded,omitempty"`
-	// TypedRefs are the files the turn's text names outside its pastes, typed or in a custom command's own text, once a prompt hook changed a message with pastes and nothing in the text tells them from the pastes', or when the text opens a command, which a rewind can hand back as a paste. Nil is any other turn, or one that didn't record them.
+	// TypedRefs are the files that go with the turn's text when a rewind hands it back as a paste, which attaches none itself: those it names outside its pastes, whoever wrote them. They are recorded when it opens a command, when a schedule sent it by a skill's or command's name, and when a prompt hook changed a message with pastes. Nothing then tells what the hook named from what the pastes did, so they are only those named outside the pastes before it. Nil is any other turn, or one that didn't record them.
 	TypedRefs    []string  `json:"typedRefs,omitzero"`
 	CreatedAt    time.Time `json:"createdAt"`
 	MessageCount int       `json:"messageCount"`

@@ -482,7 +482,7 @@ func savedCheckpoints(t *testing.T, id string) string {
 	return string(data)
 }
 
-func TestCheckpointSavesTypedFileNamesOnlyOnceAHookChangedAPastesMessage(t *testing.T) {
+func TestCheckpointSavesFileNamesOnlyForTextARewindCanHandBackAsAPaste(t *testing.T) {
 	const paste = "SECRET-VALUE see @pasted.txt"
 	unchanged := withPromptHook(t, "s/absent/other/")
 	for _, tc := range []struct {
@@ -496,6 +496,7 @@ func TestCheckpointSavesTypedFileNamesOnlyOnceAHookChangedAPastesMessage(t *test
 		{"typed name", "PASTE and @typed.txt", withPromptHook(t, redactingHook), `"typedRefs":["typed.txt"]`},
 		{"no typed name", "PASTE", withPromptHook(t, redactingHook), `"typedRefs":[]`},
 		{"typed name the hook took out", "PASTE and @typed.txt", withPromptHook(t, "s/ and @typed.txt//"), `"typedRefs":[]`},
+		{"text that opens a command", "SECRET-VALUE and @typed.txt", withPromptHook(t, "s|SECRET-VALUE|/clear|"), `"typedRefs":["typed.txt"]`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			saved := savedCheckpoints(t, sendPasted(t, tc.prompt, paste, tc.hook).id)

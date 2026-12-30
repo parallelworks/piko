@@ -315,6 +315,42 @@ func TestRewoundScheduledSkillRunsNothingInItsArguments(t *testing.T) {
 	})
 }
 
+// The files such a text names follow it, but for one in a shell placeholder, which the schedule left unattached.
+func TestRewoundScheduledSkillKeepsItsFiles(t *testing.T) {
+	for _, tc := range []struct {
+		name, skill string
+		runs        int
+		removed     bool
+	}{
+		{name: "first run, which only activates the skill", skill: "/env", runs: 1},
+		{name: "later run, which attaches them", skill: "/env", runs: 2},
+		{name: "skill removed since", skill: "/env", runs: 2, removed: true},
+		{name: "run by a subagent, which gets them", skill: "/env-forked", runs: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			turn := sendPasted(t, "first", "unused", withFiles(t, "typed.txt", "pasted.txt"), withScheduledSkills)
+			for run := range tc.runs {
+				require.True(t, turn.ls.enqueueScheduled("job", tc.skill+" now !`: @pasted.txt x` in @typed.txt", false))
+				testwait.For(t, "the scheduled turn", func() bool { return len(turn.ls.agent.RewindCheckpoints()) == 2+run })
+				awaitTurnsSettled(t, turn.ls)
+			}
+			if tc.removed {
+				turn.ls.agent.replaceSkillState(nil, nil, nil, turn.ls.agent.workspace)
+			}
+			turn.inEachWindow(t, func(t *testing.T, window string, references, web bool) {
+				got, refs := turn.rewound(t, window)
+				turn.enter(t, got, refs, web)
+				if references {
+					require.Len(t, refs, 1)
+					require.Equal(t, refs[0].Placeholder+" @typed.txt", got)
+					files, _ := turn.attached(t)
+					require.Equal(t, []string{"typed.txt"}, files)
+				}
+			})
+		})
+	}
+}
+
 // Any other scheduled skill comes back by name, its own shell commands included, whether or not a subagent ran it.
 func TestRewoundScheduledSkillComesBackByName(t *testing.T) {
 	for _, text := range []string{"/env now", "/env-forked now", "/own x", "/own-forked x", "/code-review high 42 --max-findings 3"} {
