@@ -38,8 +38,8 @@ func takeTerminal(t *testing.T) {
 	for _, entry := range open {
 		fd, err := strconv.Atoi(entry.Name())
 		require.NoError(t, err)
-		// The first three can be a terminal the tests were started in.
-		if path := openPath(fd); fd > 2 && (strings.HasPrefix(path, "/dev/pts/") || strings.HasPrefix(path, "/dev/ttys")) {
+		// The first three can be a terminal the tests were started in, and in a container ptmx is this process's own end.
+		if path := openPath(fd); fd > 2 && path != "/dev/pts/ptmx" && (strings.HasPrefix(path, "/dev/pts/") || strings.HasPrefix(path, "/dev/ttys")) {
 			name = path
 		}
 	}
