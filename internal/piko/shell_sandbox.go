@@ -303,11 +303,12 @@ func repositoryGitPaths(ctx context.Context, dir string) []string {
 	}
 	add(dotGit)
 	roots := gitguard.MetadataRoots(dotGit)
+	// The common git directory, one of the roots, records each linked worktree's .git in worktrees/<name>/gitdir, relative to that folder under worktree.useRelativePaths.
+	var records []string
 	for _, root := range roots {
 		add(root)
+		records = append(records, fspath.InEach(filepath.Join(root, "worktrees"), "gitdir")...)
 	}
-	// The common git directory is the last root; it records each linked worktree's .git in worktrees/<name>/gitdir, relative to that folder under worktree.useRelativePaths.
-	records := fspath.InEach(filepath.Join(roots[len(roots)-1], "worktrees"), "gitdir")
 	for _, record := range records {
 		if data, err := os.ReadFile(record); err == nil {
 			add(fspath.Abs(filepath.Dir(record), strings.TrimSpace(string(data))))

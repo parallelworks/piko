@@ -1,7 +1,9 @@
 package gitrepo
 
 import (
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -146,6 +148,70 @@ func TestIsGitDirReadsLikeGit(t *testing.T) {
 }
 
 // symlink links newname to oldname, or skips the test where the runner can't make links, as on Windows without the privilege.
+// git itself says which folder it takes, next to one that a program dropping white space takes.
+func TestGitFilesAreReadAsGitReadsThem(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil || runtime.GOOS == "windows" {
+		t.Skip("needs git, and folder names that end in white space")
+	}
+	for _, end := range []string{"", " ", "\t", "\v", "\f", "\u00a0", " \t", "\r ", "\r", "\n", "\x00 more"} {
+		t.Run(fmt.Sprintf("%q", end), func(t *testing.T) {
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			at := func(name string) string { return filepath.Join(root, name) }
+			write := func(path, text string) {
+				t.Helper()
+				if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			runGitIn(t, root, "init", "-q", "main")
+			runGitIn(t, at("main"), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "c")
+			runGitIn(t, at("main"), "worktree", "add", "-q", at("linked"))
+			folder, _, _ := strings.Cut("store"+end, "\x00")
+			for _, name := range slices.Compact([]string{"store", folder}) {
+				if err := os.CopyFS(at(name), os.DirFS(at("main/.git"))); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Mkdir(at("ws"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+
+			write(at("ws/.git"), "gitdir: "+at("store")+end+"\n")
+			took := strings.TrimSuffix(gitOutputIn(t, at("ws"), "rev-parse", "--absolute-git-dir"), "\n")
+			if got, ok := LinkTarget(at("ws/.git")); !ok || got != took {
+				t.Errorf(".git file: LinkTarget = %q, %t, git takes %q", got, ok, took)
+			}
+			write(at("main/.git/worktrees/linked/commondir"), at("store")+end+"\n")
+			took = strings.TrimSuffix(gitOutputIn(t, at("linked"), "rev-parse", "--path-format=absolute", "--git-common-dir"), "\n")
+			if got := CommonDir(at("main/.git/worktrees/linked")); got != took {
+				t.Errorf("commondir: CommonDir = %q, git takes %q", got, took)
+			}
+		})
+	}
+}
+
+func TestLinkPathsGivesEachReading(t *testing.T) {
+	for text, want := range map[string][]string{
+		"gitdir: /a/store\n":        {"/a/store"},
+		"gitdir: /a/store":          {"/a/store"},
+		"gitdir: /a/store\r\n":      {"/a/store"},
+		"gitdir: /a/store \n":       {"/a/store", "/a/store "},
+		"gitdir:  store\n":          {"store", " store"},
+		"gitdir: /a/store \x00/b\n": {"/a/store", "/a/store "},
+		"gitdir:/a/store \n":        {"/a/store"},
+		"\ngitdir: /a/store \n":     {"/a/store"},
+		"ref: refs/heads/main\n":    nil,
+		"":                          nil,
+	} {
+		if got := LinkPaths(text); !slices.Equal(got, want) {
+			t.Errorf("LinkPaths(%q) = %q, want %q", text, got, want)
+		}
+	}
+}
+
 func symlink(t *testing.T, oldname, newname string) {
 	t.Helper()
 	if err := os.Symlink(oldname, newname); err != nil {

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -264,6 +265,13 @@ func TestWorkspaceBranch(t *testing.T) {
 	}
 	if got := workspaceBranch(t.TempDir()); got != "" {
 		t.Fatalf("outside a repository = %q, want empty", got)
+	}
+	if runtime.GOOS != "windows" {
+		ws := t.TempDir()
+		git(ws, "init", "-q", "-b", "main", "--separate-git-dir", filepath.Join(ws, "store "), ws)
+		if got := workspaceBranch(ws); got != "main" {
+			t.Fatalf("branch from a git directory whose name ends in a space = %q, want main", got)
+		}
 	}
 }
 

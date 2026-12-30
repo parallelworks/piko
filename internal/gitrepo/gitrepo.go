@@ -75,7 +75,7 @@ func exists(path string) bool {
 // CommonDir is the folder holding a git directory's objects, refs, config and hooks: the one its commondir file names, or itself.
 func CommonDir(dir string) string {
 	named, ok := readSmallFile(filepath.Join(dir, "commondir"))
-	if named = strings.TrimRight(named, "\r\n"); !ok || named == "" {
+	if named = gitPath(named); !ok || named == "" {
 		return dir
 	}
 	if !filepath.IsAbs(named) {
@@ -109,14 +109,43 @@ func LinkTarget(dotGit string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	target, ok := strings.CutPrefix(string(data), "gitdir:")
-	if !ok {
+	paths := LinkPaths(string(data))
+	if len(paths) == 0 {
 		return "", false
 	}
-	if target = strings.TrimSpace(target); !filepath.IsAbs(target) {
+	target := paths[len(paths)-1]
+	if !filepath.IsAbs(target) {
 		target = filepath.Join(filepath.Dir(dotGit), target)
 	}
 	return fspath.CanonicalizeAncestor(target), true
+}
+
+// LinkPaths are the readings of the path in a .git file, given its text, git's own last; none for a text that is no .git file's. Programs built on libgit2 or go-git drop all white space around the path, where git keeps it as part of the name, so the two can lead to different folders.
+func LinkPaths(text string) []string {
+	if path, ok := strings.CutPrefix(text, "gitdir: "); ok {
+		return NamedPaths(path)
+	}
+	// git refuses this one, but not every program does.
+	path, ok := strings.CutPrefix(strings.TrimSpace(text), "gitdir:")
+	if !ok {
+		return nil
+	}
+	return []string{strings.TrimSpace(gitPath(path))}
+}
+
+// NamedPaths are the readings of the path in a commondir file, as LinkPaths gives those of a .git file.
+func NamedPaths(text string) []string {
+	path := gitPath(text)
+	if trimmed := strings.TrimSpace(path); trimmed != path {
+		return []string{trimmed, path}
+	}
+	return []string{path}
+}
+
+// gitPath is the path git reads from such a file: all but the line breaks at the end, and only up to a NUL byte.
+func gitPath(text string) string {
+	path, _, _ := strings.Cut(strings.TrimRight(text, "\r\n"), "\x00")
+	return path
 }
 
 // objectName is a HEAD git reads as a commit: an object name at its start, whatever follows, in either case and either hash.

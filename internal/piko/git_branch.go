@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/parallelworks/piko/internal/gitrepo"
 	"github.com/parallelworks/piko/serverapi"
 )
 
@@ -55,11 +56,11 @@ func resolveGitDir(dotGit string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	target, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "gitdir:")
-	if !ok {
+	paths := gitrepo.LinkPaths(string(data))
+	if len(paths) == 0 {
 		return "", false
 	}
-	target = strings.TrimSpace(target)
+	target := paths[len(paths)-1]
 	if !filepath.IsAbs(target) {
 		target = filepath.Join(filepath.Dir(dotGit), target)
 	}
