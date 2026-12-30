@@ -17,6 +17,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/parallelworks/piko/internal/browser"
+	"github.com/parallelworks/piko/internal/turnstop"
 	"github.com/parallelworks/piko/serverapi"
 )
 
@@ -733,6 +734,53 @@ func TestAnInterruptedEditReadsAsNotApplied(t *testing.T) {
 		}
 		if !slices.Equal(lines[2:], rejected[2:]) {
 			t.Errorf("%s: an interrupted edit's diff is not dimmed as a rejected one's is:\n%s", name, strings.Join(lines, "\n"))
+		}
+	}
+}
+
+// A session read again has only the text of each result, which has to tell a call that never ran, or that the turn's end cut off, from one that did its work.
+func TestAReplayedCallThatTheTurnsEndLeftOpenDoesNotReadAsMade(t *testing.T) {
+	calls := map[string]struct{ args, made string }{
+		"WriteFile":    {`{"path":"a.go","content":"one\ntwo\n"}`, "Wrote 8 bytes to a.go"},
+		"EditFile":     {`{"path":"a.go","old_string":"a","new_string":"b"}`, "Edited a.go: replaced 1 occurrence(s)"},
+		"NotebookEdit": {`{"notebook_path":"a.ipynb","cell_id":"one","new_source":"b"}`, "Replaced cell one in a.ipynb."},
+	}
+	replay := func(tool, args, result string) string {
+		items := buildTranscriptItems([]HistoryItem{
+			{Kind: "tool_call", ToolName: tool, ToolArgs: args, CallId: "c1"},
+			{Kind: "tool_result", Text: result, CallId: "c1"},
+		}, 200, "", nil)
+		if len(items) != 1 {
+			t.Fatalf("%s replays as %d items, want its call", tool, len(items))
+		}
+		return ansi.Strip(strings.Join(items[0].render(200), "\n"))
+	}
+	texts := map[string]func(tool string) string{
+		"cut off by a daemon's stop, by older piko": func(string) string { return "Tool execution was interrupted because the piko daemon stopped." },
+		"cut off by a time limit, by older piko": func(tool string) string {
+			return tool + " was cut off before it finished: the turn ran out of time."
+		},
+	}
+	for name, cause := range map[string]error{
+		"the user's stop":             context.Canceled,
+		"a call alongside stopped it": turnstop.ErrCallWithdrawn,
+		"the daemon's stop":           turnstop.Reason("because the piko daemon stopped"),
+		"the turn's time limit":       context.DeadlineExceeded,
+	} {
+		ctx, end := context.WithCancelCause(t.Context())
+		end(cause)
+		texts["not run, "+name] = func(tool string) string { return turnstop.NotRun(ctx, tool) }
+		texts["unfinished, "+name] = func(tool string) string { return turnstop.Unfinished(ctx, tool) }
+	}
+	for name, text := range texts {
+		for tool, call := range calls {
+			result := text(tool)
+			if shown := replay(tool, call.args, result); !strings.Contains(shown, result) || shown == replay(tool, call.args, call.made) {
+				t.Errorf("%s: %s replays as\n%s\nwant it to say %q", name, tool, shown, result)
+			}
+			if summary := ToolSummary(tool, call.args, result, false); !strings.HasPrefix(result, strings.TrimSuffix(summary, "…")) {
+				t.Errorf("%s: %s sums up as %q, want %q", name, tool, summary, result)
+			}
 		}
 	}
 }

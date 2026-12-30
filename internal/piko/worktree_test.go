@@ -25,6 +25,7 @@ import (
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testhome"
+	"github.com/parallelworks/piko/internal/turnstop"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -512,6 +513,32 @@ func TestEnterWorktreeByPathAsksAPersonOutsideBypass(t *testing.T) {
 				t.Errorf("a worktree entered by path was removed: %v", err)
 			}
 		})
+	}
+}
+
+// A yes that comes as the turn ends doesn't move the session.
+func TestEnterWorktreeApprovedAsItsTurnEndsStaysWhereItIs(t *testing.T) {
+	turn, stop := context.WithCancel(t.Context())
+	defer stop()
+	asked := 0
+	a, repo := worktreeTestAgent(t, permissions.ModeAcceptEdits, func(context.Context, string, string, string) approval.Answer {
+		asked++
+		stop()
+		return approval.Answer{Allowed: true}
+	})
+	manual := filepath.Join(fspath.Canonicalize(t.TempDir()), "manual")
+	testhome.Git(t, repo, "worktree", "add", "-q", "-b", "manual", manual)
+
+	args, err := json.Marshal(map[string]string{"path": manual})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := a.currentTools().Execute(turn, parallelworks.ToolCall{ID: new("call"), Function: parallelworks.FunctionCall{Name: "EnterWorktree", Arguments: string(args)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := turnstop.NotRun(turn, "EnterWorktree"); asked != 1 || a.worktree.Load() != nil || result.Text != want {
+		t.Errorf("asked %d times, now in %s, result = %q, want %q", asked, a.cwd(), result.Text, want)
 	}
 }
 

@@ -85,6 +85,8 @@ type Step struct {
 	FailRequest string `json:"failRequest,omitempty"`
 	// Stop ends the turn with this stop reason.
 	Stop acp.StopReason `json:"stop,omitempty"`
+	// Late holds the step until piko cancels the turn and then does it all the same, as agy does before it takes the cancel in.
+	Late bool `json:"late,omitempty"`
 }
 
 // Entry is one request the fake received.
@@ -579,8 +581,13 @@ func (f *fake) play(ctx context.Context, sessionID acp.SessionId, s *session, t 
 	}()
 	n := 0
 	for {
-		steered := false
+		steered, cancelled := false, false
 		for _, step := range steps {
+			if step.Late {
+				<-ctx.Done()
+			} else if cancelled {
+				continue
+			}
 			switch {
 			case step.Say != "" || step.Think != "":
 				open = true
@@ -592,7 +599,8 @@ func (f *fake) play(ctx context.Context, sessionID acp.SessionId, s *session, t 
 			}
 			n++
 			if ctx.Err() != nil {
-				return outcome{resp: acp.PromptResponse{StopReason: acp.StopReasonCancelled}}
+				cancelled = true
+				continue
 			}
 			if step.Stop != "" {
 				return outcome{resp: acp.PromptResponse{StopReason: step.Stop}}
@@ -608,6 +616,9 @@ func (f *fake) play(ctx context.Context, sessionID acp.SessionId, s *session, t 
 			if message, steered = f.steered(s, t, false); steered {
 				break
 			}
+		}
+		if cancelled {
+			return outcome{resp: acp.PromptResponse{StopReason: acp.StopReasonCancelled}}
 		}
 		if !steered {
 			if message, steered = f.steered(s, t, true); !steered {

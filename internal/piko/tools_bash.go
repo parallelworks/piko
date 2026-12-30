@@ -394,6 +394,9 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 	}
 
 	if needConfirm {
+		if ctx.Err() != nil {
+			return shellCall{}, "", errTurnEnded
+		}
 		// Fail closed when there's no way to ask (e.g. one-shot mode).
 		if t.ConfirmDangerous == nil {
 			hint := " Re-run with --permission-mode bypass-permissions to allow."
@@ -406,6 +409,10 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 		if rej := approval.Refusal(t.ConfirmDangerous(ctx, tool, args.Command, reason), args.Command, reason); rej != nil {
 			return shellCall{}, "", rej
 		}
+	}
+	// A yes can come with the turn's end, which would leave the command to fail as it starts.
+	if ctx.Err() != nil {
+		return shellCall{}, "", errTurnEnded
 	}
 	// A person or reviewer may have answered after remote direction or a tighter policy arrived.
 	if asked {

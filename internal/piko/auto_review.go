@@ -28,6 +28,7 @@ import (
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/sleep"
 	"github.com/parallelworks/piko/internal/textutil"
+	"github.com/parallelworks/piko/internal/turnstop"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -180,8 +181,8 @@ func parseReviewAssessment(text string) (reviewAssessment, error) {
 
 // autoReview answers a confirmation for auto mode, failing closed when no assessment arrives.
 func (a *Agent) autoReview(ctx context.Context, req approval.Request) approval.Verdict {
-	// A review the same outage already failed in this batch has nothing new to ask the reviewer.
-	if pending := a.pendingReviewOutage(); pending != nil {
+	// A review the same outage already failed in this batch has nothing new to ask the reviewer. One whose turn ended is cut off below, outage or not.
+	if pending := a.pendingReviewOutage(); pending != nil && ctx.Err() == nil {
 		a.reviewDenials.record(false)
 		return reviewOutageVerdict(pending.err)
 	}
@@ -195,7 +196,7 @@ func (a *Agent) autoReview(ctx context.Context, req approval.Request) approval.V
 	switch {
 	case ctx.Err() != nil:
 		return approval.Verdict{
-			Text:     "The user stopped the turn while the auto-reviewer was still reviewing this action.",
+			Text:     turnstop.NotRun(ctx, req.Tool),
 			Decision: serverapi.ToolDecision{Status: serverapi.DecisionAborted},
 		}
 	case errors.Is(err, context.DeadlineExceeded):

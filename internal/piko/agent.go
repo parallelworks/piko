@@ -3265,6 +3265,7 @@ type toolCallOutcome struct {
 	hookNotices     []string
 	warnings        []string
 	stopsTurn       bool
+	notRun          bool
 }
 
 // executeToolCall runs one tool call and normalizes its outcome, mirroring the
@@ -3290,6 +3291,7 @@ func (a *Agent) executeToolCall(ctx context.Context, tc parallelworks.ToolCall) 
 		hookNotices:     toolResult.HookNotices,
 		warnings:        toolResult.warnings,
 		stopsTurn:       toolResult.stopsTurn,
+		notRun:          toolResult.notRun,
 	}
 }
 
@@ -5949,7 +5951,7 @@ func (a *Agent) recordInterruptionForTurn(ctx context.Context, turnId string) {
 
 // recordInterruptionReason records a stop the user did not make, such as a task's expired deadline.
 func (a *Agent) recordInterruptionReason(reason, turnId string) {
-	a.recordStop(func(string) string { return turnstop.Interrupted(reason) }, reasonMarker(reason), turnId)
+	a.recordStop(turnstop.Reason(reason).Unfinished, reasonMarker(reason), turnId)
 }
 
 func reasonMarker(reason string) string { return "[Request interrupted " + reason + ".]" }

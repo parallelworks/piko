@@ -578,9 +578,14 @@ func (a *Agent) runSubagent(ctx context.Context, req SubagentRequest) (string, b
 	// tool the subagent then runs: start the child with a clean permission slate.
 	ctx = hooks.WithoutPreApproved(ctx)
 	if !req.Resume && req.Type != "" && req.Type != "fork" {
-		if err := a.approveAgentType(ctx, req.Type); err != nil {
+		// The catalog reports a question the turn's end took down as ctx's error.
+		if err := a.approveAgentType(ctx, req.Type); err != nil && !errors.Is(err, ctx.Err()) {
 			return "", false, err
 		}
+	}
+	// The turn can end while a skill's shell placeholder runs or somebody is asked about the agent type. A background run would work on after it.
+	if ctx.Err() != nil {
+		return "", false, errTurnEnded
 	}
 	root := a.subagentRoot()
 	req.rootSessionId = root.sessionId
