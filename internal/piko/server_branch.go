@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -120,7 +121,7 @@ func saveBranchImages(id string, images []ImageAttachment) ([]serverapi.BranchIm
 }
 
 // An item can be one part of a provider message, a display-only line or the marker between two conversations.
-func branchTranscript(req *serverapi.BranchRequest, log compactionLog, entries []SessionMessage, acts []SessionSkillActivation) (forkTranscript, error) {
+func branchTranscript(req *serverapi.BranchRequest, log compactionLog, entries []SessionMessage, acts []skilldef.Activation) (forkTranscript, error) {
 	if req != nil && (req.HistoryIndex < 0 || req.HistoryIndex >= req.ExpectedTotal || (req.Kind != "user" && req.Kind != "assistant")) {
 		return forkTranscript{}, problems.ArgumentsInvalid.New("invalid branch boundary")
 	}
@@ -210,7 +211,7 @@ func branchTranscript(req *serverapi.BranchRequest, log compactionLog, entries [
 	for i := range out.segments {
 		segment := &out.segments[i]
 		segment.messages, segment.timestamps = repairToolCallPairingAt(segment.messages, segment.timestamps)
-		acts := slices.DeleteFunc(segment.activations, func(act SessionSkillActivation) bool {
+		acts := slices.DeleteFunc(segment.activations, func(act skilldef.Activation) bool {
 			return act.Marker == "" || !slices.ContainsFunc(segment.messages, func(m parallelworks.ChatMessage) bool { return messageHasSkillActivation(m, act) })
 		})
 		segment.activations = latestActivationsPerName(acts)

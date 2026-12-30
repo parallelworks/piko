@@ -13,6 +13,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/inference"
+	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/textutil"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
@@ -115,7 +116,7 @@ type CompactOptions struct {
 	Complete      func(context.Context, []parallelworks.ChatMessage) inference.Result
 	Allocation    string
 	UseResponses  bool
-	ActiveSkills  []SessionSkillActivation
+	ActiveSkills  []skilldef.Activation
 	Focus         string
 	ContextWindow int64
 	ImageNote     func(url string) string
@@ -414,7 +415,7 @@ func countImageParts(content any) int64 {
 	return count
 }
 
-func skillSafeSummaryMessages(messages []parallelworks.ChatMessage, records []SessionSkillActivation) []parallelworks.ChatMessage {
+func skillSafeSummaryMessages(messages []parallelworks.ChatMessage, records []skilldef.Activation) []parallelworks.ChatMessage {
 	safe := slices.Clone(messages)
 	for i := range safe {
 		message := &safe[i]
@@ -443,8 +444,8 @@ func skillSafeSummaryMessages(messages []parallelworks.ChatMessage, records []Se
 	return safe
 }
 
-func skillRecordsInContext(records []SessionSkillActivation, context string) []SessionSkillActivation {
-	kept := make([]SessionSkillActivation, 0, len(records))
+func skillRecordsInContext(records []skilldef.Activation, context string) []skilldef.Activation {
+	kept := make([]skilldef.Activation, 0, len(records))
 	for _, rec := range records {
 		if rec.Marker != "" && rec.Prompt != "" && strings.Contains(context, skillActivationEnvelope(rec)) {
 			kept = append(kept, rec)
@@ -455,8 +456,8 @@ func skillRecordsInContext(records []SessionSkillActivation, context string) []S
 
 // skillsMissingFromMessages returns the activations whose authenticated
 // envelope is not already present in messages, so it must be re-included.
-func skillsMissingFromMessages(records []SessionSkillActivation, messages []parallelworks.ChatMessage) []SessionSkillActivation {
-	missing := make([]SessionSkillActivation, 0, len(records))
+func skillsMissingFromMessages(records []skilldef.Activation, messages []parallelworks.ChatMessage) []skilldef.Activation {
+	missing := make([]skilldef.Activation, 0, len(records))
 	for _, rec := range records {
 		found := false
 		for _, message := range messages {
@@ -479,7 +480,7 @@ const maxActiveSkillsCompactionLen = 64 * 1024
 // activation order; when the budget is exceeded the most recently activated
 // skills are kept and older ones dropped individually, so one large prompt
 // can't evict everything after it.
-func activeSkillsCompactionContext(records []SessionSkillActivation, maxBytes int) (string, []string) {
+func activeSkillsCompactionContext(records []skilldef.Activation, maxBytes int) (string, []string) {
 	if len(records) == 0 {
 		return "", nil
 	}

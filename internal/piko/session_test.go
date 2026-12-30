@@ -164,7 +164,7 @@ func TestSessionSkillActivationRoundTrip(t *testing.T) {
 	prompt := `<skill_content name="deploy" source="user">instructions</skill_content>`
 	skill := skilldef.Skill{Name: "deploy", Dir: "/skills/deploy", ContentHash: "hash", Source: skilldef.SourceUser}
 	runtime := NewSkillRuntime("/repo", id, nil)
-	runtime.activate(SessionSkillActivation{
+	runtime.activate(skilldef.Activation{
 		Name: skill.Name, Prompt: prompt, Marker: "activation-1", Dir: skill.Dir,
 		ContentHash: skill.ContentHash, Source: skill.Source,
 	}, false, true)
@@ -196,6 +196,26 @@ func TestSessionSkillActivationRoundTrip(t *testing.T) {
 	}
 }
 
+// A session file an earlier build wrote restores its active skills, so the record's JSON names can't change.
+func TestSavedSkillActivationKeepsItsJSONNames(t *testing.T) {
+	setTestHome(t)
+	id := NewSessionId()
+	require.NoError(t, SaveSession(&Session{Id: id, Model: "test", UpdatedAt: time.Now()}))
+	path, err := sessionFilePath(id)
+	require.NoError(t, err)
+	saved, err := os.ReadFile(path)
+	require.NoError(t, err)
+	line := `{"type":"skill_activation","skillActivation":{"name":"deploy","prompt":"instructions","marker":"activation-1","invocation":"/deploy now","dir":"/skills/deploy","contentHash":"hash","source":"user"},"timestamp":"2026-01-02T03:04:05Z"}`
+	require.NoError(t, os.WriteFile(path, append(saved, line+"\n"...), 0o600))
+
+	_, _, activations, err := LoadSession(id)
+	require.NoError(t, err)
+	assert.Equal(t, []skilldef.Activation{{
+		Name: "deploy", Prompt: "instructions", Marker: "activation-1", Invocation: "/deploy now",
+		Dir: "/skills/deploy", ContentHash: "hash", Source: skilldef.SourceUser,
+	}}, activations)
+}
+
 // The on-disk activation log is bounded on load: repeated re-activations
 // collapse to the latest record per skill, records past the in-memory cap are
 // dropped (newest win), and compaction discards the pre-marker log.
@@ -207,7 +227,7 @@ func TestSessionSlashSkillActivationRoundTrip(t *testing.T) {
 		t.Fatalf("SaveSession: %v", err)
 	}
 	skill := skilldef.Skill{Name: "deploy", Dir: "/skills/deploy", ContentHash: "hash", Source: skilldef.SourceUser}
-	record := SessionSkillActivation{
+	record := skilldef.Activation{
 		Name: "deploy", Prompt: "deploy instructions", Marker: "activation-1", Invocation: "/deploy prod",
 		Dir: skill.Dir, ContentHash: skill.ContentHash, Source: skill.Source,
 	}
@@ -275,7 +295,7 @@ func TestSessionCompactedSkillActivationMetadataRoundTrip(t *testing.T) {
 	if err := SaveSession(&Session{Id: id, Model: "test", UpdatedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	record := SessionSkillActivation{
+	record := skilldef.Activation{
 		Name: "deploy", Prompt: "skill instructions", Marker: "activation-1",
 		Dir: "/skills/deploy", ContentHash: "hash", Source: skilldef.SourceUser,
 	}
@@ -283,7 +303,7 @@ func TestSessionCompactedSkillActivationMetadataRoundTrip(t *testing.T) {
 		Role:    "user",
 		Content: compactSummaryMarker + "\n" + skillActivationEnvelope(record),
 	}
-	markSkillActivationRecords(&message, []SessionSkillActivation{record})
+	markSkillActivationRecords(&message, []skilldef.Activation{record})
 	if err := appendMessageEntry(id, message, true, skillActivationMessageMarker(message), skillActivationMessageName(message), skillInvocationMessageText(message), ""); err != nil {
 		t.Fatal(err)
 	}
@@ -312,12 +332,12 @@ func TestSessionSkillActivationsBoundedOnLoad(t *testing.T) {
 		t.Fatalf("AppendMessageAs: %v", err)
 	}
 	for i := range maxActiveSkillPrompts + 10 {
-		appendSkillActivation(id, SessionSkillActivation{Name: fmt.Sprintf("skill-%03d", i), Prompt: "old prompt"})
+		appendSkillActivation(id, skilldef.Activation{Name: fmt.Sprintf("skill-%03d", i), Prompt: "old prompt"})
 	}
 	for range 5 {
-		appendSkillActivation(id, SessionSkillActivation{Name: "deploy", Prompt: "stale prompt"})
+		appendSkillActivation(id, skilldef.Activation{Name: "deploy", Prompt: "stale prompt"})
 	}
-	appendSkillActivation(id, SessionSkillActivation{Name: "deploy", Prompt: "latest prompt"})
+	appendSkillActivation(id, skilldef.Activation{Name: "deploy", Prompt: "latest prompt"})
 
 	_, _, activations, err := LoadSession(id)
 	if err != nil {

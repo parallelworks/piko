@@ -940,8 +940,8 @@ func TestActiveSkillsCompactionContextPreservesSkillInstructions(t *testing.T) {
 	prompt := `<skill_content name="deploy" source="user">
 Follow the deployment runbook exactly.
 </skill_content>`
-	record := SessionSkillActivation{Name: "deploy", Prompt: prompt, Marker: "activation-1"}
-	context, omitted := activeSkillsCompactionContext([]SessionSkillActivation{record}, maxActiveSkillsCompactionLen)
+	record := skilldef.Activation{Name: "deploy", Prompt: prompt, Marker: "activation-1"}
+	context, omitted := activeSkillsCompactionContext([]skilldef.Activation{record}, maxActiveSkillsCompactionLen)
 	if !strings.Contains(context, `<active_skills preserved="true">`) || !strings.Contains(context, prompt) {
 		t.Errorf("active skill was not preserved verbatim: %q", context)
 	}
@@ -958,11 +958,11 @@ func TestCompactMessagesScalesSkillContextToTheWindow(t *testing.T) {
 	defer srv.Close()
 
 	prompt := `<skill_content name="deploy" source="user">` + strings.Repeat("d", 20_000) + `</skill_content>`
-	record := SessionSkillActivation{Name: "deploy", Prompt: prompt, Marker: "activation-1"}
+	record := skilldef.Activation{Name: "deploy", Prompt: prompt, Marker: "activation-1"}
 	messages := compactTestMessages(strings.Repeat("k", 500), 10)
 
 	_, _, omittedWide, _, err := CompactMessages(t.Context(), parallelworks.NewClient(srv.URL), "m", messages,
-		CompactOptions{ActiveSkills: []SessionSkillActivation{record}, ContextWindow: 200_000})
+		CompactOptions{ActiveSkills: []skilldef.Activation{record}, ContextWindow: 200_000})
 	if err != nil {
 		t.Fatalf("CompactMessages: %v", err)
 	}
@@ -971,7 +971,7 @@ func TestCompactMessagesScalesSkillContextToTheWindow(t *testing.T) {
 	}
 
 	_, _, omittedNarrow, _, err := CompactMessages(t.Context(), parallelworks.NewClient(srv.URL), "m", messages,
-		CompactOptions{ActiveSkills: []SessionSkillActivation{record}, ContextWindow: 8_000})
+		CompactOptions{ActiveSkills: []skilldef.Activation{record}, ContextWindow: 8_000})
 	if err != nil {
 		t.Fatalf("CompactMessages: %v", err)
 	}
@@ -994,11 +994,11 @@ func TestCompactMessagesKeepsSkillContextAcrossRetries(t *testing.T) {
 	defer srv.Close()
 
 	prompt := `<skill_content name="deploy" source="user">` + strings.Repeat("d", 50_000) + `</skill_content>`
-	record := SessionSkillActivation{Name: "deploy", Prompt: prompt, Marker: "activation-1"}
+	record := skilldef.Activation{Name: "deploy", Prompt: prompt, Marker: "activation-1"}
 	messages := compactTestMessages(strings.Repeat("k", 500), 40)
 
 	_, _, omitted, _, err := CompactMessages(t.Context(), parallelworks.NewClient(srv.URL), "m", messages,
-		CompactOptions{ActiveSkills: []SessionSkillActivation{record}, ContextWindow: 200_000})
+		CompactOptions{ActiveSkills: []skilldef.Activation{record}, ContextWindow: 200_000})
 	if err != nil {
 		t.Fatalf("CompactMessages: %v", err)
 	}
@@ -1011,7 +1011,7 @@ func TestCompactMessagesKeepsSkillContextAcrossRetries(t *testing.T) {
 }
 
 func TestSkillSafeSummaryMessagesOmitInstructionBodies(t *testing.T) {
-	record := SessionSkillActivation{
+	record := skilldef.Activation{
 		Name: "deploy", Prompt: "secret deployment instructions", Marker: "activation-1",
 		Invocation: "/deploy prod",
 	}
@@ -1024,7 +1024,7 @@ func TestSkillSafeSummaryMessagesOmitInstructionBodies(t *testing.T) {
 		{Role: "user", Content: compactSummaryMarker + "\n" + skillActivationEnvelope(record)},
 	}
 
-	safe := skillSafeSummaryMessages(messages, []SessionSkillActivation{record})
+	safe := skillSafeSummaryMessages(messages, []skilldef.Activation{record})
 	for i, message := range safe {
 		if strings.Contains(chatcontent.Text(message.Content), record.Prompt) {
 			t.Fatalf("summary message %d retained the skill body: %#v", i, message)
@@ -1039,15 +1039,15 @@ func TestSkillSafeSummaryMessagesOmitInstructionBodies(t *testing.T) {
 }
 
 func TestSkillSafeSummaryMessagesUseCompactedActivationProvenance(t *testing.T) {
-	old := SessionSkillActivation{Name: "deploy", Prompt: "old secret instructions", Marker: "activation-old"}
-	current := SessionSkillActivation{Name: "deploy", Prompt: "current instructions", Marker: "activation-current"}
+	old := skilldef.Activation{Name: "deploy", Prompt: "old secret instructions", Marker: "activation-old"}
+	current := skilldef.Activation{Name: "deploy", Prompt: "current instructions", Marker: "activation-current"}
 	message := parallelworks.ChatMessage{
 		Role:    "user",
 		Content: compactSummaryMarker + "\n" + skillActivationEnvelope(old),
 	}
-	markSkillActivationRecords(&message, []SessionSkillActivation{old})
+	markSkillActivationRecords(&message, []skilldef.Activation{old})
 
-	safe := skillSafeSummaryMessages([]parallelworks.ChatMessage{message}, []SessionSkillActivation{current})
+	safe := skillSafeSummaryMessages([]parallelworks.ChatMessage{message}, []skilldef.Activation{current})
 	if got := chatcontent.Text(safe[0].Content); strings.Contains(got, old.Prompt) {
 		t.Fatalf("summary input retained an older compacted activation body: %q", got)
 	}
@@ -1058,13 +1058,13 @@ func TestSkillRuntimeRestoresActiveSkillsFromRecords(t *testing.T) {
 Follow the deployment runbook exactly.
 </skill_content>`
 	skill := skilldef.Skill{Name: "deploy", Dir: "/skills/deploy", ContentHash: "hash", Source: skilldef.SourceUser}
-	record := SessionSkillActivation{
+	record := skilldef.Activation{
 		Name: "deploy", Prompt: prompt, Marker: "activation-1", Dir: skill.Dir,
 		ContentHash: skill.ContentHash, Source: skill.Source,
 	}
 	inContext := []parallelworks.ChatMessage{{Role: "tool", Content: skillActivationEnvelope(record)}}
 	runtime := NewSkillRuntime("/repo", "session", nil)
-	runtime.RestoreActive([]SessionSkillActivation{record}, map[string]skilldef.Skill{"deploy": skill}, inContext)
+	runtime.RestoreActive([]skilldef.Activation{record}, map[string]skilldef.Skill{"deploy": skill}, inContext)
 	if got := runtime.ActivePrompts(); len(got) != 1 || got[0] != prompt {
 		t.Errorf("restored prompts = %#v", got)
 	}
@@ -1083,12 +1083,12 @@ func TestSkillRuntimeRestoreDoesNotGrantReplacementSkillResources(t *testing.T) 
 		Name: "deploy", Dir: replacementDir, ContentHash: "replacement-hash", Source: skilldef.SourceUser,
 	}
 	runtime := NewSkillRuntime("/repo", "session", nil)
-	record := SessionSkillActivation{
+	record := skilldef.Activation{
 		Name: "deploy", Prompt: prompt, Marker: "activation-1", Dir: "/old/project/skills/deploy",
 		ContentHash: "original-hash", Source: skilldef.SourceProject,
 	}
 	runtime.RestoreActive(
-		[]SessionSkillActivation{record},
+		[]skilldef.Activation{record},
 		map[string]skilldef.Skill{"deploy": replacement},
 		[]parallelworks.ChatMessage{{Role: "tool", Content: skillActivationEnvelope(record)}},
 	)
@@ -1105,7 +1105,7 @@ func TestSkillRuntimeRestoreDropsLegacyRecordsWithoutMarker(t *testing.T) {
 	skillDir := t.TempDir()
 	runtime := NewSkillRuntime("/repo", "session", nil)
 	runtime.RestoreActive(
-		[]SessionSkillActivation{{Name: "deploy", Prompt: prompt}},
+		[]skilldef.Activation{{Name: "deploy", Prompt: prompt}},
 		map[string]skilldef.Skill{"deploy": {Name: "deploy", Dir: skillDir, ContentHash: "hash", Source: skilldef.SourceUser}},
 		[]parallelworks.ChatMessage{{Role: "tool", Content: prompt}},
 	)
@@ -1115,17 +1115,17 @@ func TestSkillRuntimeRestoreDropsLegacyRecordsWithoutMarker(t *testing.T) {
 }
 
 func TestSkillRuntimeRestoreRequiresMatchingEnvelope(t *testing.T) {
-	record := SessionSkillActivation{Name: "deploy", Prompt: "common prompt fragment", Marker: "activation-1"}
+	record := skilldef.Activation{Name: "deploy", Prompt: "common prompt fragment", Marker: "activation-1"}
 	wrongMarker := parallelworks.ChatMessage{Role: "user", Content: skillActivationEnvelope(record)}
 	markSkillActivationMessage(&wrongMarker, "other")
 	for _, message := range []parallelworks.ChatMessage{
 		{Role: "tool", Content: "unrelated output containing " + skillActivationEnvelope(record)},
 		{Role: "user", Content: skillActivationEnvelope(record)},
 		wrongMarker,
-		{Role: "tool", Content: skillActivationEnvelope(SessionSkillActivation{Name: record.Name, Prompt: record.Prompt, Marker: "other"})},
+		{Role: "tool", Content: skillActivationEnvelope(skilldef.Activation{Name: record.Name, Prompt: record.Prompt, Marker: "other"})},
 	} {
 		runtime := NewSkillRuntime("/repo", "session", nil)
-		runtime.RestoreActive([]SessionSkillActivation{record}, nil, []parallelworks.ChatMessage{message})
+		runtime.RestoreActive([]skilldef.Activation{record}, nil, []parallelworks.ChatMessage{message})
 		if runtime.IsActive("deploy") {
 			t.Errorf("untrusted envelope location restored an activation: %#v", message)
 		}
@@ -1134,14 +1134,14 @@ func TestSkillRuntimeRestoreRequiresMatchingEnvelope(t *testing.T) {
 
 func TestSkillRuntimeRestoresSlashActivationMessage(t *testing.T) {
 	skill := skilldef.Skill{Name: "deploy", Dir: "/skills/deploy", ContentHash: "hash", Source: skilldef.SourceUser}
-	record := SessionSkillActivation{
+	record := skilldef.Activation{
 		Name: skill.Name, Prompt: "deploy instructions", Marker: "activation-1",
 		Dir: skill.Dir, ContentHash: skill.ContentHash, Source: skill.Source,
 	}
 	message := parallelworks.ChatMessage{Role: "user", Content: skillActivationEnvelope(record)}
 	markSkillActivationMessage(&message, record.Marker)
 	runtime := NewSkillRuntime("/repo", "session", nil)
-	runtime.RestoreActive([]SessionSkillActivation{record}, map[string]skilldef.Skill{skill.Name: skill}, []parallelworks.ChatMessage{message})
+	runtime.RestoreActive([]skilldef.Activation{record}, map[string]skilldef.Skill{skill.Name: skill}, []parallelworks.ChatMessage{message})
 	if !runtime.IsActive("deploy") {
 		t.Error("an authenticated slash activation message should restore the activation")
 	}
@@ -1149,16 +1149,16 @@ func TestSkillRuntimeRestoresSlashActivationMessage(t *testing.T) {
 
 func TestSkillRuntimeRestoresFromCompactionSummary(t *testing.T) {
 	skill := skilldef.Skill{Name: "deploy", Dir: "/skills/deploy", ContentHash: "hash", Source: skilldef.SourceUser}
-	record := SessionSkillActivation{
+	record := skilldef.Activation{
 		Name: skill.Name, Prompt: "deploy instructions", Marker: "activation-1",
 		Dir: skill.Dir, ContentHash: skill.ContentHash, Source: skill.Source,
 	}
-	context, _ := activeSkillsCompactionContext([]SessionSkillActivation{record}, maxActiveSkillsCompactionLen)
+	context, _ := activeSkillsCompactionContext([]skilldef.Activation{record}, maxActiveSkillsCompactionLen)
 	message := parallelworks.ChatMessage{
 		Role: "user", Content: compactSummaryMarker + "\n\nsummary" + context + "\n\n[End of summary. The conversation continues below with the most recent messages.]",
 	}
 	runtime := NewSkillRuntime("/repo", "session", nil)
-	runtime.RestoreActive([]SessionSkillActivation{record}, map[string]skilldef.Skill{skill.Name: skill}, []parallelworks.ChatMessage{message})
+	runtime.RestoreActive([]skilldef.Activation{record}, map[string]skilldef.Skill{skill.Name: skill}, []parallelworks.ChatMessage{message})
 	if !runtime.IsActive("deploy") {
 		t.Error("a marker preserved by compaction should restore the activation")
 	}
@@ -1170,7 +1170,7 @@ func TestSkillRuntimeRestoresFromCompactionSummary(t *testing.T) {
 func TestSkillRuntimeRestoreDropsActivationsMissingFromContext(t *testing.T) {
 	prompt := `<skill_content name="deploy" source="user">instructions</skill_content>`
 	runtime := NewSkillRuntime("/repo", "session", nil)
-	runtime.RestoreActive([]SessionSkillActivation{{Name: "deploy", Prompt: prompt, Marker: "activation-1"}}, map[string]skilldef.Skill{
+	runtime.RestoreActive([]skilldef.Activation{{Name: "deploy", Prompt: prompt, Marker: "activation-1"}}, map[string]skilldef.Skill{
 		"deploy": {Name: "deploy", Dir: "/skills/deploy"},
 	}, []parallelworks.ChatMessage{{Role: "user", Content: "unrelated"}})
 	if runtime.IsActive("deploy") {
@@ -1185,16 +1185,16 @@ func TestSkillRuntimeRestoreKeepsLiveActivationDespiteStaleSameNameRecord(t *tes
 	live := `<skill_content name="deploy" source="user">args B</skill_content>`
 	runtime := NewSkillRuntime("/repo", "session", nil)
 	skill := skilldef.Skill{Name: "deploy", Dir: "/skills/deploy", ContentHash: "hash", Source: skilldef.SourceUser}
-	staleRecord := SessionSkillActivation{
+	staleRecord := skilldef.Activation{
 		Name: skill.Name, Prompt: stale, Marker: "activation-stale",
 		Dir: skill.Dir, ContentHash: skill.ContentHash, Source: skill.Source,
 	}
-	liveRecord := SessionSkillActivation{
+	liveRecord := skilldef.Activation{
 		Name: skill.Name, Prompt: live, Marker: "activation-live",
 		Dir: skill.Dir, ContentHash: skill.ContentHash, Source: skill.Source,
 	}
 	runtime.RestoreActive(
-		[]SessionSkillActivation{staleRecord, liveRecord},
+		[]skilldef.Activation{staleRecord, liveRecord},
 		map[string]skilldef.Skill{skill.Name: skill},
 		[]parallelworks.ChatMessage{{Role: "tool", Content: skillActivationEnvelope(liveRecord)}},
 	)
@@ -1205,7 +1205,7 @@ func TestSkillRuntimeRestoreKeepsLiveActivationDespiteStaleSameNameRecord(t *tes
 
 func TestSanitizeInactiveSkillMessagesRemovesDirectToolAndCompactedPrompts(t *testing.T) {
 	skill := skilldef.Skill{Name: "deploy", Dir: "/skills/deploy", ContentHash: "hash", Source: skilldef.SourceUser, Disabled: true}
-	record := SessionSkillActivation{
+	record := skilldef.Activation{
 		Name: skill.Name, Prompt: "secret instructions", Marker: "activation-1", Invocation: "/deploy prod",
 		Dir: skill.Dir, ContentHash: skill.ContentHash, Source: skill.Source,
 	}
@@ -1216,7 +1216,7 @@ func TestSanitizeInactiveSkillMessagesRemovesDirectToolAndCompactedPrompts(t *te
 	staleTool := parallelworks.ChatMessage{Role: "tool", Content: "older instructions"}
 	markSkillActivationMessage(&staleTool, "activation-stale")
 	markSkillActivationName(&staleTool, record.Name)
-	context, _ := activeSkillsCompactionContext([]SessionSkillActivation{record}, maxActiveSkillsCompactionLen)
+	context, _ := activeSkillsCompactionContext([]skilldef.Activation{record}, maxActiveSkillsCompactionLen)
 	messages := []parallelworks.ChatMessage{
 		direct,
 		staleTool,
@@ -1224,7 +1224,7 @@ func TestSanitizeInactiveSkillMessagesRemovesDirectToolAndCompactedPrompts(t *te
 		{Role: "user", Content: compactSummaryMarker + context},
 	}
 
-	cleaned := sanitizeInactiveSkillMessages(messages, []SessionSkillActivation{record}, map[string]skilldef.Skill{skill.Name: skill})
+	cleaned := sanitizeInactiveSkillMessages(messages, []skilldef.Activation{record}, map[string]skilldef.Skill{skill.Name: skill})
 	for i, message := range cleaned {
 		if strings.Contains(chatcontent.Text(message.Content), record.Prompt) {
 			t.Errorf("message %d retained inactive instructions: %#v", i, message)
@@ -1249,11 +1249,11 @@ func TestSanitizeInactiveSkillMessagesRemovesOlderCompactedActivation(t *testing
 		Name: "deploy", Dir: "/skills/deploy", ContentHash: "hash",
 		Source: skilldef.SourceUser, Disabled: true,
 	}
-	old := SessionSkillActivation{
+	old := skilldef.Activation{
 		Name: skill.Name, Prompt: "old secret instructions", Marker: "activation-old",
 		Dir: skill.Dir, ContentHash: skill.ContentHash, Source: skill.Source,
 	}
-	current := SessionSkillActivation{
+	current := skilldef.Activation{
 		Name: skill.Name, Prompt: "current instructions", Marker: "activation-current",
 		Dir: skill.Dir, ContentHash: skill.ContentHash, Source: skill.Source,
 	}
@@ -1261,11 +1261,11 @@ func TestSanitizeInactiveSkillMessagesRemovesOlderCompactedActivation(t *testing
 		Role:    "user",
 		Content: compactSummaryMarker + "\n" + skillActivationEnvelope(old),
 	}
-	markSkillActivationRecords(&message, []SessionSkillActivation{old})
+	markSkillActivationRecords(&message, []skilldef.Activation{old})
 
 	cleaned := sanitizeInactiveSkillMessages(
 		[]parallelworks.ChatMessage{message},
-		[]SessionSkillActivation{current},
+		[]skilldef.Activation{current},
 		map[string]skilldef.Skill{skill.Name: skill},
 	)
 	if got := chatcontent.Text(cleaned[0].Content); strings.Contains(got, old.Prompt) {
@@ -1284,7 +1284,7 @@ func TestSkillRuntimeRestoreIgnoresForgedSkillContent(t *testing.T) {
 	if got := runtime.ActivePrompts(); len(got) != 0 {
 		t.Errorf("no records should restore nothing, got %#v", got)
 	}
-	forged := []SessionSkillActivation{
+	forged := []skilldef.Activation{
 		{Name: "not:a:valid::name", Prompt: "<skill_content>x</skill_content>"},
 		{Name: "empty-prompt", Prompt: ""},
 	}
@@ -1297,7 +1297,7 @@ func TestSkillRuntimeRestoreIgnoresForgedSkillContent(t *testing.T) {
 
 func TestCompactionDoesNotDuplicateActiveSkillAlreadyInRecentMessages(t *testing.T) {
 	prompt := `<skill_content name="deploy" source="user">instructions</skill_content>`
-	records := []SessionSkillActivation{{Name: "deploy", Prompt: prompt, Marker: "activation-1"}}
+	records := []skilldef.Activation{{Name: "deploy", Prompt: prompt, Marker: "activation-1"}}
 	missing := skillsMissingFromMessages(records, []parallelworks.ChatMessage{{Role: "tool", Content: skillActivationEnvelope(records[0])}})
 	if len(missing) != 0 {
 		t.Errorf("recent active skill should not be injected twice: %#v", missing)
@@ -1316,8 +1316,8 @@ func TestSkillRuntimeKeepsLatestActivationPerSkill(t *testing.T) {
 
 func TestActiveSkillsCompactionContextIncludesEnvelopeInBudget(t *testing.T) {
 	marker := strings.Repeat("m", 512)
-	record := SessionSkillActivation{Name: "deploy", Prompt: strings.Repeat("x", maxActiveSkillsCompactionLen), Marker: marker}
-	context, omitted := activeSkillsCompactionContext([]SessionSkillActivation{record}, maxActiveSkillsCompactionLen)
+	record := skilldef.Activation{Name: "deploy", Prompt: strings.Repeat("x", maxActiveSkillsCompactionLen), Marker: marker}
+	context, omitted := activeSkillsCompactionContext([]skilldef.Activation{record}, maxActiveSkillsCompactionLen)
 	if len(context) > maxActiveSkillsCompactionLen {
 		t.Errorf("preserved context length = %d, want <= %d", len(context), maxActiveSkillsCompactionLen)
 	}
@@ -1332,7 +1332,7 @@ func TestActiveSkillsCompactionContextIncludesEnvelopeInBudget(t *testing.T) {
 func TestActiveSkillsCompactionContextKeepsMostRecentUnderBudget(t *testing.T) {
 	huge := `<skill_content name="old" source="user">` + strings.Repeat("x", maxActiveSkillsCompactionLen) + `</skill_content>`
 	recent := `<skill_content name="recent" source="user">small</skill_content>`
-	context, omitted := activeSkillsCompactionContext([]SessionSkillActivation{
+	context, omitted := activeSkillsCompactionContext([]skilldef.Activation{
 		{Name: "old", Prompt: huge, Marker: "activation-old"},
 		{Name: "recent", Prompt: recent, Marker: "activation-recent"},
 	}, maxActiveSkillsCompactionLen)

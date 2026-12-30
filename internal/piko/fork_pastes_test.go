@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -181,7 +182,7 @@ func TestForkedSkillWithAPasteStaysActive(t *testing.T) {
 	parent := &Agent{sessionId: NewSessionId(), approvedReadDirs: newApprovedDirectories(nil)}
 	require.NoError(t, SaveSession(&Session{Id: parent.sessionId, Model: "m", Workspace: "/w", CreatedAt: time.Now(), UpdatedAt: time.Now()}))
 	msg, _ := pointerMessage(t, parent, "review ", numberedPaste(400))
-	rec := SessionSkillActivation{Name: "review", Prompt: promptText(msg), Marker: "m1"}
+	rec := skilldef.Activation{Name: "review", Prompt: promptText(msg), Marker: "m1"}
 	msg.Content = skillActivationEnvelope(rec)
 	markSkillActivationMessage(&msg, rec.Marker)
 	require.NoError(t, AppendMessageAs(parent.sessionId, msg, ""))

@@ -71,7 +71,7 @@ func forkSkillRequest(ctx context.Context, engine *permissions.Engine, workspace
 		Type:        agentType,
 		Background:  !s.ForegroundFork,
 		FromUser:    fromUser,
-		skillActivation: &SessionSkillActivation{
+		skillActivation: &skilldef.Activation{
 			Name: s.Name, Prompt: prompt, Dir: s.ResourceRoot(), ContentHash: s.ContentHash, Source: s.Source,
 		},
 	}

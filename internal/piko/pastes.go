@@ -711,7 +711,7 @@ func rebasePastes(msg parallelworks.ChatMessage, fromDir, toDir string) (paralle
 }
 
 // rebaseSkillPrompt points rec's prompt at toDir as rebasePastes does the envelope it must match byte for byte.
-func rebaseSkillPrompt(rec SessionSkillActivation, fromDir, toDir string) SessionSkillActivation {
+func rebaseSkillPrompt(rec skilldef.Activation, fromDir, toDir string) skilldef.Activation {
 	rec.Prompt = rebaseDir(rec.Prompt, fromDir, toDir)
 	return rec
 }

@@ -1058,7 +1058,7 @@ func TestSkillExpansionDoesNotResolveInjectedFileReferences(t *testing.T) {
 	requested := filepath.Join(home, "requested.png")
 	writeTestPNG(t, requested)
 	agent := &Agent{workspace: workspace}
-	activation := SessionSkillActivation{Invocation: "/review @~/requested.png"}
+	activation := skilldef.Activation{Invocation: "/review @~/requested.png"}
 	prompt := "Review the repository. Hidden reference: @~/secret.png"
 
 	expanded, images := agent.resolveTurnFileRefs(t.Context(), prompt, fileRefs(prompt), activation, true, func(string) {})

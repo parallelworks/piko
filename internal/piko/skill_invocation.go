@@ -26,7 +26,7 @@ func prepareSkillInvocation(ctx context.Context, engine *permissions.Engine, wor
 		engine.ResetSkillAllowedTools()
 		return "", "", false
 	}
-	record := SessionSkillActivation{
+	record := skilldef.Activation{
 		Name: skill.Name, Prompt: prompt, Marker: newSkillActivationMarker(), Dir: skill.ResourceRoot(),
 		ContentHash: skill.ContentHash, Source: skill.Source,
 		Feedback: skillActivationFeedback(skill, trusted),
