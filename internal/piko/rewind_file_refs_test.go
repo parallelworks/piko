@@ -349,6 +349,23 @@ func TestRewindPreparesTheDenyRulesOnce(t *testing.T) {
 	require.Less(t, allocated(rules...), 6*allocated(), "it prepared the deny rules for each name")
 }
 
+// A name that is no file isn't passed over sooner than a denied file, or the time a rewind takes would tell a remote client plainly which denied files exist.
+func TestRewindChecksAMissingNameAsItDoesADeniedFile(t *testing.T) {
+	setTestHome(t)
+	ws := t.TempDir()
+	testhome.WriteFile(t, filepath.Join(ws, "hidden-here.txt"), "here")
+	a := &Agent{workspace: ws, engine: denyEngine("ReadFile(hidden*)")}
+	allocated := func(name string) float64 {
+		var text strings.Builder
+		for i := range 100 {
+			fmt.Fprintf(&text, "@%s%s ", strings.Repeat("./", i), name)
+		}
+		return testing.AllocsPerRun(3, func() { require.False(t, a.attachesMore(text.String(), nil)) })
+	}
+	// The denied file takes about 0.7 times as many, and at least 1.4 times as many once each name is first checked to be a file.
+	require.Less(t, allocated("hidden-here.txt"), 1.2*allocated("hidden-gone.txt"), "it passed over the missing name")
+}
+
 func TestRewindFindsTheFilesThatSendingAttaches(t *testing.T) {
 	setTestHome(t)
 	dir := t.TempDir()
