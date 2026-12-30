@@ -189,7 +189,7 @@ func (c *composer) absorbDroppedImages(r AgentRunner, sending bool) (denied []st
 	text := c.textarea.Value()
 	replaced := false
 	held := map[string]textImage{}
-	// down is why the daemon can't be asked. The draft's other images stay as text without trying, as each request may take its whole time limit.
+	// down is why the daemon can't be asked. The draft's other images stay as text without trying, as each request may take its whole time limit. A failed upload in a session on this machine isn't one: each image gets its one try.
 	var down error
 	for _, token := range promptTokenRe.FindAllString(text, -1) {
 		var path string
@@ -229,7 +229,7 @@ func (c *composer) absorbDroppedImages(r AgentRunner, sending bool) (denied []st
 		down = err
 		if err == nil && !covered {
 			placeholder, err = c.cacheImageFile(r, path)
-			if connectionFailed(err) {
+			if r.Remote() && connectionFailed(err) {
 				down = err
 			}
 		}

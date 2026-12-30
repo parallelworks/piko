@@ -617,6 +617,31 @@ func TestLostConnectionIsTriedOnceForAllImages(t *testing.T) {
 	}
 }
 
+// An image a session on this machine doesn't get in the drop isn't tried again, and a message steered into a running turn doesn't read its path.
+func TestLocalSessionTriesEachDroppedImage(t *testing.T) {
+	dir := t.TempDir()
+	var paths []string
+	for _, name := range []string{"a.png", "b.png", "c.png"} {
+		paths = append(paths, dir+"/"+name)
+		if err := os.WriteFile(dir+"/"+name, tinyPNG(t), 0600); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+	}
+	stub := &stubAgent{saveImageErrs: []error{lostUpload("connection reset by peer")}}
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub}), 80, 24)
+	u, _ := m.update(tea.PasteMsg{Content: strings.Join(paths, " ") + " "})
+	m = typeKeys(u.(FSModel), "look")
+	if text, want := m.composer.textarea.Value(), paths[0]+" [Image #1] [Image #2] look"; text != want {
+		t.Errorf("textarea = %q, want %q", text, want)
+	}
+	if stub.saveImageTries != 3 {
+		t.Errorf("%d uploads, want one for each image", stub.saveImageTries)
+	}
+	if notices := noticesOf(m); len(notices) != 0 {
+		t.Errorf("notices = %q, want none", notices)
+	}
+}
+
 // Nothing is known yet of the images that wait, so they share a notice and each gets its own reason only once it is tried.
 func TestWaitingImagesShareANotice(t *testing.T) {
 	stub := &stubAgent{saveImageErr: lostUpload("connection refused")}
