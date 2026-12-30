@@ -721,7 +721,7 @@ func toolErrorText(ctx context.Context, name string, err error) string {
 	return fmt.Sprintf("Error executing %s: %s", name, err.Error())
 }
 
-// errTurnEnded is a call's own report that its turn ended while it was still being approved.
+// errTurnEnded is a call's own report that its turn ended before it did anything: while it was still being approved, or a subagent's task was put together.
 var errTurnEnded = errors.New("not run: the turn ended first")
 
 // notRun is the result of a call whose tool hasn't begun, once its turn has ended. Its error flag reaches live windows only.

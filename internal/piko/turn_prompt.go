@@ -3,6 +3,7 @@ package piko
 import (
 	"cmp"
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -111,12 +112,15 @@ func (a *Agent) prepareTurnPrompt(ctx context.Context, userPrompt string, pastes
 	if err := ctx.Err(); err != nil {
 		return preparedTurnPrompt{}, err
 	}
-	a.queueHookContext(hookContext...)
 	notInText := pasteNotInText
 	if userPrompt != beforeHooks {
 		notInText = pasteRewritten
 	}
-	notice, forkArgs, forked := a.runStagedFork(ctx, staged, userPrompt)
+	notice, forkArgs, forked, err := a.runStagedFork(ctx, staged, userPrompt)
+	if errors.Is(err, errTurnEnded) {
+		return preparedTurnPrompt{}, ctx.Err()
+	}
+	a.queueHookContext(hookContext...)
 	if forked {
 		userPrompt = notice
 	}

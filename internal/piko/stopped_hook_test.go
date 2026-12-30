@@ -498,3 +498,95 @@ func TestASkillsSubagentDoesNotStartOnceItsPromptIsStopped(t *testing.T) {
 		})
 	}
 }
+
+// Something can hold up a subagent's start after the last look at the turn: a skill's shell placeholder, or the question about an agent type. None starts once the turn has ended meanwhile.
+func TestNoSubagentStartsOnceTheTurnEndedBeforeIt(t *testing.T) {
+	skill := func(held heldHook) skilldef.Skill {
+		return skilldef.Skill{Name: "look", Description: "look around", UserInvocable: true, Body: "Look around. !`" + held.command() + "`", Fork: true, Source: skilldef.SourceUser}
+	}
+	execute := func(ctx context.Context, a *Agent, tool, args string) string {
+		result, _ := a.currentTools().Execute(ctx, parallelworks.ToolCall{ID: new("call"), Function: parallelworks.FunctionCall{Name: tool, Arguments: args}})
+		return result.Text
+	}
+	for name, tc := range map[string]struct {
+		mode permissions.Mode
+		// start has the agent come to start a subagent, which held holds up, and returns what the conversation gets for it.
+		start func(ctx context.Context, t *testing.T, a *Agent, held heldHook) string
+		want  func(ctx context.Context) string
+	}{
+		"a typed skill's placeholder": {permissions.ModeBypass, func(ctx context.Context, _ *testing.T, a *Agent, held heldHook) string {
+			for range a.RunTurnStreaming(ctx, a.stageForkedSkill(skill(held), "", true)) {
+			}
+			var texts []string
+			for _, m := range nonSystemMessages(a.snapshotMessages()) {
+				texts = append(texts, chatcontent.Text(m.Content))
+			}
+			return strings.Join(texts, "\n")
+		}, func(context.Context) string { return "" }},
+		"a placeholder of the Skill tool's skill": {permissions.ModeBypass, func(ctx context.Context, _ *testing.T, a *Agent, held heldHook) string {
+			a.replaceSkillState(map[string]skilldef.Skill{"look": skill(held)}, nil, nil, a.workspace)
+			a.rebuildTools()
+			return execute(ctx, a, "Skill", `{"name":"look"}`)
+		}, func(ctx context.Context) string { return turnstop.NotRun(ctx, "Skill") }},
+		"the question about an agent type": {permissions.ModeAcceptEdits, func(ctx context.Context, t *testing.T, a *Agent, held heldHook) string {
+			// The hooks this test saves in the workspace would leave its definitions unread unless they are named.
+			a.agents = newAgentCatalog(a.workspace, a.workspace, nil)
+			a.rebuildTools()
+			writeAgentDef(t, filepath.Join(a.workspace, ".agents", "agents"), "scout", "---\ndescription: looks around\n---\nLook around.")
+			a.SetInteractiveCallbacks(func(ctx context.Context, _, _, _ string) approval.Answer {
+				_ = os.WriteFile(held.started, nil, 0o600)
+				for !exists(held.letGo) && ctx.Err() == nil {
+					time.Sleep(time.Millisecond)
+				}
+				return approval.Answer{Allowed: true}
+			}, nil, nil)
+			return execute(ctx, a, "Task", `{"description":"look","prompt":"look around","subagent_type":"scout"}`)
+		}, func(ctx context.Context) string { return turnstop.NotRun(ctx, "Task") }},
+	} {
+		for _, stopped := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, stopped %v", name, stopped), func(t *testing.T) {
+				held := newHeldHook(t)
+				env := newHookTestEnv(t, tc.mode, `{}`, sseText("answer"))
+				heard := filepath.Join(t.TempDir(), "heard")
+				trustProjectHooks(t, env.ws, map[string]string{
+					"UserPromptSubmit":   "echo about-this-prompt",
+					"PostToolUse":        "echo ran >> '" + heard + "'",
+					"PostToolUseFailure": "echo failed >> '" + heard + "'",
+					"PermissionDenied":   "echo denied >> '" + heard + "'",
+				})
+				attachTrustedHooks(t, env.ws, env.agent)
+				env.agent.uiSend = func(any) bool { return true }
+				env.agent.queueHookContext("owed-to-the-next-prompt")
+
+				ctx, stop := context.WithCancel(t.Context())
+				defer stop()
+				got := make(chan string, 1)
+				go func() { got <- tc.start(ctx, t, env.agent, held) }()
+				held.awaitStart(t)
+				if !stopped {
+					if err := os.WriteFile(held.letGo, nil, 0o600); err != nil {
+						t.Fatal(err)
+					}
+					if text := <-got; !subagentStarted(env.agent) {
+						t.Errorf("no subagent started, so this test proves nothing: %q", text)
+					}
+					return
+				}
+				stop()
+				if text, want := <-got, tc.want(ctx); text != want {
+					t.Errorf("the conversation got %q, want %q", text, want)
+				}
+				if subagentStarted(env.agent) {
+					t.Error("a subagent started after the turn ended")
+				}
+				if owed := env.agent.drainHookContext(); !slices.Equal(owed, []string{"owed-to-the-next-prompt"}) {
+					t.Errorf("the next prompt gets the hook context %q", owed)
+				}
+				env.agent.Hooks().Shutdown(10 * time.Second)
+				if data, err := os.ReadFile(heard); err == nil {
+					t.Errorf("the hooks heard %q of a call that never ran", data)
+				}
+			})
+		}
+	}
+}

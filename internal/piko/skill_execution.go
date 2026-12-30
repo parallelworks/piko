@@ -196,23 +196,23 @@ func (a *Agent) keepForkPastes(prompt string, pastes []resolvedPaste) {
 	}
 }
 
-// runStagedFork starts staged when prompt is still its envelope, returning the turn's prompt in its place and the skill's arguments, with pastes as their labels.
-func (a *Agent) runStagedFork(ctx context.Context, staged *stagedForkedSkill, prompt string) (notice, args string, ok bool) {
+// runStagedFork starts staged when prompt is still its envelope, returning the turn's prompt in its place and the skill's arguments, with pastes as their labels. The prompt already tells the model of an err.
+func (a *Agent) runStagedFork(ctx context.Context, staged *stagedForkedSkill, prompt string) (notice, args string, ok bool, err error) {
 	if staged == nil {
-		return "", "", false
+		return "", "", false, nil
 	}
 	args, ok = strings.CutPrefix(prompt, forkedSkillOpen+strconv.Quote(staged.marker)+">")
 	if !ok {
-		return "", "", false
+		return "", "", false, nil
 	}
 	if args, ok = strings.CutSuffix(args, forkedSkillClose); !ok {
-		return "", "", false
+		return "", "", false, nil
 	}
 	args, pastes := staged.unexpanded(args)
 	ctx, end := a.timeAsTools(ctx)
 	defer end()
 	out, err := a.runForkedSkillWithPastes(ctx, staged.skill, args, pastes, staged.fromUser)
-	return forkedSkillTurnPrompt(staged.skill.Name, out, err), args, true
+	return forkedSkillTurnPrompt(staged.skill.Name, out, err), args, true, err
 }
 
 // applySkillEffort holds a trusted inline skill's effort for the rest of the turn; a forked skill's goes to its subagent.
