@@ -534,19 +534,14 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		return &struct{}{}, nil
 	})
 
+	// Saving an image is the first half of sending it, as saving a paste is. One that can't be saved leaves the session as it was.
 	huma.Post(api, "/v1/sessions/{id}/images", func(ctx context.Context, input *imageInput) (*imageOutput, error) {
-		ls, err := s.liveOnly(input.Id)
-		if err != nil {
-			return nil, err
-		}
-		if err := ls.refuseRemoteDrive(input.RemoteUser != ""); err != nil {
-			return nil, mapSessionErr(err)
-		}
 		data := input.Body.Data
 		if input.Body.Staged != "" {
 			if len(data) > 0 {
 				return nil, problems.ImageInvalid.New("send an image's data or its staged token, not both")
 			}
+			var err error
 			if data, err = stagedimage.Read(input.Body.Staged); err != nil {
 				switch {
 				case errors.Is(err, stagedimage.ErrInvalidToken):
@@ -563,6 +558,17 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		}
 		if len(data) > serverapi.MaxImageBytes {
 			return nil, problems.ImageTooLarge.New("image exceeds the 6MiB attachment limit")
+		}
+		remote := input.RemoteUser != ""
+		ls, err := s.ensureLive(input.Id, "", remote)
+		if err != nil {
+			return nil, mapSessionErr(err)
+		}
+		if err := ls.refuseRemoteDrive(remote); err != nil {
+			return nil, mapSessionErr(err)
+		}
+		if err := ls.refuseForeignOwner(); err != nil {
+			return nil, mapSessionErr(err)
 		}
 		path, err := ls.agent.SaveImageAttachment(input.Body.Seq, data, input.Body.Mime)
 		if err != nil {

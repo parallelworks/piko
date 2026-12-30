@@ -3156,16 +3156,13 @@ func TestImageUploadTellsALostConnectionFromARefusal(t *testing.T) {
 	require.EqualError(t, lost.Err, "remote proxy exited: gone")
 }
 
-// Some of what an upload is answered with passes: a session that moves between daemons, a daemon that restarted, a reply cut off. The path means nothing to a session on another machine, so Enter tries the upload again.
+// Some of what an upload is answered with passes: a session that moves between daemons, a reply cut off. The path means nothing to a session on another machine, so Enter tries the upload again.
 func TestEnterSendsAnImageWhoseUploadFirstFailed(t *testing.T) {
 	image := filepath.Join(t.TempDir(), "shot.png")
 	writeTestPNG(t, image)
 	for name, answer := range map[string]http.HandlerFunc{
 		"moving between daemons": func(w http.ResponseWriter, _ *http.Request) {
 			problem.Write(w, problems.LiveElsewhere.New("the piko daemon running this session did not answer; try again"))
-		},
-		"daemon restarted": func(w http.ResponseWriter, _ *http.Request) {
-			problem.Write(w, problem.Status(http.StatusNotFound, "session is not live; attach it first"))
 		},
 		"reply cut off": func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Length", "100")
@@ -3221,6 +3218,48 @@ func TestEnterSendsAnImageWhoseUploadFirstFailed(t *testing.T) {
 			require.NotContains(t, sent[0], image)
 		})
 	}
+}
+
+// A daemon that starts again loads no session until something is sent to one, and an image dropped into a window on another machine is sent before its message.
+func TestImageDroppedAfterTheDaemonRestartsReachesTheModel(t *testing.T) {
+	var mu sync.Mutex
+	var sent []string
+	rig, ls := workflowRig(t, "native", func(request workflowRequest) workflowReply {
+		mu.Lock()
+		defer mu.Unlock()
+		if !strings.Contains(request.Body, namingMarker) {
+			sent = append(sent, request.Body)
+		}
+		return workflowReply{Text: "seen"}
+	})
+	image := filepath.Join(t.TempDir(), "shot.png")
+	writeTestPNG(t, image)
+	d := newStoppableDaemon(t, rig)
+	runner := d.runner(t, ls.id)
+	// The proxy a window on another machine connects through starts the daemon, not the window.
+	start := runner.startDaemon
+	runner.remote, runner.startDaemon, runner.daemonStopped = true, nil, nil
+	d.stop()
+	require.NoError(t, start(t.Context()))
+	conn := newDaemonConn(d.dial)
+	_, err := conn.permissionRules(t.Context(), ls.id, "")
+	require.True(t, daemonErrStatus(err, http.StatusNotFound), "want the session not live, got %v", err)
+
+	var window tea.Model = tui.NewFullscreenModel(tui.Config{Ctx: t.Context(), Agent: runner})
+	window, _ = window.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	window, _ = window.Update(tea.PasteMsg{Content: "see " + image + " "})
+	_, send := window.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	runCommands(send)
+
+	testwait.For(t, "the turn to end", func() bool {
+		detail, err := conn.sessionDetail(t.Context(), ls.id)
+		return err == nil && detail.Status != serverapi.SessionStatusRunning && slices.ContainsFunc(detail.History, func(item serverapi.HistoryItem) bool { return item.Text == "seen" })
+	})
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, sent, 1)
+	require.Equal(t, 1, strings.Count(sent[0], "data:image/png"))
+	require.NotContains(t, sent[0], image)
 }
 
 func runCommands(cmd tea.Cmd) {
