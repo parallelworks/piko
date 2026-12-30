@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.18.4](https://github.com/parallelworks/piko/compare/v0.18.3...v0.18.4) (2026-12-30)
+
+
+### Bug Fixes
+
+* a Claude or Antigravity sign-in can be refused its terminal ([#297](https://github.com/parallelworks/piko/issues/297)) ([1c6678a](https://github.com/parallelworks/piko/commit/1c6678a9a23ca4f7c5b0ae87951c5e5fe0c352a4))
+* a notice or command output filed as /clear runs can turn up in the next session ([#299](https://github.com/parallelworks/piko/issues/299)) ([2f25f55](https://github.com/parallelworks/piko/commit/2f25f55459ab02984ae32c237a1cc4d139862620))
+* a repository or git folder whose name ends in a space isn't read as git reads it ([#300](https://github.com/parallelworks/piko/issues/300)) ([b690b66](https://github.com/parallelworks/piko/commit/b690b660d34757816f3309ff39540c4195ee3cf5))
+* a rewound message whose text opens a command keeps the files it attached ([#295](https://github.com/parallelworks/piko/issues/295)) ([3971255](https://github.com/parallelworks/piko/commit/3971255ee8041ecc9d96c083d177ce40106ca591))
+* a settings file that can't be read for a moment takes its deny rules and the workspace's approval with it ([#298](https://github.com/parallelworks/piko/issues/298)) ([f504de9](https://github.com/parallelworks/piko/commit/f504de9a3050b444dc87ca3090a63379f3085886))
+* a tool call can run after the turn is stopped while a hook still judges it ([#293](https://github.com/parallelworks/piko/issues/293)) ([f8846ff](https://github.com/parallelworks/piko/commit/f8846ff046885ff8b2392f35d9080248aa849288))
+* the sandbox can leave a linked worktree's .git writable when the repository's path has a [ or \ ([#294](https://github.com/parallelworks/piko/issues/294)) ([676581c](https://github.com/parallelworks/piko/commit/676581c8aa96c00a574cca3102e1293ad34115a6))
+
 ## [0.18.3](https://github.com/parallelworks/piko/compare/v0.18.2...v0.18.3) (2026-12-30)
 
 
