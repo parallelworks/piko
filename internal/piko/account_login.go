@@ -3,6 +3,8 @@ package piko
 import (
 	"context"
 	"errors"
+	"io/fs"
+	"net/http"
 	"slices"
 	"sync"
 	"time"
@@ -179,13 +181,20 @@ func (s *loginService) start(ctx context.Context, session, actor, account string
 	if err != nil {
 		return nil, err
 	}
+	request := ctx
 	ctx, cancel := context.WithTimeout(s.ctx, loginLifetime)
 	expiresAt, _ := ctx.Deadline()
+	// A sign-in outlives the request that started it, but a request that ends sooner calls it off.
+	stop := context.AfterFunc(request, cancel)
 	terminal, signedIn, err := s.cli.start(ctx, account, columns, rows)
+	if !stop() && err == nil {
+		_ = terminal.Close()
+		err = request.Err()
+	}
 	if err != nil {
 		cancel()
 		resume()
-		return nil, err
+		return nil, s.startErr(err)
 	}
 	login := &loginRecord{
 		info:  serverapi.ClaudeLogin{Id: textutil.RandomHex(16), Account: account, Status: "running", ExpiresAt: expiresAt},
@@ -196,6 +205,17 @@ func (s *loginService) start(ctx context.Context, session, actor, account string
 	s.logins[login.info.Id] = login
 	go login.complete(ctx, signedIn)
 	return login, nil
+}
+
+// startErr says why a sign-in could not start, without the path on this computer that the system's error names.
+func (s *loginService) startErr(err error) error {
+	if _, known := errors.AsType[*problem.Problem](err); known {
+		return err
+	}
+	if failed, ok := errors.AsType[*fs.PathError](err); ok {
+		return problem.Status(http.StatusInternalServerError, s.cli.product+" sign-in could not start: "+failed.Err.Error()).WithCause(err)
+	}
+	return err
 }
 
 func (s *loginService) signingIn(account string) bool {

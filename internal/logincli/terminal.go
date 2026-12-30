@@ -9,10 +9,15 @@ import (
 	"os"
 	"os/exec"
 	"sync"
+	"syscall"
 	"time"
 )
 
 const outputLimit = 64 << 10
+
+// startTries is how often Start tries to start a command that is refused its terminal. On Linux, a process that leads a
+// session without a terminal takes a new one as its own when it opens it before the command does.
+const startTries = 3
 
 // process is a sign-in command attached to a terminal.
 type process interface {
@@ -48,24 +53,15 @@ type Terminal struct {
 	cancel     context.CancelFunc
 }
 
-// Start opens a terminal and runs the command build returns in it, from the user's home directory, until ctx ends. build makes the command with the context it is given, which Close ends.
+// Start opens a terminal and runs the command build returns in it, from the user's home directory, until ctx ends. build makes the command with the context it is given, which Close ends; it is called again for each try, as a command can't be started twice.
 func Start(ctx context.Context, columns, rows uint16, build func(context.Context) (*exec.Cmd, error)) (*Terminal, error) {
 	if err := checkSize(columns, rows); err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	cmd, err := build(ctx)
-	if err != nil {
-		cancel()
-		return nil, err
-	}
-	cmd.Dir, err = os.UserHomeDir()
-	if err != nil {
-		cancel()
-		return nil, err
-	}
-	cmd.Env = append(cmd.Env, "PWD="+cmd.Dir, "TERM=xterm-256color")
-	terminal, err := startProcess(ctx, cmd, columns, rows)
+	terminal, err := startCommand(ctx, build, func(cmd *exec.Cmd) (process, error) {
+		return startProcess(ctx, cmd, columns, rows)
+	})
 	if err != nil {
 		cancel()
 		return nil, err
@@ -110,6 +106,25 @@ func Start(ctx context.Context, columns, rows uint16, build func(context.Context
 		close(login.done)
 	}()
 	return login, nil
+}
+
+// startCommand gives a command of build's to start, which opens a terminal for it, and another one while that is refused its terminal.
+func startCommand(ctx context.Context, build func(context.Context) (*exec.Cmd, error), start func(*exec.Cmd) (process, error)) (process, error) {
+	for try := 1; ; try++ {
+		cmd, err := build(ctx)
+		if err != nil {
+			return nil, err
+		}
+		cmd.Dir, err = os.UserHomeDir()
+		if err != nil {
+			return nil, err
+		}
+		cmd.Env = append(cmd.Env, "PWD="+cmd.Dir, "TERM=xterm-256color")
+		terminal, err := start(cmd)
+		if err == nil || try == startTries || !errors.Is(err, syscall.EPERM) || ctx.Err() != nil {
+			return terminal, err
+		}
+	}
 }
 
 func checkSize(columns, rows uint16) error {
