@@ -297,3 +297,24 @@ func TestInEachTakesTheFolderAsItIs(t *testing.T) {
 		t.Errorf("InEach of a missing folder = %q", got)
 	}
 }
+
+// A caller that protects what it is given has to hear of a path that may be there.
+func TestInEachKeepsWhatItCantCheck(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a folder this user can't enter")
+	}
+	for _, mode := range []os.FileMode{0, 0o600} {
+		dir := t.TempDir()
+		locked := filepath.Join(dir, "locked")
+		if err := os.Mkdir(locked, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(locked, mode); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+		if got, want := InEach(dir, "gitdir"), []string{filepath.Join(locked, "gitdir")}; !slices.Equal(got, want) {
+			t.Errorf("InEach with a folder of mode %o = %q, want %q", mode, got, want)
+		}
+	}
+}

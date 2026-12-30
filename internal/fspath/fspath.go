@@ -193,7 +193,7 @@ func Abs(dir, p string) string {
 	return filepath.Clean(p)
 }
 
-// InEach is name in each folder in dir, but where it is missing, as filepath.Glob finds dir/*/name. It takes dir as it is, where Glob reads a [ or \ in it as part of the pattern and finds nothing.
+// InEach is name in each folder in dir, but where it is missing, as filepath.Glob finds dir/*/name. It takes dir as it is, where Glob reads a [ or \ in it as part of the pattern and finds nothing. Unlike Glob, it keeps a path it can't check, as in a folder this user can't enter.
 func InEach(dir, name string) []string {
 	// ReadDir returns what it read before an error.
 	entries, _ := os.ReadDir(dir)
