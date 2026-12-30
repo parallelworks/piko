@@ -178,6 +178,10 @@ func exitReason(err error, stderr string) error {
 		return nil
 	}
 	wrote := lastWords(stderr)
+	// Most shells that can't run the proxy exit with one of these and say why last, so an error before that is from their greeting.
+	if exit, ok := errors.AsType[*ssh.ExitError](err); ok && (exit.ExitStatus() == 126 || exit.ExitStatus() == 127) {
+		wrote = plainEnd(ansi.Strip(stderr))
+	}
 	if _, ok := errors.AsType[*ssh.ExitMissingError](err); !ok {
 		return fmt.Errorf("remote proxy exited: %s", cmp.Or(wrote, lastWords(err.Error())))
 	}
@@ -204,6 +208,11 @@ func lastWords(text string) string {
 		}
 		text = line
 	}
+	return plainEnd(text)
+}
+
+// plainEnd is the end of text on one plain line.
+func plainEnd(text string) string {
 	words := plainLine(text)
 	return ansi.TruncateLeft(words, ansi.StringWidth(words)-lastWordsWidth, "…")
 }

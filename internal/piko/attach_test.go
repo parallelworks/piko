@@ -476,3 +476,35 @@ func TestRemoteProxysWordsAreShownPlainAndShort(t *testing.T) {
 		require.EqualError(t, exitReason(errors.New("Process exited with status 1"), wrote), "remote proxy exited: "+want)
 	}
 }
+
+// The shell says last why it can't run the proxy, after any error in its greeting. A proxy that ran says its own error.
+func TestShellThatCannotRunTheProxySaysWhyAfterItsGreeting(t *testing.T) {
+	const (
+		notFound   = " bash: pw: command not found"
+		notAllowed = " bash: /usr/local/bin/pw: Permission denied"
+		notReady   = "Error: daemon did not become ready"
+	)
+	long := strings.Repeat("x", 2*lastWordsWidth)
+	end := func(reason string) string {
+		return "…" + strings.Repeat("x", lastWordsWidth-len(reason)) + reason
+	}
+	for name, greeting := range map[string]string{"text after an error": "Error: no module named pw\n" + long, "a long error": "panic: " + long} {
+		for _, tc := range []struct {
+			status      uint32
+			wrote, want string
+		}{
+			{127, notFound, end(notFound)},
+			{126, notAllowed, end(notAllowed)},
+			{1, notReady, notReady},
+		} {
+			t.Run(fmt.Sprintf("%s, status %d", name, tc.status), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					dial, _ := dialRemoteProgram(t, exits(greeting+"\x1b[0m\n"+tc.wrote+"\n", tc.status))
+					conn, err := dial(t.Context())
+					require.NoError(t, err)
+					require.EqualError(t, (<-fail(conn.Read)).err, "remote proxy exited: "+tc.want)
+				})
+			})
+		}
+	}
+}
