@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 
 	"github.com/parallelworks/piko/internal/hooks"
+	"github.com/parallelworks/piko/internal/modelimage"
 	"github.com/parallelworks/piko/internal/skilldef"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
@@ -57,7 +58,7 @@ func (a *Agent) rollbackTurnSkill(activation skilldef.Activation) {
 	a.clearSkillEffort()
 }
 
-func (a *Agent) prepareTurnPrompt(ctx context.Context, userPrompt string, pastes []pasteRecord, images []ImageAttachment, emit turnEmitter) (preparedTurnPrompt, error) {
+func (a *Agent) prepareTurnPrompt(ctx context.Context, userPrompt string, pastes []pasteRecord, images []modelimage.Attachment, emit turnEmitter) (preparedTurnPrompt, error) {
 	if err := a.awaitHeldStartHooks(ctx, emit); err != nil {
 		a.discardUnpreparedPrompt(userPrompt)
 		return preparedTurnPrompt{}, err

@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/parallelworks/piko/internal/chatcontent"
+	"github.com/parallelworks/piko/internal/modelimage"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
@@ -91,7 +92,7 @@ func TestRealAntigravityDamagedImageFailsNoTurn(t *testing.T) {
 	if err := png.Encode(&data, image.NewRGBA(image.Rect(0, 0, 300, 300))); err != nil {
 		t.Fatal(err)
 	}
-	for event := range ls.agent.RunTurnStreaming(t.Context(), "Reply with exactly SEEN.", ImageAttachment{Data: data.Bytes()[:data.Len()/2], Mime: "image/png"}) {
+	for event := range ls.agent.RunTurnStreaming(t.Context(), "Reply with exactly SEEN.", modelimage.Attachment{Data: data.Bytes()[:data.Len()/2], Mime: "image/png"}) {
 		if e, ok := event.(AgentStreamEvent); ok && e.Type == "error" {
 			t.Fatalf("turn failed: %s", e.Content)
 		}
@@ -113,7 +114,7 @@ func TestRealAntigravityLeavesOutAnImageTheModelRefused(t *testing.T) {
 	}
 	clear(damaged[bytes.LastIndex(damaged, []byte("ANMF"))+32:])
 	var events []AgentStreamEvent
-	for event := range ls.agent.RunTurnStreaming(t.Context(), "Reply with exactly SEEN.", ImageAttachment{Data: damaged, Mime: "image/webp"}) {
+	for event := range ls.agent.RunTurnStreaming(t.Context(), "Reply with exactly SEEN.", modelimage.Attachment{Data: damaged, Mime: "image/webp"}) {
 		if e, ok := event.(AgentStreamEvent); ok {
 			events = append(events, e)
 		}

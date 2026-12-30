@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/modelimage"
 	"golang.org/x/sys/unix"
 )
 
@@ -126,7 +127,7 @@ func TestVideoCommandHelper(t *testing.T) {
 		_, _ = os.Stderr.Write(bytes.Repeat([]byte("e"), maxOutputBytes*2))
 		fmt.Print("ok")
 	case "stdout":
-		_, _ = os.Stdout.Write(bytes.Repeat([]byte("x"), maxModelImageBytes+1024))
+		_, _ = os.Stdout.Write(bytes.Repeat([]byte("x"), modelimage.MaxBytes+1024))
 	default:
 		return
 	}
@@ -156,7 +157,7 @@ func TestVideoCommandBoundsOutput(t *testing.T) {
 					t.Fatalf("out = %q, log length = %d, err = %v", out, len(log), err)
 				}
 			case "stdout":
-				if err == nil || !strings.Contains(err.Error(), "exceeds the image size limit") || len(out) != maxModelImageBytes+1 {
+				if err == nil || !strings.Contains(err.Error(), "exceeds the image size limit") || len(out) != modelimage.MaxBytes+1 {
 					t.Fatalf("output length = %d, err = %v", len(out), err)
 				}
 			}

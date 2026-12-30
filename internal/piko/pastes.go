@@ -24,6 +24,7 @@ import (
 	"github.com/parallelworks/piko/internal/atomicfile"
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/modelimage"
 	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/tui"
 	"github.com/parallelworks/piko/serverapi"
@@ -338,7 +339,7 @@ func (a *Agent) resolvePastes(pastes []sessionPaste) ([]resolvedPaste, error) {
 }
 
 // pasteNote expands the session's saved pastes refs name into direction for target, sized for target's model.
-func (a *Agent) pasteNote(target *Agent, text string, refs []serverapi.PasteRef, images []ImageAttachment, remote bool) (userNote, error) {
+func (a *Agent) pasteNote(target *Agent, text string, refs []serverapi.PasteRef, images []modelimage.Attachment, remote bool) (userNote, error) {
 	pastes, err := a.sessionPastes(refs, text, remote)
 	if err != nil {
 		return userNote{}, err

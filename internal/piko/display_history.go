@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/parallelworks/piko/internal/chatcontent"
+	"github.com/parallelworks/piko/internal/modelimage"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/rs/zerolog"
@@ -272,7 +273,7 @@ func (a *Agent) releaseNotices(promptFiled bool) {
 }
 
 // recordDroppedPrompt keeps a prompt the model never read in the transcript, out of the conversation, shown as the slash command it was expanded from.
-func (a *Agent) recordDroppedPrompt(ctx context.Context, prompt, invocation string, pastes []pasteRecord, images []ImageAttachment) {
+func (a *Agent) recordDroppedPrompt(ctx context.Context, prompt, invocation string, pastes []pasteRecord, images []modelimage.Attachment) {
 	if prompt == "" && len(images) == 0 {
 		return
 	}
@@ -288,7 +289,7 @@ func (a *Agent) recordDroppedPrompt(ctx context.Context, prompt, invocation stri
 }
 
 // recordStoppedSchedule keeps a scheduled prompt stopped before the model read it, with the stop, out of the conversation: no window takes it back.
-func (a *Agent) recordStoppedSchedule(ctx context.Context, prompt string, pastes []pasteRecord, images []ImageAttachment) {
+func (a *Agent) recordStoppedSchedule(ctx context.Context, prompt string, pastes []pasteRecord, images []modelimage.Attachment) {
 	if a.scheduledPrompt(ctx).id == "" {
 		return
 	}
@@ -299,7 +300,7 @@ func (a *Agent) recordStoppedSchedule(ctx context.Context, prompt string, pastes
 	a.appendDisplayMessage(stop, "interrupted")
 }
 
-func (a *Agent) recordTurnError(ctx context.Context, prompt, invocation string, pastes []pasteRecord, images []ImageAttachment, err error) {
+func (a *Agent) recordTurnError(ctx context.Context, prompt, invocation string, pastes []pasteRecord, images []modelimage.Attachment, err error) {
 	if a.promptDropped {
 		a.recordDroppedPrompt(ctx, prompt, invocation, pastes, images)
 	}

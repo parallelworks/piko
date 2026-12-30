@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/modelimage"
 	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
@@ -100,11 +101,11 @@ func (s *appServer) copyBranch(id string, request *serverapi.BranchRequest, remo
 }
 
 // The prompt isn't in the copy, so its images cannot be read back by transcript ref.
-func saveBranchImages(id string, images []ImageAttachment) ([]serverapi.BranchImage, error) {
+func saveBranchImages(id string, images []modelimage.Attachment) ([]serverapi.BranchImage, error) {
 	var saved []serverapi.BranchImage
 	for _, image := range images {
 		mime, ok := serverapi.ServedImageType(image.Data)
-		previews := imagePreviews([]ImageAttachment{image})
+		previews := imagePreviews([]modelimage.Attachment{image})
 		if !ok || len(previews) == 0 {
 			continue
 		}

@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/modelimage"
 	"github.com/parallelworks/piko/internal/regularfile"
 	"github.com/parallelworks/piko/serverapi"
 )
@@ -113,10 +114,10 @@ func (t *ReadFileTool) ExecuteResult(ctx context.Context, rawArgs json.RawMessag
 	if n > 0 {
 		// An image is returned as an image the model can view, not text.
 		if strings.HasPrefix(http.DetectContentType(header[:n]), "image/") {
-			if img, ok := readFittedImageFile(f, resolved); ok {
+			if img, ok := modelimage.ReadFile(f, resolved); ok {
 				return ToolResult{
 					Text:   fmt.Sprintf("Read image %s (attached below).", args.Path),
-					Images: []ImageAttachment{img},
+					Images: []modelimage.Attachment{img},
 				}, nil
 			}
 		}

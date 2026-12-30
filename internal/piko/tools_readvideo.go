@@ -23,6 +23,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/env"
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/modelimage"
 	"github.com/parallelworks/piko/internal/regularfile"
 	"github.com/parallelworks/piko/serverapi"
 	"golang.org/x/sync/semaphore"
@@ -297,7 +298,7 @@ func videoResult(shown string, probe videoProbe, stretch videoStretch, crop *vid
 		fmt.Fprintf(&text, ", each cropped to %d×%d at x %d, y %d before scaling", crop.Width, crop.Height, crop.X, crop.Y)
 	}
 	text.WriteString(", attached below in order:\n")
-	var images []ImageAttachment
+	var images []modelimage.Attachment
 	var missing []string
 	failure := ""
 	for _, f := range frames {
@@ -306,7 +307,7 @@ func videoResult(shown string, probe videoProbe, stretch videoStretch, crop *vid
 			failure = cmp.Or(failure, f.failure)
 			continue
 		}
-		images = append(images, ImageAttachment{Mime: "image/jpeg", Data: f.data})
+		images = append(images, modelimage.Attachment{Mime: "image/jpeg", Data: f.data})
 		fmt.Fprintf(&text, "Frame %d at %ss\n", len(images), videoSeconds(f.at, digits))
 	}
 	if len(images) == 0 {
@@ -645,8 +646,8 @@ func (r videoRead) output(ctx context.Context, program string, args func(input s
 	var out []byte
 	log, err := r.run(ctx, program, args, func(reader io.Reader) error {
 		var err error
-		out, err = io.ReadAll(io.LimitReader(reader, maxModelImageBytes+1))
-		if len(out) > maxModelImageBytes {
+		out, err = io.ReadAll(io.LimitReader(reader, modelimage.MaxBytes+1))
+		if len(out) > modelimage.MaxBytes {
 			return errors.New("video command output exceeds the image size limit")
 		}
 		return err

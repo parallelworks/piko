@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/chatcontent"
+	"github.com/parallelworks/piko/internal/modelimage"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -66,7 +67,7 @@ func TestDaemonAcceptsSlowImageUpload(t *testing.T) {
 func TestImagePreviewsSurviveHistoryReload(t *testing.T) {
 	var data bytes.Buffer
 	require.NoError(t, jpeg.Encode(&data, image.NewRGBA(image.Rect(0, 0, 1200, 400)), nil))
-	content := multimodalContent("Here is the image", []ImageAttachment{{Data: data.Bytes(), Mime: "image/jpeg"}})
+	content := multimodalContent("Here is the image", []modelimage.Attachment{{Data: data.Bytes(), Mime: "image/jpeg"}})
 	raw, err := json.Marshal(content)
 	require.NoError(t, err)
 	var reloaded any
@@ -92,7 +93,7 @@ func TestContentImagePreviewsRejectInvalidAndRemoteURLs(t *testing.T) {
 		content := []chatcontent.Part{{Type: "image_url", ImageURL: &chatcontent.ImageURL{URL: url}}}
 		require.Empty(t, contentImagePreviews(content))
 	}
-	require.Empty(t, imagePreviews([]ImageAttachment{{Data: []byte("not an image")}}))
+	require.Empty(t, imagePreviews([]modelimage.Attachment{{Data: []byte("not an image")}}))
 }
 
 type imageResultTool struct{ data []byte }
@@ -118,6 +119,25 @@ func TestExecuteToolPreservesImageContent(t *testing.T) {
 	require.Len(t, result.Images, 1)
 	require.Equal(t, data.Bytes(), result.Images[0].Data)
 	require.Equal(t, "image/png", result.Images[0].Mime)
+}
+
+// A tool's image is fitted to the model's size limit, and one over the 25 MiB limit is named in the text instead of being decoded.
+func TestToolImagesAreFittedOrLeftOut(t *testing.T) {
+	result, err := executeTool(t.Context(), imageResultTool{data: encodedPNG(t, modelimage.MaxDim+100, 20)}, nil)
+	require.NoError(t, err)
+	require.Equal(t, "image output", result.Text)
+	require.Len(t, result.Images, 1)
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(result.Images[0].Data))
+	require.NoError(t, err)
+	require.Equal(t, modelimage.MaxDim, cfg.Width)
+
+	// The decoders skip what follows a picture, so this one could still be read.
+	huge := make([]byte, modelimage.MaxReadBytes+1)
+	copy(huge, encodedPNG(t, 20, 20))
+	result, err = executeTool(t.Context(), imageResultTool{data: huge}, nil)
+	require.NoError(t, err)
+	require.Equal(t, "image output\nTool image exceeds the 25MiB image limit.", result.Text)
+	require.Empty(t, result.Images)
 }
 
 func TestImageEventCountsTowardReplayBudget(t *testing.T) {
@@ -170,7 +190,7 @@ func encodedPNG(t *testing.T, width, height int) []byte {
 
 func TestImagePreviewsNameTheirOriginals(t *testing.T) {
 	original := encodedPNG(t, 2880, 1800)
-	images := []ImageAttachment{{Data: original, Mime: "image/png"}, {Data: original, Mime: "image/png"}}
+	images := []modelimage.Attachment{{Data: original, Mime: "image/png"}, {Data: original, Mime: "image/png"}}
 	streamed := imagePreviews(images)
 	history := messagesToHistory([]parallelworks.ChatMessage{{Role: "user", Content: multimodalContent("two shots", images)}}, nil)
 	require.Len(t, history, 1)
@@ -219,7 +239,7 @@ func TestSessionImageServesTheOriginal(t *testing.T) {
 	_, local := newTestServer(t)
 	remote := newTestRemoteBridge(t, local)
 	original := encodedPNG(t, 2880, 1800)
-	content := multimodalContent("look", []ImageAttachment{{Data: original, Mime: "image/png"}})
+	content := multimodalContent("look", []modelimage.Attachment{{Data: original, Mime: "image/png"}})
 	openId, closedId := "20240101-000000-1a1a", "20240101-000000-2b2b"
 	seedImageSession(t, openId, true, content)
 	seedImageSession(t, closedId, false, content)
@@ -268,13 +288,13 @@ func TestSessionImageReadsALiveSession(t *testing.T) {
 
 	// A turn holds its prompt out of the transcript until the model takes it.
 	ls.agent.messagesMu.Lock()
-	ls.agent.messages = append(ls.agent.messages, parallelworks.ChatMessage{Role: "user", Content: multimodalContent("unsaved", []ImageAttachment{{Data: unsaved, Mime: "image/png"}})})
+	ls.agent.messages = append(ls.agent.messages, parallelworks.ChatMessage{Role: "user", Content: multimodalContent("unsaved", []modelimage.Attachment{{Data: unsaved, Mime: "image/png"}})})
 	ls.agent.messagesMu.Unlock()
 	reply := getImage(t, srv.URL, id, serverapi.OriginalRef(unsaved, 0))
 	require.Equal(t, http.StatusOK, reply.status, "%s", reply.body)
 	require.Equal(t, unsaved, reply.body)
 
-	ls.agent.appendMessage(parallelworks.ChatMessage{Role: "user", Content: multimodalContent("saved", []ImageAttachment{{Data: saved, Mime: "image/png"}})})
+	ls.agent.appendMessage(parallelworks.ChatMessage{Role: "user", Content: multimodalContent("saved", []modelimage.Attachment{{Data: saved, Mime: "image/png"}})})
 	ls.agent.hibernate()
 	reply = getImage(t, srv.URL, id, serverapi.OriginalRef(saved, 0))
 	require.Equal(t, http.StatusOK, reply.status, "hibernated: %s", reply.body)
@@ -288,7 +308,7 @@ func TestSessionImageOpensAnEchoedImageThatNeverJoinedTheConversation(t *testing
 	ls, err := s.createSession(id, serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}, false, false)
 	require.NoError(t, err)
 
-	previews := ls.agent.echoedImages.previews([]ImageAttachment{{Data: blocked, Mime: "image/png"}})
+	previews := ls.agent.echoedImages.previews([]modelimage.Attachment{{Data: blocked, Mime: "image/png"}})
 	require.Len(t, previews, 1)
 	reply := getImage(t, srv.URL, id, previews[0].Ref)
 	require.Equal(t, http.StatusOK, reply.status, "%s", reply.body)
@@ -319,7 +339,7 @@ func TestSessionImageMissDoesNotReadAnUnchangedFileAgain(t *testing.T) {
 	_, srv := newTestServer(t)
 	first, later := encodedPNG(t, 12, 8), encodedPNG(t, 8, 12)
 	id := "20240101-000000-4d4d"
-	seedImageSession(t, id, true, multimodalContent("first", []ImageAttachment{{Data: first, Mime: "image/png"}}))
+	seedImageSession(t, id, true, multimodalContent("first", []modelimage.Attachment{{Data: first, Mime: "image/png"}}))
 	laterRef := serverapi.OriginalRef(later, 0)
 	require.Equal(t, http.StatusNotFound, getImage(t, srv.URL, id, laterRef).status)
 
@@ -329,7 +349,7 @@ func TestSessionImageMissDoesNotReadAnUnchangedFileAgain(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, getImage(t, srv.URL, id, laterRef).status, "the index answers a miss without the file")
 	require.NoError(t, os.Chmod(path, 0o600))
 
-	require.NoError(t, AppendMessageAs(id, parallelworks.ChatMessage{Role: "user", Content: multimodalContent("later", []ImageAttachment{{Data: later, Mime: "image/png"}})}, ""))
+	require.NoError(t, AppendMessageAs(id, parallelworks.ChatMessage{Role: "user", Content: multimodalContent("later", []modelimage.Attachment{{Data: later, Mime: "image/png"}})}, ""))
 	reply := getImage(t, srv.URL, id, laterRef)
 	require.Equal(t, http.StatusOK, reply.status, "a changed file is read again: %s", reply.body)
 	require.Equal(t, later, reply.body)
@@ -384,9 +404,9 @@ func recordingAgent(t *testing.T, workspace string, answer func(body string) (in
 func TestEarlierTurnsImagesGoOutAsNotes(t *testing.T) {
 	agent, requests := imageTurnAgent(t)
 	first, second := encodedPNG(t, 4, 4), encodedPNG(t, 6, 6)
-	_, err := agent.RunTurn(t.Context(), "look at [Image #1]", ImageAttachment{Placeholder: "[Image #1]", Mime: "image/png", Data: first})
+	_, err := agent.RunTurn(t.Context(), "look at [Image #1]", modelimage.Attachment{Placeholder: "[Image #1]", Mime: "image/png", Data: first})
 	require.NoError(t, err)
-	_, err = agent.RunTurn(t.Context(), "and [Image #2]", ImageAttachment{Placeholder: "[Image #2]", Mime: "image/png", Data: second})
+	_, err = agent.RunTurn(t.Context(), "and [Image #2]", modelimage.Attachment{Placeholder: "[Image #2]", Mime: "image/png", Data: second})
 	require.NoError(t, err)
 	_, err = agent.RunTurn(t.Context(), "compare them")
 	require.NoError(t, err)
@@ -423,7 +443,7 @@ func TestEarlierTurnsImagesGoOutAsNotes(t *testing.T) {
 func TestHeldNoteImageGoesOutWithTheTurnItLeads(t *testing.T) {
 	agent, requests := imageTurnAgent(t)
 	image := encodedPNG(t, 4, 4)
-	agent.queueUserNote(userNote{text: "see [Image #1]", images: []ImageAttachment{{Placeholder: "[Image #1]", Mime: "image/png", Data: image}}})
+	agent.queueUserNote(userNote{text: "see [Image #1]", images: []modelimage.Attachment{{Placeholder: "[Image #1]", Mime: "image/png", Data: image}}})
 	_, err := agent.RunTurn(t.Context(), "go on")
 	require.NoError(t, err)
 	require.Len(t, *requests, 1)
@@ -436,7 +456,7 @@ func TestEarlierImagesStayWholeWithoutTools(t *testing.T) {
 	agent, requests := imageTurnAgent(t)
 	agent.setToolsDisabled(true)
 	image := encodedPNG(t, 4, 4)
-	_, err := agent.RunTurn(t.Context(), "look at [Image #1]", ImageAttachment{Placeholder: "[Image #1]", Mime: "image/png", Data: image})
+	_, err := agent.RunTurn(t.Context(), "look at [Image #1]", modelimage.Attachment{Placeholder: "[Image #1]", Mime: "image/png", Data: image})
 	require.NoError(t, err)
 	_, err = agent.RunTurn(t.Context(), "and again")
 	require.NoError(t, err)
@@ -450,7 +470,7 @@ func TestEarlierImagesStayWholeWithoutTools(t *testing.T) {
 func TestResumedTurnSendsItsKeptPromptImages(t *testing.T) {
 	agent, requests := imageTurnAgent(t)
 	image := encodedPNG(t, 4, 4)
-	agent.appendMessage(parallelworks.ChatMessage{Role: "user", Content: multimodalContent("look at [Image #1]", []ImageAttachment{{Mime: "image/png", Data: image}})})
+	agent.appendMessage(parallelworks.ChatMessage{Role: "user", Content: multimodalContent("look at [Image #1]", []modelimage.Attachment{{Mime: "image/png", Data: image}})})
 	agent.appendMessage(parallelworks.ChatMessage{Role: "user", Content: systemReminder(switchedModelReminder)})
 	_, err := agent.RunTurn(context.WithValue(t.Context(), resumedTurnKey{}, true), "")
 	require.NoError(t, err)
@@ -484,5 +504,5 @@ func TestUploadedImagesAreFittedForTheModel(t *testing.T) {
 	require.Equal(t, "image/png", images[0].Mime)
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(images[0].Data))
 	require.NoError(t, err)
-	require.Equal(t, maxModelImageDim, cfg.Width)
+	require.Equal(t, modelimage.MaxDim, cfg.Width)
 }

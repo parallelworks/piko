@@ -14,26 +14,17 @@ import (
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/clipimage"
+	"github.com/parallelworks/piko/internal/modelimage"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
-// The image limits are the Anthropic API's 5MiB of base64, and the 2000px a side it requires past 20 images.
-const (
-	maxModelImageBytes = 5 << 20 / 4 * 3
-	maxModelImageDim   = 2000
-)
-
-func fitModelImage(data []byte) ([]byte, error) {
-	return clipimage.Fit(data, maxModelImageBytes, maxModelImageDim)
-}
-
 // imagePreviews keeps each image's position in images in its ref, so a message's
 // previews and the parts of its content line up.
-func imagePreviews(images []ImageAttachment) []serverapi.ImageContent {
+func imagePreviews(images []modelimage.Attachment) []serverapi.ImageContent {
 	var previews []serverapi.ImageContent
 	for i, img := range images {
-		if len(img.Data) == 0 || len(img.Data) > maxRefImageReadBytes {
+		if len(img.Data) == 0 || len(img.Data) > modelimage.MaxReadBytes {
 			continue
 		}
 		digest := serverapi.ImageDigest(img.Data)
@@ -176,7 +167,7 @@ func contentImagePreviews(content any) []serverapi.ImageContent {
 
 // contentImages decodes each image part of content, leaving an empty entry for
 // one that is not an embedded image within the size cap.
-func contentImages(content any) []ImageAttachment {
+func contentImages(content any) []modelimage.Attachment {
 	var urls []string
 	switch parts := content.(type) {
 	case []chatcontent.Part:
@@ -198,7 +189,7 @@ func contentImages(content any) []ImageAttachment {
 			}
 		}
 	}
-	images := make([]ImageAttachment, len(urls))
+	images := make([]modelimage.Attachment, len(urls))
 	for i, url := range urls {
 		images[i], _ = imageFromURL(url)
 	}
@@ -206,16 +197,16 @@ func contentImages(content any) []ImageAttachment {
 }
 
 // imageFromURL decodes an embedded image within the size cap.
-func imageFromURL(url string) (ImageAttachment, bool) {
+func imageFromURL(url string) (modelimage.Attachment, bool) {
 	header, encoded, ok := strings.Cut(url, ",")
-	if !ok || !strings.HasPrefix(header, "data:image/") || !strings.HasSuffix(header, ";base64") || len(encoded) > base64.StdEncoding.EncodedLen(maxRefImageReadBytes) {
-		return ImageAttachment{}, false
+	if !ok || !strings.HasPrefix(header, "data:image/") || !strings.HasSuffix(header, ";base64") || len(encoded) > base64.StdEncoding.EncodedLen(modelimage.MaxReadBytes) {
+		return modelimage.Attachment{}, false
 	}
 	data, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil {
-		return ImageAttachment{}, false
+		return modelimage.Attachment{}, false
 	}
-	return ImageAttachment{Mime: strings.TrimSuffix(strings.TrimPrefix(header, "data:"), ";base64"), Data: data}, true
+	return modelimage.Attachment{Mime: strings.TrimSuffix(strings.TrimPrefix(header, "data:"), ";base64"), Data: data}, true
 }
 
 func imagePart(mime string, data []byte) chatcontent.Part {
@@ -306,7 +297,7 @@ func (a *Agent) withImagesShrunk(content any, room int64, shrunk map[string]stri
 		if !ok {
 			return chatcontent.Part{Type: "text", Text: a.imageNote(url)}
 		}
-		data, err := clipimage.Fit(img.Data, maxBytes, maxModelImageDim)
+		data, err := clipimage.Fit(img.Data, maxBytes, modelimage.MaxDim)
 		if err != nil {
 			return chatcontent.Part{Type: "text", Text: a.imageNote(url)}
 		}
@@ -386,7 +377,7 @@ type echoedImages struct {
 	bytes    int
 }
 
-func (e *echoedImages) previews(images []ImageAttachment) []serverapi.ImageContent {
+func (e *echoedImages) previews(images []modelimage.Attachment) []serverapi.ImageContent {
 	previews := imagePreviews(images)
 	for _, preview := range previews {
 		if preview.Ref == "" {

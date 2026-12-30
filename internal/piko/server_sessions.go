@@ -16,6 +16,7 @@ import (
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/gitrepo"
 	"github.com/parallelworks/piko/internal/hooks"
+	"github.com/parallelworks/piko/internal/modelimage"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/statedirs"
@@ -296,7 +297,7 @@ type forkTranscript struct {
 	branch      bool
 	partialTurn bool
 	draftPastes []serverapi.PasteView
-	draftImages []ImageAttachment
+	draftImages []modelimage.Attachment
 	// draftText is the prompt a branch hands back, whose attached files it keeps for the client to point at.
 	draftText string
 }

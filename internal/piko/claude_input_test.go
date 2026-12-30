@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/modelimage"
 	"github.com/parallelworks/piko/internal/tui"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/stretchr/testify/require"
@@ -24,7 +25,7 @@ func TestClaudeImageInputAndFileReferences(t *testing.T) {
 			data, err := base64.StdEncoding.DecodeString(claudeTestPNG)
 			require.NoError(t, err)
 			prompt := "describe [Image #1]"
-			images := []ImageAttachment{{Placeholder: "[Image #1]", Mime: "image/png", Data: data}}
+			images := []modelimage.Attachment{{Placeholder: "[Image #1]", Mime: "image/png", Data: data}}
 			switch scenario {
 			case "image only":
 				prompt = ""
@@ -69,7 +70,7 @@ func TestClaudeRejectedImageIsNotAcceptedOrResumed(t *testing.T) {
 	t.Setenv("PW_CLAUDE_INPUT_ERROR", "1")
 	var read int
 	emit := turnEmitter{onPromptRead: func() { read++ }}
-	_, err := a.runClaudeTurn(t.Context(), "look at this", nil, emit, []ImageAttachment{{Mime: "image/png", Data: []byte("image")}})
+	_, err := a.runClaudeTurn(t.Context(), "look at this", nil, emit, []modelimage.Attachment{{Mime: "image/png", Data: []byte("image")}})
 	require.ErrorContains(t, err, "image rejected")
 	require.True(t, a.promptDropped)
 	require.Zero(t, read)
@@ -111,7 +112,7 @@ func TestClaudeImageCancellationBeforeOutputPreservesHistory(t *testing.T) {
 	before := a.snapshotMessages()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	_, err = a.runClaudeTurn(ctx, "unread image prompt", nil, turnEmitter{onProgress: cancel}, []ImageAttachment{{Mime: "image/png", Data: []byte("image")}})
+	_, err = a.runClaudeTurn(ctx, "unread image prompt", nil, turnEmitter{onProgress: cancel}, []modelimage.Attachment{{Mime: "image/png", Data: []byte("image")}})
 	require.ErrorIs(t, err, context.Canceled)
 	require.Equal(t, before, a.snapshotMessages())
 	require.True(t, a.promptDropped)
@@ -142,7 +143,7 @@ func TestClaudeUnreadPromptIsNotResumedAfterACrash(t *testing.T) {
 			cancel()
 		}
 	}}
-	_, err = a.runClaudeTurn(ctx, "unread image prompt", nil, emit, []ImageAttachment{{Mime: "image/png", Data: []byte("image")}})
+	_, err = a.runClaudeTurn(ctx, "unread image prompt", nil, emit, []modelimage.Attachment{{Mime: "image/png", Data: []byte("image")}})
 	require.ErrorIs(t, err, context.Canceled)
 	require.NotEmpty(t, saved.ClaudeSessionID)
 	require.NotEqual(t, persisted, saved.ClaudeHistoryDigest)
@@ -154,7 +155,7 @@ func TestClaudeImageCancellationAfterOutputKeepsThePartialAnswer(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	a.SetCallbacks(AgentCallbacks{OnContent: func(string) { cancel() }})
-	_, err := a.RunTurn(ctx, "describe the image", ImageAttachment{Mime: "image/png", Data: []byte("image")})
+	_, err := a.RunTurn(ctx, "describe the image", modelimage.Attachment{Mime: "image/png", Data: []byte("image")})
 	require.ErrorIs(t, err, context.Canceled)
 	require.False(t, a.promptDropped)
 	_, messages, _, err := LoadSession(a.SessionId())

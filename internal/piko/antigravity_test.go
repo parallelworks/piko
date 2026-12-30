@@ -35,6 +35,7 @@ import (
 	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/internal/fakeagy"
 	"github.com/parallelworks/piko/internal/hooks"
+	"github.com/parallelworks/piko/internal/modelimage"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/internal/turnstop"
@@ -460,9 +461,9 @@ func TestAntigravityDigestsSurviveReloadingTheTranscript(t *testing.T) {
 		t.Fatal(err)
 	}
 	messages := []parallelworks.ChatMessage{
-		{Role: "user", Content: multimodalContent("look at this", []ImageAttachment{{Mime: "image/png", Data: []byte("png")}}, systemReminder(modeNoticeText(permissions.ModeAcceptEdits)))},
+		{Role: "user", Content: multimodalContent("look at this", []modelimage.Attachment{{Mime: "image/png", Data: []byte("png")}}, systemReminder(modeNoticeText(permissions.ModeAcceptEdits)))},
 		{Role: "assistant", Content: "seen", ToolCalls: []parallelworks.ToolCall{{ID: new("c1"), Type: new("function"), Function: parallelworks.FunctionCall{Name: "ReadFile", Arguments: `{"path":"a.png"}`}}}},
-		toolResultMessage(parallelworks.ToolCall{ID: new("c1")}, toolCallOutcome{text: "a.png", images: []ImageAttachment{{Mime: "image/png", Data: []byte("png")}}}),
+		toolResultMessage(parallelworks.ToolCall{ID: new("c1")}, toolCallOutcome{text: "a.png", images: []modelimage.Attachment{{Mime: "image/png", Data: []byte("png")}}}),
 		{Role: "assistant", Content: "done"},
 	}
 	for _, message := range messages {
@@ -1512,7 +1513,7 @@ func TestAntigravityDamagedImageFailsNoTurn(t *testing.T) {
 	}
 	ls := newAntigravitySession(t, rig, "accept-edits")
 	var events []AgentStreamEvent
-	for event := range ls.agent.RunTurnStreaming(t.Context(), "what's this?", ImageAttachment{Data: whole[:len(whole)/2], Mime: "image/png"}) {
+	for event := range ls.agent.RunTurnStreaming(t.Context(), "what's this?", modelimage.Attachment{Data: whole[:len(whole)/2], Mime: "image/png"}) {
 		if e, ok := event.(AgentStreamEvent); ok {
 			events = append(events, e)
 		}
@@ -1673,7 +1674,7 @@ func TestAntigravityShowsAgyAnInterruptedTurnsImagesAgain(t *testing.T) {
 	}
 	ls := newAntigravitySession(t, rig, "accept-edits")
 	ctx, cancel := context.WithCancel(t.Context())
-	for event := range ls.agent.RunTurnStreaming(ctx, "hold on", ImageAttachment{Data: pasted, Mime: "image/png"}) {
+	for event := range ls.agent.RunTurnStreaming(ctx, "hold on", modelimage.Attachment{Data: pasted, Mime: "image/png"}) {
 		if e, ok := event.(AgentStreamEvent); ok && e.Type == "chunk" && strings.Contains(e.Content, "partial") {
 			cancel()
 		}
@@ -2874,7 +2875,7 @@ func TestAntigravityLeavesOutTheImagesOfARefusedRequest(t *testing.T) {
 			ls := newAntigravitySession(t, rig, "accept-edits")
 			look := func() string {
 				var events []AgentStreamEvent
-				for event := range ls.agent.RunTurnStreaming(t.Context(), "look", ImageAttachment{Data: pasted.Bytes(), Mime: "image/png"}) {
+				for event := range ls.agent.RunTurnStreaming(t.Context(), "look", modelimage.Attachment{Data: pasted.Bytes(), Mime: "image/png"}) {
 					if e, ok := event.(AgentStreamEvent); ok {
 						events = append(events, e)
 					}
@@ -2926,7 +2927,7 @@ func TestAntigravityPassesOnAnImageTheModelTookSince(t *testing.T) {
 	ls := newAntigravitySession(t, newClientTestRig(t), "accept-edits")
 	for _, prompt := range []string{"look", "again"} {
 		ctx, cancel := context.WithCancel(t.Context())
-		for event := range ls.agent.RunTurnStreaming(ctx, prompt, ImageAttachment{Data: pasted.Bytes(), Mime: "image/png"}) {
+		for event := range ls.agent.RunTurnStreaming(ctx, prompt, modelimage.Attachment{Data: pasted.Bytes(), Mime: "image/png"}) {
 			if e, ok := event.(AgentStreamEvent); ok && e.Type == "chunk" && e.Content == "seen" {
 				cancel()
 			}
@@ -2953,7 +2954,7 @@ func TestAntigravityCopiesLeaveOutTheImagesTheModelRefused(t *testing.T) {
 	}
 	rig := newClientTestRig(t)
 	ls := newAntigravitySession(t, rig, "accept-edits")
-	for range ls.agent.RunTurnStreaming(t.Context(), "look", ImageAttachment{Data: pasted.Bytes(), Mime: "image/png"}) {
+	for range ls.agent.RunTurnStreaming(t.Context(), "look", modelimage.Attachment{Data: pasted.Bytes(), Mime: "image/png"}) {
 	}
 	runAntigravityTurn(t, ls, "after")
 	for name, start := range map[string]func(t *testing.T){

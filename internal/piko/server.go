@@ -28,6 +28,7 @@ import (
 	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
+	"github.com/parallelworks/piko/internal/modelimage"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/prstatus"
 	"github.com/parallelworks/piko/internal/skilldef"
@@ -1760,7 +1761,7 @@ type turnPrompt struct {
 	// several submissions can attribute the stream to the message that caused
 	// it. Auto-wake continuations mint their own.
 	turnId     string
-	images     []ImageAttachment
+	images     []modelimage.Attachment
 	pastes     []sessionPaste
 	scheduleID string
 	wake       bool // the daemon started the turn to deliver background results
@@ -1885,7 +1886,7 @@ func (ls *liveSession) steeredMessages() []serverapi.PendingMessage {
 }
 
 // resendable is the uploads a message taken back sends again: none unless each image was an upload with a preview.
-func (ls *liveSession) resendable(images []ImageAttachment, previews []serverapi.ImageContent) []serverapi.ImageRef {
+func (ls *liveSession) resendable(images []modelimage.Attachment, previews []serverapi.ImageContent) []serverapi.ImageRef {
 	if len(images) == 0 || len(previews) != len(images) {
 		return nil
 	}
@@ -1945,12 +1946,12 @@ func isUpload(session, path string) (bool, error) {
 // cache. Each ref must be exactly the path the upload route returned — the
 // cache file for this session and the ref's base name — so a message body can
 // never read an arbitrary file into the model.
-func (ls *liveSession) imageAttachments(refs []serverapi.ImageRef) ([]ImageAttachment, error) {
+func (ls *liveSession) imageAttachments(refs []serverapi.ImageRef) ([]modelimage.Attachment, error) {
 	if len(refs) == 0 {
 		return nil, nil
 	}
 	session := ls.currentId()
-	out := make([]ImageAttachment, 0, len(refs))
+	out := make([]modelimage.Attachment, 0, len(refs))
 	for _, ref := range refs {
 		uploaded, err := isUpload(session, ref.Path)
 		if err != nil {
@@ -1961,12 +1962,12 @@ func (ls *liveSession) imageAttachments(refs []serverapi.ImageRef) ([]ImageAttac
 		}
 		data, err := os.ReadFile(ref.Path)
 		if err == nil {
-			data, err = fitModelImage(data)
+			data, err = modelimage.Fit(data)
 		}
 		if err != nil {
 			return nil, problems.ImageInvalid.Newf("image %q could not be read", filepath.Base(ref.Path)).WithCause(errors.Join(errInvalidRequest, err))
 		}
-		out = append(out, ImageAttachment{
+		out = append(out, modelimage.Attachment{
 			Placeholder: ref.Placeholder,
 			Path:        ref.Path,
 			Mime:        http.DetectContentType(data),
@@ -2545,7 +2546,7 @@ func (ls *liveSession) failUnreadTurn(ctx context.Context, p turnPrompt, pastes 
 // and nothing starts — or finds the turn registered and its settle wait covers
 // it. The unlock is deferred so a panic here leaves the lock released:
 // guardSession's report goes through emit, which waits on the same lock.
-func (ls *liveSession) beginTurnStream(ctx context.Context, text string, pastes []pasteRecord, images []ImageAttachment) <-chan any {
+func (ls *liveSession) beginTurnStream(ctx context.Context, text string, pastes []pasteRecord, images []modelimage.Attachment) <-chan any {
 	ls.lockSettled()
 	defer ls.mu.Unlock()
 	if ls.closed || ctx.Err() != nil {
@@ -3012,7 +3013,7 @@ func (ls *liveSession) resendSignedOut(backend string, remote bool) {
 // at a time: the agent serializes overlapping turns internally, but a second
 // client's prompt silently queueing behind an invisible turn would be
 // indistinguishable from a hang.
-func (ls *liveSession) submitChildTurn(subId, text string, refs []serverapi.PasteRef, images []ImageAttachment, remote bool) (string, error) {
+func (ls *liveSession) submitChildTurn(subId, text string, refs []serverapi.PasteRef, images []modelimage.Attachment, remote bool) (string, error) {
 	child := ls.agent.subagentById(subId)
 	if child == nil {
 		return "", errSessionNotFound
@@ -3050,7 +3051,7 @@ func (ls *liveSession) submitChildTurn(subId, text string, refs []serverapi.Past
 	return turnId, nil
 }
 
-func (ls *liveSession) pumpChildTurn(ctx context.Context, cancel context.CancelFunc, child *Agent, subId, turnId, text string, pastes []sessionPaste, images []ImageAttachment, remote bool) {
+func (ls *liveSession) pumpChildTurn(ctx context.Context, cancel context.CancelFunc, child *Agent, subId, turnId, text string, pastes []sessionPaste, images []modelimage.Attachment, remote bool) {
 	defer ls.guardSession("a subagent turn pump")
 	ended := false
 	// Called before the turn's last event is numbered, so a list read on that event finds the turn over.

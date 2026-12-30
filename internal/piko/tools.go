@@ -14,6 +14,7 @@ import (
 	"github.com/parallelworks/piko/internal/atomicfile"
 	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/hooks"
+	"github.com/parallelworks/piko/internal/modelimage"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/textutil"
@@ -30,20 +31,12 @@ type ToolImpl interface {
 	Execute(ctx context.Context, args json.RawMessage) (string, error)
 }
 
-// ImageAttachment is one image a prompt or tool result carries to the model.
-type ImageAttachment struct {
-	Placeholder string // "[Image #1]" when pasted, "@path" when referenced
-	Path        string
-	Mime        string
-	Data        []byte
-}
-
 // ToolResult is a tool's output: text the model reads, plus optional images it
 // can view. Text-only tools are wrapped by the registry via TextResult; image
 // content is populated by image-returning tools (see #16724).
 type ToolResult struct {
 	Text    string
-	Images  []ImageAttachment
+	Images  []modelimage.Attachment
 	IsError bool
 	// EndTurn is set when a PreToolUse/PostToolUse hook returned continue:false;
 	// the turn ends with EndReason once the batch's calls finish.
