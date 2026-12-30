@@ -602,6 +602,62 @@ func TestShellCommandKeepsItsImagePaths(t *testing.T) {
 	}
 }
 
+// A `!` in front of a draft makes it a command, which takes no images, so the ones dropped into it go back to their paths.
+func TestDraftThatBecomesAShellCommandKeepsItsImagePaths(t *testing.T) {
+	dir := t.TempDir()
+	plain, spaced := dir+"/shot.png", "'"+dir+"/my shot.png'"
+	for _, path := range []string{plain, strings.Trim(spaced, "'")} {
+		if err := os.WriteFile(path, tinyPNG(t), 0600); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+	}
+	command := "cp " + plain + ", " + spaced + " " + plain + " there"
+	for name, start := range map[string]func(FSModel) FSModel{
+		"typed": func(m FSModel) FSModel { return typeKeys(m, "!cp ") },
+		"pasted": func(m FSModel) FSModel {
+			u, _ := m.update(tea.PasteMsg{Content: "!cp "})
+			return u.(FSModel)
+		},
+	} {
+		stub := &stubAgent{}
+		m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub}), 80, 24)
+		u, _ := m.update(tea.PasteMsg{Content: strings.TrimPrefix(command, "cp ")})
+		m = u.(FSModel)
+		if got, want := m.composer.value(), "[Image #1], [Image #2] [Image #3] there"; got != want {
+			t.Fatalf("%s: draft = %q, want %q", name, got, want)
+		}
+		m.composer.textarea.MoveToBegin()
+		m = start(m)
+		if got := m.composer.value(); got != "!"+command {
+			t.Errorf("%s: input = %q, want %q", name, got, "!"+command)
+		}
+		submit(t, m)
+		if !slices.Equal(stub.shellRan, []string{command}) {
+			t.Errorf("%s: ran %q, want %q", name, stub.shellRan, command)
+		}
+	}
+}
+
+func TestDraftThatIsNoShellCommandAfterAllAttachesItsImagesAgain(t *testing.T) {
+	path := t.TempDir() + "/shot.png"
+	if err := os.WriteFile(path, tinyPNG(t), 0600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{}}), 80, 24)
+	u, _ := m.update(tea.PasteMsg{Content: path + " describe"})
+	m = u.(FSModel)
+	m.composer.textarea.MoveToBegin()
+	m = typeKeys(m, "!")
+	u, _ = m.update(tea.KeyPressMsg{Code: tea.KeyBackspace})
+	m = u.(FSModel)
+	m.composer.textarea.MoveToEnd()
+	m = typeKeys(m, " it")
+	text := m.composer.value()
+	if images := m.composer.takeImages(text); len(images) != 1 || text != images[0].Placeholder+" describe it" {
+		t.Errorf("draft = %q with %d images, want its image attached", text, len(images))
+	}
+}
+
 // Each upload may take long to fail, so once a connection is lost the draft's other images wait for the next try.
 func TestLostConnectionIsTriedOnceForAllImages(t *testing.T) {
 	stub := &stubAgent{saveImageErr: lostUpload("connection refused")}

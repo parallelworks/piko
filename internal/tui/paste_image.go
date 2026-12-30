@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -39,6 +40,8 @@ type ImageAttachment struct {
 	Mime        string
 	Data        []byte
 	preview     *imageItem
+	// dropped is the path the draft held in the image's place, quotes included; empty for one that came without.
+	dropped string
 }
 
 var promptTokenRe = regexp.MustCompile(`'[^'\n]+'|"[^"\n]+"|[^\s'"]+`)
@@ -248,6 +251,9 @@ func (c *composer) absorbDroppedImages(r AgentRunner, sending bool) (denied []st
 			held[path] = kept
 			continue
 		}
+		image := c.images[placeholder]
+		image.dropped = token
+		c.images[placeholder] = image
 		text = strings.Replace(text, token, placeholder, 1)
 		replaced = true
 	}
@@ -257,6 +263,13 @@ func (c *composer) absorbDroppedImages(r AgentRunner, sending bool) (denied []st
 		c.noteBufferEdited()
 	}
 	return denied, failed, waiting
+}
+
+// withDroppedPaths is text with the draft's images back as the paths they were dropped as.
+func (c composer) withDroppedPaths(text string) string {
+	return serverapi.ImagePlaceholderPattern.ReplaceAllStringFunc(text, func(placeholder string) string {
+		return cmp.Or(c.images[placeholder].dropped, placeholder)
+	})
 }
 
 // absorbDroppedImages leaves a shell command's paths alone, as the command runs with them.

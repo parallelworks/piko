@@ -290,7 +290,7 @@ func (c *composer) setInputCursorAtEnd(text string) {
 	c.textarea.MoveToEnd()
 }
 
-// enterShellMode takes a `!` typed or pasted at the start of the input as shell mode, dropping it from the text.
+// enterShellMode takes a `!` typed or pasted at the start of the input as shell mode, dropping it from the text. A command takes no images, so it gets the paths of those dropped into the draft.
 func (c *composer) enterShellMode() {
 	v := c.textarea.Value()
 	if c.shell || !isShellPrefix(v) {
@@ -300,7 +300,7 @@ func (c *composer) enterShellMode() {
 	// A `!` typed before the text leaves the cursor right after it, at the start of the command.
 	typedFirst := c.textarea.Line() == 0 && c.textarea.Column() == len([]rune(v[:cut]))
 	c.shell = true
-	c.setInputCursorAtEnd(v[cut:])
+	c.setInputCursorAtEnd(c.withDroppedPaths(v[cut:]))
 	if typedFirst {
 		c.textarea.MoveToBegin()
 	}
