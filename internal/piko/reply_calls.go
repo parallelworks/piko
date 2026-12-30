@@ -10,6 +10,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/inference"
+	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/internal/turnstop"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
@@ -85,7 +86,7 @@ func callKey(tc parallelworks.ToolCall) string {
 func (a *Agent) newReplyCalls(ctx context.Context, emit turnEmitter) *replyCalls {
 	return &replyCalls{
 		a: a, ctx: ctx, emit: emit, wake: make(chan struct{}, 1),
-		replyID: randomHex(8), byKey: map[string]*replyCall{}, written: map[string]bool{},
+		replyID: textutil.RandomHex(8), byKey: map[string]*replyCall{}, written: map[string]bool{},
 	}
 }
 

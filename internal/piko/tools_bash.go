@@ -75,25 +75,6 @@ func (args bashArgs) overrideSummary(workdir string) string {
 	return strings.Join(parts, " ")
 }
 
-type boundedCommandOutput struct {
-	buf       bytes.Buffer
-	truncated bool
-}
-
-func (b *boundedCommandOutput) Write(p []byte) (int, error) {
-	n := len(p)
-	remaining := max(maxOutputBytes-b.buf.Len(), 0)
-	if len(p) > remaining {
-		p = p[:remaining]
-		b.truncated = true
-	}
-	_, _ = b.buf.Write(p)
-	return n, nil
-}
-
-func (b *boundedCommandOutput) Len() int      { return b.buf.Len() }
-func (b *boundedCommandOutput) Bytes() []byte { return b.buf.Bytes() }
-
 func (t *BashTool) Name() string { return "Bash" }
 
 // ConcurrencySafeCall lets an inspection overlap; one in the background, with env overrides or unsandboxed runs alone.
@@ -511,7 +492,7 @@ func (call shellCall) runForeground(ctx context.Context, shell, command string, 
 	cmd.Cancel = func() error { return procgroup.Kill(cmd) }
 	cmd.WaitDelay = 2 * time.Second
 
-	var stdout, stderr boundedCommandOutput
+	var stdout, stderr textutil.BoundedOutput
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := sandboxed.Prepare(cmd); err != nil {
@@ -521,7 +502,7 @@ func (call shellCall) runForeground(ctx context.Context, shell, command string, 
 	return shellResult(&stdout, &stderr, cmd.Run(), deniedHint), nil
 }
 
-func shellResult(stdout, stderr *boundedCommandOutput, err error, deniedHint string) string {
+func shellResult(stdout, stderr *textutil.BoundedOutput, err error, deniedHint string) string {
 	// ErrWaitDelay: foreground process succeeded but a background child held the pipe open; not a failure.
 	if errors.Is(err, exec.ErrWaitDelay) {
 		err = nil
@@ -529,8 +510,8 @@ func shellResult(stdout, stderr *boundedCommandOutput, err error, deniedHint str
 
 	var result bytes.Buffer
 	if stdout.Len() > 0 {
-		out := textutil.TruncateUTF8(stdout.Bytes(), maxOutputBytes)
-		if stdout.truncated {
+		out := textutil.TruncateUTF8(stdout.Bytes(), textutil.MaxCommandOutput)
+		if stdout.Truncated {
 			result.WriteString("[output truncated]\n")
 		}
 		result.Write(out)
@@ -539,8 +520,8 @@ func shellResult(stdout, stderr *boundedCommandOutput, err error, deniedHint str
 		if result.Len() > 0 {
 			result.WriteString("\n")
 		}
-		errOut := textutil.TruncateUTF8(stderr.Bytes(), maxOutputBytes)
-		if stderr.truncated {
+		errOut := textutil.TruncateUTF8(stderr.Bytes(), textutil.MaxCommandOutput)
+		if stderr.Truncated {
 			result.WriteString("[stderr truncated]\n")
 		}
 		result.WriteString("STDERR:\n")
@@ -575,5 +556,3 @@ func withOutputSoFar(note, output string) string {
 	}
 	return note + " Its output so far:\n" + output
 }
-
-const maxOutputBytes = 100 * 1024 // 100KB

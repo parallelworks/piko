@@ -16,6 +16,7 @@ import (
 	"github.com/parallelworks/piko/internal/hostkey"
 	"github.com/parallelworks/piko/internal/process"
 	"github.com/parallelworks/piko/internal/statedirs"
+	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/problems"
 )
 
@@ -66,7 +67,7 @@ func leaseHeld(format string, args ...any) error {
 }
 
 // processId marks leases written by this process; see SessionLease.Proc.
-var processId = randomHex(8)
+var processId = textutil.RandomHex(8)
 
 var (
 	// ErrSessionLeaseHeld reports that another live process owns the session.
@@ -244,7 +245,7 @@ func AcquireSessionLease(sessionId string) (*HeldSessionLease, error) {
 		return nil, err
 	}
 
-	h := &HeldSessionLease{sessionId: sessionId, path: path, pid: pid, token: randomHex(8), acquired: time.Now()}
+	h := &HeldSessionLease{sessionId: sessionId, path: path, pid: pid, token: textutil.RandomHex(8), acquired: time.Now()}
 	if err := h.write(); err != nil {
 		return nil, err
 	}

@@ -22,6 +22,7 @@ import (
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/internal/testwait"
+	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/ossandbox"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -409,7 +410,7 @@ func TestBashSandboxDenialHint(t *testing.T) {
 		{"permission denied\nExit code: 3", exec.ErrWaitDelay, true, false},
 		{"permission denied", failure, false, false},
 	} {
-		var stdout, stderr boundedCommandOutput
+		var stdout, stderr textutil.BoundedOutput
 		_, _ = stdout.Write([]byte(tc.out))
 		var sb *shellSandbox
 		if tc.sandboxed {

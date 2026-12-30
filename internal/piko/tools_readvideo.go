@@ -25,6 +25,7 @@ import (
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/modelimage"
 	"github.com/parallelworks/piko/internal/regularfile"
+	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/serverapi"
 	"golang.org/x/sync/semaphore"
 )
@@ -674,7 +675,7 @@ func (r videoRead) run(ctx context.Context, program string, args func(input stri
 	cmd.ExtraFiles = []*os.File{f}
 	cmd.Dir = r.tool.workspace
 	cmd.Env = env.Child()
-	var log boundedCommandOutput
+	var log textutil.BoundedOutput
 	cmd.Stderr = &log
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

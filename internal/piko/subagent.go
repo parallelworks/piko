@@ -142,7 +142,7 @@ func agentColorOrAuto(defColor, id string) string {
 		return defColor
 	}
 	n := 0
-	if v, ok := parseSubagentSeq(id); ok {
+	if v, ok := textutil.ParseSubagentSeq(id); ok {
 		n = int(v)
 	}
 	if n == 0 {
@@ -263,7 +263,7 @@ type backgroundTask struct {
 // runningBackgroundWork lists the background agents, commands and detached calls still running.
 func (a *Agent) runningBackgroundWork() []backgroundTask {
 	a.subagentsMu.Lock()
-	ids := slices.SortedFunc(maps.Keys(a.backgroundRuns), compareTaskIds)
+	ids := slices.SortedFunc(maps.Keys(a.backgroundRuns), textutil.CompareTaskIds)
 	work := make([]backgroundTask, 0, len(ids)+len(a.detachedCalls))
 	for _, id := range ids {
 		work = append(work, backgroundTask{id: id, kind: "agent", label: cmp.Or(a.taskDescriptionLocked(id), id)})
@@ -938,7 +938,7 @@ func (a *Agent) unclaimedTaskWaitsLocked() []handedOffTaskWait {
 		}
 		waits = append(waits, wait.handedOffTaskWait)
 	}
-	slices.SortFunc(waits, func(x, y handedOffTaskWait) int { return compareTaskIds(x.Task, y.Task) })
+	slices.SortFunc(waits, func(x, y handedOffTaskWait) int { return textutil.CompareTaskIds(x.Task, y.Task) })
 	return waits
 }
 
@@ -2166,7 +2166,7 @@ func (a *Agent) subagentList(withDismissed bool) []serverapi.Subagent {
 	usage := root.SubagentUsage()
 	root.subagentsMu.Lock()
 	defer root.subagentsMu.Unlock()
-	ids := slices.SortedFunc(maps.Keys(root.subagents), compareTaskIds)
+	ids := slices.SortedFunc(maps.Keys(root.subagents), textutil.CompareTaskIds)
 	out := make([]serverapi.Subagent, 0, len(ids))
 	for _, id := range ids {
 		if !withDismissed && root.subagentDismissed[id] {
@@ -2412,7 +2412,7 @@ func (a *Agent) stopTaskForModel(id string) string {
 	a.subagentsMu.Lock()
 	if !a.backgroundRuns[id] {
 		var running []string
-		for _, rid := range slices.SortedFunc(maps.Keys(a.backgroundRuns), compareTaskIds) {
+		for _, rid := range slices.SortedFunc(maps.Keys(a.backgroundRuns), textutil.CompareTaskIds) {
 			running = append(running, a.taskLabelLocked(rid))
 		}
 		a.subagentsMu.Unlock()

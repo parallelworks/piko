@@ -10,6 +10,7 @@ import (
 	"github.com/parallelworks/foundation/problem"
 	"github.com/parallelworks/piko/internal/cliaccount"
 	"github.com/parallelworks/piko/internal/logincli"
+	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -187,7 +188,7 @@ func (s *loginService) start(ctx context.Context, session, actor, account string
 		return nil, err
 	}
 	login := &loginRecord{
-		info:  serverapi.ClaudeLogin{Id: randomHex(16), Account: account, Status: "running", ExpiresAt: expiresAt},
+		info:  serverapi.ClaudeLogin{Id: textutil.RandomHex(16), Account: account, Status: "running", ExpiresAt: expiresAt},
 		actor: actor, subject: subject, session: session, terminal: terminal, cancel: cancel,
 		exited: resume,
 		done:   make(chan struct{}), changed: make(chan struct{}),

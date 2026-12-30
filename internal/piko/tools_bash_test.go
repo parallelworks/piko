@@ -14,6 +14,7 @@ import (
 	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/serverapi"
 )
 
@@ -400,19 +401,20 @@ func TestBashBackgroundedChildSuccessNotReportedAsError(t *testing.T) {
 }
 
 func TestRunShellCommandBoundsCapturedOutput(t *testing.T) {
-	out, err := runShellCommand(
-		t.Context(), t.TempDir(), "bash",
-		`yes 0123456789 | head -c 204800`,
-		5*time.Second, nil, nil,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out, "[output truncated]") {
-		t.Fatalf("large command output was not marked truncated: %q", out)
-	}
-	if len(out) > maxOutputBytes+1024 {
-		t.Fatalf("captured command output grew beyond its bound: %d bytes", len(out))
+	for note, command := range map[string]string{
+		"[output truncated]": `yes 0123456789 | head -c 204800`,
+		"[stderr truncated]": `yes 0123456789 | head -c 204800 >&2`,
+	} {
+		out, err := runShellCommand(t.Context(), t.TempDir(), "bash", command, 5*time.Second, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out, note) {
+			t.Errorf("large command output lacks %s: %.80q", note, out)
+		}
+		if len(out) > textutil.MaxCommandOutput+1024 {
+			t.Errorf("captured command output grew beyond its bound: %d bytes", len(out))
+		}
 	}
 }
 

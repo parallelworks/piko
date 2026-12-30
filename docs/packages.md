@@ -46,6 +46,7 @@ The application and its tests live in [`internal/piko`](../internal/piko).
 | Git indexes | [`internal/gitindex`](../internal/gitindex) reads indexed submodule paths for the repository guard in [`internal/gitguard`](../internal/gitguard) and finds split-index links for its read-only Git view. |
 | Git repositories | [`internal/gitrepo`](../internal/gitrepo) reads folders as git does when it looks for a repository, and the settings a git config file holds. Its `Output` runs git for a command that only reads, with the options in [`owngit`](../owngit). |
 | Scheduled prompts | [`cron.go`](../internal/piko/cron.go) owns the scheduler and saved jobs. [`internal/cronspec`](../internal/cronspec) parses expressions and calculates times. |
+| Text helpers | [`internal/textutil`](../internal/textutil) shortens text and strips terminal control characters from it, formats durations, keeps a command's output to a fixed size, makes random identifiers, and parses and orders task ids. |
 
 ## Compatibility checklist
 

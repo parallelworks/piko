@@ -517,7 +517,7 @@ func delegatedSubagentID(text string) string {
 	for _, prefix := range []string{backgroundStartedPrefix + " ", backgroundMovedPrefix + " ", "[Background subagent ", "[Message from subagent "} {
 		if rest, ok := strings.CutPrefix(text, prefix); ok {
 			id, _, _ := strings.Cut(rest, " ")
-			if _, ok := parseSubagentSeq(id); ok {
+			if _, ok := textutil.ParseSubagentSeq(id); ok {
 				return id
 			}
 		}
@@ -525,7 +525,7 @@ func delegatedSubagentID(text string) string {
 	const footer = "\n\n(subagent_id: "
 	if _, rest, ok := strings.CutLast(text, footer); ok {
 		id, _, _ := strings.Cut(rest, " ")
-		if _, ok := parseSubagentSeq(id); ok && strings.HasSuffix(text, subagentFollowUpNote(id)) {
+		if _, ok := textutil.ParseSubagentSeq(id); ok && strings.HasSuffix(text, subagentFollowUpNote(id)) {
 			return id
 		}
 	}

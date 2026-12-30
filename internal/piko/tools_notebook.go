@@ -16,6 +16,7 @@ import (
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/notebookdoc"
 	"github.com/parallelworks/piko/internal/regularfile"
+	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
@@ -457,7 +458,7 @@ func (t *NotebookRunTool) execute(ctx context.Context, base, jupyterKernel, code
 	if err != nil {
 		return "", err
 	}
-	session := randomHex(8)
+	session := textutil.RandomHex(8)
 	wsURL := fmt.Sprintf("wss://%s%sapi/kernels/%s/channels?session_id=%s", t.client().PlatformHost(), base, jupyterKernel, session)
 	//nolint:bodyclose // the websocket library owns the handshake response body
 	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPHeader: header})
@@ -467,7 +468,7 @@ func (t *NotebookRunTool) execute(ctx context.Context, base, jupyterKernel, code
 	defer func() { _ = conn.CloseNow() }()
 	conn.SetReadLimit(64 << 20)
 
-	msgID := randomHex(8)
+	msgID := textutil.RandomHex(8)
 	request := jupyterMessage{
 		Header: map[string]any{
 			"msg_id": msgID, "msg_type": "execute_request", "session": session,
