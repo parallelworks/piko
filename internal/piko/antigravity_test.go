@@ -19,6 +19,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1913,7 +1914,13 @@ func steeringScript() fakeagy.Script {
 // steerDuringTheCall runs prompt in ls, sending note while agy's gated Bash call runs in workspace, and returns the turn's events, each of which watch sees as it comes.
 func steerDuringTheCall(t *testing.T, ls *liveSession, workspace, prompt, note string, watch ...func(AgentStreamEvent)) []AgentStreamEvent {
 	t.Helper()
-	stream := ls.agent.RunTurnStreaming(t.Context(), prompt)
+	return steerDuringTheCallOn(t.Context(), t, ls, workspace, prompt, note, watch...)
+}
+
+// steerDuringTheCallOn is steerDuringTheCall for a turn that runs on ctx.
+func steerDuringTheCallOn(ctx context.Context, t *testing.T, ls *liveSession, workspace, prompt, note string, watch ...func(AgentStreamEvent)) []AgentStreamEvent {
+	t.Helper()
+	stream := ls.agent.RunTurnStreaming(ctx, prompt)
 	testwait.Within(t, 10*time.Second, "the call to start", func() bool {
 		_, err := os.Stat(filepath.Join(workspace, "started"))
 		return err == nil
@@ -2222,6 +2229,21 @@ func TestAntigravityTellsAgyThatImagesItQueuedFollow(t *testing.T) {
 	}
 }
 
+// lateToAnswer holds up the first request made with it while hold returns true, after the request is written and before it waits for its answer, which is when the connection first reads a value of its own from it.
+type lateToAnswer struct {
+	context.Context
+	hold func() bool
+	held atomic.Bool
+	goOn chan struct{}
+}
+
+func (c *lateToAnswer) Value(key any) any {
+	if reflect.TypeOf(key).PkgPath() == reflect.TypeFor[acp.Connection]().PkgPath() && c.hold() && c.held.CompareAndSwap(false, true) {
+		<-c.goOn
+	}
+	return c.Context.Value(key)
+}
+
 // The requests agy makes before it goes on to a queued message don't hold its images, so they don't show the model took them.
 func TestAntigravityLeavesOutTheImagesOfAQueuedMessageTheModelRefused(t *testing.T) {
 	const failure = "INVALID_ARGUMENT (code 400): Unable to process input image."
@@ -2234,11 +2256,14 @@ func TestAntigravityLeavesOutTheImagesOfAQueuedMessageTheModelRefused(t *testing
 		queued []int
 		// after is how many images the next turn passes on.
 		after int
+		// late holds up whoever waits for the first prompt's answer until agy went on to the user's message.
+		late bool
 	}{
-		"with the user's message": {[]fakeagy.Step{{Batch: []fakeagy.Step{look, run}}}, fakeagy.Step{}, []int{1}, 0},
+		"with the user's message": {[]fakeagy.Step{{Batch: []fakeagy.Step{look, run}}}, fakeagy.Step{}, []int{1}, 0, false},
 		// The image of a reply that ended goes ahead of a message sent during the next one, which holds none.
-		"ahead of the user's message":           {[]fakeagy.Step{look, run}, fakeagy.Step{FailRequest: failure}, []int{1, 0}, 0},
-		"taken ahead of the message it refuses": {[]fakeagy.Step{look, run}, fakeagy.Step{Say: "seen"}, []int{1, 0}, 1},
+		"ahead of the user's message":                          {[]fakeagy.Step{look, run}, fakeagy.Step{FailRequest: failure}, []int{1, 0}, 0, false},
+		"taken ahead of the message it refuses":                {[]fakeagy.Step{look, run}, fakeagy.Step{Say: "seen"}, []int{1, 0}, 1, false},
+		"taken ahead of the message it refuses, heard of late": {[]fakeagy.Step{look, run}, fakeagy.Step{Say: "seen"}, []int{1, 0}, 1, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			image, message := filepath.Join(t.TempDir(), "gate"), filepath.Join(t.TempDir(), "gate")
@@ -2255,10 +2280,15 @@ func TestAntigravityLeavesOutTheImagesOfAQueuedMessageTheModelRefused(t *testing
 			rig := newClientTestRig(t)
 			writeTestImages(t, rig.ws, "a.png")
 			ls := newAntigravitySession(t, rig, "bypass-permissions")
-			events := steerDuringTheCall(t, ls, rig.ws, "run it", "also this", func(e AgentStreamEvent) {
+			// Naming the session makes requests of its own.
+			ls.agent.autoNameAttempted = true
+			ctx := &lateToAnswer{Context: t.Context(), goOn: make(chan struct{}), hold: func() bool { return tc.late && ls.agent.antigravity.turn.Load() != nil }}
+			hear := sync.OnceFunc(func() { close(ctx.goOn) })
+			t.Cleanup(hear)
+			events := steerDuringTheCallOn(ctx, t, ls, rig.ws, "run it", "also this", func(e AgentStreamEvent) {
 				switch {
 				case e.Type == "chunk" && e.Content == "unsteered-marker":
-					// Steer assumes that the model takes longer to answer a queued message than piko takes to go on to it.
+					// The fake asks no model, so what it writes for a queued message can overtake its answer to the prompt before.
 					testwait.Within(t, 10*time.Second, "piko to go on to the first queued message", func() bool {
 						turn := ls.agent.antigravity.turn.Load()
 						turn.mu.Lock()
@@ -2267,6 +2297,7 @@ func TestAntigravityLeavesOutTheImagesOfAQueuedMessageTheModelRefused(t *testing
 					})
 					open(image)
 				case e.Type == "user_note":
+					hear()
 					open(message)
 				}
 			})
@@ -2286,6 +2317,21 @@ func TestAntigravityLeavesOutTheImagesOfAQueuedMessageTheModelRefused(t *testing
 				t.Fatalf("queued images = %v, want %v; the turn after passed on %d, want %d: %+v", queued, tc.queued, last.Images, tc.after, prompts)
 			}
 		})
+	}
+}
+
+// piko can hear that agy goes on to a queued message only once the turn is over, as when agy exits. The message then goes out with the next prompt, and nowhere else.
+func TestAntigravityPassesOnAQueuedMessageItHearsOfTooLate(t *testing.T) {
+	steer := &antigravityQueuedSteer{handovers: []handover{{message: parallelworks.ChatMessage{Role: "user", Content: "also this"}}}, images: true}
+	reply := &antigravityReply{calls: []*antigravityCall{{}}}
+	turn := &antigravityTurn{replies: []*antigravityReply{reply}, queued: []*antigravityQueuedSteer{steer}}
+	turn.closeUpdates()
+	turn.readQueued(steer, []string{"image"})
+	if len(turn.unread) != 0 || len(reply.handovers) != 0 {
+		t.Fatalf("the ended turn took images %v and messages %+v", turn.unread, reply.handovers)
+	}
+	if unread := turn.takeUnread(false); len(unread) != 1 || chatcontent.Text(unread[0].message.Content) != "also this" {
+		t.Fatalf("passed on = %+v", unread)
 	}
 }
 
