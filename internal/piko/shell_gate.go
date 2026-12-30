@@ -4,6 +4,7 @@ import (
 	"cmp"
 
 	"github.com/parallelworks/piko/internal/gitguard"
+	"github.com/parallelworks/piko/internal/pathguard"
 	"github.com/parallelworks/piko/internal/permissions"
 )
 
@@ -30,12 +31,12 @@ func checkShellCommand(engine *permissions.Engine, command, workspace string, re
 		return shellBlocked, reason
 	}
 	if remote {
-		if refusal := opensLocalSession(command); refusal != "" {
+		if refusal := pathguard.OpensLocalSession(command); refusal != "" {
 			return shellBlocked, refusal
 		}
 	}
 	mode := engine.TurnModeForOrigin(remote, ceiling)
-	denied, unchecked := shellDenials(engine, command, nil, workspace, workspace, mode)
+	denied, unchecked := pathguard.ShellDenials(engine, command, nil, workspace, workspace, mode)
 	if denied != "" {
 		return shellBlocked, denied
 	}
@@ -47,12 +48,12 @@ func checkShellCommand(engine *permissions.Engine, command, workspace string, re
 	if validation.Blocked {
 		return shellBlocked, validation.Reason
 	}
-	if remote && changesUserSettings(validation, command, workspace, workspace, nil) {
-		return shellConfig, userSettingsReason
+	if remote && pathguard.ChangesUserSettings(validation, command, workspace, workspace, nil) {
+		return shellConfig, pathguard.UserSettingsReason
 	}
 	// A local bypass is the user's own standing yes; a remote origin never has one.
 	if remote || mode != permissions.ModeBypass {
-		if reason := changesProtectedConfig(validation, command, workspace, workspace, nil); reason != "" {
+		if reason := pathguard.ChangesProtectedConfig(validation, command, workspace, workspace, nil); reason != "" {
 			return shellConfig, reason
 		}
 		if reason := gitguard.UnprotectedRepository(command, nil, workspace, workspace); reason != "" {
@@ -68,7 +69,7 @@ func checkShellCommand(engine *permissions.Engine, command, workspace string, re
 		return shellRisky, confirm
 	}
 	d := engine.DecideForOrigin("Bash", permissions.BashInput(command), remote, ceiling)
-	asked := shellAsk(engine, command, nil, workspace, workspace)
+	asked := pathguard.ShellAsk(engine, command, nil, workspace, workspace)
 	switch {
 	case !d.Allow:
 		return shellBlocked, d.Reason

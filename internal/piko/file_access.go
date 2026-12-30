@@ -11,17 +11,13 @@ import (
 	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
+	"github.com/parallelworks/piko/internal/pathguard"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/turnstop"
 	"github.com/parallelworks/piko/serverapi"
 )
 
 const outsideFileConfirmReason = serverapi.OutsideFileConfirmReason
-
-const (
-	changedAgentDefReason = "runs an agent definition added or changed since this session started"
-	changedAgentDefDenied = "running an agent definition added or changed since this session started"
-)
 
 type workspaceAccess struct {
 	engine  *permissions.Engine
@@ -36,28 +32,28 @@ type workspaceAccess struct {
 	isolation    *worktreeIsolation
 }
 
-func (w *workspaceAccess) set(kind accessKind) *approvedDirectories {
-	if kind == accessWrite {
+func (w *workspaceAccess) set(kind pathguard.Access) *approvedDirectories {
+	if kind == pathguard.Write {
 		return w.write
 	}
 	return w.read
 }
 
-func (w *workspaceAccess) allows(kind accessKind, path string) bool {
-	return w.set(kind).contains(path) || (kind == accessRead && w.write.contains(path))
+func (w *workspaceAccess) allows(kind pathguard.Access, path string) bool {
+	return w.set(kind).contains(path) || (kind == pathguard.Read && w.write.contains(path))
 }
 
-func (w *workspaceAccess) grant(kind accessKind, target string) {
+func (w *workspaceAccess) grant(kind pathguard.Access, target string) {
 	w.set(kind).add(grantRoot(target))
 }
 
 // target is canonical (fspath.ResolveSandboxed's result); a trailing separator marks a directory, as in Bash approvals.
-func (w *workspaceAccess) authorize(ctx context.Context, tool string, rawArgs json.RawMessage, target string, kind accessKind) (deny string, err error) {
+func (w *workspaceAccess) authorize(ctx context.Context, tool string, rawArgs json.RawMessage, target string, kind pathguard.Access) (deny string, err error) {
 	path := filepath.Clean(target)
 	if w == nil {
 		return failClosed(target), nil
 	}
-	if kind == accessRead && w.sessionFiles != nil && w.sessionFiles(path) {
+	if kind == pathguard.Read && w.sessionFiles != nil && w.sessionFiles(path) {
 		return "", nil
 	}
 	// Directories added to the session open to every turn; the saved allowlist is the local owner's authority and never pre-approves a remote origin, and bypass does only up to the remote ceiling, as in Engine.Decide.
@@ -72,11 +68,11 @@ func (w *workspaceAccess) authorize(ctx context.Context, tool string, rawArgs js
 			mode, session = permissions.Clamp(mode, ceiling), permissions.Clamp(session, ceiling)
 		}
 		// A child of a bypass session asks no one, but a read-only child still never writes.
-		if mode == permissions.ModeBypass || (session == permissions.ModeBypass && (kind == accessRead || mode != permissions.ModeReadOnly)) {
+		if mode == permissions.ModeBypass || (session == permissions.ModeBypass && (kind == pathguard.Read || mode != permissions.ModeReadOnly)) {
 			return "", nil
 		}
 		// Auto mode reads anywhere unreviewed, its narrowed children too; where the data goes next is what the reviewer judges.
-		if kind == accessRead && session == permissions.ModeAuto {
+		if kind == pathguard.Read && session == permissions.ModeAuto {
 			return "", nil
 		}
 		// Only a path-scoped entry such as ReadFile(/data/**) widens the scope; a bare tool entry must not.
@@ -84,7 +80,7 @@ func (w *workspaceAccess) authorize(ctx context.Context, tool string, rawArgs js
 			return "", nil
 		}
 	}
-	outside := kind.verb() + " outside the workspace"
+	outside := kind.Verb() + " outside the workspace"
 	if w.review.Applies() {
 		return "", w.review.Settle(ctx, tool, rawArgs, outsideFileConfirmReason)
 	}
@@ -147,11 +143,11 @@ func (w *workspaceAccess) prompt(ctx context.Context, tool, target, reason strin
 
 // The config check runs ahead of the outside-workspace ladder so a standing grant never reaches a settings file.
 func (w *workspaceAccess) authorizeFileWrite(ctx context.Context, tool string, rawArgs json.RawMessage, workspace, resolved string, escaped error) (string, error) {
-	if reason, denied := protectedPathReason(workspace, resolved); reason != "" {
+	if reason, denied := pathguard.ProtectedPathReason(workspace, resolved); reason != "" {
 		return w.authorizeProtected(ctx, tool, rawArgs, workspace, resolved, reason, denied)
 	}
 	if escaped != nil {
-		return w.authorize(ctx, tool, rawArgs, resolved, accessWrite)
+		return w.authorize(ctx, tool, rawArgs, resolved, pathguard.Write)
 	}
 	return "", nil
 }
@@ -161,15 +157,15 @@ func (w *workspaceAccess) authorizeProtected(ctx context.Context, tool string, r
 	if w == nil {
 		return failClosedProtected(target, denied), nil
 	}
-	if reason == userSettingsReason && w.engine != nil && w.engine.RemoteTurn() {
+	if reason == pathguard.UserSettingsReason && w.engine != nil && w.engine.RemoteTurn() {
 		return remoteSettingsRefused(w.hooks, tool, rawArgs), nil
 	}
 	if w.engine != nil && w.engine.TurnMode() == permissions.ModeBypass {
 		// Except in a file ask and deny rules load from while one is set, since the write could drop it.
-		if !hasAskOrDenyRules(w.engine) || !fspath.UnderAnyRoot(target, ruleFiles(workspace)) {
+		if !pathguard.HasAskOrDenyRules(w.engine) || !fspath.UnderAnyRoot(target, pathguard.RuleFiles(workspace)) {
 			return "", nil
 		}
-		reason, denied = ruleFileReason, ruleFileDenied
+		reason, denied = pathguard.RuleFileReason, pathguard.RuleFileDenied
 	}
 	if w.review.Applies() {
 		return "", w.review.Settle(ctx, tool, rawArgs, reason)
@@ -183,34 +179,34 @@ func (w *workspaceAccess) authorizeProtected(ctx context.Context, tool string, r
 	return "", w.prompt(ctx, tool, target, reason)
 }
 
-func (w *workspaceAccess) pathDenials(workspace string) pathRules {
+func (w *workspaceAccess) pathDenials(workspace string) pathguard.Rules {
 	if w == nil {
 		return nil
 	}
-	return newPathDenials(w.engine, workspace)
+	return pathguard.Denials(w.engine, workspace)
 }
 
 // denyPath is a file tool's error for a path a deny rule covers, as requested (made absolute, .. folded) or as resolved; "" when none does.
-func (w *workspaceAccess) denyPath(workspace string, kind accessKind, requested, resolved string) string {
-	if w != nil && kind == accessWrite {
+func (w *workspaceAccess) denyPath(workspace string, kind pathguard.Access, requested, resolved string) string {
+	if w != nil && kind == pathguard.Write {
 		if refused := w.isolation.refuseWrite(resolved); refused != "" {
 			return refused
 		}
 	}
-	return w.pathDenials(workspace).refuse(workspace, kind, requested, resolved)
+	return w.pathDenials(workspace).Refuse(workspace, kind, requested, resolved)
 }
 
 // askPath asks before a file tool touches a path an ask rule covers, as requested or as resolved; neither bypass, a hook's allow nor the reviewer answers it. It returns escaped still to settle, or nil after a person's yes: that prompt names the resolved path, so a link can't hide where it leads, while a hook is never shown it.
-func (w *workspaceAccess) askPath(ctx context.Context, tool string, rawArgs json.RawMessage, workspace string, kind accessKind, requested, resolved string, escaped error) (deny string, outside, err error) {
+func (w *workspaceAccess) askPath(ctx context.Context, tool string, rawArgs json.RawMessage, workspace string, kind pathguard.Access, requested, resolved string, escaped error) (deny string, outside, err error) {
 	if w == nil || hooks.AskAnswered(ctx) {
 		return "", escaped, nil
 	}
 	requested = fspath.Abs(workspace, requested)
-	d, _, ok := newPathAsks(w.engine, workspace).match(kind, requested, resolved)
+	d, _, ok := pathguard.Asks(w.engine, workspace).Match(kind, requested, resolved)
 	if !ok {
 		return "", escaped, nil
 	}
-	reason := permissions.AskReason(d.rule)
+	reason := permissions.AskReason(d.Raw)
 	if deny, settled := w.hookDecision(ctx, tool, rawArgs, reason, tool+" "+requested); settled {
 		return deny, escaped, nil
 	}
@@ -225,7 +221,7 @@ func (w *workspaceAccess) askPath(ctx context.Context, tool string, rawArgs json
 
 // remoteSettingsRefused answers a remote turn changing the user's settings, as PATCH /v1/remote-policy and a remote ! command are; no person, reviewer, hook or mode lifts it.
 func remoteSettingsRefused(engine *hooks.Engine, tool string, args json.RawMessage) string {
-	return remoteRefused(engine, tool, args, remoteSettingsRefusal)
+	return remoteRefused(engine, tool, args, pathguard.RemoteSettingsRefusal)
 }
 
 func remoteRefused(engine *hooks.Engine, tool string, args json.RawMessage, refusal string) string {
@@ -235,7 +231,7 @@ func remoteRefused(engine *hooks.Engine, tool string, args json.RawMessage, refu
 
 func failClosedProtected(target, denied string) string {
 	hint := " Re-run with --permission-mode bypass-permissions to allow."
-	if denied == ruleFileDenied {
+	if denied == pathguard.RuleFileDenied {
 		hint = ""
 	}
 	return "Error: " + denied + " (" + target + ") requires confirmation but cannot prompt in this mode." + hint
@@ -258,13 +254,13 @@ func searchTarget(path string) string {
 	return path
 }
 
-func parseFileConfirm(command, reason string) (target string, kind accessKind, ok bool) {
+func parseFileConfirm(command, reason string) (target string, kind pathguard.Access, ok bool) {
 	tool, target, ok := serverapi.SplitFileConfirm(command, reason)
 	if !ok {
 		return "", 0, false
 	}
 	if permissions.CapabilityFor(tool) == permissions.CapEdit {
-		kind = accessWrite
+		kind = pathguard.Write
 	}
 	return target, kind, true
 }

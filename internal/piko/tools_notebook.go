@@ -15,6 +15,7 @@ import (
 	"github.com/parallelworks/piko/internal/atomicfile"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/notebookdoc"
+	"github.com/parallelworks/piko/internal/pathguard"
 	"github.com/parallelworks/piko/internal/regularfile"
 	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/serverapi"
@@ -36,7 +37,7 @@ type notebookFile struct {
 
 // openNotebookFile resolves a notebook tool's path. A non-empty deny is the
 // tool's answer instead of a file.
-func openNotebookFile(ctx context.Context, tool string, rawArgs json.RawMessage, arg, workspace string, access *workspaceAccess, client func() *parallelworks.Client, pairing *serverapi.NotebookPairing, kind accessKind) (notebookFile, string, error) {
+func openNotebookFile(ctx context.Context, tool string, rawArgs json.RawMessage, arg, workspace string, access *workspaceAccess, client func() *parallelworks.Client, pairing *serverapi.NotebookPairing, kind pathguard.Access) (notebookFile, string, error) {
 	path, err := notebookPath(arg, pairing)
 	if err != nil {
 		return notebookFile{}, "", err
@@ -52,7 +53,7 @@ func openNotebookFile(ctx context.Context, tool string, rawArgs json.RawMessage,
 	if deny := access.denyPath(workspace, kind, path, resolved); deny != "" {
 		return notebookFile{}, deny, nil
 	}
-	if kind == accessWrite && arg == "" {
+	if kind == pathguard.Write && arg == "" {
 		withPath, err := pairedNotebookInput(rawArgs, path)
 		if err != nil {
 			return notebookFile{}, "", err
@@ -63,7 +64,7 @@ func openNotebookFile(ctx context.Context, tool string, rawArgs json.RawMessage,
 	if deny != "" || err != nil {
 		return notebookFile{}, deny, err
 	}
-	if kind == accessWrite {
+	if kind == pathguard.Write {
 		if deny, err := access.authorizeFileWrite(ctx, tool, rawArgs, workspace, resolved, escaped); deny != "" || err != nil {
 			return notebookFile{}, deny, err
 		}
@@ -216,7 +217,7 @@ func (t *NotebookReadTool) Execute(ctx context.Context, rawArgs json.RawMessage)
 	if err != nil {
 		return "", err
 	}
-	file, deny, err := openNotebookFile(ctx, t.Name(), rawArgs, args.NotebookPath, t.workspace, t.access, t.client, t.pairing, accessRead)
+	file, deny, err := openNotebookFile(ctx, t.Name(), rawArgs, args.NotebookPath, t.workspace, t.access, t.client, t.pairing, pathguard.Read)
 	if err != nil || deny != "" {
 		return deny, err
 	}
@@ -299,7 +300,7 @@ func (t *NotebookEditTool) Execute(ctx context.Context, rawArgs json.RawMessage)
 	if err != nil {
 		return "", err
 	}
-	file, deny, err := openNotebookFile(ctx, t.Name(), rawArgs, args.NotebookPath, t.workspace, t.access, t.client, t.pairing, accessWrite)
+	file, deny, err := openNotebookFile(ctx, t.Name(), rawArgs, args.NotebookPath, t.workspace, t.access, t.client, t.pairing, pathguard.Write)
 	if err != nil || deny != "" {
 		return deny, err
 	}

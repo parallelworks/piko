@@ -11,6 +11,7 @@ import (
 	"github.com/parallelworks/piko/internal/atomicfile"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
+	"github.com/parallelworks/piko/internal/pathguard"
 	"github.com/parallelworks/piko/serverapi"
 )
 
@@ -64,10 +65,10 @@ func (t *WriteFileTool) Execute(ctx context.Context, rawArgs json.RawMessage) (s
 	}
 
 	resolved, err := fspath.ResolveSandboxed(t.workspace, args.Path)
-	if deny := t.access.denyPath(t.workspace, accessWrite, args.Path, resolved); deny != "" {
+	if deny := t.access.denyPath(t.workspace, pathguard.Write, args.Path, resolved); deny != "" {
 		return deny, nil
 	}
-	deny, escaped, err := t.access.askPath(ctx, t.Name(), rawArgs, t.workspace, accessWrite, args.Path, resolved, err)
+	deny, escaped, err := t.access.askPath(ctx, t.Name(), rawArgs, t.workspace, pathguard.Write, args.Path, resolved, err)
 	if deny != "" || err != nil {
 		return deny, err
 	}

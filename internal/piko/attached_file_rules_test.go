@@ -16,6 +16,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/configdirs"
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/pathguard"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/internal/testwait"
@@ -240,7 +241,7 @@ func TestTerminalChecksASessionsDenyRules(t *testing.T) {
 			denied, err := runner.DeniesRead(path)
 			require.NoError(t, err)
 			require.Equal(t, want, denied, path)
-			session := newPathDenials(ls.agent.engine, ls.agent.cwd()).refRefused(ls.agent.cwd(), path, fspath.CanonicalizeAncestor(path))
+			session := pathguard.Denials(ls.agent.engine, ls.agent.cwd()).RefRefused(ls.agent.cwd(), path, fspath.CanonicalizeAncestor(path))
 			require.Equal(t, want, session != "", path)
 		}
 	}

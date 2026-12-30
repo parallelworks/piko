@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/parallelworks/piko/internal/gitguard"
+	"github.com/parallelworks/piko/internal/pathguard"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/testhome"
@@ -199,7 +200,7 @@ func TestShellInjectionGateModes(t *testing.T) {
 	t.Run("accept-edits-skips-config-writes", func(t *testing.T) {
 		engine := permissions.NewEngine(permissions.ModeAcceptEdits, permissions.NewAllowlist([]string{"Bash(echo:*)"}))
 		got := renderShellInjections(ctx, ws, "out: !`echo x > .agents/settings.local.json`", newShellInjectionGate(engine, ws, false, true, nil))
-		if !strings.Contains(got, protectedConfigReason) {
+		if !strings.Contains(got, pathguard.ProtectedConfigReason) {
 			t.Errorf("an allowlisted placeholder wrote a config file: %q", got)
 		}
 	})
@@ -208,6 +209,26 @@ func TestShellInjectionGateModes(t *testing.T) {
 			t.Errorf("bypass mode should run: %q", got)
 		}
 	})
+}
+
+// A deny rule on a path keeps a skill's placeholder from reading it into the prompt, though the skill's own grant covers the command.
+func TestSkillPlaceholdersLeaveOutADeniedPath(t *testing.T) {
+	setTestHome(t)
+	ws := t.TempDir()
+	writeFileContents(t, ws, map[string]string{".env": "SECRET=1"})
+	a := NewAgent(AgentConfig{
+		Workspace: ws, Mode: permissions.ModeAcceptEdits, Rules: []permissions.Rule{denyRule("ReadFile(.env)")},
+		Skills: map[string]skilldef.Skill{"env": {Name: "env", UserInvocable: true, Source: skilldef.SourceUser, AllowedTools: []string{"Bash(cat:*)"}, Body: "It holds: !`cat .env`"}},
+	})
+	for _, remote := range []bool{false, true} {
+		if remote { // the skill's grant doesn't hold for a remote turn
+			a.engine.SetMode(permissions.ModeBypass)
+		}
+		prompt, ok := a.ResolveSkill(withSkillCommandOrigin(t.Context(), remote), "env", "")
+		if want := "It holds: [shell command skipped: Permission to read " + filepath.Join(ws, ".env") + " has been denied.]"; !ok || !strings.Contains(prompt, want) {
+			t.Errorf("remote %v: prompt = %q, want %q in it", remote, prompt, want)
+		}
+	}
 }
 
 // Only personal skills are implicitly trusted; project skills need an explicit

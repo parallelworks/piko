@@ -24,6 +24,7 @@ import (
 	"github.com/parallelworks/piko/internal/env"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/modelimage"
+	"github.com/parallelworks/piko/internal/pathguard"
 	"github.com/parallelworks/piko/internal/regularfile"
 	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/serverapi"
@@ -186,15 +187,15 @@ func (t *ReadVideoTool) ExecuteResult(ctx context.Context, rawArgs json.RawMessa
 	}
 
 	resolved, err := fspath.ResolveSandboxed(t.workspace, args.Path)
-	if deny := t.access.denyPath(t.workspace, accessRead, args.Path, resolved); deny != "" {
+	if deny := t.access.denyPath(t.workspace, pathguard.Read, args.Path, resolved); deny != "" {
 		return TextResult(deny), nil
 	}
-	deny, escaped, err := t.access.askPath(ctx, t.Name(), rawArgs, t.workspace, accessRead, args.Path, resolved, err)
+	deny, escaped, err := t.access.askPath(ctx, t.Name(), rawArgs, t.workspace, pathguard.Read, args.Path, resolved, err)
 	if deny != "" || err != nil {
 		return TextResult(deny), err
 	}
 	if escaped != nil {
-		if deny, err := t.access.authorize(ctx, t.Name(), rawArgs, resolved, accessRead); deny != "" || err != nil {
+		if deny, err := t.access.authorize(ctx, t.Name(), rawArgs, resolved, pathguard.Read); deny != "" || err != nil {
 			return TextResult(deny), err
 		}
 	}

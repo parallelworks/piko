@@ -15,6 +15,8 @@ import (
 
 	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/grep"
+	"github.com/parallelworks/piko/internal/pathguard"
 	"github.com/parallelworks/piko/internal/testhome"
 )
 
@@ -265,6 +267,7 @@ func TestGrepSearchesForAPatternThatStartsWithADash(t *testing.T) {
 // ignores and a tracked file included, nor a binary file. A search that names an ignored folder or a binary file
 // still reads it.
 func TestGrepFallbackReadsWhatGitDoesNotIgnore(t *testing.T) {
+	setTestHome(t)
 	ws := t.TempDir()
 	testhome.InitGit(t, ws)
 	testhome.WriteFile(t, filepath.Join(ws, ".gitignore"), "/build/\n/node_modules/\n/generated/\n")
@@ -292,6 +295,26 @@ func TestGrepFallbackReadsWhatGitDoesNotIgnore(t *testing.T) {
 		if err != nil || out != "Found 1 file\n"+want {
 			t.Errorf("search of %s = %q, %v; want %q", named, out, err, want)
 		}
+	}
+}
+
+// Without ripgrep, a search of a git repository reads the files git lists, less those a deny rule covers, in a repository
+// nested in it too. A walk of the folder would find the ignored file, so its absence says git's list was read.
+func TestGrepFallbackLeavesOutDeniedFilesGitLists(t *testing.T) {
+	setTestHome(t)
+	ws := t.TempDir()
+	for name, content := range map[string]string{
+		".gitignore": "ignored.txt\n", "ignored.txt": "needle ignored\n", ".env": "needle SECRET\n", "a.txt": "needle fine\n",
+		"nested/.env": "needle SECRET\n", "nested/b.txt": "needle nested\n",
+	} {
+		testhome.WriteFile(t, filepath.Join(ws, name), content)
+	}
+	testhome.InitGit(t, filepath.Join(ws, "nested"))
+	testhome.InitGit(t, ws)
+	denied := pathguard.Denials(denyEngine("ReadFile(.env)"), ws)
+	out, err := (&GrepTool{workspace: ws}).executeFallback(t.Context(), grepArgs{Pattern: "needle"}, ws, "content", 250, 0, denied)
+	if want := "a.txt:1:needle fine\nnested/b.txt:1:needle nested"; err != nil || filepath.ToSlash(out) != want {
+		t.Errorf("search = %q, %v; want %q", out, err, want)
 	}
 }
 
@@ -353,6 +376,24 @@ func TestGrepFallbackLimitsMatchingFiles(t *testing.T) {
 	out, err := (&GrepTool{workspace: ws}).executeFallback(t.Context(), grepArgs{Pattern: "needle"}, ws, "files_with_matches", 2, 0, nil)
 	if err != nil || !strings.HasPrefix(out, "Found 2 files limit: 2\n") || strings.Count(out, "\n") != 2 {
 		t.Fatalf("files_with_matches past head_limit = %q, %v", out, err)
+	}
+}
+
+// The rows of a file a deny rule covers go, with any "--" that would then stand at an end or doubled.
+func TestSearchRowsDropDeniedFiles(t *testing.T) {
+	ws := t.TempDir()
+	ds := pathguard.Denials(denyEngine("ReadFile(.env)"), ws)
+	env, app := filepath.Join(ws, ".env"), filepath.Join(ws, "app.go")
+	row := func(path string, n int) grep.Row { return grep.Row{Path: path, Number: n, Sep: ':', Text: "hit"} }
+	var sep grep.Row
+	for _, c := range []struct{ rows, want []grep.Row }{
+		{[]grep.Row{row(app, 1), row(app, 2), sep, row(env, 1), sep, row(app, 9)}, []grep.Row{row(app, 1), row(app, 2), sep, row(app, 9)}},
+		{[]grep.Row{row(env, 1), sep, row(app, 2), sep, row(env, 5)}, []grep.Row{row(app, 2)}},
+		{[]grep.Row{row(env, 1)}, nil},
+	} {
+		if got := searchRows(ds, c.rows); !slices.Equal(got, c.want) {
+			t.Errorf("searchRows(%v) = %v, want %v", c.rows, got, c.want)
+		}
 	}
 }
 

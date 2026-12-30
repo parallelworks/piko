@@ -37,6 +37,7 @@ import (
 	"github.com/parallelworks/piko/internal/fakeagy"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/modelimage"
+	"github.com/parallelworks/piko/internal/pathguard"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/internal/turnstop"
@@ -1673,8 +1674,8 @@ func TestEveryAgyRunsInAProtectedFolder(t *testing.T) {
 	homes := map[string]bool{}
 	for _, e := range agyEntries(agyLog(t, log), "initialize") {
 		homes[e.Home] = true
-		if got, _ := protectedPathReason(fspath.Canonicalize(rig.ws), fspath.CanonicalizeAncestor(filepath.Join(e.Home, "config", "AGENTS.md"))); got != userSettingsReason {
-			t.Errorf("a write to the rules of the agy in %s confirms with %q, want %q", e.Home, got, userSettingsReason)
+		if got, _ := pathguard.ProtectedPathReason(fspath.Canonicalize(rig.ws), fspath.CanonicalizeAncestor(filepath.Join(e.Home, "config", "AGENTS.md"))); got != pathguard.UserSettingsReason {
+			t.Errorf("a write to the rules of the agy in %s confirms with %q, want %q", e.Home, got, pathguard.UserSettingsReason)
 		}
 	}
 	if len(homes) < 3 {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/env"
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/pathguard"
 	"github.com/parallelworks/piko/internal/regularfile"
 )
 
@@ -64,10 +65,10 @@ func loopDefaultPrompt(agent *Agent) (prompt string, notices []string) {
 		}
 		paths = append(paths, own)
 	}
-	denials := newPathDenials(agent.engine, agent.workspace)
+	denials := pathguard.Denials(agent.engine, agent.workspace)
 	for _, path := range paths {
 		resolved := fspath.CanonicalizeAncestor(path)
-		reason := denials.refRefused(agent.workspace, path, resolved)
+		reason := denials.RefRefused(agent.workspace, path, resolved)
 		if reason == "" && path != own && !fspath.Within(fspath.Canonicalize(agent.workspace), resolved) && !agent.approvedReadDirs.contains(resolved) {
 			reason = leadsOutsideReason
 		}

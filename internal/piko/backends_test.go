@@ -43,7 +43,6 @@ func TestStatusListsBackends(t *testing.T) {
 
 // Declarations whose "claude-code" or "native" string is not a backend name, keyed by file and declaration name.
 var backendLiteralAllowlist = map[string]string{
-	"workspace_access.go userSettingsExempt":          "the directory Claude Code accounts keep their data in",
 	"backends.go backendNative":                       "the native backend's name",
 	"antigravity_models.go discoverAntigravityModels": "the models' tool-calling mode",
 	"backend_commands.go externalLoopRunsCommand":     "the /claude-code command's name",

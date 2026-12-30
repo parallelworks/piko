@@ -1123,29 +1123,6 @@ func TestWorktreeIsolationReadsALongConfig(t *testing.T) {
 	}
 }
 
-func TestAgentsWorktreesFolderIsNotProtectedConfig(t *testing.T) {
-	setTestHome(t)
-	repo := fspath.Canonicalize(t.TempDir())
-	if reason, _ := protectedPathReason(repo, filepath.Join(repo, ".agents", "worktrees", "x", "a.go")); reason != "" {
-		t.Errorf("a file in a worktree under .agents/worktrees reads as protected: %s", reason)
-	}
-	if reason, _ := protectedPathReason(repo, filepath.Join(repo, ".agents", "settings.json")); reason == "" {
-		t.Error(".agents/settings.json is no longer protected")
-	}
-	for command, protected := range map[string]bool{
-		"rm -rf .agents/worktrees/x":                  false,
-		"touch .agents/worktrees/x/a.go":              false,
-		"ls .agents/worktrees/*/src":                  false,
-		"cat .agents/worktrees/*/../../settings.json": true,
-		"rm .agents/settings.json":                    true,
-		"ls .agents/*":                                true,
-	} {
-		if got := namesProtectedConfig(command, repo, repo, nil); (got != "") != protected {
-			t.Errorf("%q: %q, want protected=%v", command, got, protected)
-		}
-	}
-}
-
 func TestRestoreWorktreeReturnsToWhereTheSessionWorked(t *testing.T) {
 	a, repo := worktreeTestAgent(t, permissions.ModeAcceptEdits, nil)
 	if _, err := a.enterWorktree(t.Context(), "resume", ""); err != nil {

@@ -37,6 +37,7 @@ import (
 	"github.com/parallelworks/piko/internal/inference"
 	"github.com/parallelworks/piko/internal/mcpclient"
 	"github.com/parallelworks/piko/internal/modelimage"
+	"github.com/parallelworks/piko/internal/pathguard"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/regularfile"
 	"github.com/parallelworks/piko/internal/sleep"
@@ -7359,7 +7360,7 @@ func (a *Agent) attachFileRefs(ctx context.Context, prompt string, refs []string
 	var images []modelimage.Attachment
 	seen := map[string]bool{}
 	cwd := a.cwd()
-	denials := newPathDenials(a.engine, cwd)
+	denials := pathguard.Denials(a.engine, cwd)
 	told := map[string]bool{}
 	leaveOut := func(ref, full, reason string) {
 		if file := filepath.Clean(full); !told[file] {
@@ -7375,7 +7376,7 @@ func (a *Agent) attachFileRefs(ctx context.Context, prompt string, refs []string
 
 		full := fspath.ExpandFrom(cwd, ref)
 		resolved := fspath.CanonicalizeAncestor(full)
-		if reason := denials.refRefused(cwd, full, resolved); reason != "" {
+		if reason := denials.RefRefused(cwd, full, resolved); reason != "" {
 			leaveOut(ref, full, reason)
 			continue
 		}

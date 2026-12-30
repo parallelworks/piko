@@ -20,6 +20,7 @@ import (
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/fakeclaude"
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/pathguard"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/serverapi"
@@ -559,7 +560,7 @@ func TestAutoModeReviewsConfigEdits(t *testing.T) {
 	if len(env.reviews) != 1 || env.confirms != 0 {
 		t.Fatalf("a piko config edit: reviews = %d, confirms = %d, want 1 and 0", len(env.reviews), env.confirms)
 	}
-	if !strings.Contains(env.reviews[0], "Approval reason: "+protectedConfigReason) {
+	if !strings.Contains(env.reviews[0], "Approval reason: "+pathguard.ProtectedConfigReason) {
 		t.Errorf("the reviewer must learn the edit is to piko's configuration")
 	}
 }

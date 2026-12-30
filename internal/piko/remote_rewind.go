@@ -17,6 +17,7 @@ import (
 	"github.com/parallelworks/piko/internal/filediff"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitrepo"
+	"github.com/parallelworks/piko/internal/pathguard"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 )
@@ -77,9 +78,9 @@ func (r *remoteRestore) add(a *Agent, workspace string, states map[string]checkp
 	if !filepath.IsAbs(workspace) || !sameRootDirectory(r.root, workspace) {
 		return errRewindReadOnly()
 	}
-	rules := append(newPathDenials(a.engine, workspace), newPathAsks(a.engine, workspace)...)
+	rules := append(pathguard.Denials(a.engine, workspace), pathguard.Asks(a.engine, workspace)...)
 	// Include the owner's settings even when the workspace itself is inside a settings directory.
-	settings := userSettingsRoots("")
+	settings := pathguard.UserSettingsRoots("")
 	for _, path := range slices.Sorted(maps.Keys(states)) {
 		rel, reason := a.remoteRestoreTarget(r.root, workspace, path, settings, rules)
 		if reason != "" {
@@ -107,7 +108,7 @@ func (r *remoteRestore) add(a *Agent, workspace string, states map[string]checkp
 	return nil
 }
 
-func (a *Agent) remoteRestoreTarget(root *os.Root, workspace, path string, settings []string, rules pathRules) (string, serverapi.RewindSkipReason) {
+func (a *Agent) remoteRestoreTarget(root *os.Root, workspace, path string, settings []string, rules pathguard.Rules) (string, serverapi.RewindSkipReason) {
 	// A previously active worktree may still live under the current checkout, even after its .git file is gone.
 	if a.isolation().blocks(path) || fspath.UnderRoot(path, filepath.Join(workspace, ".agents", "worktrees")) {
 		return "", serverapi.RewindSkipOtherCheckout
@@ -122,10 +123,10 @@ func (a *Agent) remoteRestoreTarget(root *os.Root, workspace, path string, setti
 	if reason := unsafeRewindTarget(root, rel); reason != "" {
 		return "", reason
 	}
-	if reason, _ := protectedPathReason(workspace, path); reason != "" {
+	if reason, _ := pathguard.ProtectedPathReason(workspace, path); reason != "" {
 		return "", serverapi.RewindSkipProtected
 	}
-	if rules.refuse(workspace, accessWrite, path, path) != "" {
+	if rules.Refuse(workspace, pathguard.Write, path, path) != "" {
 		return "", serverapi.RewindSkipDenied
 	}
 	return rel, ""

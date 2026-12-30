@@ -16,6 +16,7 @@ import (
 	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/inputhistory"
+	"github.com/parallelworks/piko/internal/pathguard"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/internal/tui"
@@ -1435,7 +1436,7 @@ func (r *ClientRunner) deniesRead(path, subId string) (bool, error) {
 	}
 	engine.SetRules(denied)
 	workspace := cmp.Or(rules.WorkingDirectory, r.currentWorkspace())
-	return newPathDenials(engine, workspace).refRefused(workspace, path, fspath.CanonicalizeAncestor(path)) != "", nil
+	return pathguard.Denials(engine, workspace).RefRefused(workspace, path, fspath.CanonicalizeAncestor(path)) != "", nil
 }
 
 func (r *ClientRunner) CheckDirectory(ctx context.Context, path string) (serverapi.DirectoryCheck, error) {

@@ -18,6 +18,7 @@ import (
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/gitrepo"
+	"github.com/parallelworks/piko/internal/pathguard"
 	"github.com/parallelworks/piko/internal/regularfile"
 	"github.com/parallelworks/piko/serverapi"
 )
@@ -174,13 +175,13 @@ func (a *Agent) previewDenied(workspace, path, rel string, remote bool) bool {
 
 // privateFile reports a file no preview shows, whatever the session's rules say; rel is the part of path whose hidden folders count.
 func (a *Agent) privateFile(path, rel string) bool {
-	return a.isolation().blocks(path) || gitguard.InGitDir(path) || fspath.UnderAnyRoot(path, userSettingsRoots("")) || privatePreviewPath(rel)
+	return a.isolation().blocks(path) || gitguard.InGitDir(path) || fspath.UnderAnyRoot(path, pathguard.UserSettingsRoots("")) || privatePreviewPath(rel)
 }
 
 // readRefused reports a read the session's rules and mode wouldn't run unasked; name is the path as ReadFile would be given it.
 func (a *Agent) readRefused(workspace, path, resolved, name string, remote bool) bool {
-	rules := append(newPathDenials(a.engine, workspace), newPathAsks(a.engine, workspace)...)
-	if _, _, found := rules.match(accessRead, path, resolved); found {
+	rules := append(pathguard.Denials(a.engine, workspace), pathguard.Asks(a.engine, workspace)...)
+	if _, _, found := rules.Match(pathguard.Read, path, resolved); found {
 		return true
 	}
 	args, _ := json.Marshal(readFileArgs{Path: name})
