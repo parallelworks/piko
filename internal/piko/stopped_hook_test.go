@@ -40,8 +40,9 @@ func newHeldHook(t *testing.T) heldHook {
 	return heldHook{started: filepath.Join(dir, "started"), letGo: filepath.Join(dir, "go")}
 }
 
+// command ends with the test process too, which a killed test run would otherwise leave it running after.
 func (h heldHook) command() string {
-	return fmt.Sprintf("touch %q; while [ ! -e %q ]; do sleep 0.01; done", h.started, h.letGo)
+	return fmt.Sprintf("touch %q; while [ ! -e %q ] && kill -0 $PPID 2>/dev/null; do sleep 0.01; done", h.started, h.letGo)
 }
 
 func (h heldHook) awaitStart(t *testing.T) {
