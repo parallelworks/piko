@@ -351,12 +351,24 @@ func (rt *antigravityRuntime) reopen(ctx context.Context, id string) error {
 	return nil
 }
 
+// fork copies a conversation, opening it first when the running process can't copy it as it is.
+func (rt *antigravityRuntime) fork(ctx context.Context, id string) (antigravity.Session, error) {
+	session, err := rt.process.Fork(ctx, id)
+	if err == nil || errors.Is(err, antigravity.ErrSignInRequired) {
+		return session, err
+	}
+	if err := rt.reopen(ctx, id); err != nil {
+		return antigravity.Session{}, err
+	}
+	return rt.process.Fork(ctx, id)
+}
+
 func promptDigest(prompt string) string {
 	sum := sha256.Sum256([]byte(prompt))
 	return hex.EncodeToString(sum[:])
 }
 
-// sync picks the conversation to continue history in, and the messages of history it hasn't seen: the live conversation when it holds part of history and read this system prompt, else a copy of the checkpoint holding the most of it, else a new conversation.
+// sync picks the conversation to continue history in, and the messages of history it hasn't seen: the live conversation when it holds part of history and read this system prompt, else a copy of the checkpoint holding the most of it, else a new conversation. A missing sign-in ends the search, as every other conversation needs it too and agy can exit right after it says so.
 func (rt *antigravityRuntime) sync(ctx context.Context, history []parallelworks.ChatMessage, prompt string) (string, []parallelworks.ChatMessage, error) {
 	digests := antigravityDigests(history)
 	held := func(digest string) int {
@@ -368,8 +380,12 @@ func (rt *antigravityRuntime) sync(ctx context.Context, history []parallelworks.
 	wanted := promptDigest(prompt)
 	live := rt.state.Live
 	if k := held(live.Digest); k >= 0 && live.Prompt == wanted {
-		if err := rt.reopen(ctx, live.ID); err == nil {
+		err := rt.reopen(ctx, live.ID)
+		if err == nil {
 			return live.ID, history[k:], nil
+		}
+		if errors.Is(err, antigravity.ErrSignInRequired) {
+			return "", nil, err
 		}
 	}
 	type candidate struct {
@@ -387,14 +403,12 @@ func (rt *antigravityRuntime) sync(ctx context.Context, history []parallelworks.
 	}
 	slices.SortStableFunc(candidates, func(x, y candidate) int { return y.held - x.held })
 	for _, c := range candidates {
-		session, err := rt.process.Fork(ctx, c.conversation.ID)
+		session, err := rt.fork(ctx, c.conversation.ID)
+		if errors.Is(err, antigravity.ErrSignInRequired) {
+			return "", nil, err
+		}
 		if err != nil {
-			if rt.reopen(ctx, c.conversation.ID) != nil {
-				continue
-			}
-			if session, err = rt.process.Fork(ctx, c.conversation.ID); err != nil {
-				continue
-			}
+			continue
 		}
 		rt.opened(session)
 		rt.replaceLive(ctx, antigravityConversation{ID: session.ID, Digest: digests[c.held], Prompt: wanted, Mode: c.conversation.Mode})

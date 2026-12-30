@@ -2,6 +2,7 @@ package antigravity
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -10,15 +11,26 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// stoppedAtCheck ends as soon as its error is first read, which finds none.
+// stoppedAtCheck ends as its error is read for the last of checks times, which still finds none.
 type stoppedAtCheck struct {
 	context.Context
-	stop func()
+	stop   func()
+	checks atomic.Int32
 }
 
-func (c stoppedAtCheck) Err() error {
+func stopAtCheck(ctx context.Context, checks int32) *stoppedAtCheck {
+	c := &stoppedAtCheck{}
+	c.Context, c.stop = context.WithCancel(ctx)
+	c.checks.Store(checks)
+	return c
+}
+
+func (c *stoppedAtCheck) Err() error {
 	err := c.Context.Err()
-	c.stop()
+	if c.checks.Add(-1) == 0 {
+		c.stop()
+		time.Sleep(time.Nanosecond) //nolint:forbidigo // synctest's fake clock: it moves on only once whatever the stop starts has nothing left to do
+	}
 	return err
 }
 
@@ -26,10 +38,9 @@ func (c stoppedAtCheck) Err() error {
 func TestCancelReachesATurnTheFirstOneMissed(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := playAgy(t)
-		ctx, stop := context.WithCancel(t.Context())
 		start, done := time.Now(), make(chan error, 1)
 		go func() {
-			_, err := p.Prompt(stoppedAtCheck{ctx, stop}, "s", []acp.ContentBlock{acp.TextBlock("go")}, func(acp.SessionUpdate) {})
+			_, err := p.Prompt(stopAtCheck(t.Context(), 1), "s", []acp.ContentBlock{acp.TextBlock("go")}, func(acp.SessionUpdate) {})
 			done <- err
 		}()
 		read := func() (r agyRequest) {
@@ -54,5 +65,22 @@ func TestCancelReachesATurnTheFirstOneMissed(t *testing.T) {
 			t.Fatal("the turn goes on after agy's answer")
 		}
 		require.Less(t, time.Since(start), cancelGrace)
+	})
+}
+
+// The conversation of a turn that counts as finished goes on with the next one, which a cancel that starts by then can stop.
+func TestNoCancelStartsForATurnThatCountsAsFinished(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := playAgy(t)
+		// Prompt checks for a stop before it sends the prompt, and once agy answered.
+		ctx, done := stopAtCheck(t.Context(), 2), make(chan error, 1)
+		go func() {
+			_, err := p.Prompt(ctx, "s", []acp.ContentBlock{acp.TextBlock("go")}, func(acp.SessionUpdate) {})
+			done <- err
+		}()
+		p.write(agyAnswer((<-p.asked).ID, acp.StopReasonEndTurn))
+		require.NoError(t, <-done)
+		require.Error(t, ctx.Context.Err(), "nothing stopped the turn")
+		require.Empty(t, p.asked, "a cancel started for the turn")
 	})
 }

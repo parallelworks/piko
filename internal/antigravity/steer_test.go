@@ -509,6 +509,44 @@ func TestSteeredTurnEndsWithTheSteersAnswerWhenAgyExitsBeforeTheOneItOvertook(t 
 	})
 }
 
+// The updates that follow are of requests that hold the steer, however late the prompts' own requests return.
+func TestQueuedSteersAreGoneOnToAheadOfTheirUpdates(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := playAgy(t)
+		ctx := &lateToAnswers{Context: t.Context(), held: make(chan chan struct{})}
+		ctx.calls.Store(3)
+		var seen []string
+		done := make(chan error, 1)
+		go func() {
+			_, err := p.Prompt(ctx, "s", []acp.ContentBlock{acp.TextBlock("go")}, func(u acp.SessionUpdate) {
+				seen = append(seen, u.AgentMessageChunk.Content.Text.Text)
+			})
+			done <- err
+		}()
+		ids, held := []json.RawMessage{(<-p.asked).ID}, []chan struct{}{<-ctx.held}
+		for _, text := range []string{"one", "two"} {
+			queued := make(chan bool, 1)
+			go func() {
+				q, err := p.Steer(t.Context(), "s", []acp.ContentBlock{acp.TextBlock(text)}, func() { seen = append(seen, "on to "+text) })
+				queued <- q && err == nil
+			}()
+			ids, held = append(ids, (<-p.asked).ID), append(held, <-ctx.held)
+			require.True(t, <-queued)
+		}
+		p.write(
+			agySays("rest"), agyAnswer(ids[0], acp.StopReasonEndTurn),
+			agySays("one"), agyAnswer(ids[1], acp.StopReasonEndTurn),
+			agySays("two"), agyAnswer(ids[2], acp.StopReasonEndTurn),
+		)
+		before := slices.Clone(seen)
+		for _, goOn := range held {
+			close(goOn)
+		}
+		require.NoError(t, <-done)
+		require.Equal(t, []string{"rest", "on to one", "one", "on to two", "two"}, before)
+	})
+}
+
 func TestPromptTakesAnAnswerTheConnectionLeavesOut(t *testing.T) {
 	ends := func(id json.RawMessage) []string { return []string{agyAnswer(id, acp.StopReasonEndTurn)} }
 	for name, tc := range map[string]struct {

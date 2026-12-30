@@ -308,13 +308,14 @@ func (p *Process) Prompt(ctx context.Context, id string, prompt []acp.ContentBlo
 		case <-callCtx.Done():
 		}
 	})
-	defer stopping()
 	p.mu.Lock()
 	p.turns[id] = t
 	p.send(id, t, prompt)
 	p.mu.Unlock()
 	defer p.endTurn(id, t)
 	resp, err := p.await(id, t)
+	// Before the check for a stop below: a cancel that starts after it can reach agy during the conversation's next turn.
+	stopping()
 	failed := t.replies.end()
 	// agy answers a cancelled turn with a cancelled stop and no error, which is still the turn ctx ended.
 	if ctx.Err() != nil {
@@ -354,7 +355,7 @@ const steerAckWait = 2 * time.Second
 
 // Steer sends prompt to the turn Prompt runs in session id, which agy reads before its next step as the user's message in the same turn. agy takes it by answering the prompt it ran until then, which Steer waits for, so a tool result sent after Steer returns reaches agy after the steer.
 //
-// queued reports an agy that hasn't taken it by then, as one that runs it as a turn of its own once this one ends. moved then runs once agy goes on to it, after every update of the reply before it, unless the turn is stopped, agy exits or agy refuses it first. agy asks the model before it writes anything for the steer, which leaves moved the time to come before those updates.
+// queued reports an agy that hasn't taken it by then, as one that runs it as a turn of its own once this one ends. moved then runs once agy goes on to it, after every update of the reply before it and ahead of any after that, unless the turn is stopped, agy exits or agy refuses it first. agy's updates wait for moved to return.
 func (p *Process) Steer(ctx context.Context, id string, prompt []acp.ContentBlock, moved func()) (queued bool, err error) {
 	prompt = readableImages(prompt)
 	if ctx.Err() != nil {
@@ -534,11 +535,11 @@ func (p *Process) handleRest() {
 	}
 }
 
-// answered records agy's answer to a prompt of the turn, or why piko stopped waiting for one, under the lock Steer adds one after it with. It runs again once the prompt's request returns, which changes nothing by then unless the request was given up or agy wrote its ID another way.
+// answered records agy's answer to a prompt of the turn, or why piko stopped waiting for one, under the lock Steer adds one after it with, then goes on to the steers that waited for it. It runs again once the prompt's request returns, which changes nothing by then unless the request was given up or agy wrote its ID another way.
 func (p *Process) answered(t *turn, sent *sentPrompt, resp acp.PromptResponse, err error) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	if !sent.waits() {
+		p.mu.Unlock()
 		return
 	}
 	at, before := slices.Index(t.prompts, sent), t.reached()
@@ -549,6 +550,9 @@ func (p *Process) answered(t *turn, sent *sentPrompt, resp acp.PromptResponse, e
 	if now := t.reached(); err == nil && t.ctx.Err() == nil && now > at && now > before {
 		t.replies.drop()
 	}
+	p.mu.Unlock()
+	// Only here, where agy's next update waits for it. On another goroutine, that update could come first.
+	p.moveOn(t)
 }
 
 func (p *Process) steered(t *turn) bool {
@@ -656,7 +660,6 @@ func (p *Process) await(id string, t *turn) (acp.PromptResponse, error) {
 			exited = true
 			p.handleRest()
 		}
-		p.moveOn(t)
 		if p.returnedAll(id, t, returned) || exited {
 			return p.result(t)
 		}

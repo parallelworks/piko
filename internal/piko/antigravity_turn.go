@@ -410,7 +410,7 @@ type antigravityTurn struct {
 	idle     chan struct{}
 	stopped  bool
 
-	// late runs PostToolBatch for a reply whose last piko call agy answered itself, apart from agy's updates, which mustn't wait on it.
+	// late runs PostToolBatch for a reply whose last piko call agy answered itself, apart from agy's updates, which mustn't wait on it. It also counts the handovers readQueued has under way, which agy exiting doesn't end.
 	late sync.WaitGroup
 
 	mu      sync.Mutex
@@ -979,11 +979,7 @@ func (t *antigravityTurn) sendSteer(blocks []acp.ContentBlock, handovers []hando
 	images := antigravityPromptImages(blocks)
 	t.sending(images...)
 	steer := &antigravityQueuedSteer{handovers: handovers, images: toolImages}
-	queued, err = t.process.Steer(t.ctx, t.conversation, blocks, func() {
-		// Again, as the requests agy made since didn't hold them.
-		t.sending(images...)
-		t.readQueued(steer)
-	})
+	queued, err = t.process.Steer(t.ctx, t.conversation, blocks, func() { t.readQueued(steer, images) })
 	if queued {
 		t.mu.Lock()
 		t.queued = append(t.queued, steer)
@@ -992,9 +988,18 @@ func (t *antigravityTurn) sendSteer(blocks []acp.ContentBlock, handovers []hando
 	return queued, err
 }
 
-// readQueued records a queued steer's messages as agy goes on to it.
-func (t *antigravityTurn) readQueued(steer *antigravityQueuedSteer) {
+// readQueued records a queued steer's messages, and the images it holds, as agy goes on to it. Once the turn is over, takeUnread passes them on instead.
+func (t *antigravityTurn) readQueued(steer *antigravityQueuedSteer, images []string) {
 	t.mu.Lock()
+	if t.over {
+		t.mu.Unlock()
+		return
+	}
+	// Under mu, so none starts once the turn waits for them.
+	t.late.Add(1)
+	defer t.late.Done()
+	// Again, as the requests agy made since didn't hold them.
+	t.unread = append(t.unread, images...)
 	steer.read = true
 	if len(steer.handovers) == 0 {
 		t.mu.Unlock()
