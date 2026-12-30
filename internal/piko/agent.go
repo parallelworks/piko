@@ -116,7 +116,8 @@ type Agent struct {
 	sessionClock workClock
 	currentWork  atomic.Pointer[turnWork]
 	// sessionId changes with /clear, under headerMu and labelMu both. What can run beside it, as anything a window asks
-	// for outside a turn, reads it with SessionId, once for each thing it does.
+	// for outside a turn, reads it with SessionId, and the next read can give another id. So a line and a usage record
+	// each keep the id they began with.
 	sessionId   string
 	checkpoints *checkpointStore
 	// headerMu guards the session header: turns write it from the turn goroutine
@@ -6253,6 +6254,15 @@ func (a *Agent) saveHeader() error {
 	return a.saveHeaderLocked()
 }
 
+// saveHeaderOf is saveHeader for a session /clear can have left, whose header is no longer this agent's to write.
+func (a *Agent) saveHeaderOf(session string) {
+	a.headerMu.Lock()
+	defer a.headerMu.Unlock()
+	if session != "" && session == a.sessionId {
+		_ = a.saveHeaderLocked()
+	}
+}
+
 // updateSessionHeader changes the in-memory header and persists it, for the
 // fields a turn does not own (the /goal condition). A header that has never
 // been written stays in memory: the first write carries the change along, so a
@@ -7123,10 +7133,9 @@ func (a *Agent) RecordCommandOutput(name, args, output string) bool {
 		a.queueCommandRecord(msg)
 		return false
 	}
-	a.appendMessage(msg)
-	if a.SessionId() != "" {
-		_ = a.saveHeader()
-	}
+	msg, session := a.rememberMessage(msg)
+	a.fileMessage(session, msg)
+	a.saveHeaderOf(session)
 	return true
 }
 

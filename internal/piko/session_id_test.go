@@ -2,10 +2,12 @@ package piko
 
 import (
 	"os"
+	"runtime/pprof"
 	"strings"
 	"testing"
 
 	"github.com/parallelworks/piko/internal/chatcontent"
+	"github.com/parallelworks/piko/internal/inference"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -40,13 +42,35 @@ func showsLateLine(a *Agent) bool {
 
 func savesLateLine(t *testing.T, id string) bool {
 	t.Helper()
+	return strings.Contains(sessionFileText(t, id), filedLate)
+}
+
+// sessionFileText is what the session's file holds, empty without one.
+func sessionFileText(t *testing.T, id string) string {
+	t.Helper()
 	path, err := sessionFilePath(id)
 	require.NoError(t, err)
 	data, err := os.ReadFile(path)
 	if !os.IsNotExist(err) {
 		require.NoError(t, err)
 	}
-	return strings.Contains(string(data), filedLate)
+	return string(data)
+}
+
+// awaitLockWait waits until a goroutine stands at a mutex below the agent's method, which only the goroutines show.
+func awaitLockWait(t *testing.T, method string) {
+	t.Helper()
+	testwait.For(t, method+" to wait for a lock", func() bool {
+		var stacks strings.Builder
+		_ = pprof.Lookup("goroutine").WriteTo(&stacks, 2)
+		for stack := range strings.SplitSeq(stacks.String(), "\n\n") {
+			state, calls, _ := strings.Cut(stack, "\n")
+			if strings.Contains(state, "[sync.Mutex.Lock") && strings.Contains(calls, "(*Agent)."+method+"(") {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 // A line that joined the conversation before /clear emptied it belongs in that conversation's file, however late it is written.
@@ -70,7 +94,7 @@ func TestALineWrittenAfterAClearStaysWithItsConversation(t *testing.T) {
 			<-filed
 
 			require.True(t, savesLateLine(t, left), "the conversation's file lost the line")
-			require.False(t, savesLateLine(t, next), "the next session's file got the line")
+			require.Empty(t, sessionFileText(t, next), "the next session, where nothing was sent, got a file")
 		})
 	}
 }
@@ -109,6 +133,73 @@ func TestALateLineDoesNotStartAFileForASessionLeftEmpty(t *testing.T) {
 	}
 }
 
+// The id and the conversation change as one, and a line takes both as one: each, stopped here at the id's own lock, holds the conversation's by then.
+func TestTheIdAndTheConversationAreTakenTogether(t *testing.T) {
+	for name, tc := range map[string]struct {
+		do func(a *Agent)
+		at string
+	}{
+		"clear":     {func(a *Agent) { a.startFreshSession(NewSessionId()) }, "setSessionIdLocked"},
+		"a message": {func(a *Agent) { a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: filedLate}) }, "SessionId"},
+		"a notice":  {func(a *Agent) { a.announceAs("notice", filedLate) }, "SessionId"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			agent := savedSession(t)
+			agent.labelMu.Lock()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				tc.do(agent)
+			}()
+			awaitLockWait(t, tc.at)
+			free := agent.messagesMu.TryLock()
+			if free {
+				agent.messagesMu.Unlock()
+			}
+			agent.labelMu.Unlock()
+			<-done
+			require.False(t, free, "the conversation can change between the two")
+		})
+	}
+}
+
+var lateUsage = inference.Result{Usage: &parallelworks.Usage{PromptTokens: 5, TotalTokens: 5}}
+
+// A usage record begun as /clear leaves a session where nothing was sent has no file to go to, and starts none.
+func TestALateUsageRecordDoesNotStartAFileForASessionLeftEmpty(t *testing.T) {
+	setTestHome(t)
+	agent := NewAgent(AgentConfig{Model: "me:test/model", SessionId: NewSessionId()})
+	left, next := agent.SessionId(), NewSessionId()
+
+	agent.headerMu.Lock()
+	recorded := make(chan struct{})
+	go func() {
+		defer close(recorded)
+		agent.usageRecorder(t.Context(), "hook").record("model", lateUsage, nil, nil)
+	}()
+	awaitLockWait(t, "usageRecorder")
+	agent.setSessionIdLocked(next)
+	agent.headerMu.Unlock()
+	<-recorded
+
+	require.Empty(t, sessionFileText(t, left))
+	require.Empty(t, sessionFileText(t, next))
+}
+
+// /clear starts the counts over just before the id changes. Usage recorded between the two is the old session's.
+func TestUsageRecordedBeforeTheIdChangesIsNotCountedInTheNextSession(t *testing.T) {
+	agent := savedSession(t)
+	left, next := agent.SessionId(), NewSessionId()
+
+	agent.usage.resetForSession(next)
+	agent.usageRecorder(t.Context(), "hook").record("model", lateUsage, nil, nil)
+	agent.startFreshSession(next)
+
+	require.Contains(t, sessionFileText(t, left), `"type":"usage"`)
+	input, _ := agent.UsageTokens()
+	require.Zero(t, input, "the next session counts usage its file doesn't hold")
+}
+
 // With -race, this fails for an id read without its lock.
 func TestAWindowCanAskForAnythingAsASessionIsCleared(t *testing.T) {
 	for name, ask := range map[string]func(a *Agent){
@@ -131,9 +222,15 @@ func TestAWindowCanAskForAnythingAsASessionIsCleared(t *testing.T) {
 		"tools":            func(a *Agent) { _ = a.worktreeTools() },
 		"output":           func(a *Agent) { a.RecordCommandOutput("goal", "", "output") },
 		"notice":           func(a *Agent) { a.announceAs("notice", "notice") },
+		"checkpoints":      func(a *Agent) { _ = a.RewindCheckpoints() },
+		"linked file":      func(a *Agent) { _, _ = a.repliesLinkTo("report.md") },
+		"goal tools":       func(a *Agent) { _ = a.sessionRoot() },
+		"instructions":     func(a *Agent) { a.recordProjectInstructions() },
 	} {
 		t.Run(name, func(t *testing.T) {
 			agent := savedSession(t)
+			// Checkpoints and linked files are looked up in the session's file only after a compaction.
+			agent.SetMessages(append(agent.Messages(), parallelworks.ChatMessage{Role: "user", Content: compactSummaryMarker + "\nsummary"}), nil)
 			agent.SetRemoteControl(true)
 			agent.headerMu.Lock()
 			asked := make(chan struct{})

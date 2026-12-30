@@ -26,7 +26,6 @@ type SessionUsage struct {
 type usageRecorder struct {
 	tracker      *UsageTracker
 	sessionID    string
-	generation   uint64
 	purpose      string
 	ctx          context.Context
 	ancestors    []string
@@ -37,12 +36,12 @@ type usageRecorder struct {
 
 func (a *Agent) usageRecorder(ctx context.Context, purpose string) usageRecorder {
 	session := a.SessionId()
-	if session != "" {
-		a.ensureHeaderOf(session)
+	if session != "" && !a.ensureHeaderOf(session) {
+		session = ""
 	}
 	u := a.usage
 	u.mu.Lock()
-	r := usageRecorder{tracker: u, sessionID: session, generation: u.generation, purpose: purpose, ctx: ctx, parent: a.usageParent}
+	r := usageRecorder{tracker: u, sessionID: session, purpose: purpose, ctx: ctx, parent: a.usageParent}
 	parent := u.rollup
 	u.mu.Unlock()
 	for parent != nil {
@@ -100,8 +99,8 @@ func (r usageRecorder) record(model string, result inference.Result, messages []
 			log.Warn().Err(err).Str("session", r.sessionID).Msg("Could not save token usage")
 		}
 	}
-	// A naming request may finish after /clear; its usage belongs to the old file.
-	if u.generation != r.generation && u.sessionID != r.sessionID {
+	// A naming request can begin before /clear and finish after it; its usage belongs to the old session.
+	if u.sessionID != r.sessionID {
 		u.mu.Unlock()
 		return
 	}
