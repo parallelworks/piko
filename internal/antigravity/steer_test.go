@@ -519,3 +519,50 @@ func TestSteeredTurnFailsOnceAgyExitsWithoutAnsweringTheSteer(t *testing.T) {
 		require.ErrorIs(t, <-done, ErrExited)
 	})
 }
+
+// piko can get to agy's answer only once agy exited, and the connection makes up an error for a request agy never answered.
+func TestARequestFailsAsAgySaidBeforeItExited(t *testing.T) {
+	start := func(ctx context.Context, p *playedAgy) error {
+		_, err := p.New(ctx)
+		return err
+	}
+	resume := func(ctx context.Context, p *playedAgy) error {
+		_, err := p.Resume(ctx, "s")
+		return err
+	}
+	for name, tc := range map[string]struct {
+		request func(ctx context.Context, p *playedAgy) error
+		// code is that of the error agy answers with, 0 when it exits without an answer.
+		code int
+		is   error
+		says string
+	}{
+		"a new conversation while signed out":  {start, codeAuthRequired, ErrSignInRequired, ErrSignInRequired.Error()},
+		"a conversation agy no longer has":     {resume, codeResourceNotFound, ErrNotFound, ErrNotFound.Error()},
+		"a new conversation without an answer": {start, 0, ErrExited, "start an Antigravity session: the Antigravity CLI stopped (disk full)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := playAgy(t)
+				ctx := &lateToAnswers{Context: t.Context(), held: make(chan chan struct{})}
+				ctx.calls.Store(1)
+				done := make(chan error, 1)
+				go func() { done <- tc.request(ctx, p) }()
+				id, goOn := (<-p.asked).ID, <-ctx.held
+				_, err := p.stderr.Write([]byte("disk full\n"))
+				require.NoError(t, err)
+				if tc.code == 0 {
+					p.exitNow()
+				} else {
+					// Its output stays open, as the connection can drop an answer once that ends.
+					p.write(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"error":{"code":%d,"message":"refused"}}`, id, tc.code))
+					p.exit()
+				}
+				close(goOn)
+				err = <-done
+				require.ErrorIs(t, err, tc.is)
+				require.EqualError(t, err, tc.says)
+			})
+		})
+	}
+}

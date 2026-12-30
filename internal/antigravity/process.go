@@ -196,6 +196,10 @@ func (p *Process) failure(action string, err error) error {
 	if answer, ok := errors.AsType[answerError](err); ok {
 		return classify(answer.error)
 	}
+	// The connection never makes up either of these, so they are agy's own, even when it stops right after.
+	if own := classify(err); errors.Is(own, ErrSignInRequired) || errors.Is(own, ErrNotFound) {
+		return own
+	}
 	select {
 	case <-p.exited:
 	case <-p.conn.Done():
