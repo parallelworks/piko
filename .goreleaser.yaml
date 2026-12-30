@@ -15,6 +15,20 @@ builds:
     mod_timestamp: '{{ .CommitTimestamp }}'
     goos: [darwin, linux, windows]
     goarch: [amd64, arm64]
+notarize:
+  macos:
+    # release-please.yml sets these from the release-signing environment. Other builds stay unsigned.
+    - enabled: '{{ isEnvSet "MACOS_SIGN_P12" }}'
+      sign:
+        certificate: '{{ .Env.MACOS_SIGN_P12 }}'
+        password: '{{ .Env.MACOS_SIGN_PASSWORD }}'
+      notarize:
+        issuer_id: '{{ .Env.MACOS_NOTARY_ISSUER_ID }}'
+        key_id: '{{ .Env.MACOS_NOTARY_KEY_ID }}'
+        key: '{{ .Env.MACOS_NOTARY_KEY }}'
+        wait: true
+        # GoReleaser's Apple token outlives this by 2 minutes, and Apple allows tokens 20.
+        timeout: 18m
 archives:
   - formats: [tar.gz]
     format_overrides:

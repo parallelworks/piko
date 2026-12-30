@@ -104,7 +104,9 @@ jobs:
     needs: release
     if: needs.release.outputs.created == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # Apple gets up to 18 minutes to notarize each of the two macOS binaries.
+    timeout-minutes: 60
+    environment: release-signing
     permissions:
       contents: read
     outputs:
@@ -124,10 +126,23 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Build the archives and checksums
+      - name: Build the archives and checksums, signing and notarizing the macOS binaries
         env:
           GORELEASER_CURRENT_TAG: ${{ needs.release.outputs.tag }}
-        run: go run github.com/goreleaser/goreleaser/v2@v2.20.6 release --clean --skip=publish
+          MACOS_SIGN_P12: ${{ secrets.MACOS_SIGN_P12 }}
+          MACOS_SIGN_PASSWORD: ${{ secrets.MACOS_SIGN_PASSWORD }}
+          MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
+        run: |
+          # GoReleaser skips signing or notarizing without these instead of failing.
+          for name in MACOS_SIGN_P12 MACOS_SIGN_PASSWORD MACOS_NOTARY_ISSUER_ID MACOS_NOTARY_KEY_ID MACOS_NOTARY_KEY; do
+            if [ -z "${!name}" ]; then
+              echo "::error::The release-signing environment has no $name secret"
+              exit 1
+            fi
+          done
+          go run github.com/goreleaser/goreleaser/v2@v2.20.6 release --clean --skip=publish
       - name: Check the binary reports the release version
         run: |
           tar -xzf "dist/piko_${RELEASE_TAG#v}_linux_amd64.tar.gz" -C "$RUNNER_TEMP" piko
@@ -143,8 +158,31 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  upload-cli:
+  verify-macos-cli:
     needs: [release, build-cli]
+    runs-on: macos-15
+    timeout-minutes: 10
+    permissions:
+      actions: read
+    steps:
+      - name: Check the macOS binaries are signed, notarized and run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ needs.build-cli.outputs.artifact }}
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT/zip" > "$RUNNER_TEMP/cli.zip"
+          unzip "$RUNNER_TEMP/cli.zip" -d cli
+          for arch in amd64 arm64; do
+            mkdir "$arch"
+            tar -xzf "cli/piko_${RELEASE_TAG#v}_darwin_$arch.tar.gz" -C "$arch" piko
+            # GoReleaser can succeed without notarizing, so ask Apple about the binaries users get.
+            codesign --verify --strict --check-notarization -R=notarized --verbose=2 "$arch/piko"
+          done
+          test "$(arm64/piko --version)" = "piko version $RELEASE_TAG"
+
+  upload-cli:
+    needs: [release, build-cli, verify-macos-cli]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

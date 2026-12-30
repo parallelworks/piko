@@ -161,6 +161,18 @@ the standalone CLI for macOS, Linux and Windows with
 [GoReleaser](../../.goreleaser.yaml) and attaches the archives and their
 checksums to the GitHub release.
 
+The macOS binaries are signed with a Developer ID Application certificate and
+notarized by Apple. Nothing is attached unless both pass. The `release-signing`
+environment, which only `canary` can use, holds these secrets:
+
+| Secret | Value |
+| --- | --- |
+| `MACOS_SIGN_P12` | The certificate and its private key, exported as a `.p12` and base64-encoded |
+| `MACOS_SIGN_PASSWORD` | The `.p12` password |
+| `MACOS_NOTARY_KEY` | An App Store Connect team API key (`.p8`), base64-encoded |
+| `MACOS_NOTARY_KEY_ID` | That key's ID |
+| `MACOS_NOTARY_ISSUER_ID` | The issuer ID shown above the team keys |
+
 To inspect the artifact locally, run `PIKO_TARBALL=/tmp/piko.tgz pnpm verify:pack`
 and `pnpm lint:package` in `packages/piko`. Only `pnpm pack` applies the
 `publishConfig` exports. The `npm` environment publishes the verified tarball
@@ -168,4 +180,7 @@ with trusted publishing, without an npm token. If publishing fails after the
 tag is created, check npm for that version and re-run only the failed jobs
 of the original `release-please.yml` run if the version is missing. If
 `build-cli` or `upload-cli` fails, re-run the failed jobs; uploading again
-replaces any archives already attached.
+replaces any archives already attached. A notarization that times out fails
+`build-cli`, and re-running it signs and submits the binaries again. If
+`verify-macos-cli` fails, re-run it in case Apple's check was unavailable,
+then `build-cli` if it fails again.
