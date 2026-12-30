@@ -367,6 +367,7 @@ func TestRewoundScheduledSkillLeavesOutTheFilesOfItsOwnText(t *testing.T) {
 		{name: "an apostrophe the skill takes out of quotes", body: "Follow @added.txt and @s.txt. Look at $0.", args: `"@it's.txt"`, want: "LABEL @it's.txt", files: []string{"it's.txt"}},
 		{name: "an apostrophe in quotes the skill puts the @ before", body: "Follow @added.txt and @s.txt. Look at @$0.", args: `"it's.txt"`, want: "LABEL @it's.txt", files: []string{"it's.txt"}},
 		{name: "an apostrophe after a backslash", body: "Follow @added.txt. Look at @$0.", args: `it\'s.txt`, want: "LABEL @it's.txt", files: []string{"it's.txt"}},
+		{name: "a stray apostrophe in all the arguments the skill puts the @ before", body: "Follow @added.txt. Look at @$ARGUMENTS", args: "it's.txt", want: "LABEL @it's.txt", files: []string{"it's.txt"}},
 		{name: "an image after a stray quote", body: "Don't follow @added.txt. $ARGUMENTS", args: "it's '~/my shot.png'", want: `LABEL "~/my shot.png"`, images: 1},
 		{name: "an image with an apostrophe after a stray one", body: "Don't follow @added.txt. $ARGUMENTS", args: "don't use ~/it's.png", want: "LABEL @~/it's.png", images: 1},
 		{name: "a missing image with a double quote after a stray one", body: `Follow @added.txt on a 5" screen. $ARGUMENTS`, args: `the 4" one, ~/a"b.png`, want: `LABEL @~/a"b.png`},
