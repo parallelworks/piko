@@ -27,6 +27,7 @@ import (
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/skilldef"
+	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
@@ -272,38 +273,69 @@ func TestServerRenameForkDelete(t *testing.T) {
 	}
 }
 
-// A fork that fails partway, here at a plan it can't read, leaves nothing in the session list and no files.
+// A fork that fails partway leaves nothing in the session list, no files, and the repository's worktrees and branches as they were.
 func TestAForkThatFailsIsNotListed(t *testing.T) {
-	_, srv := newTestServer(t)
-	id := "20240101-000000-cccd"
-	seedSession(t, id, "origin")
-	seedSession(t, SubagentSessionId(id, "task-1"), "look around")
-	if err := SaveSession(&Session{Id: id, Model: "m", Workspace: "/w", PlanPath: t.TempDir(), CreatedAt: time.Now(), UpdatedAt: time.Now()}); err != nil {
-		t.Fatal(err)
-	}
+	const id = "20240101-000000-cccd"
+	for name, fail := range map[string]func(t *testing.T, dir string, header *Session){
+		"at a subagent's transcript that holds nothing": func(t *testing.T, dir string, _ *Session) {
+			testhome.WriteFile(t, filepath.Join(dir, id, "subagents", "agent-task-2.jsonl"), "")
+		},
+		"at a plan it can't read": func(t *testing.T, _ string, header *Session) { header.PlanPath = t.TempDir() },
+		// The repository's own hook runs between piko's two writes to the copy's transcript, and puts a folder in its place.
+		"at recording its worktree": func(t *testing.T, dir string, header *Session) {
+			header.Workspace = fspath.Canonicalize(t.TempDir())
+			testhome.InitGit(t, header.Workspace)
+			hook := filepath.Join(header.Workspace, ".git", "hooks", "post-checkout")
+			testhome.WriteFile(t, hook, fmt.Sprintf("#!/bin/sh\nfor f in '%s'/*.jsonl; do case $f in */%s.jsonl) ;; *) rm \"$f\" && mkdir \"$f\" ;; esac; done\n", dir, id))
+			if err := os.Chmod(hook, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, srv := newTestServer(t)
+			dir, err := SessionDir()
+			if err != nil {
+				t.Fatal(err)
+			}
+			seedSession(t, id, "origin")
+			seedSession(t, SubagentSessionId(id, "task-1"), "look around")
+			header := &Session{Id: id, Model: "m", Workspace: "/w", CreatedAt: time.Now(), UpdatedAt: time.Now()}
+			fail(t, dir, header)
+			if err := SaveSession(header); err != nil {
+				t.Fatal(err)
+			}
+			worktrees := func() string {
+				if header.Workspace == "/w" { // no repository
+					return ""
+				}
+				return testhome.Git(t, header.Workspace, "worktree", "list") + "\n" + testhome.Git(t, header.Workspace, "branch")
+			}
+			before := worktrees()
 
-	if status, body := postJSON(t, srv.URL+"/v1/sessions/"+id+"/fork", nil); status < 300 {
-		t.Fatalf("the fork went through: %d %s", status, body)
-	}
-	var listed []string
-	for _, session := range getJSON[[]serverapi.Session](t, srv.URL+"/v1/sessions") {
-		listed = append(listed, session.Id)
-	}
-	if !slices.Equal(listed, []string{id}) {
-		t.Errorf("the list holds %q, want only the session that was forked, %s", listed, id)
-	}
-	dir, err := SessionDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	files, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, file := range files {
-		if name := file.Name(); name != sessionIndexFile && !strings.HasPrefix(name, id) {
-			t.Errorf("the fork left %s", name)
-		}
+			if status, body := postJSON(t, srv.URL+"/v1/sessions/"+id+"/fork", nil); status < 300 {
+				t.Fatalf("the fork went through: %d %s", status, body)
+			}
+			if after := worktrees(); after != before {
+				t.Errorf("the repository's worktrees and branches after the fork:\n%s\nwant\n%s", after, before)
+			}
+			var listed []string
+			for _, session := range getJSON[[]serverapi.Session](t, srv.URL+"/v1/sessions") {
+				listed = append(listed, session.Id)
+			}
+			if !slices.Equal(listed, []string{id}) {
+				t.Errorf("the list holds %q, want only the session that was forked, %s", listed, id)
+			}
+			files, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, file := range files {
+				if name := file.Name(); name != sessionIndexFile && !strings.HasPrefix(name, id) {
+					t.Errorf("the fork left %s", name)
+				}
+			}
+		})
 	}
 }
 
@@ -3241,30 +3273,39 @@ func TestRemoteShellGivesUpWaitingByItsDeadline(t *testing.T) {
 // A hook's notice on a remote `!` reaches every window unnumbered: numbered,
 // the web would open a turn with it outside any turn, which nothing ever ends.
 func TestRemoteShellHookNoticesAreUnnumbered(t *testing.T) {
-	s, srv := newTestServer(t)
-	ws := workspaceWithBashHooks(t, map[string][]string{"PreToolUse": {
-		`echo '{"systemMessage":"heads up","hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"no"}}'`,
-	}})
-	ls := newRemoteShellSession(t, s, ws)
-	events, _, stop := ls.watch(0, false)
-	defer stop()
+	for _, event := range []string{"PreToolUse", "PermissionRequest"} {
+		t.Run(event, func(t *testing.T) {
+			s, srv := newTestServer(t)
+			ws := workspaceWithBashHooks(t, map[string][]string{event: {
+				`echo '{"systemMessage":"heads up","hookSpecificOutput":{"hookEventName":"` + event + `","permissionDecision":"deny","permissionDecisionReason":"no"}}'`,
+				`echo "policy server unreachable" >&2; exit 1`,
+			}})
+			ls := newRemoteShellSession(t, s, ws)
+			events, _, stop := ls.watch(0, false)
+			defer stop()
 
-	if status, body := postShell(t, srv.URL, ls.agent.sessionId, "echo hi", true); status != http.StatusForbidden {
-		t.Fatalf("remote command a hook denies: %d %s, want 403", status, body)
-	}
-	for {
-		select {
-		case ev := <-events:
-			if ev.Content != "heads up" {
-				continue
+			if status, body := postShell(t, srv.URL, ls.agent.sessionId, "echo hi", true); status != http.StatusForbidden {
+				t.Fatalf("remote command a hook denies: %d %s, want 403", status, body)
 			}
-			if ev.Type != "warning" || ev.Seq != 0 {
-				t.Fatalf("hook notice = %+v, want an unnumbered warning", ev)
+			limit := time.After(10 * time.Second)
+			for want := []string{"heads up", "policy server unreachable"}; len(want) > 0; {
+				select {
+				case ev, open := <-events:
+					if !open {
+						t.Fatalf("the feed closed before the hook's notice %q", want[0])
+					}
+					if !strings.Contains(ev.Content, want[0]) {
+						continue
+					}
+					if ev.Type != "warning" || ev.Seq != 0 {
+						t.Fatalf("hook notice = %+v, want an unnumbered warning", ev)
+					}
+					want = want[1:]
+				case <-limit:
+					t.Fatalf("the hook's notice %q never reached the watcher", want[0])
+				}
 			}
-			return
-		case <-time.After(5 * time.Second):
-			t.Fatal("the hook's notice never reached the watcher")
-		}
+		})
 	}
 }
 

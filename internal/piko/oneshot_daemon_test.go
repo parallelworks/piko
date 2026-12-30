@@ -3,7 +3,6 @@ package piko
 import (
 	"encoding/json"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/statedirs"
 	"github.com/parallelworks/piko/internal/tui"
 	"github.com/parallelworks/piko/serverapi"
@@ -291,30 +289,14 @@ func TestDaemonHealthTracksExecutable(t *testing.T) {
 // A protocol-stale daemon that still hosts live sessions is never restarted
 // out from under its clients; the caller is told to resolve it.
 func TestEnsureDaemonRefusesStaleBusyDaemon(t *testing.T) {
-	setShortStateDir(t)
-	socketPath, err := DaemonSocketPath()
-	if err != nil {
-		t.Skipf("socket path unusable: %v", err)
-	}
-	if err := appdirs.EnsureParent(socketPath); err != nil {
-		t.Fatal(err)
-	}
-	var lc net.ListenConfig
-	ln, err := lc.Listen(t.Context(), "unix", socketPath)
-	if err != nil {
-		t.Skipf("cannot bind test socket: %v", err)
-	}
-	t.Cleanup(func() { ln.Close() })
-	stale := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	serveOnDaemonSocket(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(serverapi.Status{
 			ProtocolVersion: serverapi.ProtocolVersion - 1,
 			Version:         "old", Pid: 4242, Sessions: 2,
 		})
-	})}
-	go func() { _ = stale.Serve(ln) }()
-	t.Cleanup(func() { _ = stale.Close() })
+	}))
 
-	err = ensureDaemon(t.Context())
+	err := ensureDaemon(t.Context())
 	if err == nil || !strings.Contains(err.Error(), "live session") {
 		t.Fatalf("ensureDaemon against a busy stale daemon: err = %v, want a live-session refusal", err)
 	}

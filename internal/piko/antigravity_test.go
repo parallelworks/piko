@@ -11,6 +11,7 @@ import (
 	"image/gif"
 	"image/png"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -25,6 +26,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/parallelworks/foundation/problem"
 	"github.com/parallelworks/piko/internal/chatcontent"
+	"github.com/parallelworks/piko/internal/fspath"
 
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/antigravity"
@@ -1557,6 +1559,34 @@ func TestAntigravityPromptHookTakesABareModelName(t *testing.T) {
 	}
 	if set := agyEntries(agyLog(t, log), "session/set_config_option"); len(set) != 1 || set[0].Value != "fake-flash" {
 		t.Fatalf("agy's model was set by %+v", set)
+	}
+}
+
+// Each agy piko starts reads rules and hooks from its folder, whether it runs a turn, answers piko's own request or lists the models, so a write there confirms as one to the user's settings does.
+func TestEveryAgyRunsInAProtectedFolder(t *testing.T) {
+	log := installAgyTestBinary(t, fakeagy.Script{})
+	rig := newClientTestRig(t)
+	resetAntigravityModels(t)
+	ls := newAntigravitySession(t, rig, "accept-edits")
+	suppressAutoName(ls.agent)
+	if msg := turnError(runAntigravityTurn(t, ls, "hello")); msg != "" {
+		t.Fatalf("turn failed: %s", msg)
+	}
+	if _, err := (promptCompleter{ls.agent}).Complete(t.Context(), "", "is it done?"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := antigravityModels.forAccount("").load(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+	homes := map[string]bool{}
+	for _, e := range agyEntries(agyLog(t, log), "initialize") {
+		homes[e.Home] = true
+		if got, _ := protectedPathReason(fspath.Canonicalize(rig.ws), fspath.CanonicalizeAncestor(filepath.Join(e.Home, "config", "AGENTS.md"))); got != userSettingsReason {
+			t.Errorf("a write to the rules of the agy in %s confirms with %q, want %q", e.Home, got, userSettingsReason)
+		}
+	}
+	if len(homes) < 3 {
+		t.Errorf("agy ran in %v, want a folder each for the turn, the request and the models", slices.Collect(maps.Keys(homes)))
 	}
 }
 
