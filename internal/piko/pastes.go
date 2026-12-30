@@ -868,11 +868,16 @@ func (a *Agent) attachesMore(text string, typed []string) bool {
 	for _, ref := range typed {
 		seen[ref] = true
 	}
+	cwd := a.cwd()
 	return slices.ContainsFunc(refs, func(ref string) bool {
 		if seen[ref] {
 			return false
 		}
 		seen[ref] = true
+		// A paste can hold thousands of names that are no file, and the deny rules take far longer to check.
+		if info, err := os.Stat(filepath.Clean(fspath.ExpandFrom(cwd, ref))); err != nil || !info.Mode().IsRegular() {
+			return false
+		}
 		named := refText([]string{ref})
 		expanded, images := a.resolveFileRefs(named)
 		return expanded != named || len(images) > 0

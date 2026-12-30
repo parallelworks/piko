@@ -3,6 +3,7 @@ package piko
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -326,6 +327,60 @@ func TestRewindReadsNoMoreFilesThanItNeeds(t *testing.T) {
 	require.True(t, turn.ls.agent.attachesMore(text.String(), nil))
 	runtime.ReadMemStats(&after)
 	require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(5<<20), "it read files past the first that attaches")
+}
+
+// A paste can hold thousands of names that are no file, as code with decorators does, and anchoring each deny rule walks its folders.
+func TestRewindChecksNoRuleForANameThatIsNoFile(t *testing.T) {
+	setTestHome(t)
+	ws := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(ws, "folder"), 0o700))
+	var text strings.Builder
+	for i := range 200 {
+		fmt.Fprintf(&text, "@decorator_%d @folder%s ", i, strings.Repeat("/", i))
+	}
+	allocated := func(rules ...string) float64 {
+		a := &Agent{workspace: ws, engine: denyEngine(rules...)}
+		return testing.AllocsPerRun(3, func() { require.False(t, a.attachesMore(text.String(), nil)) })
+	}
+	rules := make([]string, 50)
+	for i := range rules {
+		rules[i] = fmt.Sprintf("ReadFile(secret-%d/**)", i)
+	}
+	require.Less(t, allocated(rules...), 1.5*allocated(), "it went through the deny rules for names that are no file")
+}
+
+func TestRewindFindsTheFilesThatSendingAttaches(t *testing.T) {
+	setTestHome(t)
+	dir := t.TempDir()
+	ws := filepath.Join(dir, "ws")
+	for _, name := range []string{"open.txt", "hidden.txt", "folder/in.txt", "../outside.txt", "../other/dir/in.txt"} {
+		testhome.WriteFile(t, filepath.Join(ws, name), name)
+	}
+	for _, name := range []string{"shot.png", "hidden.png", "../outside.png"} {
+		require.NoError(t, os.WriteFile(filepath.Join(ws, name), encodedPNG(t, 10, 10), 0o600))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(ws, "broken.png"), []byte("no image"), 0o600))
+	attaches := map[string]bool{
+		"@open.txt": true, "@./folder/../open.txt": true, "@" + filepath.Join(ws, "open.txt"): true, "@shot.png": true, "@../outside.png": true, filepath.Join(ws, "shot.png"): true,
+		"@missing.txt": false, "@missing.png": false, "@missing/open.txt": false, "@open.txt/x": false, "@folder": false, "@": false, "@.": false,
+		"@hidden.txt": false, "@hidden.png": false, "@hidden-missing.txt": false, "@../outside.txt": false, "@broken.png": false,
+	}
+	if runtime.GOOS != "windows" {
+		for link, target := range map[string]string{"link.txt": "open.txt", "link.png": "shot.png", "dangling.txt": "missing.txt", "to-hidden.txt": "hidden.txt", "to-outside.txt": "../outside.txt", "to-dir": "../other/dir"} {
+			require.NoError(t, os.Symlink(filepath.Join(ws, target), filepath.Join(ws, link)))
+		}
+		maps.Copy(attaches, map[string]bool{
+			"@link.txt": true, "@link.png": true, "@dangling.txt": false, "@to-hidden.txt": false, "@to-outside.txt": false,
+			// The path is cleaned before its links are followed, and beside the linked folder there is no such image.
+			"@" + ws + "/to-dir/../shot.png": true,
+		})
+	}
+	a := &Agent{workspace: ws, engine: denyEngine("ReadFile(hidden*)")}
+	for text, want := range attaches {
+		sent, images := a.resolveFileRefs(text)
+		require.Equal(t, want, sent != text || len(images) > 0, "sending %s", text)
+		require.Equal(t, want, a.attachesMore(text, nil), "rewinding %s", text)
+	}
 }
 
 // window is a terminal on the session, run as its program runs it.
