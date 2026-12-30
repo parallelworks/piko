@@ -579,17 +579,21 @@ func readDaemonStatus(resp *http.Response) (*serverapi.Status, error) {
 // question actually being asked; an HTTP round-trip could only add false
 // negatives (a live daemon merely slow, swapped out, or blocked on a stalled
 // network home), and unlinking its socket over one puts two daemons on one
-// store. The dial is bounded because a wedged daemon with a full accept
-// backlog blocks an unbounded connect forever.
+// store.
 func socketAccepting(ctx context.Context, path string) bool {
+	return dialSocket(ctx, path) == nil
+}
+
+// dialSocket connects to the daemon socket and hangs up.
+func dialSocket(ctx context.Context, path string) error {
 	dialCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	conn, err := (&net.Dialer{}).DialContext(dialCtx, "unix", path)
 	if err != nil {
-		return false
+		return err
 	}
 	_ = conn.Close()
-	return true
+	return nil
 }
 
 // daemonExitWait bounds how long `stop` waits for the daemon to finish. It
@@ -659,6 +663,10 @@ func daemonUnreachable(err error) bool {
 	// A dial that timed out is a daemon too wedged or slow to answer, not an
 	// absent one; forking a second daemon at its socket helps nobody.
 	if opErr.Timeout() {
+		return false
+	}
+	// A process out of file descriptors can't find out whether one is there.
+	if errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.ENFILE) {
 		return false
 	}
 	// A socket this user may not open is not an absent daemon; reporting it as

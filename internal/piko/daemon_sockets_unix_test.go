@@ -175,3 +175,69 @@ func TestSocketTakenBackAfterShutdownIsClosed(t *testing.T) {
 	require.NoError(t, main.relisten(t.Context()))
 	require.NoFileExists(t, socket)
 }
+
+// A dial fails once its context is done, whoever listens, so a daemon that is
+// stopping must not take a socket for a dead daemon's over it.
+func TestStoppingDaemonLeavesALiveDaemonsSocket(t *testing.T) {
+	done, cancel := context.WithCancel(t.Context())
+	cancel()
+	for name, take := range map[string]func(socket string) error{
+		"taking its socket back": func(socket string) error {
+			main := &mainListener{socket: socket, serve: func(dl *daemonListener) { _ = dl.Close() }}
+			return main.relisten(done)
+		},
+		"claiming another socket": func(socket string) error {
+			ln, unlock, err := claimDaemonSocket(done, socket)
+			if err == nil {
+				_ = ln.Close()
+				unlock()
+			}
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setShortStateDir(t)
+			socket, err := DaemonSocketPath()
+			if err != nil {
+				t.Skipf("socket path unusable in this environment: %v", err)
+			}
+			require.NoError(t, appdirs.EnsureParent(socket))
+			live, err := listenOwnerOnly(t.Context(), socket)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = live.Close() })
+
+			require.ErrorIs(t, take(socket), context.Canceled)
+			require.True(t, socketAccepting(t.Context(), socket), "the live daemon's socket is gone")
+			locked, err := appdirs.ProbeFileLock(socket)
+			require.NoError(t, err)
+			require.False(t, locked, "the lock is still held")
+		})
+	}
+}
+
+// A daemon that is stopping leaves the socket of a successor that died, and the
+// next daemon removes it.
+func TestDeadSuccessorsSocketIsLeftToTheNextDaemon(t *testing.T) {
+	setShortStateDir(t)
+	socket, err := DaemonSocketPath()
+	if err != nil {
+		t.Skipf("socket path unusable in this environment: %v", err)
+	}
+	require.NoError(t, appdirs.EnsureParent(socket))
+	dead, err := listenOwnerOnly(t.Context(), socket)
+	require.NoError(t, err)
+	unlinkOnClose([]net.Listener{dead}, false)
+	require.NoError(t, dead.Close())
+
+	done, cancel := context.WithCancel(t.Context())
+	cancel()
+	main := &mainListener{socket: socket, serve: func(dl *daemonListener) { _ = dl.Close() }}
+	require.ErrorIs(t, main.relisten(done), context.Canceled)
+	require.FileExists(t, socket)
+
+	next, unlock, err := claimDaemonSocket(t.Context(), socket)
+	require.NoError(t, err)
+	t.Cleanup(unlock)
+	t.Cleanup(func() { _ = next.Close() })
+	require.True(t, socketAccepting(t.Context(), socket))
+}

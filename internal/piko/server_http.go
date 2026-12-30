@@ -2302,7 +2302,10 @@ func listenOwnerOnly(ctx context.Context, path string) (net.Listener, error) {
 
 // removeStaleSocket unlinks a leftover socket only when nothing answers on it,
 // so a live daemon is never stomped, including one speaking a protocol version
-// this build does not but which still owns the store.
+// this build does not but which still owns the store. A check that can't tell,
+// as when ctx is done, leaves the file. macOS refuses a dial to a live daemon's
+// full backlog as it does one to a dead daemon's socket, so there only the
+// socket lock tells them apart.
 func removeStaleSocket(ctx context.Context, path string) error {
 	if _, err := os.Stat(path); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -2310,8 +2313,15 @@ func removeStaleSocket(ctx context.Context, path string) error {
 		}
 		return fmt.Errorf("stat socket %s: %w", path, err)
 	}
-	if socketAccepting(ctx, path) {
+	err := dialSocket(ctx, path)
+	if err == nil {
 		return fmt.Errorf("another daemon is already serving %s", path)
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return fmt.Errorf("check socket %s: %w", path, ctxErr)
+	}
+	if !daemonGone(err) {
+		return fmt.Errorf("check socket %s: %w", path, err)
 	}
 	return os.Remove(path)
 }
