@@ -142,6 +142,21 @@ func TestAnAntigravityAccountSignsInFromATerminal(t *testing.T) {
 	require.Contains(t, rig.call("owner", http.MethodPost, login+"/input", string(input), http.StatusConflict), "antigravity_login_finished")
 }
 
+// agy failing to run is no word on the account, whose folder is there.
+func TestAnAntigravitySignInWhoseProgramCannotRunSaysSo(t *testing.T) {
+	rig := newAntigravityAccountRig(t)
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "agy"), []byte("#!"+filepath.Join(dir, "missing")+"\n"), 0o700))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	var answer string
+	log := capturePipe(t, &os.Stderr, func() {
+		answer = rig.call("owner", http.MethodPost, "/v1/antigravity/logins", `{"account":"work","columns":80,"rows":24}`, http.StatusInternalServerError)
+	})
+	require.Contains(t, answer, "Antigravity sign-in could not start; the piko daemon log has the details")
+	require.NotContains(t, answer, dir)
+	require.Contains(t, log, dir)
+}
+
 // What was read of an account before it signed in again may be another login's.
 func TestSigningInAgainDropsWhatWasReadOfTheAccount(t *testing.T) {
 	rig := newAntigravityAccountRig(t)

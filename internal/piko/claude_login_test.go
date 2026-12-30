@@ -3,6 +3,7 @@ package piko
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -256,17 +257,22 @@ func TestClaudeLoginServiceCallsOffAStartNobodyWaitsFor(t *testing.T) {
 	}
 }
 
-// The system's error names a path on this computer, which is for the daemon's log and not for whoever asks.
+// An error that isn't worded for whoever asks can name a path on this computer, which is for the daemon's log.
 func TestALoginThatCannotStartSaysWhy(t *testing.T) {
+	const refused, failed = "Claude Code sign-in could not start: operation not permitted; try again", "Claude Code sign-in could not start; the piko daemon log has the details"
 	for name, tc := range map[string]struct {
 		err    error
 		status int
 		says   string
 		logged bool
 	}{
-		"refused by the system": {&fs.PathError{Op: "fork/exec", Path: "/home/owner/bin/claude", Err: syscall.EPERM}, http.StatusInternalServerError, "Claude Code sign-in could not start: operation not permitted; try again", true},
-		"another system error":  {&fs.PathError{Op: "open", Path: "/home/owner/ptmx", Err: syscall.ENOENT}, http.StatusInternalServerError, "Claude Code sign-in could not start; the piko daemon log has the details", true},
-		"already explained":     {problems.ClaudeAccountNameTaken.New("taken").WithCause(&fs.PathError{Op: "mkdir", Path: "/home/owner", Err: fs.ErrExist}), http.StatusConflict, "taken", false},
+		"refused by the system":   {&fs.PathError{Op: "fork/exec", Path: "/home/owner/bin/claude", Err: syscall.EPERM}, http.StatusInternalServerError, refused, true},
+		"refused a terminal":      {syscall.EPERM, http.StatusInternalServerError, refused, true},
+		"another system error":    {&fs.PathError{Op: "open", Path: "/home/owner/ptmx", Err: syscall.ENOENT}, http.StatusInternalServerError, failed, true},
+		"as Windows reports it":   {fmt.Errorf("starting %q: %w", `C:\Users\owner\claude.exe`, syscall.Errno(5)), http.StatusInternalServerError, failed, true},
+		"a folder open to others": {errors.New("/home/owner/.config/pw keeps mode -rwxr-xr-x after a chmod to -rwx------"), http.StatusInternalServerError, failed, true},
+		"called off":              {fmt.Errorf("lock /home/owner/.config/pw/profiles: %w", context.Canceled), http.StatusInternalServerError, "context canceled", false},
+		"already explained":       {problems.ClaudeAccountNameTaken.New("taken").WithCause(&fs.PathError{Op: "mkdir", Path: "/home/owner", Err: fs.ErrExist}), http.StatusConflict, "taken", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rig, _ := newClaudeLoginRig(t)
@@ -280,7 +286,7 @@ func TestALoginThatCannotStartSaysWhy(t *testing.T) {
 			log := capturePipe(t, &os.Stderr, func() { rig.server.handler().ServeHTTP(response, request) })
 			require.Equal(t, tc.status, response.Code, response.Body.String())
 			require.Contains(t, response.Body.String(), tc.says)
-			require.NotContains(t, response.Body.String(), "/home/owner")
+			require.NotContains(t, response.Body.String(), "owner")
 			require.Equal(t, tc.logged, strings.Contains(log, tc.err.Error()), "log: %s", log)
 		})
 	}

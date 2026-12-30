@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"net/http"
 	"os"
 	"slices"
@@ -210,13 +209,14 @@ func (s *loginService) start(ctx context.Context, session, actor, account string
 	return login, nil
 }
 
-// startErr is what a client hears of a sign-in that could not start. The system's own error names a path on this computer, so that goes to the daemon's log.
+// startErr is what a client hears of a sign-in that could not start. Only a problem is worded for one: any other error can name a path on this computer, so it goes to the daemon's log.
 func (s *loginService) startErr(err error) error {
 	if _, known := errors.AsType[*problem.Problem](err); known {
 		return err
 	}
-	if _, ok := errors.AsType[*fs.PathError](err); !ok {
-		return err
+	// The request ended or the daemon stops, so nothing went wrong.
+	if errors.Is(err, context.Canceled) {
+		return context.Canceled
 	}
 	fmt.Fprintf(os.Stderr, "piko daemon: could not start a sign-in to %s: %v\n", s.cli.product, err)
 	reason := " sign-in could not start; the piko daemon log has the details"

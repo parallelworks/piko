@@ -109,10 +109,11 @@ func antigravityLoginCLI() loginCLI {
 				// Whoever signs in from the daemon's terminal may be at another computer, where a browser opened here is no use.
 				cmd, started, err := antigravity.LoginCommand(ctx, account, false)
 				cfg = started
-				return cmd, err
+				// Not for the terminal's own errors, where a missing file says nothing of the account.
+				return cmd, antigravityAccountErr(account, err)
 			})
 			if err != nil {
-				return nil, nil, antigravityAccountErr(account, err)
+				return nil, nil, err
 			}
 			return terminal, func(ctx context.Context) (string, error) { return antigravity.SignedIn(ctx, cfg) }, nil
 		},

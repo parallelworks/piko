@@ -24,8 +24,8 @@ func claudeLoginCLI(policy claudecode.Policy) loginCLI {
 		invalid:        problems.ClaudeLoginInvalid, finished: problems.ClaudeLoginFinished,
 		start: func(ctx context.Context, account string, columns, rows uint16) (*logincli.Terminal, func(context.Context) (string, error), error) {
 			login, err := claudecode.StartLoginTerminal(ctx, account, policy, columns, rows)
-			if errors.Is(err, claudecode.ErrAccountNameTaken) {
-				return nil, nil, problems.ClaudeAccountNameTaken.New("another Claude Code account on this computer already uses this name").WithCause(err)
+			if errors.Is(err, claudecode.ErrAccountNameTaken) || errors.Is(err, claudecode.ErrInvalidAccountName) {
+				return nil, nil, claudeAccountRenameErr(account, err)
 			}
 			if err != nil {
 				return nil, nil, err

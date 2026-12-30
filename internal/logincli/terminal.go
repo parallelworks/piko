@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -120,6 +122,10 @@ func startCommand(ctx context.Context, build func(context.Context) (*exec.Cmd, e
 			return nil, err
 		}
 		cmd.Env = append(cmd.Env, "PWD="+cmd.Dir, "TERM=xterm-256color")
+		// conpty quotes the whole entry it can't pass on in its error, and that can hold a credential.
+		if slices.ContainsFunc(cmd.Env, func(entry string) bool { return strings.Contains(entry, "\x00") }) {
+			return nil, errors.New("an environment variable of the sign-in contains NUL")
+		}
 		terminal, err := start(cmd)
 		if err == nil || try == startTries || !errors.Is(err, syscall.EPERM) || ctx.Err() != nil {
 			return terminal, err

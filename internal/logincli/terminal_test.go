@@ -3,8 +3,11 @@ package logincli
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os/exec"
+	"slices"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -64,4 +67,22 @@ func TestACommandRefusedItsTerminalIsStartedAgain(t *testing.T) {
 			}
 		})
 	}
+}
+
+// conpty names the entry it can't pass on, value and all.
+func TestAnEnvironmentThatCannotBePassedOnStaysOutOfTheError(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	build := func(ctx context.Context) (*exec.Cmd, error) {
+		cmd := exec.CommandContext(ctx, "claude")
+		cmd.Env = []string{"TOKEN=secret\x00"}
+		return cmd, nil
+	}
+	_, err := startCommand(t.Context(), build, func(cmd *exec.Cmd) (process, error) {
+		if i := slices.IndexFunc(cmd.Env, func(entry string) bool { return strings.Contains(entry, "\x00") }); i >= 0 {
+			return nil, fmt.Errorf("environment entry %q: %w", cmd.Env[i], syscall.EINVAL)
+		}
+		return startedProcess{}, nil
+	})
+	require.ErrorContains(t, err, "NUL")
+	require.NotContains(t, err.Error(), "secret")
 }
