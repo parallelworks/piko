@@ -71,6 +71,27 @@ func awaitHook[R any](t *testing.T, hook heldHook, got <-chan R) {
 	})
 }
 
+// runBeside runs f beside t, which waits for it before it cleans up what it set up earlier. t's context has ended by then, and with it a call or a turn that runs on it.
+func runBeside(t *testing.T, f func()) {
+	t.Helper()
+	var running sync.WaitGroup
+	running.Go(f)
+	t.Cleanup(running.Wait)
+}
+
+// endSubagents has t stop a's background subagents and wait until the last has reported, which it does once its turn has ended. A stop only asks them to end and Agent.Close leaves them be, so one would run on into the tests after this one.
+func endSubagents(t *testing.T, a *Agent) {
+	t.Helper()
+	t.Cleanup(func() {
+		a.StopAllSubagents()
+		testwait.ReachedWithin(t, 20*time.Second, "the background subagents to end", func() bool {
+			a.subagentsMu.Lock()
+			defer a.subagentsMu.Unlock()
+			return len(a.backgroundRuns) == 0
+		})
+	})
+}
+
 func exists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
@@ -192,14 +213,15 @@ func TestACallWhoseTurnEndsDuringItsHookDoesNotRun(t *testing.T) {
 				t.Fatal(err)
 			}
 			skipModelMetadata(ls.agent)
+			endSubagents(t, ls.agent)
 
 			for _, call := range lastingEffects(t, ls, workspace) {
 				ctx, end := context.WithCancelCause(t.Context())
 				got := make(chan ToolResult, 1)
-				go func() {
+				runBeside(t, func() {
 					result, _ := ls.agent.currentTools().Execute(ctx, parallelworks.ToolCall{ID: new("call"), Function: parallelworks.FunctionCall{Name: call.tool, Arguments: call.args}})
 					got <- result
-				}()
+				})
 				awaitHook(t, hook, got)
 				if tc.cause != nil {
 					end(tc.cause)
@@ -392,10 +414,10 @@ func TestCallsWaitingAsTheTurnEndsDoNotReadAsMadeInAnySession(t *testing.T) {
 				skipModelMetadata(child)
 				ctx, end := context.WithCancelCause(t.Context())
 				done := make(chan error, 1)
-				go func() {
+				runBeside(t, func() {
 					_, err := runChildTurn(root, child, ctx, SubagentRequest{ID: "task-1", Description: "write", Prompt: "write the file", Background: true}, taskFromMainMarker, nil)
 					done <- err
-				}()
+				})
 				hook.awaitStart(t)
 				awaitReply(t, kind, child)
 				end(context.DeadlineExceeded)
@@ -648,10 +670,10 @@ func TestAnAnswerDoesNotStandInForAHookCutOff(t *testing.T) {
 				ctx, stop := context.WithCancel(t.Context())
 				defer stop()
 				got := make(chan ToolResult, 1)
-				go func() {
+				runBeside(t, func() {
 					result, _ := a.currentTools().Execute(ctx, parallelworks.ToolCall{ID: new("call"), Function: parallelworks.FunctionCall{Name: tc.tool, Arguments: tc.args}})
 					got <- result
-				}()
+				})
 				awaitHook(t, hook, got)
 				if !stopped {
 					if err := os.WriteFile(hook.letGo, nil, 0o600); err != nil {
@@ -690,16 +712,22 @@ func TestAPromptWhoseTurnEndsDuringItsHookGoesNowhere(t *testing.T) {
 		"UserPromptSubmit":    hook.command(),
 	})
 	attachTrustedHooks(t, env.ws, env.agent)
+	// The session is named after the second prompt, which Close waits for.
+	t.Cleanup(func() { env.agent.Close(t.Context()) })
 	env.agent.sessionId = NewSessionId()
 	env.agent.queueHookContext("owed-to-the-next-prompt")
 	env.agent.notePendingCommand("review", "the release notes")
 
 	ctx, stop := context.WithCancel(t.Context())
 	events := env.agent.RunTurnStreaming(ctx, "review the release notes")
+	drain := func() {
+		for range events {
+		}
+	}
+	t.Cleanup(drain)
 	hook.awaitStart(t)
 	stop()
-	for range events {
-	}
+	drain()
 	if namingAttempted(env.agent) {
 		t.Error("the session was named after a prompt its hook was still judging")
 	}
@@ -730,20 +758,25 @@ func TestASkillsSubagentDoesNotStartOnceItsPromptIsStopped(t *testing.T) {
 			env := newHookTestEnv(t, permissions.ModeAcceptEdits, `{}`, sseText("answer"))
 			trustProjectHooks(t, env.ws, map[string]string{"UserPromptSubmit": hook.command()})
 			attachTrustedHooks(t, env.ws, env.agent)
+			endSubagents(t, env.agent)
 			env.agent.uiSend = func(any) bool { return true }
 			prompt := env.agent.stageForkedSkill(skilldef.Skill{Name: "look", Body: "Look around.", Fork: true}, "", true)
 
 			ctx, stop := context.WithCancel(t.Context())
 			defer stop()
 			events := env.agent.RunTurnStreaming(ctx, prompt)
+			drain := func() {
+				for range events {
+				}
+			}
+			t.Cleanup(drain)
 			hook.awaitStart(t)
 			if stopped {
 				stop()
 			} else if err := os.WriteFile(hook.letGo, nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			for range events {
-			}
+			drain()
 			if started := subagentStarted(env.agent); started == stopped {
 				t.Errorf("the skill's subagent started: %v", started)
 			}
@@ -805,13 +838,14 @@ func TestNoSubagentStartsOnceTheTurnEndedBeforeIt(t *testing.T) {
 					"PermissionDenied":   "echo denied >> '" + heard + "'",
 				})
 				attachTrustedHooks(t, env.ws, env.agent)
+				endSubagents(t, env.agent)
 				env.agent.uiSend = func(any) bool { return true }
 				env.agent.queueHookContext("owed-to-the-next-prompt")
 
 				ctx, stop := context.WithCancel(t.Context())
 				defer stop()
 				got := make(chan string, 1)
-				go func() { got <- tc.start(ctx, t, env.agent, held) }()
+				runBeside(t, func() { got <- tc.start(ctx, t, env.agent, held) })
 				awaitHook(t, held, got)
 				if !stopped {
 					if err := os.WriteFile(held.letGo, nil, 0o600); err != nil {
@@ -1044,10 +1078,10 @@ func TestWhatAntigravitySaysAfterTheTurnEndedIsNoAnswer(t *testing.T) {
 			t.Cleanup(func() { child.Close(t.Context()) })
 			ctx, end := context.WithCancelCause(t.Context())
 			done := make(chan string, 1)
-			go func() {
+			runBeside(t, func() {
 				content, _ := runChildTurn(root, child, ctx, SubagentRequest{ID: "task-1", Description: "write", Prompt: "write the file", Background: true}, taskFromMainMarker, nil)
 				done <- content
-			}()
+			})
 			hook.awaitStart(t)
 			end(context.DeadlineExceeded)
 			if report := <-done; strings.Contains(report, "-after") {
