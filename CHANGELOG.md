@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.18.3](https://github.com/parallelworks/piko/compare/v0.18.2...v0.18.3) (2026-12-30)
+
+
+### Bug Fixes
+
+* a session shows as inactive while its background commands still run ([#289](https://github.com/parallelworks/piko/issues/289)) ([a9dda77](https://github.com/parallelworks/piko/commit/a9dda7783568cfc9acb2b3e0b4f7d6804db3758f))
+* leaving plan mode during /compact, /clear or a rewind can leave the model told to plan ([#290](https://github.com/parallelworks/piko/issues/290)) ([0b5ae42](https://github.com/parallelworks/piko/commit/0b5ae42c1a92431dbc7f8a9400f54f9ec3b0ae67))
+
 ## [0.18.2](https://github.com/parallelworks/piko/compare/v0.18.1...v0.18.2) (2026-12-30)
 
 
