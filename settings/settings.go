@@ -30,6 +30,7 @@ import (
 	"github.com/parallelworks/piko/internal/cliaccount"
 	"github.com/parallelworks/piko/internal/configdirs"
 	"github.com/parallelworks/piko/internal/jsonkeep"
+	"github.com/parallelworks/piko/internal/regularfile"
 )
 
 const (
@@ -417,22 +418,32 @@ func LoadCodeMCPServers() (map[string]MCPServerConfig, string, error) {
 
 // ReadCode returns code.json, or the agents dir's settings a save would create it from, and the file they come from, without writing. For a file that can't be read, that is the content last read from it, with a StaleError.
 func ReadCode() (data []byte, source string, err error) {
-	path, err := ReadPath()
-	if err != nil {
-		return nil, "", err
-	}
-	data, err = readKeepingLast(path, func() ([]byte, error) { return readCodeFile(path) })
-	if !os.IsNotExist(err) {
-		return data, path, err
-	}
-	// A save landing after the read above leaves the agents dir's file as it was, so this is what a read just before that save returns.
-	if seed, from, seedErr := agentsDirSettings(); seed != nil || seedErr != nil {
-		return seed, from, seedErr
-	}
-	return nil, path, err
+	f := settle(regularfile.Wait, false, (*pass).code)
+	return f.Data, f.Source, f.Err
 }
 
-// readCodeFile reads code.json, taking an empty one for a missing one so it never shadows the older settings.
+func (p *pass) code() UserFile {
+	path, err := ReadPath()
+	if err != nil {
+		return UserFile{Err: err}
+	}
+	data, err := p.userFile(path)
+	if len(bytes.TrimSpace(data)) == 0 && err == nil {
+		// An empty code.json counts as a missing one, so it never shadows the older settings.
+		forget(path)
+		data, err = nil, &fs.PathError{Op: "read", Path: path, Err: fs.ErrNotExist}
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return UserFile{path, data, err}
+	}
+	// A save landing after the read above leaves the agents dir's file as it was, so this is what a read just before that save returns.
+	if seed := p.agentsDirSettings(); seed.Data != nil || seed.Err != nil {
+		return seed
+	}
+	return UserFile{path, nil, err}
+}
+
+// readCodeFile reads code.json for a save, taking an empty one for a missing one.
 func readCodeFile(path string) ([]byte, error) {
 	data, err := os.ReadFile(path)
 	if err == nil && len(bytes.TrimSpace(data)) == 0 {
@@ -461,31 +472,31 @@ func foldLegacyCode(path string) ([]byte, error) {
 		return nil, err
 	}
 	// Written without them, code.json would hide the agents dir's settings from every later read.
-	seed, _, err := agentsDirSettings()
-	if err != nil {
-		return nil, err
+	seed := settle(regularfile.Wait, true, (*pass).agentsDirSettings)
+	if seed.Err != nil {
+		return nil, seed.Err
 	}
-	return seed, nil
+	return seed.Data, nil
 }
 
-// agentsDirSettings reads the agents dir's settings, nil when the file is missing, empty or another tool's. An err is a file that can't be read, as for ReadCode.
-func agentsDirSettings() (data []byte, path string, err error) {
-	path, err = configdirs.UserSettings()
+// agentsDirSettings reads the agents dir's settings, empty when the file is missing, empty or another tool's. An Err is a file that can't be read, as for ReadCode.
+func (p *pass) agentsDirSettings() UserFile {
+	path, err := configdirs.UserSettings()
 	if err != nil {
-		return nil, "", nil //nolint:nilerr // with no agents dir there are no settings in it
+		return UserFile{}
 	}
-	data, err = ReadUserFile(path)
+	data, err := p.userFile(path)
 	if isMissing(err) {
-		return nil, "", nil
+		return UserFile{}
 	}
 	if data == nil && err != nil {
-		return nil, path, err
+		return UserFile{path, nil, err}
 	}
 	decoded, decodeErr := DecodeSettings(data)
 	if decodeErr != nil || decoded.Err != nil || (len(decoded.Skipped) == 0 && reflect.DeepEqual(decoded.Settings, CodeSettings{})) {
-		return nil, "", nil //nolint:nilerr // settings that don't decode are another tool's
+		return UserFile{}
 	}
-	return data, path, err
+	return UserFile{path, data, err}
 }
 
 // LoadCode reads the global code settings; a missing or invalid file yields zero settings, and one that can't be read those last read from it.
@@ -500,15 +511,18 @@ func LoadCodeStrict() (CodeSettings, error) { return loadCode() }
 
 // loadCode is LoadCode reporting a file it could not read, which a save must not write over.
 func loadCode() (CodeSettings, error) {
-	data, source, err := ReadCode()
-	if errors.Is(err, os.ErrNotExist) {
+	return decodeUserFile(settle(regularfile.Wait, false, (*pass).code))
+}
+
+func decodeUserFile(f UserFile) (CodeSettings, error) {
+	if errors.Is(f.Err, os.ErrNotExist) {
 		return CodeSettings{}, nil
 	}
-	if data == nil && err != nil {
-		return CodeSettings{}, err
+	if f.Data == nil && f.Err != nil {
+		return CodeSettings{}, f.Err
 	}
-	c, decodeErr := decodeCode(data, source)
-	return c, cmp.Or(decodeErr, err)
+	c, err := decodeCode(f.Data, f.Source)
+	return c, cmp.Or(err, f.Err)
 }
 
 func decodeCode(data []byte, source string) (CodeSettings, error) {
@@ -603,7 +617,7 @@ func saveCode(path string, data []byte, c CodeSettings) error {
 	if err := writeFileAtomic(path, out, privateFileMode(path)); err != nil {
 		return err
 	}
-	rememberRead(path, out)
+	rememberWritten(path, out)
 	return nil
 }
 

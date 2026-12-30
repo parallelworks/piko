@@ -29,7 +29,7 @@ func TestReadWorkspaceSettingsFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.Truncate(maxDigestReadBytes + 1); err != nil {
+	if err := f.Truncate(MaxCoveredFileBytes + 1); err != nil {
 		t.Fatal(err)
 	}
 	f.Close()

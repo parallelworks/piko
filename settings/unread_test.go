@@ -2,13 +2,16 @@ package settings
 
 import (
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	"github.com/parallelworks/piko/internal/configdirs"
 	"github.com/stretchr/testify/require"
@@ -17,12 +20,17 @@ import (
 // makeUnreadable has reads of path, a file or a folder, fail until the test ends or calls restore.
 func makeUnreadable(t *testing.T, path string) (restore func()) {
 	t.Helper()
+	return setMode(t, path, 0)
+}
+
+func setMode(t *testing.T, path string, mode os.FileMode) (restore func()) {
+	t.Helper()
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("a file's mode keeps no one from reading it")
 	}
 	info, err := os.Stat(path)
 	require.NoError(t, err)
-	require.NoError(t, os.Chmod(path, 0))
+	require.NoError(t, os.Chmod(path, mode))
 	restore = func() { require.NoError(t, os.Chmod(path, info.Mode().Perm())) }
 	t.Cleanup(func() { _ = os.Chmod(path, info.Mode().Perm()) })
 	return restore
@@ -46,11 +54,31 @@ func approvalFiles(t *testing.T) (ws string, files []string) {
 	return ws, files
 }
 
-// Another digest of the same files would ask every user again for the approvals they have given.
+// Another digest of the same files would ask every user again for the approvals they have given. These are what piko computed before Snapshot.
 func TestWorkspaceSettingsDigestStaysTheSame(t *testing.T) {
+	digest := func(ws string) string {
+		code := LoadCode()
+		require.Empty(t, code.WorkspaceSettingsTrust)
+		noSaveErr(t, SaveWorkspaceSettingsTrust(ws, true))
+		answers := slices.Collect(maps.Keys(LoadCode().WorkspaceSettingsTrust))
+		require.Len(t, answers, 1)
+		return answers[0]
+	}
 	ws, _ := approvalFiles(t)
-	noSaveErr(t, SaveWorkspaceSettingsTrust(ws, true))
-	require.Equal(t, map[string]bool{"7f6329a07d55f4614ad6c938b51bd5880b8d5e15c628c3fe2460d67359ece9a8": true}, LoadCode().WorkspaceSettingsTrust)
+	require.Equal(t, "7f6329a07d55f4614ad6c938b51bd5880b8d5e15c628c3fe2460d67359ece9a8", digest(ws))
+	if runtime.GOOS == "windows" {
+		return
+	}
+	ws, _ = approvalFiles(t)
+	for name, text := range map[string]string{
+		".agents/agents/team/lint.md": "Lint.", ".pw/code/commands/old.md": "Old.", ".agents/shared.md": "Shared.",
+		".agents/skills/large/SKILL.md": strings.Repeat("x", int(maxWorkspaceSkillFileBytes)+1),
+	} {
+		writeText(t, filepath.Join(ws, name), text)
+	}
+	require.NoError(t, os.Symlink("../shared.md", filepath.Join(ws, ".agents", "commands", "linked.md")))
+	require.NoError(t, os.Symlink("review", filepath.Join(ws, ".agents", "skills", "alias")))
+	require.Equal(t, "5622ebdef36ecde5fa56c576fdee57fd7e1c6366994dcc7097041ad84b0d4dc0", digest(ws))
 }
 
 func TestUnreadFileKeepsTheWorkspacesApproval(t *testing.T) {
@@ -74,6 +102,14 @@ func TestUnreadFileKeepsTheWorkspacesApproval(t *testing.T) {
 		noSaveErr(t, SaveWorkspaceSettingsTrust(ws, true))
 		makeUnreadable(t, filepath.Dir(files[1]))
 		require.True(t, LoadCode().WorkspaceTrusted(ws))
+	})
+	t.Run("an edit of the same size", func(t *testing.T) {
+		ws, files := approvalFiles(t)
+		noSaveErr(t, SaveWorkspaceSettingsTrust(ws, true))
+		writeText(t, files[3], "deploy!")
+		require.NoError(t, os.Chtimes(files[3], time.Time{}, time.Now().Add(time.Minute)))
+		makeUnreadable(t, files[3])
+		require.False(t, LoadCode().WorkspaceTrusted(ws))
 	})
 	t.Run("the only folder they are in", func(t *testing.T) {
 		xdgHome(t)
@@ -113,6 +149,28 @@ func TestUnreadFileKeepsTheWorkspacesApproval(t *testing.T) {
 		require.True(t, LoadCode().WorkspaceTrusted(ws))
 		_, err = LoadCodeStrict()
 		require.ErrorIs(t, err, os.ErrPermission)
+	})
+	t.Run("the user's own file since piko wrote it", func(t *testing.T) {
+		ws, _ := approvalFiles(t)
+		noSaveErr(t, SaveWorkspaceSettingsTrust(ws, true))
+		path, err := ReadPath()
+		require.NoError(t, err)
+		makeUnreadable(t, path)
+		require.True(t, LoadCode().WorkspaceTrusted(ws))
+	})
+	t.Run("a folder that can't be listed", func(t *testing.T) {
+		for _, dir := range []string{"commands", "skills"} {
+			ws, files := approvalFiles(t)
+			noSaveErr(t, SaveWorkspaceSettingsTrust(ws, true))
+			folder := filepath.Join(ws, ".agents", dir)
+			setMode(t, folder, 0o311)
+			require.True(t, LoadCode().WorkspaceTrusted(ws), dir)
+			require.ErrorContains(t, SaveWorkspaceRules(t.Context(), ws, localSettingsFileName, "deny", addRule("ReadFile(secret.txt)")), folder)
+			require.True(t, LoadCode().WorkspaceTrusted(ws), dir)
+			writeText(t, files[3], "edited")
+			writeText(t, files[4], "edited")
+			require.False(t, LoadCode().WorkspaceTrusted(ws), dir)
+		}
 	})
 }
 
@@ -157,26 +215,54 @@ func TestNoAnswerIsSavedForAFileThatWasNotRead(t *testing.T) {
 		for _, file := range files {
 			require.NoError(t, os.Remove(file))
 		}
-		_, err := workspaceSettingsDigest(ws, files)
-		require.NoError(t, err)
+		require.True(t, LoadCode().WorkspaceTrustDecided(ws))
 		writeText(t, files[1], denySecret)
 		makeUnreadable(t, files[1])
-		digest, err := workspaceSettingsDigest(ws, files)
-		require.Error(t, err)
-		require.Empty(t, digest)
+		require.False(t, LoadCode().WorkspaceTrustDecided(ws))
 	})
 	t.Run("a read that breaks off", func(t *testing.T) {
-		for _, r := range []io.Reader{strings.NewReader("half"), strings.NewReader("more than there was"), iotest.DataErrReader(io.MultiReader(strings.NewReader("half"), iotest.ErrReader(syscall.EIO)))} {
-			require.Error(t, hashWhole(io.Discard, r, "settings.json", 8))
+		for _, r := range []io.Reader{strings.NewReader("half"), strings.NewReader("more than there was"), io.MultiReader(strings.NewReader("contents"), iotest.ErrReader(syscall.EIO))} {
+			_, err := readWhole(r, 8)
+			require.Error(t, err)
 		}
-		require.NoError(t, hashWhole(io.Discard, strings.NewReader("contents"), "settings.json", 8))
+		data, err := readWhole(strings.NewReader("contents"), 8)
+		require.NoError(t, err)
+		require.Equal(t, "contents", string(data))
 	})
-	t.Run("more than is read of a file", func(t *testing.T) {
-		ws, files := approvalFiles(t)
-		require.NoError(t, os.Truncate(files[3], maxDigestReadBytes+1))
-		require.ErrorContains(t, SaveWorkspaceSettingsTrust(ws, true), files[3])
-		require.Empty(t, LoadCode().WorkspaceSettingsTrust)
-	})
+}
+
+// Nothing in so large a file applies, so that is what the user approves, and what piko last read of a settings file keeps only its ask and deny rules.
+func TestFileTooLargeToCover(t *testing.T) {
+	for i, name := range map[int]string{1: "settings", 3: "command"} {
+		t.Run(name, func(t *testing.T) {
+			ws, files := approvalFiles(t)
+			noSaveErr(t, SaveWorkspaceSettingsTrust(ws, true))
+			require.NoError(t, os.Truncate(files[i], MaxCoveredFileBytes+1))
+			require.False(t, LoadCode().WorkspaceTrusted(ws))
+			noSaveErr(t, SaveWorkspaceSettingsTrust(ws, true))
+			require.True(t, LoadCode().WorkspaceTrusted(ws))
+			s := ReadSnapshot(t.Context(), ws)
+			if name == "command" {
+				require.False(t, s.Covers(files[i], make([]byte, MaxCoveredFileBytes+1)))
+				_, err := ReadDefinition(files[i])
+				require.ErrorAs(t, err, new(*TooLargeError))
+			} else {
+				data, err := s.Settings(files[i])
+				var stale *StaleError
+				require.ErrorAs(t, err, &stale)
+				require.True(t, stale.Uncovered)
+				require.ErrorContains(t, err, files[i])
+				require.JSONEq(t, `{"model":"m"}`, string(data))
+			}
+			require.NoError(t, os.Truncate(files[i], MaxCoveredFileBytes+2))
+			require.False(t, LoadCode().WorkspaceTrusted(ws))
+		})
+	}
+	ws, files := approvalFiles(t)
+	require.NoError(t, os.Truncate(files[1], MaxCoveredFileBytes+1))
+	data, err := ReadWorkspaceSettingsFile(ws, files[1])
+	require.ErrorAs(t, err, new(*TooLargeError))
+	require.Empty(t, data)
 }
 
 // Saving a rule edits a file the approval covers, and the new approval can't be worked out without the others.
@@ -242,12 +328,92 @@ func TestUnreadWorkspaceSettingsReadAsLastRead(t *testing.T) {
 			_, err = read()
 			require.ErrorIs(t, err, os.ErrNotExist)
 			writeText(t, path, denySecret)
+			restore = makeUnreadable(t, path)
+			data, err = read()
+			require.ErrorIs(t, err, os.ErrPermission)
+			require.Empty(t, data)
+			// Nor has one that something else took the place of.
+			restore()
+			_, err = read()
+			require.NoError(t, err)
+			require.NoError(t, os.Remove(path))
+			require.NoError(t, os.Symlink("elsewhere", path))
+			_, err = read()
+			require.ErrorContains(t, err, "not a regular file")
+			require.NoError(t, os.Remove(path))
+			writeText(t, path, denySecret)
 			makeUnreadable(t, path)
 			data, err = read()
 			require.ErrorIs(t, err, os.ErrPermission)
 			require.Empty(t, data)
 		})
 	}
+}
+
+func TestUnreadSettingsOfTheAgentsFolderStandInAsLastRead(t *testing.T) {
+	xdgHome(t)
+	path, err := configdirs.UserSettings()
+	require.NoError(t, err)
+	writeText(t, path, denySecret)
+	restore := makeUnreadable(t, path)
+	_, err = LoadCodeStrict()
+	require.ErrorIs(t, err, os.ErrPermission, "it was never read")
+	restore()
+	want := []string{"ReadFile(secret.txt)"}
+	require.Equal(t, want, LoadCode().Rules("deny"))
+	makeUnreadable(t, path)
+	require.Equal(t, want, LoadCode().Rules("deny"))
+}
+
+// A linked worktree uses the main checkout's settings.local.json, which only its .git and that git directory's commondir lead to.
+func TestLocalSettingsStayWhereTheyWereFound(t *testing.T) {
+	for _, name := range []string{".git", "commondir", "the folder of commondir"} {
+		t.Run(name, func(t *testing.T) {
+			xdgHome(t)
+			main, worktree := filepath.Join(t.TempDir(), "main"), t.TempDir()
+			gitDir := filepath.Join(main, ".git", "worktrees", "wt")
+			gitFile, commonDir := filepath.Join(worktree, ".git"), filepath.Join(gitDir, "commondir")
+			writeText(t, gitFile, "gitdir: "+gitDir+"\n")
+			writeText(t, commonDir, "../..\n")
+			local := filepath.Join(main, ".agents", localSettingsFileName)
+			writeText(t, local, denySecret)
+			unread := map[string]string{".git": gitFile, "commondir": commonDir, "the folder of commondir": gitDir}[name]
+			restore := makeUnreadable(t, unread)
+			guess := RecentSnapshot(t.Context(), worktree)
+			require.ErrorContains(t, guess.LocalUnsure(), filepath.Base(unread))
+			_, _, path := guess.SettingsPaths()
+			require.Equal(t, filepath.Join(worktree, ".agents", localSettingsFileName), path, "it was never found")
+			restore()
+			noSaveErr(t, SaveWorkspaceSettingsTrust(worktree, true))
+			makeUnreadable(t, unread)
+			s := RecentSnapshot(t.Context(), worktree)
+			require.ErrorIs(t, s.LocalUnsure(), os.ErrPermission)
+			_, _, path = s.SettingsPaths()
+			require.Equal(t, local, path)
+			data, err := s.Settings(path)
+			require.NoError(t, err)
+			require.JSONEq(t, denySecret, string(data))
+			require.True(t, s.Approved())
+			require.Equal(t, local, ProjectSettingsPath(worktree, localSettingsFileName))
+		})
+	}
+}
+
+// Going on past a .git that can't be looked at would take in skills from above the repository, and settings from there with them.
+func TestFolderWhoseGitCannotBeLookedAtIsTheTopOfItsRepository(t *testing.T) {
+	outer := canonicalDir(t.TempDir())
+	inner, locked := filepath.Join(outer, "inner"), filepath.Join(outer, "locked")
+	writeText(t, filepath.Join(outer, ".git", "HEAD"), "ref: refs/heads/main\n")
+	writeText(t, filepath.Join(locked, "git", "HEAD"), "ref: refs/heads/main\n")
+	require.NoError(t, os.MkdirAll(filepath.Join(inner, "pkg"), 0o755))
+	skills := func(dir string) string { return filepath.Join(dir, ".agents", "skills") }
+	require.Equal(t, []string{skills(inner), skills(outer)}, WorkspaceSkillRoots(inner))
+	require.NoError(t, os.Symlink(filepath.Join(locked, "git"), filepath.Join(inner, ".git")))
+	makeUnreadable(t, locked)
+	require.Equal(t, []string{skills(inner), skills(outer)}, WorkspaceSkillRoots(inner), "as it was last found")
+	require.Equal(t, []string{skills(filepath.Join(inner, "pkg")), skills(inner)}, WorkspaceSkillRoots(filepath.Join(inner, "pkg")), "it was never found")
+	require.Equal(t, inner, workspaceTrustBoundary(filepath.Join(inner, "pkg")))
+	require.Equal(t, inner, localSettingsRoot(filepath.Join(inner, "pkg")))
 }
 
 // code.json starts as a copy of the agents dir's settings, and once it is there nothing reads the rules in them again.

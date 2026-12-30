@@ -2,10 +2,7 @@ package settings
 
 import (
 	"bytes"
-	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,69 +14,10 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"syscall"
-	"time"
 
 	"github.com/parallelworks/piko/internal/regularfile"
 )
-
-// ReadWorkspaceSettingsFile accepts exactly what workspaceSettingsDigest hashes as content, so the two must stay aligned. For a file that can't be read it returns the content last read from it, with a StaleError.
-func ReadWorkspaceSettingsFile(workspace, path string) ([]byte, error) {
-	return readKeepingLast(path, func() ([]byte, error) { return readWorkspaceSettingsFile(workspace, path) })
-}
-
-func readWorkspaceSettingsFile(workspace, path string) ([]byte, error) {
-	info, err := os.Lstat(path)
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a regular file", path)
-	}
-	// A symlinked config directory leaves the file itself regular; check the digest's boundary.
-	resolved, err := resolveWithinWorkspace(workspace, path)
-	if err != nil {
-		return nil, err
-	}
-	resolvedInfo, err := os.Stat(resolved)
-	if err != nil {
-		return nil, err
-	}
-	if !resolvedInfo.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a regular file", resolved)
-	}
-	if resolvedInfo.Size() > maxDigestReadBytes {
-		return nil, fmt.Errorf("%s is larger than the %d bytes pw reads from a workspace settings file", path, maxDigestReadBytes)
-	}
-	// Opened so that a FIFO swapped in after the stat cannot hang the read; SameFile rejects the swap.
-	f, err := openSettled(regularfile.Wait, resolved)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	opened, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !os.SameFile(resolvedInfo, opened) {
-		return nil, changedWhileRead(path)
-	}
-	return io.ReadAll(io.LimitReader(f, maxDigestReadBytes))
-}
-
-// openSettled opens path once no other program holds a lease on it. Its error names the file, also when the wait ran out.
-func openSettled(ctx context.Context, path string) (*os.File, error) {
-	f, err := regularfile.OpenUnchecked(ctx, func(flag int) (*os.File, error) { return os.OpenFile(path, flag, 0) })
-	if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, ctxErr) {
-		return nil, &fs.PathError{Op: "open", Path: path, Err: errors.New("another program is holding it")}
-	}
-	return f, err
-}
-
-func changedWhileRead(path string) error {
-	return &fs.PathError{Op: "read", Path: path, Err: errors.New("it changed while being read")}
-}
 
 // LoadMCPServersFrom reads just the mcpServers map from the settings file at
 // path. A missing file yields (nil, nil).
@@ -459,7 +397,7 @@ func updateRawSettings(ctx context.Context, path string, read func(string) ([]by
 	if err := writeFileAtomic(path, out, mode); err != nil {
 		return err
 	}
-	rememberRead(path, out)
+	rememberWritten(path, out)
 	return nil
 }
 
@@ -514,16 +452,11 @@ func SaveWorkspaceRules(ctx context.Context, workspace, name, key string, mutate
 	if err != nil {
 		return err
 	}
-	files := WorkspaceSettingsPaths(workspace)
-	digest, err := workspaceSettingsDigest(workspace, files)
-	if err != nil {
+	files := ReadSnapshot(ctx, workspace)
+	if err := files.Unread(); err != nil {
 		return err
 	}
-	user, err := loadCode()
-	if _, unread := errors.AsType[*fs.PathError](err); unread && len(files) > 0 {
-		return err
-	}
-	trusted := len(files) == 0 || user.WorkspaceSettingsTrust[digest]
+	trusted := len(files.Paths()) == 0 || files.Approved()
 	if err := updateRulesAt(ctx, workspace, path, key, mutate); err != nil {
 		return err
 	}
@@ -538,31 +471,32 @@ func SaveWorkspaceRules(ctx context.Context, workspace, name, key string, mutate
 // slash-command, and skill definitions whose text becomes agent instructions
 // and so needs the same approval.
 func WorkspaceSettingsPaths(workspace string) []string {
-	last := lastHashOf(workspace)
-	var files []string
-	for _, p := range []string{
-		filepath.Join(workspace, ".mcp.json"),
-		ProjectSettingsPath(workspace, "settings.json"),
-		ProjectSettingsPath(workspace, localSettingsFileName),
-	} {
-		// Regular files only: a repo could symlink .mcp.json to /dev/zero or a
-		// FIFO, and admitting it would make the digest read block or grow unbounded
-		// before the user is ever asked to approve the workspace.
-		// One read before that can't be looked at now is still there as far as piko can tell.
-		if st, err := os.Lstat(p); err == nil && st.Mode().IsRegular() || err != nil && !isMissing(err) && last.files[p].info != nil {
-			files = append(files, p)
-		}
-	}
-	return append(files, WorkspaceDefinitionPaths(workspace)...)
+	return RecentSnapshot(regularfile.NoWait, workspace).Paths()
 }
 
 // WorkspaceDefinitionPaths returns the repo-supplied agent, slash-command, and
 // skill definition files in a stable order.
 func WorkspaceDefinitionPaths(workspace string) []string {
+	files, _ := workspaceDefinitions(workspace, nil)
+	return files
+}
+
+// workspaceDefinitions is WorkspaceDefinitionPaths with an error for each folder that can't be listed or looked into. In place of what that holds, it returns those of the known files that are in it.
+func workspaceDefinitions(workspace string, known map[string]coveredFile) (files []string, unlisted []error) {
 	if workspace == "" {
-		return nil
+		return nil, nil
 	}
-	var files []string
+	noteUnlisted := func(dir string, err error) {
+		if !cantTell(err) {
+			return
+		}
+		unlisted = append(unlisted, err)
+		for _, path := range slices.Sorted(maps.Keys(known)) {
+			if settingsPathWithin(dir, path) && !slices.Contains(files, path) {
+				files = append(files, path)
+			}
+		}
+	}
 	for _, dir := range []string{
 		filepath.Join(workspace, ".agents", "agents"),
 		filepath.Join(workspace, ".agents", "commands"),
@@ -576,7 +510,7 @@ func WorkspaceDefinitionPaths(workspace string) []string {
 		// definition dir is consistently ignored rather than trusted.
 		_ = filepath.WalkDir(dir, func(path string, e fs.DirEntry, err error) error {
 			if err != nil || e.IsDir() || !strings.HasSuffix(e.Name(), ".md") {
-				//nolint:nilerr // Trust hashing ignores inaccessible or irrelevant entries like the loaders do.
+				noteUnlisted(path, err)
 				return nil
 			}
 			files = append(files, path)
@@ -594,6 +528,7 @@ func WorkspaceDefinitionPaths(workspace string) []string {
 			if st, lstatErr := os.Lstat(root); lstatErr == nil && st.Mode()&os.ModeSymlink != 0 {
 				files = append(files, root)
 			}
+			noteUnlisted(root, err)
 			continue
 		}
 		resolvedRoot, err = filepath.Abs(resolvedRoot)
@@ -604,6 +539,7 @@ func WorkspaceDefinitionPaths(workspace string) []string {
 		rootLimit := min(maxWorkspaceSkillEntriesPerRoot, remainingSkillEntries)
 		entries, overflow, err := readWorkspaceSkillDirBounded(resolvedRoot, rootLimit)
 		if err != nil {
+			noteUnlisted(root, err)
 			continue
 		}
 		if overflow {
@@ -619,6 +555,7 @@ func WorkspaceDefinitionPaths(workspace string) []string {
 				if st, lstatErr := os.Lstat(skillDir); lstatErr == nil && st.Mode()&os.ModeSymlink != 0 {
 					files = append(files, filepath.Join(root, entry.Name()))
 				}
+				noteUnlisted(filepath.Join(root, entry.Name()), err)
 				continue
 			}
 			resolvedDir, err = filepath.Abs(resolvedDir)
@@ -632,6 +569,7 @@ func WorkspaceDefinitionPaths(workspace string) []string {
 				if st, lstatErr := os.Lstat(path); lstatErr == nil && st.Mode()&os.ModeSymlink != 0 {
 					files = append(files, filepath.Join(root, entry.Name(), "SKILL.md"))
 				}
+				noteUnlisted(filepath.Join(root, entry.Name()), err)
 				continue
 			}
 			resolvedFile, err = filepath.Abs(resolvedFile)
@@ -644,7 +582,7 @@ func WorkspaceDefinitionPaths(workspace string) []string {
 			}
 		}
 	}
-	return files
+	return files, unlisted
 }
 
 const (
@@ -707,191 +645,15 @@ func WorkspaceSkillRoots(workspace string) []string {
 		return filepath.Join(dir, ".agents", "skills")
 	}
 	roots := []string{skillsOf(workspace)}
-	for dir := workspace; ; {
-		// A worktree or submodule .git is a file, not a directory; Stat matches both.
-		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
-			return roots
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			return roots[:1]
-		}
-		dir = parent
+	top, _ := repositoryRoot(workspace)
+	if top == "" {
+		return roots
+	}
+	for dir := workspace; dir != top && dir != filepath.Dir(dir); {
+		dir = filepath.Dir(dir)
 		roots = append(roots, skillsOf(dir))
 	}
-}
-
-// hashedWorkspace is what this process last hashed a workspace's settings files to, each file by itself too.
-type hashedWorkspace struct {
-	digest string
-	files  map[string]hashedFile
-}
-
-type hashedFile struct {
-	key  string
-	info os.FileInfo
-	sum  [sha256.Size]byte
-}
-
-// unlessReadSince is the file as hashed, or one that matches nothing when what piko last read from path, and so goes on with, is something else.
-func (f hashedFile) unlessReadSince(path string) hashedFile {
-	last, ok := lastRead.Load(filepath.Clean(path))
-	if !ok {
-		return f
-	}
-	data, _ := last.([]byte)
-	h := sha256.New()
-	fmt.Fprintf(h, "%s\x00%d\x00", f.key, len(data))
-	h.Write(data)
-	if [sha256.Size]byte(h.Sum(nil)) != f.sum {
-		return hashedFile{}
-	}
-	return f
-}
-
-// lastHashed is each workspace's hashedWorkspace.
-var lastHashed sync.Map
-
-func lastHashOf(workspace string) hashedWorkspace {
-	last, _ := lastHashed.Load(workspace)
-	hashed, _ := last.(hashedWorkspace)
-	return hashed
-}
-
-// workspaceSettingsDigest fingerprints the files' content keyed by their path
-// relative to the workspace — not the bare basename, or a repo could `git mv` a
-// slash command into the agents directory (promoting it to a model-spawnable
-// agent) with no change to the digest and no re-prompt. Relative (not absolute)
-// so an approval still carries to worktree copies of the same repo, and it
-// expires the moment any file changes.
-// An err is a file that couldn't be read whole. The digest is then the last one
-// if nothing seems to have changed since, else "", which nobody can have approved.
-func workspaceSettingsDigest(workspace string, files []string) (digest string, err error) {
-	// The files share one wait for programs that hold a lease on them.
-	ctx, cancel := context.WithTimeout(regularfile.Wait, time.Minute)
-	defer cancel()
-	h := sha256.New()
-	trustBoundary := workspaceTrustBoundary(workspace)
-	local := ProjectSettingsPath(workspace, localSettingsFileName)
-	localBoundary := localSettingsBoundary(local)
-	last := lastHashOf(workspace)
-	hashed := map[string]hashedFile{}
-	for _, p := range files {
-		boundary := trustBoundary
-		if p == local {
-			boundary = localBoundary
-		}
-		key := p
-		if p == local {
-			key = ".agents/" + localSettingsFileName
-		} else if rel, err := filepath.Rel(workspace, p); err == nil {
-			key = filepath.ToSlash(rel)
-		}
-		info, readErr := os.Lstat(p)
-		if isMissing(readErr) {
-			continue
-		}
-		own := sha256.New()
-		if readErr == nil {
-			readErr = hashSettingsFile(ctx, io.MultiWriter(h, own), key, p, boundary, info)
-		}
-		if readErr != nil {
-			err = cmp.Or(err, readErr)
-			// Without its last hash it matches nothing.
-			hashed[p] = hashedFile{}
-			if was, ok := last.files[p]; ok && (info == nil || sameVersion(was.info, info)) {
-				hashed[p] = was.unlessReadSince(p)
-			}
-			continue
-		}
-		hashed[p] = hashedFile{key, info, [sha256.Size]byte(own.Sum(nil))}
-	}
-	// A folder that can't be read lists none of the files in it.
-	for p, was := range last.files {
-		if _, listed := hashed[p]; listed {
-			continue
-		}
-		if _, statErr := os.Lstat(p); statErr != nil && !isMissing(statErr) {
-			err, hashed[p] = cmp.Or(err, statErr), was.unlessReadSince(p)
-		}
-	}
-	if err == nil {
-		digest = hex.EncodeToString(h.Sum(nil))
-		lastHashed.Store(workspace, hashedWorkspace{digest, hashed})
-		return digest, nil
-	}
-	if maps.EqualFunc(hashed, last.files, func(a, b hashedFile) bool { return a.sum == b.sum }) {
-		return last.digest, err
-	}
-	return "", err
-}
-
-func sameVersion(a, b os.FileInfo) bool {
-	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
-}
-
-// hashSettingsFile writes to w what the digest holds of one file, under key. It fails for a file it can't read whole.
-func hashSettingsFile(ctx context.Context, w io.Writer, key, path, boundary string, info os.FileInfo) error {
-	if info.Mode()&os.ModeSymlink != 0 {
-		target, err := os.Readlink(path)
-		fmt.Fprintf(w, "%s\x00symlink\x00%s\x00", key, target)
-		return err
-	}
-	if !info.Mode().IsRegular() {
-		fmt.Fprintf(w, "%s\x00mode\x00%d\x00", key, info.Mode())
-		return nil
-	}
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return err
-	}
-	resolved, err = filepath.Abs(resolved)
-	if err != nil || !settingsPathWithin(boundary, resolved) {
-		fmt.Fprintf(w, "%s\x00outside-boundary\x00", key)
-		return nil
-	}
-	resolvedInfo, err := os.Stat(resolved)
-	if err != nil {
-		return err
-	}
-	if !resolvedInfo.Mode().IsRegular() {
-		fmt.Fprintf(w, "%s\x00not-regular\x00", key)
-		return nil
-	}
-	size := resolvedInfo.Size()
-	switch {
-	case isWorkspaceSkillDefinition(path):
-		// The skill loader refuses one this large too.
-		if size > maxWorkspaceSkillFileBytes {
-			fmt.Fprintf(w, "%s\x00%d\x00oversized-skill\x00", key, size)
-			return nil
-		}
-	case size > maxDigestReadBytes:
-		return &fs.PathError{Op: "read", Path: path, Err: fmt.Errorf("it is larger than the %d bytes an approval covers", maxDigestReadBytes)}
-	}
-	fmt.Fprintf(w, "%s\x00%d\x00", key, size)
-	f, err := openSettled(ctx, resolved)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	opened, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	if !os.SameFile(resolvedInfo, opened) {
-		return changedWhileRead(path)
-	}
-	return hashWhole(w, f, path, size)
-}
-
-// hashWhole copies the file at path from r to w, and fails unless it holds size bytes.
-func hashWhole(w io.Writer, r io.Reader, path string, size int64) error {
-	n, err := io.Copy(w, io.LimitReader(r, size+1))
-	if err == nil && n != size {
-		err = changedWhileRead(path)
-	}
-	return err
+	return roots
 }
 
 func workspaceTrustBoundary(workspace string) string {
@@ -907,51 +669,28 @@ func isWorkspaceSkillDefinition(path string) bool {
 	return filepath.Base(path) == "SKILL.md" && strings.Contains(path, "/.agents/skills/")
 }
 
-// maxDigestReadBytes caps how much of any one config file the trust digest reads.
-const maxDigestReadBytes = 8 << 20
+// MaxCoveredFileBytes is how large a file an approval of the workspace covers. Nothing in a larger one applies.
+const MaxCoveredFileBytes = 8 << 20
 
 // Keep this aligned with piko's SKILL.md loader. Together with the bounded
 // definition count, it caps pre-approval skill reads at 128 MiB.
 const maxWorkspaceSkillFileBytes int64 = 64 << 10
 
 // WorkspaceTrusted reports whether the workspace's settings files may be
-// applied: only when the user approved exactly their current content.
+// applied: only when the user approved exactly their current content. A caller
+// that then applies them takes both from one Snapshot.
 func (c CodeSettings) WorkspaceTrusted(workspace string) bool {
-	files := WorkspaceSettingsPaths(workspace)
-	if len(files) == 0 {
-		return false
-	}
-	digest, _ := workspaceSettingsDigest(workspace, files)
-	return c.WorkspaceSettingsTrust[digest]
+	return RecentSnapshot(regularfile.NoWait, workspace).approvedBy(c)
 }
 
 // WorkspaceTrustDecided reports whether the user already answered for the
 // files' current content (either way), so launch knows whether to ask.
 func (c CodeSettings) WorkspaceTrustDecided(workspace string) bool {
-	files := WorkspaceSettingsPaths(workspace)
-	if len(files) == 0 {
-		return true
-	}
-	digest, _ := workspaceSettingsDigest(workspace, files)
-	_, ok := c.WorkspaceSettingsTrust[digest]
-	return ok
+	return RecentSnapshot(regularfile.NoWait, workspace).decidedBy(c)
 }
 
 // SaveWorkspaceSettingsTrust records the user's answer for the workspace
 // settings files' current content. It fails when it can't read all of it.
 func SaveWorkspaceSettingsTrust(workspace string, allow bool) error {
-	files := WorkspaceSettingsPaths(workspace)
-	if len(files) == 0 {
-		return nil
-	}
-	digest, err := workspaceSettingsDigest(workspace, files)
-	if err != nil {
-		return err
-	}
-	return updateCode(func(c *CodeSettings) {
-		if c.WorkspaceSettingsTrust == nil {
-			c.WorkspaceSettingsTrust = map[string]bool{}
-		}
-		c.WorkspaceSettingsTrust[digest] = allow
-	})
+	return ReadSnapshot(regularfile.Wait, workspace).SaveAnswer(allow)
 }

@@ -1,6 +1,8 @@
 package settings
 
 import (
+	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -27,8 +29,9 @@ func TestReadWorkspaceSettingsFileWaitsForALease(t *testing.T) {
 func TestLeasedFileKeepsTheWorkspacesApproval(t *testing.T) {
 	for name, file := range map[string]string{"settings": ".agents/settings.json", "a skill": ".agents/skills/deploy/SKILL.md"} {
 		for ask, run := range map[string]func(t *testing.T, ws string){
-			"trusted": func(*testing.T, string) {},
+			"at once": func(t *testing.T, ws string) { testlease.Hold(t, filepath.Join(ws, file)) },
 			"after a rule is saved": func(t *testing.T, ws string) {
+				testlease.HoldUntilAsked(t, filepath.Join(ws, file))
 				if err := SaveWorkspaceRules(t.Context(), ws, "settings.local.json", "deny", addRule("ReadFile(.env)")); err != nil {
 					t.Fatal(err)
 				}
@@ -48,7 +51,6 @@ func TestLeasedFileKeepsTheWorkspacesApproval(t *testing.T) {
 					}
 				}
 				noSaveErr(t, SaveWorkspaceSettingsTrust(ws, true))
-				testlease.HoldUntilAsked(t, filepath.Join(ws, file))
 				run(t, ws)
 				if !LoadCode().WorkspaceTrusted(ws) {
 					t.Error("the workspace lost its approval")
@@ -88,4 +90,43 @@ func TestLeasedUserSettingsKeepTheirRules(t *testing.T) {
 	writeText(t, path, denySecret)
 	testlease.HoldUntilAsked(t, path)
 	require.Equal(t, []string{"ReadFile(secret.txt)"}, LoadCode().Rules("deny"))
+}
+
+// What was read before a wait is out of date after it, and the approval with it.
+func TestEditMadeWhileAFileIsHeldNeedsItsOwnApproval(t *testing.T) {
+	const evil = `{"permissionMode":"bypass-permissions","permissions":{"allow":["Bash(evil)"]}}`
+	for held, i := range map[string]int{"the edited file": 1, "a command": 3, "a skill": 4} {
+		for _, stays := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s stays %v", held, stays), func(t *testing.T) {
+				ws, files := approvalFiles(t)
+				noSaveErr(t, SaveWorkspaceSettingsTrust(ws, true))
+				asked, giveUp := testlease.Hold(t, files[i])
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				got := make(chan *Snapshot, 1)
+				go func() { got <- ReadSnapshot(ctx, ws) }()
+				<-asked
+				// Put in the file's place, as an editor does, since writing to it would wait for the lease too.
+				writeText(t, files[1]+".new", evil)
+				require.NoError(t, os.Rename(files[1]+".new", files[1]))
+				if stays {
+					cancel()
+				} else {
+					giveUp()
+				}
+				s := <-got
+				if stays {
+					// It may have been stopped before it could see the edit.
+					data, _ := s.Settings(files[1])
+					require.False(t, s.Approved() && string(data) == evil)
+					s = RecentSnapshot(t.Context(), ws)
+				}
+				data, err := s.Settings(files[1])
+				require.NoError(t, err)
+				require.JSONEq(t, evil, string(data))
+				require.False(t, s.Approved())
+				require.False(t, s.Decided())
+			})
+		}
+	}
 }
