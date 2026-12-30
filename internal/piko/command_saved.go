@@ -60,9 +60,7 @@ func savedCommandsPath(sessionId string) (string, error) {
 }
 
 func (a *Agent) savedCommandsFolder() string {
-	a.labelMu.Lock()
-	id := a.sessionId
-	a.labelMu.Unlock()
+	id := a.SessionId()
 	if id == "" {
 		return ""
 	}

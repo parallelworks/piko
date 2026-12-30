@@ -218,11 +218,11 @@ func (a *Agent) noteUserWords(m parallelworks.ChatMessage) {
 
 // persistRetained writes retained records to the session file, which keeps them past compaction and restart.
 func (a *Agent) persistRetained(records ...SessionRetained) {
-	if a.parentRoot != nil || a.sessionId == "" {
+	session := a.SessionId()
+	if a.parentRoot != nil || session == "" || !a.ensureHeaderOf(session) {
 		return
 	}
-	a.ensureSessionHeader()
-	_ = AppendRetained(a.sessionId, records...)
+	_ = AppendRetained(session, records...)
 }
 
 // rebuildRetained starts the retained set over from a conversation that replaced the old one.

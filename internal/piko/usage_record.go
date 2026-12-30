@@ -36,12 +36,13 @@ type usageRecorder struct {
 }
 
 func (a *Agent) usageRecorder(ctx context.Context, purpose string) usageRecorder {
-	if a.sessionId != "" {
-		a.ensureSessionHeader()
+	session := a.SessionId()
+	if session != "" {
+		a.ensureHeaderOf(session)
 	}
 	u := a.usage
 	u.mu.Lock()
-	r := usageRecorder{tracker: u, sessionID: a.sessionId, generation: u.generation, purpose: purpose, ctx: ctx, parent: a.usageParent}
+	r := usageRecorder{tracker: u, sessionID: session, generation: u.generation, purpose: purpose, ctx: ctx, parent: a.usageParent}
 	parent := u.rollup
 	u.mu.Unlock()
 	for parent != nil {

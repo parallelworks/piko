@@ -119,12 +119,7 @@ type resolvedPaste struct {
 	text         string
 }
 
-func (a *Agent) pasteSession() string {
-	if a.sessionId == "" {
-		return "unsaved"
-	}
-	return a.sessionId
-}
+func (a *Agent) pasteSession() string { return cmp.Or(a.SessionId(), "unsaved") }
 
 // ownsSessionFile reports whether path is a saved paste, image or attached file of the root session, which any origin may read.
 func (a *Agent) ownsSessionFile(path string) bool {

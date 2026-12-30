@@ -219,7 +219,7 @@ func (a *Agent) rewindableMessages() []parallelworks.ChatMessage {
 	if !slices.ContainsFunc(messages, isCompactSummaryMessage) {
 		return messages
 	}
-	transcript, err := readFullTranscript(a.sessionId)
+	transcript, err := readFullTranscript(a.SessionId())
 	if err != nil {
 		return messages
 	}

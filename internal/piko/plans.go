@@ -52,7 +52,7 @@ func (a *Agent) PlanFilePath() string {
 // to be replaced, and left an empty session file behind for a launch that never
 // sent anything.
 func (a *Agent) rememberPlanPath(path string) {
-	if a.sessionId == "" || path == "" {
+	if a.SessionId() == "" || path == "" {
 		return
 	}
 	_ = a.mutateSessionHeader(func(header *Session) error {

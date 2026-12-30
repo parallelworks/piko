@@ -280,7 +280,7 @@ func (a *Agent) repliesLinkTo(path string) (bool, error) {
 		return false, nil
 	}
 	var compacted compactionLog
-	_, entries, _, _, err := readSessionEntries(a.sessionId, &compacted)
+	_, entries, _, _, err := readSessionEntries(a.SessionId(), &compacted)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return false, nil

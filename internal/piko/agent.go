@@ -115,8 +115,10 @@ type Agent struct {
 	usageParent  *usageRecorder
 	sessionClock workClock
 	currentWork  atomic.Pointer[turnWork]
-	sessionId    string
-	checkpoints  *checkpointStore
+	// sessionId changes with /clear, under headerMu and labelMu both. What can run beside it, as anything a window asks
+	// for outside a turn, reads it with SessionId, once for each thing it does.
+	sessionId   string
+	checkpoints *checkpointStore
 	// headerMu guards the session header: turns write it from the turn goroutine
 	// while /goal changes it from the UI and its checker.
 	headerMu sync.Mutex
@@ -3734,17 +3736,15 @@ func (a *Agent) Iterations() int {
 // SessionId returns the current local session ID, which changes when a different
 // session is resumed mid-run.
 func (a *Agent) SessionId() string {
+	a.labelMu.Lock()
+	defer a.labelMu.Unlock()
 	return a.sessionId
 }
 
 // SaveImageAttachment writes a pasted image into the session's cache folder so
 // the transcript placeholder can link to it.
 func (a *Agent) SaveImageAttachment(seq int, data []byte, mime string) (string, error) {
-	session := a.sessionId
-	if session == "" {
-		session = "unsaved"
-	}
-	path, err := appdirs.CacheFile("code-images", session, fmt.Sprintf("image-%d.%s", seq, imageExt(mime)))
+	path, err := appdirs.CacheFile("code-images", a.pasteSession(), fmt.Sprintf("image-%d.%s", seq, imageExt(mime)))
 	if err != nil {
 		return "", err
 	}
@@ -6004,24 +6004,28 @@ func (a *Agent) recordStop(toolResult func(name string) string, marker, turnId s
 }
 
 func (a *Agent) appendMessage(msg parallelworks.ChatMessage) string {
-	msg = a.rememberMessage(msg)
-	if a.sessionId != "" {
-		a.ensureSessionHeader()
-		_ = AppendMessageAs(a.sessionId, msg, a.messageAuthor(msg))
-	}
+	msg, session := a.rememberMessage(msg)
+	a.fileMessage(session, msg)
 	return messageReplyId(msg)
 }
 
-// rememberMessage adds a message the session file already holds to the conversation, named for the reply it joins.
-func (a *Agent) rememberMessage(msg parallelworks.ChatMessage) parallelworks.ChatMessage {
+// rememberMessage adds a message to the conversation, named for the reply it joins, and returns it with the session that conversation is.
+func (a *Agent) rememberMessage(msg parallelworks.ChatMessage) (joined parallelworks.ChatMessage, session string) {
 	a.messagesMu.Lock()
+	defer a.messagesMu.Unlock()
 	a.joinReplyLocked(&msg)
 	a.messages = append(a.messages, msg)
 	if msg.Role == "assistant" {
 		a.replies.Add(1)
 	}
-	a.messagesMu.Unlock()
-	return msg
+	return msg, a.SessionId()
+}
+
+// fileMessage writes a message to the file of session, whose conversation it joined, which /clear can have left since.
+func (a *Agent) fileMessage(session string, msg parallelworks.ChatMessage) {
+	if session != "" && a.ensureHeaderOf(session) {
+		_ = AppendMessageAs(session, msg, a.messageAuthor(msg))
+	}
 }
 
 // writeResult writes a call's result as the call finishes, for a hook reading the file; a result naming no call waits.
@@ -6218,21 +6222,28 @@ func (a *Agent) ApprovePathsFromCommand(command, reason string) {
 
 // ensureSessionHeader creates the session file before its first entry; nothing
 // is persisted at startup so launches where nothing is sent leave no session behind.
-func (a *Agent) ensureSessionHeader() {
+func (a *Agent) ensureSessionHeader() { a.ensureHeaderOf(a.SessionId()) }
+
+// ensureHeaderOf is ensureSessionHeader for the session a caller is about to write to. False is one /clear has left
+// without a file: its header is gone, and a line would leave the file without one.
+func (a *Agent) ensureHeaderOf(session string) bool {
 	a.headerMu.Lock()
 	defer a.headerMu.Unlock()
-	if a.headerSaved {
-		return
+	if session == a.sessionId && a.headerSaved {
+		return true
 	}
-	exists, err := sessionFileExists(a.sessionId)
-	if err != nil {
-		return
+	exists, err := sessionFileExists(session)
+	if session != a.sessionId {
+		return exists
 	}
-	if exists {
+	switch {
+	case err != nil:
+	case exists:
 		a.headerSaved = true
-		return
+	default:
+		_ = a.saveHeaderLocked()
 	}
-	_ = a.saveHeaderLocked()
+	return true
 }
 
 // saveHeader persists the current header and records that the file now exists.
@@ -6480,10 +6491,16 @@ func (a *Agent) setSessionIdLocked(id string) {
 // startFreshSession is switchSession for a conversation that begins empty. The
 // id, the labels and the header change as one: a header write landing between
 // them would file the conversation left behind under the id that replaced it,
-// for the new one to load as its own.
+// for the new one to load as its own. A message that joined since the old one was
+// emptied is in its file, so it goes too.
 func (a *Agent) startFreshSession(id string) {
 	a.headerMu.Lock()
+	a.messagesMu.Lock()
 	a.setSessionIdLocked(id)
+	system := len(a.messages) - len(dropLeadingSystem(a.messages))
+	a.messages = a.messages[:system:system]
+	a.displayHistory = nil
+	a.messagesMu.Unlock()
 	a.resetLabels()
 	a.session = nil
 	a.headerSaved = false
@@ -7107,7 +7124,7 @@ func (a *Agent) RecordCommandOutput(name, args, output string) bool {
 		return false
 	}
 	a.appendMessage(msg)
-	if a.sessionId != "" {
+	if a.SessionId() != "" {
 		_ = a.saveHeader()
 	}
 	return true
@@ -7279,7 +7296,7 @@ func listPathCompletions(query, workspace string) []string {
 // labelling, not activity, so it must not reorder the listing or move what
 // `--resume latest` picks.
 func (a *Agent) RenameSession(name string) error {
-	if a.sessionId == "" {
+	if a.SessionId() == "" {
 		return errors.New("no active session to rename")
 	}
 	a.headerMu.Lock()
@@ -7295,7 +7312,7 @@ func (a *Agent) RenameSavedSession(id, name string) error {
 	if id == "" {
 		return errors.New("no session to rename")
 	}
-	if id == a.sessionId {
+	if id == a.SessionId() {
 		return a.RenameSession(name)
 	}
 	// A session hosted by another process caches its header in memory and

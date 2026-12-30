@@ -990,7 +990,7 @@ func (d *deniedActions) take(session, id string) (deniedAction, bool) {
 // ReviewDenials lists the conversation's recent reviewer denials for /approve.
 func (a *Agent) ReviewDenials() []serverapi.ReviewDenial {
 	var out []serverapi.ReviewDenial
-	for _, e := range a.deniedActions.list(a.sessionId) {
+	for _, e := range a.deniedActions.list(a.SessionId()) {
 		out = append(out, serverapi.ReviewDenial{
 			Id:             e.id,
 			Action:         deniedActionSummary(e.req),
@@ -1014,7 +1014,7 @@ func leavesSandbox(req approval.Request) bool {
 
 // ApproveReviewDenial records the person's approval of one denied action in the conversation; the retry is still reviewed.
 func (a *Agent) ApproveReviewDenial(id string) error {
-	e, ok := a.deniedActions.take(a.sessionId, id)
+	e, ok := a.deniedActions.take(a.SessionId(), id)
 	if !ok {
 		return problem.Status(http.StatusNotFound, "that denial is gone or was already approved")
 	}
