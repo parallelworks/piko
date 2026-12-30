@@ -72,7 +72,8 @@ jobs:
           # apt-get would ask the mirror for each of these files again before using it.
           sudo dpkg -i "$debs"/*.deb
           rg --version
-          ffmpeg -version | head -1
+          ffmpeg -version
+          ffprobe -version
 
           # Allow only the packaged bwrap to create user namespaces without changing Ubuntu's system-wide restriction.
           sudo apparmor_parser -r <<'PROFILE'
