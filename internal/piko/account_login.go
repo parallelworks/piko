@@ -3,8 +3,10 @@ package piko
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
+	"os"
 	"slices"
 	"sync"
 	"syscall"
@@ -17,7 +19,6 @@ import (
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
-	"github.com/rs/zerolog"
 )
 
 const loginLifetime = 10 * time.Minute
@@ -217,8 +218,7 @@ func (s *loginService) startErr(err error) error {
 	if _, ok := errors.AsType[*fs.PathError](err); !ok {
 		return err
 	}
-	log := zerolog.Ctx(s.ctx)
-	log.Warn().Err(err).Str("product", s.cli.product).Msg("Could not start a sign-in")
+	fmt.Fprintf(os.Stderr, "piko daemon: could not start a sign-in to %s: %v\n", s.cli.product, err)
 	reason := " sign-in could not start; the piko daemon log has the details"
 	if errors.Is(err, syscall.EPERM) {
 		reason = " sign-in could not start: operation not permitted; try again, or see the piko daemon log for the details"

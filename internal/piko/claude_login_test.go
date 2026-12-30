@@ -1,7 +1,6 @@
 package piko
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io/fs"
@@ -21,7 +20,6 @@ import (
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
-	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 )
 
@@ -275,16 +273,15 @@ func TestALoginThatCannotStartSaysWhy(t *testing.T) {
 			rig.server.claudeLogins.cli.start = func(context.Context, string, uint16, uint16) (*logincli.Terminal, func(context.Context) (string, error), error) {
 				return nil, nil, tc.err
 			}
-			var log bytes.Buffer
-			rig.server.claudeLogins.ctx = zerolog.New(&log).WithContext(t.Context())
 			request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/claude-code/logins", strings.NewReader(`{"account":"work","columns":80,"rows":24}`))
 			request.Header.Set("Content-Type", "application/json")
 			response := httptest.NewRecorder()
-			rig.server.handler().ServeHTTP(response, request)
+			// The daemon's log is its stderr.
+			log := capturePipe(t, &os.Stderr, func() { rig.server.handler().ServeHTTP(response, request) })
 			require.Equal(t, tc.status, response.Code, response.Body.String())
 			require.Contains(t, response.Body.String(), tc.says)
 			require.NotContains(t, response.Body.String(), "/home/owner")
-			require.Equal(t, tc.logged, strings.Contains(log.String(), tc.err.Error()), "log: %s", &log)
+			require.Equal(t, tc.logged, strings.Contains(log, tc.err.Error()), "log: %s", log)
 		})
 	}
 }
