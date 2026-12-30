@@ -39,6 +39,8 @@ func TestCommandsThatOpenALocalSession(t *testing.T) {
 		"caffeinate pw piko -p x",
 		"pw.exe piko -p x",
 		"pw.exe code -p x",
+		// Without its quotes, # would start a comment and hide the rest.
+		"find . -name '#' -exec pw code -p x \\;",
 		// A word only known as it runs, or what xargs or find adds, may name the subcommand.
 		"c=code; pw $c -p x",
 		"pw {code,} -p x",
@@ -190,6 +192,7 @@ func TestCommandsThatOpenALocalSession(t *testing.T) {
 func TestCommandsThatOpenNoLocalSession(t *testing.T) {
 	for _, command := range []string{
 		"pw workflows list", "pw ai chats list", "pw --context code workflows list", "pw --context piko workflows list", "echo pw piko", "echo pw code", "printf pw code", "pwd", "pwsh -c x", "git commit -m 'run `pw code -p x`'", "grep -rn pw code", "rg pw code", "git grep -n pw code", "ls -la ~/.config/pw agents", "pw workflows get \"$WF\"", "pw --context=$CTX workflows list", "pw --version && pw ai chats get $ID", "xargs -n1 pw workflows get", "cp ./pw \"$HOME/.local/bin/\"", "echo piko", "grep -rn piko src", "ls -la /usr/local/bin/piko", "cat docs/piko.md",
+		"grep -rn piko 'docs (old)'",
 		// git and make only change to the folder -C names, and go only reads the packages it builds, tests, vets, lists or installs.
 		"git -C ~/src/piko log",
 		"git -C piko status",
