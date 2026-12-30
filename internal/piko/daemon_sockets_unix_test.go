@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -250,23 +251,63 @@ func TestDeadSuccessorsSocketIsLeftToTheNextDaemon(t *testing.T) {
 }
 
 // A daemon stopped before it has its socket ends without an error, also when a
-// dead daemon's file is in the way.
+// dead daemon's file is in the way or another daemon holds the lock.
 func TestDaemonStoppedAsItStartsEndsWithoutAnError(t *testing.T) {
+	for name, held := range map[string]bool{"a dead daemon's file": false, "the lock is held": true} {
+		t.Run(name, func(t *testing.T) {
+			setTestHome(t)
+			setShortStateDir(t)
+			socket, err := DaemonSocketPath()
+			if err != nil {
+				t.Skipf("socket path unusable in this environment: %v", err)
+			}
+			leaveDeadSocket(t, socket)
+			if held {
+				unlock, err := appdirs.AcquireFileLock(socket)
+				require.NoError(t, err)
+				t.Cleanup(unlock)
+			}
+			done, cancel := context.WithCancel(t.Context())
+			cancel()
+
+			require.NoError(t, newAppServer(t.Context(), parallelworks.NewClient("http://localhost:0"), "test").serve(done))
+			require.FileExists(t, socket)
+			locked, err := appdirs.ProbeFileLock(socket)
+			require.NoError(t, err)
+			require.Equal(t, held, locked)
+		})
+	}
+}
+
+// Only a stop ends a daemon without an error: one that can't start says why.
+func TestDaemonSaysThatAnotherServesItsSocket(t *testing.T) {
 	setTestHome(t)
 	setShortStateDir(t)
 	socket, err := DaemonSocketPath()
 	if err != nil {
 		t.Skipf("socket path unusable in this environment: %v", err)
 	}
-	leaveDeadSocket(t, socket)
-	done, cancel := context.WithCancel(t.Context())
-	cancel()
-
-	require.NoError(t, newAppServer(t.Context(), parallelworks.NewClient("http://localhost:0"), "test").serve(done))
-	require.FileExists(t, socket)
-	locked, err := appdirs.ProbeFileLock(socket)
+	require.NoError(t, appdirs.EnsureParent(socket))
+	live, err := listenOwnerOnly(t.Context(), socket)
 	require.NoError(t, err)
-	require.False(t, locked, "the lock is still held")
+	t.Cleanup(func() { _ = live.Close() })
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+
+	err = newAppServer(t.Context(), parallelworks.NewClient("http://localhost:0"), "test").serve(ctx)
+
+	require.EqualError(t, err, "another daemon is already serving "+socket)
+	require.True(t, socketAccepting(t.Context(), socket))
+}
+
+// Deleting the file is advice for a socket whose permissions keep this user out,
+// not for one a sandbox keeps every process in it from.
+func TestOnlyASocketOfAnotherUserIsToBeDeleted(t *testing.T) {
+	for errno, advised := range map[syscall.Errno]bool{syscall.EACCES: true, syscall.EPERM: false} {
+		err := socketNotStale("/s.sock", &net.OpError{Op: "dial", Net: "unix", Err: os.NewSyscallError("connect", errno)})
+		require.ErrorIs(t, err, errno)
+		require.Equal(t, advised, strings.Contains(err.Error(), "delete the file"), "%v", err)
+	}
 }
 
 // The socket of another user's daemon can't be dialed, and the lock doesn't show
@@ -307,7 +348,7 @@ func TestSocketThisUserMayNotOpenStays(t *testing.T) {
 			require.True(t, socketAccepting(t.Context(), socket))
 			require.ErrorIs(t, err, fs.ErrPermission)
 			require.ErrorContains(t, err, "check socket "+socket)
-			require.ErrorContains(t, err, "stop the daemon that made it, such as one started with sudo, then delete the file if it is still there")
+			require.ErrorContains(t, err, "stop the daemon that made it, such as one started with sudo, and if this error comes back, delete the file")
 		})
 	}
 }
