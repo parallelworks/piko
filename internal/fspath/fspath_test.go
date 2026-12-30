@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 )
 
@@ -264,5 +265,35 @@ func TestExpandFrom(t *testing.T) {
 				t.Errorf("Abs(%q, %q) = %q, want %q", dir, c.p, got, c.abs)
 			}
 		})
+	}
+}
+
+func TestInEachTakesTheFolderAsItIs(t *testing.T) {
+	names := []string{"plain", "a[1]", "a[", "[!a]"}
+	if runtime.GOOS != "windows" {
+		names = append(names, `a\b`, `a\`, "a*b", "a?b")
+	}
+	for _, name := range names {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), name)
+			var want []string
+			for _, in := range []string{".hidden", "b[2]", "c"} {
+				want = append(want, filepath.Join(dir, in, "gitdir"))
+			}
+			for _, path := range append(want, filepath.Join(dir, "d", "other"), filepath.Join(dir, "file")) {
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := InEach(dir, "gitdir"); !slices.Equal(got, want) {
+				t.Errorf("InEach = %q, want %q", got, want)
+			}
+		})
+	}
+	if got := InEach(filepath.Join(t.TempDir(), "missing"), "gitdir"); len(got) > 0 {
+		t.Errorf("InEach of a missing folder = %q", got)
 	}
 }
