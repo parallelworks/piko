@@ -98,7 +98,11 @@ func TestRealAntigravityTakesASteerAfterItsRunningCall(t *testing.T) {
 		})
 		done <- result{resp, err}
 	}()
-	<-started
+	select {
+	case <-started:
+	case r := <-done:
+		t.Fatalf("the turn ended before its call: %v", r.err)
+	}
 	queued, err := p.Steer(t.Context(), session.ID, []acp.ContentBlock{acp.TextBlock("Stop calling tools now. Reply with exactly STEERED and nothing else.")}, func() {})
 	require.NoError(t, err)
 	require.False(t, queued, "agy only queued the steer")

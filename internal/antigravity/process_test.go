@@ -25,6 +25,9 @@ import (
 
 const fakeAgyEnv = "PW_ANTIGRAVITY_TEST_FAKE_AGY"
 
+// agyLimit is how long a test gets with one fake agy, which only a test that hangs reaches.
+const agyLimit = time.Minute
+
 // TestMain runs the test binary as the fake agy when a test starts it as agy.
 func TestMain(m *testing.M) {
 	if os.Getenv(fakeAgyEnv) == "1" {
@@ -53,7 +56,45 @@ func fakeAgy(t *testing.T, script fakeagy.Script, tools []bridgetool.Tool) (*ant
 		Env: append(os.Environ(), fakeAgyEnv+"=1", fakeagy.ScriptEnv+"="+scriptPath, fakeagy.LogEnv+"="+logPath)})
 	require.NoError(t, err)
 	t.Cleanup(p.Shutdown)
+	// Shutting agy down ends whatever waits for it, so a test it never answers fails rather than hangs.
+	limit := time.AfterFunc(agyLimit, func() {
+		t.Errorf("agy was still in use after %s", agyLimit)
+		p.Shutdown()
+	})
+	t.Cleanup(func() {
+		limit.Stop()
+		if t.Failed() {
+			entries, _ := os.ReadFile(logPath)
+			t.Logf("agy's log:\n%s", entries)
+		}
+	})
 	return p, logPath
+}
+
+// runningTurn is a turn Prompt runs while the test goes on. Its result is set once done closes.
+type runningTurn struct {
+	done chan struct{}
+	resp acp.PromptResponse
+	err  error
+}
+
+func startTurn(ctx context.Context, p *antigravity.Process, id string, prompt []acp.ContentBlock, update func(acp.SessionUpdate)) *runningTurn {
+	r := &runningTurn{done: make(chan struct{})}
+	go func() {
+		defer close(r.done)
+		r.resp, r.err = p.Prompt(ctx, id, prompt, update)
+	}()
+	return r
+}
+
+// reach waits until the turn closes reached, as its call does, and fails the test with the turn's error if it ends first.
+func (r *runningTurn) reach(t *testing.T, reached <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-reached:
+	case <-r.done:
+		t.Fatalf("the turn ended too early (stop reason %q): %v", r.resp.StopReason, r.err)
+	}
 }
 
 // heldTool is a tool whose call holds until release, once it has signalled started.
@@ -81,22 +122,14 @@ func TestProcessSteersARunningTurn(t *testing.T) {
 
 	var mu sync.Mutex
 	var reply strings.Builder
-	type result struct {
-		resp acp.PromptResponse
-		err  error
-	}
-	done := make(chan result, 1)
-	go func() {
-		resp, err := p.Prompt(t.Context(), session.ID, []acp.ContentBlock{acp.TextBlock("go")}, func(u acp.SessionUpdate) {
-			if chunk := u.AgentMessageChunk; chunk != nil && chunk.Content.Text != nil {
-				mu.Lock()
-				reply.WriteString(chunk.Content.Text.Text)
-				mu.Unlock()
-			}
-		})
-		done <- result{resp, err}
-	}()
-	<-started
+	turn := startTurn(t.Context(), p, session.ID, []acp.ContentBlock{acp.TextBlock("go")}, func(u acp.SessionUpdate) {
+		if chunk := u.AgentMessageChunk; chunk != nil && chunk.Content.Text != nil {
+			mu.Lock()
+			reply.WriteString(chunk.Content.Text.Text)
+			mu.Unlock()
+		}
+	})
+	turn.reach(t, started)
 	require.NoError(t, steer(t.Context(), p, session.ID, []acp.ContentBlock{acp.TextBlock("steer")}))
 	entries, err := fakeagy.ReadLog(log)
 	require.NoError(t, err)
@@ -104,11 +137,11 @@ func TestProcessSteersARunningTurn(t *testing.T) {
 	require.True(t, slices.ContainsFunc(entries, func(e fakeagy.Entry) bool { return e.Method == "session/prompt" && e.Steer && e.Prompt == "steer" }), "entries = %+v", entries)
 	require.False(t, slices.ContainsFunc(entries, func(e fakeagy.Entry) bool { return e.Method == "tool" }), "the call's result reached agy before the steer: %+v", entries)
 	close(release)
-	r := <-done
-	require.NoError(t, r.err)
-	require.Equal(t, acp.StopReasonEndTurn, r.resp.StopReason)
+	<-turn.done
+	require.NoError(t, turn.err)
+	require.Equal(t, acp.StopReasonEndTurn, turn.resp.StopReason)
 	// The fake reports 100 input and 10 output tokens for the prompt the steer ended, and 200 and 20 for the steer's.
-	require.Equal(t, &acp.Usage{InputTokens: 300, OutputTokens: 30, TotalTokens: 330}, r.resp.Usage)
+	require.Equal(t, &acp.Usage{InputTokens: 300, OutputTokens: 30, TotalTokens: 330}, turn.resp.Usage)
 	mu.Lock()
 	require.Equal(t, "steered", reply.String())
 	mu.Unlock()
@@ -125,19 +158,12 @@ func TestProcessChecksTheImagesItSends(t *testing.T) {
 	require.NoError(t, err)
 	mislabelled := acp.ImageBlock("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "image/png")
 	damaged := acp.ImageBlock("R0lGODlhAQABAIAA", "image/gif")
-	done := make(chan error, 1)
-	go func() {
-		_, err := p.Prompt(t.Context(), session.ID, []acp.ContentBlock{mislabelled, damaged, acp.TextBlock("go")}, func(acp.SessionUpdate) {})
-		done <- err
-	}()
-	select {
-	case <-started:
-	case err := <-done:
-		t.Fatalf("the turn ended before its call: %v", err)
-	}
+	turn := startTurn(t.Context(), p, session.ID, []acp.ContentBlock{mislabelled, damaged, acp.TextBlock("go")}, func(acp.SessionUpdate) {})
+	turn.reach(t, started)
 	require.NoError(t, steer(t.Context(), p, session.ID, []acp.ContentBlock{mislabelled, damaged, acp.TextBlock("steer")}))
 	close(release)
-	require.NoError(t, <-done)
+	<-turn.done
+	require.NoError(t, turn.err)
 	entries, err := fakeagy.ReadLog(log)
 	require.NoError(t, err)
 	var types [][]string
@@ -158,19 +184,14 @@ func TestProcessCancelsASteeredTurn(t *testing.T) {
 	session, err := p.New(t.Context())
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() {
-		resp, err := p.Prompt(ctx, session.ID, []acp.ContentBlock{acp.TextBlock("go")}, func(acp.SessionUpdate) {})
-		if err == nil || resp.StopReason != acp.StopReasonCancelled {
-			err = errors.Join(err, errors.New("the cancelled turn didn't stop as cancelled: "+string(resp.StopReason)))
-		}
-		done <- err
-	}()
-	<-started
+	turn := startTurn(ctx, p, session.ID, []acp.ContentBlock{acp.TextBlock("go")}, func(acp.SessionUpdate) {})
+	turn.reach(t, started)
 	require.NoError(t, steer(ctx, p, session.ID, []acp.ContentBlock{acp.TextBlock("steer")}))
 	close(release)
 	cancel()
-	require.ErrorIs(t, <-done, context.Canceled)
+	<-turn.done
+	require.ErrorIs(t, turn.err, context.Canceled)
+	require.Equal(t, acp.StopReasonCancelled, turn.resp.StopReason)
 	entries, err := fakeagy.ReadLog(log)
 	require.NoError(t, err)
 	require.True(t, slices.ContainsFunc(entries, func(e fakeagy.Entry) bool { return e.Method == "session/cancel" }), "entries = %+v", entries)
@@ -190,19 +211,14 @@ func TestProcessCancelReachesASteerAgyOnlyQueued(t *testing.T) {
 	session, err := p.New(t.Context())
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() {
-		resp, err := p.Prompt(ctx, session.ID, []acp.ContentBlock{acp.TextBlock("go")}, func(acp.SessionUpdate) {})
-		if err == nil || resp.StopReason != acp.StopReasonCancelled {
-			err = errors.Join(err, errors.New("the cancelled turn didn't stop as cancelled: "+string(resp.StopReason)))
-		}
-		done <- err
-	}()
-	<-started
+	turn := startTurn(ctx, p, session.ID, []acp.ContentBlock{acp.TextBlock("go")}, func(acp.SessionUpdate) {})
+	turn.reach(t, started)
 	require.NoError(t, steer(ctx, p, session.ID, []acp.ContentBlock{acp.TextBlock("steer")}))
 	close(release)
 	cancel()
-	require.ErrorIs(t, <-done, context.Canceled)
+	<-turn.done
+	require.ErrorIs(t, turn.err, context.Canceled)
+	require.Equal(t, acp.StopReasonCancelled, turn.resp.StopReason)
 	// The turn agy started on the queued steer once the cancelled prompt ended took a cancel of its own, rather than running until piko shut agy down.
 	testwait.Within(t, 10*time.Second, "the queued steer's turn to be cancelled", func() bool {
 		entries, err := fakeagy.ReadLog(log)
@@ -224,22 +240,14 @@ func TestProcessKeepsTheUsageOfPromptsAnsweredBeforeTheTurnFailed(t *testing.T) 
 	}}, []bridgetool.Tool{heldTool(started, release)})
 	session, err := p.New(t.Context())
 	require.NoError(t, err)
-	type result struct {
-		resp acp.PromptResponse
-		err  error
-	}
-	done := make(chan result, 1)
-	go func() {
-		resp, err := p.Prompt(t.Context(), session.ID, []acp.ContentBlock{acp.TextBlock("go")}, func(acp.SessionUpdate) {})
-		done <- result{resp, err}
-	}()
-	<-started
+	turn := startTurn(t.Context(), p, session.ID, []acp.ContentBlock{acp.TextBlock("go")}, func(acp.SessionUpdate) {})
+	turn.reach(t, started)
 	require.NoError(t, steer(t.Context(), p, session.ID, []acp.ContentBlock{acp.TextBlock("steer")}))
 	close(release)
-	r := <-done
-	require.EqualError(t, r.err, "Antigravity: model unavailable")
+	<-turn.done
+	require.EqualError(t, turn.err, "Antigravity: model unavailable")
 	// The fake reports 100 input and 10 output tokens for the prompt the steer ended.
-	require.Equal(t, &acp.Usage{InputTokens: 100, OutputTokens: 10, TotalTokens: 110}, r.resp.Usage)
+	require.Equal(t, &acp.Usage{InputTokens: 100, OutputTokens: 10, TotalTokens: 110}, turn.resp.Usage)
 }
 
 // agy passes on a failed request to the model as the reply's text and ends the turn as a finished one.
@@ -280,7 +288,7 @@ func TestProcessFailsASteeredTurnWhoseRequestToTheModelFailed(t *testing.T) {
 		{When: "go", Steps: []fakeagy.Step{{Call: "Hold"}, {Say: "unsteered"}}},
 		{When: "steer", Steps: []fakeagy.Step{{FailRequest: failure}}},
 	}}, []bridgetool.Tool{heldTool(started, release)})
-	r := steeredPrompt(t, p, func() { <-started }, func() { close(release) })
+	r := steeredPrompt(t, p, started, func() { close(release) })
 	require.EqualError(t, r.err, "Antigravity: "+failure)
 	refused, ok := errors.AsType[*antigravity.RefusedError](r.err)
 	require.True(t, ok, "%T", refused)
@@ -296,7 +304,7 @@ func TestProcessEndsASteeredTurnAgyLeavesUnanswered(t *testing.T) {
 	close(release)
 	p, _ := fakeAgy(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "go", Steps: []fakeagy.Step{{Call: "Hold"}, {FailRequest: failure, Gate: gate}}}}}, []bridgetool.Tool{heldTool(started, release)})
 	inFlight := make(chan struct{})
-	r := steeredPrompt(t, p, func() { <-inFlight }, func() { require.NoError(t, os.WriteFile(gate, nil, 0o600)) }, func(u acp.SessionUpdate) {
+	r := steeredPrompt(t, p, inFlight, func() { require.NoError(t, os.WriteFile(gate, nil, 0o600)) }, func(u acp.SessionUpdate) {
 		if u.ToolCallUpdate != nil {
 			// The call's result is what the request under way reads.
 			time.AfterFunc(200*time.Millisecond, func() { close(inFlight) })
@@ -340,16 +348,12 @@ func TestProcessSaysWhenAgyGoesOnToEachSteerItQueued(t *testing.T) {
 		defer mu.Unlock()
 		seen = append(seen, what)
 	}
-	done := make(chan error, 1)
-	go func() {
-		_, err := p.Prompt(t.Context(), session.ID, []acp.ContentBlock{acp.TextBlock("go")}, func(u acp.SessionUpdate) {
-			if chunk := u.AgentMessageChunk; chunk != nil && chunk.Content.Text != nil {
-				saw(chunk.Content.Text.Text)
-			}
-		})
-		done <- err
-	}()
-	<-started
+	turn := startTurn(t.Context(), p, session.ID, []acp.ContentBlock{acp.TextBlock("go")}, func(u acp.SessionUpdate) {
+		if chunk := u.AgentMessageChunk; chunk != nil && chunk.Content.Text != nil {
+			saw(chunk.Content.Text.Text)
+		}
+	})
+	turn.reach(t, started)
 	for _, s := range []struct{ prompt, gate string }{{"steer", gate}, {"another", gate + "-another"}} {
 		queued, err := p.Steer(t.Context(), session.ID, []acp.ContentBlock{acp.TextBlock(s.prompt)}, func() {
 			saw("on to " + s.prompt)
@@ -361,8 +365,8 @@ func TestProcessSaysWhenAgyGoesOnToEachSteerItQueued(t *testing.T) {
 	saw("queued")
 	close(release)
 	select {
-	case err := <-done:
-		require.NoError(t, err)
+	case <-turn.done:
+		require.NoError(t, turn.err)
 	case <-time.After(15 * time.Second):
 		t.Fatal("agy went on to the steer unnoticed")
 	}
@@ -380,12 +384,8 @@ func TestProcessNeverGoesOnToAQueuedSteerOfATurnThatEndedFirst(t *testing.T) {
 			require.NoError(t, err)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			done := make(chan error, 1)
-			go func() {
-				_, err := p.Prompt(ctx, session.ID, []acp.ContentBlock{acp.TextBlock("go")}, func(acp.SessionUpdate) {})
-				done <- err
-			}()
-			<-started
+			turn := startTurn(ctx, p, session.ID, []acp.ContentBlock{acp.TextBlock("go")}, func(acp.SessionUpdate) {})
+			turn.reach(t, started)
 			var moved atomic.Bool
 			queued, err := p.Steer(ctx, session.ID, []acp.ContentBlock{acp.TextBlock("steer")}, func() { moved.Store(true) })
 			require.NoError(t, err)
@@ -393,8 +393,8 @@ func TestProcessNeverGoesOnToAQueuedSteerOfATurnThatEndedFirst(t *testing.T) {
 			close(release)
 			end(p, cancel)
 			select {
-			case err := <-done:
-				require.Error(t, err)
+			case <-turn.done:
+				require.Error(t, turn.err)
 			case <-time.After(15 * time.Second):
 				t.Fatal("the turn never ended")
 			}
@@ -411,10 +411,13 @@ func TestProcessDropsAFailureAQueuedSteerCameAfter(t *testing.T) {
 		{When: "steer", Steps: []fakeagy.Step{{Gate: gate}, {Say: "steered"}}},
 	}}, []bridgetool.Tool{heldTool(started, release)})
 	go func() {
-		<-started
-		time.AfterFunc(200*time.Millisecond, func() { close(release) })
+		select {
+		case <-started:
+			time.AfterFunc(200*time.Millisecond, func() { close(release) })
+		case <-t.Context().Done():
+		}
 	}()
-	r := steeredPrompt(t, p, func() { <-started }, func() { require.NoError(t, os.WriteFile(gate, nil, 0o600)) })
+	r := steeredPrompt(t, p, started, func() { require.NoError(t, os.WriteFile(gate, nil, 0o600)) })
 	require.NoError(t, r.err)
 	require.Equal(t, "steered", r.reply)
 }
@@ -425,28 +428,25 @@ type steeredResult struct {
 	err   error
 }
 
-// steeredPrompt runs the prompt "go" and steers it with "steer" once ready returns, then runs after.
-func steeredPrompt(t *testing.T, p *antigravity.Process, ready, after func(), watch ...func(acp.SessionUpdate)) steeredResult {
+// steeredPrompt runs the prompt "go" and steers it with "steer" once the turn closes ready, then runs after.
+func steeredPrompt(t *testing.T, p *antigravity.Process, ready <-chan struct{}, after func(), watch ...func(acp.SessionUpdate)) steeredResult {
 	t.Helper()
 	session, err := p.New(t.Context())
 	require.NoError(t, err)
-	done := make(chan steeredResult, 1)
-	go func() {
-		var reply strings.Builder
-		resp, err := p.Prompt(t.Context(), session.ID, []acp.ContentBlock{acp.TextBlock("go")}, func(u acp.SessionUpdate) {
-			if chunk := u.AgentMessageChunk; chunk != nil && chunk.Content.Text != nil {
-				reply.WriteString(chunk.Content.Text.Text)
-			}
-			for _, w := range watch {
-				w(u)
-			}
-		})
-		done <- steeredResult{resp, reply.String(), err}
-	}()
-	ready()
+	var reply strings.Builder
+	turn := startTurn(t.Context(), p, session.ID, []acp.ContentBlock{acp.TextBlock("go")}, func(u acp.SessionUpdate) {
+		if chunk := u.AgentMessageChunk; chunk != nil && chunk.Content.Text != nil {
+			reply.WriteString(chunk.Content.Text.Text)
+		}
+		for _, w := range watch {
+			w(u)
+		}
+	})
+	turn.reach(t, ready)
 	require.NoError(t, steer(t.Context(), p, session.ID, []acp.ContentBlock{acp.TextBlock("steer")}))
 	after()
-	return <-done
+	<-turn.done
+	return steeredResult{turn.resp, reply.String(), turn.err}
 }
 
 func TestProcessShutsDownAnAgyWhoseConnectionClosed(t *testing.T) {
@@ -471,20 +471,21 @@ func TestProcessStopsATurnWhoseAgyStoppedReading(t *testing.T) {
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	done := make(chan error, 1)
-	go func() {
-		_, err := p.Prompt(ctx, session.ID, []acp.ContentBlock{acp.TextBlock(strings.Repeat("x", 11<<20))}, func(acp.SessionUpdate) {})
-		done <- err
-	}()
+	turn := startTurn(ctx, p, session.ID, []acp.ContentBlock{acp.TextBlock(strings.Repeat("x", 11<<20))}, func(acp.SessionUpdate) {})
 	testwait.Within(t, 20*time.Second, "agy to stop reading", func() bool {
+		select {
+		case <-turn.done:
+			t.Fatalf("the turn ended before agy stopped reading: %v", turn.err)
+		default:
+		}
 		entries, err := fakeagy.ReadLog(log)
 		require.NoError(t, err)
 		return slices.ContainsFunc(entries, func(e fakeagy.Entry) bool { return e.Method == "linger" })
 	})
 	cancel()
 	select {
-	case err := <-done:
-		require.ErrorIs(t, err, context.Canceled)
+	case <-turn.done:
+		require.ErrorIs(t, turn.err, context.Canceled)
 	case <-time.After(30 * time.Second):
 		t.Fatal("the stopped turn waited for an agy that no longer reads")
 	}
