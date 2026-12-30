@@ -17,7 +17,7 @@ import (
 // checkout the session launched in, and what hooks run on stays ${PW_PROJECT_DIR}.
 func (a *Agent) followProjectConfig(ctx context.Context) {
 	cfg := config.Recent(ctx, a.cwd())
-	a.takePermissionRules(cfg)
+	a.ReloadPermissionRules()
 	if a.hooks != nil {
 		hookConfig, warns := loadHookConfig(cfg, a.workspace)
 		a.hooks.ReplaceConfig(hookConfig)

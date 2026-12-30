@@ -2,6 +2,7 @@ package piko
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -100,4 +101,34 @@ func TestOperationInWhatRunsWaitsOnlyForSettingsNeverRead(t *testing.T) {
 	testhome.WriteFile(t, path, heldSettings)
 	testlease.HoldUntilAsked(t, path)
 	require.Len(t, config.Recent(t.Context(), ws).PermissionRules(), 1)
+}
+
+// Saving a rule waits for the file it is in, and nothing else in the session has to wait for that.
+func TestOpeningASessionDoesNotWaitForARuleBeingSaved(t *testing.T) {
+	rig, ls := settingsSession(t, func(ws string) { require.NoError(t, settings.SaveWorkspaceSettingsTrust(ws, true)) })
+	asked, giveUp := testlease.Hold(t, filepath.Join(rig.ws, ".agents", "settings.json"))
+	save := func(rule string) <-chan string {
+		saved := make(chan string, 1)
+		go func() {
+			saved <- fmt.Sprint(ls.agent.AddPermissionRule(t.Context(), permissions.KindDeny, rule, permissions.SourceProject))
+		}()
+		return saved
+	}
+	first := save("ReadFile(first.txt)")
+	awaitOpen(t, asked)
+	second := save("ReadFile(second.txt)")
+	opened := make(chan string, 1)
+	go func() {
+		_, err := newDaemonConn(rig.dial).attach(t.Context(), ls.id, "", false)
+		opened <- fmt.Sprint(err)
+	}()
+	require.Equal(t, "<nil>", answered(t, opened))
+	require.Len(t, ls.agent.PermissionRules(), 1)
+	giveUp()
+	require.Equal(t, "<nil>", answered(t, first))
+	require.Equal(t, "<nil>", answered(t, second))
+	cfg := config.Now(rig.ws)
+	require.True(t, cfg.Files.Approved())
+	require.Len(t, ls.agent.PermissionRules(), 3)
+	require.Equal(t, cfg.PermissionRules(), ls.agent.PermissionRules(), "the same rules in the same order")
 }
