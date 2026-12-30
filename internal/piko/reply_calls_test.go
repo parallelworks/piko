@@ -468,6 +468,16 @@ func TestACallSeesTheReplySoFar(t *testing.T) {
 	require.Empty(t, a.replySoFar("w"), "a saved reply was still in flight")
 }
 
+// awaitSettled waits for a call of a reply in progress to finish.
+func awaitSettled(t *testing.T, call string, settled <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-settled:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("%s didn't finish while the reply was in progress", call)
+	}
+}
+
 // The reviewer reads what the reply in progress held before the call it judges, not that call as one already made.
 func TestTheReviewerReadsTheReplyUpToTheCallItJudges(t *testing.T) {
 	env := newAutoReviewEnv(t, permissions.ModeAuto, `{"outcome":"allow"}`)
@@ -478,7 +488,7 @@ func TestTheReviewerReadsTheReplyUpToTheCallItJudges(t *testing.T) {
 	r.mu.Lock()
 	judged := r.byKey["c1"]
 	r.mu.Unlock()
-	<-judged.settled
+	awaitSettled(t, "the judged call", judged.settled)
 
 	require.Len(t, env.reviews, 1)
 	require.Contains(t, env.reviews[0], "[live 1] agent: Checking the config first.")
@@ -492,7 +502,11 @@ func TestAForkLeavesOutTheCallsAfterTheOneThatMadeIt(t *testing.T) {
 	afterRan := make(chan struct{})
 	parent.tools.AddTools([]ToolImpl{
 		overlapTool{name: "Fork", run: func(ctx context.Context) (string, error) {
-			<-afterRan
+			select {
+			case <-afterRan:
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
 			answer, _, err := parent.runSubagent(ctx, SubagentRequest{ID: "task-1", Description: "fork", Prompt: "carry on", Type: "fork"})
 			return answer, err
 		}},
@@ -506,9 +520,9 @@ func TestAForkLeavesOutTheCallsAfterTheOneThatMadeIt(t *testing.T) {
 	r.mu.Lock()
 	fork, after := r.byKey["f"], r.byKey["a"]
 	r.mu.Unlock()
-	<-after.settled
+	awaitSettled(t, "the call after the fork", after.settled)
 	close(afterRan)
-	<-fork.settled
+	awaitSettled(t, "the fork", fork.settled)
 
 	require.Equal(t, "done", fork.outcome.text)
 	history := messageTexts(parent.subagents["task-1"])

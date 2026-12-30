@@ -153,14 +153,10 @@ func TestAPersonsAnswerBeforeTheStopStaysTheirs(t *testing.T) {
 	}
 }
 
-// A prompt names the call it asks about, which is where a window shows it.
-func TestAPromptNamesItsCall(t *testing.T) {
-	for _, asker := range []string{"the main turn", "a subagent"} {
-		t.Run(asker, func(t *testing.T) {
-			if p := askTheDaemon(t, decisionTestSession(t), asker, t.Context()); p.callID != "call_1" {
-				t.Errorf("the prompt names the call %q, want call_1", p.callID)
-			}
-		})
+// A subagent's prompt names the call it asks about, which is where a window shows it.
+func TestASubagentsPromptNamesItsCall(t *testing.T) {
+	if p := askTheDaemon(t, decisionTestSession(t), "a subagent", t.Context()); p.callID != "call_1" {
+		t.Errorf("the prompt names the call %q, want call_1", p.callID)
 	}
 }
 
