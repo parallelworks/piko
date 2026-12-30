@@ -71,7 +71,11 @@ export function useUnsentMessages({
     const statuses = new Map<string, PwCodeUnsentStatus>()
     let uploading: PwCodeUploadActivity | null = null
     let failure: string | undefined
-    for (const { id, images, since, failure: failed } of unsent) {
+    for (const { id, images, since, failure: failed, lost } of unsent) {
+      if (lost) {
+        statuses.set(id, { state: 'failed', text: lost })
+        continue
+      }
       if (failed) {
         const reason = failedUpload(failed.error, describeError, t)
         failure ??= reason

@@ -2,6 +2,7 @@ import { DateTime } from 'luxon'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   appendCommand,
+  appendLostMessage,
   appendOwnMessage,
   appendShellRun,
   appendSteeredMessage,
@@ -33,6 +34,7 @@ import {
   withSentRows,
 } from './transcript'
 import { type PwCodeReturnReason, returnedMessages } from './returnedMessages'
+import { newRequestId } from './requestId'
 import type { Resending } from './sendOnce'
 import type { PwCodeStartDraft } from './unreadStart'
 import type { PwCodeHistoryPage, PwCodeSessionHistory } from './transcriptRead'
@@ -112,6 +114,8 @@ interface Unechoed {
   adopted?: boolean
   /** Number of copies already shown when sent; a read without turn ids must have one more. */
   previous?: number
+  /** The name it was sent under, which the machine answers a repeat by. */
+  sendId?: string
   sentAtSeq?: number
   confirmed?: boolean
   queued?: boolean
@@ -130,13 +134,24 @@ interface Waiting extends Unechoed {
   retry?: () => void
 }
 
-/** A message drawn in the conversation that has not gone: its images are
- *  going up, or with `failure`, did not. */
+/** A message sent with no answer to the end. It can land yet, so it stays
+ *  where it was sent until the session shows it, or it is taken back. */
+interface Lost {
+  sent: Unechoed
+  since: string
+  /** What the reader is told of the answer that never came; unset while a retry looks for it in the session. */
+  reason?: string | undefined
+}
+
+/** A message drawn in the conversation that has not gone, or may not have: its
+ *  images are going up, or with `failure`, did not; with `lost`, no answer
+ *  came for it, and that says so. */
 export interface PwCodeUnsentMessage {
   id: string
   since: string
   images: number
   failure?: { error: unknown } | undefined
+  lost?: string | undefined
 }
 
 interface Outbox {
@@ -149,6 +164,7 @@ interface Outbox {
   /** Ends the repeats of what was sent since the last stop. */
   resends: AbortController
   waiting: Map<string, Waiting>
+  lost: Map<string, Lost>
   unechoed: Map<string, Unechoed>
   active: Unechoed | null
   outcomes: Map<string, TurnOutcome>
@@ -186,6 +202,7 @@ function sessionOutbox(history: PwCodeSessionHistory | undefined): Outbox {
     sending: null,
     resends: new AbortController(),
     waiting: new Map(),
+    lost: new Map(),
     unechoed: new Map(),
     active: null,
     outcomes: new Map(),
@@ -290,6 +307,48 @@ function takeWaiting(box: Outbox, id: string): PwCodeTakenBack | undefined {
   return { text: typed ?? text, pastes, images, previews, outgoing }
 }
 
+function takeLost(box: Outbox, id: string): PwCodeTakenBack | undefined {
+  const lost = box.lost.get(id)
+  if (!lost) {
+    return undefined
+  }
+  box.lost.delete(id)
+  publish(box, { type: 'changed' })
+  return asTyped(lost.sent)
+}
+
+function asTyped(sent: Unechoed): PwCodeTakenBack {
+  const { text, typed, pastes, images, previews } = sent
+  return { text: typed ?? text, pastes, images, previews }
+}
+
+/** The message no answer came for that `ev` shows the machine took after all. */
+function lostEcho(box: Outbox, ev: PwCodeStreamEvent): string | undefined {
+  const mainPrompt =
+    (ev.type === 'user_message' || ev.type === 'user_note') &&
+    !ev.scheduled &&
+    !ev.id
+  if (!mainPrompt) {
+    return undefined
+  }
+  for (const [id, { sent }] of box.lost) {
+    if (sent.text === ev.content) {
+      return id
+    }
+  }
+  return undefined
+}
+
+function forgetLanded(box: Outbox, read: PwCodeSessionDetail) {
+  const landed = [...box.lost].filter(([, { sent }]) => arrivedIn(read, sent))
+  for (const [id] of landed) {
+    box.lost.delete(id)
+  }
+  if (landed.length > 0) {
+    publish(box, { type: 'changed' })
+  }
+}
+
 function rememberBeforeReceipt(
   box: Outbox,
   noteId: string,
@@ -330,6 +389,23 @@ function noteWithdrawn(box: Outbox, noteId: string) {
 
 type CheckDelivery = () => Promise<PwCodeSessionDetail>
 
+/** What `read` holds of `sent` beyond the copies there when it was sent, and
+ *  the one still waiting, if any; undefined when it holds none. */
+function arrivedIn(
+  read: PwCodeSessionDetail,
+  sent: Unechoed
+): { pending: PwCodePendingMessage | undefined } | undefined {
+  if (sent.previous === undefined) {
+    return undefined
+  }
+  const waiting = sent.steered ? read.steered : read.queued
+  const matching = waiting?.filter(p => p.text === sent.text) ?? []
+  const placed = occurrences(sent.text, initialTranscript(read), read)
+  return placed + matching.length > sent.previous
+    ? { pending: matching.at(-1) }
+    : undefined
+}
+
 // The feed may have closed before the machine accepted a send whose reply was lost.
 // Resolves to whether it turned up in the session, or undefined when the session can't be read.
 async function confirmLost(
@@ -343,14 +419,12 @@ async function confirmLost(
   if (!read || sent.confirmed) {
     return sent.confirmed ? true : undefined
   }
-  const waiting = sent.steered ? read.steered : read.queued
-  const matching = waiting?.filter(p => p.text === sent.text) ?? []
-  const placed = occurrences(sent.text, initialTranscript(read), read)
-  if (placed + matching.length <= sent.previous) {
+  const arrived = arrivedIn(read, sent)
+  if (!arrived) {
     return false
   }
   sent.confirmed = true
-  const pending = matching.at(-1)
+  const { pending } = arrived
   if (pending?.noteId) {
     sent.noteId = pending.noteId
   } else if (pending?.turnId) {
@@ -407,10 +481,12 @@ async function trySteer(
   sent: Unechoed,
   steer: NonNullable<Parameters<typeof usePwCodeTranscript>[0]['steer']>,
   check: CheckDelivery | undefined,
-  signal: AbortSignal
+  signal: AbortSignal,
+  hold: (sent: Unechoed, reason: string) => boolean
 ): Promise<Delivery | false> {
   publish(box, { type: 'started', localId, sent })
   const result = await steer(sent.text, sent.pastes, sent.images, {
+    sendId: sent.sendId ?? newRequestId(),
     signal,
     arrived: () => confirmLost(sent, check),
   })
@@ -437,8 +513,13 @@ async function trySteer(
     return false
   }
   publish(box, { type: 'refused', localId, sent })
+  if (!('lost' in result)) {
+    return false
+  }
   // A direction whose reply was lost must not run again as a turn.
-  return 'lost' in result ? { text: result.lost, unreachable: false } : false
+  return hold(sent, result.lost)
+    ? null
+    : { text: result.lost, unreachable: false }
 }
 
 // History often lacks turn ids. Only a new occurrence can confirm a repeated prompt.
@@ -886,6 +967,9 @@ export interface SendOptions {
   previews?: PwCodeImage[] | undefined
   /** Images still going up: the message shows with them at once, and is sent once they are saved. */
   outgoing?: PwCodeOutgoingImages | undefined
+  /** Keeps the message in the conversation, as `unsent`, when no answer comes
+   *  for it, rather than refuse it: given back, it would show twice once it lands. */
+  holdLost?: boolean | undefined
 }
 
 /** Whether a composer's ↑ has anything to take back: a message a turn gave
@@ -1075,9 +1159,11 @@ export function usePwCodeTranscript({
     refusal: string | null
   }>
   restorePrompt: (prompt: string | PwCodeTakenBack) => void
-  /** Messages drawn in the transcript that have not gone, as their images have yet to. */
+  /** Messages drawn in the transcript that have not gone, as their images have
+   *  yet to, or that no answer came for. */
   unsent: readonly PwCodeUnsentMessage[]
-  /** Sends up again the images of a message they failed for, then the message. */
+  /** Sends up again the images of a message they failed for, then the message;
+   *  one no answer came for goes again unless the session holds it by now. */
   retryUnsent: (id: string) => void
   /** Those that stay put until something is done about one that failed: it, and what waits behind it. */
   stalled: ReadonlySet<string>
@@ -1147,6 +1233,7 @@ export function usePwCodeTranscript({
   const [sending, setSending] = useState(!!box.delivering.current)
   // A local follow-up can be taken back, but no echo or refetch can place it yet.
   const [outbox, setOutbox] = useState(() => [...box.waiting])
+  const [lost, setLost] = useState(() => [...box.lost])
   // The daemon echoes our own send back, and the echo can beat the response
   // that names the turn, so the text is remembered as well as the id.
   const ownTurnIds = useRef<Set<string>>(new Set())
@@ -1432,6 +1519,7 @@ export function usePwCodeTranscript({
       }
     } else {
       adopt(detail, replay, next)
+      forgetLanded(box, detail)
     }
     // Queued as the machine says, even where the read shows no turn running, as while a session forks.
     const queuedTurns = new Set(
@@ -1673,6 +1761,19 @@ export function usePwCodeTranscript({
         forgetSettled(unechoed.current, current, state)
       }
       apply(() => state)
+      const landed =
+        !echoOf && state.cursor > current.cursor ? lostEcho(box, ev) : undefined
+      const lostSend = landed && box.lost.get(landed)?.sent
+      if (landed && lostSend) {
+        takeLost(box, landed)
+        if (ev.turnId && ev.type === 'user_message') {
+          ownTurnIds.current.add(ev.turnId)
+          trackUnread(ev.turnId, {
+            localId: state.messages.at(-1)?.id,
+            sent: { ...lostSend, turnId: ev.turnId },
+          })
+        }
+      }
       const othersMessage =
         subagent || opening
           ? undefined
@@ -1708,7 +1809,16 @@ export function usePwCodeTranscript({
         onEffectRef.current({ type: 'refetch' })
       }
     },
-    [apply, sessionId, subagent, settleTurn, box, openingPrompt, refetch]
+    [
+      apply,
+      sessionId,
+      subagent,
+      settleTurn,
+      trackUnread,
+      box,
+      openingPrompt,
+      refetch,
+    ]
   )
 
   // Commands and shell escapes wait for their own turn, as does anything sent after them.
@@ -1746,6 +1856,7 @@ export function usePwCodeTranscript({
       if (event.type === 'changed') {
         setSending(!!box.delivering.current)
         setOutbox([...box.waiting])
+        setLost([...box.lost])
         return
       }
       const { localId, sent } = event
@@ -1787,14 +1898,24 @@ export function usePwCodeTranscript({
       localId: string,
       text: string,
       options: SendOptions,
-      signal: AbortSignal
-    ) => {
-      const { typed, pastes, images, previews } = options
-      const previous = occurrences(
-        text,
-        transcriptRef.current,
-        detailRef.current
-      )
+      signal: AbortSignal,
+      again?: Unechoed
+    ): Promise<Delivery> => {
+      const { typed, pastes, images, previews, holdLost } = options
+      const previous =
+        again?.previous ??
+        occurrences(text, transcriptRef.current, detailRef.current)
+      const hold = (sent: Unechoed, reason: string) => {
+        // A stop asked for it back.
+        if (!holdLost || signal.aborted) {
+          return false
+        }
+        const since = DateTime.now().toISO()
+        box.lost.set(localId, { sent, since, reason })
+        publish(box, { type: 'changed' })
+        return true
+      }
+      const sendId = again?.sendId ?? newRequestId()
       const sent: Unechoed = {
         text,
         typed,
@@ -1802,6 +1923,7 @@ export function usePwCodeTranscript({
         images,
         previews,
         previous,
+        sendId,
         ...(commands.current.size === 0 && {
           sentAtSeq: transcriptRef.current?.cursor ?? 0,
         }),
@@ -1814,7 +1936,8 @@ export function usePwCodeTranscript({
           { ...sent, steered: true },
           steerTo,
           checkDelivery,
-          signal
+          signal,
+          hold
         )
         if (direction !== false) {
           return direction
@@ -1822,6 +1945,7 @@ export function usePwCodeTranscript({
       }
       publish(box, { type: 'started', localId, sent })
       const result = await sendRef.current(text, pastes, images, {
+        sendId,
         signal,
         arrived: () => confirmLost(sent, checkDelivery),
       })
@@ -1831,6 +1955,9 @@ export function usePwCodeTranscript({
         }
         if (!sent.confirmed) {
           publish(box, { type: 'refused', localId, sent })
+          if (result.lost && hold(sent, result.error)) {
+            return null
+          }
         }
         if (!sent.confirmed || !result.lost) {
           return {
@@ -1850,9 +1977,13 @@ export function usePwCodeTranscript({
     [box, checkDelivery, steerTarget]
   )
 
-  const deliver = useCallback(
-    (text: string, { onQueued, outgoing, ...options }: SendOptions = {}) => {
-      const localId = `own-${++box.seq}`
+  const enqueue = useCallback(
+    (
+      localId: string,
+      text: string,
+      { onQueued, outgoing, ...options }: SendOptions,
+      again?: Unechoed
+    ) => {
       const previous = box.delivering.current
       const { signal } = box.resends
       const waiting: Waiting | undefined =
@@ -1904,7 +2035,8 @@ export function usePwCodeTranscript({
               previews: saved.map(i => i.preview),
             }),
           },
-          signal
+          signal,
+          again
         )
         const delivery = await box.sending
         if (delivery === 'withdrawn') {
@@ -1937,6 +2069,54 @@ export function usePwCodeTranscript({
       return next
     },
     [box, dispatch, mounted, returned, returnStalled, steerTarget, subagent]
+  )
+  const deliver = useCallback(
+    (text: string, options: SendOptions = {}) =>
+      enqueue(`own-${++box.seq}`, text, options),
+    [box, enqueue]
+  )
+
+  const retryLost = useCallback(
+    async (id: string) => {
+      const lost = box.lost.get(id)
+      if (!lost?.reason) {
+        return
+      }
+      const { sent } = lost
+      const looking: Lost = { ...lost, reason: undefined }
+      box.lost.set(id, looking)
+      publish(box, { type: 'changed' })
+      const arrived = await confirmLost(sent, checkDelivery)
+      // It landed or was taken back meanwhile.
+      if (box.lost.get(id) !== looking) {
+        return
+      }
+      if (arrived) {
+        // The read this asks for draws it, and lets go of it here.
+        refetch()
+        return
+      }
+      if (arrived === undefined) {
+        box.lost.set(id, lost)
+        publish(box, { type: 'changed' })
+        return
+      }
+      box.lost.delete(id)
+      const { text, typed, pastes, images, previews, steered } = sent
+      const delivery = await enqueue(
+        id,
+        text,
+        { typed, pastes, images, previews, steer: !!steered, holdLost: true },
+        sent
+      )
+      if (delivery && delivery !== 'withdrawn') {
+        returned.give(subagent, {
+          messages: [asTyped(sent)],
+          reason: { text: delivery.text },
+        })
+      }
+    },
+    [box, checkDelivery, enqueue, refetch, returned, subagent]
   )
 
   const stopResending = useCallback(() => {
@@ -2005,7 +2185,7 @@ export function usePwCodeTranscript({
   }, [])
 
   const canRemoveQueued = useCallback(
-    (id: string) => box.waiting.has(id) || !!withdrawal(id),
+    (id: string) => box.waiting.has(id) || box.lost.has(id) || !!withdrawal(id),
     [box, withdrawal]
   )
 
@@ -2014,7 +2194,7 @@ export function usePwCodeTranscript({
     async (
       id: string
     ): Promise<{ taken: PwCodeTakenBack } | { refusal: string } | null> => {
-      const local = takeWaiting(box, id)
+      const local = takeWaiting(box, id) ?? takeLost(box, id)
       if (local) {
         return { taken: local }
       }
@@ -2031,8 +2211,7 @@ export function usePwCodeTranscript({
         return { refusal: result.error }
       }
       publish(box, { type: 'withdrawn', localId: id, sent })
-      const { text, typed, pastes, images, previews } = sent
-      return { taken: { text: typed ?? text, pastes, images, previews } }
+      return { taken: asTyped(sent) }
     },
     [box, refetch, withdrawal]
   )
@@ -2063,6 +2242,7 @@ export function usePwCodeTranscript({
       const ids = state
         ? [...state.steered, ...state.queued].map(m => m.id)
         : []
+      ids.unshift(...box.lost.keys())
       ids.push(...box.waiting.keys())
       // Newest first, one at a time: what the model reads or starts meanwhile is then
       // always older than what comes back, as the terminal's single withdrawal keeps it.
@@ -2093,8 +2273,11 @@ export function usePwCodeTranscript({
   }, [box, withdrawMessage, publishHandedBack])
 
   const retryUnsent = useCallback(
-    (id: string) => box.waiting.get(id)?.retry?.(),
-    [box]
+    (id: string) => {
+      box.waiting.get(id)?.retry?.()
+      void retryLost(id)
+    },
+    [box, retryLost]
   )
   const handBackWaiting = useCallback(
     (ids: readonly string[]) => {
@@ -2127,6 +2310,9 @@ export function usePwCodeTranscript({
 
   const shown = useMemo(() => {
     let state = transcript
+    for (const [id, { sent }] of lost) {
+      state = state && appendLostMessage(state, sent, id)
+    }
     for (const [place, [id, waiting]] of outbox.entries()) {
       if (!state) {
         break
@@ -2145,13 +2331,19 @@ export function usePwCodeTranscript({
       }
     }
     return state
-  }, [transcript, outbox])
+  }, [transcript, outbox, lost])
   const unsent = useMemo(
-    () =>
-      outbox.flatMap(([id, { outgoing, since, failure }]) =>
+    () => [
+      ...lost.flatMap(([id, { sent, since, reason }]) =>
+        reason
+          ? [{ id, since, lost: reason, images: sent.images?.length ?? 0 }]
+          : []
+      ),
+      ...outbox.flatMap(([id, { outgoing, since, failure }]) =>
         outgoing ? [{ id, since, failure, images: outgoing.images.length }] : []
       ),
-    [outbox]
+    ],
+    [outbox, lost]
   )
   const stalled = useMemo(() => new Set(stalledIds(outbox)), [outbox])
 

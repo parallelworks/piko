@@ -108,7 +108,8 @@ export function usePwCodeSubagent({
    *  reply says reach `streamingStore` alone, and `streaming` and `all` keep
    *  the reply as the last frame that changed more. */
   replyApart?: boolean | undefined
-  /** As `usePwCodeComposer` takes it. */
+  /** As `usePwCodeComposer` takes it, for images that did not go up: a message
+   *  no answer came for goes back to the composer. */
   showsUnsent?: boolean | undefined
 }) {
   const t = usePwCodeTranslations('agents')

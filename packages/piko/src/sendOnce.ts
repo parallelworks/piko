@@ -14,6 +14,8 @@ const QUICK_MS = 5000
 
 /** What decides, besides the answers, whether an unanswered send goes again. */
 export interface Resending {
+  /** The name it goes by, so one sent again later is known to be the same. */
+  sendId: string
   /** Ends the repeats, as stopping the turn does. */
   signal: AbortSignal
   /** Whether the send turned up in the session, so it must not go again: a
@@ -94,12 +96,11 @@ function pause(ms: number, signal: AbortSignal | undefined): Promise<void> {
 export async function sendOnce<Data>(
   post: (name: { sendId?: string }) => Promise<PwCodeResult<Data>>,
   named: boolean,
-  { signal, arrived }: Partial<Resending> = {}
+  { sendId = newRequestId(), signal, arrived }: Partial<Resending> = {}
 ): Promise<PwCodeResult<Data>> {
   if (!named) {
     return post({})
   }
-  const sendId = newRequestId()
   const until = Date.now() + RESEND_FOR_MS
   let lost = await attempt(() => post({ sendId }))
   if (!mayHaveLanded(lost)) {

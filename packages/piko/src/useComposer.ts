@@ -192,7 +192,8 @@ export function usePwCodeComposer({
    *  session empty. Without it, the message goes back to this composer. */
   startAgain?: PwCodeStartAgain | undefined
   /** The host draws `unsent` under its messages, with a way to retry one that
-   *  failed; without it, that message goes back to the composer. */
+   *  failed or that no answer came for; without it, that message goes back to
+   *  the composer. */
   showsUnsent?: boolean | undefined
 }) {
   const t = usePwCodeTranslations('agents')
@@ -232,7 +233,7 @@ export function usePwCodeComposer({
     describeError,
     warn,
   })
-  const holdsUnsent = unsent.length > 0
+  const holdsUnsent = unsent.some(m => !m.lost)
   const [shellRun, setShellRun] = useState<string | null>(null)
   const [runningCommands, setRunningCommands] = useState<
     PwCodeRunningCommand[]
@@ -463,6 +464,7 @@ export function usePwCodeComposer({
         onQueued,
         pastes,
         outgoing,
+        holdLost: showsUnsent,
       })
       if (refusal === 'withdrawn') {
         return 'withdrawn'
@@ -502,6 +504,7 @@ export function usePwCodeComposer({
       sessionId,
       showCommand,
       showError,
+      showsUnsent,
       t,
       warn,
     ]
@@ -765,7 +768,7 @@ export function usePwCodeComposer({
     /** The composer's `recall`: ↑ in it, or Edit under the queue, takes back what waits. */
     recall: {
       available:
-        holdsUnsent || canTakeBack(handedBack, queued, canRemoveQueued),
+        unsent.length > 0 || canTakeBack(handedBack, queued, canRemoveQueued),
       take: takeBack,
       placed,
     },
