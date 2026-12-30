@@ -381,14 +381,23 @@ func TestImagePasteMarkerForADeniedFileAttachesNothing(t *testing.T) {
 
 // Each check asks the daemon, so an image the draft can't take is tried once and not again on every key.
 func TestImagePathThatCannotAttachIsTriedOnce(t *testing.T) {
+	refused := errors.New("the piko daemon running this session did not answer; try again")
+	lost := &url.Error{Op: "Post", URL: "http://daemon/v1/sessions/s1/images", Err: errors.New("connection refused")}
+	damaged := tinyPNG(t)[:20]
 	for name, tc := range map[string]struct {
 		data    []byte
 		saveErr error
 		remote  bool
+		// notice is what a session on another machine, which can't read the path itself, has the person told.
+		notice string
 	}{
-		"not an image":                     {data: []byte("plain text")},
-		"not an image, on another machine": {data: []byte("plain text"), remote: true},
-		"upload failed":                    {data: tinyPNG(t), saveErr: errors.New("daemon unreachable")},
+		"not an image":                      {data: []byte("plain text")},
+		"not an image, for another machine": {data: []byte("plain text"), remote: true, notice: "file is text/plain; charset=utf-8, not an image"},
+		"damaged":                           {data: damaged},
+		"damaged, for another machine":      {data: damaged, remote: true, notice: "the image can't be read: unexpected EOF"},
+		"refused":                           {data: tinyPNG(t), saveErr: refused},
+		"refused by another machine":        {data: tinyPNG(t), saveErr: refused, remote: true, notice: refused.Error()},
+		"connection failed":                 {data: tinyPNG(t), saveErr: lost},
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := t.TempDir() + "/shot.png"
@@ -409,8 +418,12 @@ func TestImagePathThatCannotAttachIsTriedOnce(t *testing.T) {
 			if len(stub.denyChecks) != 1 {
 				t.Errorf("the rules were read %d times for one path", len(stub.denyChecks))
 			}
-			if notices := noticesOf(got); len(notices) != 0 {
-				t.Errorf("notices = %q, want none", notices)
+			var want []string
+			if tc.notice != "" {
+				want = []string{"Could not attach shot.png: " + tc.notice}
+			}
+			if notices := noticesOf(got); !slices.Equal(notices, want) {
+				t.Errorf("notices = %q, want %q", notices, want)
 			}
 		})
 	}
@@ -426,31 +439,266 @@ func noticesOf(m FSModel) []string {
 	return notices
 }
 
+func lostUpload(reason string) error {
+	return &url.Error{Op: "Post", URL: "http://daemon/v1/sessions/s1/images", Err: errors.New(reason)}
+}
+
+// dropInRemote drops images named names into a session on another machine and returns their paths.
+func dropInRemote(t *testing.T, stub *stubAgent, names ...string) (FSModel, []string) {
+	t.Helper()
+	dir := t.TempDir()
+	var paths []string
+	for _, name := range names {
+		paths = append(paths, dir+"/"+name)
+		if err := os.WriteFile(dir+"/"+name, tinyPNG(t), 0600); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+	}
+	stub.remote = true
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub}), 80, 24)
+	u, _ := m.update(tea.PasteMsg{Content: "see " + strings.Join(paths, " ") + " "})
+	return u.(FSModel), paths
+}
+
+func typeKeys(m FSModel, keys string) FSModel {
+	for _, key := range keys {
+		u, _ := m.update(tea.KeyPressMsg{Code: key, Text: string(key)})
+		m = u.(FSModel)
+	}
+	return m
+}
+
 // A session on another machine can't read the path itself, so the image is sent once the connection is back.
 func TestFailedUploadToAnotherMachineIsTriedAgain(t *testing.T) {
+	stub := &stubAgent{saveImageErr: lostUpload("connection refused")}
+	m, paths := dropInRemote(t, stub, "shot.png")
+	m = typeKeys(m, "lo")
+	stub.saveImageErr = lostUpload("remote proxy exited: gone")
+	m = typeKeys(m, "ok")
+	stub.saveImageErr = lostUpload("connection refused")
+	m = typeKeys(m, " here")
+	if text := m.composer.textarea.Value(); text != "see "+paths[0]+" look here" {
+		t.Fatalf("textarea = %q, want the path as text", text)
+	}
+	want := []string{"Could not attach shot.png: connection refused", "Could not attach shot.png: remote proxy exited: gone"}
+	if notices := noticesOf(m); !slices.Equal(notices, want) {
+		t.Errorf("notices = %q, want each reason once: %q", notices, want)
+	}
+	stub.saveImageErr = nil
+	m = typeKeys(m, "!")
+	if text := m.composer.textarea.Value(); text != "see [Image #1] look here!" || len(stub.savedImages) != 1 {
+		t.Fatalf("textarea = %q with %d images attached, want the image", text, len(stub.savedImages))
+	}
+}
+
+func TestEachRefusedImageIsNamed(t *testing.T) {
+	m, _ := dropInRemote(t, &stubAgent{saveImageErr: errors.New("no space left")}, "a.png", "b.png")
+	want := []string{"Could not attach a.png: no space left", "Could not attach b.png: no space left"}
+	if notices := noticesOf(typeKeys(m, "look")); !slices.Equal(notices, want) {
+		t.Errorf("notices = %q, want %q", notices, want)
+	}
+}
+
+// Only a lost connection stops the draft's other images: what the session refuses one over need not hold for the next.
+func TestRefusedImageLeavesTheOthersToAttach(t *testing.T) {
+	stub := &stubAgent{saveImageErrs: []error{errors.New("no space left")}}
+	m, paths := dropInRemote(t, stub, "a.png", "b.png")
+	if text, want := m.composer.textarea.Value(), "see "+paths[0]+" [Image #1] "; text != want {
+		t.Errorf("textarea = %q, want %q", text, want)
+	}
+	if notices, want := noticesOf(m), []string{"Could not attach a.png: no space left"}; !slices.Equal(notices, want) {
+		t.Errorf("notices = %q, want %q", notices, want)
+	}
+}
+
+// Enter is the last chance for an upload that failed, as the session can't read the path the message holds.
+func TestEnterTriesAFailedUploadAgain(t *testing.T) {
+	// The session answers so while it moves to another daemon, which passes.
+	busy := errors.New("the piko daemon running this session did not answer; try again")
+	for name, tc := range map[string]struct {
+		first, then error
+		// tries counts the uploads of an image that isn't sent, the one at the drop included.
+		tries int
+	}{
+		"connection is back":       {first: lostUpload("connection refused")},
+		"connection is still gone": {first: lostUpload("connection refused"), then: lostUpload("connection refused"), tries: 6},
+		"refusal has passed":       {first: busy},
+		"refused again":            {first: busy, then: busy, tries: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stub := &stubAgent{saveImageErr: tc.first}
+			m, paths := dropInRemote(t, stub, "shot.png")
+			m = typeKeys(m, "look")
+			stub.saveImageErr = tc.then
+			m = submit(t, m)
+			want, images := "see [Image #1] look", 1
+			if tc.then != nil {
+				want, images = "see "+paths[0]+" look", 0
+				if stub.saveImageTries != tc.tries {
+					t.Errorf("tried %d times, want %d", stub.saveImageTries, tc.tries)
+				}
+			}
+			if !slices.Equal(stub.turnPrompts, []string{want}) || len(stub.turnImages[0]) != images {
+				t.Fatalf("sent %q with images %v, want %q with %d", stub.turnPrompts, stub.turnImages, want, images)
+			}
+			if notices := noticesOf(m); len(notices) != 1 {
+				t.Errorf("notices = %q, want the reason once", notices)
+			}
+		})
+	}
+	t.Run("not an image that can't be read", func(t *testing.T) {
+		stub := &stubAgent{}
+		m, _ := dropInRemote(t, stub, "shot.png")
+		damaged := t.TempDir() + "/damaged.png"
+		if err := os.WriteFile(damaged, tinyPNG(t)[:20], 0600); err != nil {
+			t.Fatal(err)
+		}
+		u, _ := m.update(tea.PasteMsg{Content: damaged + " "})
+		checks := len(stub.denyChecks)
+		submit(t, u.(FSModel))
+		if len(stub.denyChecks) != checks || !slices.Equal(stub.turnPrompts, []string{"see [Image #1] " + damaged}) {
+			t.Errorf("tried %d times more, sent %q", len(stub.denyChecks)-checks, stub.turnPrompts)
+		}
+	})
+	t.Run("not a file that appeared since", func(t *testing.T) {
+		stub := &stubAgent{saveImageErr: lostUpload("connection refused")}
+		m, _ := dropInRemote(t, stub, "shot.png")
+		late := t.TempDir() + "/late.png"
+		u, _ := m.update(tea.PasteMsg{Content: late})
+		if err := os.WriteFile(late, tinyPNG(t), 0600); err != nil {
+			t.Fatal(err)
+		}
+		stub.saveImageErr = nil
+		submit(t, u.(FSModel))
+		if !slices.Equal(stub.turnPrompts, []string{"see [Image #1] " + late}) {
+			t.Errorf("sent %q, want only the image that was dropped", stub.turnPrompts)
+		}
+	})
+}
+
+// The command runs with what was typed, and a placeholder names no file.
+func TestShellCommandKeepsItsImagePaths(t *testing.T) {
 	path := t.TempDir() + "/shot.png"
 	if err := os.WriteFile(path, tinyPNG(t), 0600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	stub := &stubAgent{remote: true, saveImageErr: &url.Error{Op: "Post", URL: "http://daemon/v1/sessions/s1/images", Err: errors.New("connection refused")}}
-	m := FSModel{composer: *newTestComposer(), agent: stub, sessions: []*agentSession{{}}}
-	u, _ := m.update(tea.PasteMsg{Content: path + " "})
-	got := u.(FSModel)
-	for _, key := range "look" {
-		u, _ = got.update(tea.KeyPressMsg{Code: key, Text: string(key)})
-		got = u.(FSModel)
+	for name, typed := range map[string]func(m FSModel) FSModel{
+		"path dropped": func(m FSModel) FSModel {
+			u, _ := typeKeys(m, "!cp ").update(tea.PasteMsg{Content: path + " "})
+			return typeKeys(u.(FSModel), "copy.png")
+		},
+		"command pasted": func(m FSModel) FSModel {
+			u, _ := m.update(tea.PasteMsg{Content: "!cp " + path + " "})
+			return typeKeys(u.(FSModel), "copy.png")
+		},
+	} {
+		for _, stub := range []*stubAgent{{}, {remote: true}, {remote: true, saveImageErr: lostUpload("connection refused")}} {
+			m := typed(sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub}), 80, 24))
+			submit(t, m)
+			if want := []string{"cp " + path + " copy.png"}; !slices.Equal(stub.shellRan, want) || stub.saveImageTries != 0 {
+				t.Errorf("%s: ran %q after %d uploads, want %q", name, stub.shellRan, stub.saveImageTries, want)
+			}
+		}
 	}
-	if text := got.composer.textarea.Value(); text != path+" look" {
-		t.Fatalf("textarea = %q, want the path as text", text)
+}
+
+// Each upload may take long to fail, so once a connection is lost the draft's other images wait for the next try.
+func TestLostConnectionIsTriedOnceForAllImages(t *testing.T) {
+	stub := &stubAgent{saveImageErr: lostUpload("connection refused")}
+	m, _ := dropInRemote(t, stub, "a.png", "b.png", "c.png")
+	m = typeKeys(m, "look")
+	if stub.saveImageTries != 5 {
+		t.Errorf("%d uploads for a drop and 4 keys, want one each", stub.saveImageTries)
 	}
-	if notices, want := noticesOf(got), []string{"Could not attach image: connection refused"}; !slices.Equal(notices, want) {
+	stub.saveImageErr = nil
+	m = typeKeys(m, "!")
+	if text := m.composer.textarea.Value(); text != "see [Image #1] [Image #2] [Image #3] look!" {
+		t.Errorf("textarea = %q, want every image once the connection is back", text)
+	}
+}
+
+// An image a session on this machine doesn't get in the drop isn't tried again, and a message steered into a running turn doesn't read its path.
+func TestLocalSessionTriesEachDroppedImage(t *testing.T) {
+	dir := t.TempDir()
+	var paths []string
+	for _, name := range []string{"a.png", "b.png", "c.png"} {
+		paths = append(paths, dir+"/"+name)
+		if err := os.WriteFile(dir+"/"+name, tinyPNG(t), 0600); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+	}
+	stub := &stubAgent{saveImageErrs: []error{lostUpload("connection reset by peer")}}
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub}), 80, 24)
+	u, _ := m.update(tea.PasteMsg{Content: strings.Join(paths, " ") + " "})
+	m = typeKeys(u.(FSModel), "look")
+	if text, want := m.composer.textarea.Value(), paths[0]+" [Image #1] [Image #2] look"; text != want {
+		t.Errorf("textarea = %q, want %q", text, want)
+	}
+	if stub.saveImageTries != 3 {
+		t.Errorf("%d uploads, want one for each image", stub.saveImageTries)
+	}
+	if notices := noticesOf(m); len(notices) != 0 {
+		t.Errorf("notices = %q, want none", notices)
+	}
+}
+
+// Nothing is known yet of the images that wait, so they share a notice and each gets its own reason only once it is tried.
+func TestWaitingImagesShareANotice(t *testing.T) {
+	stub := &stubAgent{saveImageErr: lostUpload("connection refused")}
+	m, paths := dropInRemote(t, stub, "a.png", "b.png", "c.png")
+	if err := os.WriteFile(paths[1], tinyPNG(t)[:20], 0600); err != nil {
+		t.Fatal(err)
+	}
+	stub.saveImageErr = lostUpload("remote proxy exited: gone")
+	m = typeKeys(m, "look")
+	want := []string{
+		"Could not attach a.png: connection refused",
+		"2 more images to try once the connection is back.",
+		"Could not attach a.png: remote proxy exited: gone",
+	}
+	if notices := noticesOf(m); !slices.Equal(notices, want) {
 		t.Errorf("notices = %q, want %q", notices, want)
 	}
 	stub.saveImageErr = nil
-	u, _ = got.update(tea.KeyPressMsg{Code: '!', Text: "!"})
-	got = u.(FSModel)
-	if text := got.composer.textarea.Value(); text != "[Image #1] look!" || len(stub.savedImages) != 1 {
-		t.Fatalf("textarea = %q with %d images attached, want the image", text, len(stub.savedImages))
+	m = typeKeys(m, "!")
+	if notices, want := noticesOf(m), append(want, "Could not attach b.png: the image can't be read: unexpected EOF"); !slices.Equal(notices, want) {
+		t.Errorf("notices = %q, want %q", notices, want)
+	}
+	if text, want := m.composer.textarea.Value(), "see [Image #1] "+paths[1]+" [Image #2] look!"; text != want {
+		t.Errorf("textarea = %q, want %q", text, want)
+	}
+}
+
+// The name is a file's and the reason another machine's, so neither may change the screen or fill it.
+func TestUnattachedImageNoticeIsPlainAndShort(t *testing.T) {
+	for name, tc := range map[string]struct{ file, reason, want string }{
+		"name":        {"shot\u202egnp.png", "gone", "Could not attach shot‹U+202E›gnp.png: gone"},
+		"reason":      {"shot.png", "gone\x1b[2J\nfor\u202e now", "Could not attach shot.png: gone[2J for‹U+202E› now"},
+		"long reason": {"shot.png", strings.Repeat("x", 66<<10), "Could not attach shot.png: " + strings.Repeat("x", 199) + "…"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, _ := dropInRemote(t, &stubAgent{saveImageErr: lostUpload(tc.reason)}, tc.file)
+			if notices := noticesOf(m); !slices.Equal(notices, []string{tc.want}) {
+				t.Errorf("notices = %.300q, want %q", notices, tc.want)
+			}
+		})
+	}
+	path := t.TempDir() + "/shot.png"
+	if err := os.WriteFile(path, tinyPNG(t), 0600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	for name, msg := range map[string]tea.Msg{
+		"from the clipboard": clipboardImageMsg{data: tinyPNG(t), mime: "image/png"},
+		"by a paste marker":  tea.PasteMsg{Content: imagePasteMarkerPrefix + path},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stub := &stubAgent{saveImageErr: errors.New("gone\n" + strings.Repeat("x", 66<<10))}
+			u, _ := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub}), 80, 24).update(msg)
+			want := "Could not attach image: gone " + strings.Repeat("x", 194) + "…"
+			if notices := noticesOf(u.(FSModel)); !slices.Equal(notices, []string{want}) {
+				t.Errorf("notices = %.300q, want %q", notices, want)
+			}
+		})
 	}
 }
 
@@ -478,6 +726,9 @@ func TestDropAsksOnceForRulesThatCannotBeRead(t *testing.T) {
 	}
 	if len(stub.denyChecks) != 1 {
 		t.Errorf("the rules were read %d times", len(stub.denyChecks))
+	}
+	if notices := noticesOf(got); len(notices) != 0 {
+		t.Errorf("notices = %q, want none, as the session reads the paths itself", notices)
 	}
 }
 

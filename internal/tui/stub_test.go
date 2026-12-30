@@ -113,7 +113,9 @@ type stubAgent struct {
 	appended         []string // captures AppendInputHistory calls
 	turnImages       [][]ImageAttachment
 	savedImages      []ImageAttachment // captures SaveImageAttachment calls
+	saveImageErrs    []error           // returned by the first SaveImageAttachment calls, ahead of saveImageErr
 	saveImageErr     error
+	saveImageTries   int
 	savedTexts       []string                  // captures SaveTextAttachment calls
 	saveTextErr      error                     // returned by SaveTextAttachment
 	shellRan         []string                  // captures RunShellCommand calls
@@ -305,8 +307,13 @@ func (s *stubAgent) RunTurnStreaming(ctx context.Context, prompt string, pastes 
 }
 
 func (s *stubAgent) SaveImageAttachment(seq int, data []byte, mime string) (string, error) {
-	if s.saveImageErr != nil {
-		return "", s.saveImageErr
+	s.saveImageTries++
+	err := s.saveImageErr
+	if len(s.saveImageErrs) > 0 {
+		err, s.saveImageErrs = s.saveImageErrs[0], s.saveImageErrs[1:]
+	}
+	if err != nil {
+		return "", err
 	}
 	path := fmt.Sprintf("/tmp/stub/image-%d.png", seq)
 	s.savedImages = append(s.savedImages, ImageAttachment{Path: path, Mime: mime, Data: data})

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -17,6 +18,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/atotto/clipboard"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/parallelworks/piko/internal/env"
 )
 
@@ -25,6 +27,8 @@ const (
 	maxPasteImageDim   = 8000
 
 	maxPasteImageReadBytes = 25 << 20
+	// maxImageReasonWidth keeps a notice short, as a reason can be a whole reply.
+	maxImageReasonWidth    = 200
 	imagePasteMarkerPrefix = "PW_IMAGE_PASTE:"
 )
 
@@ -79,7 +83,7 @@ func (c *composer) attachImage(r AgentRunner, data []byte, mime string) error {
 func (c *composer) cacheImage(r AgentRunner, data []byte, mime string) (string, error) {
 	fitted, err := clipimage.Fit(data, maxPasteImageBytes, maxPasteImageDim)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("the image can't be read: %w", err)
 	}
 	seq := c.imageSeq + 1
 	path, err := r.SaveImageAttachment(seq, fitted, mime)
@@ -107,6 +111,16 @@ func (e uploadError) Error() string {
 }
 
 func (e uploadError) Unwrap() error { return e.error }
+
+// connectionFailed tells an upload that didn't get through from one the session answered with a refusal.
+func connectionFailed(err error) bool {
+	upload, ok := errors.AsType[uploadError](err)
+	if !ok {
+		return false
+	}
+	_, ok = errors.AsType[*url.Error](upload.error)
+	return ok
+}
 
 func (c *composer) attachImageFile(r AgentRunner, path string) error {
 	denied, err := r.DeniesRead(path)
@@ -153,12 +167,30 @@ func readImageFile(path string) ([]byte, string, error) {
 	return data, mime, nil
 }
 
-// absorbDroppedImages attaches the images whose paths the draft holds. It returns the paths it leaves there because a deny rule covers them, and why an upload it will try again failed, each once.
-func (c *composer) absorbDroppedImages(r AgentRunner) (denied []string, failed error) {
+// textImage is an image path the draft keeps as text.
+type textImage struct {
+	// err is why a session on another machine doesn't have it. One that wasn't tried has the lost connection's.
+	err error
+	// told are the reasons shown for it.
+	told []string
+}
+
+// due reports whether to try the upload again: on every key when its connection failed, which may be back, and as the draft is sent also when the session refused it, as what it refused over may have passed.
+func (i textImage) due(sending bool) bool {
+	_, upload := errors.AsType[uploadError](i.err)
+	return sending && upload || connectionFailed(i.err)
+}
+
+// unattachedImage is why an image a draft names isn't attached.
+type unattachedImage struct{ path, reason string }
+
+// absorbDroppedImages attaches the images whose paths the draft holds, or, as it is sent, only those whose upload failed. It returns the paths it leaves there because a deny rule covers them, each once, why it can't attach one to a session on another machine, each reason once, and how many more it didn't try there, as the connection was lost.
+func (c *composer) absorbDroppedImages(r AgentRunner, sending bool) (denied []string, failed []unattachedImage, waiting int) {
 	text := c.textarea.Value()
 	replaced := false
-	held := map[string]bool{}
-	var rulesErr error
+	held := map[string]textImage{}
+	// down is why the daemon can't be asked. The draft's other images stay as text without trying, as each request may take its whole time limit. A failed upload in a session on this machine isn't one: each image gets its one try.
+	var down error
 	for _, token := range promptTokenRe.FindAllString(text, -1) {
 		var path string
 		if len(token) >= 2 && (token[0] == '\'' || token[0] == '"') {
@@ -173,34 +205,47 @@ func (c *composer) absorbDroppedImages(r AgentRunner) (denied []string, failed e
 		if _, tried := held[path]; tried {
 			continue
 		}
-		stays, told := c.textImages[path]
-		if stays {
-			held[path] = true
+		kept, tried := c.textImages[path]
+		if tried && !kept.due(sending) {
+			held[path] = kept
+			continue
+		}
+		if sending && !tried {
 			continue
 		}
 		if _, err := os.Stat(path); err != nil {
 			continue
 		}
-		covered := false
-		if rulesErr == nil {
-			// Not asked again for the rest of a drop, as each request may take its whole time limit.
-			covered, rulesErr = r.DeniesRead(path)
+		if down != nil {
+			if r.Remote() && kept.err == nil {
+				kept.err = down
+				waiting++
+			}
+			held[path] = kept
+			continue
+		}
+		var placeholder string
+		covered, err := r.DeniesRead(path)
+		down = err
+		if err == nil && !covered {
+			placeholder, err = c.cacheImageFile(r, path)
+			if r.Remote() && connectionFailed(err) {
+				down = err
+			}
 		}
 		if covered {
 			denied = append(denied, path)
 		}
-		var placeholder string
-		err := rulesErr
-		if err == nil && !covered {
-			placeholder, err = c.cacheImageFile(r, path)
-		}
 		if err != nil || covered {
-			// Tried once and not on every key: a session on this machine reads a path left in the text itself, by its rules. One on another machine can't, so a failed upload there is tried again.
-			_, upload := errors.AsType[uploadError](err)
-			held[path] = !upload || !r.Remote()
-			if !held[path] && !told {
-				failed = err
+			// A session on this machine reads a path left in the text itself, by its rules. One on another machine can't, so the person is told why, and a failed upload is tried again when due.
+			if r.Remote() && !covered {
+				kept.err = err
+				if reason := err.Error(); !slices.Contains(kept.told, reason) {
+					kept.told = append(kept.told, reason)
+					failed = append(failed, unattachedImage{path, reason})
+				}
 			}
+			held[path] = kept
 			continue
 		}
 		text = strings.Replace(text, token, placeholder, 1)
@@ -211,20 +256,32 @@ func (c *composer) absorbDroppedImages(r AgentRunner) (denied []string, failed e
 		c.setInputCursorAtEnd(text)
 		c.noteBufferEdited()
 	}
-	return denied, failed
+	return denied, failed, waiting
 }
 
-func (m *FSModel) absorbDroppedImages() {
-	denied, failed := m.composer.absorbDroppedImages(m.agent)
+// absorbDroppedImages leaves a shell command's paths alone, as the command runs with them.
+func (m *FSModel) absorbDroppedImages(sending bool) {
+	if m.composer.shell {
+		return
+	}
+	denied, failed, waiting := m.composer.absorbDroppedImages(m.agent, sending)
 	for _, path := range denied {
 		m.addNotice("piko didn't attach "+sanitizeLabel(path)+": a deny rule covers it.", dimStyle)
 	}
-	if failed != nil {
-		m.addNotice("Could not attach image: "+failed.Error(), errorStyle)
+	for _, image := range failed {
+		m.addNotice(imageNotice(filepath.Base(image.path), image.reason), errorStyle)
 	}
-	if len(denied) > 0 || failed != nil {
+	if waiting > 0 {
+		m.addNotice(plural(waiting, "more image")+" to try once the connection is back.", dimStyle)
+	}
+	if len(denied) > 0 || len(failed) > 0 || waiting > 0 {
 		m.rebuild()
 	}
+}
+
+// imageNotice says why the image called name isn't attached. The name can be a file's and the reason another machine's, so both are shown plain and the reason short.
+func imageNotice(name, reason string) string {
+	return "Could not attach " + sanitizeLabel(name) + ": " + ansi.Truncate(sanitizeLabel(reason), maxImageReasonWidth, "…")
 }
 
 func imagePasteMarkerPath(content string) (string, bool) {

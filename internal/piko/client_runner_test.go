@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -24,6 +25,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
+	"github.com/parallelworks/foundation/problem"
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/host"
 	"github.com/parallelworks/piko/host/hosttest"
@@ -33,9 +36,11 @@ import (
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/internal/tui"
+	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
+	"github.com/stretchr/testify/require"
 )
 
 // clientTestRig hosts a real appServer over httptest plus a fake model
@@ -3123,5 +3128,147 @@ func TestAFollowedFeedGetsAClearStillBufferedOnce(t *testing.T) {
 	}
 	if cleared != 1 {
 		t.Errorf("replay = %+v, want the clear exactly once", replay)
+	}
+}
+
+// The terminal tries an upload again only when its connection failed, which it tells from the session's refusal by the error.
+func TestImageUploadTellsALostConnectionFromARefusal(t *testing.T) {
+	rig := newClientTestRig(t)
+	var down atomic.Bool
+	runner, _, err := NewClientRunner(t.Context(), func(ctx context.Context) (net.Conn, error) {
+		if down.Load() {
+			return nil, errors.New("remote proxy exited: gone")
+		}
+		return rig.dial(ctx)
+	}, rig.sdk, rig.newSession(t), rig.ws, true)
+	require.NoError(t, err)
+	t.Cleanup(runner.Close)
+
+	var lost *url.Error
+	_, err = runner.SaveImageAttachment(1, nil, "image/png")
+	require.EqualError(t, err, "image data is required")
+	require.NotErrorAs(t, err, &lost)
+
+	down.Store(true)
+	runner.conn.http.CloseIdleConnections()
+	_, err = runner.SaveImageAttachment(1, []byte("image"), "image/png")
+	require.ErrorAs(t, err, &lost)
+	require.EqualError(t, lost.Err, "remote proxy exited: gone")
+}
+
+// Some of what an upload is answered with passes: a session that moves between daemons, a reply cut off. The path means nothing to a session on another machine, so Enter tries the upload again.
+func TestEnterSendsAnImageWhoseUploadFirstFailed(t *testing.T) {
+	image := filepath.Join(t.TempDir(), "shot.png")
+	writeTestPNG(t, image)
+	for name, answer := range map[string]http.HandlerFunc{
+		"moving between daemons": func(w http.ResponseWriter, _ *http.Request) {
+			problem.Write(w, problems.LiveElsewhere.New("the piko daemon running this session did not answer; try again"))
+		},
+		"reply cut off": func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "100")
+			_, _ = io.WriteString(w, `{"path":`)
+			_ = http.NewResponseController(w).Flush()
+			panic(http.ErrAbortHandler)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var mu sync.Mutex
+			var sent []string
+			rig, ls := workflowRig(t, "native", func(request workflowRequest) workflowReply {
+				mu.Lock()
+				defer mu.Unlock()
+				sent = append(sent, request.Body)
+				return workflowReply{Text: "seen"}
+			})
+			target, err := url.Parse("http://daemon")
+			require.NoError(t, err)
+			forward := httputil.NewSingleHostReverseProxy(target)
+			forward.Transport = &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return rig.dial(ctx) }}
+			var uploads atomic.Int32
+			between := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/images") && uploads.Add(1) == 1 {
+					answer(w, r)
+					return
+				}
+				forward.ServeHTTP(w, r)
+			}))
+			t.Cleanup(between.Close)
+			runner, _, err := NewClientRunner(t.Context(), func(ctx context.Context) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, "tcp", between.Listener.Addr().String())
+			}, rig.sdk, ls.id, rig.ws, true)
+			require.NoError(t, err)
+			t.Cleanup(runner.Close)
+
+			var window tea.Model = tui.NewFullscreenModel(tui.Config{Ctx: t.Context(), Agent: runner})
+			window, _ = window.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+			window, _ = window.Update(tea.PasteMsg{Content: "see " + image + " "})
+			window, _ = window.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
+			require.EqualValues(t, 1, uploads.Load(), "a key doesn't send again what the session refused")
+			_, send := window.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+			runCommands(send)
+			testwait.For(t, "the model to be asked", func() bool {
+				mu.Lock()
+				defer mu.Unlock()
+				return len(sent) > 0
+			})
+			awaitTurnsSettled(t, ls)
+			mu.Lock()
+			defer mu.Unlock()
+			require.Contains(t, sent[0], "data:image/png")
+			require.NotContains(t, sent[0], image)
+		})
+	}
+}
+
+// A daemon that starts again loads no session until something is sent to one, and an image dropped into a window on another machine is sent before its message.
+func TestImageDroppedAfterTheDaemonRestartsReachesTheModel(t *testing.T) {
+	var mu sync.Mutex
+	var sent []string
+	rig, ls := workflowRig(t, "native", func(request workflowRequest) workflowReply {
+		mu.Lock()
+		defer mu.Unlock()
+		if !strings.Contains(request.Body, namingMarker) {
+			sent = append(sent, request.Body)
+		}
+		return workflowReply{Text: "seen"}
+	})
+	image := filepath.Join(t.TempDir(), "shot.png")
+	writeTestPNG(t, image)
+	d := newStoppableDaemon(t, rig)
+	runner := d.runner(t, ls.id)
+	// The proxy a window on another machine connects through starts the daemon, not the window.
+	start := runner.startDaemon
+	runner.remote, runner.startDaemon, runner.daemonStopped = true, nil, nil
+	d.stop()
+	require.NoError(t, start(t.Context()))
+	conn := newDaemonConn(d.dial)
+	_, err := conn.permissionRules(t.Context(), ls.id, "")
+	require.True(t, daemonErrStatus(err, http.StatusNotFound), "want the session not live, got %v", err)
+
+	var window tea.Model = tui.NewFullscreenModel(tui.Config{Ctx: t.Context(), Agent: runner})
+	window, _ = window.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	window, _ = window.Update(tea.PasteMsg{Content: "see " + image + " "})
+	_, send := window.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	runCommands(send)
+
+	testwait.For(t, "the turn to end", func() bool {
+		detail, err := conn.sessionDetail(t.Context(), ls.id)
+		return err == nil && detail.Status != serverapi.SessionStatusRunning && slices.ContainsFunc(detail.History, func(item serverapi.HistoryItem) bool { return item.Text == "seen" })
+	})
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, sent, 1)
+	require.Equal(t, 1, strings.Count(sent[0], "data:image/png"))
+	require.NotContains(t, sent[0], image)
+}
+
+func runCommands(cmd tea.Cmd) {
+	if cmd == nil {
+		return
+	}
+	if batch, ok := cmd().(tea.BatchMsg); ok {
+		for _, next := range batch {
+			runCommands(next)
+		}
 	}
 }

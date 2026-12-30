@@ -296,7 +296,7 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if msg.Text == ":" {
 		m.composer.completeEmojiShortcode()
 	}
-	m.absorbDroppedImages()
+	m.absorbDroppedImages(false)
 	m.refreshCompletions()
 	if nm, c := m.maybeStartAuthPromptFromInput(); c != nil {
 		return nm, c
@@ -316,6 +316,8 @@ func (m FSModel) submitComposer() (tea.Model, tea.Cmd) {
 	if strings.TrimSpace(m.composer.textarea.Value()) == "" {
 		return m, nil
 	}
+	// The last chance for an image whose upload failed.
+	m.absorbDroppedImages(true)
 	text := strings.TrimSpace(m.composer.value())
 	if ph, uploading := m.composer.uploadingPaste(text); uploading {
 		m.composer.pasteSendWaiting = true
