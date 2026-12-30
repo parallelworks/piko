@@ -2070,33 +2070,67 @@ func TestAntigravityTellsAgyThatImagesItQueuedFollow(t *testing.T) {
 // The requests agy makes before it goes on to a queued message don't hold its images, so they don't show the model took them.
 func TestAntigravityLeavesOutTheImagesOfAQueuedMessageTheModelRefused(t *testing.T) {
 	const failure = "INVALID_ARGUMENT (code 400): Unable to process input image."
-	gate := filepath.Join(t.TempDir(), "gate")
-	log := installAgyTestBinary(t, fakeagy.Script{Images: true, QueueSteers: true, Rules: []fakeagy.Rule{
-		{When: "run it", Steps: []fakeagy.Step{
-			{Batch: []fakeagy.Step{{Call: "ReadFile", Args: json.RawMessage(`{"path":"a.png"}`)}, {Call: "Bash", Args: json.RawMessage(gatedBash)}}},
-			{Say: "unsteered-marker"},
-		}},
-		{When: "also this", Steps: []fakeagy.Step{{FailRequest: failure, Gate: gate}}},
-	}})
-	rig := newClientTestRig(t)
-	writeTestImages(t, rig.ws, "a.png")
-	ls := newAntigravitySession(t, rig, "bypass-permissions")
-	events := steerDuringTheCall(t, ls, rig.ws, "run it", "also this", func(e AgentStreamEvent) {
-		if e.Type == "user_note" {
-			if err := os.WriteFile(gate, nil, 0o600); err != nil {
-				t.Error(err)
+	look, run := fakeagy.Step{Call: "ReadFile", Args: json.RawMessage(`{"path":"a.png"}`)}, fakeagy.Step{Call: "Bash", Args: json.RawMessage(gatedBash)}
+	for name, tc := range map[string]struct {
+		calls []fakeagy.Step
+		// alone is what agy does with the image in a message of its own.
+		alone fakeagy.Step
+		// queued is how many images each message agy queued holds.
+		queued []int
+		// after is how many images the next turn passes on.
+		after int
+	}{
+		"with the user's message": {[]fakeagy.Step{{Batch: []fakeagy.Step{look, run}}}, fakeagy.Step{}, []int{1}, 0},
+		// The image of a reply that ended goes ahead of a message sent during the next one, which holds none.
+		"ahead of the user's message":           {[]fakeagy.Step{look, run}, fakeagy.Step{FailRequest: failure}, []int{1, 0}, 0},
+		"taken ahead of the message it refuses": {[]fakeagy.Step{look, run}, fakeagy.Step{Say: "seen"}, []int{1, 0}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			image, message := filepath.Join(t.TempDir(), "gate"), filepath.Join(t.TempDir(), "gate")
+			open := func(gate string) {
+				if err := os.WriteFile(gate, nil, 0o600); err != nil {
+					t.Error(err)
+				}
 			}
-		}
-	})
-	if msg := turnError(events); msg != "Antigravity: "+failure {
-		t.Fatalf("the refused turn ended with %q", msg)
-	}
-	if msg := turnError(runAntigravityTurn(t, ls, "after")); msg != "" {
-		t.Fatalf("the turn after failed: %s", msg)
-	}
-	prompts := agyTurnPrompts(agyLog(t, log))
-	if last := prompts[len(prompts)-1]; prompts[1].Images != 1 || last.Images != 0 || strings.Count(last.Prompt, antigravityImageRefused) != 1 {
-		t.Fatalf("prompts = %+v", prompts)
+			log := installAgyTestBinary(t, fakeagy.Script{Images: true, QueueSteers: true, Rules: []fakeagy.Rule{
+				{When: "run it", Steps: append(tc.calls, fakeagy.Step{Say: "unsteered-marker"})},
+				{When: "also this", Steps: []fakeagy.Step{{FailRequest: failure, Gate: message}}},
+				{When: "mcp_pw_ReadFile returned", Steps: []fakeagy.Step{{Gate: image}, tc.alone}},
+			}})
+			rig := newClientTestRig(t)
+			writeTestImages(t, rig.ws, "a.png")
+			ls := newAntigravitySession(t, rig, "bypass-permissions")
+			events := steerDuringTheCall(t, ls, rig.ws, "run it", "also this", func(e AgentStreamEvent) {
+				switch {
+				case e.Type == "chunk" && e.Content == "unsteered-marker":
+					// Steer assumes that the model takes longer to answer a queued message than piko takes to go on to it.
+					testwait.Within(t, 10*time.Second, "piko to go on to the first queued message", func() bool {
+						turn := ls.agent.antigravity.turn.Load()
+						turn.mu.Lock()
+						defer turn.mu.Unlock()
+						return len(turn.queued) > 0 && turn.queued[0].read
+					})
+					open(image)
+				case e.Type == "user_note":
+					open(message)
+				}
+			})
+			if msg := turnError(events); msg != "Antigravity: "+failure {
+				t.Fatalf("the refused turn ended with %q", msg)
+			}
+			if msg := turnError(runAntigravityTurn(t, ls, "after")); msg != "" {
+				t.Fatalf("the turn after failed: %s", msg)
+			}
+			prompts := agyTurnPrompts(agyLog(t, log))
+			last := prompts[len(prompts)-1]
+			var queued []int
+			for _, prompt := range prompts[1 : len(prompts)-1] {
+				queued = append(queued, prompt.Images)
+			}
+			if !slices.Equal(queued, tc.queued) || last.Images != tc.after || strings.Count(last.Prompt, antigravityImageRefused) != 1-tc.after {
+				t.Fatalf("queued images = %v, want %v; the turn after passed on %d, want %d: %+v", queued, tc.queued, last.Images, tc.after, prompts)
+			}
+		})
 	}
 }
 
