@@ -44,6 +44,7 @@ type sessionGoal struct {
 	pausedFor  time.Duration // time spent paused, which does not count as working
 	turns      int
 	checking   bool // an evaluation is in flight; clients render it as activity
+	held       bool // active in the session file, but paused here until releaseGoal
 	remote     bool // the origin its loop's turns run at
 	lastReason string
 	baseIn     int64
@@ -264,7 +265,7 @@ func (a *Agent) editGoalCommand(arg, condition string, remote bool) (output, pro
 	goal.lastReason = ""
 	// Paused too: whoever wrote the condition is the authority any later resume runs it at.
 	goal.remote = remote
-	active := goal.state == goalActive
+	active := goal.state == goalActive && !goal.held
 	a.goalMu.Unlock()
 	a.persistGoal()
 	if !active {
@@ -295,8 +296,8 @@ func (a *Agent) GoalStatus() serverapi.GoalStatus {
 		return serverapi.GoalStatus{}
 	}
 	return serverapi.GoalStatus{
-		Active:    a.goal.state == goalActive,
-		Paused:    a.goal.state == goalPaused,
+		Active:    a.goal.state == goalActive && !a.goal.held,
+		Paused:    a.goal.state == goalPaused || a.goal.held,
 		Checking:  a.goal.checking,
 		ElapsedMs: a.goal.elapsed().Milliseconds(),
 	}
@@ -309,7 +310,10 @@ func (a *Agent) PauseGoal() bool {
 	paused := a.goal != nil && a.goal.state == goalActive
 	if paused {
 		a.goal.state = goalPaused
-		a.goal.stoppedAt = time.Now()
+		a.goal.held = false
+		if a.goal.stoppedAt.IsZero() {
+			a.goal.stoppedAt = time.Now()
+		}
 	}
 	a.goalMu.Unlock()
 	if paused {
@@ -326,18 +330,42 @@ func (a *Agent) ResumeGoal() bool {
 	resumed := a.goal != nil && a.goal.state == goalPaused
 	if resumed {
 		a.goal.state = goalActive
-		if !a.goal.stoppedAt.IsZero() {
-			// startedAt stays the moment the goal was set, so the pause comes off the
-			// elapsed time instead.
-			a.goal.pausedFor += time.Since(a.goal.stoppedAt)
-			a.goal.stoppedAt = time.Time{}
-		}
+		a.goal.restartClock()
 	}
 	a.goalMu.Unlock()
 	if resumed {
 		a.persistGoal()
 	}
 	return resumed
+}
+
+// restartClock takes the time the goal stood still off its elapsed time; startedAt stays the moment it was set.
+func (g *sessionGoal) restartClock() {
+	if !g.stoppedAt.IsZero() {
+		g.pausedFor += time.Since(g.stoppedAt)
+		g.stoppedAt = time.Time{}
+	}
+}
+
+// holdGoal keeps an active goal from running until releaseGoal, and reports whether there is one. The session file
+// still has it active, so the next load goes on with it.
+func (a *Agent) holdGoal() bool {
+	a.goalMu.Lock()
+	defer a.goalMu.Unlock()
+	if a.goal == nil || a.goal.state != goalActive {
+		return false
+	}
+	a.goal.held, a.goal.stoppedAt = true, time.Now()
+	return true
+}
+
+func (a *Agent) releaseGoal() {
+	a.goalMu.Lock()
+	defer a.goalMu.Unlock()
+	if a.goal != nil && a.goal.held {
+		a.goal.held = false
+		a.goal.restartClock()
+	}
 }
 
 // dropGoal forgets any goal without reporting on it.
@@ -589,6 +617,7 @@ func (a *Agent) resumeGoalCommand(remote bool) (output, prompt string, err error
 	a.goalMu.Unlock()
 	switch state {
 	case goalActive:
+		a.releaseGoal()
 		// Hand back the directive rather than only reporting: a check that failed
 		// leaves the goal active with nothing armed, and "resume" should mean keep
 		// going now. The session drops the turn if one is already running.
@@ -623,6 +652,9 @@ func (a *Agent) goalStatusText() string {
 	var state goalState
 	if goal != nil {
 		condition, state, reason = goal.condition, goal.state, goal.lastReason
+		if goal.held {
+			state = goalPaused
+		}
 	}
 	a.goalMu.Unlock()
 

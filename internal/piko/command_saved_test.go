@@ -205,6 +205,27 @@ func TestAResultWaitsForItsSessionsOwner(t *testing.T) {
 	require.NotNil(t, s.get(id), "the result was given up on while another account was signed in")
 }
 
+func TestAnOpenSessionTakesUpItsResultsOnceItsOwnerSignsIn(t *testing.T) {
+	subject := "user:alice@platform.test"
+	previous := currentPlatformSubject
+	currentPlatformSubject = func() string { return subject }
+	t.Cleanup(func() { currentPlatformSubject = previous })
+	s, id := unloadWithEndedCommand(t)
+	subject = "user:bob@platform.test"
+	opened, err := s.ensureLive(id, "", false)
+	require.NoError(t, err)
+	require.Empty(t, opened.agent.shellTasks.List())
+
+	subject = "user:alice@platform.test"
+	useAPIKeyPlatform(t)
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/sessions/"+id+"/reauthenticate", strings.NewReader("{}"))
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	s.handler().ServeHTTP(response, request)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	require.Len(t, opened.agent.shellTasks.List(), 1, "the owner's result waited for the session's next load")
+}
+
 func TestASessionHeldElsewhereIsLoadedOnceItIsFree(t *testing.T) {
 	s, id := unloadWithEndedCommand(t)
 	writeLeaseFile(t, id, SessionLease{Host: "elsewhere", Machine: "elsewhere", Pid: 1, Proc: "other", HeartbeatAt: time.Now()})

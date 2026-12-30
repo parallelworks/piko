@@ -513,6 +513,9 @@ type liveSession struct {
 	// rejected) must not redefine the origin of a turn already running.
 	lastRemote bool
 	schedules  *scheduleManager
+	// awaitsOwner marks a session loaded while the computer is signed in to another account than its owner's. Nothing it
+	// left unfinished goes on until /auth, as it would run on that sign-in.
+	awaitsOwner bool
 
 	// stateMu serializes state-snapshot emission (see maybeEmitState) and guards
 	// lastState; ls.mu cannot, because emitting takes it.
@@ -1157,6 +1160,9 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		untrustedDefs: untrustedDefs,
 		schedules:     schedules,
 	}
+	foreign := ls.refuseForeignOwner()
+	awaitsOwner := resumeSession != nil && foreign != nil
+	ls.awaitsOwner = awaitsOwner
 	builtLS = ls
 	// Started before the build's user code, not after: SessionStart hooks and
 	// definition walks can outlast the lease's stale window, and a lease with no
@@ -1266,8 +1272,10 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	agent.AttachHooks(hookEngine)
 
 	rebuildPrompt := resumeSession == nil
+	goalHeld := false
 	if resumeSession != nil {
 		agent.resumeLoadedSession(s.ctx, resumeSession, resumeMessages, resumeActivations, prev.taskWaits)
+		goalHeld = awaitsOwner && agent.holdGoal()
 		if notice := agent.TakeWorktreeNotice(); notice != "" {
 			agent.announceOnLoad("notice", notice)
 		}
@@ -1327,6 +1335,13 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	if unloaded {
 		schedules.restoreSelf(prev.selfWake)
 	}
+	if awaitsOwner && prev.limitWait != nil {
+		ls.lastRemote = prev.limitWait.Remote
+		agent.handedOffWait.Store(&waitHandoff{resumeAt: prev.limitWait.ResumeAt, outage: prev.limitWait.Outage, retry: prev.limitWait.Retry})
+	}
+	if awaitsOwner && (goalHeld || schedules.active() || prev.limitWait != nil || len(prev.taskWaits) > 0) {
+		agent.announceOnLoad("notice", "Paused: "+foreign.Error())
+	}
 
 	// Re-adopting a session this daemon unloaded is not a new session: firing
 	// SessionStart again would run the user's hooks once per idle gap, against a
@@ -1367,7 +1382,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	// Stop and clear can reach the session while metadata loads, before the waits resume.
 	var waitEpoch int
 	if unloaded && len(prev.taskWaits) > 0 {
-		waitEpoch = agent.stageTaskWaits(prev.taskWaits)
+		waitEpoch = agent.stageTaskWaits(prev.taskWaits, !awaitsOwner)
 	}
 	s.sessions[id] = ls
 	s.adoptPendingLocked(ls)
@@ -1399,7 +1414,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 			ls.mu.Unlock()
 		}
 		// A result would wake the session on another account's sign-in, so there they stay saved for its owner.
-		if ls.refuseForeignOwner() == nil {
+		if !awaitsOwner {
 			agent.resumeSavedCommands(commands)
 		}
 	}
@@ -1407,6 +1422,9 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	// parked ones just handed over included — starts with the control surface
 	// instead of waiting for something to change it.
 	ls.maybeEmitState()
+	if awaitsOwner {
+		return ls, nil
+	}
 	// A goal the transcript left running restarts here: adoption is the only
 	// point a session with no turn behind it can owe one.
 	ls.armGoalCheck()
@@ -1417,6 +1435,36 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		agent.resumeTaskWaits(ls.ctx, prev.taskWaits, waitEpoch)
 	}
 	return ls, nil
+}
+
+func (ls *liveSession) waitsForOwner() bool {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	return ls.awaitsOwner
+}
+
+// resumeForOwner goes on with what a session left unfinished, once /auth has its owner signed in or gives it to the
+// account that is.
+func (ls *liveSession) resumeForOwner() {
+	if ls.refuseForeignOwner() != nil {
+		return
+	}
+	ls.mu.Lock()
+	awaited := ls.awaitsOwner && !ls.closed
+	if awaited {
+		ls.awaitsOwner = false
+	}
+	ls.mu.Unlock()
+	if !awaited {
+		return
+	}
+	if root := ls.agent.savedCommandsFolder(); root != "" {
+		ls.agent.resumeSavedCommands(unreportedCommands(root))
+	}
+	ls.agent.releaseGoal()
+	ls.maybeEmitState()
+	ls.armGoalCheck()
+	ls.keepHandedOffWaits()
 }
 
 func (ls *liveSession) loadModelMetadata() {
@@ -1913,7 +1961,11 @@ func (ls *liveSession) cancelScheduled(id string) {
 	ls.queued = kept
 }
 
+// enqueueScheduled reports whether it took the prompt; one it refuses stays due.
 func (ls *liveSession) enqueueScheduled(id, text string, remote bool) bool {
+	if ls.waitsForOwner() {
+		return false
+	}
 	p := turnPrompt{text: text, remote: remote, scheduleID: id, turnId: newTurnId()}
 	if slashName, slashArgs, ok := serverapi.SplitSlashInvocation(text); ok && ls.agent != nil {
 		// Scheduled text may be the model's, so it labels the turn without counting as the user's words.
@@ -2100,8 +2152,9 @@ func (ls *liveSession) clear(ctx context.Context, client string, fresh func() er
 		newLease.Release()
 		return "", "", err
 	}
-	// The goal went with the conversation, so its pending check must not keep the new one working.
+	// The goal went with the conversation, so its pending check must not keep the new one working. So did its wait.
 	ls.abandonGoalCheck()
+	ls.agent.handedOffWait.Store(nil)
 	ls.server.closeSessionLogins(ls.currentId())
 
 	s := ls.server
@@ -4031,6 +4084,9 @@ func (ls *liveSession) keepLimitWait() {
 
 // keepHandedOffWaits resumes here every wait the session handed over, and lets its next waits run their course.
 func (ls *liveSession) keepHandedOffWaits() {
+	if ls.waitsForOwner() {
+		return
+	}
 	ls.agent.limitWaitHandoff.Store(false)
 	for _, child := range ls.agent.liveSubagents() {
 		child.limitWaitHandoff.Store(false)
@@ -4194,7 +4250,9 @@ func (s *appServer) rotateCredential(ctx context.Context, except *liveSession) {
 		}
 		if _, err := ls.agent.ReauthenticateFromStore(ctx); err != nil {
 			ls.agent.announceAs("warning", "this session could not switch to the new sign-in: "+err.Error())
+			continue
 		}
+		ls.resumeForOwner()
 	}
 }
 

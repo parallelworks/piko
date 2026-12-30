@@ -892,11 +892,11 @@ func (a *Agent) keepTaskWait(ctx context.Context, wait handedOffTaskWait, epoch 
 }
 
 // Stage before publishing the adopted session, so a stop or clear can reach every wait before its turn starts.
-func (a *Agent) stageTaskWaits(waits []handedOffTaskWait) int {
+func (a *Agent) stageTaskWaits(waits []handedOffTaskWait, claimed bool) int {
 	a.subagentsMu.Lock()
 	defer a.subagentsMu.Unlock()
 	for _, wait := range waits {
-		a.stageTaskWaitLocked(wait, true)
+		a.stageTaskWaitLocked(wait, claimed)
 	}
 	return a.subagentEpoch
 }
