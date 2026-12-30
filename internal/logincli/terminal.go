@@ -15,8 +15,8 @@ import (
 
 const outputLimit = 64 << 10
 
-// startTries is how often Start tries to start a command that is refused its terminal. On Linux, a process that leads a
-// session without a terminal takes a new one as its own when it opens it before the command does.
+// startTries is how often Start tries to start a command that is refused its terminal. On Linux and macOS, a
+// process that leads a session without a terminal takes a new one as its own when it opens it before the command does.
 const startTries = 3
 
 // process is a sign-in command attached to a terminal.

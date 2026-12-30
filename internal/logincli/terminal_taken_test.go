@@ -1,3 +1,5 @@
+//go:build linux || darwin
+
 package logincli
 
 import (
@@ -5,8 +7,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
-	"path/filepath"
-	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -32,15 +33,14 @@ func (c *takenTerminal) Done() <-chan struct{} {
 func takeTerminal(t *testing.T) {
 	t.Helper()
 	var name string
-	open, err := filepath.Glob("/proc/self/fd/*")
+	open, err := os.ReadDir("/dev/fd")
 	require.NoError(t, err)
-	for _, fd := range open {
+	for _, entry := range open {
+		fd, err := strconv.Atoi(entry.Name())
+		require.NoError(t, err)
 		// The first three can be a terminal the tests were started in.
-		if slices.Contains([]string{"0", "1", "2"}, filepath.Base(fd)) {
-			continue
-		}
-		if target, err := os.Readlink(fd); err == nil && strings.HasPrefix(target, "/dev/pts/") {
-			name = target
+		if path := openPath(fd); fd > 2 && (strings.HasPrefix(path, "/dev/pts/") || strings.HasPrefix(path, "/dev/ttys")) {
+			name = path
 		}
 	}
 	require.NotEmpty(t, name, "the sign-in has no terminal yet")
