@@ -14,6 +14,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/modelimage"
 	"github.com/parallelworks/piko/internal/permissions"
 )
 
@@ -446,7 +447,7 @@ func TestReadFittedImageUsesAuthorizedOpenFileAfterPathSwap(t *testing.T) {
 		t.Skipf("symlinks unsupported: %v", err)
 	}
 
-	img, ok := readFittedImageFile(f, path)
+	img, ok := modelimage.ReadFile(f, path)
 	if !ok || len(img.Data) == 0 || !strings.HasPrefix(img.Mime, "image/") {
 		t.Fatal("image processing reopened the swapped path instead of using the authorized file")
 	}

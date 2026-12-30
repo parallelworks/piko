@@ -20,6 +20,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/modelimage"
 	"github.com/parallelworks/piko/internal/permissions"
 )
 
@@ -285,7 +286,7 @@ func TestReadVideoReturnsFrames(t *testing.T) {
 	}
 }
 
-func frameConfig(t *testing.T, frame ImageAttachment) image.Config {
+func frameConfig(t *testing.T, frame modelimage.Attachment) image.Config {
 	t.Helper()
 	config, format, err := image.DecodeConfig(bytes.NewReader(frame.Data))
 	if err != nil || format != "jpeg" || frame.Mime != "image/jpeg" {
@@ -417,7 +418,7 @@ func TestReadVideoCropsFrames(t *testing.T) {
 		"-f", "lavfi", "-i", "color=c=red:size=160x120:rate=10:duration=1", "-f", "lavfi", "-i", "color=c=green:size=160x120:rate=10:duration=1",
 		"-f", "lavfi", "-i", "color=c=blue:size=160x120:rate=10:duration=1", "-f", "lavfi", "-i", "color=c=white:size=160x120:rate=10:duration=1",
 		"-filter_complex", "[0:v][1:v]hstack[t];[2:v][3:v]hstack[b];[t][b]vstack", "-c:v", "mpeg4", "-f", "mp4", "-movflags", "frag_keyframe+empty_moov", "pipe:1")
-	isGreen := func(frame ImageAttachment) {
+	isGreen := func(frame modelimage.Attachment) {
 		t.Helper()
 		img, _, err := image.Decode(bytes.NewReader(frame.Data))
 		if err != nil {
@@ -495,7 +496,7 @@ func TestReadVideoShowsTheFrameAtItsTimeInMPEGTS(t *testing.T) {
 }
 
 // frameColour is the colour at the middle of a frame of one flat colour, named as ffmpeg names it.
-func frameColour(t *testing.T, frame ImageAttachment) string {
+func frameColour(t *testing.T, frame modelimage.Attachment) string {
 	t.Helper()
 	img, err := jpeg.Decode(bytes.NewReader(frame.Data))
 	if err != nil {

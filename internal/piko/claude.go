@@ -24,6 +24,7 @@ import (
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/internal/inference"
+	"github.com/parallelworks/piko/internal/modelimage"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/turnstop"
 	"github.com/parallelworks/piko/problems"
@@ -121,7 +122,7 @@ func (e turnEmitter) toolStartInReply(name, args, id string) {
 }
 
 // toolEndInReply shows a call ending while its reply still streams.
-func (e turnEmitter) toolEndInReply(name, args, id, result string, failed bool, images []ImageAttachment) {
+func (e turnEmitter) toolEndInReply(name, args, id, result string, failed bool, images []modelimage.Attachment) {
 	if e.onToolEndInReply == nil {
 		e.toolEnd(name, args, id, result, failed, images)
 		return
@@ -131,7 +132,7 @@ func (e turnEmitter) toolEndInReply(name, args, id, result string, failed bool, 
 		e.onToolImages(id, images)
 	}
 }
-func (e turnEmitter) toolEnd(name, args, id, result string, failed bool, images []ImageAttachment) {
+func (e turnEmitter) toolEnd(name, args, id, result string, failed bool, images []modelimage.Attachment) {
 	if e.onToolEnd != nil {
 		e.onToolEnd(name, args, id, shownToolResult(name, result), failed)
 	}
@@ -507,7 +508,7 @@ func claudeStopText(text string) string {
 	})
 }
 
-func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []pasteRecord, emit turnEmitter, images []ImageAttachment) (string, error) {
+func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []pasteRecord, emit turnEmitter, images []modelimage.Attachment) (string, error) {
 	a.promptDropped = prompt != "" || len(images) > 0
 	defer a.engine.ResetSkillAllowedTools()
 	if err := requireClaudeCode(ctx, a.currentClient()); err != nil {

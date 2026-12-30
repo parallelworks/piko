@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/claudecode"
+	"github.com/parallelworks/piko/internal/modelimage"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -147,7 +148,7 @@ func TestForkPreservesIndependentConversationState(t *testing.T) {
 			imagePath, err := ls.agent.SaveImageAttachment(1, image, "image/png")
 			require.NoError(t, err)
 			prompt, _ := pointerMessage(t, ls.agent, "parent-marker "+imagePath+" ", numberedPaste(400))
-			_, err = ls.agent.runTurn(t.Context(), promptText(prompt), messagePasteRecords(prompt), turnEmitter{}, []ImageAttachment{{Mime: "image/png", Data: image}})
+			_, err = ls.agent.runTurn(t.Context(), promptText(prompt), messagePasteRecords(prompt), turnEmitter{}, []modelimage.Attachment{{Mime: "image/png", Data: image}})
 			require.NoError(t, err)
 			childID := SubagentSessionId(ls.id, "task-1")
 			require.NoError(t, SaveSession(&Session{Id: childID, Model: "claude-code/default", ClaudeAccount: "work", ClaudeSessionID: "parent-runtime", ClaudeTranscriptPath: "/parent-runtime.jsonl", ClaudeHistoryDigest: "parent-digest", Workspace: rig.ws}))

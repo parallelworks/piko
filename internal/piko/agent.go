@@ -36,6 +36,7 @@ import (
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/inference"
 	"github.com/parallelworks/piko/internal/mcpclient"
+	"github.com/parallelworks/piko/internal/modelimage"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/regularfile"
 	"github.com/parallelworks/piko/internal/sleep"
@@ -2449,7 +2450,7 @@ func interruptedAssistantContent(result inference.Result) string {
 }
 
 type turnEmitter struct {
-	onToolImages func(callID string, images []ImageAttachment)
+	onToolImages func(callID string, images []modelimage.Attachment)
 	onChunk      func(string)
 	onReasoning  func(string)
 	onToolStart  func(name, args, callID string)
@@ -2604,7 +2605,7 @@ const switchedModelReminder = "PW switched models while the turn waited. Continu
 
 // pastes locates the saved pastes expanded into userPrompt, so the transcript
 // can show the message as typed.
-func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRecord, emit turnEmitter, images []ImageAttachment) (string, error) {
+func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRecord, emit turnEmitter, images []modelimage.Attachment) (string, error) {
 	defer a.workClock().beginTurn(a.taskId)(ctx)
 	ctx, _ = a.withTurnWork(withWorkCall(ctx, nil))
 	if a.parentRoot != nil {
@@ -2650,7 +2651,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRe
 	}
 }
 
-func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes []pasteRecord, emit turnEmitter, images []ImageAttachment) (string, error) {
+func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes []pasteRecord, emit turnEmitter, images []modelimage.Attachment) (string, error) {
 	ctx, work := a.withTurnWork(ctx)
 	defer a.engine.ResetSkillAllowedTools()
 	hasPrompt, promptKept := userPrompt != "" || len(images) > 0, false
@@ -3244,7 +3245,7 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 // parallel batch joins.
 type toolCallOutcome struct {
 	text            string
-	images          []ImageAttachment
+	images          []modelimage.Attachment
 	skillActivation *skilldef.Activation
 	isError         bool
 	endTurn         bool
@@ -3701,7 +3702,7 @@ func (a *Agent) compactConversation(ctx context.Context, trigger, focus string) 
 	return summary, true, nil
 }
 
-func (a *Agent) RunTurn(ctx context.Context, userPrompt string, images ...ImageAttachment) (string, error) {
+func (a *Agent) RunTurn(ctx context.Context, userPrompt string, images ...modelimage.Attachment) (string, error) {
 	return a.runTurn(ctx, userPrompt, nil, turnEmitter{
 		onChunk:     a.onContent,
 		onReasoning: a.onReasoning,
@@ -5484,7 +5485,7 @@ type userNote struct {
 	remote              bool
 	id, text, messageId string
 	pastes              []pasteRecord
-	images              []ImageAttachment
+	images              []modelimage.Attachment
 }
 
 func (n userNote) message() parallelworks.ChatMessage {
@@ -5666,17 +5667,17 @@ func (a *Agent) takeCommandRecords() []handover {
 	return handovers
 }
 
-func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images ...ImageAttachment) <-chan any {
+func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images ...modelimage.Attachment) <-chan any {
 	return a.runTurnStreaming(ctx, userPrompt, nil, images)
 }
 
 // runTurnStreaming is RunTurnStreaming for a prompt with saved pastes
 // expanded into it.
-func (a *Agent) runTurnStreaming(ctx context.Context, userPrompt string, pastes []pasteRecord, images []ImageAttachment) <-chan any {
+func (a *Agent) runTurnStreaming(ctx context.Context, userPrompt string, pastes []pasteRecord, images []modelimage.Attachment) <-chan any {
 	return a.runTurnStreamingForOrigin(ctx, userPrompt, pastes, images, nil)
 }
 
-func (a *Agent) runTurnStreamingForOrigin(ctx context.Context, userPrompt string, pastes []pasteRecord, images []ImageAttachment, remote *bool) <-chan any {
+func (a *Agent) runTurnStreamingForOrigin(ctx context.Context, userPrompt string, pastes []pasteRecord, images []modelimage.Attachment, remote *bool) <-chan any {
 	ch := make(chan any, 64)
 
 	prevDone, release := a.beginTurn()
@@ -5827,7 +5828,7 @@ func (a *Agent) runTurnStreamingForOrigin(ctx context.Context, userPrompt string
 			onToolStartInReply: func(name, args, callID string) {
 				send(AgentStreamEvent{Type: "tool_start", Name: name, Args: args, CallID: callID, StartLine: serverapi.DiffStartLine(a.cwd(), name, args), InReply: true, Replies: a.replies.Load()})
 			},
-			onToolImages: func(callID string, images []ImageAttachment) {
+			onToolImages: func(callID string, images []modelimage.Attachment) {
 				if previews := imagePreviews(images); len(previews) > 0 {
 					send(AgentStreamEvent{Type: serverapi.EventImages, Images: previews, CallID: callID})
 				}
@@ -7310,8 +7311,6 @@ func setMessageProperty(m *parallelworks.ChatMessage, key string, value any) {
 	m.AdditionalProperties = properties
 }
 
-const maxRefImageReadBytes = serverapi.MaxOriginalImageBytes // refuse to slurp an absurd file for an @image ref
-
 var quotedPathRe = regexp.MustCompile(`'[^']+'|"[^"]+"`)
 
 // fileRefContentsMarker prefixes each @file body that resolveFileRefs inlines
@@ -7327,7 +7326,7 @@ const fileRefContentsMarker = "\n\n--- Contents of @"
 // workspace-bounded, wherever a symbolic link leads, but for a folder open to the
 // file tools. Neither attaches a file a deny rule covers. It doesn't wait for a
 // file another program holds a lease on.
-func (a *Agent) resolveFileRefs(prompt string) (string, []ImageAttachment) {
+func (a *Agent) resolveFileRefs(prompt string) (string, []modelimage.Attachment) {
 	return a.attachFileRefs(regularfile.NoWait, prompt, fileRefs(prompt), func(string) {})
 }
 
@@ -7351,13 +7350,13 @@ func keptFileRefs(typed, text string) []string {
 }
 
 // attachFileRefs adds the files refs name to prompt; notice tells the person which it leaves out.
-func (a *Agent) attachFileRefs(ctx context.Context, prompt string, refs []string, notice func(string)) (string, []ImageAttachment) {
+func (a *Agent) attachFileRefs(ctx context.Context, prompt string, refs []string, notice func(string)) (string, []modelimage.Attachment) {
 	// The files share one wait for programs that hold a lease on them, as each could take as long.
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	var b strings.Builder
 	b.WriteString(prompt)
-	var images []ImageAttachment
+	var images []modelimage.Attachment
 	seen := map[string]bool{}
 	cwd := a.cwd()
 	denials := newPathDenials(a.engine, cwd)
@@ -7429,7 +7428,7 @@ func droppedImagePaths(prompt string) []string {
 
 // refs are read with prompt's pastes collapsed, so a pasted "@name" never pulls
 // a file into the turn.
-func (a *Agent) resolveTurnFileRefs(ctx context.Context, prompt string, refs []string, activation skilldef.Activation, isSkillInvocation bool, notice func(string)) (string, []ImageAttachment) {
+func (a *Agent) resolveTurnFileRefs(ctx context.Context, prompt string, refs []string, activation skilldef.Activation, isSkillInvocation bool, notice func(string)) (string, []modelimage.Attachment) {
 	if isSkillInvocation {
 		refs = fileRefs(activation.Invocation)
 	}
@@ -7451,50 +7450,25 @@ func openRegularFile(ctx context.Context, cwd, resolved string) (*os.File, error
 
 // loadImageRef reads the image ref names, full as written and resolved as its
 // links lead, and fits it to the model's budget.
-func loadImageRef(ctx context.Context, cwd, ref, full, resolved string) (ImageAttachment, bool) {
+func loadImageRef(ctx context.Context, cwd, ref, full, resolved string) (modelimage.Attachment, bool) {
 	f, err := openRegularFile(ctx, cwd, resolved)
 	if err != nil {
-		return ImageAttachment{}, false
+		return modelimage.Attachment{}, false
 	}
 	defer f.Close()
-	img, ok := readFittedImageFile(f, full)
+	img, ok := modelimage.ReadFile(f, full)
 	if !ok {
-		return ImageAttachment{}, false
+		return modelimage.Attachment{}, false
 	}
 	img.Placeholder = "@" + ref
 	return img, true
-}
-
-// readFittedImageFile reads f, the image at path, and fits it to the model's
-// budget, returning ok=false if it is not a readable image. The mime is taken
-// from the fitted bytes since fitting can re-encode them.
-func readFittedImageFile(f *os.File, path string) (ImageAttachment, bool) {
-	fi, err := f.Stat()
-	if err != nil || fi.IsDir() || fi.Size() > maxRefImageReadBytes {
-		return ImageAttachment{}, false
-	}
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return ImageAttachment{}, false
-	}
-	data, err := io.ReadAll(io.LimitReader(f, maxRefImageReadBytes+1))
-	if len(data) > maxRefImageReadBytes {
-		return ImageAttachment{}, false
-	}
-	if err != nil || !strings.HasPrefix(http.DetectContentType(data), "image/") {
-		return ImageAttachment{}, false
-	}
-	fitted, err := fitModelImage(data)
-	if err != nil {
-		return ImageAttachment{}, false
-	}
-	return ImageAttachment{Path: path, Mime: http.DetectContentType(fitted), Data: fitted}, true
 }
 
 // multimodalContent builds a ChatMessage Content value: a plain string when
 // there is nothing to separate, else an OpenAI-style parts array holding the
 // text, each injected block, and image_url data URLs. Injected context gets its
 // own part so a rebuilt transcript can tell it from the words the user typed.
-func multimodalContent(text string, images []ImageAttachment, injected ...string) any {
+func multimodalContent(text string, images []modelimage.Attachment, injected ...string) any {
 	if len(images) == 0 && len(injected) == 0 {
 		return text
 	}

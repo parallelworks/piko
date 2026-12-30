@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/modelimage"
 	"github.com/parallelworks/piko/internal/permissions"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/stretchr/testify/require"
@@ -36,10 +37,10 @@ func noisyPNG(t *testing.T, seed uint64, side int) []byte {
 	return data.Bytes()
 }
 
-func pngAttachments(shots ...[]byte) []ImageAttachment {
-	images := make([]ImageAttachment, len(shots))
+func pngAttachments(shots ...[]byte) []modelimage.Attachment {
+	images := make([]modelimage.Attachment, len(shots))
 	for i, shot := range shots {
-		images[i] = ImageAttachment{Placeholder: fmt.Sprintf("[Image #%d]", i+1), Mime: "image/png", Data: shot}
+		images[i] = modelimage.Attachment{Placeholder: fmt.Sprintf("[Image #%d]", i+1), Mime: "image/png", Data: shot}
 	}
 	return images
 }
@@ -82,11 +83,11 @@ func TestImagesTheModelHasNotSeenShrinkToFit(t *testing.T) {
 
 // A path the model can read the image from is worth more than an image shrunk past reading, or one that can't be shrunk.
 func TestImagesThatCannotBeShrunkUsefullyAreNoted(t *testing.T) {
-	shots := []ImageAttachment{{Mime: "image/png", Data: noisyPNG(t, 1, 300)}, {Mime: "image/png", Data: noisyPNG(t, 2, 300)}}
-	undecodable := []ImageAttachment{{Mime: "image/png", Data: make([]byte, 300<<10)}}
+	shots := []modelimage.Attachment{{Mime: "image/png", Data: noisyPNG(t, 1, 300)}, {Mime: "image/png", Data: noisyPNG(t, 2, 300)}}
+	undecodable := []modelimage.Attachment{{Mime: "image/png", Data: make([]byte, 300<<10)}}
 	tests := []struct {
 		name   string
-		images []ImageAttachment
+		images []modelimage.Attachment
 		limit  func(request int64) int64
 	}{
 		{"too small to read", shots, func(int64) int64 { return 2 * minShrunkImageBytes }},
@@ -235,7 +236,7 @@ func TestASubagentsRejectionFitsTheSessionsOtherAgents(t *testing.T) {
 		t.Cleanup(func() { c.Close(t.Context()) })
 		return c
 	}
-	shots := func(seed uint64) []ImageAttachment {
+	shots := func(seed uint64) []modelimage.Attachment {
 		return pngAttachments(noisyPNG(t, seed, 300), noisyPNG(t, seed+1, 300), noisyPNG(t, seed+2, 300))
 	}
 

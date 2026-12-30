@@ -14,6 +14,7 @@ import (
 
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/chatcontent"
+	"github.com/parallelworks/piko/internal/modelimage"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/testwait"
@@ -38,7 +39,7 @@ func rejectedDisplayTurn(t *testing.T, a *Agent) (string, string) {
 	image, err := base64.StdEncoding.DecodeString(claudeTestPNG)
 	require.NoError(t, err)
 	var closing []AgentStreamEvent
-	for event := range a.runTurnStreaming(t.Context(), expanded, records, []ImageAttachment{{Placeholder: "[Image #1]", Mime: "image/png", Data: image}}) {
+	for event := range a.runTurnStreaming(t.Context(), expanded, records, []modelimage.Attachment{{Placeholder: "[Image #1]", Mime: "image/png", Data: image}}) {
 		if event, ok := event.(AgentStreamEvent); ok && (event.Type == "error" || event.Type == "done") {
 			closing = append(closing, event)
 		}
@@ -280,8 +281,8 @@ func TestDisplayHistoryServesAStagedPromptOnce(t *testing.T) {
 // An image sent without words is the turn's message, which watchers see named as the history names it.
 func TestAnImageSentAloneIsTheTurnsMessage(t *testing.T) {
 	_, ls := workflowRig(t, "native", func(workflowRequest) workflowReply { return workflowReply{Text: "a cat"} })
-	image := ImageAttachment{Placeholder: "[Image #1]", Mime: "image/png", Data: []byte("fakepng")}
-	if _, err := ls.submit(turnPrompt{images: []ImageAttachment{image}}); err != nil {
+	image := modelimage.Attachment{Placeholder: "[Image #1]", Mime: "image/png", Data: []byte("fakepng")}
+	if _, err := ls.submit(turnPrompt{images: []modelimage.Attachment{image}}); err != nil {
 		t.Fatal(err)
 	}
 	awaitTurnsSettled(t, ls)

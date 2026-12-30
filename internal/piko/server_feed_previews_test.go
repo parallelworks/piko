@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/parallelworks/piko/internal/modelimage"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/stretchr/testify/require"
 )
@@ -20,7 +21,7 @@ func TestARemoteFeedLeavesAToolsImagePreviewsToTheirRefs(t *testing.T) {
 	remote := newTestRemoteBridge(t, local)
 	const id = "20240101-000000-3c3c"
 	seedRemoteSession(t, id, "look at the page")
-	previews := imagePreviews([]ImageAttachment{{Mime: "image/png", Data: screenshot(t, 77)}})
+	previews := imagePreviews([]modelimage.Attachment{{Mime: "image/png", Data: screenshot(t, 77)}})
 	require.Len(t, previews, 1)
 	require.NotEmpty(t, previews[0].Ref)
 	require.NotEmpty(t, previews[0].Data)

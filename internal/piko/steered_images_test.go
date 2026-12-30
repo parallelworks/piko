@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/modelimage"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/internal/tui"
 	"github.com/parallelworks/piko/serverapi"
@@ -54,8 +55,8 @@ func TestSteeringLeavesImagesAModelRefusesForATurn(t *testing.T) {
 	agent.turnMu.Unlock()
 	t.Cleanup(func() { close(agent.turnDone) })
 
-	image := ImageAttachment{Placeholder: "[Image #1]", Mime: "image/png", Data: []byte("fakepng")}
-	_, delivered := agent.steer(userNote{text: "look at [Image #1]", images: []ImageAttachment{image}})
+	image := modelimage.Attachment{Placeholder: "[Image #1]", Mime: "image/png", Data: []byte("fakepng")}
+	_, delivered := agent.steer(userNote{text: "look at [Image #1]", images: []modelimage.Attachment{image}})
 	require.False(t, delivered)
 	require.False(t, agent.hasPendingNotes())
 	_, delivered = agent.steer(userNote{text: "look again"})

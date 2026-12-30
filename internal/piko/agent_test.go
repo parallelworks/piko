@@ -27,6 +27,7 @@ import (
 	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/inference"
+	"github.com/parallelworks/piko/internal/modelimage"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/testhome"
@@ -502,14 +503,14 @@ func TestRunTurnKeepsAPromptStoppedDuringADowngradeRetry(t *testing.T) {
 // A prompt stopped before the model read it goes back to whoever sent it, so the turn leaves nothing,
 // no interruption marker either. That also keeps an image a model may still refuse out of every later turn.
 func TestRunTurnLeavesNothingForAPromptStoppedUnread(t *testing.T) {
-	image := ImageAttachment{Placeholder: "[Image #1]", Mime: "image/png", Data: []byte("fakepng")}
+	image := modelimage.Attachment{Placeholder: "[Image #1]", Mime: "image/png", Data: []byte("fakepng")}
 	for name, tc := range map[string]struct {
-		images []ImageAttachment
+		images []modelimage.Attachment
 		reply  []string
 		cause  error
 	}{
 		"before any reply":            {},
-		"an image before any reply":   {images: []ImageAttachment{image}},
+		"an image before any reply":   {images: []modelimage.Attachment{image}},
 		"handed back after the reply": {reply: []string{"Once upon"}, cause: errPromptRetracted},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -966,7 +967,7 @@ func TestMultimodalContent(t *testing.T) {
 	if got := multimodalContent("hi", nil); got != "hi" {
 		t.Errorf("no images should return the plain string, got %#v", got)
 	}
-	imgs := []ImageAttachment{{Mime: "image/png", Data: []byte("x")}}
+	imgs := []modelimage.Attachment{{Mime: "image/png", Data: []byte("x")}}
 	parts, ok := multimodalContent("look", imgs).([]chatcontent.Part)
 	if !ok {
 		t.Fatalf("with images should return []chatcontent.Part, got %T", multimodalContent("look", imgs))
@@ -1803,7 +1804,7 @@ func TestRunTurnRejectsImageOnNonVisionModel(t *testing.T) {
 	agent.modelMetadataLoaded = true
 	agent.reasoningEfforts = noEffortLevels("glm-4.6")
 
-	content, err := agent.RunTurn(t.Context(), "whats this picture of [Image #1]", ImageAttachment{
+	content, err := agent.RunTurn(t.Context(), "whats this picture of [Image #1]", modelimage.Attachment{
 		Placeholder: "[Image #1]",
 		Mime:        "image/png",
 		Data:        []byte("fakepng"),
@@ -1835,7 +1836,7 @@ func TestRunTurnRejectsImageOnNonVisionModel(t *testing.T) {
 
 	// Switching to a vision model and sending an image works.
 	agent.SetModel("gpt-5-mini")
-	if _, err := agent.RunTurn(t.Context(), "now this [Image #2]", ImageAttachment{
+	if _, err := agent.RunTurn(t.Context(), "now this [Image #2]", modelimage.Attachment{
 		Placeholder: "[Image #2]",
 		Mime:        "image/png",
 		Data:        []byte("fakepng2"),
@@ -1873,7 +1874,7 @@ func TestRunTurnRejectsImageOnMidStreamError(t *testing.T) {
 	})
 	agent.modelMetadataLoaded = true
 
-	content, err := agent.RunTurn(t.Context(), "whats this picture of [Image #1]", ImageAttachment{
+	content, err := agent.RunTurn(t.Context(), "whats this picture of [Image #1]", modelimage.Attachment{
 		Placeholder: "[Image #1]",
 		Mime:        "image/png",
 		Data:        []byte("fakepng"),
@@ -1924,7 +1925,7 @@ func TestRunTurnRejectsImageOnForwardedBadRequest(t *testing.T) {
 	})
 	agent.modelMetadataLoaded = true
 
-	content, err := agent.RunTurn(t.Context(), "whats this picture of [Image #1]", ImageAttachment{
+	content, err := agent.RunTurn(t.Context(), "whats this picture of [Image #1]", modelimage.Attachment{
 		Placeholder: "[Image #1]",
 		Mime:        "image/png",
 		Data:        []byte("fakepng"),
@@ -1973,7 +1974,7 @@ func TestRunTurnUnrelatedErrorWithImageDoesNotDisableTools(t *testing.T) {
 	})
 	agent.modelMetadataLoaded = true
 
-	if _, err := agent.RunTurn(t.Context(), "whats this picture of [Image #1]", ImageAttachment{
+	if _, err := agent.RunTurn(t.Context(), "whats this picture of [Image #1]", modelimage.Attachment{
 		Placeholder: "[Image #1]",
 		Mime:        "image/png",
 		Data:        []byte("fakepng"),
@@ -2120,7 +2121,7 @@ func TestRunTurnCompactsAndRetriesContextLengthErrorWithImage(t *testing.T) {
 		{Role: "assistant", Content: "recent answer"},
 	}, nil)
 
-	content, err := agent.RunTurn(t.Context(), "continue [Image #1]", ImageAttachment{
+	content, err := agent.RunTurn(t.Context(), "continue [Image #1]", modelimage.Attachment{
 		Placeholder: "[Image #1]",
 		Mime:        "image/png",
 		Data:        []byte("fakepng"),
@@ -2440,7 +2441,7 @@ func TestRunTurnCompactsBeforeToolFollowUpWouldExceedThreshold(t *testing.T) {
 		{Role: "assistant", Content: "recent answer"},
 	}, nil)
 
-	content, err := agent.RunTurn(t.Context(), "continue [Image #1]", ImageAttachment{Placeholder: "[Image #1]", Mime: "image/png", Data: []byte("fakepng")})
+	content, err := agent.RunTurn(t.Context(), "continue [Image #1]", modelimage.Attachment{Placeholder: "[Image #1]", Mime: "image/png", Data: []byte("fakepng")})
 	require.NoError(t, err)
 	assert.Equal(t, "continued safely", content)
 	require.Len(t, requests, 3)
@@ -2764,7 +2765,7 @@ func TestRunTurnEffortRejectedWithImageRecovers(t *testing.T) {
 	})
 	agent.modelMetadataLoaded = true
 
-	content, err := agent.RunTurn(t.Context(), "whats this [Image #1]", ImageAttachment{
+	content, err := agent.RunTurn(t.Context(), "whats this [Image #1]", modelimage.Attachment{
 		Placeholder: "[Image #1]",
 		Mime:        "image/png",
 		Data:        []byte("fakepng"),
@@ -2808,7 +2809,7 @@ func TestRunTurnImageRejectedWithEffortStillReports(t *testing.T) {
 	})
 	agent.modelMetadataLoaded = true
 
-	content, err := agent.RunTurn(t.Context(), "whats this [Image #1]", ImageAttachment{
+	content, err := agent.RunTurn(t.Context(), "whats this [Image #1]", modelimage.Attachment{
 		Placeholder: "[Image #1]",
 		Mime:        "image/png",
 		Data:        []byte("fakepng"),
@@ -2854,7 +2855,7 @@ func TestRunTurnBareErrorAfterAcceptedImageReportsRealCause(t *testing.T) {
 	})
 	agent.modelMetadataLoaded = true
 
-	if _, err := agent.RunTurn(t.Context(), "whats this [Image #1]", ImageAttachment{
+	if _, err := agent.RunTurn(t.Context(), "whats this [Image #1]", modelimage.Attachment{
 		Placeholder: "[Image #1]",
 		Mime:        "image/png",
 		Data:        []byte("fakepng"),
@@ -4699,7 +4700,7 @@ func TestRunTurnSkipsImageOnKnownNonVisionModel(t *testing.T) {
 	})
 	agent.SetModelCatalog([]parallelworks.ModelEntry{{ID: "glm-5", SupportsVision: new(false)}})
 
-	content, err := agent.RunTurn(t.Context(), "whats this picture of [Image #1]", ImageAttachment{
+	content, err := agent.RunTurn(t.Context(), "whats this picture of [Image #1]", modelimage.Attachment{
 		Placeholder: "[Image #1]",
 		Mime:        "image/png",
 		Data:        []byte("fakepng"),
@@ -4755,7 +4756,7 @@ func TestRunTurnBadRequestOnVisionModelIsNotAnImageRejection(t *testing.T) {
 	})
 	agent.SetModelCatalog([]parallelworks.ModelEntry{{ID: "gpt-5-mini", SupportsVision: new(true), ReasoningEfforts: []string{"none"}}})
 
-	_, err := agent.RunTurn(t.Context(), "whats this [Image #1]", ImageAttachment{
+	_, err := agent.RunTurn(t.Context(), "whats this [Image #1]", modelimage.Attachment{
 		Placeholder: "[Image #1]",
 		Mime:        "image/png",
 		Data:        []byte("fakepng"),

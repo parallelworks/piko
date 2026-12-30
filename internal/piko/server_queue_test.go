@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/modelimage"
 	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/internal/testwait"
@@ -134,9 +135,9 @@ func TestAQueuedImageSentAloneIsListed(t *testing.T) {
 	s, _ := newTestServer(t)
 	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}, false, false)
 	require.NoError(t, err)
-	image := ImageAttachment{Placeholder: "[Image #1]", Mime: "image/png", Data: encodedPNG(t, 4, 4)}
+	image := modelimage.Attachment{Placeholder: "[Image #1]", Mime: "image/png", Data: encodedPNG(t, 4, 4)}
 
-	queued := ls.queuedMessages([]turnPrompt{{turnId: "tn-image", images: []ImageAttachment{image}}, {turnId: "tn-wake", wake: true}})
+	queued := ls.queuedMessages([]turnPrompt{{turnId: "tn-image", images: []modelimage.Attachment{image}}, {turnId: "tn-wake", wake: true}})
 	require.Len(t, queued, 1, "a turn no message started waits unlisted")
 	require.Equal(t, "tn-image", queued[0].TurnId)
 }
@@ -373,7 +374,7 @@ func TestAWindowOpenedWhileAMessageIsRefused(t *testing.T) {
 	saved, err := q.ls.agent.SaveTextAttachment("one\ntwo\n")
 	require.NoError(t, err)
 	text := "/prep " + saved.Placeholder
-	prep := turnPrompt{text: text, remote: true, turnId: newTurnId(), images: []ImageAttachment{{Placeholder: "[Image #1]", Mime: "image/png", Data: encodedPNG(t, 4, 4)}}}
+	prep := turnPrompt{text: text, remote: true, turnId: newTurnId(), images: []modelimage.Attachment{{Placeholder: "[Image #1]", Mime: "image/png", Data: encodedPNG(t, 4, 4)}}}
 	prep.pastes, err = q.ls.agent.sessionPastes([]serverapi.PasteRef{{Placeholder: saved.Placeholder, Id: saved.Id}}, text, true)
 	require.NoError(t, err)
 	refusal := problems.HostOnly.New("refused").WithCause(errHostOnly)

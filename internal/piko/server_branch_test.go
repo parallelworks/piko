@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/chatcontent"
+	"github.com/parallelworks/piko/internal/modelimage"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -200,7 +201,7 @@ func TestBranchDraftImages(t *testing.T) {
 	defer s.shutdownAll("test")
 	id := NewSessionId()
 	data := encodedPNG(t, 4, 4)
-	seedImageSession(t, id, true, multimodalContent("compare [Image #3] with @other.png", []ImageAttachment{
+	seedImageSession(t, id, true, multimodalContent("compare [Image #3] with @other.png", []modelimage.Attachment{
 		{Data: data, Mime: "image/png"}, {Data: encodedPNG(t, 8, 8), Mime: "image/png"},
 	}))
 	copy, err := s.branchSession(id, serverapi.BranchRequest{HistoryIndex: 0, Kind: "user", ExpectedTotal: 1, HistoryRevision: branchRevision(t, s, id)}, true)

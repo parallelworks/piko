@@ -20,6 +20,7 @@ import (
 	"github.com/parallelworks/piko/internal/antigravity"
 	"github.com/parallelworks/piko/internal/bridgetool"
 	"github.com/parallelworks/piko/internal/hooks"
+	"github.com/parallelworks/piko/internal/modelimage"
 	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/internal/turnstop"
 	"github.com/parallelworks/piko/serverapi"
@@ -46,7 +47,7 @@ const antigravityToolWithdrawWait = 10 * time.Second
 // antigravitySettleTimeout bounds checkpointing a turn, so a stuck agy can't hold the session.
 const antigravitySettleTimeout = 30 * time.Second
 
-func (a *Agent) runAntigravityTurn(ctx context.Context, prompt string, pastes []pasteRecord, emit turnEmitter, images []ImageAttachment) (string, error) {
+func (a *Agent) runAntigravityTurn(ctx context.Context, prompt string, pastes []pasteRecord, emit turnEmitter, images []modelimage.Attachment) (string, error) {
 	a.promptDropped = prompt != "" || len(images) > 0
 	defer a.engine.ResetSkillAllowedTools()
 	// An agent below the session, a subagent kept for follow-ups or a permission reviewer, stops its agy between turns rather than idling with the session; its next turn resumes the conversation.
@@ -865,7 +866,7 @@ func (t *antigravityTurn) execute(name string, input json.RawMessage) bridgetool
 	if stopsAntigravityTurn(name, outcome) {
 		t.stop()
 	} else if len(batch) > 0 {
-		var unshown []ImageAttachment
+		var unshown []modelimage.Attachment
 		reminders, unshown = t.finishBatch(call.reply, batch)
 		images = append(images, unshown...)
 	}
@@ -915,7 +916,7 @@ func (t *antigravityTurn) finishedBatchLocked(reply *antigravityReply) []antigra
 }
 
 // finishBatch ends a reply's calls as finishToolBatch ends a batch, while agy still waits for the last result: a hook that ended the turn ends it, else PostToolBatch hooks run, the TodoWrite nudge follows when one is due, and the images the calls returned and what arrived meanwhile steer agy. It returns the context they added and the images the steer didn't reach agy with, which the last result carries.
-func (t *antigravityTurn) finishBatch(reply *antigravityReply, batch []antigravityFinished) ([]string, []ImageAttachment) {
+func (t *antigravityTurn) finishBatch(reply *antigravityReply, batch []antigravityFinished) ([]string, []modelimage.Attachment) {
 	for _, notice := range t.a.drainHookNotices() {
 		t.emit.notice("\n*" + notice + "*\n")
 	}
@@ -950,9 +951,9 @@ func (t *antigravityTurn) finishBatch(reply *antigravityReply, batch []antigravi
 }
 
 // batchImages are the images of a batch's results as agy reads them in a prompt, each call's after a note naming it, and the images alone. In a tool result agy shows the model only images of a few KB and turns a larger one into the path of a file.
-func (t *antigravityTurn) batchImages(batch []antigravityFinished) ([]acp.ContentBlock, []ImageAttachment) {
+func (t *antigravityTurn) batchImages(batch []antigravityFinished) ([]acp.ContentBlock, []modelimage.Attachment) {
 	var blocks []acp.ContentBlock
-	var images []ImageAttachment
+	var images []modelimage.Attachment
 	for _, call := range batch {
 		if len(call.outcome.images) == 0 || !t.process.Images {
 			continue
@@ -1012,7 +1013,7 @@ func (t *antigravityTurn) readQueued(steer *antigravityQueuedSteer) {
 }
 
 // steer hands agy the images the batch's calls returned and what arrived while the reply's calls ran, as the native loop hands it over after a batch, before agy has their last result: agy reads it as the user's message before its next step. Nothing is handed over in a turn that ended or that send now cuts, which hands it over with the next prompt. It returns what it handed over, which the conversation records after the reply's results, the images it couldn't show, and whether agy only queued images it reads later; what a steer didn't reach agy with waits for the next message to steer, or for the turn to settle.
-func (t *antigravityTurn) steer(batch []antigravityFinished) (handed []handover, unshown []ImageAttachment, later bool) {
+func (t *antigravityTurn) steer(batch []antigravityFinished) (handed []handover, unshown []modelimage.Attachment, later bool) {
 	if t.ctx.Err() != nil || t.toolCtx.Err() != nil || t.a.sendingNow() {
 		return nil, nil, false
 	}

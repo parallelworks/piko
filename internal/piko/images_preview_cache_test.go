@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/parallelworks/piko/internal/chatcontent"
+	"github.com/parallelworks/piko/internal/modelimage"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/stretchr/testify/require"
@@ -105,7 +106,7 @@ func sessionWithScreenshots(tb testing.TB, s *appServer, count int) string {
 }
 
 func TestAnImagesPreviewIsFittedOnce(t *testing.T) {
-	shot := []ImageAttachment{{Mime: "image/png", Data: screenshot(t, 101)}}
+	shot := []modelimage.Attachment{{Mime: "image/png", Data: screenshot(t, 101)}}
 	first := imagePreviews(shot)
 	require.Len(t, first, 1)
 	require.Less(t, len(first[0].Data), len(shot[0].Data), "a screenshot's preview is smaller than it")
@@ -115,7 +116,7 @@ func TestAnImagesPreviewIsFittedOnce(t *testing.T) {
 	require.Same(t, &first[0].Data[0], &again[0].Data[0], "the preview shown again is the one fitted the first time")
 
 	// The same image at another place in a message keeps its preview and names its own place.
-	second := imagePreviews([]ImageAttachment{{}, shot[0]})
+	second := imagePreviews([]modelimage.Attachment{{}, shot[0]})
 	require.Len(t, second, 1)
 	require.Same(t, &first[0].Data[0], &second[0].Data[0])
 	require.Equal(t, serverapi.OriginalRef(shot[0].Data, 1), second[0].Ref)
@@ -123,7 +124,7 @@ func TestAnImagesPreviewIsFittedOnce(t *testing.T) {
 
 // A reader that loads a preview by its ref holds the preview's place until it arrives.
 func TestAPreviewSaysHowLargeItIs(t *testing.T) {
-	previews := imagePreviews([]ImageAttachment{{Mime: "image/png", Data: screenshot(t, 301)}})
+	previews := imagePreviews([]modelimage.Attachment{{Mime: "image/png", Data: screenshot(t, 301)}})
 	require.Len(t, previews, 1)
 	// 2880 by 1800, fitted within 640 on a side.
 	require.Equal(t, 640, previews[0].Width)

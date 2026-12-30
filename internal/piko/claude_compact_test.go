@@ -16,6 +16,7 @@ import (
 	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/inference"
+	"github.com/parallelworks/piko/internal/modelimage"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
@@ -279,7 +280,7 @@ func TestClaudeContextOverflowRetriesUnreadSkillOnce(t *testing.T) {
 			t.Setenv("PW_CLAUDE_EXCHANGE_LOG", exchanges)
 			image, err := base64.StdEncoding.DecodeString(claudeTestPNG)
 			require.NoError(t, err)
-			_, err = a.RunTurn(t.Context(), prompt, ImageAttachment{Mime: "image/png", Data: image})
+			_, err = a.RunTurn(t.Context(), prompt, modelimage.Attachment{Mime: "image/png", Data: image})
 			if retryFails {
 				require.ErrorContains(t, err, "prompt is too long")
 			} else {

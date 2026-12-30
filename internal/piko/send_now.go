@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/hooks"
+	"github.com/parallelworks/piko/internal/modelimage"
 	"github.com/parallelworks/piko/serverapi"
 )
 
@@ -178,16 +179,16 @@ func executeTool(ctx context.Context, t ToolImpl, args json.RawMessage) (ToolRes
 
 // addToolImage fits a tool's image to the per-image budget sent to the model, noting in the text one it cannot send.
 func addToolImage(result *ToolResult, data []byte) {
-	if len(data) > maxRefImageReadBytes {
+	if len(data) > modelimage.MaxReadBytes {
 		result.Text += "\nTool image exceeds the 25MiB image limit."
 		return
 	}
-	fitted, err := fitModelImage(data)
+	fitted, err := modelimage.Fit(data)
 	if err != nil {
 		result.Text += "\nCould not read tool image: " + err.Error()
 		return
 	}
-	result.Images = append(result.Images, ImageAttachment{Data: fitted, Mime: http.DetectContentType(fitted)})
+	result.Images = append(result.Images, modelimage.Attachment{Data: fitted, Mime: http.DetectContentType(fitted)})
 }
 
 // detachFunc is the main session's: a child's calls have no later turn of their own to read a result in.
