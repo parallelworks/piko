@@ -97,6 +97,10 @@ Resuming a session restores a goal that was still standing, and picks the loop b
 condition carries over; the timer, turn count, and token baseline start fresh. A goal that was
 already achieved or cleared is history and is not restored.
 
+If the computer is signed in to a different account than the session's, the goal shows as paused
+and spends nothing. It picks back up once you sign in with `/auth`, or when the session is next
+opened if it was unloaded meanwhile.
+
 ## How the check works
 
 After each turn, the session sends the condition and a budgeted excerpt of the conversation to

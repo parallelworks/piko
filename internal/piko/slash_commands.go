@@ -1680,6 +1680,8 @@ func clearConversation(ctx context.Context, agent *Agent, newId string, beforeSw
 	// Slash handlers run on the TUI thread, so the session-cycle hooks go async.
 	if agent.hooks != nil && !agent.startHooksHeld.Load() {
 		agent.hooks.DispatchAsync(hooks.SessionEnd, hooks.SessionEndInput("clear"))
+	} else if agent.heldStartSource != "" {
+		agent.heldStartSource = "clear"
 	}
 
 	// Preserve only the system message.

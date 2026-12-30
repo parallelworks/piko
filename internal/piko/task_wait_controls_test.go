@@ -51,7 +51,7 @@ func TestTaskStopDuringAdoptionHoldsOffHandoff(t *testing.T) {
 	s := newRoutesTestServer(t)
 	ls := hostedSession(t, s)
 	handler := s.handler()
-	epoch := ls.agent.stageTaskWaits([]handedOffTaskWait{{Task: "task-1"}})
+	epoch := ls.agent.stageTaskWaits([]handedOffTaskWait{{Task: "task-1"}}, true)
 	var attempted, claimed bool
 	ls.agent.registerBackgroundRun("task-1", func() {
 		attempted, claimed = true, ls.claimHandoff()

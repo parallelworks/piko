@@ -662,6 +662,9 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		var resp serverapi.ShellResponse
 		var recorded, moved bool
 		if input.RemoteUser == "" {
+			if err := ls.refuseForeignOwner(); err != nil {
+				return nil, mapSessionErr(err)
+			}
 			ls.mu.Lock()
 			if ls.worktreeExit {
 				ls.mu.Unlock()
@@ -788,6 +791,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		}
 		// The credential is this session's alone; what the daemon resolves for the rest did not change.
 		if ls.agent.HoldsOwnCredential() {
+			ls.resumeForOwner()
 			return &reauthOutput{Body: serverapi.ReauthResponse{Message: message}}, nil
 		}
 		// An explicit /auth inside a session is a deliberate, visible act: this
@@ -797,6 +801,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if subject := currentPlatformSubject(); subject != "" && subject != ls.agent.Owner() {
 			ls.agent.SetOwner(subject)
 		}
+		ls.resumeForOwner()
 		s.rotateCredential(ctx, ls)
 		// The tunnel would otherwise keep the old sign-in until its next evaluation.
 		s.tunnel.nudge(false)

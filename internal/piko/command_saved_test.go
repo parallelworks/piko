@@ -205,6 +205,80 @@ func TestAResultWaitsForItsSessionsOwner(t *testing.T) {
 	require.NotNil(t, s.get(id), "the result was given up on while another account was signed in")
 }
 
+func TestAnOpenSessionTakesUpItsResultsOnceItsOwnerSignsIn(t *testing.T) {
+	subject := "user:alice@platform.test"
+	previous := currentPlatformSubject
+	currentPlatformSubject = func() string { return subject }
+	t.Cleanup(func() { currentPlatformSubject = previous })
+	s, id := unloadWithEndedCommand(t)
+	subject = "user:bob@platform.test"
+	opened, err := s.ensureLive(id, "", false)
+	require.NoError(t, err)
+	require.Empty(t, opened.agent.shellTasks.List())
+	started := startBackgroundShell(t, opened, "sleep 300")
+	t.Cleanup(started.saved.stop)
+
+	subject = "user:alice@platform.test"
+	useAPIKeyPlatform(t)
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/sessions/"+id+"/reauthenticate", strings.NewReader("{}"))
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	s.handler().ServeHTTP(response, request)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var ids []string
+	for _, task := range opened.agent.shellTasks.List() {
+		ids = append(ids, task.id)
+	}
+	require.Equal(t, []string{started.id, "bash-1"}, ids, "the owner's result comes in once, and a command started meanwhile isn't taken up again")
+	require.Same(t, started, opened.agent.shellTasks.Get(started.id))
+}
+
+func TestAResultComesInWhenItsOwnerSignsInDuringTheLoad(t *testing.T) {
+	account := "user:alice@platform.test"
+	previous := currentPlatformSubject
+	currentPlatformSubject = func() string { return account }
+	t.Cleanup(func() { currentPlatformSubject = previous })
+	s, id := unloadWithEndedCommand(t)
+	s.mu.Lock()
+	unload := s.unloaded[id]
+	unload.lastRemote = true
+	s.unloaded[id] = unload
+	s.mu.Unlock()
+
+	account = "user:bob@platform.test"
+	useAPIKeyPlatform(t)
+	reads := 0
+	currentPlatformSubject = func() string {
+		current := account
+		if reads++; reads == 2 {
+			account = "user:alice@platform.test"
+			s.rotateCredential(t.Context(), nil)
+		}
+		return current
+	}
+	opened, err := s.ensureLive(id, "", false)
+	require.NoError(t, err)
+	require.Len(t, opened.agent.shellTasks.List(), 1, "the sign-in left the result for the session's next load")
+}
+
+func TestAResultStaysWithAClearedConversation(t *testing.T) {
+	account := "user:alice@platform.test"
+	previous := currentPlatformSubject
+	currentPlatformSubject = func() string { return account }
+	t.Cleanup(func() { currentPlatformSubject = previous })
+	s, id := unloadWithEndedCommand(t)
+	account = "user:bob@platform.test"
+	opened, err := s.ensureLive(id, "", false)
+	require.NoError(t, err)
+	_, _, err = s.clearSession(t.Context(), id, false, "")
+	require.NoError(t, err)
+
+	account = "user:alice@platform.test"
+	opened.resumeForOwner()
+	require.False(t, opened.waitsForOwner())
+	require.Empty(t, opened.agent.shellTasks.List(), "the next conversation got the result")
+}
+
 func TestASessionHeldElsewhereIsLoadedOnceItIsFree(t *testing.T) {
 	s, id := unloadWithEndedCommand(t)
 	writeLeaseFile(t, id, SessionLease{Host: "elsewhere", Machine: "elsewhere", Pid: 1, Proc: "other", HeartbeatAt: time.Now()})

@@ -170,6 +170,14 @@ blank session. Its `SessionStart` and `InstructionsLoaded` hooks wait for its fi
 neither `SessionStart` nor `SessionEnd`. If the daemon stops first, opening the session again fires
 `SessionStart` with source `resume`, as for any saved session.
 
+A saved session opened while the computer is signed in to another account than the session's holds
+these hooks for its first turn too. It then fires `SessionStart` with source `resume`, or with
+`clear` after a `/clear`. If it was saved without any messages, the source is `startup` either way.
+
+`SessionStart` doesn't fire again if you open a session within 24 hours after piko unloaded it because
+it was idle, or after an update took it over. It does if the daemon has stopped since, or was updated
+after the session was unloaded.
+
 ## Reviewing hooks
 
 - **`/hooks`** — opens an interactive browser: arrow-navigable event list → matcher groups →

@@ -143,7 +143,7 @@ func TestHandoffRejectsUnverifiedTaskType(t *testing.T) {
 	}
 	root.rehydrateSubagents(t.Context(), waits...)
 	require.Empty(t, root.subagents)
-	epoch := root.stageTaskWaits(waits)
+	epoch := root.stageTaskWaits(waits, true)
 	root.resumeTaskWaits(t.Context(), waits, epoch)
 	results := root.takePendingSubagentResults()
 	require.Len(t, results, len(waits))
@@ -223,7 +223,7 @@ func TestHandoffKeepsEmptyTaskAllocationWithoutChangingIdleChildren(t *testing.T
 func TestHandoffAdoptedTaskWaitIsStoppableBeforeResume(t *testing.T) {
 	root := &Agent{}
 	waits := []handedOffTaskWait{{Task: "task-1"}, {Task: "task-2"}, {Task: "task-3"}}
-	epoch := root.stageTaskWaits(waits)
+	epoch := root.stageTaskWaits(waits, true)
 	require.True(t, root.busy())
 	require.Equal(t, 3, root.pendingBackgroundAgents())
 	require.False(t, root.readyForHandoff())
@@ -251,7 +251,7 @@ func TestHandoffStopsAContinuationQueuedForASlot(t *testing.T) {
 	child := root.newChildAgent(root, childSpec{taskId: id, model: root.Model(), workspace: root.workspace, mode: root.engine.Mode()})
 	require.True(t, root.registerSubagent(t.Context(), id, child, func() {}, root.currentSubagentEpoch()))
 	waits := []handedOffTaskWait{{Task: id, Started: time.Now().Add(-time.Hour)}}
-	epoch := root.stageTaskWaits(waits)
+	epoch := root.stageTaskWaits(waits, true)
 	root.resumeTaskWaits(t.Context(), waits, epoch)
 	require.Equal(t, serverapi.SubagentRunning, root.Subagents()[0].Status)
 	require.False(t, root.readyForHandoff())
