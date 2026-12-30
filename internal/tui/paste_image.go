@@ -169,7 +169,7 @@ func readImageFile(path string) ([]byte, string, error) {
 
 // textImage is an image path the draft keeps as text.
 type textImage struct {
-	// err is why a session on another machine doesn't have it.
+	// err is why a session on another machine doesn't have it. One that wasn't tried has the lost connection's.
 	err error
 	// told are the reasons shown for it.
 	told []string
@@ -184,8 +184,8 @@ func (i textImage) due(sending bool) bool {
 // unattachedImage is why an image a draft names isn't attached.
 type unattachedImage struct{ path, reason string }
 
-// absorbDroppedImages attaches the images whose paths the draft holds, or, as it is sent, only those whose upload failed. It returns the paths it leaves there because a deny rule covers them, each once, and why it can't attach one to a session on another machine, each reason once.
-func (c *composer) absorbDroppedImages(r AgentRunner, sending bool) (denied []string, failed []unattachedImage) {
+// absorbDroppedImages attaches the images whose paths the draft holds, or, as it is sent, only those whose upload failed. It returns the paths it leaves there because a deny rule covers them, each once, why it can't attach one to a session on another machine, each reason once, and how many more it didn't try there, as the connection was lost.
+func (c *composer) absorbDroppedImages(r AgentRunner, sending bool) (denied []string, failed []unattachedImage, waiting int) {
 	text := c.textarea.Value()
 	replaced := false
 	held := map[string]textImage{}
@@ -216,12 +216,17 @@ func (c *composer) absorbDroppedImages(r AgentRunner, sending bool) (denied []st
 		if _, err := os.Stat(path); err != nil {
 			continue
 		}
-		var placeholder string
-		covered, err := false, down
-		if err == nil {
-			covered, err = r.DeniesRead(path)
-			down = err
+		if down != nil {
+			if r.Remote() && kept.err == nil {
+				kept.err = down
+				waiting++
+			}
+			held[path] = kept
+			continue
 		}
+		var placeholder string
+		covered, err := r.DeniesRead(path)
+		down = err
 		if err == nil && !covered {
 			placeholder, err = c.cacheImageFile(r, path)
 			if connectionFailed(err) {
@@ -251,7 +256,7 @@ func (c *composer) absorbDroppedImages(r AgentRunner, sending bool) (denied []st
 		c.setInputCursorAtEnd(text)
 		c.noteBufferEdited()
 	}
-	return denied, failed
+	return denied, failed, waiting
 }
 
 // absorbDroppedImages leaves a shell command's paths alone, as the command runs with them.
@@ -259,14 +264,17 @@ func (m *FSModel) absorbDroppedImages(sending bool) {
 	if m.composer.shell {
 		return
 	}
-	denied, failed := m.composer.absorbDroppedImages(m.agent, sending)
+	denied, failed, waiting := m.composer.absorbDroppedImages(m.agent, sending)
 	for _, path := range denied {
 		m.addNotice("piko didn't attach "+sanitizeLabel(path)+": a deny rule covers it.", dimStyle)
 	}
 	for _, image := range failed {
 		m.addNotice(imageNotice(filepath.Base(image.path), image.reason), errorStyle)
 	}
-	if len(denied) > 0 || len(failed) > 0 {
+	if waiting > 0 {
+		m.addNotice(plural(waiting, "more image")+" to try once the connection is back.", dimStyle)
+	}
+	if len(denied) > 0 || len(failed) > 0 || waiting > 0 {
 		m.rebuild()
 	}
 }

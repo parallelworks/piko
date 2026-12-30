@@ -491,10 +491,22 @@ func TestFailedUploadToAnotherMachineIsTriedAgain(t *testing.T) {
 	}
 }
 
-func TestEachImageThatFailsToUploadIsNamed(t *testing.T) {
-	m, _ := dropInRemote(t, &stubAgent{saveImageErr: lostUpload("connection refused")}, "a.png", "b.png")
-	want := []string{"Could not attach a.png: connection refused", "Could not attach b.png: connection refused"}
+func TestEachRefusedImageIsNamed(t *testing.T) {
+	m, _ := dropInRemote(t, &stubAgent{saveImageErr: errors.New("no space left")}, "a.png", "b.png")
+	want := []string{"Could not attach a.png: no space left", "Could not attach b.png: no space left"}
 	if notices := noticesOf(typeKeys(m, "look")); !slices.Equal(notices, want) {
+		t.Errorf("notices = %q, want %q", notices, want)
+	}
+}
+
+// Only a lost connection stops the draft's other images: what the session refuses one over need not hold for the next.
+func TestRefusedImageLeavesTheOthersToAttach(t *testing.T) {
+	stub := &stubAgent{saveImageErrs: []error{errors.New("no space left")}}
+	m, paths := dropInRemote(t, stub, "a.png", "b.png")
+	if text, want := m.composer.textarea.Value(), "see "+paths[0]+" [Image #1] "; text != want {
+		t.Errorf("textarea = %q, want %q", text, want)
+	}
+	if notices, want := noticesOf(m), []string{"Could not attach a.png: no space left"}; !slices.Equal(notices, want) {
 		t.Errorf("notices = %q, want %q", notices, want)
 	}
 }
@@ -605,6 +617,33 @@ func TestLostConnectionIsTriedOnceForAllImages(t *testing.T) {
 	}
 }
 
+// Nothing is known yet of the images that wait, so they share a notice and each gets its own reason only once it is tried.
+func TestWaitingImagesShareANotice(t *testing.T) {
+	stub := &stubAgent{saveImageErr: lostUpload("connection refused")}
+	m, paths := dropInRemote(t, stub, "a.png", "b.png", "c.png")
+	if err := os.WriteFile(paths[1], tinyPNG(t)[:20], 0600); err != nil {
+		t.Fatal(err)
+	}
+	stub.saveImageErr = lostUpload("remote proxy exited: gone")
+	m = typeKeys(m, "look")
+	want := []string{
+		"Could not attach a.png: connection refused",
+		"2 more images to try once the connection is back.",
+		"Could not attach a.png: remote proxy exited: gone",
+	}
+	if notices := noticesOf(m); !slices.Equal(notices, want) {
+		t.Errorf("notices = %q, want %q", notices, want)
+	}
+	stub.saveImageErr = nil
+	m = typeKeys(m, "!")
+	if notices, want := noticesOf(m), append(want, "Could not attach b.png: the image can't be read: unexpected EOF"); !slices.Equal(notices, want) {
+		t.Errorf("notices = %q, want %q", notices, want)
+	}
+	if text, want := m.composer.textarea.Value(), "see [Image #1] "+paths[1]+" [Image #2] look!"; text != want {
+		t.Errorf("textarea = %q, want %q", text, want)
+	}
+}
+
 // The name is a file's and the reason another machine's, so neither may change the screen or fill it.
 func TestUnattachedImageNoticeIsPlainAndShort(t *testing.T) {
 	for name, tc := range map[string]struct{ file, reason, want string }{
@@ -662,6 +701,9 @@ func TestDropAsksOnceForRulesThatCannotBeRead(t *testing.T) {
 	}
 	if len(stub.denyChecks) != 1 {
 		t.Errorf("the rules were read %d times", len(stub.denyChecks))
+	}
+	if notices := noticesOf(got); len(notices) != 0 {
+		t.Errorf("notices = %q, want none, as the session reads the paths itself", notices)
 	}
 }
 
