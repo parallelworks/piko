@@ -145,7 +145,7 @@ func worktreeChildDir(ctx context.Context, workspace, worktreeRoot string) strin
 	if err != nil {
 		return worktreeRoot
 	}
-	rel := strings.TrimSpace(string(prefix))
+	rel := strings.TrimSuffix(string(prefix), "\n")
 	if rel == "" {
 		return worktreeRoot
 	}

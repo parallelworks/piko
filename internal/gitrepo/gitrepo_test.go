@@ -212,6 +212,27 @@ func TestLinkPathsGivesEachReading(t *testing.T) {
 	}
 }
 
+func TestRootKeepsTheWhiteSpaceOfItsName(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil || runtime.GOOS == "windows" {
+		t.Skip("needs git, and folder names that end in white space")
+	}
+	top, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"plain", "proj ", " proj", "tab\t", "break\n", "in\nside"} {
+		root := filepath.Join(top, name)
+		sub := filepath.Join(root, "sub")
+		if err := os.MkdirAll(sub, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		runGitIn(t, root, "init", "-q")
+		if got := Root(t.Context(), sub); got != root {
+			t.Errorf("Root = %q, want %q", got, root)
+		}
+	}
+}
+
 func symlink(t *testing.T, oldname, newname string) {
 	t.Helper()
 	if err := os.Symlink(oldname, newname); err != nil {
