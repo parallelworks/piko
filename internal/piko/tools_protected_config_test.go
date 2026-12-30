@@ -340,18 +340,24 @@ func TestScriptAnInterpreterRunsSaysSo(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(ws, ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	const script = "~/.agents/skills/impeccable/scripts/live-browser-dom.js"
+	const (
+		script = "~/.agents/skills/impeccable/scripts/live-browser-dom.js"
+
+		configScript   = "runs a script from piko's configuration"
+		metadataScript = "runs a script from repository metadata"
+		settingsScript = "runs a script from the user's piko settings"
+	)
 	for command, want := range map[string]string{
-		"node " + script + " --target packages/web 2>&1 | head": pathguard.ProtectedConfigScriptReason,
-		"bash ~/.agents/skills/a/scripts/run":                   pathguard.ProtectedConfigScriptReason,
-		"sh .agents/skills/a/scripts/run":                       pathguard.ProtectedConfigScriptReason,
-		"node " + script:                                        pathguard.ProtectedConfigScriptReason,
-		"/usr/bin/python3.12 ~/.agents/skills/a/run.py":         pathguard.ProtectedConfigScriptReason,
-		"source ~/.agents/skills/a/env.sh":                      pathguard.ProtectedConfigScriptReason,
-		". ~/.agents/skills/a/env.sh":                           pathguard.ProtectedConfigScriptReason,
-		"sh .git/hooks/pre-commit":                              pathguard.ProtectedMetadataScriptReason,
-		"bash ~/.config/pw/run.sh":                              pathguard.UserSettingsScriptReason,
-		`bash -c "node ` + script + `"`:                         pathguard.ProtectedConfigScriptReason,
+		"node " + script + " --target packages/web 2>&1 | head": configScript,
+		"bash ~/.agents/skills/a/scripts/run":                   configScript,
+		"sh .agents/skills/a/scripts/run":                       configScript,
+		"node " + script:                                        configScript,
+		"/usr/bin/python3.12 ~/.agents/skills/a/run.py":         configScript,
+		"source ~/.agents/skills/a/env.sh":                      configScript,
+		". ~/.agents/skills/a/env.sh":                           configScript,
+		"sh .git/hooks/pre-commit":                              metadataScript,
+		"bash ~/.config/pw/run.sh":                              settingsScript,
+		`bash -c "node ` + script + `"`:                         configScript,
 		// Anything else the command names keeps its own reason, and a word of the command comes first.
 		"node " + script + " .mcp.json":                      pathguard.ProtectedConfigReason,
 		"node " + script + " --out=.mcp.json":                pathguard.ProtectedConfigReason,
@@ -359,9 +365,9 @@ func TestScriptAnInterpreterRunsSaysSo(t *testing.T) {
 		"bash ~/.agents/skills/a/run ~/.agents/skills/a/run": pathguard.ProtectedConfigReason,
 		"node " + script + "; echo x > .git/config":          pathguard.ProtectedMetadataReason,
 		// A script comes ahead of inline code.
-		"node " + script + "; sh .git/hooks/pre-commit":             pathguard.ProtectedConfigScriptReason,
-		"node " + script + `; python3 -c 'print(".git")'`:           pathguard.ProtectedConfigScriptReason,
-		`python3 -c 'print(".mcp.json")'; sh .git/hooks/pre-commit`: pathguard.ProtectedMetadataScriptReason,
+		"node " + script + "; sh .git/hooks/pre-commit":             configScript,
+		"node " + script + `; python3 -c 'print(".git")'`:           configScript,
+		`python3 -c 'print(".mcp.json")'; sh .git/hooks/pre-commit`: metadataScript,
 		// An option ahead of the file may take it as its value.
 		"node -r " + script + " app.js":  pathguard.ProtectedConfigReason,
 		"bash -x ~/.agents/skills/a/run": pathguard.ProtectedConfigReason,
@@ -377,8 +383,8 @@ func TestScriptAnInterpreterRunsSaysSo(t *testing.T) {
 			t.Errorf("NamesProtectedConfig(%q) = %q, want %q", command, got, want)
 		}
 	}
-	if permissions.RuleConfirmReason(pathguard.ProtectedConfigScriptReason) {
-		t.Errorf("%q offers a standing rule", pathguard.ProtectedConfigScriptReason)
+	if permissions.RuleConfirmReason(configScript) {
+		t.Errorf("%q offers a standing rule", configScript)
 	}
 
 	command := "node " + script
@@ -403,8 +409,8 @@ func TestScriptAnInterpreterRunsSaysSo(t *testing.T) {
 			if c.byPerson {
 				answered, other = prompted, reviewed
 			}
-			if len(other) != 0 || len(answered) != 1 || answered[0] != pathguard.ProtectedConfigScriptReason {
-				t.Fatalf("reviewer %q, person %q; want only one, for %q", reviewed, prompted, pathguard.ProtectedConfigScriptReason)
+			if len(other) != 0 || len(answered) != 1 || answered[0] != configScript {
+				t.Fatalf("reviewer %q, person %q; want only one, for %q", reviewed, prompted, configScript)
 			}
 		})
 	}

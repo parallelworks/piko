@@ -32,8 +32,8 @@ const (
 	ProtectedConfigDenied         = "editing a piko configuration file"
 	ProtectedMetadataReason       = "edits repository metadata"
 	protectedMetadataDenied       = "editing repository metadata"
-	ProtectedConfigScriptReason   = "runs a script from piko's configuration"
-	ProtectedMetadataScriptReason = "runs a script from repository metadata"
+	protectedConfigScriptReason   = "runs a script from piko's configuration"
+	protectedMetadataScriptReason = "runs a script from repository metadata"
 	// Inline code is read as text, so these say only what it names; unlike the reasons above, the reviewer may answer them on a remote turn.
 	ProtectedConfigCodeReason   = "runs inline code naming a piko configuration file"
 	ProtectedMetadataCodeReason = "runs inline code naming repository metadata"
@@ -41,7 +41,7 @@ const (
 	UserSettingsReason       = "edits the user's piko settings"
 	userSettingsDenied       = "editing the user's piko settings"
 	userSettingsCodeReason   = "runs inline code naming the user's piko settings"
-	UserSettingsScriptReason = "runs a script from the user's piko settings"
+	userSettingsScriptReason = "runs a script from the user's piko settings"
 	RemoteSettingsRefusal    = "a remote turn can't change the user's piko settings; make this change on the machine hosting the session"
 	// Every piko client reaches the daemon over its socket as a local caller, so the session one opens may change what a remote turn can't.
 	RemoteSessionRefusal   = "a remote turn can't run piko, pw piko, pw agents or pw ai chats new, which open a session the daemon takes as local; run it on the machine hosting the session"
@@ -557,9 +557,9 @@ func protectedConfigNamed(read shellscan.Reading, workspace, workdir string) str
 		// reasons say how the command names a path: as a word of its own, as the script an interpreter runs, or in inline code.
 		reasons [3]string
 	}{
-		{UserSettingsRoots(workspace), userSettingsExempt(), false, [3]string{UserSettingsReason, UserSettingsScriptReason, userSettingsCodeReason}},
-		{protectedConfigRoots(workspace), ProtectedConfigExempt(workspace), false, [3]string{ProtectedConfigReason, ProtectedConfigScriptReason, ProtectedConfigCodeReason}},
-		{protectedMetadataRoots(workspace), nil, true, [3]string{ProtectedMetadataReason, ProtectedMetadataScriptReason, ProtectedMetadataCodeReason}},
+		{UserSettingsRoots(workspace), userSettingsExempt(), false, [3]string{UserSettingsReason, userSettingsScriptReason, userSettingsCodeReason}},
+		{protectedConfigRoots(workspace), ProtectedConfigExempt(workspace), false, [3]string{ProtectedConfigReason, protectedConfigScriptReason, ProtectedConfigCodeReason}},
+		{protectedMetadataRoots(workspace), nil, true, [3]string{ProtectedMetadataReason, protectedMetadataScriptReason, ProtectedMetadataCodeReason}},
 	}
 	for i, words := range []shellscan.Reading{
 		read.Without(read.Programs, read.Scripts, read.InlineCode),
