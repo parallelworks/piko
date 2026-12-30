@@ -1,9 +1,11 @@
 package tui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -248,6 +250,10 @@ func (c *composer) absorbDroppedImages(r AgentRunner, sending bool) (denied []st
 			held[path] = kept
 			continue
 		}
+		if c.droppedPaths == nil {
+			c.droppedPaths = map[string]string{}
+		}
+		c.droppedPaths[placeholder] = token
 		text = strings.Replace(text, token, placeholder, 1)
 		replaced = true
 	}
@@ -257,6 +263,27 @@ func (c *composer) absorbDroppedImages(r AgentRunner, sending bool) (denied []st
 		c.noteBufferEdited()
 	}
 	return denied, failed, waiting
+}
+
+// shellCommand is the command typed as text, with the images dropped into it as their paths, as a command takes none.
+func (c composer) shellCommand(text string) string {
+	return serverapi.ImagePlaceholderPattern.ReplaceAllStringFunc(text, func(placeholder string) string {
+		return cmp.Or(c.droppedPaths[placeholder], placeholder)
+	})
+}
+
+// forgetNamed forgets the paths of the placeholders in text about to be inserted, which may replace the dropped image's own.
+func (c *composer) forgetNamed(text string) {
+	for _, placeholder := range serverapi.ImagePlaceholderPattern.FindAllString(text, -1) {
+		delete(c.droppedPaths, placeholder)
+	}
+}
+
+// forgetAmbiguous forgets the path of a placeholder the text holds twice, as only one is the dropped image's, or no longer holds.
+func (c *composer) forgetAmbiguous() {
+	maps.DeleteFunc(c.droppedPaths, func(placeholder, _ string) bool {
+		return strings.Count(c.textarea.Value(), placeholder) != 1
+	})
 }
 
 // absorbDroppedImages leaves a shell command's paths alone, as the command runs with them.
@@ -297,7 +324,7 @@ func (c *composer) noteBufferEdited() {
 	c.palettePicker.resetTop()
 	if c.browsingHistory() {
 		c.historyIdx = len(c.inputHistory)
-		c.historyDraft = ""
+		c.historyDraft = inputDraft{}
 	}
 }
 

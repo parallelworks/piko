@@ -217,8 +217,8 @@ func TestRootStoppedWhileViewingAChildKeepsItsPendingInItsDraft(t *testing.T) {
 	m = u.(FSModel)
 
 	root := m.sessions[0]
-	if root.draft != "also the tests" || root.pendingCount() != 0 {
-		t.Errorf("root draft = %q, pending = %v; want the note back in root's draft", root.draft, root.pendingTexts())
+	if root.draft.text != "also the tests" || root.pendingCount() != 0 {
+		t.Errorf("root draft = %q, pending = %v; want the note back in root's draft", root.draft.text, root.pendingTexts())
 	}
 }
 

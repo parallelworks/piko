@@ -339,11 +339,14 @@ func (m FSModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// the applied text from echoing back to its author.
 	if fm.peerDraftPending && fm.composerActive() {
 		fm.peerDraftPending = false
+		// Even one that reads the same may name that window's images.
+		fm.composer.droppedPaths = nil
 		if draft := fm.composer.bindEntry(fm.peerDraft); fm.composer.value() != draft {
 			fm.composer.setValue(draft)
 			fm.lastDraft = draft
 		}
 	}
+	fm.composer.forgetAmbiguous()
 	// Mirrors keystrokes to other windows; the sender debounces, so this is one compare per Update.
 	if draft := fm.composer.value(); draft != fm.lastDraft {
 		fm.lastDraft = draft
@@ -603,6 +606,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if shouldCollapsePaste(msg.Content) {
 			return m.pasteText(msg.Content)
 		}
+		m.composer.forgetNamed(msg.Content)
 		cmd := m.typeIntoComposer(msg)
 		m.absorbDroppedImages(false)
 		m.refreshCompletions()
@@ -1868,8 +1872,10 @@ func (m *FSModel) startQueuedTurn(s *agentSession) tea.Cmd {
 		return nil
 	}
 	for len(s.queued) > 0 {
-		text := s.queued[0]
+		queued := s.queued[0]
 		s.queued = s.queued[1:]
+		// A shell command goes out as a message here, with the images it was typed with.
+		text := m.composer.takeTyped(queued)[0].text
 		prompt := promptSpec{text: text}
 		if resolved, problem, ok := slashPromptSpec(s.agent, text); ok {
 			if problem != "" {
@@ -1879,9 +1885,10 @@ func (m *FSModel) startQueuedTurn(s *agentSession) tea.Cmd {
 			prompt = resolved
 		}
 		item := &userItem{text: text}
-		s.unread = &unreadPrompt{item: item, typed: text}
+		// The images go with the message, so the input gets the command back, which names their files.
+		s.unread = &unreadPrompt{item: item, typed: queued}
 		s.items = append(s.items, item)
-		s.lastSent = text
+		s.lastSent = queued
 		turnCtx := s.beginOwnTurn(m.ctx)
 		return tea.Batch(m.spinner.Tick, runAgentTurn(s.agent, turnCtx, prompt, m.composer.pasteRefs(text), m.composer.takeImages(text), s.id))
 	}
@@ -1916,7 +1923,7 @@ func (m *FSModel) resetToRootSession(clearAgentChildren bool) {
 	root := m.sessions[0]
 	root.items, root.streaming = nil, nil
 	root.resetTimelineState()
-	root.draft = ""
+	root.draft = inputDraft{}
 	root.historyStale = false
 	m.sessions = []*agentSession{root}
 	m.sessionByID = map[string]*agentSession{rootSessionID: root}
@@ -2364,7 +2371,7 @@ func (m *FSModel) stopTurn(goalPausing bool) {
 
 // handBack returns a stop's unread text to the input in send order, taking the prompt out of the transcript.
 func (m *FSModel) handBack(s *agentSession, prompt *unreadPrompt, pending []string) bool {
-	var texts []string
+	var back []inputDraft
 	if prompt != nil {
 		if start := slices.Index(s.items, transcriptItem(prompt.item)); start >= 0 {
 			end := start + 1
@@ -2377,10 +2384,10 @@ func (m *FSModel) handBack(s *agentSession, prompt *unreadPrompt, pending []stri
 			s.items = slices.Delete(s.items, start, end)
 		}
 		if prompt.typed != "" {
-			texts = append(texts, prompt.typed)
+			back = append(back, inputDraft{text: prompt.typed})
 		}
 	}
-	return m.returnToDraft(s, append(texts, pending...))
+	return m.returnToDraft(s, append(back, m.composer.takeTyped(pending...)...))
 }
 
 // pauseGoalCmd reports only a failure; the interrupt notice already said what happened.
@@ -2509,18 +2516,18 @@ func (m FSModel) sendNow() (tea.Model, tea.Cmd) {
 
 // returnPending hands s's pending messages back to its draft, ahead of what is typed there.
 func (m *FSModel) returnPending(s *agentSession) bool {
-	return m.returnToDraft(s, m.takeBackPending(s))
+	return m.returnToDraft(s, m.composer.takeTyped(m.takeBackPending(s)...))
 }
 
-func (m *FSModel) returnToDraft(s *agentSession, texts []string) bool {
-	if len(texts) == 0 {
+func (m *FSModel) returnToDraft(s *agentSession, back []inputDraft) bool {
+	if len(back) == 0 {
 		return false
 	}
 	if s != m.cur() {
-		s.draft = joinDraft(texts, s.draft)
+		s.draft = joinDrafts(back, s.draft)
 		return true
 	}
-	m.composer.setValue(joinDraft(texts, m.composer.value()))
+	m.composer.setDraft(joinDrafts(back, m.composer.draft()))
 	return true
 }
 
@@ -2557,13 +2564,6 @@ func (m *FSModel) withdrawPending(s *agentSession) (texts []string, read []steer
 	texts = append(texts, s.queued...)
 	s.steered, s.queued = nil, nil
 	return texts, read
-}
-
-func joinDraft(texts []string, draft string) string {
-	if strings.TrimSpace(draft) != "" {
-		texts = append(texts, draft)
-	}
-	return strings.Join(texts, "\n")
 }
 
 // startShell runs a `!` command; RunShellCommand records it and its output, and the session starts a turn that replies to them.
@@ -2940,8 +2940,11 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 	// Prune against every session's draft and queue, or a paste in another window's draft is lost.
 	keep := []string{m.composer.textarea.Value()}
 	for _, s := range m.sessions {
-		keep = append(keep, s.draft)
+		keep = append(keep, s.draft.text)
 		keep = append(keep, s.queued...)
+	}
+	for _, typed := range m.composer.typedCommands {
+		keep = append(keep, typed.draft.text)
 	}
 	m.composer.pruneImages(keep...)
 	return m.startTurn(linkifyImagePlaceholders(text, images), promptSpec{text: text}, images)
@@ -3109,6 +3112,7 @@ func (m FSModel) drainQueue(cmds []tea.Cmd) (tea.Model, tea.Cmd) {
 		}
 		next := step.cur().queued[0]
 		step.cur().queued = step.cur().queued[1:]
+		step.composer.takeTyped(next)
 		var cmd tea.Cmd
 		model, cmd = step.submitMessage(next)
 		if cmd != nil {

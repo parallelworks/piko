@@ -363,8 +363,8 @@ func TestAPromptHandedBackOffScreenWaitsInItsDraft(t *testing.T) {
 	m = next.(FSModel)
 
 	root := m.session(rootSessionID)
-	if root.draft != "also fix the docs" || transcriptHas(root.items, "also fix the docs") {
-		t.Errorf("main's draft = %q; want the queued message back there and gone from the transcript:\n%s", root.draft, itemTexts(m, root))
+	if root.draft.text != "also fix the docs" || transcriptHas(root.items, "also fix the docs") {
+		t.Errorf("main's draft = %q; want the queued message back there and gone from the transcript:\n%s", root.draft.text, itemTexts(m, root))
 	}
 	if got := m.composer.textarea.Value(); got != "" {
 		t.Errorf("the viewed window's input = %q, want it left alone", got)

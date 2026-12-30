@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"maps"
 	"slices"
 	"strings"
 
@@ -113,6 +114,18 @@ func shellPromptFunc(info textarea.PromptInfo) string {
 	return "  "
 }
 
+// inputDraft is input text put aside, with the paths of the images dropped into it.
+type inputDraft struct {
+	text         string
+	droppedPaths map[string]string
+}
+
+// typedCommand is a queued shell command with the draft it was typed as.
+type typedCommand struct {
+	command string
+	draft   inputDraft
+}
+
 // composer is the message input: the textarea, input history, pasted images and the typeaheads.
 type composer struct {
 	textarea         textarea.Model
@@ -141,7 +154,7 @@ type composer struct {
 
 	inputHistory []InputEntry
 	historyIdx   int
-	historyDraft string
+	historyDraft inputDraft
 	// historyShells limits a history walk begun in shell mode to shell commands.
 	historyShells bool
 
@@ -149,6 +162,10 @@ type composer struct {
 	images     map[string]ImageAttachment
 	imageSeq   int
 	imageFocus string
+	// droppedPaths is the path, quotes included, of each image dropped into this very text, by its placeholder. Any other placeholder may stand for another image, as each window and session numbers its own.
+	droppedPaths map[string]string
+	// typedCommands are the shell commands the sessions' queues hold, in the order they were queued.
+	typedCommands []typedCommand
 	// textImages are the image paths the draft keeps as text, because a deny rule covers them or they couldn't be attached.
 	textImages map[string]textImage
 
@@ -253,11 +270,12 @@ func (c *composer) restoreLastSent(lastSent string) {
 func (c *composer) clearDraft() {
 	c.textarea.Reset()
 	c.textImages = nil
+	c.droppedPaths = nil
 	// The selection goes with its text, or recalling that text would paint the old highlight again.
 	c.sel.clear()
 	c.shell = false
 	c.historyIdx = len(c.inputHistory)
-	c.historyDraft = ""
+	c.historyDraft = inputDraft{}
 }
 
 // value is the whole input as drafts, history and the queue hold it: a shell command keeps its leading `!`.
@@ -271,10 +289,46 @@ func (c composer) value() string {
 // setValue fills the input with a whole value, cursor at the end; a leading `!` means shell mode.
 func (c *composer) setValue(text string) {
 	c.textImages = nil
+	c.droppedPaths = nil
 	c.sel.clear()
 	c.shell = false
 	c.setInputCursorAtEnd(text)
 	c.enterShellMode()
+}
+
+func (c composer) draft() inputDraft { return inputDraft{c.value(), c.droppedPaths} }
+
+func (c *composer) setDraft(d inputDraft) {
+	c.setValue(d.text)
+	c.droppedPaths = d.droppedPaths
+}
+
+// takeTyped returns what each text leaving a queue was typed as.
+func (c *composer) takeTyped(texts ...string) []inputDraft {
+	var drafts []inputDraft
+	for _, text := range texts {
+		draft := inputDraft{text: text}
+		if i := slices.IndexFunc(c.typedCommands, func(t typedCommand) bool { return t.command == text }); i >= 0 {
+			draft = c.typedCommands[i].draft
+			c.typedCommands = slices.Delete(c.typedCommands, i, i+1)
+		}
+		drafts = append(drafts, draft)
+	}
+	return drafts
+}
+
+// joinDrafts puts what was taken back ahead of d.
+func joinDrafts(back []inputDraft, d inputDraft) inputDraft {
+	if strings.TrimSpace(d.text) != "" {
+		back = append(back, d)
+	}
+	var texts []string
+	paths := map[string]string{}
+	for _, draft := range back {
+		texts = append(texts, draft.text)
+		maps.Copy(paths, draft.droppedPaths)
+	}
+	return inputDraft{strings.Join(texts, "\n"), paths}
 }
 
 // setInputCursorAtEnd replaces the text and keeps the mode.
@@ -342,7 +396,7 @@ func (c *composer) recordHistory(r AgentRunner, text string) {
 		r.AppendInputHistory(entry)
 	}
 	c.historyIdx = len(c.inputHistory)
-	c.historyDraft = ""
+	c.historyDraft = inputDraft{}
 }
 
 // historyPrev recalls the previous input, cursor at the end so ↑ walks a multi-row entry first.
@@ -351,7 +405,7 @@ func (c *composer) historyPrev() bool {
 		return false
 	}
 	if c.historyIdx == len(c.inputHistory) {
-		c.historyDraft = c.value()
+		c.historyDraft = c.draft()
 		c.historyShells = c.shell
 	}
 	for i := c.historyIdx - 1; i >= 0; i-- {
@@ -374,7 +428,7 @@ func (c *composer) historyNext() bool {
 		c.historyIdx++
 	}
 	if c.historyIdx == len(c.inputHistory) {
-		c.setValue(c.historyDraft)
+		c.setDraft(c.historyDraft)
 	} else {
 		c.setValue(c.bindEntry(c.inputHistory[c.historyIdx]))
 	}
@@ -649,6 +703,7 @@ func (c *composer) clearSelection() {
 }
 
 func (c *composer) insertText(text string) {
+	c.forgetNamed(text)
 	c.sel.clear()
 	c.textarea.DeleteSelection()
 	c.textarea.InsertString(text)

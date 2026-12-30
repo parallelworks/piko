@@ -85,9 +85,9 @@ func (c *composer) uploadingPaste(text string) (string, bool) {
 // beside the same text.
 func (c *composer) replaceInInput(old, new string) bool {
 	if c.browsingHistory() {
-		next := strings.Replace(c.historyDraft, old, new, 1)
-		changed := next != c.historyDraft
-		c.historyDraft = next
+		next := strings.Replace(c.historyDraft.text, old, new, 1)
+		changed := next != c.historyDraft.text
+		c.historyDraft.text = next
 		return changed
 	}
 	value := c.textarea.Value()
@@ -357,7 +357,7 @@ func (m FSModel) pasteSaved(msg pasteSavedMsg) (tea.Model, tea.Cmd) {
 	}
 	input := m.composer.value()
 	if m.composer.browsingHistory() {
-		input = m.composer.historyDraft
+		input = m.composer.historyDraft.text
 	}
 	placeholder = m.composer.bindPaste(serverapi.PasteRef{Placeholder: placeholder, Id: msg.saved.Id, Session: msg.saved.Session}, input, m.composer.pasteNumbersAbove(input))
 	m.composer.replaceInInput(msg.standIn, placeholder)
