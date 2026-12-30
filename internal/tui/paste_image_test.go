@@ -870,6 +870,53 @@ var draftsMoveToMain = map[string]func(FSModel) FSModel{
 	},
 }
 
+// Whatever stops the work a command waits for, the command comes back as it was typed and runs with its path.
+func TestQueuedShellCommandComesBackAsTypedWhenItsWaitIsStopped(t *testing.T) {
+	esc := func(m FSModel) FSModel { return fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape}) }
+	for name, tc := range map[string]struct{ work, stop func(FSModel) FSModel }{
+		"turn": {
+			work: func(m FSModel) FSModel {
+				m, _ = updated(m, TurnStartedMsg{Session: rootSessionID, Events: make(chan any), Cancel: func() {}})
+				return m
+			},
+			stop: esc,
+		},
+		"shell command": {
+			work: func(m FSModel) FSModel {
+				m.cur().beginShell("sleep 100", func() {})
+				return m
+			},
+			stop: esc,
+		},
+		"all agents, as it waits in a subagent": {
+			work: func(m FSModel) FSModel {
+				m, _ = updated(m, SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan"})
+				m.switchSession(1)
+				return m
+			},
+			stop: draftsMoveToMain["all agents stopped"],
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stub := &stubAgent{subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{}}}
+			m, paths := draftOnDisk(t, stub, "shot.png")
+			m = fsKey(t, dropCommand(t, tc.work(m), "!open ", paths[0]), tea.KeyPressMsg{Code: tea.KeyEnter})
+			if want := []string{"!open " + paths[0]}; !slices.Equal(m.cur().queued, want) {
+				t.Fatalf("queued %q, want %q", m.cur().queued, want)
+			}
+			m = tc.stop(m)
+			if got, want := m.composer.value(), "!open [Image #1]"; got != want {
+				t.Errorf("input = %q, want %q", got, want)
+			}
+			m.cur().endTurn()
+			submit(t, m)
+			if want := []string{"open " + paths[0]}; !slices.Equal(stub.shellRan, want) {
+				t.Errorf("ran %q, want %q", stub.shellRan, want)
+			}
+		})
+	}
+}
+
 // Only a command still in a queue is the draft it was typed as. One recalled from the history reads the same, but holds no images.
 func TestRecalledCommandIsNotTheQueuedOneItReadsAs(t *testing.T) {
 	up, enter := tea.KeyPressMsg{Code: tea.KeyUp}, tea.KeyPressMsg{Code: tea.KeyEnter}
