@@ -3702,7 +3702,7 @@ func (a *Agent) compactConversation(ctx context.Context, trigger, focus string) 
 	}
 	a.messagesMu.Unlock()
 	a.historyReplaced()
-	a.usage.SetLiveContextEstimate(estimateMessagesTokens(compacted))
+	a.refreshLiveContextEstimate()
 	a.skillRuntime.Deactivate(omittedSkills...)
 	PersistCompaction(a.sessionId, compacted, SessionCompaction{Summary: summary, OriginalCount: originalCount, Command: command}, a.skillRuntime.ActiveRecords())
 	if a.hooks.HasHooks(hooks.PostCompact) {

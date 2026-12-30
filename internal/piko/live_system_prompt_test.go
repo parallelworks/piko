@@ -55,6 +55,7 @@ func TestCompactionKeepsTheSystemPromptOfNow(t *testing.T) {
 	_, compacted, err := a.CompactConversation(t.Context(), "")
 	require.NoError(t, err)
 	require.True(t, compacted)
+	require.Equal(t, estimateMessagesTokens(a.snapshotMessages()), a.usage.LiveContextTokens(), "the context counts another system prompt")
 	_, err = a.RunTurn(t.Context(), "go on")
 	require.NoError(t, err)
 	require.Len(t, bodies, 2)
