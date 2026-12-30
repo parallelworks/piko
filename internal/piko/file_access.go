@@ -107,7 +107,7 @@ func (w *workspaceAccess) authorize(ctx context.Context, tool string, rawArgs js
 				}
 				continue
 			case <-ctx.Done():
-				return "Error: " + outside + " was interrupted by user", nil
+				return "", errTurnEnded
 			}
 		}
 		err := w.prompt(ctx, tool, target, outsideFileConfirmReason)

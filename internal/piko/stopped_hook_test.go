@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/parallelworks/piko/internal/approval"
@@ -310,42 +311,107 @@ func mustQuote(s string) string {
 // A turn can end after the call's hooks, as somebody is asked about it: a yes that comes with the stop runs nothing, whether the registry asks or the tool itself.
 func TestACallApprovedAsItsTurnEndsDoesNotRun(t *testing.T) {
 	outside := t.TempDir()
+	touch := func(name, more string) (args, effect string) {
+		effect = filepath.Join(outside, name)
+		return fmt.Sprintf(`{"command":%q%s}`, "touch "+effect, more), effect
+	}
+	bash, ran := touch("ran.txt", "")
+	background, ranBehind := touch("background.txt", `,"run_in_background":true`)
+	monitor, monitored := touch("monitored.txt", `,"description":"watch"`)
 	for name, tc := range map[string]struct{ tool, args, effect string }{
-		"the registry asks": {"mcp__db__migrate", `{}`, filepath.Join(outside, "migrated.txt")},
-		"the tool asks":     {"WriteFile", fmt.Sprintf(`{"path":%q,"content":"x"}`, filepath.Join(outside, "written.txt")), filepath.Join(outside, "written.txt")},
+		"the registry asks":            {"mcp__db__migrate", `{}`, filepath.Join(outside, "migrated.txt")},
+		"the file tools ask":           {"WriteFile", fmt.Sprintf(`{"path":%q,"content":"x"}`, filepath.Join(outside, "written.txt")), filepath.Join(outside, "written.txt")},
+		"Bash asks":                    {"Bash", bash, ran},
+		"Bash asks, in the background": {"Bash", background, ranBehind},
+		"Monitor asks":                 {"Monitor", monitor, monitored},
 	} {
 		for _, stopped := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, stopped %v", name, stopped), func(t *testing.T) {
+				if runtime.GOOS == "windows" {
+					t.Skip("hook tests need a shell")
+				}
 				setTestHome(t)
 				_ = os.Remove(tc.effect)
 				ctx, stop := context.WithCancel(t.Context())
 				defer stop()
-				registry := NewToolRegistry(ToolRegistryConfig{
-					Workspace: t.TempDir(),
-					Engine:    permissions.NewEngine(permissions.ModeAcceptEdits, nil),
-					ConfirmDangerous: func(context.Context, string, string, string) approval.Answer {
-						if stopped {
-							stop()
-						}
-						return approval.Answer{Allowed: true}
-					},
-					ExtraTools: []ToolImpl{stubTool{name: "mcp__db__migrate", run: func(context.Context) (string, error) {
-						return "migrated", os.WriteFile(tc.effect, nil, 0o600)
-					}}},
+				a := NewAgent(AgentConfig{Model: "m", Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
+				t.Cleanup(func() { a.Close(t.Context()) })
+				asked := 0
+				a.SetInteractiveCallbacks(func(context.Context, string, string, string) approval.Answer {
+					asked++
+					if stopped {
+						stop()
+					}
+					return approval.Answer{Allowed: true}
+				}, nil, nil)
+				a.currentTools().AddTools([]ToolImpl{stubTool{name: "mcp__db__migrate", run: func(context.Context) (string, error) {
+					return "migrated", os.WriteFile(tc.effect, nil, 0o600)
+				}}})
+				heard := filepath.Join(t.TempDir(), "heard")
+				attachUserHooks(t, a, map[hooks.Event]string{
+					hooks.PermissionDenied:   "echo denied >> '" + heard + "'",
+					hooks.PostToolUse:        "echo ran >> '" + heard + "'",
+					hooks.PostToolUseFailure: "echo failed >> '" + heard + "'",
 				})
-				result, err := registry.Execute(ctx, parallelworks.ToolCall{ID: new("call"), Function: parallelworks.FunctionCall{Name: tc.tool, Arguments: tc.args}})
+				result, err := a.currentTools().Execute(ctx, parallelworks.ToolCall{ID: new("call"), Function: parallelworks.FunctionCall{Name: tc.tool, Arguments: tc.args}})
 				if err != nil {
 					t.Fatal(err)
 				}
-				if ran := exists(tc.effect); ran == stopped {
-					t.Errorf("ran %v with the result %q", ran, result.Text)
+				if asked != 1 {
+					t.Fatalf("asked %d times, so this test proves nothing: %q", asked, result.Text)
 				}
-				if want := turnstop.NotRun(ctx, tc.tool); stopped && result.Text != want {
-					t.Errorf("result = %q, want %q", result.Text, want)
+				if !stopped {
+					testwait.Within(t, 20*time.Second, "the allowed call to do its work, or this test proves nothing: "+result.Text, func() bool { return exists(tc.effect) })
+					return
+				}
+				if want := turnstop.NotRun(ctx, tc.tool); result.Text != want || !result.notRun {
+					t.Errorf("result = %q (not run %v), want %q", result.Text, result.notRun, want)
+				}
+				a.Hooks().Shutdown(10 * time.Second)
+				if data, err := os.ReadFile(heard); err == nil {
+					t.Errorf("the hooks heard %q of a call that never ran", data)
+				}
+				if exists(tc.effect) {
+					t.Error("the call ran")
 				}
 			})
 		}
 	}
+}
+
+// Of two calls into one folder, the second waits for the first one's question. It doesn't run either once the turn ends meanwhile.
+func TestACallWaitingOnAnothersQuestionAsItsTurnEndsDoesNotRun(t *testing.T) {
+	setTestHome(t)
+	workspace, outside := t.TempDir(), t.TempDir()
+	write := func(name string) parallelworks.ToolCall {
+		return parallelworks.ToolCall{ID: new(name), Function: parallelworks.FunctionCall{Name: "WriteFile", Arguments: fmt.Sprintf(`{"path":%q,"content":"x"}`, filepath.Join(outside, name))}}
+	}
+	synctest.Test(t, func(t *testing.T) {
+		answer := make(chan struct{})
+		registry := NewToolRegistry(ToolRegistryConfig{
+			Workspace: workspace,
+			Engine:    permissions.NewEngine(permissions.ModeAcceptEdits, nil),
+			ConfirmDangerous: func(context.Context, string, string, string) approval.Answer {
+				<-answer
+				return approval.Answer{}
+			},
+		})
+		go func() { _, _ = registry.Execute(t.Context(), write("first.txt")) }()
+		synctest.Wait()
+		ctx, end := context.WithCancelCause(t.Context())
+		got := make(chan ToolResult, 1)
+		go func() {
+			result, _ := registry.Execute(ctx, write("second.txt"))
+			got <- result
+		}()
+		synctest.Wait()
+		end(errDaemonStopped)
+		if result, want := <-got, turnstop.NotRun(ctx, "WriteFile"); result.Text != want || !result.notRun {
+			t.Errorf("result = %q (not run %v), want %q", result.Text, result.notRun, want)
+		}
+		close(answer)
+		synctest.Wait()
+	})
 }
 
 // Of two hooks, one's answer doesn't settle a call the other was still judging as the turn ended. Nobody is asked, and no hook hears that somebody was, or declined.
