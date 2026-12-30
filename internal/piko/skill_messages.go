@@ -70,7 +70,7 @@ func skillInvocationMessageText(message ChatMessageAlias) string {
 	return invocation
 }
 
-func markSkillActivationRecords(message *ChatMessageAlias, records []SessionSkillActivation) {
+func markSkillActivationRecords(message *ChatMessageAlias, records []skilldef.Activation) {
 	if message == nil || len(records) == 0 {
 		return
 	}
@@ -80,15 +80,15 @@ func markSkillActivationRecords(message *ChatMessageAlias, records []SessionSkil
 	message.AdditionalProperties[skillActivationRecordsProperty] = slices.Clone(records)
 }
 
-func skillActivationMessageRecords(message ChatMessageAlias) []SessionSkillActivation {
+func skillActivationMessageRecords(message ChatMessageAlias) []skilldef.Activation {
 	if message.AdditionalProperties == nil {
 		return nil
 	}
-	records, _ := message.AdditionalProperties[skillActivationRecordsProperty].([]SessionSkillActivation)
+	records, _ := message.AdditionalProperties[skillActivationRecordsProperty].([]skilldef.Activation)
 	return slices.Clone(records)
 }
 
-func messageHasSkillActivation(message ChatMessageAlias, rec SessionSkillActivation) bool {
+func messageHasSkillActivation(message ChatMessageAlias, rec skilldef.Activation) bool {
 	content := chatcontent.Text(message.Content)
 	if message.Role == "tool" {
 		return content == skillActivationEnvelope(rec)
@@ -112,22 +112,22 @@ func messageHasSkillActivation(message ChatMessageAlias, rec SessionSkillActivat
 	return strings.Contains("\n"+active+"\n", "\n"+skillActivationEnvelope(rec)+"\n")
 }
 
-func skillActivationEnvelope(rec SessionSkillActivation) string {
+func skillActivationEnvelope(rec skilldef.Activation) string {
 	return rec.Prompt + "\n\n<skill_activation id=" + strconv.Quote(rec.Marker) + "></skill_activation>"
 }
 
-func activationRecordForEnvelope(records []SessionSkillActivation, content string) (SessionSkillActivation, bool) {
+func activationRecordForEnvelope(records []skilldef.Activation, content string) (skilldef.Activation, bool) {
 	for _, rec := range slices.Backward(records) {
 		if rec.Marker != "" && content == skillActivationEnvelope(rec) {
 			return rec, true
 		}
 	}
-	return SessionSkillActivation{}, false
+	return skilldef.Activation{}, false
 }
 
-func sanitizeInactiveSkillMessages(messages []ChatMessageAlias, records []SessionSkillActivation, skills map[string]skilldef.Skill) []ChatMessageAlias {
+func sanitizeInactiveSkillMessages(messages []ChatMessageAlias, records []skilldef.Activation, skills map[string]skilldef.Skill) []ChatMessageAlias {
 	invalidNames := map[string]bool{}
-	var invalidRecords []SessionSkillActivation
+	var invalidRecords []skilldef.Activation
 	for _, rec := range records {
 		skill, ok := skills[rec.Name]
 		if rec.Prompt == "" || !ok || skill.Disabled || !sameSkillIdentity(rec, skill) {

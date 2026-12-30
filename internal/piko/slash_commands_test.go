@@ -1134,7 +1134,7 @@ func TestSkillDisablePropagatesToLiveSubagents(t *testing.T) {
 	})
 	child.parentRoot = root
 	root.subagents = map[string]*Agent{"task-1": child}
-	child.skillRuntime.activate(SessionSkillActivation{
+	child.skillRuntime.activate(skilldef.Activation{
 		Name: skill.Name, Prompt: "child instructions", Marker: "activation-child",
 		Dir: skill.ResourceRoot(), ContentHash: skill.ContentHash, Source: skill.Source,
 	}, false, false)

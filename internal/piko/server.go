@@ -625,7 +625,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 
 	var resumeSession *Session
 	var resumeMessages []parallelworks.ChatMessage
-	var resumeActivations []SessionSkillActivation
+	var resumeActivations []skilldef.Activation
 	var err error
 	if resume {
 		// Another host can archive the session without clearing our pending handoff.

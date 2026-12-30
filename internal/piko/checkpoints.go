@@ -18,6 +18,7 @@ import (
 
 	"github.com/parallelworks/foundation/fsutil"
 	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/statedirs"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -50,7 +51,7 @@ type sessionCheckpoint struct {
 	MessageCount int       `json:"messageCount"`
 	// MessageID is the turn's user message, which a rewind finds wherever compaction or repair left it.
 	MessageID   string                    `json:"messageId,omitempty"`
-	Activations []SessionSkillActivation  `json:"activations,omitempty"`
+	Activations []skilldef.Activation     `json:"activations,omitempty"`
 	Files       map[string]checkpointFile `json:"files,omitempty"`
 	// After is how the turn left each of its Files, so its diff stays its own once the file changes again.
 	After map[string]checkpointFile `json:"after,omitempty"`
@@ -217,7 +218,7 @@ func pruneCheckpointBlobs(dir string, checkpoints []sessionCheckpoint) error {
 }
 
 // startTurn begins a checkpoint, and the first time one cannot be made tells the user that /rewind will not restore files.
-func (s *checkpointStore) startTurn(emit turnEmitter, prompt, expanded string, messageCount int, messageID string, activations []SessionSkillActivation, retainedOrder int, typedRefs ...string) {
+func (s *checkpointStore) startTurn(emit turnEmitter, prompt, expanded string, messageCount int, messageID string, activations []skilldef.Activation, retainedOrder int, typedRefs ...string) {
 	err := s.begin(prompt, expanded, messageCount, messageID, activations, retainedOrder, typedRefs...)
 	if err == nil {
 		return
@@ -231,7 +232,7 @@ func (s *checkpointStore) startTurn(emit turnEmitter, prompt, expanded string, m
 	}
 }
 
-func (s *checkpointStore) begin(prompt, expanded string, messageCount int, messageID string, activations []SessionSkillActivation, retainedOrder int, typedRefs ...string) error {
+func (s *checkpointStore) begin(prompt, expanded string, messageCount int, messageID string, activations []skilldef.Activation, retainedOrder int, typedRefs ...string) error {
 	if s == nil {
 		return nil
 	}
@@ -247,7 +248,7 @@ func (s *checkpointStore) begin(prompt, expanded string, messageCount int, messa
 	id := strconv.FormatInt(time.Now().UnixNano(), 10)
 	checkpoints = append(checkpoints, sessionCheckpoint{
 		ID: id, Prompt: prompt, Expanded: expanded, TypedRefs: typedRefs, CreatedAt: time.Now(), MessageCount: messageCount, MessageID: messageID, RetainedOrder: &retainedOrder,
-		Activations: append([]SessionSkillActivation(nil), activations...), Files: map[string]checkpointFile{},
+		Activations: append([]skilldef.Activation(nil), activations...), Files: map[string]checkpointFile{},
 	})
 	if over := len(checkpoints) - maxCheckpoints; over > 0 {
 		checkpoints = dropOldest(checkpoints, over)
@@ -550,7 +551,7 @@ func (s *checkpointStore) lastRetainedOrder() int {
 	return last
 }
 
-func (s *checkpointStore) rewind(id string, mode serverapi.RewindMode, messages []parallelworks.ChatMessage) ([]parallelworks.ChatMessage, []SessionSkillActivation, string, int, error) {
+func (s *checkpointStore) rewind(id string, mode serverapi.RewindMode, messages []parallelworks.ChatMessage) ([]parallelworks.ChatMessage, []skilldef.Activation, string, int, error) {
 	messages, activations, prompt, restored, err := s.rewindWith(id, mode, messages, func(dir string, _ []sessionCheckpoint, states map[string]checkpointFile) (restoredFiles, error) {
 		count, err := restoreCheckpointFiles(dir, states)
 		return restoredFiles{count: count}, err
@@ -558,7 +559,7 @@ func (s *checkpointStore) rewind(id string, mode serverapi.RewindMode, messages 
 	return messages, activations, prompt, restored.count, err
 }
 
-func (s *checkpointStore) rewindWith(id string, mode serverapi.RewindMode, messages []parallelworks.ChatMessage, restore checkpointRestore) ([]parallelworks.ChatMessage, []SessionSkillActivation, string, restoredFiles, error) {
+func (s *checkpointStore) rewindWith(id string, mode serverapi.RewindMode, messages []parallelworks.ChatMessage, restore checkpointRestore) ([]parallelworks.ChatMessage, []skilldef.Activation, string, restoredFiles, error) {
 	if s == nil {
 		return nil, nil, "", restoredFiles{}, errors.New("this session has no checkpoints")
 	}
@@ -599,7 +600,7 @@ func (s *checkpointStore) rewindWith(id string, mode serverapi.RewindMode, messa
 	if err := saveCheckpointsIn(dir, checkpoints); err != nil {
 		return nil, nil, "", restored, err
 	}
-	return messages, append([]SessionSkillActivation(nil), cp.Activations...), cp.Prompt, restored, nil
+	return messages, append([]skilldef.Activation(nil), cp.Activations...), cp.Prompt, restored, nil
 }
 
 // onlySkipped keeps the record of the files a restore left alone, which can still be restored from it.

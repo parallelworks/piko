@@ -15,6 +15,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
@@ -108,7 +109,7 @@ func turnReads(t *testing.T) map[string]leasedRead {
 	}
 	notebooks := func(a *Agent) *workspaceAccess { return testAccess(a.engine, nil) }
 	attach := func(ctx context.Context, a *Agent, prompt string) (string, []ImageAttachment) {
-		return a.resolveTurnFileRefs(ctx, prompt, fileRefs(prompt), SessionSkillActivation{}, false, func(string) {})
+		return a.resolveTurnFileRefs(ctx, prompt, fileRefs(prompt), skilldef.Activation{}, false, func(string) {})
 	}
 	return map[string]leasedRead{
 		"ReadFile":   {"notes.txt", tool("ReadFile", map[string]any{"path": "notes.txt"}), "leased contents"},

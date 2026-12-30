@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -25,7 +26,7 @@ const timelinePrefix = "timeline-"
 type savedTimeline struct {
 	Prefix      []SessionMessage          `json:"prefix,omitempty"`
 	Transcript  []SessionMessage          `json:"transcript"`
-	Activations []SessionSkillActivation  `json:"activations,omitempty"`
+	Activations []skilldef.Activation     `json:"activations,omitempty"`
 	Retained    []SessionRetained         `json:"retained,omitempty"`
 	Checkpoints []sessionCheckpoint       `json:"checkpoints"`
 	Files       map[string]checkpointFile `json:"files,omitempty"`

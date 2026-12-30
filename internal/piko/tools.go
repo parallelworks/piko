@@ -55,7 +55,7 @@ type ToolResult struct {
 	// call's hook dispatches, shown so a broken guard never fails invisibly.
 	HookNotices     []string
 	warnings        []string
-	skillActivation *SessionSkillActivation
+	skillActivation *skilldef.Activation
 	// stopsTurn marks a rejection with nothing to go on, which stops the turn at this call.
 	stopsTurn bool
 	// pullRequests are the URLs successful `gh pr create`, `glab mr create` or pushes that create a merge request printed, read before hooks and the size cap change Text.

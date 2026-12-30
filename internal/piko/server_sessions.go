@@ -17,6 +17,7 @@ import (
 	"github.com/parallelworks/piko/internal/gitrepo"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/statedirs"
 	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/problems"
@@ -285,7 +286,7 @@ func forkSavedSessionAsOf(id, prompt string, asOf time.Time) (*Session, error) {
 type forkSegment struct {
 	messages    []parallelworks.ChatMessage
 	timestamps  []time.Time
-	activations []SessionSkillActivation
+	activations []skilldef.Activation
 	marker      *SessionCompaction
 }
 

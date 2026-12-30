@@ -17,6 +17,7 @@ import (
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/inference"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/internal/turnstop"
 	"github.com/parallelworks/piko/serverapi"
@@ -84,7 +85,7 @@ type SubagentRequest struct {
 	// SkillAllowedTools are a forked skill's trusted allowed-tools, granted for the child's first turn.
 	SkillAllowedTools []string
 	// skillActivation makes a forked skill active in its child, so the child reads the skill's files as an inline skill's turn does.
-	skillActivation *SessionSkillActivation
+	skillActivation *skilldef.Activation
 
 	// forkHistory seeds a fork with the conversation as it stood at the call,
 	// snapshotted by runSubagent before a detached spawn waits for a slot.

@@ -149,7 +149,7 @@ type SessionMessage struct {
 	Session         *Session                   `json:"session,omitempty"`
 	Message         *parallelworks.ChatMessage `json:"message,omitempty"`
 	Compaction      *SessionCompaction         `json:"compaction,omitempty"`
-	SkillActivation *SessionSkillActivation    `json:"skillActivation,omitempty"`
+	SkillActivation *skilldef.Activation       `json:"skillActivation,omitempty"`
 	Retained        *SessionRetained           `json:"retained,omitempty"`
 	Decision        *serverapi.ToolDecision    `json:"decision,omitempty"`
 	Instructions    *SessionInstructions       `json:"instructions,omitempty"`
@@ -172,7 +172,7 @@ type SessionMessage struct {
 	SkillActivationName string `json:"skillActivationName,omitempty"`
 	// SkillActivations identifies activation envelopes preserved inside a
 	// compacted summary so later lifecycle changes can remove exact bodies.
-	SkillActivations []SessionSkillActivation `json:"skillActivations,omitempty"`
+	SkillActivations []skilldef.Activation `json:"skillActivations,omitempty"`
 	// SkillInvocation is the original slash text shown in history and previews;
 	// Message still contains the expanded prompt sent to the model.
 	SkillInvocation string `json:"skillInvocation,omitempty"`
@@ -342,20 +342,6 @@ type SessionCompaction struct {
 // rewindCompaction is the summary of the marker a rewind writes: its messages
 // replace the live conversation outright, keeping none of it.
 const rewindCompaction = "rewind"
-
-// SessionSkillActivation is a structured record of a skill activation, so
-// resume restores active-skill state from these entries instead of scanning
-// conversation text that any tool result could forge.
-type SessionSkillActivation struct {
-	Name        string          `json:"name"`
-	Prompt      string          `json:"prompt"`
-	Marker      string          `json:"marker,omitempty"`
-	Invocation  string          `json:"invocation,omitempty"`
-	Dir         string          `json:"dir,omitempty"`
-	ContentHash string          `json:"contentHash,omitempty"`
-	Source      skilldef.Source `json:"source,omitempty"`
-	Feedback    string          `json:"-"`
-}
 
 // SessionSummary is a compact representation for listing sessions.
 type SessionSummary struct {
@@ -853,7 +839,7 @@ func appendReplyRecord(sessionId string, msg parallelworks.ChatMessage, replyID 
 // records before the surviving history. Both must follow the marker, and the
 // record-first order makes a partial write fail closed: resume ignores an
 // activation whose authenticated envelope never landed.
-func PersistCompaction(sessionId string, compacted []parallelworks.ChatMessage, marker SessionCompaction, activations []SessionSkillActivation) {
+func PersistCompaction(sessionId string, compacted []parallelworks.ChatMessage, marker SessionCompaction, activations []skilldef.Activation) {
 	_ = persistHistory(sessionId, compacted, marker, activations, nil, nil)
 }
 
@@ -866,7 +852,7 @@ func transcriptEntry(msg parallelworks.ChatMessage, originals []SessionMessage, 
 	return entry
 }
 
-func persistHistory(sessionId string, compacted []parallelworks.ChatMessage, marker SessionCompaction, activations []SessionSkillActivation, original *savedTimeline, retained []SessionRetained) error {
+func persistHistory(sessionId string, compacted []parallelworks.ChatMessage, marker SessionCompaction, activations []skilldef.Activation, original *savedTimeline, retained []SessionRetained) error {
 	if sessionId == "" {
 		return nil
 	}
@@ -905,7 +891,7 @@ func persistHistory(sessionId string, compacted []parallelworks.ChatMessage, mar
 
 // appendSkillActivation records a skill activation as a structured entry;
 // a later record for the same name supersedes earlier ones on load.
-func appendSkillActivation(sessionId string, activation SessionSkillActivation) {
+func appendSkillActivation(sessionId string, activation skilldef.Activation) {
 	if sessionId == "" {
 		return
 	}
@@ -946,7 +932,7 @@ var errNoSessionHeader = errors.New("session file has no header")
 // reports whether the file ever held a message or compaction line — surviving
 // entries alone can't distinguish an untouched stub from a file whose tail is a
 // compaction marker.
-func loadSessionEntries(sessionId string) (*Session, []SessionMessage, []SessionSkillActivation, bool, error) {
+func loadSessionEntries(sessionId string) (*Session, []SessionMessage, []skilldef.Activation, bool, error) {
 	return readSessionEntries(sessionId, nil)
 }
 
@@ -990,16 +976,16 @@ type compactedSpan struct {
 	messages    []SessionMessage
 	marker      SessionCompaction
 	lead        []SessionMessage
-	activations []SessionSkillActivation
+	activations []skilldef.Activation
 }
 
 // readSessionEntries is loadSessionEntries that, given compacted, also fills it in.
-func readSessionEntries(sessionId string, compacted *compactionLog) (*Session, []SessionMessage, []SessionSkillActivation, bool, error) {
+func readSessionEntries(sessionId string, compacted *compactionLog) (*Session, []SessionMessage, []skilldef.Activation, bool, error) {
 	return readSessionEntriesAsOf(sessionId, compacted, time.Time{})
 }
 
 // readSessionEntriesAsOf is readSessionEntries for the session as it stood at asOf, when set.
-func readSessionEntriesAsOf(sessionId string, compacted *compactionLog, asOf time.Time) (*Session, []SessionMessage, []SessionSkillActivation, bool, error) {
+func readSessionEntriesAsOf(sessionId string, compacted *compactionLog, asOf time.Time) (*Session, []SessionMessage, []skilldef.Activation, bool, error) {
 	path, err := sessionFilePath(sessionId)
 	if err != nil {
 		return nil, nil, nil, false, err
@@ -1055,7 +1041,7 @@ type sessionParse struct {
 	workTime           *SessionWorkTime
 	seenUsage          map[string]bool
 	messages           []SessionMessage
-	activations        []SessionSkillActivation
+	activations        []skilldef.Activation
 	decisions          map[string]serverapi.ToolDecision
 	instructions       map[string]string
 	repositoryBaseline *SessionRepositoryBaseline
@@ -1405,12 +1391,12 @@ func samePtr[T comparable](a, b *T) bool {
 // latestActivationsPerName keeps only each skill's most recent activation
 // (ordered by last occurrence) and caps the result at maxActiveSkillPrompts,
 // so a long or externally edited activation log can't bloat resume replay.
-func latestActivationsPerName(activations []SessionSkillActivation) []SessionSkillActivation {
+func latestActivationsPerName(activations []skilldef.Activation) []skilldef.Activation {
 	if len(activations) == 0 {
 		return activations
 	}
 	seen := make(map[string]bool, len(activations))
-	deduped := make([]SessionSkillActivation, 0, len(activations))
+	deduped := make([]skilldef.Activation, 0, len(activations))
 	for _, act := range slices.Backward(activations) {
 		if seen[act.Name] {
 			continue
@@ -1427,12 +1413,12 @@ func latestActivationsPerName(activations []SessionSkillActivation) []SessionSki
 }
 
 // LoadSession reads all messages and skill activation records from a session file.
-func LoadSession(sessionId string) (*Session, []parallelworks.ChatMessage, []SessionSkillActivation, error) {
+func LoadSession(sessionId string) (*Session, []parallelworks.ChatMessage, []skilldef.Activation, error) {
 	return loadSessionAsOf(sessionId, time.Time{})
 }
 
 // loadSessionAsOf is LoadSession for the session as it stood at asOf, when set, under its current header.
-func loadSessionAsOf(sessionId string, asOf time.Time) (*Session, []parallelworks.ChatMessage, []SessionSkillActivation, error) {
+func loadSessionAsOf(sessionId string, asOf time.Time) (*Session, []parallelworks.ChatMessage, []skilldef.Activation, error) {
 	session, entries, activations, _, err := readSessionEntriesAsOf(sessionId, nil, asOf)
 	if err != nil {
 		return nil, nil, nil, err

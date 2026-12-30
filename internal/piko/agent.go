@@ -1142,13 +1142,13 @@ func (a *Agent) SetSystemPrompt(prompt string) {
 
 // SetMessages replaces the message history (used for session resume);
 // activations are the session's structured skill activation records.
-func (a *Agent) SetMessages(messages []parallelworks.ChatMessage, activations []SessionSkillActivation) {
+func (a *Agent) SetMessages(messages []parallelworks.ChatMessage, activations []skilldef.Activation) {
 	a.replaceMessages(messages, activations)
 	a.rebuildRetained(messages)
 	a.decisions.replace(nil)
 }
 
-func (a *Agent) replaceMessages(messages []parallelworks.ChatMessage, activations []SessionSkillActivation) {
+func (a *Agent) replaceMessages(messages []parallelworks.ChatMessage, activations []skilldef.Activation) {
 	skills := a.skillsSnapshot()
 	messages = sanitizeInactiveSkillMessages(messages, activations, skills)
 	a.messagesMu.Lock()
@@ -3245,7 +3245,7 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 type toolCallOutcome struct {
 	text            string
 	images          []ImageAttachment
-	skillActivation *SessionSkillActivation
+	skillActivation *skilldef.Activation
 	isError         bool
 	endTurn         bool
 	endReason       string
@@ -6474,11 +6474,11 @@ func (a *Agent) startFreshSession(id string) {
 
 // ResumeLoadedSession adopts an already-loaded session and its messages, so a
 // caller that just read the file (e.g. the resume path) doesn't parse it twice.
-func (a *Agent) ResumeLoadedSession(ctx context.Context, session *Session, messages []parallelworks.ChatMessage, activations []SessionSkillActivation) {
+func (a *Agent) ResumeLoadedSession(ctx context.Context, session *Session, messages []parallelworks.ChatMessage, activations []skilldef.Activation) {
 	a.resumeLoadedSession(ctx, session, messages, activations, nil)
 }
 
-func (a *Agent) resumeLoadedSession(ctx context.Context, session *Session, messages []parallelworks.ChatMessage, activations []SessionSkillActivation, waits []handedOffTaskWait) {
+func (a *Agent) resumeLoadedSession(ctx context.Context, session *Session, messages []parallelworks.ChatMessage, activations []skilldef.Activation, waits []handedOffTaskWait) {
 	a.WaitForTurn()
 	a.engine.ResetSkillAllowedTools()
 	skills := a.skillsSnapshot()
@@ -6576,7 +6576,7 @@ func (a *Agent) rewindForOrigin(ctx context.Context, request serverapi.RewindReq
 	restore := a.preserveRewind(ctx, request, remoteRules, outgoing, &result)
 	var restored restoredFiles
 	var newMessages []parallelworks.ChatMessage
-	var activations []SessionSkillActivation
+	var activations []skilldef.Activation
 	original := outgoing
 	resetHistory := false
 	if strings.HasPrefix(checkpointID, timelinePrefix) {
@@ -7429,7 +7429,7 @@ func droppedImagePaths(prompt string) []string {
 
 // refs are read with prompt's pastes collapsed, so a pasted "@name" never pulls
 // a file into the turn.
-func (a *Agent) resolveTurnFileRefs(ctx context.Context, prompt string, refs []string, activation SessionSkillActivation, isSkillInvocation bool, notice func(string)) (string, []ImageAttachment) {
+func (a *Agent) resolveTurnFileRefs(ctx context.Context, prompt string, refs []string, activation skilldef.Activation, isSkillInvocation bool, notice func(string)) (string, []ImageAttachment) {
 	if isSkillInvocation {
 		refs = fileRefs(activation.Invocation)
 	}

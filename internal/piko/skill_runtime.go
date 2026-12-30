@@ -28,7 +28,7 @@ type activeSkill struct {
 }
 
 type pendingSkillActivation struct {
-	record      SessionSkillActivation
+	record      skilldef.Activation
 	previous    activeSkill
 	hadPrevious bool
 }
@@ -197,11 +197,11 @@ func (r *SkillRuntime) SetSessionID(id string) {
 // invocations can request deduplication; explicit slash invocations always
 // return the body again.
 func (r *SkillRuntime) Activate(name, prompt, dir string, deduplicate bool) bool {
-	_, activated := r.activate(SessionSkillActivation{Name: name, Prompt: prompt, Dir: skilldef.CanonicalDir(dir)}, deduplicate, true)
+	_, activated := r.activate(skilldef.Activation{Name: name, Prompt: prompt, Dir: skilldef.CanonicalDir(dir)}, deduplicate, true)
 	return activated
 }
 
-func (r *SkillRuntime) activate(rec SessionSkillActivation, deduplicate, persist bool) (SessionSkillActivation, bool) {
+func (r *SkillRuntime) activate(rec skilldef.Activation, deduplicate, persist bool) (skilldef.Activation, bool) {
 	rec.Dir = skilldef.CanonicalDir(rec.Dir)
 	if rec.Marker == "" {
 		rec.Marker = newSkillActivationMarker()
@@ -236,7 +236,7 @@ func (r *SkillRuntime) activate(rec SessionSkillActivation, deduplicate, persist
 
 // activatePending exposes an explicit skill to the pending model request, but
 // delays session persistence until the provider accepts that request.
-func (r *SkillRuntime) activatePending(rec SessionSkillActivation) (SessionSkillActivation, bool) {
+func (r *SkillRuntime) activatePending(rec skilldef.Activation) (skilldef.Activation, bool) {
 	rec.Dir = skilldef.CanonicalDir(rec.Dir)
 	if rec.Marker == "" {
 		rec.Marker = newSkillActivationMarker()
@@ -262,7 +262,7 @@ func (r *SkillRuntime) activatePending(rec SessionSkillActivation) (SessionSkill
 }
 
 // readmitPending stages an explicit invocation again after compaction for its retried request.
-func (r *SkillRuntime) readmitPending(rec SessionSkillActivation) (SessionSkillActivation, error) {
+func (r *SkillRuntime) readmitPending(rec skilldef.Activation) (skilldef.Activation, error) {
 	rec, admitted := r.activatePending(rec)
 	if !admitted {
 		return rec, errors.New("skill activation limit reached while retrying; clear the session or disable an active skill before invoking another")
@@ -354,7 +354,7 @@ func (r *SkillRuntime) ActivePrompts() []string {
 // ActiveRecords returns the active skills as session activation records in
 // activation order, oldest first; compaction re-appends them after its marker
 // so the on-disk activation log stays bounded to the live set.
-func (r *SkillRuntime) ActiveRecords() []SessionSkillActivation {
+func (r *SkillRuntime) ActiveRecords() []skilldef.Activation {
 	if r == nil {
 		return nil
 	}
@@ -369,9 +369,9 @@ func (r *SkillRuntime) ActiveRecords() []SessionSkillActivation {
 		ordered = append(ordered, namedSkill{name, a})
 	}
 	sort.Slice(ordered, func(i, j int) bool { return ordered[i].seq < ordered[j].seq })
-	out := make([]SessionSkillActivation, len(ordered))
+	out := make([]skilldef.Activation, len(ordered))
 	for i, a := range ordered {
-		out[i] = SessionSkillActivation{
+		out[i] = skilldef.Activation{
 			Name: a.name, Prompt: a.prompt, Marker: a.marker, Invocation: a.invocation, Dir: a.dir,
 			ContentHash: a.contentHash, Source: a.source, Feedback: a.feedback,
 		}
@@ -475,7 +475,7 @@ func (r *SkillRuntime) DeactivateAndForget(names ...string) {
 	sessionID := r.sessionID
 	r.mu.RUnlock()
 	for _, name := range names {
-		appendSkillActivation(sessionID, SessionSkillActivation{Name: name})
+		appendSkillActivation(sessionID, skilldef.Activation{Name: name})
 	}
 }
 
@@ -484,12 +484,12 @@ func (r *SkillRuntime) DeactivateAndForget(names ...string) {
 // the activation was persisted but its turn never landed (interrupt before
 // acceptance), so "active" would block re-injection. Resource access is restored
 // only when the currently resolved skill has the recorded identity.
-func (r *SkillRuntime) RestoreActive(records []SessionSkillActivation, skills map[string]skilldef.Skill, messages []ChatMessageAlias) {
+func (r *SkillRuntime) RestoreActive(records []skilldef.Activation, skills map[string]skilldef.Skill, messages []ChatMessageAlias) {
 	if r == nil {
 		return
 	}
 	r.ResetActive()
-	present := func(rec SessionSkillActivation) bool {
+	present := func(rec skilldef.Activation) bool {
 		if rec.Marker == "" {
 			return false
 		}
@@ -508,7 +508,7 @@ func (r *SkillRuntime) RestoreActive(records []SessionSkillActivation, skills ma
 		if !ok || s.Disabled || !sameSkillIdentity(rec, s) {
 			continue
 		}
-		restored := SessionSkillActivation{
+		restored := skilldef.Activation{
 			Name: rec.Name, Prompt: rec.Prompt, Marker: rec.Marker, Invocation: rec.Invocation,
 			Dir: s.ResourceRoot(), ContentHash: s.ContentHash, Source: s.Source,
 		}
@@ -516,7 +516,7 @@ func (r *SkillRuntime) RestoreActive(records []SessionSkillActivation, skills ma
 	}
 }
 
-func sameSkillIdentity(rec SessionSkillActivation, skill skilldef.Skill) bool {
+func sameSkillIdentity(rec skilldef.Activation, skill skilldef.Skill) bool {
 	if rec.ContentHash == "" || rec.Source == "" || rec.Source != skill.Source ||
 		rec.ContentHash != skill.ContentHash {
 		return false

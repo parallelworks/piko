@@ -318,7 +318,7 @@ func TestSkillRuntimeAllowsResourceReadsOnlyWhileActive(t *testing.T) {
 func TestSkillRuntimePendingActivationRollbackRestoresPriorState(t *testing.T) {
 	runtime := NewSkillRuntime("/repo", "", nil)
 	runtime.Activate("deploy", "old prompt", "/skills/old", false)
-	rec, admitted := runtime.activatePending(SessionSkillActivation{
+	rec, admitted := runtime.activatePending(skilldef.Activation{
 		Name: "deploy", Prompt: "new prompt", Dir: "/skills/new", Feedback: "activated",
 	})
 	if !admitted {
@@ -342,7 +342,7 @@ func TestSkillRuntimePendingActivationRejectsOverflowWithoutEviction(t *testing.
 	for i := range maxActiveSkillPrompts {
 		runtime.Activate(fmt.Sprintf("skill-%02d", i), fmt.Sprintf("prompt-%02d", i), "", false)
 	}
-	rec, admitted := runtime.activatePending(SessionSkillActivation{Name: "extra", Prompt: "extra"})
+	rec, admitted := runtime.activatePending(skilldef.Activation{Name: "extra", Prompt: "extra"})
 	if admitted {
 		t.Fatal("overflow activation was admitted")
 	}
@@ -355,7 +355,7 @@ func TestSkillRuntimePendingActivationRejectsOverflowWithoutEviction(t *testing.
 func TestSkillRuntimeCommitActivationReturnsFeedbackOnce(t *testing.T) {
 	setTestHome(t)
 	runtime := NewSkillRuntime("/repo", NewSessionId(), nil)
-	rec, admitted := runtime.activatePending(SessionSkillActivation{
+	rec, admitted := runtime.activatePending(skilldef.Activation{
 		Name: "deploy", Prompt: "prompt", Feedback: "activated deploy",
 	})
 	if !admitted {
@@ -436,7 +436,7 @@ func TestBuiltInSkillTrustAndDisable(t *testing.T) {
 func TestBuiltInSkillActivationSurvivesResume(t *testing.T) {
 	setTestHome(t)
 	skill := loadSkills(t.TempDir())["activate"]
-	rec := SessionSkillActivation{
+	rec := skilldef.Activation{
 		Name: skill.Name, Prompt: "p", Marker: "m",
 		Dir: skill.Dir, ContentHash: skill.ContentHash, Source: skill.Source,
 	}

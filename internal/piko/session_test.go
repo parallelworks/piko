@@ -164,7 +164,7 @@ func TestSessionSkillActivationRoundTrip(t *testing.T) {
 	prompt := `<skill_content name="deploy" source="user">instructions</skill_content>`
 	skill := skilldef.Skill{Name: "deploy", Dir: "/skills/deploy", ContentHash: "hash", Source: skilldef.SourceUser}
 	runtime := NewSkillRuntime("/repo", id, nil)
-	runtime.activate(SessionSkillActivation{
+	runtime.activate(skilldef.Activation{
 		Name: skill.Name, Prompt: prompt, Marker: "activation-1", Dir: skill.Dir,
 		ContentHash: skill.ContentHash, Source: skill.Source,
 	}, false, true)
@@ -207,7 +207,7 @@ func TestSessionSlashSkillActivationRoundTrip(t *testing.T) {
 		t.Fatalf("SaveSession: %v", err)
 	}
 	skill := skilldef.Skill{Name: "deploy", Dir: "/skills/deploy", ContentHash: "hash", Source: skilldef.SourceUser}
-	record := SessionSkillActivation{
+	record := skilldef.Activation{
 		Name: "deploy", Prompt: "deploy instructions", Marker: "activation-1", Invocation: "/deploy prod",
 		Dir: skill.Dir, ContentHash: skill.ContentHash, Source: skill.Source,
 	}
@@ -275,7 +275,7 @@ func TestSessionCompactedSkillActivationMetadataRoundTrip(t *testing.T) {
 	if err := SaveSession(&Session{Id: id, Model: "test", UpdatedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	record := SessionSkillActivation{
+	record := skilldef.Activation{
 		Name: "deploy", Prompt: "skill instructions", Marker: "activation-1",
 		Dir: "/skills/deploy", ContentHash: "hash", Source: skilldef.SourceUser,
 	}
@@ -283,7 +283,7 @@ func TestSessionCompactedSkillActivationMetadataRoundTrip(t *testing.T) {
 		Role:    "user",
 		Content: compactSummaryMarker + "\n" + skillActivationEnvelope(record),
 	}
-	markSkillActivationRecords(&message, []SessionSkillActivation{record})
+	markSkillActivationRecords(&message, []skilldef.Activation{record})
 	if err := appendMessageEntry(id, message, true, skillActivationMessageMarker(message), skillActivationMessageName(message), skillInvocationMessageText(message), ""); err != nil {
 		t.Fatal(err)
 	}
@@ -312,12 +312,12 @@ func TestSessionSkillActivationsBoundedOnLoad(t *testing.T) {
 		t.Fatalf("AppendMessageAs: %v", err)
 	}
 	for i := range maxActiveSkillPrompts + 10 {
-		appendSkillActivation(id, SessionSkillActivation{Name: fmt.Sprintf("skill-%03d", i), Prompt: "old prompt"})
+		appendSkillActivation(id, skilldef.Activation{Name: fmt.Sprintf("skill-%03d", i), Prompt: "old prompt"})
 	}
 	for range 5 {
-		appendSkillActivation(id, SessionSkillActivation{Name: "deploy", Prompt: "stale prompt"})
+		appendSkillActivation(id, skilldef.Activation{Name: "deploy", Prompt: "stale prompt"})
 	}
-	appendSkillActivation(id, SessionSkillActivation{Name: "deploy", Prompt: "latest prompt"})
+	appendSkillActivation(id, skilldef.Activation{Name: "deploy", Prompt: "latest prompt"})
 
 	_, _, activations, err := LoadSession(id)
 	if err != nil {

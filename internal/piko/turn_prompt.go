@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 
 	"github.com/parallelworks/piko/internal/hooks"
+	"github.com/parallelworks/piko/internal/skilldef"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
@@ -21,7 +22,7 @@ type preparedTurnPrompt struct {
 	label        string
 	continuation bool
 	message      parallelworks.ChatMessage
-	activation   SessionSkillActivation
+	activation   skilldef.Activation
 	skill        bool
 	// rewritten is set when a prompt hook changed the prompt, so nobody typed it as it is.
 	rewritten bool
@@ -50,7 +51,7 @@ func withRefText(ctx context.Context, prompt, refText string) context.Context {
 	return context.WithValue(ctx, refTextKey{}, promptRefText{prompt, refText})
 }
 
-func (a *Agent) rollbackTurnSkill(activation SessionSkillActivation) {
+func (a *Agent) rollbackTurnSkill(activation skilldef.Activation) {
 	a.skillRuntime.RollbackActivation(activation.Marker)
 	a.engine.ResetSkillAllowedTools()
 	a.clearSkillEffort()
