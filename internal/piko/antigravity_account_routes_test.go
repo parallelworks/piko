@@ -3,6 +3,7 @@ package piko
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -140,6 +141,45 @@ func TestAnAntigravityAccountSignsInFromATerminal(t *testing.T) {
 	require.Len(t, accounts, 1)
 	require.Equal(t, "home@example.com", accounts[0].Email)
 	require.Contains(t, rig.call("owner", http.MethodPost, login+"/input", string(input), http.StatusConflict), "antigravity_login_finished")
+}
+
+// agy failing to run is no word on the account, whose folder is there.
+func TestAnAntigravitySignInWhoseProgramCannotRunSaysSo(t *testing.T) {
+	rig := newAntigravityAccountRig(t)
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "agy"), []byte("#!"+filepath.Join(dir, "missing")+"\n"), 0o700))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	var answer string
+	log := capturePipe(t, &os.Stderr, func() {
+		answer = rig.call("owner", http.MethodPost, "/v1/antigravity/logins", `{"account":"work","columns":80,"rows":24}`, http.StatusInternalServerError)
+	})
+	require.Contains(t, answer, "Antigravity sign-in could not start; the piko daemon log has the details")
+	require.NotContains(t, answer, dir)
+	require.Contains(t, log, dir)
+}
+
+// An account's reads wait while it signs in, so a sign-in that comes to nothing has to let them go on.
+func TestAnAntigravityAccountIsReadAgainAfterASignInThatDidNotStart(t *testing.T) {
+	for name, calledOff := range map[string]bool{"refused": false, "called off": true} {
+		t.Run(name, func(t *testing.T) {
+			rig := newAntigravityAccountRig(t)
+			logins := rig.server.antigravityLogins
+			request, end := context.WithCancel(t.Context())
+			defer end()
+			start := logins.cli.start
+			logins.cli.start = func(ctx context.Context, account string, columns, rows uint16) (*logincli.Terminal, func(context.Context) (string, error), error) {
+				if !calledOff {
+					return nil, nil, errors.New("refused")
+				}
+				defer end()
+				return start(ctx, account, columns, rows)
+			}
+			_, err := rig.server.startLogin(request, logins, &antigravityAccountUse, "", "owner", "work", 80, 24)
+			require.Error(t, err)
+			account := rig.accounts("", "?account=work")[0]
+			require.Equal(t, workEmail, account.Email, "error code %q", account.ErrorCode)
+		})
+	}
 }
 
 // What was read of an account before it signed in again may be another login's.

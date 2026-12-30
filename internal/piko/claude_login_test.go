@@ -1,16 +1,24 @@
 package piko
 
 import (
+	"context"
 	"errors"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/logincli"
 	"github.com/parallelworks/piko/internal/testwait"
+	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/stretchr/testify/require"
@@ -201,6 +209,87 @@ func TestClaudeLoginServiceLimitsAndShutdown(t *testing.T) {
 	}
 	_, err = rig.server.startClaudeLogin(t.Context(), "", "owner", "after-close", 80, 24)
 	require.ErrorIs(t, err, errSessionClosed)
+}
+
+// A window can close while its sign-in is still being started, and then nobody would answer it.
+func TestClaudeLoginServiceCallsOffAStartNobodyWaitsFor(t *testing.T) {
+	// early says that the request ends ahead of the CLI's own start, not as that is done.
+	for name, early := range map[string]bool{"as it starts": true, "as it is done starting": false} {
+		t.Run(name, func(t *testing.T) {
+			rig, _ := newClaudeLoginRig(t)
+			require.NoError(t, settings.SaveCodeRemoteStart(true))
+			request, end := context.WithCancel(t.Context())
+			logins := rig.server.claudeLogins
+			start, called := logins.cli.start, false
+			var terminal *logincli.Terminal
+			logins.cli.start = func(ctx context.Context, account string, columns, rows uint16) (*logincli.Terminal, func(context.Context) (string, error), error) {
+				if early {
+					end()
+					select {
+					case <-ctx.Done():
+						called = true
+					case <-time.After(5 * time.Second):
+					}
+					return nil, nil, errors.New("not started")
+				}
+				var signedIn func(context.Context) (string, error)
+				var err error
+				terminal, signedIn, err = start(ctx, account, columns, rows)
+				end()
+				return terminal, signedIn, err
+			}
+			login, err := rig.server.startClaudeLogin(request, "", "owner", "work", 80, 24)
+			require.Error(t, err)
+			require.Nil(t, login)
+			require.False(t, logins.running())
+			if early {
+				require.True(t, called, "the start went on")
+				return
+			}
+			require.ErrorIs(t, err, context.Canceled)
+			state, _ := terminal.Snapshot(0)
+			require.True(t, state.Finished, "the sign-in went on")
+			logins.cli.start = start
+			login, err = rig.server.startClaudeLogin(t.Context(), "", "owner", "work", 80, 24)
+			require.NoError(t, err)
+			awaitClaudeLogin(t, login, false)
+		})
+	}
+}
+
+// An error that isn't worded for whoever asks can name a path on this computer, which is for the daemon's log.
+func TestALoginThatCannotStartSaysWhy(t *testing.T) {
+	const refused, failed = "Claude Code sign-in could not start: operation not permitted; try again", "Claude Code sign-in could not start; the piko daemon log has the details"
+	for name, tc := range map[string]struct {
+		err    error
+		status int
+		says   string
+		logged bool
+	}{
+		"refused by the system":   {&fs.PathError{Op: "fork/exec", Path: "/home/owner/bin/claude", Err: syscall.EPERM}, http.StatusInternalServerError, refused, true},
+		"refused a terminal":      {syscall.EPERM, http.StatusInternalServerError, refused, true},
+		"another system error":    {&fs.PathError{Op: "open", Path: "/home/owner/ptmx", Err: syscall.ENOENT}, http.StatusInternalServerError, failed, true},
+		"as Windows reports it":   {fmt.Errorf("starting %q: %w", `C:\Users\owner\claude.exe`, syscall.Errno(5)), http.StatusInternalServerError, failed, true},
+		"a folder open to others": {errors.New("/home/owner/.config/pw keeps mode -rwxr-xr-x after a chmod to -rwx------"), http.StatusInternalServerError, failed, true},
+		"called off":              {fmt.Errorf("lock /home/owner/.config/pw/profiles: %w", context.Canceled), http.StatusInternalServerError, "context canceled", false},
+		"already explained":       {problems.ClaudeAccountNameTaken.New("taken").WithCause(&fs.PathError{Op: "mkdir", Path: "/home/owner", Err: fs.ErrExist}), http.StatusConflict, "taken", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rig, _ := newClaudeLoginRig(t)
+			rig.server.claudeLogins.cli.start = func(context.Context, string, uint16, uint16) (*logincli.Terminal, func(context.Context) (string, error), error) {
+				return nil, nil, tc.err
+			}
+			request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/claude-code/logins", strings.NewReader(`{"account":"work","columns":80,"rows":24}`))
+			request.Header.Set("Content-Type", "application/json")
+			response := httptest.NewRecorder()
+			// The daemon's log is its stderr.
+			log := capturePipe(t, &os.Stderr, func() { rig.server.handler().ServeHTTP(response, request) })
+			require.Equal(t, tc.status, response.Code, response.Body.String())
+			require.Contains(t, response.Body.String(), tc.says)
+			require.NotContains(t, response.Body.String(), "owner")
+			require.Equal(t, tc.logged, strings.Contains(log, tc.err.Error()), "log: %s", log)
+		})
+	}
 }
 
 func TestClaudeLoginServiceChecksOfficialSignInStatus(t *testing.T) {

@@ -3,8 +3,12 @@ package piko
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
+	"os"
 	"slices"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/parallelworks/foundation/problem"
@@ -179,13 +183,20 @@ func (s *loginService) start(ctx context.Context, session, actor, account string
 	if err != nil {
 		return nil, err
 	}
+	request := ctx
 	ctx, cancel := context.WithTimeout(s.ctx, loginLifetime)
 	expiresAt, _ := ctx.Deadline()
+	// A sign-in outlives the request that started it, but a request that ends sooner calls it off.
+	stop := context.AfterFunc(request, cancel)
 	terminal, signedIn, err := s.cli.start(ctx, account, columns, rows)
+	if !stop() && err == nil {
+		_ = terminal.Close()
+		err = request.Err()
+	}
 	if err != nil {
 		cancel()
 		resume()
-		return nil, err
+		return nil, s.startErr(err)
 	}
 	login := &loginRecord{
 		info:  serverapi.ClaudeLogin{Id: textutil.RandomHex(16), Account: account, Status: "running", ExpiresAt: expiresAt},
@@ -196,6 +207,23 @@ func (s *loginService) start(ctx context.Context, session, actor, account string
 	s.logins[login.info.Id] = login
 	go login.complete(ctx, signedIn)
 	return login, nil
+}
+
+// startErr is what a client hears of a sign-in that could not start. Only a problem is worded for one: any other error can name a path on this computer, so it goes to the daemon's log.
+func (s *loginService) startErr(err error) error {
+	if _, known := errors.AsType[*problem.Problem](err); known {
+		return err
+	}
+	// The request ended or the daemon stops, so nothing went wrong.
+	if errors.Is(err, context.Canceled) {
+		return context.Canceled
+	}
+	fmt.Fprintf(os.Stderr, "piko daemon: could not start a sign-in to %s: %v\n", s.cli.product, err)
+	reason := " sign-in could not start; the piko daemon log has the details"
+	if errors.Is(err, syscall.EPERM) {
+		reason = " sign-in could not start: operation not permitted; try again, or see the piko daemon log for the details"
+	}
+	return problem.Status(http.StatusInternalServerError, s.cli.product+reason).WithCause(err)
 }
 
 func (s *loginService) signingIn(account string) bool {
