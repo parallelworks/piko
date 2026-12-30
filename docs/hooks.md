@@ -174,8 +174,9 @@ A saved session opened while the computer is signed in to another account than t
 these hooks for its first turn too. It then fires `SessionStart` with source `resume`, or with
 `clear` after a `/clear`. If it was saved without any messages, the source is `startup` either way.
 
-`SessionStart` doesn't fire again for a session that piko itself unloaded because it was idle, or took
-over in an update, if you open it again within 24 hours and before the daemon stops.
+`SessionStart` doesn't fire again if you open a session within 24 hours after piko unloaded it because
+it was idle, or after an update took it over. It does if the daemon has stopped since, or was updated
+after the session was unloaded.
 
 ## Reviewing hooks
 
