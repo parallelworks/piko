@@ -12,7 +12,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/fspath"
-	"github.com/parallelworks/piko/internal/pathguard"
+	"github.com/parallelworks/piko/internal/localsession"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/testhome"
@@ -139,7 +139,7 @@ func TestSandboxModeRemotePiko(t *testing.T) {
 			raw, _ := json.Marshal(args)
 			for _, name := range []string{"Bash", "Monitor"} {
 				call, refused, err := bash.authorize(t.Context(), name, raw, args)
-				if err != nil || strings.Contains(refused, pathguard.RemoteSessionRefusal) != tc.refused || !tc.refused && (refused != "" || !call.sandbox.confines()) {
+				if err != nil || strings.Contains(refused, localsession.RemoteRefusal) != tc.refused || !tc.refused && (refused != "" || !call.sandbox.confines()) {
 					t.Errorf("%s: refused=%q sandbox=%+v err=%v, want refused %t", name, refused, call.sandbox, err, tc.refused)
 				}
 			}

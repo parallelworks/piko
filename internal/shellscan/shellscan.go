@@ -1,4 +1,4 @@
-// Package shellscan reads a shell command's words as bash would expand them: the paths they name, the directories the command moves to and where its git calls look for a repository.
+// Package shellscan reads a shell command's words as bash would expand them: the paths they name, the directories the command moves to and where its git calls look for a repository. Join is the reverse and quotes words into a command.
 package shellscan
 
 import (
