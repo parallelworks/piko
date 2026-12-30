@@ -267,6 +267,7 @@ func TestGrepSearchesForAPatternThatStartsWithADash(t *testing.T) {
 // ignores and a tracked file included, nor a binary file. A search that names an ignored folder or a binary file
 // still reads it.
 func TestGrepFallbackReadsWhatGitDoesNotIgnore(t *testing.T) {
+	setTestHome(t)
 	ws := t.TempDir()
 	testhome.InitGit(t, ws)
 	testhome.WriteFile(t, filepath.Join(ws, ".gitignore"), "/build/\n/node_modules/\n/generated/\n")
@@ -300,6 +301,7 @@ func TestGrepFallbackReadsWhatGitDoesNotIgnore(t *testing.T) {
 // Without ripgrep, a search of a git repository reads the files git lists, less those a deny rule covers, in a repository
 // nested in it too. A walk of the folder would find the ignored file, so its absence says git's list was read.
 func TestGrepFallbackLeavesOutDeniedFilesGitLists(t *testing.T) {
+	setTestHome(t)
 	ws := t.TempDir()
 	for name, content := range map[string]string{
 		".gitignore": "ignored.txt\n", "ignored.txt": "needle ignored\n", ".env": "needle SECRET\n", "a.txt": "needle fine\n",

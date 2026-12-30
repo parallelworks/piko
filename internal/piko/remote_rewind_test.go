@@ -241,7 +241,8 @@ func TestASessionInTheSettingsFolderKeepsThemFromTheWeb(t *testing.T) {
 	id := ls.agent.RewindCheckpoints()[0].ID
 	files := previewRewind(t, rig, ls, id)
 	assert.Equal(t, []serverapi.RewindSkippedFile{{Path: name, Reason: serverapi.RewindSkipProtected}}, files.Skipped)
-	acceptRewind(t, rig, ls, serverapi.RewindRequest{CheckpointId: id, Mode: serverapi.RewindCode, Revision: files.Revision})
+	status, _, answer := acceptRewind(t, rig, ls, serverapi.RewindRequest{CheckpointId: id, Mode: serverapi.RewindCode, Revision: files.Revision})
+	assert.Equal(t, http.StatusForbidden, status, "the rewind answered %s", answer)
 	requireRewindContent(t, path, lowered)
 }
 

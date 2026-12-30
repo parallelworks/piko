@@ -221,6 +221,9 @@ func TestSkillPlaceholdersLeaveOutADeniedPath(t *testing.T) {
 		Skills: map[string]skilldef.Skill{"env": {Name: "env", UserInvocable: true, Source: skilldef.SourceUser, AllowedTools: []string{"Bash(cat:*)"}, Body: "It holds: !`cat .env`"}},
 	})
 	for _, remote := range []bool{false, true} {
+		if remote { // the skill's grant doesn't hold for a remote turn
+			a.engine.SetMode(permissions.ModeBypass)
+		}
 		prompt, ok := a.ResolveSkill(withSkillCommandOrigin(t.Context(), remote), "env", "")
 		if want := "It holds: [shell command skipped: Permission to read " + filepath.Join(ws, ".env") + " has been denied.]"; !ok || !strings.Contains(prompt, want) {
 			t.Errorf("remote %v: prompt = %q, want %q in it", remote, prompt, want)
