@@ -39,6 +39,7 @@ import (
 	"github.com/parallelworks/piko/internal/modelimage"
 	"github.com/parallelworks/piko/internal/pathguard"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/regularfile"
 	"github.com/parallelworks/piko/internal/sleep"
 	"github.com/parallelworks/piko/internal/statedirs"
 	"github.com/parallelworks/piko/internal/textutil"
@@ -128,9 +129,14 @@ type Agent struct {
 	turnHold turnSettingsHold
 	// archiver is the daemon's hosted session, which ArchiveSession archives when the turn ends.
 	archiver sessionArchiver
-	// rulesMu serializes rule edits: each reads the rules and swaps in a new
-	// set, so two at once, such as an "always allow" answer and a
-	// /permissions edit mid-turn, would drop one.
+	// ruleEditMu serializes rule edits, so that two at once, such as an
+	// "always allow" answer and a /permissions edit mid-turn, end in the same
+	// order in their file and in the session. An edit can wait for a file that
+	// another program holds.
+	ruleEditMu sync.Mutex
+	// rulesMu serializes changes to the session's rules, each of which reads
+	// them and swaps in a new set, so two at once would drop one. It is never
+	// held while waiting for a file. An edit takes it after ruleEditMu.
 	rulesMu sync.Mutex
 
 	// onTurnPanic, when set, contains a panic in the turn goroutine to this
@@ -605,7 +611,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 			a.approvedWriteDirs.add(canon, true)
 		}
 	}
-	a.pinWorkspaceSandbox()
+	a.pinWorkspaceSandbox(regularfile.NoWait)
 	a.engine.SetRules(cfg.Rules)
 	a.usage.SetContextLimit(defaultContextWindow, true)
 	a.usage.SetContextCap(a.autoCompactWindow)
@@ -4595,14 +4601,16 @@ func (a *Agent) PermissionRules() []permissions.Rule {
 
 // ReloadPermissionRules re-reads the settings files' rules; the session's --allowedTools rules stay.
 func (a *Agent) ReloadPermissionRules() {
-	// An edit nobody has answered for is the launch prompt's to settle; until then the rules the session was trusted with stay.
-	if !settings.LoadCode().WorkspaceTrustDecided(a.cwd()) {
-		return
-	}
 	root := a.subagentRoot()
 	root.rulesMu.Lock()
 	defer root.rulesMu.Unlock()
-	rules := config.PermissionRules(a.cwd())
+	// Read with the lock, or rules from before an edit could take the place of what it left.
+	cfg := config.Now(a.cwd())
+	// An edit nobody has answered for is the launch prompt's to settle; until then the rules the session was trusted with stay.
+	if !cfg.Files.Decided() {
+		return
+	}
+	rules := cfg.PermissionRules()
 	for _, r := range a.PermissionRules() {
 		if r.Source == permissions.SourceCLI {
 			rules = append(rules, r)
@@ -4766,8 +4774,11 @@ func (a *Agent) AddPermissionRule(ctx context.Context, kind permissions.RuleKind
 		return err
 	}
 	root := a.subagentRoot()
-	root.rulesMu.Lock()
-	defer root.rulesMu.Unlock()
+	root.ruleEditMu.Lock()
+	defer root.ruleEditMu.Unlock()
+	// Each scope keeps its own copy; only the same scope dedupes.
+	added := permissions.Rule{Raw: rule, Source: source, Kind: kind}
+	held := slices.Contains(a.PermissionRules(), added)
 	if a.depth == 0 {
 		if err := config.UpdateRules(ctx, a.cwd(), source, string(kind), func(saved []string) []string {
 			if slices.ContainsFunc(saved, config.SameRule(rule)) {
@@ -4778,22 +4789,31 @@ func (a *Agent) AddPermissionRule(ctx context.Context, kind permissions.RuleKind
 			return err
 		}
 	}
-	// Each scope keeps its own copy; only the same scope dedupes.
-	added := permissions.Rule{Raw: rule, Source: source, Kind: kind}
-	rules := a.PermissionRules()
-	if slices.Contains(rules, added) {
-		return nil
+	a.changeRules(func(rules []permissions.Rule) []permissions.Rule {
+		// A reload can have taken it from the file already.
+		if slices.Contains(rules, added) {
+			return rules
+		}
+		return append(rules, added)
+	})
+	if !held {
+		a.notifyRulesChange(kind, "", rule)
 	}
-	a.engine.SetRules(append(rules, added))
-	a.notifyRulesChange(kind, "", rule)
 	return nil
+}
+
+func (a *Agent) changeRules(change func(rules []permissions.Rule) []permissions.Rule) {
+	root := a.subagentRoot()
+	root.rulesMu.Lock()
+	defer root.rulesMu.Unlock()
+	a.engine.SetRules(change(a.PermissionRules()))
 }
 
 // RemovePermissionRule returns the sources the rule left; a file that refuses the write keeps its session copy.
 func (a *Agent) RemovePermissionRule(ctx context.Context, kind permissions.RuleKind, rule string) ([]permissions.RuleSource, error) {
 	root := a.subagentRoot()
-	root.rulesMu.Lock()
-	defer root.rulesMu.Unlock()
+	root.ruleEditMu.Lock()
+	defer root.ruleEditMu.Unlock()
 	var sources []permissions.RuleSource
 	for _, r := range a.PermissionRules() {
 		if r.Kind == kind && r.Raw == rule && !slices.Contains(sources, r.Source) {
@@ -4812,9 +4832,11 @@ func (a *Agent) RemovePermissionRule(ctx context.Context, kind permissions.RuleK
 		removed = append(removed, source)
 	}
 	if len(removed) > 0 {
-		a.engine.SetRules(slices.DeleteFunc(a.PermissionRules(), func(r permissions.Rule) bool {
-			return r.Kind == kind && r.Raw == rule && slices.Contains(removed, r.Source)
-		}))
+		a.changeRules(func(rules []permissions.Rule) []permissions.Rule {
+			return slices.DeleteFunc(rules, func(r permissions.Rule) bool {
+				return r.Kind == kind && r.Raw == rule && slices.Contains(removed, r.Source)
+			})
+		})
 		a.notifyRulesChange(kind, rule, "")
 	}
 	return removed, errors.Join(errs...)
@@ -7732,11 +7754,16 @@ func (a *Agent) ValidateSlashPrompt(name, args string) error {
 // removed, disabled, or changed are scrubbed and cannot be restored.
 func (a *Agent) ReloadSkills(ctx context.Context) string {
 	target := a.subagentRoot()
+	skills, commands := target.definitionsAt(config.Now(target.cwd()).Files)
+	return target.loadSkills(ctx, skills, commands)
+}
+
+func (a *Agent) loadSkills(ctx context.Context, skillDefs, commandDefs settings.Definitions) string {
+	target := a.subagentRoot()
 	defsWorkspace := target.defsWorkspaceSnapshot()
-	skillsDir, commandsDir := target.definitionDirs()
-	skills, diags := skilldef.Load(skillsDir)
+	skills, diags := skilldef.LoadFrom(skillDefs)
 	skilldef.ApplyDisabled(skills)
-	commands := skilldef.LoadCommands(commandsDir)
+	commands := skilldef.LoadCommandsFrom(commandDefs)
 	target.replaceSkillState(skills, commands, diags, defsWorkspace)
 	for _, current := range target.skillStateAgents() {
 		records := current.skillRuntime.ActiveRecords()

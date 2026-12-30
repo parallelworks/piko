@@ -23,6 +23,7 @@ import (
 	"github.com/parallelworks/foundation/problem"
 	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/chatcontent"
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/pathguard"
 	"github.com/parallelworks/piko/internal/permissions"
@@ -30,7 +31,6 @@ import (
 	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/internal/turnstop"
 	"github.com/parallelworks/piko/serverapi"
-	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
@@ -385,14 +385,12 @@ func staleReviewBackoff(attempt int) time.Duration {
 	return base + time.Duration((rand.Float64()*2-1)*float64(base)/10)
 }
 
-// checkerRules are the session's ask and deny rules, held by the agents that check its actions, the reviewer and a hook's verifier, which can ask no one, so an ask rule refuses for them too; never its allow rules, and a workspace's only while the user's approval of its settings files holds, so a repo can't hide what it runs from them.
+// checkerRules are the session's ask and deny rules, held by the agents that check its actions, the reviewer and a hook's verifier, which can ask no one, so an ask rule refuses for them too; never its allow rules, and a workspace's only while the user's approval of the settings file they are from holds, so a repo can't hide what it runs from them.
 func (a *Agent) checkerRules() []permissions.Rule {
 	rules := slices.Concat(a.engine.Asklist().Rules(), a.engine.Denylist().Rules())
-	if settings.LoadCode().WorkspaceTrusted(a.subagentRoot().workspace) {
-		return rules
-	}
+	cfg := config.Now(a.subagentRoot().workspace)
 	return slices.DeleteFunc(rules, func(r permissions.Rule) bool {
-		return r.Source == permissions.SourceProject || r.Source == permissions.SourceLocal
+		return (r.Source == permissions.SourceProject || r.Source == permissions.SourceLocal) && !cfg.Approves(r.Source)
 	})
 }
 

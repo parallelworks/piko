@@ -104,10 +104,10 @@ func newHookTestEnv(t *testing.T, mode permissions.Mode, hooksJSON string, respo
 // attachTrustedHooks trusts the workspace's project hooks, which stay inert until trusted, and attaches an engine built from them.
 func attachTrustedHooks(t *testing.T, ws string, agent *Agent) {
 	t.Helper()
-	if err := hooks.SaveTrustedFingerprint(ws, hooks.ProjectFingerprint(config.HookLayers(ws))); err != nil {
+	if err := hooks.SaveTrustedFingerprint(ws, hooks.ProjectFingerprint(config.Now(ws).HookLayers())); err != nil {
 		t.Fatal(err)
 	}
-	engine, warns := newHookEngine(t.Context(), ws, agent)
+	engine, warns := newHookEngine(t.Context(), config.Now(ws), agent)
 	if len(warns) > 0 {
 		t.Fatalf("unexpected hook config warnings: %v", warns)
 	}
@@ -148,7 +148,7 @@ func TestHooksProjectHooksInertUntilTrusted(t *testing.T) {
 	}
 
 	agent := NewAgent(AgentConfig{Model: "test-model", Workspace: ws, Mode: permissions.ModeAcceptEdits})
-	engine, warns := newHookEngine(t.Context(), ws, agent)
+	engine, warns := newHookEngine(t.Context(), config.Now(ws), agent)
 	if len(warns) != 1 || !strings.Contains(warns[0].Message, "trust") {
 		t.Fatalf("want a single trust warning, got %v", warns)
 	}
@@ -158,15 +158,15 @@ func TestHooksProjectHooksInertUntilTrusted(t *testing.T) {
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatal("untrusted project hook executed")
 	}
-	if got := hooks.UntrustedProjectBindings(ws, ws, config.HookLayers(ws)); len(got) != 1 {
+	if got := hooks.UntrustedProjectBindings(ws, ws, config.Now(ws).HookLayers()); len(got) != 1 {
 		t.Errorf("untrusted hooks should be listable for /hooks, got %+v", got)
 	}
 
 	// Trusting the fingerprint enables the hooks on the next engine build.
-	if err := hooks.SaveTrustedFingerprint(ws, hooks.ProjectFingerprint(config.HookLayers(ws))); err != nil {
+	if err := hooks.SaveTrustedFingerprint(ws, hooks.ProjectFingerprint(config.Now(ws).HookLayers())); err != nil {
 		t.Fatal(err)
 	}
-	engine, warns = newHookEngine(t.Context(), ws, agent)
+	engine, warns = newHookEngine(t.Context(), config.Now(ws), agent)
 	if len(warns) != 0 {
 		t.Fatalf("trusted config must load clean, got %v", warns)
 	}
@@ -656,7 +656,7 @@ func TestHookStatusBrowserSnapshot(t *testing.T) {
 	if !foundEdited {
 		t.Fatal("edited hook missing from browser snapshot")
 	}
-	if !env.agent.reviewedHooks(hooks.ProjectFingerprint(config.HookLayers(env.ws))) {
+	if !env.agent.reviewedHooks(hooks.ProjectFingerprint(config.Now(env.ws).HookLayers())) {
 		t.Fatal("browser must record the reviewed fingerprint")
 	}
 	if msg, err := handleHooksTrust(env.agent); err != nil || !strings.Contains(msg, "trusted") {

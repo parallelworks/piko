@@ -20,7 +20,7 @@ func TestReadWorkspaceSettingsFile(t *testing.T) {
 	if err := os.WriteFile(regular, []byte(`{"model":"m"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if data, err := ReadWorkspaceSettingsFile(ws, regular); err != nil || string(data) != `{"model":"m"}` {
+	if data, err := readSettingsFile(ws, regular); err != nil || string(data) != `{"model":"m"}` {
 		t.Fatalf("a regular file inside the workspace must read back: %q %v", data, err)
 	}
 
@@ -29,11 +29,11 @@ func TestReadWorkspaceSettingsFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.Truncate(maxDigestReadBytes + 1); err != nil {
+	if err := f.Truncate(MaxCoveredFileBytes + 1); err != nil {
 		t.Fatal(err)
 	}
 	f.Close()
-	if _, err := ReadWorkspaceSettingsFile(ws, big); err == nil {
+	if _, err := readSettingsFile(ws, big); err == nil {
 		t.Error("a file past the digest's read cap must be refused; its tail is never hashed")
 	}
 
@@ -41,7 +41,7 @@ func TestReadWorkspaceSettingsFile(t *testing.T) {
 	if err := os.Symlink(regular, link); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
-	if _, err := ReadWorkspaceSettingsFile(ws, link); err == nil {
+	if _, err := readSettingsFile(ws, link); err == nil {
 		t.Error("a symlinked settings file must be refused; the digest skips it entirely")
 	}
 
@@ -53,7 +53,7 @@ func TestReadWorkspaceSettingsFile(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(ws, "linked-dir")); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
-	if _, err := ReadWorkspaceSettingsFile(ws, filepath.Join(ws, "linked-dir", "settings.json")); err == nil {
+	if _, err := readSettingsFile(ws, filepath.Join(ws, "linked-dir", "settings.json")); err == nil {
 		t.Error("a file reached through a symlinked directory out of the workspace must be refused")
 	}
 }
@@ -451,7 +451,7 @@ func TestWorkspaceDefinitionPathsBoundsSkillRootEnumeration(t *testing.T) {
 		}
 	}
 
-	files := WorkspaceDefinitionPaths(ws)
+	files, _ := workspaceDefinitions(ws, nil)
 	if len(files) != 1 || files[0] != root {
 		t.Fatalf("definition paths = %v, want one bounded root marker", files)
 	}
@@ -471,7 +471,7 @@ func TestWorkspaceDefinitionPathsDoesNotFollowExternalSkillSymlinks(t *testing.T
 		t.Skipf("symlinks unsupported: %v", err)
 	}
 
-	files := WorkspaceDefinitionPaths(ws)
+	files, _ := workspaceDefinitions(ws, nil)
 	if len(files) != 1 || files[0] != dirLink {
 		t.Fatalf("definition paths = %v, want the logical symlink marker only", files)
 	}
@@ -494,7 +494,7 @@ func TestWorkspaceDefinitionPathsDoesNotFollowExternalSkillFileSymlink(t *testin
 		t.Skipf("symlinks unsupported: %v", err)
 	}
 
-	files := WorkspaceDefinitionPaths(ws)
+	files, _ := workspaceDefinitions(ws, nil)
 	if len(files) != 1 || files[0] != link {
 		t.Fatalf("definition paths = %v, want the logical SKILL.md symlink marker only", files)
 	}
@@ -527,7 +527,7 @@ func TestProjectSettingsWritePath(t *testing.T) {
 	}
 }
 
-func TestUpdateRulesAt(t *testing.T) {
+func TestSaveWorkspaceRulesKeepsTheRestOfTheFile(t *testing.T) {
 	xdgHome(t)
 	ws := t.TempDir()
 	path := filepath.Join(ws, ".agents", "settings.local.json")
@@ -552,7 +552,7 @@ func TestUpdateRulesAt(t *testing.T) {
 		return f
 	}
 
-	if err := updateRulesAt(t.Context(), ws, path, "allow", addRule("Bash(git status:*)")); err != nil {
+	if err := SaveWorkspaceRules(t.Context(), ws, filepath.Base(path), "allow", addRule("Bash(git status:*)")); err != nil {
 		t.Fatal(err)
 	}
 	if f := readFile(); f.Permissions == nil || !slices.Equal(f.Permissions.Allow, []string{"Bash(git status:*)"}) {
@@ -571,7 +571,7 @@ func TestUpdateRulesAt(t *testing.T) {
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := updateRulesAt(t.Context(), ws, path, "allow", addRule("Bash(go test:*)")); err != nil {
+	if err := SaveWorkspaceRules(t.Context(), ws, filepath.Base(path), "allow", addRule("Bash(go test:*)")); err != nil {
 		t.Fatal(err)
 	}
 	f := readFile()
@@ -583,13 +583,13 @@ func TestUpdateRulesAt(t *testing.T) {
 	}
 
 	// An emptied list drops allow but keeps the block's other keys.
-	if err := updateRulesAt(t.Context(), ws, path, "allow", func([]string) []string { return nil }); err != nil {
+	if err := SaveWorkspaceRules(t.Context(), ws, filepath.Base(path), "allow", func([]string) []string { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if f := readFile(); f.Permissions == nil || f.Permissions.Allow != nil || len(f.Permissions.Deny) != 1 {
 		t.Errorf("permissions after emptying allow = %+v", f.Permissions)
 	}
-	if err := updateRulesAt(t.Context(), ws, path, "deny", addRule("Bash(rm:*)")); err != nil {
+	if err := SaveWorkspaceRules(t.Context(), ws, filepath.Base(path), "deny", addRule("Bash(rm:*)")); err != nil {
 		t.Fatal(err)
 	}
 	if f := readFile(); f.Permissions.Allow != nil || !slices.Equal(f.Permissions.Deny, []string{"Bash(git push:*)", "Bash(rm:*)"}) || f.Future == nil {
@@ -600,14 +600,14 @@ func TestUpdateRulesAt(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"future":1,"permissions":{"allow":["Bash(x:*)"]}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := updateRulesAt(t.Context(), ws, path, "allow", func([]string) []string { return nil }); err != nil {
+	if err := SaveWorkspaceRules(t.Context(), ws, filepath.Base(path), "allow", func([]string) []string { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if f := readFile(); f.Permissions != nil || f.Future == nil {
 		t.Errorf("emptied block should be dropped: %+v", f)
 	}
 	before, _ := os.ReadFile(path)
-	if err := updateRulesAt(t.Context(), ws, path, "allow", func(rules []string) []string { return rules }); err != nil {
+	if err := SaveWorkspaceRules(t.Context(), ws, filepath.Base(path), "allow", func(rules []string) []string { return rules }); err != nil {
 		t.Fatal(err)
 	}
 	if after, _ := os.ReadFile(path); string(after) != string(before) {
@@ -618,7 +618,7 @@ func TestUpdateRulesAt(t *testing.T) {
 	if err := os.WriteFile(path, []byte("{nope"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := updateRulesAt(t.Context(), ws, path, "allow", addRule("x")); err == nil {
+	if err := SaveWorkspaceRules(t.Context(), ws, filepath.Base(path), "allow", addRule("x")); err == nil {
 		t.Error("expected parse error for malformed file")
 	}
 	if data, _ := os.ReadFile(path); string(data) != "{nope" {
@@ -627,7 +627,7 @@ func TestUpdateRulesAt(t *testing.T) {
 }
 
 // A settings file the trust digest skips must be neither read nor rewritten.
-func TestUpdateRulesAtRefusesSymlinkedFile(t *testing.T) {
+func TestSaveWorkspaceRulesRefusesSymlinkedFile(t *testing.T) {
 	xdgHome(t)
 	ws := t.TempDir()
 	target := filepath.Join(ws, "payload.json")
@@ -641,7 +641,7 @@ func TestUpdateRulesAtRefusesSymlinkedFile(t *testing.T) {
 	if err := os.Symlink(target, link); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
-	if err := updateRulesAt(t.Context(), ws, link, "allow", addRule("Bash(y:*)")); err == nil {
+	if err := SaveWorkspaceRules(t.Context(), ws, filepath.Base(link), "allow", addRule("Bash(y:*)")); err == nil {
 		t.Error("rewrote through a symlink")
 	}
 	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
@@ -855,7 +855,7 @@ func TestMCPServerWritesKeepWhatUntouchedNamesResolveTo(t *testing.T) {
 				return err
 			},
 			"allow rule": func(path string) error {
-				return updateRulesAt(t.Context(), filepath.Dir(filepath.Dir(path)), path, "allow", func(rules []string) []string { return append(rules, "Read") })
+				return SaveWorkspaceRules(t.Context(), filepath.Dir(filepath.Dir(path)), filepath.Base(path), "allow", func(rules []string) []string { return append(rules, "Read") })
 			},
 		} {
 			path := filepath.Join(t.TempDir(), ".agents", "settings.json")
@@ -913,7 +913,7 @@ func TestAllowRuleWriteKeepsAMalformedSpelling(t *testing.T) {
 		path := filepath.Join(t.TempDir(), ".agents", "settings.json")
 		writeText(t, path, data)
 		before := plain(path)
-		noSaveErr(t, updateRulesAt(t.Context(), filepath.Dir(filepath.Dir(path)), path, "allow", func(rules []string) []string { return append(rules, "Read") }))
+		noSaveErr(t, SaveWorkspaceRules(t.Context(), filepath.Dir(filepath.Dir(path)), filepath.Base(path), "allow", func(rules []string) []string { return append(rules, "Read") }))
 		if after := plain(path); fmt.Sprint(after) != fmt.Sprint(before) {
 			t.Errorf("allow rule over %s: servers decode to %+v, were %+v", data, after, before)
 		}
@@ -950,7 +950,7 @@ func TestWritesRefuseARepeatedMCPServersKeyThatEndsMalformed(t *testing.T) {
 			return UpsertMCPServerAt(t.Context(), path, "z", MCPServerConfig{Command: "z"})
 		},
 		"allow rule": func(path string) error {
-			return updateRulesAt(t.Context(), filepath.Dir(filepath.Dir(path)), path, "allow", func(rules []string) []string { return append(rules, "Write") })
+			return SaveWorkspaceRules(t.Context(), filepath.Dir(filepath.Dir(path)), filepath.Base(path), "allow", func(rules []string) []string { return append(rules, "Write") })
 		},
 	} {
 		path := filepath.Join(t.TempDir(), ".agents", "settings.json")

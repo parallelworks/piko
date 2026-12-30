@@ -38,7 +38,7 @@ func sessionHookLog(t *testing.T, rig *clientTestRig) func() []string {
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(filepath.Join(ws, ".agents"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(ws, ".agents", "settings.json"), settingsJSON, 0o644))
-	require.NoError(t, hooks.SaveTrustedFingerprint(ws, hooks.ProjectFingerprint(config.HookLayers(ws))))
+	require.NoError(t, hooks.SaveTrustedFingerprint(ws, hooks.ProjectFingerprint(config.Now(ws).HookLayers())))
 	return func() []string {
 		data, err := os.ReadFile(log)
 		if os.IsNotExist(err) {

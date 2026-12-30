@@ -708,9 +708,13 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	// Workspace trust is a stdin prompt in the CLI; the daemon has no stdin, so
 	// it takes the non-TTY stance: not-yet-trusted workspace settings and
 	// definitions stay unloaded until an interactive run approves them.
-	cfgSettings := config.Load(ws)
-	defsWorkspace := definitionWorkspace(ws)
-	untrustedDefs := workspaceUntrusted(ws, defsWorkspace)
+	// Read once for all that follows, so that nothing applies but what the
+	// approval was checked for. Repo-supplied agents, commands and skills become
+	// agent instructions — a description reaches the Task tool schema, a body
+	// becomes a system prompt, and a command file can shadow a built-in one — so
+	// they wait on the same approval as the settings files.
+	cfg := config.Read(s.ctx, ws)
+	cfgSettings, defs, untrustedDefs := cfg.Settings(), cfg.Files.Definitions(), cfg.Files.Unapproved()
 
 	// The agent definition is resolved per session — the CLI's launch-time
 	// global cannot serve a daemon hosting many sessions at once.
@@ -722,7 +726,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		}
 		adhoc = parsed
 	}
-	agents := newAgentCatalog(ws, defsWorkspace, adhoc)
+	agents := newAgentCatalog(cfg.Files, adhoc)
 	agentTypes, _ := agents.listed()
 	var mainDef *agentdef.Def
 	if req.Agent != "" {
@@ -975,7 +979,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	if runsOnAntigravity(model) && allocation != "" {
 		return nil, antigravityUnsupported("allocations")
 	}
-	rules := config.PermissionRules(ws)
+	rules := cfg.PermissionRules()
 	if remote {
 		// Asking for a mode above the ceiling remotely is refused so the caller
 		// learns its request was rejected; inheriting one from the owner's saved
@@ -1004,7 +1008,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	if unloaded {
 		prevDirs = prev.addDirs
 	}
-	addDirs, err := sessionAddDirs(ws, req.AddDirs, prevDirs)
+	addDirs, err := sessionAddDirs(cfg, req.AddDirs, prevDirs)
 	if err != nil {
 		return nil, err
 	}
@@ -1071,8 +1075,8 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 			return nil, leaseHeld("session changed during handoff; try again")
 		}
 	}
-	customCmds := skilldef.LoadCommands(defsWorkspace)
-	skills, skillDiags := skilldef.Load(defsWorkspace)
+	customCmds := skilldef.LoadCommandsFrom(defs)
+	skills, skillDiags := skilldef.LoadFrom(defs)
 	skilldef.ApplyDisabled(skills)
 
 	schedules := newScheduleManager(nil)
@@ -1106,9 +1110,9 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		Skills:                 skills,
 		SkillDiagnostics:       skillDiags,
 		Schedules:              schedules,
-		DefsWorkspace:          defsWorkspace,
+		DefsWorkspace:          defs.Workspace,
 		MCPServers:             cfgSettings.MCPServers,
-		MCPConfigPaths:         config.MCPConfigPaths(ws),
+		MCPConfigPaths:         cfg.MCPConfigPaths(),
 		Agents:                 agents,
 		MaxSubagentDepth:       cfgSettings.SubagentDepth,
 		DisableTask:            cfgSettings.SubagentsDisabled(),
@@ -1283,7 +1287,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	if !remote {
 		agent.terminalEnv.Set(req.TerminalEnv)
 	}
-	hookEngine, hookWarns := newHookEngine(s.ctx, ws, agent)
+	hookEngine, hookWarns := newHookEngine(s.ctx, cfg, agent)
 	agent.AttachHooks(hookEngine)
 
 	rebuildPrompt := resumeSession == nil

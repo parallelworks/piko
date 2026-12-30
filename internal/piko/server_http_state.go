@@ -31,9 +31,9 @@ func (s *appServer) liveOnly(id string) (*liveSession, error) {
 
 // workspacePalette lists what a session started in ws could take as its first prompt, which refuses interactive built-ins.
 func workspacePalette(ws, model string) serverapi.Palette {
-	defs := definitionWorkspace(ws)
-	commands := skilldef.LoadCommands(defs)
-	skills, _ := skilldef.Load(defs)
+	defs := config.Now(ws).Files.Definitions()
+	commands := skilldef.LoadCommandsFrom(defs)
+	skills, _ := skilldef.LoadFrom(defs)
 	skilldef.ApplyDisabled(skills)
 	prompts := slashPromptNames(skills, commands, model)
 	return serverapi.Palette{
@@ -59,14 +59,14 @@ func (s *appServer) loadingPalette(ctx context.Context, id string) (_ serverapi.
 	if err != nil {
 		return serverapi.Palette{}, false
 	}
-	skillsDir := definitionWorkspace(ws)
-	commandsDir := skillsDir
+	skillDefs := config.Now(ws).Files.Definitions()
+	commandDefs := skillDefs
 	if wt := header.Worktree; wt != nil && lostWorktree(ctx, *wt, ws) == "" {
-		skillsDir, commandsDir = worktreeDefinitionDirs(skillsDir, *wt)
+		skillDefs, commandDefs = worktreeDefinitions(skillDefs, config.Now(wt.Dir).Files)
 	}
-	skills, _ := skilldef.Load(skillsDir)
+	skills, _ := skilldef.LoadFrom(skillDefs)
 	skilldef.ApplyDisabled(skills)
-	commands := skilldef.LoadCommands(commandsDir)
+	commands := skilldef.LoadCommandsFrom(commandDefs)
 	return serverapi.Palette{
 		Commands: backendPalette(ctx, s.client, true, paletteCommands(skills, commands, header.Model)),
 		Prompts:  slashPromptNames(skills, commands, header.Model),
@@ -309,7 +309,7 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 		if input.RemoteUser != "" && !loadRemotePolicy().remoteStart {
 			return nil, mapSessionErr(errRemoteStartOff)
 		}
-		listing, err := listDirectories(input.Path, input.Filter)
+		listing, err := listDirectories(ctx, input.Path, input.Filter)
 		if err != nil {
 			return nil, mapSessionErr(err)
 		}

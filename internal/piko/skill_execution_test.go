@@ -21,6 +21,7 @@ import (
 	"github.com/parallelworks/piko/internal/agentdef"
 	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/chatcontent"
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/testhome"
@@ -179,7 +180,7 @@ func TestForkedSkillRunsAsAFreshSubagent(t *testing.T) {
 
 func TestForkedSkillAsksBeforeRunningAnUnapprovedAgent(t *testing.T) {
 	agent, requests := newRecordingAgent(t, nil)
-	agent.agents = newAgentCatalog(agent.workspace, "", nil)
+	agent.agents = newAgentCatalog(config.Now(agent.workspace).Files, nil)
 	writeAgentDef(t, filepath.Join(agent.workspace, ".agents", "agents"), "scout", "---\ndescription: new\n---\nS.")
 	asked := 0
 	agent.confirmDangerous = func(context.Context, string, string, string) approval.Answer {

@@ -14,6 +14,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/configdirs"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/modelimage"
@@ -395,7 +396,7 @@ func TestHookAgentAttachesOnlyWhatItsOwnPromptNames(t *testing.T) {
 			hook, err := json.Marshal(prompt)
 			require.NoError(t, err)
 			testhome.WriteFile(t, path, `{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"agent","prompt":`+string(hook)+`}]}]}}`)
-			engine, warns := newHookEngine(t.Context(), env.ws, env.agent)
+			engine, warns := newHookEngine(t.Context(), config.Now(env.ws), env.agent)
 			require.Empty(t, warns)
 			t.Cleanup(func() { engine.Shutdown(0) })
 			env.agent.AttachHooks(engine)

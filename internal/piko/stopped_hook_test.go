@@ -114,7 +114,7 @@ func trustProjectHooks(t *testing.T, workspace string, commands map[string]strin
 	if err := os.WriteFile(filepath.Join(workspace, ".agents", "settings.json"), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := hooks.SaveTrustedFingerprint(workspace, hooks.ProjectFingerprint(config.HookLayers(workspace))); err != nil {
+	if err := hooks.SaveTrustedFingerprint(workspace, hooks.ProjectFingerprint(config.Now(workspace).HookLayers())); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -814,8 +814,12 @@ func TestNoSubagentStartsOnceTheTurnEndedBeforeIt(t *testing.T) {
 			return execute(ctx, a, "Skill", `{"name":"look"}`)
 		}, func(ctx context.Context) string { return turnstop.NotRun(ctx, "Skill") }},
 		"the question about an agent type": {permissions.ModeAcceptEdits, func(ctx context.Context, t *testing.T, a *Agent, held heldHook) string {
-			// The hooks this test saves in the workspace would leave its definitions unread unless they are named.
-			a.agents = newAgentCatalog(a.workspace, a.workspace, nil)
+			// The hooks this test saves in the workspace would leave its definitions unread unless they are approved.
+			if err := config.Now(a.workspace).Files.SaveAnswer(true); err != nil {
+				t.Error(err)
+				return ""
+			}
+			a.agents = newAgentCatalog(config.Now(a.workspace).Files, nil)
 			a.rebuildTools()
 			writeAgentDef(t, filepath.Join(a.workspace, ".agents", "agents"), "scout", "---\ndescription: looks around\n---\nLook around.")
 			a.SetInteractiveCallbacks(func(ctx context.Context, _, _, _ string) approval.Answer {
@@ -1019,7 +1023,7 @@ func (c *endsAfterRefusal) Err() error {
 func TestAnAgentTypeRefusedJustBeforeTheTurnEndsStaysRefused(t *testing.T) {
 	setTestHome(t)
 	workspace := t.TempDir()
-	agents := newAgentCatalog(workspace, "", nil)
+	agents := newAgentCatalog(config.Now(workspace).Files, nil)
 	writeAgentDef(t, filepath.Join(workspace, ".agents", "agents"), "scout", "---\ndescription: looks around\n---\nLook around.")
 	turn := &endsAfterRefusal{Context: t.Context()}
 	a := NewAgent(AgentConfig{Model: "m", Workspace: workspace, Mode: permissions.ModeAcceptEdits, Agents: agents, ConfirmDangerous: func(context.Context, string, string, string) approval.Answer {

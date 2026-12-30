@@ -349,8 +349,8 @@ type shellSandbox struct {
 // shellSandboxAvailable is how this machine confines a command, or why it can't; tests stand in for a machine that can't.
 var shellSandboxAvailable = ossandbox.Available
 
-func (a *Agent) pinWorkspaceSandbox() {
-	r := config.Load(a.cwd()).WorkspaceSandboxRequirements()
+func (a *Agent) pinWorkspaceSandbox(ctx context.Context) {
+	r := config.Recent(ctx, a.cwd()).Settings().WorkspaceSandboxRequirements()
 	a.engine.TightenSandbox(r.Required, r.RequireFullForWeb)
 }
 
@@ -375,7 +375,7 @@ func sandboxEnabledFor(s settings.CodeSettings, origin shellOrigin) bool {
 
 // shellSandboxFor selects once: approval and execution must use the same sandbox.
 func shellSandboxFor(ctx context.Context, workspace string, writable []string, origin shellOrigin, leave bool) (sb *shellSandbox, unsandboxed string) {
-	s := config.Load(workspace)
+	s := config.Recent(ctx, workspace).Settings()
 	sb, unsandboxed = selectShellSandbox(ctx, s, origin, leave)
 	if sb != nil && sb.err == nil {
 		sb.buildPolicy(ctx, workspace, writable, s.SandboxLocalhost())

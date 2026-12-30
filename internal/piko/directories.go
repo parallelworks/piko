@@ -1,6 +1,7 @@
 package piko
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -15,7 +16,7 @@ import (
 )
 
 // listDirectories lists the folders in path, which is absolute or starts at ~; an empty path is the home directory. filter keeps the names that hold it, in any case, those starting with it first.
-func listDirectories(path, filter string) (*serverapi.Directories, error) {
+func listDirectories(ctx context.Context, path, filter string) (*serverapi.Directories, error) {
 	home, _ := os.UserHomeDir()
 	switch {
 	case path == "" || path == "~":
@@ -33,7 +34,7 @@ func listDirectories(path, filter string) (*serverapi.Directories, error) {
 	}
 	// A session started here reads nothing its deny rules cover, so the listing names none of it either.
 	engine := permissions.NewEngine(permissions.ModeReadOnly, nil)
-	engine.SetRules(config.PermissionRules(resolved))
+	engine.SetRules(config.Recent(ctx, resolved).PermissionRules())
 	denials := pathguard.Denials(engine, resolved)
 	if _, _, denied := denials.Match(pathguard.Read, path, resolved); denied {
 		return nil, invalid(problems.WorkspaceInvalid, "directory %q is not readable", path)

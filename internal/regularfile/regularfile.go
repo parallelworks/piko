@@ -23,6 +23,9 @@ var NoWait = func() context.Context {
 	return ctx
 }()
 
+// Wait is the context for a caller that nothing can stop and that would get something wrong without the file. It waits for another program's lease for as long as OpenUnchecked does.
+var Wait = context.Background() //nolint:forbidigo // there is no caller that could end the wait
+
 // Open is os.Open but for a pipe or a terminal, whose read waits until something writes to it. A folder or a device such as /dev/null opens as ever. It waits for another program's lease on the file as OpenUnchecked does.
 func Open(ctx context.Context, path string) (*os.File, error) {
 	return OpenWith(ctx, path, func(flag int) (*os.File, error) { return os.OpenFile(path, flag, 0) })

@@ -18,6 +18,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/chatcontent"
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/fakeclaude"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/pathguard"
@@ -1722,7 +1723,7 @@ func TestAutoModeReviewsChangedAgentDefinition(t *testing.T) {
 			env := newAutoReviewEnv(t, permissions.ModeAuto, `{"outcome":"allow"}`,
 				sseToolCall("Task", map[string]any{"description": "d", "prompt": "p", "subagent_type": "scout", "background": false}),
 				sseText("child done"), sseText("done"))
-			env.agent.agents = newAgentCatalog(env.ws, "", nil)
+			env.agent.agents = newAgentCatalog(config.Now(env.ws).Files, nil)
 			env.agent.engine.SetRemoteCeiling(permissions.ModeAuto)
 			env.agent.engine.SetRemoteTurn(remote)
 			writeAgentDef(t, filepath.Join(env.ws, ".agents", "agents"), "scout", "---\ndescription: new\n---\nREVIEW-ME")

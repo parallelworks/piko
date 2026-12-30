@@ -416,7 +416,7 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 	}
 	// A person or reviewer may have answered after remote direction or a tighter policy arrived.
 	if asked {
-		s := config.Load(t.workspace)
+		s := config.Recent(ctx, t.workspace).Settings()
 		switch {
 		case !origin.remote && t.engine.RemoteTurn():
 			return shellCall{}, "Error: the turn received remote direction during approval; retry under its current permissions", nil

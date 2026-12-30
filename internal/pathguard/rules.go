@@ -368,7 +368,7 @@ func RuleFiles(workspace string) []string {
 	if p, err := settings.ReadPath(); err == nil {
 		files = append(files, fspath.CanonicalizeAncestor(p))
 	}
-	for _, layer := range config.Layers(workspace) {
+	for _, layer := range config.Now(workspace).Layers() {
 		if layer.Rules != "" && filepath.IsAbs(layer.Source) {
 			files = append(files, fspath.CanonicalizeAncestor(layer.Source))
 		}

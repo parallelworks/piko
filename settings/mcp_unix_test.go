@@ -20,7 +20,7 @@ func TestWorkspaceDefinitionPathsSkipsNonDirectorySkillRoot(t *testing.T) {
 	if err := syscall.Mkfifo(root, 0o644); err != nil {
 		t.Skipf("mkfifo unsupported: %v", err)
 	}
-	if files := WorkspaceDefinitionPaths(ws); slices.Contains(files, root) {
+	if files, _ := workspaceDefinitions(ws, nil); slices.Contains(files, root) {
 		t.Fatalf("non-directory skill root was admitted to workspace trust: %v", files)
 	}
 }

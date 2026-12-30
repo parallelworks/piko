@@ -7,6 +7,7 @@ package settings
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,6 +30,7 @@ import (
 	"github.com/parallelworks/piko/internal/cliaccount"
 	"github.com/parallelworks/piko/internal/configdirs"
 	"github.com/parallelworks/piko/internal/jsonkeep"
+	"github.com/parallelworks/piko/internal/regularfile"
 )
 
 const (
@@ -414,24 +416,46 @@ func LoadCodeMCPServers() (map[string]MCPServerConfig, string, error) {
 	return servers, source, err
 }
 
-// ReadCode returns code.json, or the agents dir's settings a save would create it from, and the file they come from, without writing.
+// ReadCode returns code.json, or the agents dir's settings a save would create it from, and the file they come from, without writing. For a file that can't be read, that is the content last read from it, with a StaleError.
 func ReadCode() (data []byte, source string, err error) {
-	path, err := ReadPath()
-	if err != nil {
-		return nil, "", err
-	}
-	data, err = readCodeFile(path)
-	if !os.IsNotExist(err) {
-		return data, path, err
-	}
-	// A save landing after the read above leaves the agents dir's file as it was, so this is what a read just before that save returns.
-	if seed, from := agentsDirSettings(); seed != nil {
-		return seed, from, nil
-	}
-	return nil, path, err
+	f := settle(regularfile.Wait, false, (*pass).code)
+	return f.Data, f.Source, f.Err
 }
 
-// readCodeFile reads code.json, taking an empty one for a missing one so it never shadows the older settings.
+func (p *pass) code() UserFile {
+	path, err := ReadPath()
+	if err != nil {
+		return UserFile{Err: err}
+	}
+	data, err := p.userFile(path)
+	if len(bytes.TrimSpace(data)) == 0 && err == nil {
+		// An empty code.json counts as a missing one, so it never shadows the older settings.
+		forget(path)
+		data, err = nil, &fs.PathError{Op: "read", Path: path, Err: fs.ErrNotExist}
+	}
+	_, wasMissing := missingCode.Load(path)
+	switch {
+	case isMissing(err):
+		missingCode.Store(path, true)
+	case err == nil || data != nil || !wasMissing:
+		missingCode.Delete(path)
+		return UserFile{path, data, err}
+	}
+	// A save landing after the read above leaves the agents dir's file as it was, so this is what a read just before that save returns.
+	seed := p.agentsDirSettings()
+	switch {
+	case seed.Data == nil && seed.Err == nil:
+		return UserFile{path, nil, err}
+	case !isMissing(err) && seed.Data != nil:
+		seed.Err = &StaleError{Err: err, StandsIn: true}
+	}
+	return seed
+}
+
+// missingCode has the path of code.json from when it was found missing until it is read. While piko can't tell whether it is there by now, what stands in for it goes on doing so.
+var missingCode sync.Map
+
+// readCodeFile reads code.json for a save, taking an empty one for a missing one.
 func readCodeFile(path string) ([]byte, error) {
 	data, err := os.ReadFile(path)
 	if err == nil && len(bytes.TrimSpace(data)) == 0 {
@@ -459,28 +483,35 @@ func foldLegacyCode(path string) ([]byte, error) {
 	case !os.IsNotExist(err):
 		return nil, err
 	}
-	seed, _ := agentsDirSettings()
-	return seed, nil
+	// Written without them, code.json would hide the agents dir's settings from every later read.
+	seed := settle(regularfile.Wait, true, (*pass).agentsDirSettings)
+	if seed.Err != nil {
+		return nil, seed.Err
+	}
+	return seed.Data, nil
 }
 
-// agentsDirSettings reads the agents dir's settings, nil when the file is empty or another tool's.
-func agentsDirSettings() (data []byte, path string) {
+// agentsDirSettings reads the agents dir's settings, empty when the file is missing, empty or another tool's. An Err is a file that can't be read, as for ReadCode.
+func (p *pass) agentsDirSettings() UserFile {
 	path, err := configdirs.UserSettings()
 	if err != nil {
-		return nil, ""
+		return UserFile{}
 	}
-	data, err = os.ReadFile(path)
-	if err != nil {
-		return nil, ""
+	data, err := p.userFile(path)
+	if isMissing(err) {
+		return UserFile{}
 	}
-	decoded, err := DecodeSettings(data)
-	if err != nil || decoded.Err != nil || (len(decoded.Skipped) == 0 && reflect.DeepEqual(decoded.Settings, CodeSettings{})) {
-		return nil, ""
+	if data == nil && err != nil {
+		return UserFile{path, nil, err}
 	}
-	return data, path
+	decoded, decodeErr := DecodeSettings(data)
+	if decodeErr != nil || decoded.Err != nil || (len(decoded.Skipped) == 0 && reflect.DeepEqual(decoded.Settings, CodeSettings{})) {
+		return UserFile{}
+	}
+	return UserFile{path, data, err}
 }
 
-// LoadCode reads the global code settings; a missing or invalid file yields zero settings.
+// LoadCode reads the global code settings; a missing or invalid file yields zero settings, and one that can't be read those last read from it.
 func LoadCode() CodeSettings {
 	c, _ := loadCode()
 	return c
@@ -492,14 +523,18 @@ func LoadCodeStrict() (CodeSettings, error) { return loadCode() }
 
 // loadCode is LoadCode reporting a file it could not read, which a save must not write over.
 func loadCode() (CodeSettings, error) {
-	data, source, err := ReadCode()
-	if errors.Is(err, os.ErrNotExist) {
+	return decodeUserFile(settle(regularfile.Wait, false, (*pass).code))
+}
+
+func decodeUserFile(f UserFile) (CodeSettings, error) {
+	if errors.Is(f.Err, os.ErrNotExist) {
 		return CodeSettings{}, nil
 	}
-	if err != nil {
-		return CodeSettings{}, err
+	if f.Data == nil && f.Err != nil {
+		return CodeSettings{}, f.Err
 	}
-	return decodeCode(data, source)
+	c, err := decodeCode(f.Data, f.Source)
+	return c, cmp.Or(err, f.Err)
 }
 
 func decodeCode(data []byte, source string) (CodeSettings, error) {
@@ -540,6 +575,11 @@ func updateCodeIf(mutate func(*CodeSettings) bool) error {
 		return err
 	}
 	defer unlock()
+	return editCode(path, mutate)
+}
+
+// editCode is updateCodeIf for a caller that holds the lock.
+func editCode(path string, mutate func(*CodeSettings) bool) error {
 	data, err := foldLegacyCode(path)
 	if err != nil {
 		return err
@@ -591,7 +631,11 @@ func saveCode(path string, data []byte, c CodeSettings) error {
 	// Write-and-rename: subagent spawns read this file mid-session, and a
 	// truncating in-place write would hand them a partial file that parses to
 	// zero settings. lockSettings created the parent dir.
-	return writeFileAtomic(path, out, privateFileMode(path))
+	if err := writeFileAtomic(path, out, privateFileMode(path)); err != nil {
+		return err
+	}
+	rememberWritten(path, out)
+	return nil
 }
 
 // sortPermissions writes the permissions block as it always has been: its members sorted, and none at all once it is empty.

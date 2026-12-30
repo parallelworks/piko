@@ -140,7 +140,7 @@ func TestAddDirectoryRemembersInLocalSettings(t *testing.T) {
 	if err := settings.SaveWorkspaceSettingsTrust(ws, true); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := sessionAddDirs(ws, nil, nil); err != nil || !slices.Equal(got, []string{fspath.Canonicalize(dir)}) {
+	if got, err := sessionAddDirs(config.Now(ws), nil, nil); err != nil || !slices.Equal(got, []string{fspath.Canonicalize(dir)}) {
 		t.Errorf("the next session opens %q, %v", got, err)
 	}
 	if got := config.DirectorySources(ws, dir); !slices.Equal(got, []permissions.RuleSource{permissions.SourceLocal}) {
@@ -151,7 +151,7 @@ func TestAddDirectoryRemembersInLocalSettings(t *testing.T) {
 	if err != nil || !found || len(files) != 1 {
 		t.Fatalf("RemoveDirectory = %q, %v, %v", files, found, err)
 	}
-	if got, _ := sessionAddDirs(ws, nil, nil); len(got) != 0 {
+	if got, _ := sessionAddDirs(config.Now(ws), nil, nil); len(got) != 0 {
 		t.Errorf("a removed directory stayed in the settings: %q", got)
 	}
 	if a.approvedWriteDirs.contains(dir) || a.approvedReadDirs.contains(dir) || len(a.AddedDirs()) != 0 {
@@ -164,17 +164,17 @@ func TestSettingsDirectoriesWaitForWorkspaceTrust(t *testing.T) {
 	setTestHome(t)
 	ws, dir := t.TempDir(), t.TempDir()
 	testhome.WriteJSON(t, filepath.Join(ws, ".agents", "settings.json"), map[string]any{"permissions": map[string]any{"additionalDirectories": []string{dir, "missing"}}})
-	if got, _ := sessionAddDirs(ws, nil, nil); len(got) != 0 {
+	if got, _ := sessionAddDirs(config.Now(ws), nil, nil); len(got) != 0 {
 		t.Fatalf("an unapproved workspace opened %q", got)
 	}
 	if err := settings.SaveWorkspaceSettingsTrust(ws, true); err != nil {
 		t.Fatal(err)
 	}
 	gone := filepath.Join(t.TempDir(), "gone")
-	if got, _ := sessionAddDirs(ws, []string{dir}, []string{gone}); !slices.Equal(got, []string{fspath.Canonicalize(dir)}) {
+	if got, _ := sessionAddDirs(config.Now(ws), []string{dir}, []string{gone}); !slices.Equal(got, []string{fspath.Canonicalize(dir)}) {
 		t.Errorf("sessionAddDirs = %q; want the directory once and the missing entries skipped", got)
 	}
-	if _, err := sessionAddDirs(ws, []string{gone}, nil); err == nil {
+	if _, err := sessionAddDirs(config.Now(ws), []string{gone}, nil); err == nil {
 		t.Error("a missing --add-dir was accepted")
 	}
 }

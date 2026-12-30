@@ -151,7 +151,11 @@ type Scan struct {
 func Read(files []File, overflowed []string) Scan {
 	scan := Scan{Defs: map[string]Def{}, Project: map[string]Source{}, Overflowed: overflowed}
 	for _, f := range files {
-		data, err := os.ReadFile(f.Path)
+		read := os.ReadFile
+		if f.project {
+			read = settings.ReadDefinition
+		}
+		data, err := read(f.Path)
 		if err != nil {
 			continue
 		}
@@ -182,7 +186,17 @@ func OverflowedWarning(dir string) string {
 
 // Load reads the definitions by name, project ones winning; the session's catalog reports the files it skips.
 func Load(workspace string) map[string]Def {
-	return Read(Files(workspace)).Defs
+	return LoadFrom(settings.DefinitionsIn(workspace))
+}
+
+// LoadFrom is Load with a workspace's agents taken from defs.
+func LoadFrom(defs settings.Definitions) map[string]Def {
+	scan := Read(Files(defs.Workspace))
+	maps.DeleteFunc(scan.Defs, func(name string, _ Def) bool {
+		src, project := scan.Project[name]
+		return project && !defs.Hold(src.Path, []byte(src.Text))
+	})
+	return scan.Defs
 }
 
 func DecodeMCPServerConfig(raw []byte) (*settings.MCPServerConfig, error) {
