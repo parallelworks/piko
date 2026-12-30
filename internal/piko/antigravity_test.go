@@ -2057,6 +2057,35 @@ func TestAntigravityRecordsAMessageAgyQueuedOnceAgyGoesOnToIt(t *testing.T) {
 	}
 }
 
+// An answer that overtakes the one before it still says that agy took the message.
+func TestAntigravitySendsAMessageAgyAnsweredAheadOnlyOnce(t *testing.T) {
+	const failure = "UNAVAILABLE (code 503): The model is overloaded."
+	for name, tc := range map[string]struct {
+		steps  []fakeagy.Step
+		failed string
+	}{
+		"answered": {[]fakeagy.Step{{Say: "steered reply"}}, ""},
+		"failed":   {[]fakeagy.Step{{FailRequest: failure}}, "Antigravity: " + failure},
+	} {
+		t.Run(name, func(t *testing.T) {
+			script := queueingScript("")
+			script.AnswerAhead, script.Rules[1].Steps = true, tc.steps
+			log := installAgyTestBinary(t, script)
+			rig := newClientTestRig(t)
+			ls := newAntigravitySession(t, rig, "bypass-permissions")
+			if msg := turnError(steerDuringTheCall(t, ls, rig.ws, "run it", "also this")); msg != tc.failed {
+				t.Fatalf("the turn ended with %q, want %q", msg, tc.failed)
+			}
+			if prompts := agyTurnPrompts(agyLog(t, log)); len(prompts) != 2 || prompts[1].Prompt != "also this" {
+				t.Fatalf("prompts = %+v", prompts)
+			}
+			if n := userMessagesSaying(ls, "also this"); n != 1 || ls.agent.hasPendingNotes() {
+				t.Fatalf("the conversation holds the message %d times, pending %t", n, ls.agent.hasPendingNotes())
+			}
+		})
+	}
+}
+
 func TestAntigravitySendNowPassesOnAMessageAgyOnlyQueued(t *testing.T) {
 	script := queueingScript(filepath.Join(t.TempDir(), "never"), fakeagy.Step{Wait: true})
 	script.Rules = append([]fakeagy.Rule{{When: "and that", Steps: []fakeagy.Step{{Say: "answered both"}}}}, script.Rules...)
@@ -2089,27 +2118,31 @@ func TestAntigravitySendNowPassesOnAMessageAgyOnlyQueued(t *testing.T) {
 }
 
 func TestAntigravityTellsAgyThatImagesItQueuedFollow(t *testing.T) {
-	log := installAgyTestBinary(t, fakeagy.Script{Images: true, QueueSteers: true, Rules: []fakeagy.Rule{{When: "look at it", Steps: []fakeagy.Step{
-		{Call: "ReadFile", Args: json.RawMessage(`{"path":"a.png"}`)},
-		{Say: "waiting"},
-	}}}})
-	rig := newClientTestRig(t)
-	writeTestImages(t, rig.ws, "a.png")
-	ls := newAntigravitySession(t, rig, "accept-edits")
-	if msg := turnError(runAntigravityTurn(t, ls, "look at it")); msg != "" {
-		t.Fatalf("turn failed: %s", msg)
-	}
-	entries := agyLog(t, log)
-	if results := agyEntries(entries, "tool"); len(results) != 1 || results[0].Images != 0 || !strings.Contains(results[0].Result, antigravityImagesLater) {
-		t.Fatalf("results = %+v", results)
-	}
-	if prompts := agyTurnPrompts(entries); len(prompts) != 2 || prompts[1].Images != 1 {
-		t.Fatalf("prompts = %+v", prompts)
-	}
-	for _, m := range ls.agent.snapshotMessages() {
-		if strings.Contains(chatcontent.Text(m.Content), antigravityImagesLater) {
-			t.Fatalf("the conversation, which holds the image, says it follows: %+v", m)
-		}
+	for name, ahead := range map[string]bool{"answered in either order": false, "answered ahead of the turn before": true} {
+		t.Run(name, func(t *testing.T) {
+			log := installAgyTestBinary(t, fakeagy.Script{Images: true, QueueSteers: true, AnswerAhead: ahead, Rules: []fakeagy.Rule{{When: "look at it", Steps: []fakeagy.Step{
+				{Call: "ReadFile", Args: json.RawMessage(`{"path":"a.png"}`)},
+				{Say: "waiting"},
+			}}}})
+			rig := newClientTestRig(t)
+			writeTestImages(t, rig.ws, "a.png")
+			ls := newAntigravitySession(t, rig, "accept-edits")
+			if msg := turnError(runAntigravityTurn(t, ls, "look at it")); msg != "" {
+				t.Fatalf("turn failed: %s", msg)
+			}
+			entries := agyLog(t, log)
+			if results := agyEntries(entries, "tool"); len(results) != 1 || results[0].Images != 0 || !strings.Contains(results[0].Result, antigravityImagesLater) {
+				t.Fatalf("results = %+v", results)
+			}
+			if prompts := agyTurnPrompts(entries); len(prompts) != 2 || prompts[1].Images != 1 {
+				t.Fatalf("prompts = %+v", prompts)
+			}
+			for _, m := range ls.agent.snapshotMessages() {
+				if strings.Contains(chatcontent.Text(m.Content), antigravityImagesLater) {
+					t.Fatalf("the conversation, which holds the image, says it follows: %+v", m)
+				}
+			}
+		})
 	}
 }
 

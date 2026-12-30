@@ -219,6 +219,24 @@ func TestSteeredTurnTakesAnswersInTheOrderAgySentThem(t *testing.T) {
 				return []string{agyFails(ids[1], "refused"), agyAnswer(ids[0], ended)}
 			},
 		},
+		"a steer's answer that overtakes the first": {
+			steers: 1, reply: []string{"steered"}, stop: cut,
+			writes: func(ids []json.RawMessage) []string {
+				return []string{agySays("steered"), agyAnswer(ids[1], cut), agyAnswer(ids[0], ended)}
+			},
+		},
+		"a steer's failure, answered ahead of the first": {
+			steers: 1, failed: reason,
+			writes: func(ids []json.RawMessage) []string {
+				return []string{fails(reason), agyAnswer(ids[1], ended), agyAnswer(ids[0], ended)}
+			},
+		},
+		"a second steer's failure ahead of the first answer": {
+			steers: 2, failed: reason,
+			writes: func(ids []json.RawMessage) []string {
+				return []string{agyAnswer(ids[1], ended), fails(reason), agyAnswer(ids[0], ended), agyAnswer(ids[2], ended)}
+			},
+		},
 	} {
 		for order, backward := range map[string]bool{"in order": false, "backward": true} {
 			t.Run(name+", heard of "+order, func(t *testing.T) {
@@ -320,6 +338,12 @@ func TestSteerTellsATakenSteerFromARefusedOne(t *testing.T) {
 		"refused": {refused: "Antigravity: busy", writes: func(first, steer json.RawMessage) []string {
 			return []string{agyFails(steer, "busy"), agyAnswer(first, acp.StopReasonEndTurn)}
 		}},
+		"taken, its answer ahead of the first": {writes: func(first, steer json.RawMessage) []string {
+			return []string{agyAnswer(steer, acp.StopReasonEndTurn), agyAnswer(first, acp.StopReasonEndTurn)}
+		}},
+		"cancelled before agy took it": {refused: errSteerRefused.Error(), writes: func(first, steer json.RawMessage) []string {
+			return []string{agyAnswer(steer, acp.StopReasonCancelled), agyAnswer(first, acp.StopReasonEndTurn)}
+		}},
 		"refused before piko gets to it": {exits: true, behind: true, refused: "Antigravity: busy", writes: func(first, steer json.RawMessage) []string {
 			return []string{agyFails(steer, "busy"), agyAnswer(first, acp.StopReasonEndTurn)}
 		}},
@@ -408,6 +432,56 @@ func TestAQueuedSteerIsGoneOnToBeforeItsAnswer(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestSteerIsTakenOnceAgyAnswersItAheadOfThePromptBeforeIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := playAgy(t)
+		done, taken := make(chan error, 1), make(chan bool, 1)
+		go func() {
+			_, err := p.Prompt(t.Context(), "s", []acp.ContentBlock{acp.TextBlock("go")}, func(acp.SessionUpdate) {})
+			done <- err
+		}()
+		first := (<-p.asked).ID
+		go func() {
+			queued, err := p.Steer(t.Context(), "s", []acp.ContentBlock{acp.TextBlock("steer")}, func() { t.Error("Steer said the steer was taken, and then moved ran") })
+			taken <- !queued && err == nil
+		}()
+		p.write(agyAnswer((<-p.asked).ID, acp.StopReasonEndTurn))
+		require.True(t, <-taken)
+		p.write(agyAnswer(first, acp.StopReasonEndTurn))
+		require.NoError(t, <-done)
+	})
+}
+
+// An answer to a queued steer says that agy went on to it, and then to the next, even when it overtakes the answer before it.
+func TestAQueuedSteersAnswerCanOvertakeTheOneBeforeIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := playAgy(t)
+		done := make(chan error, 1)
+		go func() {
+			_, err := p.Prompt(t.Context(), "s", []acp.ContentBlock{acp.TextBlock("go")}, func(acp.SessionUpdate) {})
+			done <- err
+		}()
+		first := (<-p.asked).ID
+		var moved []string
+		steer := func(text string) json.RawMessage {
+			queued := make(chan bool, 1)
+			go func() {
+				q, err := p.Steer(t.Context(), "s", []acp.ContentBlock{acp.TextBlock(text)}, func() { moved = append(moved, text) })
+				queued <- q && err == nil
+			}()
+			id := (<-p.asked).ID
+			require.True(t, <-queued)
+			return id
+		}
+		one, two := steer("one"), steer("two")
+		p.write(agyAnswer(one, acp.StopReasonEndTurn))
+		require.Equal(t, []string{"one", "two"}, moved)
+		p.write(agyAnswer(first, acp.StopReasonEndTurn), agyAnswer(two, acp.StopReasonEndTurn))
+		require.NoError(t, <-done)
+		require.Equal(t, []string{"one", "two"}, moved)
+	})
 }
 
 func TestPromptTakesAnAnswerTheConnectionLeavesOut(t *testing.T) {

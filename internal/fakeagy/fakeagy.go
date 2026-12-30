@@ -40,6 +40,8 @@ type Script struct {
 	Default []Step `json:"default,omitempty"`
 	// QueueSteers makes a prompt sent during a turn wait for the turn to end and run as a turn of its own, as an agy that doesn't steer would.
 	QueueSteers bool `json:"queueSteers,omitempty"`
+	// AnswerAhead writes the answer to a prompt QueueSteers held ahead of the answer before it. Without it, either can come first.
+	AnswerAhead bool `json:"answerAhead,omitempty"`
 	// RefuseSteers fails a prompt sent during a turn, as an agy that runs one prompt at a time would.
 	RefuseSteers bool `json:"refuseSteers,omitempty"`
 	// Images reports taking images in a prompt, as agy does.
@@ -174,7 +176,8 @@ func Main(ctx context.Context) {
 // connect serves f to the client that reads out and writes in. The connection starts to read before its constructor returns, and a prompt handled by then finds none, so nothing is read until f holds it.
 func (f *fake) connect(out io.Writer, in io.Reader) {
 	held := make(chan struct{})
-	f.conn = acp.NewAgentSideConnection(f, out, lateReader{in: in, start: held})
+	f.answers = &answers{out: out, more: sync.NewCond(&sync.Mutex{})}
+	f.conn = acp.NewAgentSideConnection(f, f.answers, lateReader{in: in, start: held})
 	close(held)
 }
 
@@ -189,11 +192,45 @@ func (r lateReader) Read(b []byte) (int, error) {
 	return r.in.Read(b)
 }
 
+// answers passes on what the fake writes, counting the prompts it answers.
+type answers struct {
+	out   io.Writer
+	more  *sync.Cond
+	count int
+}
+
+func (a *answers) Write(b []byte) (int, error) {
+	n, err := a.out.Write(b)
+	if strings.Contains(string(b), `"stopReason"`) {
+		a.more.L.Lock()
+		a.count++
+		a.more.L.Unlock()
+		a.more.Broadcast()
+	}
+	return n, err
+}
+
+func (a *answers) written() int {
+	a.more.L.Lock()
+	defer a.more.L.Unlock()
+	return a.count
+}
+
+// wait returns once count prompts are answered.
+func (a *answers) wait(count int) {
+	a.more.L.Lock()
+	defer a.more.L.Unlock()
+	for a.count < count {
+		a.more.Wait()
+	}
+}
+
 type fake struct {
 	dir string
 	// env is the environment the fake started with.
 	env      map[string]string
 	conn     *acp.AgentSideConnection
+	answers  *answers
 	mu       sync.Mutex
 	sessions map[string]*session
 	next     atomic.Int64
@@ -490,13 +527,16 @@ func (f *fake) runTurn(ctx context.Context, cancel context.CancelFunc, sessionID
 		t.answered++
 		o.resp.Usage = promptUsage(t.answered)
 	}
-	answer := t.answer
+	answer, ahead := t.answer, f.answers.written()+len(t.queued)
 	// Before the answer, so a cancel sent once it arrives reaches the queued prompt's turn.
 	if len(t.queued) > 0 {
 		next := t.queued[0]
 		f.startTurnLocked(context.WithoutCancel(ctx), sessionID, s, &turn{answer: next.answer, queued: t.queued[1:]}, next.message)
 	}
 	f.mu.Unlock()
+	if script, _ := f.script(); script.AnswerAhead {
+		f.answers.wait(ahead)
+	}
 	answer <- o
 }
 
