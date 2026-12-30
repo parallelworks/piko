@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -158,7 +159,11 @@ func FindTranscript(cfg Config, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	matches := fspath.InEach(filepath.Join(dir, "projects"), id+".jsonl")
+	// InEach also gives a path it can't check, as in a folder this user can't enter.
+	matches := slices.DeleteFunc(fspath.InEach(filepath.Join(dir, "projects"), id+".jsonl"), func(path string) bool {
+		_, err := os.Lstat(path)
+		return err != nil
+	})
 	if len(matches) != 1 {
 		return "", fmt.Errorf("cannot locate Claude conversation %s in its account; resume it with the original login first", id)
 	}
