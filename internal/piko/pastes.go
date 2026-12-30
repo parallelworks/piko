@@ -884,19 +884,21 @@ func (a *Agent) attachesMore(text string, typed []string) bool {
 	})
 }
 
-// fileRefsIn are those of refs, the files a skill's text names, that the line it was run with holds. The skill can have taken a name out of its quotes or put the @ before it.
+// fileRefsIn are those of refs, the files a skill's text names, that the arguments in line name. The text can hold them as written, or a single one without its quotes and backslashes.
 func fileRefsIn(refs []string, line string) []string {
-	held := fileRefs(line)
-	for word := range strings.FieldsSeq(strings.NewReplacer(`"`, " ", "'", " ").Replace(line)) {
-		held = append(held, strings.TrimRight(strings.TrimPrefix(word, "@"), ",.;:!?)]}"))
-	}
-	return slices.DeleteFunc(slices.Clone(refs), func(ref string) bool {
-		if strings.ContainsFunc(ref, unicode.IsSpace) {
-			// Only an image's path holds a space, and a stray quote in the line can pair with one of its own.
-			return !strings.Contains(line, ref)
+	_, args, _ := serverapi.SplitSlashInvocation(line)
+	// A stray quote leaves no single ones.
+	values, _ := skilldef.ParseArgs(args)
+	held := map[string]bool{}
+	for _, value := range append(values, args) {
+		// The skill can have put the @ before it or quotes around it, and a stray quote in the skill's text pairs with the first one here.
+		for _, text := range []string{value, "@" + value, `"` + value + `"`, "'" + value + "'", `"` + value, "'" + value} {
+			for _, ref := range fileRefs(text) {
+				held[ref] = true
+			}
 		}
-		return !slices.Contains(held, ref)
-	})
+	}
+	return slices.DeleteFunc(slices.Clone(refs), func(ref string) bool { return !held[ref] })
 }
 
 // refText is refs as text that fileRefs reads them back from. Only an image's path holds a space; it goes in quotes, first, or a quote in another name could pair with them.

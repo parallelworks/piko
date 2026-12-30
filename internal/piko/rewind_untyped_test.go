@@ -363,13 +363,21 @@ func TestRewoundScheduledSkillLeavesOutTheFilesOfItsOwnText(t *testing.T) {
 		{name: "a file both name", body: "Follow @typed.txt and document each @param. $ARGUMENTS", args: "in @typed.txt", want: "LABEL @typed.txt", files: []string{"typed.txt"}},
 		{name: "a name the skill takes out of its quotes", body: "Follow @added.txt. Look at $0.", args: `"@typed.txt"`, want: "LABEL @typed.txt", files: []string{"typed.txt"}},
 		{name: "a name the skill puts the @ before", body: "Follow @added.txt. Look at @$0.", args: "typed.txt", want: "LABEL @typed.txt", files: []string{"typed.txt"}},
+		{name: "a name that holds parts of the skill's", body: "See @typed and @typed.txt.bak. Look at @$0.", args: "typed.txt,", want: "LABEL @typed.txt", files: []string{"typed.txt"}},
+		{name: "an apostrophe the skill takes out of quotes", body: "Follow @added.txt and @s.txt. Look at $0.", args: `"@it's.txt"`, want: "LABEL @it's.txt", files: []string{"it's.txt"}},
+		{name: "an apostrophe in quotes the skill puts the @ before", body: "Follow @added.txt and @s.txt. Look at @$0.", args: `"it's.txt"`, want: "LABEL @it's.txt", files: []string{"it's.txt"}},
+		{name: "an apostrophe after a backslash", body: "Follow @added.txt. Look at @$0.", args: `it\'s.txt`, want: "LABEL @it's.txt", files: []string{"it's.txt"}},
 		{name: "an image after a stray quote", body: "Don't follow @added.txt. $ARGUMENTS", args: "it's '~/my shot.png'", want: `LABEL "~/my shot.png"`, images: 1},
+		{name: "an image with an apostrophe after a stray one", body: "Don't follow @added.txt. $ARGUMENTS", args: "don't use ~/it's.png", want: "LABEL @~/it's.png", images: 1},
+		{name: "a missing image with a double quote after a stray one", body: `Follow @added.txt on a 5" screen. $ARGUMENTS`, args: `the 4" one, ~/a"b.png`, want: `LABEL @~/a"b.png`},
+		{name: "an image after backslashes the skill puts in double quotes", body: `Follow @added.txt. Look at "$0".`, args: `~/it\'s\ my\ shot.png`, want: `LABEL "~/it's my shot.png"`, images: 1},
+		{name: "a missing image the skill puts in single quotes", body: `Follow @added.txt. Look at '$0'.`, args: `~/a\ 5\"\ shot.png`, want: `LABEL '~/a 5" shot.png'`},
 		{name: "no file in the line", body: "Follow @added.txt. $ARGUMENTS", args: "now", want: "LABEL"},
 	} {
 		for kind, fork := range map[string]bool{"inline": false, "run by a subagent": true} {
 			t.Run(tc.name+"/"+kind, func(t *testing.T) {
-				turn := sendPasted(t, "first", "unused", withFiles(t, "typed.txt", "added.txt", "~/my shot.png"), func(turn *pastedTurn) {
-					turn.ls.agent.replaceSkillState(map[string]skilldef.Skill{"own": {Name: "own", Description: "d", UserInvocable: true, Body: tc.body, Fork: fork, Source: skilldef.SourceUser}}, nil, nil, turn.ls.agent.workspace)
+				turn := sendPasted(t, "first", "unused", withFiles(t, "typed.txt", "added.txt", "it's.txt", "~/my shot.png", "~/it's.png", "~/it's my shot.png"), func(turn *pastedTurn) {
+					turn.ls.agent.replaceSkillState(map[string]skilldef.Skill{"own": {Name: "own", Description: "d", UserInvocable: true, Body: tc.body, Dir: turn.ws, Fork: fork, Source: skilldef.SourceUser}}, nil, nil, turn.ls.agent.workspace)
 				})
 				require.True(t, turn.ls.enqueueScheduled("job", "/own "+tc.args+" !`date`", false))
 				testwait.For(t, "the scheduled turn", func() bool { return len(turn.ls.agent.RewindCheckpoints()) == 2 })
