@@ -734,10 +734,8 @@ func TestNoSubagentStartsOnceTheTurnEndedBeforeIt(t *testing.T) {
 			writeAgentDef(t, filepath.Join(a.workspace, ".agents", "agents"), "scout", "---\ndescription: looks around\n---\nLook around.")
 			a.SetInteractiveCallbacks(func(ctx context.Context, _, _, _ string) approval.Answer {
 				_ = os.WriteFile(held.started, nil, 0o600)
-				for !exists(held.letGo) && ctx.Err() == nil {
-					time.Sleep(time.Millisecond)
-				}
-				return approval.Answer{Allowed: true}
+				answered := testwait.ReachedWithin(t, 20*time.Second, "the answer, or the end of the turn", func() bool { return exists(held.letGo) || ctx.Err() != nil })
+				return approval.Answer{Allowed: answered}
 			}, nil, nil)
 			return execute(ctx, a, "Task", `{"description":"look","prompt":"look around","subagent_type":"scout"}`)
 		}, func(ctx context.Context) string { return turnstop.NotRun(ctx, "Task") }},
