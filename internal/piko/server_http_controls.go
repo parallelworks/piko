@@ -534,7 +534,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		return &struct{}{}, nil
 	})
 
-	// Saving an image is the first half of sending it, as saving a paste is. One that can't be saved leaves the session as it was.
+	// Saving an image is the first half of sending it, as saving a paste is. One with no usable data leaves the session as it was.
 	huma.Post(api, "/v1/sessions/{id}/images", func(ctx context.Context, input *imageInput) (*imageOutput, error) {
 		data := input.Body.Data
 		if input.Body.Staged != "" {
