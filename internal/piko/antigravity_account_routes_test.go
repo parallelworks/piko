@@ -3,6 +3,7 @@ package piko
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -155,6 +156,30 @@ func TestAnAntigravitySignInWhoseProgramCannotRunSaysSo(t *testing.T) {
 	require.Contains(t, answer, "Antigravity sign-in could not start; the piko daemon log has the details")
 	require.NotContains(t, answer, dir)
 	require.Contains(t, log, dir)
+}
+
+// An account's reads wait while it signs in, so a sign-in that comes to nothing has to let them go on.
+func TestAnAntigravityAccountIsReadAgainAfterASignInThatDidNotStart(t *testing.T) {
+	for name, calledOff := range map[string]bool{"refused": false, "called off": true} {
+		t.Run(name, func(t *testing.T) {
+			rig := newAntigravityAccountRig(t)
+			logins := rig.server.antigravityLogins
+			request, end := context.WithCancel(t.Context())
+			defer end()
+			start := logins.cli.start
+			logins.cli.start = func(ctx context.Context, account string, columns, rows uint16) (*logincli.Terminal, func(context.Context) (string, error), error) {
+				if !calledOff {
+					return nil, nil, errors.New("refused")
+				}
+				defer end()
+				return start(ctx, account, columns, rows)
+			}
+			_, err := rig.server.startLogin(request, logins, &antigravityAccountUse, "", "owner", "work", 80, 24)
+			require.Error(t, err)
+			account := rig.accounts("", "?account=work")[0]
+			require.Equal(t, workEmail, account.Email, "error code %q", account.ErrorCode)
+		})
+	}
 }
 
 // What was read of an account before it signed in again may be another login's.
