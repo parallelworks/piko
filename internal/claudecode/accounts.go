@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/cliaccount"
+	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/procgroup"
 )
 
@@ -157,10 +158,7 @@ func FindTranscript(cfg Config, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	matches, err := filepath.Glob(filepath.Join(dir, "projects", "*", id+".jsonl"))
-	if err != nil {
-		return "", err
-	}
+	matches := fspath.InEach(filepath.Join(dir, "projects"), id+".jsonl")
 	if len(matches) != 1 {
 		return "", fmt.Errorf("cannot locate Claude conversation %s in its account; resume it with the original login first", id)
 	}

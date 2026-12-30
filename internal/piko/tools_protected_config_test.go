@@ -799,6 +799,31 @@ func TestRemoteTurnCantOpenALocalSession(t *testing.T) {
 	}
 }
 
+// The session data Claude accounts keep in pw's directory isn't the user's settings, which a web turn can't change, whatever characters the directory's path has.
+func TestClaudeSessionDataIsNotTheUsersSettingsWhateverItsPath(t *testing.T) {
+	names := []string{"plain", "a[1]"}
+	if runtime.GOOS != "windows" {
+		names = append(names, `a\b`)
+	}
+	for _, name := range names {
+		t.Run(name, func(t *testing.T) {
+			home := filepath.Join(setTestHome(t), name)
+			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
+			t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+			account := filepath.Join(home, ".config", "pw", "claude-code", "accounts", "work")
+			if err := os.MkdirAll(filepath.Join(account, "projects"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			for path, want := range map[string]string{filepath.Join(account, "projects", "output.txt"): protectedConfigReason, filepath.Join(account, "settings.json"): userSettingsReason} {
+				if got, _ := protectedPathReason(t.TempDir(), fspath.CanonicalizeAncestor(path)); got != want {
+					t.Errorf("a write to %s confirms with %q, want %q", path, got, want)
+				}
+			}
+		})
+	}
+}
+
 // Everything but the user's settings stays with the reviewer on a web turn,
 // a command the guard can't read included: the reviewer is told which paths
 // are the user's settings and resolves what the command writes.

@@ -203,7 +203,7 @@ func userSettingsExempt() []string {
 	if err != nil {
 		return nil
 	}
-	exempt, _ := filepath.Glob(filepath.Join(filepath.Dir(p), "claude-code", "accounts", "*", "projects"))
+	exempt := fspath.InEach(filepath.Join(filepath.Dir(p), "claude-code", "accounts"), "projects")
 	for i, dir := range exempt {
 		exempt[i] = fspath.CanonicalizeAncestor(dir)
 	}
