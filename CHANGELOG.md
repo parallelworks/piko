@@ -1,5 +1,41 @@
 # Changelog
 
+## [0.18.2](https://github.com/parallelworks/piko/compare/v0.18.1...v0.18.2) (2026-12-30)
+
+
+### Bug Fixes
+
+* /hooks shows a denial's reason twice, and the approval dialog can leave out why a hook asks ([#262](https://github.com/parallelworks/piko/issues/262)) ([6e058c0](https://github.com/parallelworks/piko/commit/6e058c0e21ddb40c7a2e87ea7209c44f72f92f1d))
+* a call one hook allows and another stops is refused with the allow's reason ([#260](https://github.com/parallelworks/piko/issues/260)) ([52bbdd5](https://github.com/parallelworks/piko/commit/52bbdd5db39344d04c2ea993f66c5893aeaa1c1d))
+* a daemon can leave its socket file behind, or remove that of a running daemon ([#279](https://github.com/parallelworks/piko/issues/279)) ([4c61914](https://github.com/parallelworks/piko/commit/4c61914d5a2168472b8f8fd99cd24956b024ecd2))
+* a message Antigravity already answered can be sent to it twice ([#282](https://github.com/parallelworks/piko/issues/282)) ([fbc9576](https://github.com/parallelworks/piko/commit/fbc957621172cddca58d34223b4c25d6d140721d))
+* a message sent again after an interrupt can wait twice for a stalled Claude Code ([#241](https://github.com/parallelworks/piko/issues/241)) ([c840deb](https://github.com/parallelworks/piko/commit/c840deb9bb30e18ea0fae768b11a45e362f8203e))
+* a message sent right after you sign in to Claude Code is treated as signed out ([#229](https://github.com/parallelworks/piko/issues/229)) ([3898e3b](https://github.com/parallelworks/piko/commit/3898e3b0feca80221eb0459510e085f6f7861083))
+* a message sent while Antigravity works can leave the turn running, hide its error or go out twice ([#273](https://github.com/parallelworks/piko/issues/273)) ([34da750](https://github.com/parallelworks/piko/commit/34da750de4c33f58952dfb90f23f8f115df29780))
+* a queued or resent message can run a skill's shell commands for a remote sender ([#232](https://github.com/parallelworks/piko/issues/232)) ([9647cfc](https://github.com/parallelworks/piko/commit/9647cfc5ed16b42dea13e7c48973ce52fce44ef3))
+* a self-paced loop started at the host keeps the host's permissions after someone on the web changes its prompt ([#228](https://github.com/parallelworks/piko/issues/228)) ([24134d5](https://github.com/parallelworks/piko/commit/24134d58f9fdc8c78a2416c80262b9b1337c2ec6))
+* a session another account left unfinished can go on with this computer's sign-in ([#286](https://github.com/parallelworks/piko/issues/286)) ([92941c6](https://github.com/parallelworks/piko/commit/92941c63adf9dcb721b8edace8a71534c177da54))
+* a session on another machine says EOF, not why the connection to it ended ([#281](https://github.com/parallelworks/piko/issues/281)) ([132f518](https://github.com/parallelworks/piko/commit/132f51856384858aec15feac10267ca355c8913b))
+* a shell placeholder in a scheduled skill's arguments runs each time the schedule fires ([#247](https://github.com/parallelworks/piko/issues/247)) ([bcb00b0](https://github.com/parallelworks/piko/commit/bcb00b042a0b06670d8a3a764dc3b47613a91ce6))
+* a skill or command sent from the web starts when its arguments complete a shell placeholder ([#225](https://github.com/parallelworks/piko/issues/225)) ([7f5edfb](https://github.com/parallelworks/piko/commit/7f5edfb973f8ee71db210a468b271bb2544f86aa))
+* a stalled Claude Code can hold up model lists for minutes ([#231](https://github.com/parallelworks/piko/issues/231)) ([f918a2e](https://github.com/parallelworks/piko/commit/f918a2e888e646aec8782da3cfe1efa6f6360bd6))
+* an answer from the daemon running a session can be lost on the way through another daemon ([#268](https://github.com/parallelworks/piko/issues/268)) ([d21fedf](https://github.com/parallelworks/piko/commit/d21fedfa010ce3e2cf34c62d4c1d1867050274b9))
+* an image dropped into a session on another machine can stay out of the message after a failed upload ([#270](https://github.com/parallelworks/piko/issues/270)) ([3211ed6](https://github.com/parallelworks/piko/commit/3211ed6bc3c88960abcd97d1b72f15ac626b1b26))
+* Claude Code adds files to a prompt on its own, ignoring piko's rules for reading them ([#243](https://github.com/parallelworks/piko/issues/243)) ([d3fedd7](https://github.com/parallelworks/piko/commit/d3fedd7a810a2611043b79b41b9f8bd2be3afd56))
+* **client:** a message already sent comes back to the composer when the computer is slow to answer ([#287](https://github.com/parallelworks/piko/issues/287)) ([5e7a4b3](https://github.com/parallelworks/piko/commit/5e7a4b3de1d07e13ba69c4e3bc46b1430204969e))
+* files a prompt names are attached even when a deny rule covers them ([#250](https://github.com/parallelworks/piko/issues/250)) ([4b3d7fd](https://github.com/parallelworks/piko/commit/4b3d7fd65840b9fb82be80de6242deeb2314b93f))
+* going on with an Antigravity session can hide a missing sign-in, stop the next turn or drop an image the model took ([#283](https://github.com/parallelworks/piko/issues/283)) ([86d38d9](https://github.com/parallelworks/piko/commit/86d38d990cbe0c9de725dbb01808d1efea31e16c))
+* on a slow computer, piko can leave an Antigravity sign-in behind in a session folder no agy uses ([#258](https://github.com/parallelworks/piko/issues/258)) ([425039e](https://github.com/parallelworks/piko/commit/425039e4892dbeff9e2ef2501b51af3df98f217d))
+* piko attaches files that pasted text happens to name ([#238](https://github.com/parallelworks/piko/issues/238)) ([ffe3114](https://github.com/parallelworks/piko/commit/ffe31146f4535d6f5507bc15351d9299a579ab44))
+* piko can still treat a Claude Code account as signed out after you sign in ([#233](https://github.com/parallelworks/piko/issues/233)) ([86dfbe5](https://github.com/parallelworks/piko/commit/86dfbe58d10ca5a11280599263cee6628bb95bb4))
+* reading a named pipe holds up a turn, and stopping the turn doesn't end it ([#269](https://github.com/parallelworks/piko/issues/269)) ([ececcfc](https://github.com/parallelworks/piko/commit/ececcfc4951d4d62d9c6d97b6de058eac4b9e9a9))
+* rewinding to a message with a paste loses the paste or brings it back as typed text ([#235](https://github.com/parallelworks/piko/issues/235)) ([a15f1e4](https://github.com/parallelworks/piko/commit/a15f1e4b6a5057e1173c31851a523d3370e2a4dd))
+* sending a rewound message again attaches files that only its pasted text names ([#255](https://github.com/parallelworks/piko/issues/255)) ([3cc3c65](https://github.com/parallelworks/piko/commit/3cc3c65f80e2f34306520bc8a67f933bcdf39b62))
+* text pasted into a skill that runs as a subagent is read as shell placeholders ([#230](https://github.com/parallelworks/piko/issues/230)) ([e8ca51b](https://github.com/parallelworks/piko/commit/e8ca51b03ceafb29d54c3c23d4370674b143da94))
+* text the user didn't type can run as a command when it is sent again after a rewind ([#239](https://github.com/parallelworks/piko/issues/239)) ([c672f31](https://github.com/parallelworks/piko/commit/c672f31e707a038c897427b6e7e88a7d9f39b2cc))
+* the up arrow can bring back a command nobody typed after a session is resumed ([#244](https://github.com/parallelworks/piko/issues/244)) ([7a3f7fe](https://github.com/parallelworks/piko/commit/7a3f7fe460417d4a51819b4361334add4d8616fa))
+* typing ! in front of a draft with a dropped image runs the command without the image's path ([#285](https://github.com/parallelworks/piko/issues/285)) ([3e51582](https://github.com/parallelworks/piko/commit/3e51582b4e98287c8ab4b8f01e02acd8ff1daf40))
+
 ## [0.18.1](https://github.com/parallelworks/piko/compare/v0.18.0...v0.18.1) (2026-12-29)
 
 
