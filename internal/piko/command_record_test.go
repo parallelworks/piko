@@ -23,7 +23,7 @@ import (
 
 const (
 	approvedAction = "git push origin main"
-	forkedNote     = "Forked as another session"
+	goalAsked      = "<command-input>/goal</command-input>"
 )
 
 // recordSession is a daemon's session whose model holds a request while asked to.
@@ -121,15 +121,15 @@ func denyAction(a *Agent) (id string) {
 	return a.ReviewDenials()[0].Id
 }
 
-// recordedAs files a command as a window does, and names what its record holds.
+// recordedAs runs a command as a window does, and names what its record holds.
 var recordedAs = map[string]func(t *testing.T, s *recordSession) string{
 	"approve": func(t *testing.T, s *recordSession) string {
 		require.NoError(t, s.post(t.Context(), "review-denials/"+denyAction(s.ls.agent)+"/approve", struct{}{}))
 		return approvedAction
 	},
-	"fork": func(t *testing.T, s *recordSession) string {
-		require.NoError(t, s.post(t.Context(), "command-output", serverapi.CommandOutputRequest{Name: "fork", Output: forkedNote}))
-		return forkedNote
+	"goal": func(t *testing.T, s *recordSession) string {
+		require.NoError(t, s.post(t.Context(), "goal", serverapi.GoalRequest{}))
+		return goalAsked
 	},
 }
 
@@ -199,14 +199,14 @@ func TestCommandsRecordedWhileTheSessionIsBusyJoinTheNextTurnInOrder(t *testing.
 			s := newRecordSession(t)
 			during(t, s, func() {
 				recordedAs["approve"](t, s)
-				recordedAs["fork"](t, s)
+				recordedAs["goal"](t, s)
 			})
 			s.say(t, "go on")
 			for where, messages := range map[string][]string{"conversation": textsOf(s.ls.agent.Messages()), "file": savedMessages(t, s.ls.currentId())} {
-				approved, forked := placesOf(messages, approvedAction), placesOf(messages, forkedNote)
+				approved, asked := placesOf(messages, approvedAction), placesOf(messages, goalAsked)
 				require.Len(t, approved, 1, where)
-				require.Len(t, forked, 1, where)
-				require.Less(t, approved[0], forked[0], where)
+				require.Len(t, asked, 1, where)
+				require.Less(t, approved[0], asked[0], where)
 			}
 			require.Equal(t, 1, countedApprovals(s.ls.agent))
 		})
