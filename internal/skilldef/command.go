@@ -12,6 +12,7 @@ import (
 	"github.com/parallelworks/foundation/xdg"
 	"github.com/parallelworks/piko/internal/skillmeta"
 	"github.com/parallelworks/piko/internal/textutil"
+	"github.com/parallelworks/piko/settings"
 )
 
 // Command is a user-defined slash command loaded from a markdown file.
@@ -69,14 +70,19 @@ func underWorkspace(workspace, dir string) bool {
 // LoadCommands scans the command directories for `<name>.md` files and
 // returns them keyed by name. Earlier directories (project) win over later ones.
 func LoadCommands(workspace string) map[string]Command {
+	return LoadCommandsFrom(settings.DefinitionsIn(workspace))
+}
+
+// LoadCommandsFrom is LoadCommands with a workspace's commands taken from defs.
+func LoadCommandsFrom(defs settings.Definitions) map[string]Command {
 	cmds := map[string]Command{}
-	for _, location := range commandDirs(workspace) {
+	for _, location := range commandDirs(defs.Workspace) {
 		// Refuse a symlinked directory under the WORKSPACE only: os.ReadDir would
 		// follow it, but the workspace-trust scan (WalkDir) does not, so following a
 		// repo-controlled symlink here would load bodies the approval prompt never
 		// showed. User-level dirs carry no such risk (never in any trust digest),
 		// so a symlinked ~/.config dotfiles layout keeps working.
-		if underWorkspace(workspace, location.dir) {
+		if underWorkspace(defs.Workspace, location.dir) {
 			if fi, err := os.Lstat(location.dir); err != nil || fi.Mode()&os.ModeSymlink != 0 {
 				continue
 			}
@@ -104,8 +110,12 @@ func LoadCommands(workspace string) map[string]Command {
 			if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() {
 				continue
 			}
-			data, err := os.ReadFile(path)
-			if err != nil {
+			read := os.ReadFile
+			if location.source == SourceProject {
+				read = settings.ReadDefinition
+			}
+			data, err := read(path)
+			if err != nil || location.source == SourceProject && !defs.Hold(path, data) {
 				continue
 			}
 			cmd := parseCommandFile(name, string(data), path)

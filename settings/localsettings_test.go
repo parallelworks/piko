@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -75,5 +76,14 @@ func TestWorktreeSavesAndTrustsTheMainCheckoutLocalSettings(t *testing.T) {
 	}
 	if !LoadCode().WorkspaceTrusted(worktree) {
 		t.Error("a save into a workspace with nothing to approve keeps it trusted")
+	}
+}
+
+// Taken for no .git file, one that a sync client keeps in the cloud would send a linked worktree to the wrong settings.local.json.
+func TestGitLinkMayBeAFileKeptInTheCloud(t *testing.T) {
+	for mode, want := range map[fs.FileMode]bool{0o644: true, fs.ModeIrregular | 0o644: true, fs.ModeDir: false, fs.ModeNamedPipe: false, fs.ModeSocket: false, fs.ModeDevice | fs.ModeCharDevice: false} {
+		if got := mayHoldText(mode); got != want {
+			t.Errorf("%v: %v, want %v", mode, got, want)
+		}
 	}
 }

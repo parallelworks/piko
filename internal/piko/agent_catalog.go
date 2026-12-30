@@ -15,6 +15,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/agentdef"
 	"github.com/parallelworks/piko/internal/turnstop"
+	"github.com/parallelworks/piko/settings"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -52,10 +53,10 @@ type agentEntry struct {
 // plainAgentName admits the names a definition nobody approved may show the model, so its file can't write prose into the prompt.
 var plainAgentName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`).MatchString
 
-// newAgentCatalog reads project definitions from dir, approved when defs, dir's definitionWorkspace, names it.
-func newAgentCatalog(dir, defs string, adhoc map[string]agentdef.Def) *agentCatalog {
+// newAgentCatalog reads project definitions from the workspace of files, approved where the user approved those.
+func newAgentCatalog(files *settings.Snapshot, adhoc map[string]agentdef.Def) *agentCatalog {
 	c := &agentCatalog{adhoc: adhoc, approved: map[string]bool{}, announced: map[string]bool{}}
-	c.read(dir, defs)
+	c.read(files)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.launch = c.folder
@@ -69,13 +70,13 @@ func staticAgentCatalog(defs map[string]agentdef.Def) *agentCatalog {
 	return c
 }
 
-// follow reads project definitions from dir, approved when its files are; "" returns to the launch checkout's, approved as at launch.
-func (c *agentCatalog) follow(dir string) {
+// follow reads project definitions from the worktree of files when it has its own, or else returns to the launch checkout's, approved as at launch.
+func (c *agentCatalog) follow(own bool, files *settings.Snapshot) {
 	if c.fixed {
 		return
 	}
-	if dir != "" {
-		c.read(dir, definitionWorkspace(dir))
+	if own {
+		c.read(files)
 		return
 	}
 	c.mu.Lock()
@@ -84,20 +85,21 @@ func (c *agentCatalog) follow(dir string) {
 	c.refreshLocked()
 }
 
-func (c *agentCatalog) read(dir, defs string) {
-	folder := dir
-	if workspaceUntrusted(dir, defs) {
+func (c *agentCatalog) read(files *settings.Snapshot) {
+	folder := files.Workspace()
+	if files.Unapproved() {
 		folder = ""
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.folder = folder
 	c.refreshLocked()
-	if defs == "" {
+	if !files.Approved() {
 		return
 	}
 	for _, src := range c.scan.Project {
-		if !c.approved[src.Key()] {
+		// One edited since waits for an approval of its own.
+		if files.Covers(src.Path, []byte(src.Text)) && !c.approved[src.Key()] {
 			c.approved[src.Key()] = true
 			c.version++
 		}

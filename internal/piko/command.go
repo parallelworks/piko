@@ -347,26 +347,6 @@ func promptWorkspaceSettingsTrust(ws string) {
 	}
 }
 
-// definitionWorkspace returns ws only once the user approved its current
-// content. Repo-supplied agent and slash-command definitions become agent
-// instructions — a description reaches the Task tool schema, a body becomes a
-// system prompt, and a command file can shadow a built-in one — so they wait on
-// the same approval as the settings files. User-level definitions always load.
-// Trust is read from the user settings directly: the merged settings config.Load
-// returns deliberately drop WorkspaceSettingsTrust, so consulting them here
-// would read every workspace as unapproved.
-func definitionWorkspace(ws string) string {
-	if settings.LoadCode().WorkspaceTrusted(ws) {
-		return ws
-	}
-	return ""
-}
-
-// workspaceUntrusted reports that ws, whose definitionWorkspace is defs, carries settings or definitions the user has not approved.
-func workspaceUntrusted(ws, defs string) bool {
-	return defs == "" && len(settings.WorkspaceSettingsPaths(ws)) > 0
-}
-
 func run(cmd *cobra.Command, args []string) error {
 	// `--resume` with NoOptDefVal causes a space-separated id to land as a positional; reclaim it before treating remaining args as the model.
 	if flagResume == resumePickSentinel && len(args) > 0 && isSessionRef(args[0]) {
@@ -400,13 +380,12 @@ func run(cmd *cobra.Command, args []string) error {
 
 	// Load config files, asking about not-yet-approved workspace settings first.
 	promptWorkspaceSettingsTrust(ws)
-	settings := config.Load(ws)
-
-	defsWorkspace := definitionWorkspace(ws)
+	cfg := config.Now(ws)
+	settings := cfg.Settings()
 
 	// Resolve agent definitions and, with --agent, run one as the main session:
 	// its model and permission mode fill in when no flag overrides them.
-	agentTypes := agentdef.Load(defsWorkspace)
+	agentTypes := agentdef.LoadFrom(cfg.Files.Definitions())
 	if flagAgents != "" {
 		adhoc, err := ParseAgentDefsJSON(flagAgents)
 		if err != nil {
@@ -1450,7 +1429,7 @@ func runWindow(ctx context.Context, dial DaemonDialer, sdkClient *parallelworks.
 		sessionWorkspace, untrusted = detail.Workspace, detail.WorkspaceUntrusted
 	case spec.resource == "":
 		// No session reports it yet, and this machine's daemon reads the same decision.
-		untrusted = workspaceUntrusted(spec.workspace, definitionWorkspace(spec.workspace))
+		untrusted = config.Now(spec.workspace).Files.Unapproved()
 	}
 
 	tui.DetectColorScheme() // before the model, whose composer and splash start in the detected colors

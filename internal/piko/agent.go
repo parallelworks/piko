@@ -4582,15 +4582,17 @@ func (a *Agent) PermissionRules() []permissions.Rule {
 }
 
 // ReloadPermissionRules re-reads the settings files' rules; the session's --allowedTools rules stay.
-func (a *Agent) ReloadPermissionRules() {
+func (a *Agent) ReloadPermissionRules() { a.takePermissionRules(config.Now(a.cwd())) }
+
+func (a *Agent) takePermissionRules(cfg config.Config) {
 	// An edit nobody has answered for is the launch prompt's to settle; until then the rules the session was trusted with stay.
-	if !settings.LoadCode().WorkspaceTrustDecided(a.cwd()) {
+	if !cfg.Files.Decided() {
 		return
 	}
 	root := a.subagentRoot()
 	root.rulesMu.Lock()
 	defer root.rulesMu.Unlock()
-	rules := config.PermissionRules(a.cwd())
+	rules := cfg.PermissionRules()
 	for _, r := range a.PermissionRules() {
 		if r.Source == permissions.SourceCLI {
 			rules = append(rules, r)
@@ -7709,11 +7711,16 @@ func (a *Agent) ValidateSlashPrompt(name, args string) error {
 // removed, disabled, or changed are scrubbed and cannot be restored.
 func (a *Agent) ReloadSkills(ctx context.Context) string {
 	target := a.subagentRoot()
+	skills, commands := target.definitionsAt(config.Now(target.cwd()).Files)
+	return target.loadSkills(ctx, skills, commands)
+}
+
+func (a *Agent) loadSkills(ctx context.Context, skillDefs, commandDefs settings.Definitions) string {
+	target := a.subagentRoot()
 	defsWorkspace := target.defsWorkspaceSnapshot()
-	skillsDir, commandsDir := target.definitionDirs()
-	skills, diags := skilldef.Load(skillsDir)
+	skills, diags := skilldef.LoadFrom(skillDefs)
 	skilldef.ApplyDisabled(skills)
-	commands := skilldef.LoadCommands(commandsDir)
+	commands := skilldef.LoadCommandsFrom(commandDefs)
 	target.replaceSkillState(skills, commands, diags, defsWorkspace)
 	for _, current := range target.skillStateAgents() {
 		records := current.skillRuntime.ActiveRecords()

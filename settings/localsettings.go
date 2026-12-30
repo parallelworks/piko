@@ -2,6 +2,7 @@ package settings
 
 import (
 	"cmp"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -95,7 +96,7 @@ func mainCheckout(dir string) (string, error) {
 
 // readGitLink is the text of a file that names a git directory, or "" when there is no such file. An err is one that is there and can't be read.
 func readGitLink(path string) (string, error) {
-	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+	if info, err := os.Stat(path); err != nil || !mayHoldText(info.Mode()) {
 		if !cantTell(err) {
 			err = nil
 		}
@@ -107,6 +108,9 @@ func readGitLink(path string) (string, error) {
 	}
 	return strings.TrimSpace(string(data)), err
 }
+
+// mayHoldText is false for what can only be something else than a file. Windows calls one irregular that a sync client keeps in the cloud, and reading it fetches it.
+func mayHoldText(mode fs.FileMode) bool { return mode.Type()&^fs.ModeIrregular == 0 }
 
 // settingsBoundary is where a workspace settings path must resolve; the local file and its directory answer to the root they live under.
 func settingsBoundary(workspace, path string) string {

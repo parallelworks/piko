@@ -116,6 +116,11 @@ type Diagnostic struct {
 
 // Load keys <name>/SKILL.md skills by directory name, earlier dirs winning, and explains each one skipped or truncated.
 func Load(workspace string) (map[string]Skill, []Diagnostic) {
+	return LoadFrom(settings.DefinitionsIn(workspace))
+}
+
+// LoadFrom is Load with a workspace's skills taken from defs.
+func LoadFrom(defs settings.Definitions) (map[string]Skill, []Diagnostic) {
 	skills := map[string]Skill{}
 	var diags []Diagnostic
 	omittedDiags := 0
@@ -137,7 +142,7 @@ func Load(workspace string) (map[string]Skill, []Diagnostic) {
 		return skills, diags
 	}
 
-	locations := skillLocations(workspace)
+	locations := skillLocations(defs.Workspace)
 	if len(locations) > maxSkillDiscoveryRoots {
 		addDiag("skill discovery", fmt.Sprintf("skill root limit (%d) reached; %d additional root(s) were not inspected", maxSkillDiscoveryRoots, len(locations)-maxSkillDiscoveryRoots))
 		locations = locations[:maxSkillDiscoveryRoots]
@@ -228,6 +233,10 @@ func Load(workspace string) (map[string]Skill, []Diagnostic) {
 			data, err := readSkillFileBounded(skillFile)
 			if err != nil {
 				addDiag(skillDir, err.Error())
+				continue
+			}
+			if location.source == SourceProject && !defs.Hold(filepath.Join(skillDir, "SKILL.md"), data) {
+				addDiag(skillDir, "SKILL.md changed after its approval was checked")
 				continue
 			}
 			skill, parseWarning := parseSkillFile(name, string(data), skillDir)

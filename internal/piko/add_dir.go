@@ -357,7 +357,7 @@ func unquotePath(p string) string {
 }
 
 // sessionAddDirs resolves a session's directories, relative ones against the workspace: the requested ones, which must exist, then kept ones (what an unloaded session had open), which drop out once gone, then the settings' own, each once.
-func sessionAddDirs(workspace string, requested, kept []string) ([]string, error) {
+func sessionAddDirs(cfg config.Config, requested, kept []string) ([]string, error) {
 	var dirs []string
 	add := func(dir string) {
 		if !slices.ContainsFunc(dirs, func(d string) bool { return fspath.Canonicalize(d) == fspath.Canonicalize(dir) }) {
@@ -365,7 +365,7 @@ func sessionAddDirs(workspace string, requested, kept []string) ([]string, error
 		}
 	}
 	for _, entry := range requested {
-		dir, err := resolveDir("--add-dir", fspath.ExpandFrom(workspace, entry))
+		dir, err := resolveDir("--add-dir", fspath.ExpandFrom(cfg.Files.Workspace(), entry))
 		if err != nil {
 			return nil, err
 		}
@@ -376,7 +376,7 @@ func sessionAddDirs(workspace string, requested, kept []string) ([]string, error
 			add(dir)
 		}
 	}
-	for _, d := range config.Directories(workspace) {
+	for _, d := range cfg.Directories() {
 		add(d.Path)
 	}
 	return dirs, nil

@@ -1,7 +1,8 @@
-// Package config reads piko's settings files and merges them in order of precedence. A workspace's own files wait for the user's approval, except their ask and deny rules, which apply at once. Layers and HookLayers return unapproved files too, so a caller that applies what they return must check for approval first.
+// Package config reads piko's settings files and merges them in order of precedence. A workspace's own files wait for the user's approval, except their ask and deny rules, which apply at once. Layers and HookLayers return unapproved files too, so a caller that applies what they return must check for approval first, in the same Config.
 package config
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,11 +15,11 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/parallelworks/piko/internal/configdirs"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/orgsettings"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/regularfile"
 	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/settings"
 )
@@ -35,7 +36,9 @@ type Layer struct {
 	// the vendor-neutral user file is only seeded into code.json once, so its
 	// hooks would otherwise be silently ignored after that first launch.
 	hooksOnly bool
-	load      func() layerSettings
+	// approved says that all the file sets may apply: it is the user's own, or they approved it.
+	approved bool
+	load     func() layerSettings
 }
 
 // Settings is what the layer's file sets, without any malformed MCP server. When another key is malformed it holds only the MCP servers, and it is nil when there are none or the file can't be read.
@@ -47,7 +50,7 @@ type layerSettings struct {
 	skipped  settings.MCPServerErrors
 	err      error
 	// stale is why the file can't be read, when the rest is what piko last read from it.
-	stale error
+	stale *settings.StaleError
 }
 
 const defaultUserSettingsLabel = "~/.config/pw/code.json"
@@ -71,36 +74,48 @@ func UserSettingsLabel() string {
 	return defaultUserSettingsLabel
 }
 
+// Config is the settings for a workspace, all as one settings.Snapshot has them. An operation that uses more than one part of them takes them from one Config, so that what applies is what the approval was checked for.
+type Config struct{ Files *settings.Snapshot }
+
+// Now is the Config of workspace without waiting for a file that another program holds: that is as this process last read it.
+func Now(workspace string) Config {
+	return Config{settings.RecentSnapshot(regularfile.NoWait, workspace)}
+}
+
 // Layers are the settings files piko reads in workspace, whether or not they exist or the user approved them.
-func Layers(workspace string) []Layer {
-	// One read, so the label and the settings come from the same file.
-	userData, userSource, userErr := settings.ReadCode()
-	if userSource == "" {
-		userSource = defaultUserSettingsLabel
-	}
+func Layers(workspace string) []Layer { return Now(workspace).Layers() }
+
+// Layers is the package's Layers.
+func (c Config) Layers() []Layer {
+	user, shared := c.Files.User, c.Files.AgentsDir
 	var layers []Layer
-	if p, err := configdirs.UserSettings(); err == nil {
-		layers = append(layers, Layer{Source: p, UserLevel: true, hooksOnly: true, load: func() layerSettings {
-			return loadUserSettings(p)
+	if shared.Source != "" {
+		layers = append(layers, Layer{Source: shared.Source, UserLevel: true, hooksOnly: true, approved: true, load: func() layerSettings {
+			return parseUserSettings(shared.Data, shared.Err)
 		}})
 	}
 	layers = append(layers, Layer{
-		Source: userSource, UserLevel: true, Rules: permissions.SourceUser, load: func() layerSettings {
-			// Not LoadCode: it returns empty settings for a malformed file, and every layer reports why.
-			return parseUserSettings(userData, userErr)
+		Source: cmp.Or(user.Source, defaultUserSettingsLabel), UserLevel: true, Rules: permissions.SourceUser, approved: true, load: func() layerSettings {
+			// Not the snapshot's Code: it is empty for a malformed file, and every layer reports why.
+			return parseUserSettings(user.Data, user.Err)
 		}},
 	)
-	mcpPath := filepath.Join(workspace, ".mcp.json")
-	layers = append(layers, Layer{Source: mcpPath, load: func() layerSettings {
-		return loadMCPServersOnly(workspace, mcpPath)
-	}})
-	for _, l := range []Layer{
-		{Source: settings.ProjectSettingsPath(workspace, "settings.json"), Rules: permissions.SourceProject},
-		{Source: settings.ProjectSettingsPath(workspace, "settings.local.json"), Rules: permissions.SourceLocal},
+	mcp, project, local := c.Files.SettingsPaths()
+	for _, l := range []struct {
+		path  string
+		rules permissions.RuleSource
+		parse func([]byte) layerSettings
+	}{
+		{mcp, "", parseMCPServersOnly},
+		{project, permissions.SourceProject, parseCodeSettings},
+		{local, permissions.SourceLocal, parseCodeSettings},
 	} {
-		path := l.Source
-		l.load = func() layerSettings { return loadWorkspaceSettings(workspace, path) }
-		layers = append(layers, l)
+		data, err := c.Files.Settings(l.path)
+		stale, ok := errors.AsType[*settings.StaleError](err)
+		layers = append(layers, Layer{
+			Source: l.path, Rules: l.rules, approved: c.Files.Approved() && (!ok || !stale.Uncovered),
+			load: func() layerSettings { return parseRead(data, err, l.parse) },
+		})
 	}
 	return layers
 }
@@ -111,24 +126,18 @@ func Layers(workspace string) []Layer {
 // cloned repo must not silently set the permission mode, pre-approve tools, or
 // add MCP servers. The launch prompt records the answer. The organization's
 // settings apply over all of them.
-func Load(workspace string) settings.CodeSettings {
-	// WorkspaceSettingsTrust is user-level and deliberately dropped by the
-	// workspace merge, so read trust from the full user settings, not from the
-	// accumulating base.
-	user := settings.LoadCode()
-	return loadSettings(user, workspace, user.WorkspaceTrusted(workspace))
-}
+func Load(workspace string) settings.CodeSettings { return Now(workspace).Settings() }
 
-// loadSettings merges as Load does, applying the workspace layers when trusted is set.
-func loadSettings(user settings.CodeSettings, workspace string, trusted bool) settings.CodeSettings {
+// Settings is Load.
+func (c Config) Settings() settings.CodeSettings { return merge(c.Files.Code(), c.Layers()) }
+
+// merge merges as Load does.
+func merge(user settings.CodeSettings, layers []Layer) settings.CodeSettings {
 	globalDisableShell := user.DisableSkillShellExecution
 	base := settings.CodeSettings{Sandbox: user.Sandbox}
 	workspaceModel := false
-	for _, layer := range Layers(workspace) {
-		if layer.hooksOnly {
-			continue
-		}
-		if !layer.UserLevel && !trusted {
+	for _, layer := range layers {
+		if layer.hooksOnly || !layer.approved {
 			continue
 		}
 		if s := layer.Settings(); s != nil {
@@ -169,10 +178,12 @@ func LoadUser() settings.CodeSettings {
 var RuleKinds = []permissions.RuleKind{permissions.KindAllow, permissions.KindAsk, permissions.KindDeny}
 
 // PermissionRules reads every settings file's rules. A workspace file's allow rules wait for the user's approval; its ask and deny rules only take access away, so they apply at once.
-func PermissionRules(workspace string) []permissions.Rule {
-	trusted := settings.LoadCode().WorkspaceTrusted(workspace)
+func PermissionRules(workspace string) []permissions.Rule { return Now(workspace).PermissionRules() }
+
+// PermissionRules is the package's PermissionRules.
+func (c Config) PermissionRules() []permissions.Rule {
 	var rules []permissions.Rule
-	for _, layer := range Layers(workspace) {
+	for _, layer := range c.Layers() {
 		if layer.hooksOnly || layer.Rules == "" {
 			continue
 		}
@@ -181,7 +192,7 @@ func PermissionRules(workspace string) []permissions.Rule {
 			continue
 		}
 		for _, kind := range RuleKinds {
-			if kind == permissions.KindAllow && !layer.UserLevel && !trusted {
+			if kind == permissions.KindAllow && !layer.approved {
 				continue
 			}
 			// Cleaned like a skill's allowed-tools: /permissions prints rules back as a numbered list.
@@ -200,11 +211,14 @@ type Directory struct {
 }
 
 // Directories reads each settings file's additional directories, relative ones against the workspace. A workspace file's wait for the user's approval, as its allow rules do.
-func Directories(workspace string) []Directory {
-	trusted := settings.LoadCode().WorkspaceTrusted(workspace)
+func Directories(workspace string) []Directory { return Now(workspace).Directories() }
+
+// Directories is the package's Directories.
+func (c Config) Directories() []Directory {
+	workspace := c.Files.Workspace()
 	var out []Directory
-	for _, layer := range Layers(workspace) {
-		if layer.hooksOnly || layer.Rules == "" || (!layer.UserLevel && !trusted) {
+	for _, layer := range c.Layers() {
+		if layer.hooksOnly || layer.Rules == "" || !layer.approved {
 			continue
 		}
 		s := layer.Settings()
@@ -257,14 +271,26 @@ func RuleSourceLabel(workspace string, source permissions.RuleSource) string {
 }
 
 // Warnings lists what piko skips or ignores in the settings files. Without it a broken layer, hooks included, would drop with no signal.
-func Warnings(workspace string) []hooks.Warning {
+func Warnings(workspace string) []hooks.Warning { return Now(workspace).Warnings() }
+
+// Warnings is the package's Warnings.
+func (c Config) Warnings() []hooks.Warning {
 	var warns []hooks.Warning
-	for _, layer := range Layers(workspace) {
+	if err := c.Files.LocalUnsure(); err != nil {
+		_, _, local := c.Files.SettingsPaths()
+		warns = append(warns, hooks.Warning{Source: local,
+			Message: fmt.Sprintf("piko can't tell whether this is the settings.local.json of the repository: %v", err)})
+	}
+	for _, layer := range c.Layers() {
 		loaded := layer.load()
 		s, err := loaded.settings, loaded.err
-		if loaded.stale != nil {
+		if stale := loaded.stale; stale != nil {
+			kept := "what"
+			if stale.Uncovered {
+				kept = "the ask and deny rules"
+			}
 			warns = append(warns, hooks.Warning{Source: layer.Source,
-				Message: fmt.Sprintf("settings file can't be read, so piko goes on with what it last read from it: %v", loaded.stale)})
+				Message: fmt.Sprintf("settings file can't be read, so piko goes on with %s it last read from it: %v", kept, stale)})
 		}
 		// The agents dir's servers reach a session only through code.json's layer, which names any it skips.
 		if !layer.hooksOnly {
@@ -343,9 +369,12 @@ func ruleWarnings(source string, s *settings.CodeSettings) []hooks.Warning {
 
 // HookLayers extracts the raw hooks config from every settings layer, in
 // precedence order, for hooks.ParseConfig.
-func HookLayers(workspace string) []hooks.Layer {
+func HookLayers(workspace string) []hooks.Layer { return Now(workspace).HookLayers() }
+
+// HookLayers is the package's HookLayers.
+func (c Config) HookLayers() []hooks.Layer {
 	var out []hooks.Layer
-	for _, layer := range Layers(workspace) {
+	for _, layer := range c.Layers() {
 		s := layer.Settings()
 		if s == nil {
 			continue
@@ -362,14 +391,15 @@ func HookLayers(workspace string) []hooks.Layer {
 }
 
 // MCPConfigPaths resolves real file paths, not layer labels, since /mcp shows them.
-func MCPConfigPaths(workspace string) map[string]string {
-	return mcpConfigPaths(workspace, settings.LoadCode().WorkspaceTrusted(workspace))
-}
+func MCPConfigPaths(workspace string) map[string]string { return Now(workspace).MCPConfigPaths() }
 
-func mcpConfigPaths(workspace string, trusted bool) map[string]string {
-	for _, layer := range slices.Backward(Layers(workspace)) {
+// MCPConfigPaths is the package's MCPConfigPaths.
+func (c Config) MCPConfigPaths() map[string]string { return mcpConfigPaths(c.Layers()) }
+
+func mcpConfigPaths(layers []Layer) map[string]string {
+	for _, layer := range slices.Backward(layers) {
 		// The agents dir's user file feeds only hooks.
-		if layer.hooksOnly || (!layer.UserLevel && !trusted) {
+		if layer.hooksOnly || !layer.approved {
 			continue
 		}
 		s := layer.Settings()
@@ -386,9 +416,9 @@ func mcpConfigPaths(workspace string, trusted bool) map[string]string {
 }
 
 // projectMCPServers is what workspace's own files define, approved or not: the last layer naming any wins, as in Load.
-func projectMCPServers(workspace string) map[string]settings.MCPServerConfig {
+func projectMCPServers(layers []Layer) map[string]settings.MCPServerConfig {
 	var servers map[string]settings.MCPServerConfig
-	for _, layer := range Layers(workspace) {
+	for _, layer := range layers {
 		if layer.UserLevel {
 			continue
 		}
@@ -404,17 +434,24 @@ func projectMCPServers(workspace string) map[string]settings.MCPServerConfig {
 // carries that approval, as project hooks do. It reports false while a worktree defines project servers nobody has
 // decided on, for the session to keep what it runs.
 func MCPServersAt(dir, launch string) (map[string]settings.MCPServerConfig, map[string]string, bool) {
-	user := settings.LoadCode()
-	trusted := user.WorkspaceTrusted(dir)
-	if own := projectMCPServers(dir); !trusted && dir != launch && len(own) > 0 {
+	return Now(dir).MCPServersAt(launch)
+}
+
+// MCPServersAt is the package's MCPServersAt for the Config of the folder a session works in.
+func (c Config) MCPServersAt(launch string) (map[string]settings.MCPServerConfig, map[string]string, bool) {
+	layers := c.Layers()
+	if own := projectMCPServers(layers); !c.Files.Approved() && c.Files.Workspace() != launch && len(own) > 0 {
+		at := Now(launch)
 		switch {
-		case user.WorkspaceTrusted(launch) && reflect.DeepEqual(own, projectMCPServers(launch)):
-			trusted = true
-		case !user.WorkspaceTrustDecided(dir):
+		case at.Files.Approved() && reflect.DeepEqual(own, projectMCPServers(at.Layers())):
+			for i := range layers {
+				layers[i].approved = true
+			}
+		case !c.Files.Decided():
 			return nil, nil, false
 		}
 	}
-	return loadSettings(user, dir, trusted).MCPServers, mcpConfigPaths(dir, trusted), true
+	return merge(c.Files.Code(), layers).MCPServers, mcpConfigPaths(layers), true
 }
 
 // UpdateRules edits permissions.<key> (allow, ask, deny or additionalDirectories) in source's settings file.
@@ -441,11 +478,6 @@ func RemoveRule(rule string) func([]string) []string {
 	return func(rules []string) []string { return slices.DeleteFunc(rules, SameRule(rule)) }
 }
 
-// The user's own file: symlinked dotfiles are fine and no digest covers it.
-func loadUserSettings(path string) layerSettings {
-	return parseUserSettings(settings.ReadUserFile(path))
-}
-
 func parseUserSettings(data []byte, err error) layerSettings {
 	loaded := parseRead(data, err, parseCodeSettings)
 	if loaded.settings != nil {
@@ -456,30 +488,22 @@ func parseUserSettings(data []byte, err error) layerSettings {
 
 // parseRead parses what reading a settings file returned: its content, or, with a settings.StaleError, what was last read from it.
 func parseRead(data []byte, err error, parse func([]byte) layerSettings) layerSettings {
-	if _, stale := errors.AsType[*settings.StaleError](err); err != nil && !stale {
+	stale, ok := errors.AsType[*settings.StaleError](err)
+	if err != nil && !ok {
 		return layerSettings{err: err}
 	}
 	loaded := parse(data)
-	loaded.stale = err
+	loaded.stale = stale
 	return loaded
 }
 
-// Repository-controlled, so it applies only as the trust digest hashed it.
-func loadWorkspaceSettings(workspace, path string) layerSettings {
-	data, err := settings.ReadWorkspaceSettingsFile(workspace, path)
-	return parseRead(data, err, parseCodeSettings)
-}
-
 // Other keys would let a repo set the mode or add hooks through the one file the prompt has no rules to itemize.
-func loadMCPServersOnly(workspace, path string) layerSettings {
-	data, err := settings.ReadWorkspaceSettingsFile(workspace, path)
-	return parseRead(data, err, func(data []byte) layerSettings {
-		decoded, err := settings.DecodeSettings(data)
-		if err != nil {
-			return layerSettings{err: err}
-		}
-		return layerSettings{settings: &settings.CodeSettings{MCPServers: decoded.Settings.MCPServers}, skipped: decoded.Skipped}
-	})
+func parseMCPServersOnly(data []byte) layerSettings {
+	decoded, err := settings.DecodeSettings(data)
+	if err != nil {
+		return layerSettings{err: err}
+	}
+	return layerSettings{settings: &settings.CodeSettings{MCPServers: decoded.Settings.MCPServers}, skipped: decoded.Skipped}
 }
 
 // The MCP servers decode apart from the rest, as pw piko mcp reads them, so neither hides the other.

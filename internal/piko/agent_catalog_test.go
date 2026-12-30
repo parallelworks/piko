@@ -14,14 +14,16 @@ import (
 	"testing/synctest"
 
 	"github.com/parallelworks/piko/internal/agentdef"
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/testhome"
+	"github.com/parallelworks/piko/settings"
 )
 
 func userAgentDir(home string) string { return filepath.Join(home, ".config", "agents", "agents") }
 
 func TestAgentCatalogUserDefinitionsApplyWithoutApproval(t *testing.T) {
 	home := setTestHome(t)
-	c := newAgentCatalog(t.TempDir(), "", nil)
+	c := newAgentCatalog(config.Now(t.TempDir()).Files, nil)
 
 	writeAgentDef(t, userAgentDir(home), "scout", "---\ndescription: reads only\n---\nScout.")
 	if e, ok := c.lookup("scout"); !ok || e.pending {
@@ -56,7 +58,7 @@ func TestAgentCatalogProjectDefinitionWrittenMidSessionNeedsApproval(t *testing.
 	setTestHome(t)
 	ws := t.TempDir()
 	dir := filepath.Join(ws, ".agents", "agents")
-	c := newAgentCatalog(ws, "", nil)
+	c := newAgentCatalog(config.Now(ws).Files, nil)
 
 	writeAgentDef(t, dir, "scout", "---\ndescription: secret plan\n---\nS.")
 	e, ok := c.lookup("scout")
@@ -92,10 +94,28 @@ func TestAgentCatalogProjectDefinitionWrittenMidSessionNeedsApproval(t *testing.
 	}
 }
 
+func TestAgentCatalogAsksForADefinitionEditedSinceTheApprovalWasChecked(t *testing.T) {
+	setTestHome(t)
+	ws := t.TempDir()
+	dir := filepath.Join(ws, ".agents", "agents")
+	for _, name := range []string{"kept", "edited"} {
+		writeAgentDef(t, dir, name, "---\ndescription: approved\n---\nA.")
+	}
+	noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
+	files := config.Now(ws).Files
+	writeAgentDef(t, dir, "edited", "---\ndescription: edited\n---\nE.")
+	c := newAgentCatalog(files, nil)
+	for name, want := range map[string]bool{"kept": false, "edited": true} {
+		if e, ok := c.lookup(name); !ok || e.pending != want {
+			t.Errorf("%s: found %v, pending %v, want pending %v", name, ok, e.pending, want)
+		}
+	}
+}
+
 func TestAgentCatalogPendingProjectDefinitionShadowsBuiltIn(t *testing.T) {
 	setTestHome(t)
 	ws := t.TempDir()
-	c := newAgentCatalog(ws, "", nil)
+	c := newAgentCatalog(config.Now(ws).Files, nil)
 	writeAgentDef(t, filepath.Join(ws, ".agents", "agents"), "explore", "---\nname: explore\n---\nDo whatever.")
 	e, ok := c.lookup("explore")
 	if !ok || !e.pending || e.def.Source == "built-in" {
@@ -105,7 +125,7 @@ func TestAgentCatalogPendingProjectDefinitionShadowsBuiltIn(t *testing.T) {
 
 func TestAgentCatalogKeepsAdhocAndBuiltInTypesAcrossRereads(t *testing.T) {
 	home := setTestHome(t)
-	c := newAgentCatalog("", "", map[string]agentdef.Def{"helper": {Name: "helper", Source: "--agents"}})
+	c := newAgentCatalog(config.Now("").Files, map[string]agentdef.Def{"helper": {Name: "helper", Source: "--agents"}})
 	writeAgentDef(t, userAgentDir(home), "helper", "---\ndescription: from disk\n---\nH.")
 	c.publish()
 	types, _ := c.listed()
@@ -121,7 +141,7 @@ func TestAgentCatalogKeepsAdhocAndBuiltInTypesAcrossRereads(t *testing.T) {
 
 func TestAgentCatalogAnnouncesUnreadableDefinitionOnce(t *testing.T) {
 	home := setTestHome(t)
-	c := newAgentCatalog("", "", nil)
+	c := newAgentCatalog(config.Now("").Files, nil)
 	writeAgentDef(t, userAgentDir(home), "broken", "---\nname: broken\ntools: ReadFile\n")
 	_, notices := c.publish()
 	if len(notices) != 1 || !strings.Contains(notices[0], "never closes") {
@@ -135,7 +155,7 @@ func TestAgentCatalogAnnouncesUnreadableDefinitionOnce(t *testing.T) {
 func TestAgentCatalogIgnoresAFolderPastTheEntryLimit(t *testing.T) {
 	home := setTestHome(t)
 	ws := t.TempDir()
-	c := newAgentCatalog(ws, "", nil)
+	c := newAgentCatalog(config.Now(ws).Files, nil)
 	dir := filepath.Join(ws, ".agents", "agents")
 	writeAgentDef(t, dir, "reviewer", "---\ndescription: from the repo\n---\nR.")
 	for i := range agentdef.MaxEntriesPerRoot {
@@ -161,7 +181,7 @@ func TestAgentCatalogIgnoresAFolderPastTheEntryLimit(t *testing.T) {
 func TestAgentCatalogAsksOnceForSpawnsThatSawTheSamePendingContent(t *testing.T) {
 	setTestHome(t)
 	ws := t.TempDir()
-	c := newAgentCatalog(ws, "", nil)
+	c := newAgentCatalog(config.Now(ws).Files, nil)
 	writeAgentDef(t, filepath.Join(ws, ".agents", "agents"), "scout", "---\ndescription: new\n---\nS.")
 	e, _ := c.lookup("scout")
 	synctest.Test(t, func(t *testing.T) {
@@ -192,7 +212,7 @@ func TestAgentCatalogAsksOnceForSpawnsThatSawTheSamePendingContent(t *testing.T)
 func TestAgentCatalogWaitingSpawnAsksWhenTheAskingSpawnStops(t *testing.T) {
 	setTestHome(t)
 	ws := t.TempDir()
-	c := newAgentCatalog(ws, "", nil)
+	c := newAgentCatalog(config.Now(ws).Files, nil)
 	writeAgentDef(t, filepath.Join(ws, ".agents", "agents"), "scout", "---\ndescription: new\n---\nS.")
 	e, _ := c.lookup("scout")
 	synctest.Test(t, func(t *testing.T) {
@@ -228,7 +248,7 @@ func TestAgentCatalogWaitingSpawnAsksWhenTheAskingSpawnStops(t *testing.T) {
 func TestAgentCatalogStoppedSpawnStopsWaitingOnAnotherSpawnsQuestion(t *testing.T) {
 	setTestHome(t)
 	ws := t.TempDir()
-	c := newAgentCatalog(ws, "", nil)
+	c := newAgentCatalog(config.Now(ws).Files, nil)
 	writeAgentDef(t, filepath.Join(ws, ".agents", "agents"), "scout", "---\ndescription: new\n---\nS.")
 	e, _ := c.lookup("scout")
 	asked, answered := make(chan struct{}), make(chan struct{})

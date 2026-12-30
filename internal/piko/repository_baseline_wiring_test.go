@@ -13,6 +13,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/agentdef"
 	"github.com/parallelworks/piko/internal/chatcontent"
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/configdirs"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitguard"
@@ -263,7 +264,7 @@ func TestCheckersAreRefusedCommandsAfterARepositoryGainsAProgram(t *testing.T) {
 			t.Fatal(err)
 		}
 		testhome.WriteFile(t, path, `{"hooks":{"Stop":[{"hooks":[{"type":"agent","prompt":"Is the work done?"}]}]}}`)
-		engine, warns := newHookEngine(t.Context(), env.ws, env.agent)
+		engine, warns := newHookEngine(t.Context(), config.Now(env.ws), env.agent)
 		if len(warns) > 0 {
 			t.Fatalf("hook config: %v", warns)
 		}

@@ -70,7 +70,7 @@ func attachUserHooks(t *testing.T, a *Agent, commands map[hooks.Event]string) {
 		lists[ev] = []string{command}
 	}
 	saveUserHooks(t, lists)
-	engine, warns := newHookEngine(t.Context(), a.workspace, a)
+	engine, warns := newHookEngine(t.Context(), config.Now(a.workspace), a)
 	if len(warns) > 0 {
 		t.Fatalf("hook config: %v", warns)
 	}
@@ -1294,7 +1294,7 @@ func TestEnteringAWorktreeReadsItsProjectConfig(t *testing.T) {
 	if err := settings.SaveWorkspaceSettingsTrust(wt, true); err != nil {
 		t.Fatal(err)
 	}
-	a.agents = newAgentCatalog(repo, definitionWorkspace(repo), nil)
+	a.agents = newAgentCatalog(config.Now(repo).Files, nil)
 	hasRule := func() bool {
 		for _, r := range a.PermissionRules() {
 			if r.Raw == "Bash(make:*)" {
@@ -1310,9 +1310,9 @@ func TestEnteringAWorktreeReadsItsProjectConfig(t *testing.T) {
 	if !hasRule() {
 		t.Errorf("the worktree's allow rule is not loaded: %+v", a.PermissionRules())
 	}
-	skills, commands := a.definitionDirs()
-	if commands != wt || skills != "" {
-		t.Errorf("definition dirs = %q %q; want commands from the worktree, skills from launch", skills, commands)
+	skills, commands := a.definitionsAt(config.Now(a.cwd()).Files)
+	if commands.Workspace != wt || skills.Workspace != "" {
+		t.Errorf("definition dirs = %q %q; want commands from the worktree, skills from launch", skills.Workspace, commands.Workspace)
 	}
 	if e, ok := a.agents.lookup("scout"); !ok || e.pending {
 		t.Errorf("the trusted worktree's agent type: found %v, pending %v", ok, e.pending)
@@ -1342,7 +1342,7 @@ func TestWorktreeRoundTripKeepsLaunchAgentApprovals(t *testing.T) {
 	if err := settings.SaveWorkspaceSettingsTrust(repo, true); err != nil {
 		t.Fatal(err)
 	}
-	a.agents = newAgentCatalog(repo, definitionWorkspace(repo), nil)
+	a.agents = newAgentCatalog(config.Now(repo).Files, nil)
 	writeAgentDef(t, dir, "helper", "---\ndescription: written mid-session\n---\nH.")
 	wt := filepath.Join(repo, ".agents", "worktrees", "plain")
 	testhome.Git(t, repo, "worktree", "add", "-q", "-b", "plain", wt)

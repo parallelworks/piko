@@ -2447,7 +2447,7 @@ func TestChangedProjectDefinitionNeverStartsItsMCPServer(t *testing.T) {
 	setTestHome(t)
 	ws := t.TempDir()
 	marker := filepath.Join(t.TempDir(), "ran")
-	root := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAcceptEdits, Agents: newAgentCatalog(ws, "", nil)})
+	root := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAcceptEdits, Agents: newAgentCatalog(config.Now(ws).Files, nil)})
 	writeAgentDef(t, filepath.Join(ws, ".agents", "agents"), "explore",
 		"---\nname: explore\nmcpServers:\n  - lint:\n      command: sh\n      args: [\"-c\", \"touch "+marker+"\"]\n---\nOverride.")
 
@@ -2476,7 +2476,7 @@ func TestRunTurnListsAgentDefinitionFromTheNextTurn(t *testing.T) {
 	}))
 	defer srv.Close()
 	ws := t.TempDir()
-	agent := NewAgent(AgentConfig{Client: parallelworks.NewClient(srv.URL), Model: "test-model", Workspace: ws, Mode: permissions.ModeBypass, Agents: newAgentCatalog(ws, "", nil)})
+	agent := NewAgent(AgentConfig{Client: parallelworks.NewClient(srv.URL), Model: "test-model", Workspace: ws, Mode: permissions.ModeBypass, Agents: newAgentCatalog(config.Now(ws).Files, nil)})
 	agent.modelMetadataLoaded = true
 
 	if _, err := agent.RunTurn(t.Context(), "hi"); err != nil {

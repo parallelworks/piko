@@ -448,6 +448,9 @@ func (s *Snapshot) key(path string) string {
 	return path
 }
 
+// Workspace is the folder whose settings files these are.
+func (s *Snapshot) Workspace() string { return s.workspace }
+
 // Paths are the files the approval covers, the settings files first.
 func (s *Snapshot) Paths() []string { return s.paths }
 
@@ -511,6 +514,29 @@ func (s *Snapshot) SaveAnswer(allow bool) error {
 func (s *Snapshot) Covers(path string, data []byte) bool {
 	f, ok := s.files[path]
 	return ok && (f.linked || f == content{head: sizeHead(len(data)), data: data}.covered())
+}
+
+// Definitions are the commands, agents and skills in a workspace's own files. The zero value has none.
+type Definitions struct {
+	Workspace string
+	// checked is what each must still be to apply; nil for ones that apply as they are found.
+	checked *Snapshot
+}
+
+// DefinitionsIn are the definitions in workspace as they are found, for a session that reads again what the user approved before.
+func DefinitionsIn(workspace string) Definitions { return Definitions{Workspace: workspace} }
+
+// Definitions are the approved definitions of these files, none of one that has changed since, and none at all unless the user approved the files.
+func (s *Snapshot) Definitions() Definitions {
+	if !s.Approved() {
+		return Definitions{}
+	}
+	return Definitions{s.workspace, s}
+}
+
+// Hold reports whether data, read from the command, agent or skill at path, is one of the definitions.
+func (d Definitions) Hold(path string, data []byte) bool {
+	return d.checked == nil || d.checked.Covers(path, data)
 }
 
 // ReadWorkspaceSettingsFile reads one settings file of a workspace, as a Snapshot does.

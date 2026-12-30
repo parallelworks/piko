@@ -14,6 +14,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/atomicfile"
 	"github.com/parallelworks/piko/internal/chatcontent"
+	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/gitrepo"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/modelimage"
@@ -202,7 +203,7 @@ func placeFork(ctx context.Context, copied *Session, remote bool) (forkPlace, er
 			return forkPlace{shared: "making its worktree " + reason}, nil
 		}
 	}
-	if cfg, _ := loadHookConfig(dir, copied.Workspace); !cfg.Disabled && len(cfg.Events[hooks.WorktreeCreate]) > 0 {
+	if cfg, _ := loadHookConfig(config.Now(dir), copied.Workspace); !cfg.Disabled && len(cfg.Events[hooks.WorktreeCreate]) > 0 {
 		return forkPlace{shared: "this repository makes its worktrees with a WorktreeCreate hook, and /fork does not run that hook"}, nil
 	}
 	// Without the exclude, a repository that doesn't ignore .agents/ lists the worktrees made there as changes.

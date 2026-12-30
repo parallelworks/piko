@@ -472,7 +472,7 @@ func handleHooksTrust(agent *Agent) (string, error) {
 	if err := hooks.SaveTrustedFingerprint(agent.cwd(), fp); err != nil {
 		return "", err
 	}
-	cfg, warns := loadHookConfig(agent.cwd(), agent.workspace)
+	cfg, warns := loadHookConfig(config.Now(agent.cwd()), agent.workspace)
 	agent.Hooks().ReplaceConfig(cfg)
 	var b strings.Builder
 	b.WriteString("Project hooks trusted for this workspace and enabled.")
@@ -486,7 +486,7 @@ func handleHooksTrust(agent *Agent) (string, error) {
 // Project-hook trust gating still applies, so an edited project hook stays
 // inert until re-trusted.
 func handleHooksReload(agent *Agent) (string, error) {
-	cfg, warns := loadHookConfig(agent.cwd(), agent.workspace)
+	cfg, warns := loadHookConfig(config.Now(agent.cwd()), agent.workspace)
 	agent.Hooks().ReplaceConfig(cfg)
 	var b strings.Builder
 	b.WriteString("Hooks reloaded from settings.")

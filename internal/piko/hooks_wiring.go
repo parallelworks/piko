@@ -20,10 +20,10 @@ import (
 
 // loadHookConfig reads, gates, and parses the hook config from all settings
 // layers where the session works, which launched in launch.
-func loadHookConfig(workspace, launch string) (hooks.Config, []hooks.Warning) {
-	layers, trustWarns := hooks.GateProject(workspace, launch, config.HookLayers(workspace))
-	cfg, warns := hooks.ParseConfig(layers)
-	return cfg, append(append(config.Warnings(workspace), trustWarns...), warns...)
+func loadHookConfig(cfg config.Config, launch string) (hooks.Config, []hooks.Warning) {
+	layers, trustWarns := hooks.GateProject(cfg.Files.Workspace(), launch, cfg.HookLayers())
+	parsed, warns := hooks.ParseConfig(layers)
+	return parsed, append(append(cfg.Warnings(), trustWarns...), warns...)
 }
 
 // hookStatusMsg names the hook dispatch running; empty Text means it finished.
@@ -31,10 +31,11 @@ type hookStatusMsg struct{ Text string }
 
 // newHookEngine builds the session's hook engine from the settings snapshot.
 // Returned warnings should be shown once at startup.
-func newHookEngine(ctx context.Context, workspace string, agent *Agent) (*hooks.Engine, []hooks.Warning) {
-	cfg, warns := loadHookConfig(workspace, workspace)
+func newHookEngine(ctx context.Context, cfg config.Config, agent *Agent) (*hooks.Engine, []hooks.Warning) {
+	workspace := cfg.Files.Workspace()
+	hookConfig, warns := loadHookConfig(cfg, workspace)
 	transcript, _ := sessionFilePath(agent.sessionId)
-	engine := hooks.NewEngine(ctx, cfg, hooks.Deps{
+	engine := hooks.NewEngine(ctx, hookConfig, hooks.Deps{
 		Workspace:      workspace,
 		SessionID:      agent.sessionId,
 		TranscriptPath: transcript,

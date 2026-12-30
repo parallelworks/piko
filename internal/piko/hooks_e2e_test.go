@@ -107,7 +107,7 @@ func attachTrustedHooks(t *testing.T, ws string, agent *Agent) {
 	if err := hooks.SaveTrustedFingerprint(ws, hooks.ProjectFingerprint(config.HookLayers(ws))); err != nil {
 		t.Fatal(err)
 	}
-	engine, warns := newHookEngine(t.Context(), ws, agent)
+	engine, warns := newHookEngine(t.Context(), config.Now(ws), agent)
 	if len(warns) > 0 {
 		t.Fatalf("unexpected hook config warnings: %v", warns)
 	}
@@ -148,7 +148,7 @@ func TestHooksProjectHooksInertUntilTrusted(t *testing.T) {
 	}
 
 	agent := NewAgent(AgentConfig{Model: "test-model", Workspace: ws, Mode: permissions.ModeAcceptEdits})
-	engine, warns := newHookEngine(t.Context(), ws, agent)
+	engine, warns := newHookEngine(t.Context(), config.Now(ws), agent)
 	if len(warns) != 1 || !strings.Contains(warns[0].Message, "trust") {
 		t.Fatalf("want a single trust warning, got %v", warns)
 	}
@@ -166,7 +166,7 @@ func TestHooksProjectHooksInertUntilTrusted(t *testing.T) {
 	if err := hooks.SaveTrustedFingerprint(ws, hooks.ProjectFingerprint(config.HookLayers(ws))); err != nil {
 		t.Fatal(err)
 	}
-	engine, warns = newHookEngine(t.Context(), ws, agent)
+	engine, warns = newHookEngine(t.Context(), config.Now(ws), agent)
 	if len(warns) != 0 {
 		t.Fatalf("trusted config must load clean, got %v", warns)
 	}

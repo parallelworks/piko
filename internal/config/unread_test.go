@@ -12,10 +12,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestUnreadSettingsKeepTheRulesLastRead(t *testing.T) {
+func skipIfModesDoNotMatter(t *testing.T) {
+	t.Helper()
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("a file's mode keeps no one from reading it")
 	}
+}
+
+func TestUnreadSettingsKeepTheRulesLastRead(t *testing.T) {
+	skipIfModesDoNotMatter(t)
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), "config"))
 	ws := t.TempDir()
@@ -46,4 +51,18 @@ func TestUnreadSettingsKeepTheRulesLastRead(t *testing.T) {
 			require.NotContains(t, all, "ignored")
 		})
 	}
+}
+
+func TestUnreadGitFileIsNamed(t *testing.T) {
+	skipIfModesDoNotMatter(t)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), "config"))
+	ws := t.TempDir()
+	path := filepath.Join(ws, ".git")
+	require.NoError(t, os.WriteFile(path, []byte("gitdir: elsewhere\n"), 0o600))
+	require.Empty(t, Warnings(ws))
+	require.NoError(t, os.Chmod(path, 0))
+	warnings := Warnings(ws)
+	require.Len(t, warnings, 1)
+	require.Contains(t, warnings[0].String(), path)
 }
