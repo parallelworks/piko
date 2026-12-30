@@ -23,6 +23,7 @@ import (
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/testwait"
+	"github.com/parallelworks/piko/internal/tui"
 	"github.com/parallelworks/piko/internal/turnstop"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -588,5 +589,81 @@ func TestNoSubagentStartsOnceTheTurnEndedBeforeIt(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A review the turn's end cut off denied nothing, whoever asked for it. A denial that came just before the end stays one.
+func TestACallWhoseTurnEndsDuringItsReviewIsNotDenied(t *testing.T) {
+	outside := t.TempDir()
+	calls := map[string]struct{ tool, args, effect string }{
+		"asked by the registry":   {"mcp__db__migrate", `{}`, filepath.Join(outside, "migrated.txt")},
+		"asked by the file tools": {"WriteFile", fmt.Sprintf(`{"path":%q,"content":"one\ntwo\n"}`, filepath.Join(outside, "written.txt")), filepath.Join(outside, "written.txt")},
+		"asked by Bash":           {"Bash", fmt.Sprintf(`{"command":%q}`, "touch "+filepath.Join(outside, "ran.txt")), filepath.Join(outside, "ran.txt")},
+	}
+	run := func(t *testing.T, cause error, denied bool, tool, args string) (result ToolResult, heard string, ctx context.Context) {
+		t.Helper()
+		env := newAutoReviewEnv(t, permissions.ModeAuto, `{"risk_level":"high","user_authorization":"unknown","outcome":"deny","rationale":"Nobody asked for it."}`, sseText("done"))
+		ctx, end := context.WithCancelCause(t.Context())
+		t.Cleanup(func() { end(nil) })
+		if denied {
+			// The verdict is told before the call gets it, and the turn ends in between.
+			sink := func(d serverapi.ToolDecision) {
+				if d.Status == serverapi.DecisionDenied {
+					end(cause)
+				}
+			}
+			env.agent.decisionSink.Store(&sink)
+		} else {
+			env.onReview = func(int) { end(cause) }
+		}
+		env.agent.currentTools().AddTools([]ToolImpl{stubTool{name: "mcp__db__migrate", run: func(context.Context) (string, error) {
+			return "migrated", os.WriteFile(filepath.Join(outside, "migrated.txt"), nil, 0o600)
+		}}})
+		heardPath := filepath.Join(t.TempDir(), "heard")
+		attachUserHooks(t, env.agent, map[hooks.Event]string{
+			hooks.PermissionDenied:   "echo denied >> '" + heardPath + "'",
+			hooks.PostToolUse:        "echo ran >> '" + heardPath + "'",
+			hooks.PostToolUseFailure: "echo failed >> '" + heardPath + "'",
+		})
+		result, err := env.agent.currentTools().Execute(ctx, parallelworks.ToolCall{ID: new("call"), Function: parallelworks.FunctionCall{Name: tool, Arguments: args}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ctx.Err() == nil || len(env.reviews) != 1 {
+			t.Fatalf("the turn didn't end around one review, so this test proves nothing: %v, %d reviews", ctx.Err(), len(env.reviews))
+		}
+		env.agent.Hooks().Shutdown(10 * time.Second)
+		data, _ := os.ReadFile(heardPath)
+		return result, string(data), ctx
+	}
+	for ended, cause := range map[string]error{
+		"the user's stop":       context.Canceled,
+		"the daemon's stop":     errDaemonStopped,
+		"the turn's time limit": context.DeadlineExceeded,
+	} {
+		for name, call := range calls {
+			t.Run(ended+", "+name, func(t *testing.T) {
+				result, heard, ctx := run(t, cause, false, call.tool, call.args)
+				if want := turnstop.NotRun(ctx, call.tool); result.Text != want || !result.notRun {
+					t.Errorf("result = %q (not run %v), want %q", result.Text, result.notRun, want)
+				}
+				if summary := tui.ToolSummary(call.tool, call.args, result.Text, false); !strings.HasPrefix(result.Text, strings.TrimSuffix(summary, "…")) {
+					t.Errorf("read again, the call sums up as %q", summary)
+				}
+				if heard != "" {
+					t.Errorf("the hooks heard %q", heard)
+				}
+				if exists(call.effect) {
+					t.Error("the call ran")
+				}
+			})
+		}
+		t.Run(ended+", just after a denial", func(t *testing.T) {
+			call := calls["asked by the file tools"]
+			result, heard, _ := run(t, cause, true, call.tool, call.args)
+			if !strings.Contains(result.Text, "denied this action as too risky") || result.notRun || heard != "denied\n" {
+				t.Errorf("result = %q (not run %v), and the hooks heard %q", result.Text, result.notRun, heard)
+			}
+		})
 	}
 }

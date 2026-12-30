@@ -675,6 +675,10 @@ func (r *ToolRegistry) rejected(ctx context.Context, name, useID string, args js
 
 // reviewDenied is a call the auto reviewer refused; the model reads the reviewer's reason, not a user's answer.
 func (r *ToolRegistry) reviewDenied(name, useID string, args json.RawMessage, v *approval.Verdict) ToolResult {
+	// Nobody denied a call whose turn ended during the review, whose text says so.
+	if v.Decision.Status == serverapi.DecisionAborted {
+		return ToolResult{Text: v.Text, IsError: true, notRun: true}
+	}
 	r.hooks.DispatchAsync(hooks.PermissionDenied, hooks.PermissionDeniedInput(name, useID, args, v.Text, "auto"))
 	result := TextResult(v.Text)
 	if v.Warning != "" {
