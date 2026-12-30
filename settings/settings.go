@@ -7,6 +7,7 @@ package settings
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -414,19 +415,19 @@ func LoadCodeMCPServers() (map[string]MCPServerConfig, string, error) {
 	return servers, source, err
 }
 
-// ReadCode returns code.json, or the agents dir's settings a save would create it from, and the file they come from, without writing.
+// ReadCode returns code.json, or the agents dir's settings a save would create it from, and the file they come from, without writing. For a file that can't be read, that is the content last read from it, with a StaleError.
 func ReadCode() (data []byte, source string, err error) {
 	path, err := ReadPath()
 	if err != nil {
 		return nil, "", err
 	}
-	data, err = readCodeFile(path)
+	data, err = readKeepingLast(path, func() ([]byte, error) { return readCodeFile(path) })
 	if !os.IsNotExist(err) {
 		return data, path, err
 	}
 	// A save landing after the read above leaves the agents dir's file as it was, so this is what a read just before that save returns.
-	if seed, from := agentsDirSettings(); seed != nil {
-		return seed, from, nil
+	if seed, from, seedErr := agentsDirSettings(); seed != nil || seedErr != nil {
+		return seed, from, seedErr
 	}
 	return nil, path, err
 }
@@ -459,28 +460,35 @@ func foldLegacyCode(path string) ([]byte, error) {
 	case !os.IsNotExist(err):
 		return nil, err
 	}
-	seed, _ := agentsDirSettings()
+	// Written without them, code.json would hide the agents dir's settings from every later read.
+	seed, _, err := agentsDirSettings()
+	if err != nil {
+		return nil, err
+	}
 	return seed, nil
 }
 
-// agentsDirSettings reads the agents dir's settings, nil when the file is empty or another tool's.
-func agentsDirSettings() (data []byte, path string) {
-	path, err := configdirs.UserSettings()
+// agentsDirSettings reads the agents dir's settings, nil when the file is missing, empty or another tool's. An err is a file that can't be read, as for ReadCode.
+func agentsDirSettings() (data []byte, path string, err error) {
+	path, err = configdirs.UserSettings()
 	if err != nil {
-		return nil, ""
+		return nil, "", nil //nolint:nilerr // with no agents dir there are no settings in it
 	}
-	data, err = os.ReadFile(path)
-	if err != nil {
-		return nil, ""
+	data, err = ReadUserFile(path)
+	if isMissing(err) {
+		return nil, "", nil
 	}
-	decoded, err := DecodeSettings(data)
-	if err != nil || decoded.Err != nil || (len(decoded.Skipped) == 0 && reflect.DeepEqual(decoded.Settings, CodeSettings{})) {
-		return nil, ""
+	if data == nil && err != nil {
+		return nil, path, err
 	}
-	return data, path
+	decoded, decodeErr := DecodeSettings(data)
+	if decodeErr != nil || decoded.Err != nil || (len(decoded.Skipped) == 0 && reflect.DeepEqual(decoded.Settings, CodeSettings{})) {
+		return nil, "", nil //nolint:nilerr // settings that don't decode are another tool's
+	}
+	return data, path, err
 }
 
-// LoadCode reads the global code settings; a missing or invalid file yields zero settings.
+// LoadCode reads the global code settings; a missing or invalid file yields zero settings, and one that can't be read those last read from it.
 func LoadCode() CodeSettings {
 	c, _ := loadCode()
 	return c
@@ -496,10 +504,11 @@ func loadCode() (CodeSettings, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		return CodeSettings{}, nil
 	}
-	if err != nil {
+	if data == nil && err != nil {
 		return CodeSettings{}, err
 	}
-	return decodeCode(data, source)
+	c, decodeErr := decodeCode(data, source)
+	return c, cmp.Or(decodeErr, err)
 }
 
 func decodeCode(data []byte, source string) (CodeSettings, error) {
@@ -591,7 +600,11 @@ func saveCode(path string, data []byte, c CodeSettings) error {
 	// Write-and-rename: subagent spawns read this file mid-session, and a
 	// truncating in-place write would hand them a partial file that parses to
 	// zero settings. lockSettings created the parent dir.
-	return writeFileAtomic(path, out, privateFileMode(path))
+	if err := writeFileAtomic(path, out, privateFileMode(path)); err != nil {
+		return err
+	}
+	rememberRead(path, out)
+	return nil
 }
 
 // sortPermissions writes the permissions block as it always has been: its members sorted, and none at all once it is empty.

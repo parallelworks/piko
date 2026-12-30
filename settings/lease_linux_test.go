@@ -1,0 +1,91 @@
+package settings
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/parallelworks/piko/internal/testlease"
+	"github.com/stretchr/testify/require"
+)
+
+// A file server can hold a lease on a file for a client, and an open that doesn't wait for it fails.
+func TestReadWorkspaceSettingsFileWaitsForALease(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	const content = `{"permissions":{"deny":["ReadFile(.env)"]}}`
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	testlease.HoldUntilAsked(t, path)
+	if data, err := ReadWorkspaceSettingsFile(filepath.Dir(path), path); err != nil || string(data) != content {
+		t.Errorf("read %q, %v", data, err)
+	}
+}
+
+func TestLeasedFileKeepsTheWorkspacesApproval(t *testing.T) {
+	for name, file := range map[string]string{"settings": ".agents/settings.json", "a skill": ".agents/skills/deploy/SKILL.md"} {
+		for ask, run := range map[string]func(t *testing.T, ws string){
+			"trusted": func(*testing.T, string) {},
+			"after a rule is saved": func(t *testing.T, ws string) {
+				if err := SaveWorkspaceRules(t.Context(), ws, "settings.local.json", "deny", addRule("ReadFile(.env)")); err != nil {
+					t.Fatal(err)
+				}
+			},
+		} {
+			t.Run(name+" "+ask, func(t *testing.T) {
+				xdgHome(t)
+				ws := t.TempDir()
+				for _, dir := range []string{".git", ".agents/skills/deploy"} {
+					if err := os.MkdirAll(filepath.Join(ws, dir), 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for path, content := range map[string]string{".agents/settings.json": `{"model":"m"}`, ".agents/skills/deploy/SKILL.md": "Deploy."} {
+					if err := os.WriteFile(filepath.Join(ws, path), []byte(content), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				noSaveErr(t, SaveWorkspaceSettingsTrust(ws, true))
+				testlease.HoldUntilAsked(t, filepath.Join(ws, file))
+				run(t, ws)
+				if !LoadCode().WorkspaceTrusted(ws) {
+					t.Error("the workspace lost its approval")
+				}
+			})
+		}
+	}
+}
+
+// The opens are real and the time between them isn't, so the leases hold throughout.
+func TestSettingsThatStayLeasedAreAsLastRead(t *testing.T) {
+	ws, files := approvalFiles(t)
+	noSaveErr(t, SaveWorkspaceSettingsTrust(ws, true))
+	want, err := ReadWorkspaceSettingsFile(ws, files[1])
+	require.NoError(t, err)
+	for _, file := range files {
+		testlease.Hold(t, file)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		got, err := ReadWorkspaceSettingsFile(ws, files[1])
+		require.ErrorAs(t, err, new(*StaleError))
+		require.Equal(t, want, got)
+		require.LessOrEqual(t, time.Since(start), time.Minute+time.Second)
+		start = time.Now()
+		require.True(t, LoadCode().WorkspaceTrusted(ws))
+		require.LessOrEqual(t, time.Since(start), time.Minute+time.Second, "the files share one wait")
+		require.ErrorContains(t, SaveWorkspaceSettingsTrust(ws, false), files[0])
+		require.True(t, LoadCode().WorkspaceTrusted(ws))
+	})
+}
+
+func TestLeasedUserSettingsKeepTheirRules(t *testing.T) {
+	xdgHome(t)
+	path, err := ReadPath()
+	require.NoError(t, err)
+	writeText(t, path, denySecret)
+	testlease.HoldUntilAsked(t, path)
+	require.Equal(t, []string{"ReadFile(secret.txt)"}, LoadCode().Rules("deny"))
+}

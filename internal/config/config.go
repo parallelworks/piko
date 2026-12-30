@@ -4,6 +4,7 @@ package config
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/netip"
@@ -45,6 +46,8 @@ type layerSettings struct {
 	settings *settings.CodeSettings
 	skipped  settings.MCPServerErrors
 	err      error
+	// stale is why the file can't be read, when the rest is what piko last read from it.
+	stale error
 }
 
 const defaultUserSettingsLabel = "~/.config/pw/code.json"
@@ -259,6 +262,10 @@ func Warnings(workspace string) []hooks.Warning {
 	for _, layer := range Layers(workspace) {
 		loaded := layer.load()
 		s, err := loaded.settings, loaded.err
+		if loaded.stale != nil {
+			warns = append(warns, hooks.Warning{Source: layer.Source,
+				Message: fmt.Sprintf("settings file can't be read, so piko goes on with what it last read from it: %v", loaded.stale)})
+		}
 		// The agents dir's servers reach a session only through code.json's layer, which names any it skips.
 		if !layer.hooksOnly {
 			for _, name := range slices.Sorted(maps.Keys(loaded.skipped)) {
@@ -436,40 +443,43 @@ func RemoveRule(rule string) func([]string) []string {
 
 // The user's own file: symlinked dotfiles are fine and no digest covers it.
 func loadUserSettings(path string) layerSettings {
-	return parseUserSettings(os.ReadFile(path))
+	return parseUserSettings(settings.ReadUserFile(path))
 }
 
 func parseUserSettings(data []byte, err error) layerSettings {
-	if err != nil {
-		return layerSettings{err: err}
-	}
-	loaded := parseCodeSettings(data)
+	loaded := parseRead(data, err, parseCodeSettings)
 	if loaded.settings != nil {
 		loaded.settings.FoldLegacyAllowedTools()
 	}
 	return loaded
 }
 
+// parseRead parses what reading a settings file returned: its content, or, with a settings.StaleError, what was last read from it.
+func parseRead(data []byte, err error, parse func([]byte) layerSettings) layerSettings {
+	if _, stale := errors.AsType[*settings.StaleError](err); err != nil && !stale {
+		return layerSettings{err: err}
+	}
+	loaded := parse(data)
+	loaded.stale = err
+	return loaded
+}
+
 // Repository-controlled, so it applies only as the trust digest hashed it.
 func loadWorkspaceSettings(workspace, path string) layerSettings {
 	data, err := settings.ReadWorkspaceSettingsFile(workspace, path)
-	if err != nil {
-		return layerSettings{err: err}
-	}
-	return parseCodeSettings(data)
+	return parseRead(data, err, parseCodeSettings)
 }
 
 // Other keys would let a repo set the mode or add hooks through the one file the prompt has no rules to itemize.
 func loadMCPServersOnly(workspace, path string) layerSettings {
 	data, err := settings.ReadWorkspaceSettingsFile(workspace, path)
-	if err != nil {
-		return layerSettings{err: err}
-	}
-	decoded, err := settings.DecodeSettings(data)
-	if err != nil {
-		return layerSettings{err: err}
-	}
-	return layerSettings{settings: &settings.CodeSettings{MCPServers: decoded.Settings.MCPServers}, skipped: decoded.Skipped}
+	return parseRead(data, err, func(data []byte) layerSettings {
+		decoded, err := settings.DecodeSettings(data)
+		if err != nil {
+			return layerSettings{err: err}
+		}
+		return layerSettings{settings: &settings.CodeSettings{MCPServers: decoded.Settings.MCPServers}, skipped: decoded.Skipped}
+	})
 }
 
 // The MCP servers decode apart from the rest, as pw piko mcp reads them, so neither hides the other.
