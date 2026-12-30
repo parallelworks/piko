@@ -117,7 +117,11 @@ func TestLaunchNamesFilesTooLargeToApply(t *testing.T) {
 	require.Contains(t, said, "Applying only the ask and deny rules")
 	require.Contains(t, said, command+" (too large, so nothing in it applies)\n")
 	require.Contains(t, said, path+"\n")
-	cfg, _ := ask(t, ws, "y\n", true, nil)
+	// What piko read from it before is not what is asked about.
+	require.NoError(t, os.Truncate(path, settings.MaxCoveredFileBytes+1))
+	cfg, said := ask(t, ws, "y\n", true, nil)
+	require.Contains(t, said, path+" (too large, so nothing in it applies)\n")
+	require.NotContains(t, said, "Bash(make)")
 	require.True(t, cfg.Files.Approved())
 	_, said = ask(t, ws, "", true, func() { t.Error("it asked again") })
 	require.Empty(t, said)

@@ -12,6 +12,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/internal/testwait"
@@ -127,6 +128,70 @@ func TestAWorktreeWhoseMCPServersNobodyApprovedLeavesTheSessionsAlone(t *testing
 	assert.Len(t, a.MCPServers(), 1, "an unapproved server was added")
 	notices := strings.Join(a.drainHookNotices(), "\n")
 	assert.Contains(t, notices, wt+" defines MCP servers you have not approved")
+}
+
+// What piko read from a file before that grew too large is nothing the user approved, so a worktree that still has it gets nothing by the approval of the launch checkout.
+func TestAWorktreeGetsNothingReadBeforeAFileGrewTooLarge(t *testing.T) {
+	home := setTestHome(t)
+	writeUserSettings(t, home, map[string]any{"mcpServers": map[string]any{"where": whereServer(t)}})
+	repo, started := fspath.Canonicalize(t.TempDir()), filepath.Join(t.TempDir(), "started")
+	testhome.InitGit(t, repo)
+	path := settings.ProjectSettingsPath(repo, "settings.json")
+	testhome.WriteJSON(t, path, map[string]any{
+		"mcpServers":  map[string]any{"repo": map[string]any{"command": "touch", "args": []string{started}}},
+		"permissions": map[string]any{"allow": []string{"Bash(make)"}, "deny": []string{"ReadFile(hidden.sh)"}},
+		"hooks":       map[string]any{"SessionStart": []any{map[string]any{"hooks": []any{map[string]any{"command": "touch " + started}}}}},
+	})
+	testhome.Git(t, repo, "add", ".agents")
+	testhome.Git(t, repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "settings")
+	require.Len(t, config.Now(repo).PermissionRules(), 1, "piko read the small file, with no approval")
+	require.NoError(t, os.Truncate(path, settings.MaxCoveredFileBytes+1))
+	require.NoError(t, settings.SaveWorkspaceSettingsTrust(repo, true))
+
+	cfg := config.Now(repo)
+	a := NewAgent(AgentConfig{
+		Workspace: repo, SessionId: "mcp-large", Mode: permissions.ModeBypass, Rules: cfg.PermissionRules(),
+		MCPServers: cfg.Settings().MCPServers, MCPConfigPaths: cfg.MCPConfigPaths(),
+	})
+	t.Cleanup(func() { _ = a.Close(context.WithoutCancel(t.Context())) })
+	a.ConnectMCPBackground(t.Context(), nil)
+	require.Equal(t, repo, whereRuns(t, a))
+	require.Equal(t, []permissions.Rule{{Raw: "ReadFile(hidden.sh)", Source: permissions.SourceProject, Kind: permissions.KindDeny}}, a.PermissionRules())
+	require.Empty(t, a.checkerRules(), "a rule nobody approved hides a file from what checks the session")
+
+	wt := addWorktree(t, repo, "small")
+	_, err := a.enterWorktree(t.Context(), "", wt)
+	require.NoError(t, err)
+	require.Len(t, a.MCPServers(), 1)
+	require.Equal(t, "where", a.MCPServers()[0].Name, "the session keeps the server it had")
+	require.Contains(t, strings.Join(a.drainHookNotices(), "\n"), wt+" defines MCP servers you have not approved")
+	require.Equal(t, repo, whereRuns(t, a))
+	require.NoFileExists(t, started)
+	for _, rule := range a.PermissionRules() {
+		require.Equal(t, permissions.KindDeny, rule.Kind)
+	}
+	hookLayers, _ := hooks.GateProject(wt, repo, config.Now(wt).HookLayers())
+	for _, layer := range hookLayers {
+		require.Empty(t, layer.Hooks)
+	}
+}
+
+// The rest of the launch checkout's files are approved, whatever piko kept of the one that grew too large.
+func TestApprovedMCPServersCarryToAWorktreeBesideAFileTooLargeToCover(t *testing.T) {
+	setTestHome(t)
+	launch, wt := fspath.Canonicalize(t.TempDir()), fspath.Canonicalize(t.TempDir())
+	for _, dir := range []string{launch, wt} {
+		testhome.WriteFile(t, filepath.Join(dir, ".mcp.json"), mcpServersJSON(t, map[string]any{"where": map[string]any{"command": "where"}}))
+	}
+	large := settings.ProjectSettingsPath(launch, "settings.json")
+	testhome.WriteFile(t, large, mcpServersJSON(t, map[string]any{"other": map[string]any{"command": "other"}}))
+	config.Now(launch)
+	require.NoError(t, os.Truncate(large, settings.MaxCoveredFileBytes+1))
+	require.NoError(t, settings.SaveWorkspaceSettingsTrust(launch, true))
+	servers, _, ok := config.Now(wt).MCPServersAt(launch)
+	require.True(t, ok)
+	require.Len(t, servers, 1)
+	require.Contains(t, servers, "where")
 }
 
 func TestMCPServersAt(t *testing.T) {

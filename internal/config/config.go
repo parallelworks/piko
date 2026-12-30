@@ -407,11 +407,16 @@ func mcpConfigPaths(layers []Layer) map[string]string {
 	return nil
 }
 
-// projectMCPServers is what workspace's own files define, approved or not: the last layer naming any wins, as in Load.
-func projectMCPServers(layers []Layer) map[string]settings.MCPServerConfig {
+// Approves reports whether all that source's settings file sets may apply. Not all of a workspace's may once the user approved it, as piko can hold rules from before a file grew larger than an approval covers.
+func (c Config) Approves(source permissions.RuleSource) bool {
+	return slices.ContainsFunc(c.Layers(), func(l Layer) bool { return l.Rules == source && l.approved })
+}
+
+// projectMCPServers is what a workspace's own files among layers define: the last layer naming any wins, as in Load. Unless approvedOnly, unapproved files count too.
+func projectMCPServers(layers []Layer, approvedOnly bool) map[string]settings.MCPServerConfig {
 	var servers map[string]settings.MCPServerConfig
 	for _, layer := range layers {
-		if layer.UserLevel {
+		if layer.UserLevel || approvedOnly && !layer.approved {
 			continue
 		}
 		if s := layer.Settings(); s != nil && len(s.MCPServers) > 0 {
@@ -427,10 +432,9 @@ func projectMCPServers(layers []Layer) map[string]settings.MCPServerConfig {
 // decided on, for the session to keep what it runs.
 func (c Config) MCPServersAt(launch string) (map[string]settings.MCPServerConfig, map[string]string, bool) {
 	layers := c.Layers()
-	if own := projectMCPServers(layers); !c.Files.Approved() && c.Files.Workspace() != launch && len(own) > 0 {
-		at := Now(launch)
+	if own := projectMCPServers(layers, false); !c.Files.Approved() && c.Files.Workspace() != launch && len(own) > 0 {
 		switch {
-		case at.Files.Approved() && reflect.DeepEqual(own, projectMCPServers(at.Layers())):
+		case reflect.DeepEqual(own, projectMCPServers(Now(launch).Layers(), true)):
 			for i := range layers {
 				layers[i].approved = true
 			}

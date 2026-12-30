@@ -327,7 +327,7 @@ func askWorkspaceSettingsTrust(ctx context.Context, ws string, interactive bool,
 	fmt.Fprintln(out, "This workspace has configuration files piko has not applied before:")
 	grants := map[string]*settings.CodeSettings{}
 	for _, layer := range shown.Layers() {
-		if layer.Rules != "" && !layer.UserLevel {
+		if layer.Rules != "" && !layer.UserLevel && !shown.Files.TooLarge(layer.Source) {
 			grants[layer.Source] = layer.Settings()
 		}
 	}
