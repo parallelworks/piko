@@ -1567,7 +1567,9 @@ func TestForwardedRequestKeepsAnAnswerThatLeavesTheBodyUnread(t *testing.T) {
 
 			// The answer is taken in only after the body is written, and not at all once that failed.
 			wrote, answered := make(chan error, 1), make(chan struct{})
-			ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{
+			limit, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			ctx := httptrace.WithClientTrace(limit, &httptrace.ClientTrace{
 				WroteRequest: func(info httptrace.WroteRequestInfo) { wrote <- info.Err },
 				GotFirstResponseByte: func() {
 					if <-wrote != nil {
@@ -1590,6 +1592,35 @@ func TestForwardedRequestKeepsAnAnswerThatLeavesTheBodyUnread(t *testing.T) {
 			require.EqualValues(t, 1, reached.Load())
 		})
 	}
+}
+
+// A forwarded request leaves no connection open between the two daemons.
+func TestForwardedRequestClosesItsConnection(t *testing.T) {
+	setTestHome(t)
+	setShortStateDir(t)
+	socket, err := peerSocketPath(os.Getppid())
+	if err != nil {
+		t.Skipf("socket path unusable in this environment: %v", err)
+	}
+	require.NoError(t, os.MkdirAll(filepath.Dir(socket), 0o700))
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", socket)
+	require.NoError(t, err)
+	var closed atomic.Bool
+	server := unixServer{&http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "answered") }),
+		ConnState: func(_ net.Conn, state http.ConnState) {
+			if state == http.StateClosed {
+				closed.Store(true)
+			}
+		},
+	}, ln}
+	go func() { _ = server.Serve(ln) }()
+	t.Cleanup(func() { _ = server.Close() })
+
+	resp := httptest.NewRecorder()
+	forwardToDaemon(socket, resp, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/status", nil))
+	require.Equal(t, "answered", resp.Body.String())
+	testwait.Within(t, 5*time.Second, "the forwarded request's connection to close", closed.Load)
 }
 
 // The daemon handing over serves only its own sessions and the requests its

@@ -126,8 +126,9 @@ func TestARenamedMachineKeepsAndStopsItsDaemon(t *testing.T) {
 	served := make(chan error, 1)
 	go func() { served <- s.serve(t.Context()) }()
 	testwait.Within(t, 5*time.Second, "the daemon serves", func() bool { return socketAccepting(t.Context(), old) })
-	// The daemon has read the machine's name by the time it answers. It is asked once: a request that gives up stays
-	// queued on the socket, and the daemon would read the name for it later.
+	// An answer puts the daemon's reads of the machine's name before the change below, which a connection alone
+	// doesn't. It is asked once: a request that gives up stays queued on the socket, and the daemon would read the
+	// name for it later.
 	if _, ok := askDaemon[serverapi.Status](t.Context(), old, "/v1/status"); !ok {
 		t.Fatal("the daemon did not answer")
 	}
