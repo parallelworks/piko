@@ -1,6 +1,7 @@
 package piko
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io/fs"
@@ -20,6 +21,7 @@ import (
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 )
 
@@ -256,28 +258,33 @@ func TestClaudeLoginServiceCallsOffAStartNobodyWaitsFor(t *testing.T) {
 	}
 }
 
-// The system's error names a path on this computer, which isn't for whoever asks.
+// The system's error names a path on this computer, which is for the daemon's log and not for whoever asks.
 func TestALoginThatCannotStartSaysWhy(t *testing.T) {
 	for name, tc := range map[string]struct {
-		err          error
-		status       int
-		says, hidden string
+		err    error
+		status int
+		says   string
+		logged bool
 	}{
-		"refused by the system": {&fs.PathError{Op: "fork/exec", Path: "/home/owner/bin/claude", Err: syscall.EPERM}, http.StatusInternalServerError, "Claude Code sign-in could not start: " + syscall.EPERM.Error(), "/home/owner"},
-		"already explained":     {problems.ClaudeAccountNameTaken.New("taken").WithCause(&fs.PathError{Op: "mkdir", Path: "/home/owner", Err: fs.ErrExist}), http.StatusConflict, "taken", "/home/owner"},
+		"refused by the system": {&fs.PathError{Op: "fork/exec", Path: "/home/owner/bin/claude", Err: syscall.EPERM}, http.StatusInternalServerError, "Claude Code sign-in could not start: operation not permitted; try again", true},
+		"another system error":  {&fs.PathError{Op: "open", Path: "/home/owner/ptmx", Err: syscall.ENOENT}, http.StatusInternalServerError, "Claude Code sign-in could not start; the piko daemon log has the details", true},
+		"already explained":     {problems.ClaudeAccountNameTaken.New("taken").WithCause(&fs.PathError{Op: "mkdir", Path: "/home/owner", Err: fs.ErrExist}), http.StatusConflict, "taken", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rig, _ := newClaudeLoginRig(t)
 			rig.server.claudeLogins.cli.start = func(context.Context, string, uint16, uint16) (*logincli.Terminal, func(context.Context) (string, error), error) {
 				return nil, nil, tc.err
 			}
+			var log bytes.Buffer
+			rig.server.claudeLogins.ctx = zerolog.New(&log).WithContext(t.Context())
 			request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/claude-code/logins", strings.NewReader(`{"account":"work","columns":80,"rows":24}`))
 			request.Header.Set("Content-Type", "application/json")
 			response := httptest.NewRecorder()
 			rig.server.handler().ServeHTTP(response, request)
 			require.Equal(t, tc.status, response.Code, response.Body.String())
 			require.Contains(t, response.Body.String(), tc.says)
-			require.NotContains(t, response.Body.String(), tc.hidden)
+			require.NotContains(t, response.Body.String(), "/home/owner")
+			require.Equal(t, tc.logged, strings.Contains(log.String(), tc.err.Error()), "log: %s", &log)
 		})
 	}
 }

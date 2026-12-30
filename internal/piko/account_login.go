@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/parallelworks/foundation/problem"
@@ -16,6 +17,7 @@ import (
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
+	"github.com/rs/zerolog"
 )
 
 const loginLifetime = 10 * time.Minute
@@ -207,15 +209,21 @@ func (s *loginService) start(ctx context.Context, session, actor, account string
 	return login, nil
 }
 
-// startErr says why a sign-in could not start, without the path on this computer that the system's error names.
+// startErr is what a client hears of a sign-in that could not start. The system's own error names a path on this computer, so that goes to the daemon's log.
 func (s *loginService) startErr(err error) error {
 	if _, known := errors.AsType[*problem.Problem](err); known {
 		return err
 	}
-	if failed, ok := errors.AsType[*fs.PathError](err); ok {
-		return problem.Status(http.StatusInternalServerError, s.cli.product+" sign-in could not start: "+failed.Err.Error()).WithCause(err)
+	if _, ok := errors.AsType[*fs.PathError](err); !ok {
+		return err
 	}
-	return err
+	log := zerolog.Ctx(s.ctx)
+	log.Warn().Err(err).Str("product", s.cli.product).Msg("Could not start a sign-in")
+	reason := " sign-in could not start; the piko daemon log has the details"
+	if errors.Is(err, syscall.EPERM) {
+		reason = " sign-in could not start: operation not permitted; try again, or see the piko daemon log for the details"
+	}
+	return problem.Status(http.StatusInternalServerError, s.cli.product+reason).WithCause(err)
 }
 
 func (s *loginService) signingIn(account string) bool {
