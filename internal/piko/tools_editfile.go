@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/parallelworks/piko/internal/atomicfile"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/regularfile"
@@ -118,7 +119,7 @@ func (t *EditFileTool) Execute(ctx context.Context, rawArgs json.RawMessage) (st
 	if err := t.checkpoints.beforeWrite(resolved); err != nil {
 		return "", fmt.Errorf("checkpoint file: %w", err)
 	}
-	if err := atomicWrite(resolved, []byte(newContent)); err != nil {
+	if err := atomicfile.Replace(resolved, []byte(newContent)); err != nil {
 		return "", err
 	}
 	t.hooks.DispatchAsync(hooks.FileChanged, hooks.FileChangedInput(resolved, "modified", "EditFile"))

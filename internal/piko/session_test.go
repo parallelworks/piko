@@ -10,6 +10,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/atomicfile"
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/skilldef"
@@ -748,7 +750,7 @@ func TestCleanupOldSessionsReclaimsAbandonedWriteTemps(t *testing.T) {
 	if err := os.WriteFile(abandoned, []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	stale := time.Now().Add(-2 * writeTempStaleAfter)
+	stale := time.Now().Add(-2 * atomicfile.TempStaleAfter)
 	if err := os.Chtimes(abandoned, stale, stale); err != nil {
 		t.Fatal(err)
 	}
@@ -777,6 +779,23 @@ func TestCleanupOldSessionsReclaimsAbandonedWriteTemps(t *testing.T) {
 	if _, err := os.Stat(userFile); err != nil {
 		t.Error("a user dotfile without the temp marker was reclaimed")
 	}
+}
+
+// A killed write leaves its temporary file in piko's state folder too, which no sweep of the sessions visits.
+func TestTheStateFolderLosesAbandonedWriteTemps(t *testing.T) {
+	setTestHome(t)
+	dir, err := appdirs.StatePath()
+	require.NoError(t, err)
+	trust := filepath.Join(dir, "code-hooks-trust.json")
+	abandoned := filepath.Join(dir, ".code-hooks-trust.json.pw-tmp-123456")
+	stale := time.Now().Add(-2 * atomicfile.TempStaleAfter)
+	for _, path := range []string{trust, abandoned} {
+		testhome.WriteFile(t, path, "{}")
+		require.NoError(t, os.Chtimes(path, stale, stale))
+	}
+	sweepStateDirTemps()
+	require.NoFileExists(t, abandoned)
+	require.FileExists(t, trust)
 }
 
 // RenameSession relabels a saved session on disk without adopting it; a reload

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/parallelworks/piko/internal/atomicfile"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/serverapi"
@@ -82,7 +83,7 @@ func (t *WriteFileTool) Execute(ctx context.Context, rawArgs json.RawMessage) (s
 	if err := t.checkpoints.beforeWrite(resolved); err != nil {
 		return "", fmt.Errorf("checkpoint file: %w", err)
 	}
-	if err := atomicWrite(resolved, []byte(args.Content)); err != nil {
+	if err := atomicfile.Replace(resolved, []byte(args.Content)); err != nil {
 		return "", err
 	}
 
