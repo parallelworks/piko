@@ -181,8 +181,8 @@ func parseReviewAssessment(text string) (reviewAssessment, error) {
 
 // autoReview answers a confirmation for auto mode, failing closed when no assessment arrives.
 func (a *Agent) autoReview(ctx context.Context, req approval.Request) approval.Verdict {
-	// A review the same outage already failed in this batch has nothing new to ask the reviewer.
-	if pending := a.pendingReviewOutage(); pending != nil {
+	// A review the same outage already failed in this batch has nothing new to ask the reviewer. One whose turn ended is cut off below, outage or not.
+	if pending := a.pendingReviewOutage(); pending != nil && ctx.Err() == nil {
 		a.reviewDenials.record(false)
 		return reviewOutageVerdict(pending.err)
 	}

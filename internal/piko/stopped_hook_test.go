@@ -3,6 +3,7 @@ package piko
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -861,5 +863,94 @@ func TestACallWhoseTurnEndsDuringItsReviewIsNotDenied(t *testing.T) {
 				t.Errorf("result = %q (not run %v), and the hooks heard %q", result.Text, result.notRun, heard)
 			}
 		})
+	}
+}
+
+// An outage an earlier review of the batch met doesn't stand in for the turn's end: the call is one that did not run, and nobody denied it.
+func TestACallWhoseTurnEndedIsNotDeniedForAReviewersOutage(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "written.txt")
+	args := fmt.Sprintf(`{"path":%q,"content":"one\ntwo\n"}`, target)
+	for name, cause := range map[string]error{"not ended": nil, "the user's stop": context.Canceled, "the daemon's stop": errDaemonStopped, "the turn's time limit": context.DeadlineExceeded} {
+		t.Run(name, func(t *testing.T) {
+			env := newAutoReviewEnv(t, permissions.ModeAuto, `{"outcome":"allow"}`, sseText("done"))
+			a := env.agent
+			heard := filepath.Join(t.TempDir(), "heard")
+			attachUserHooks(t, a, map[hooks.Event]string{hooks.PermissionDenied: "echo denied >> '" + heard + "'"})
+			ctx, end := context.WithCancelCause(t.Context())
+			defer end(nil)
+			// The registry looks at the turn before it asks for a review, so the turn ends as the review starts.
+			a.reviewDenials.record(true)
+			if !a.noteReviewOutage(errors.New("upstream overloaded")) {
+				t.Fatal("the outage isn't waited out, so this test proves nothing")
+			}
+			sink := func(d serverapi.ToolDecision) {
+				if d.Status == serverapi.DecisionReviewing && cause != nil {
+					end(cause)
+				}
+			}
+			a.decisionSink.Store(&sink)
+			result, err := a.currentTools().Execute(ctx, parallelworks.ToolCall{ID: new("call"), Function: parallelworks.FunctionCall{Name: "WriteFile", Arguments: args}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.Hooks().Shutdown(10 * time.Second)
+			if len(env.reviews) != 0 || exists(target) {
+				t.Errorf("%d reviews were asked for, and the file exists: %v", len(env.reviews), exists(target))
+			}
+			if a.reviewDenials.consecutive != 0 {
+				t.Errorf("%d denials in a row are still counted after a review that denied nothing", a.reviewDenials.consecutive)
+			}
+			if cause == nil {
+				if !strings.Contains(result.Text, "upstream overloaded") || !exists(heard) {
+					t.Errorf("result = %q, and the hook heard of it: %v; want the outage", result.Text, exists(heard))
+				}
+				return
+			}
+			if want := turnstop.NotRun(ctx, "WriteFile"); result.Text != want || !result.notRun {
+				t.Errorf("result = %q (not run %v), want %q", result.Text, result.notRun, want)
+			}
+			if exists(heard) {
+				t.Error("a hook heard of a denial nobody made")
+			}
+		})
+	}
+}
+
+// endsAfterRefusal is a turn that ends right after a refusal: once refused is set, the catalog's look at it still finds it running, and the next one finds it ended.
+type endsAfterRefusal struct {
+	context.Context
+	refused atomic.Bool
+	looks   atomic.Int32
+}
+
+func (c *endsAfterRefusal) Err() error {
+	if c.refused.Load() && c.looks.Add(1) > 1 {
+		return context.Canceled
+	}
+	return c.Context.Err()
+}
+
+// A person's no to an agent type stays a no when the turn ends right after it.
+func TestAnAgentTypeRefusedJustBeforeTheTurnEndsStaysRefused(t *testing.T) {
+	setTestHome(t)
+	workspace := t.TempDir()
+	agents := newAgentCatalog(workspace, "", nil)
+	writeAgentDef(t, filepath.Join(workspace, ".agents", "agents"), "scout", "---\ndescription: looks around\n---\nLook around.")
+	turn := &endsAfterRefusal{Context: t.Context()}
+	a := NewAgent(AgentConfig{Model: "m", Workspace: workspace, Mode: permissions.ModeAcceptEdits, Agents: agents, ConfirmDangerous: func(context.Context, string, string, string) approval.Answer {
+		turn.refused.Store(true)
+		return approval.Answer{DenyMessage: "not that one"}
+	}})
+	t.Cleanup(func() { a.Close(t.Context()) })
+	a.uiSend = func(any) bool { return true }
+	_, _, err := a.runSubagent(turn, SubagentRequest{ID: "task-1", Description: "look", Prompt: "look around", Type: "scout", Background: true})
+	if turn.Err() == nil || turn.looks.Load() < 3 {
+		t.Fatalf("the turn didn't end before the spawn looked at it, so this test proves nothing: %d looks", turn.looks.Load())
+	}
+	if got := declined(t, err); got != "not that one" {
+		t.Errorf("the refusal reads %q", got)
+	}
+	if subagentStarted(a) {
+		t.Error("a subagent started")
 	}
 }
