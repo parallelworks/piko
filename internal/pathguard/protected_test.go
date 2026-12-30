@@ -532,6 +532,31 @@ func isProtectedConfig(workspace, resolved string) bool {
 	return reason == ProtectedConfigReason || reason == UserSettingsReason
 }
 
+// The session data Claude accounts keep in pw's directory isn't the user's settings, which a web turn can't change, whatever characters the directory's path has.
+func TestClaudeSessionDataIsNotTheUsersSettingsWhateverItsPath(t *testing.T) {
+	names := []string{"plain", "a[1]"}
+	if runtime.GOOS != "windows" {
+		names = append(names, `a\b`)
+	}
+	for _, name := range names {
+		t.Run(name, func(t *testing.T) {
+			home := filepath.Join(testhome.Set(t), name)
+			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
+			t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+			account := filepath.Join(home, ".config", "pw", "claude-code", "accounts", "work")
+			if err := os.MkdirAll(filepath.Join(account, "projects"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			for path, want := range map[string]string{filepath.Join(account, "projects", "output.txt"): ProtectedConfigReason, filepath.Join(account, "settings.json"): UserSettingsReason} {
+				if got, _ := ProtectedPathReason(t.TempDir(), fspath.CanonicalizeAncestor(path)); got != want {
+					t.Errorf("a write to %s confirms with %q, want %q", path, got, want)
+				}
+			}
+		})
+	}
+}
+
 func TestRepositoryMetadataIsProtected(t *testing.T) {
 	repo := fspath.Canonicalize(t.TempDir())
 	if err := os.MkdirAll(filepath.Join(repo, ".git", "hooks"), 0o755); err != nil {
