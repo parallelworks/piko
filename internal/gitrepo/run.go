@@ -10,13 +10,13 @@ import (
 	"github.com/parallelworks/piko/owngit"
 )
 
-// Root is the top folder of the working tree dir is in, as git names it, or "" when git finds none.
+// Root is the top folder of the working tree dir is in, as git names it, white space at the end of the name included, or "" when git finds none.
 func Root(ctx context.Context, dir string) string {
 	out, err := Output(ctx, dir, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return ""
 	}
-	return filepath.Clean(strings.TrimSpace(out))
+	return filepath.Clean(strings.TrimSuffix(out, "\n"))
 }
 
 // Output runs git in dir, with the options owngit.ReadArgs gives git that only reads, and returns what it prints.

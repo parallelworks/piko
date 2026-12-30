@@ -1335,6 +1335,21 @@ func TestAddSubagentWorktreeMapsSubpath(t *testing.T) {
 	}
 }
 
+func TestAddSubagentWorktreeMapsASubpathThatStartsWithASpace(t *testing.T) {
+	repo := initTestRepo(t)
+	testhome.WriteFile(t, filepath.Join(repo, " web", "f"), "x")
+	testhome.Git(t, repo, "add", ".")
+	testhome.Git(t, repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "web")
+	wt, err := addSubagentWorktree(t.Context(), filepath.Join(repo, " web"), settings.WorktreeBaseHead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(filepath.Dir(wt.dir))
+	if want := filepath.Join(wt.dir, " web"); wt.workspace != want {
+		t.Errorf("child workspace = %q, want %q", wt.workspace, want)
+	}
+}
+
 // A throwaway worktree whose only leftovers are gitignored build/test caches is
 // still reaped: keeping it would leak the temp checkout and its git-worktree
 // registration in the user's repo. Tracked edits (a separate test) still block

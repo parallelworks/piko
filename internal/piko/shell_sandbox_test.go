@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -429,6 +430,52 @@ func TestShellSandboxPolicyProtectsWorktreesWhateverTheRepositorysPath(t *testin
 				if ok, out := runSandboxed(t, p, main, "echo x > '"+filepath.Join(worktree, "notes.txt")+"'"); !ok {
 					t.Errorf("the rest of %s wasn't writable: %s", worktree, out)
 				}
+			}
+		})
+	}
+}
+
+// git keeps white space at the end of a git directory's name, which other programs drop: both folders are protected, and the worktrees recorded in each.
+func TestShellSandboxPolicyProtectsAGitDirWhoseNameEndsInWhiteSpace(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs folder names that end in white space")
+	}
+	for _, end := range []string{" ", "\t"} {
+		t.Run(fmt.Sprintf("%q", end), func(t *testing.T) {
+			setTestHome(t)
+			ws, temp := fspath.Canonicalize(t.TempDir()), fspath.Canonicalize(t.TempDir())
+			away, trimmedsAway := filepath.Join(temp, "away"), filepath.Join(temp, "trimmeds")
+			gitDir, trimmed := filepath.Join(ws, "store"+end), filepath.Join(ws, "store")
+			testhome.Git(t, ws, "init", "-q", "--separate-git-dir", gitDir, ws)
+			testhome.Git(t, ws, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c", "--allow-empty")
+			testhome.Git(t, ws, "worktree", "add", "-q", away)
+			testhome.Git(t, ws, "clone", "-q", "--bare", ws, trimmed)
+			testhome.Git(t, ws, "--git-dir", trimmed, "worktree", "add", "-q", "--detach", trimmedsAway)
+			testhome.WriteFile(t, filepath.Join(gitDir, "hooks", "pre-commit"), "orig")
+			p, err := shellSandboxPolicy(t.Context(), ws, nil, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, path := range []string{gitDir, trimmed, filepath.Join(away, ".git"), filepath.Join(trimmedsAway, ".git")} {
+				if !slices.Contains(p.Git, path) {
+					t.Errorf("Git %q lacks %q", p.Git, path)
+				}
+			}
+			requireProtectedPaths(t)
+			for _, path := range []string{filepath.Join(gitDir, "hooks", "pre-commit"), filepath.Join(gitDir, "config"), filepath.Join(trimmed, "config"), filepath.Join(away, ".git"), filepath.Join(trimmedsAway, ".git")} {
+				before, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if ok, out := runSandboxed(t, p, ws, "echo x > '"+path+"'"); ok {
+					t.Errorf("replaced %q: %s", path, out)
+				}
+				if after, _ := os.ReadFile(path); !bytes.Equal(before, after) {
+					t.Errorf("%q = %q", path, after)
+				}
+			}
+			if ok, out := runSandboxed(t, p, ws, "echo x > notes.txt && git status --short"); !ok {
+				t.Errorf("the rest of the workspace wasn't writable, or git didn't read it: %s", out)
 			}
 		})
 	}

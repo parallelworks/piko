@@ -329,6 +329,11 @@ func TestConfigReadsLikeGitForGeneratedConfigs(t *testing.T) {
 
 func runGitIn(t *testing.T, dir string, args ...string) string {
 	t.Helper()
+	return strings.TrimSpace(gitOutputIn(t, dir, args...))
+}
+
+func gitOutputIn(t *testing.T, dir string, args ...string) string {
+	t.Helper()
 	cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...)
 	for _, kv := range os.Environ() {
 		if !strings.HasPrefix(kv, "GIT_") {
@@ -340,5 +345,5 @@ func runGitIn(t *testing.T, dir string, args ...string) string {
 	if err != nil {
 		t.Fatalf("git %v in %s: %v", args, dir, err)
 	}
-	return strings.TrimSpace(string(out))
+	return string(out)
 }

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/gitrepo"
 )
 
 // InGitDir reports a path with a .git component, the metadata of any repository, nested or not: git runs its hooks and the programs its config names later without review.
@@ -45,28 +46,26 @@ func DotGitAbove(dir string) string {
 	}
 }
 
-// MetadataRoots are .git and, when it is a file as in a linked worktree, the git directory it names and the common one holding the hooks and config.
+// MetadataRoots are .git and, when it is a file as in a linked worktree, the git directory it names and the common one holding the hooks and config. A path that not every program reads as git does gives each of its readings, git's last.
 func MetadataRoots(dotGit string) []string {
 	roots := []string{fspath.CanonicalizeAncestor(dotGit)}
 	data, err := os.ReadFile(dotGit)
 	if err != nil {
 		return roots
 	}
-	gitDir, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "gitdir:")
-	if !ok {
-		return roots
-	}
-	gitDir = strings.TrimSpace(gitDir)
-	if !filepath.IsAbs(gitDir) {
-		gitDir = filepath.Join(filepath.Dir(dotGit), gitDir)
-	}
-	roots = append(roots, fspath.CanonicalizeAncestor(gitDir))
-	if common, err := os.ReadFile(filepath.Join(gitDir, "commondir")); err == nil {
-		commonDir := strings.TrimSpace(string(common))
-		if !filepath.IsAbs(commonDir) {
-			commonDir = filepath.Join(gitDir, commonDir)
+	for _, gitDir := range gitrepo.LinkPaths(string(data)) {
+		if !filepath.IsAbs(gitDir) {
+			gitDir = filepath.Join(filepath.Dir(dotGit), gitDir)
 		}
-		roots = append(roots, fspath.CanonicalizeAncestor(commonDir))
+		roots = append(roots, fspath.CanonicalizeAncestor(gitDir))
+		if common, err := os.ReadFile(filepath.Join(gitDir, "commondir")); err == nil {
+			for _, commonDir := range gitrepo.NamedPaths(string(common)) {
+				if !filepath.IsAbs(commonDir) {
+					commonDir = filepath.Join(gitDir, commonDir)
+				}
+				roots = append(roots, fspath.CanonicalizeAncestor(commonDir))
+			}
+		}
 	}
 	return roots
 }

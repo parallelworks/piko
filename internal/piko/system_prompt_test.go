@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -637,6 +638,24 @@ func TestCollectInstructionsReadsTheMainCheckoutsLocalFileWhereALinkedWorktreeHa
 	wantPaths := []string{filepath.Join(wt, "AGENTS.md"), filepath.Join(wt, "AGENTS.local.md"), filepath.Join(sub, "AGENTS.md"), mainSubLocal}
 	if got := CollectInstructionPaths(t.Context(), sub); !slices.Equal(got, wantPaths) {
 		t.Errorf("InstructionsLoaded paths = %q, want %q", got, wantPaths)
+	}
+}
+
+func TestCollectInstructionsReadsTheTopOfARepositoryWhoseNameEndsInWhiteSpace(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs folder names that end in white space")
+	}
+	for _, name := range []string{"proj ", "proj\n"} {
+		root := filepath.Join(t.TempDir(), name)
+		if err := os.Mkdir(root, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		testhome.InitGit(t, root)
+		writeInstructionFiles(t, root, map[string]string{"AGENTS.md": "root shared", "sub/AGENTS.md": "sub shared"})
+		want := "## ../AGENTS.md\n\nroot shared\n\n## AGENTS.md\n\nsub shared"
+		if got := collectInstructionFiles(t.Context(), filepath.Join(root, "sub")); got != want {
+			t.Errorf("instructions in %q = %q, want %q", name, got, want)
+		}
 	}
 }
 
