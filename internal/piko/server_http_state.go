@@ -309,7 +309,7 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 		if input.RemoteUser != "" && !loadRemotePolicy().remoteStart {
 			return nil, mapSessionErr(errRemoteStartOff)
 		}
-		listing, err := listDirectories(input.Path, input.Filter)
+		listing, err := listDirectories(ctx, input.Path, input.Filter)
 		if err != nil {
 			return nil, mapSessionErr(err)
 		}

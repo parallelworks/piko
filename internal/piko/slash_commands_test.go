@@ -534,7 +534,7 @@ func newScopedPermissionsAgent(t *testing.T, project, local []string) *Agent {
 	return NewAgent(AgentConfig{
 		Mode:      permissions.ModeAcceptEdits,
 		Workspace: ws,
-		Rules:     append(config.PermissionRules(ws), permissions.Rule{Raw: "Bash(git status:*)", Source: permissions.SourceCLI, Kind: permissions.KindAllow}),
+		Rules:     append(config.Now(ws).PermissionRules(), permissions.Rule{Raw: "Bash(git status:*)", Source: permissions.SourceCLI, Kind: permissions.KindAllow}),
 	})
 }
 
@@ -785,7 +785,7 @@ func TestHandlePermissionsAddIntoUnapprovedWorkspaceSaysSo(t *testing.T) {
 	if settings.LoadCode().WorkspaceTrustDecided(agent.workspace) {
 		t.Error("piko's write must not approve a file the user never saw")
 	}
-	if got := config.PermissionRules(agent.workspace); len(got) != 0 {
+	if got := config.Now(agent.workspace).PermissionRules(); len(got) != 0 {
 		t.Errorf("an unapproved workspace's rules must not load: %v", got)
 	}
 }
@@ -1561,7 +1561,7 @@ func TestHandlePermissionsAskInAnUnapprovedWorkspace(t *testing.T) {
 	if err != nil || !strings.HasPrefix(out, "Added ask rule to project (") || strings.Contains(out, "not approved") {
 		t.Fatalf("add = %q, %v", out, err)
 	}
-	if got := config.PermissionRules(agent.workspace); !slices.Contains(got, permissions.Rule{Raw: "Bash(git push *)", Source: permissions.SourceProject, Kind: permissions.KindAsk}) {
+	if got := config.Now(agent.workspace).PermissionRules(); !slices.Contains(got, permissions.Rule{Raw: "Bash(git push *)", Source: permissions.SourceProject, Kind: permissions.KindAsk}) {
 		t.Errorf("the next load lacks the rule: %v", got)
 	}
 }
@@ -1573,7 +1573,7 @@ func TestHandlePermissionsDenyInAnUnapprovedWorkspace(t *testing.T) {
 	if err != nil || !strings.HasPrefix(out, "Added deny rule to project (") || strings.Contains(out, "not approved") {
 		t.Fatalf("add = %q, %v", out, err)
 	}
-	if got := config.PermissionRules(agent.workspace); !slices.Contains(got, permissions.Rule{Raw: "Bash(git push *)", Source: permissions.SourceProject, Kind: permissions.KindDeny}) {
+	if got := config.Now(agent.workspace).PermissionRules(); !slices.Contains(got, permissions.Rule{Raw: "Bash(git push *)", Source: permissions.SourceProject, Kind: permissions.KindDeny}) {
 		t.Errorf("the next load lacks the rule: %v", got)
 	}
 }

@@ -16,7 +16,7 @@ import (
 // and hooks, and its skills, custom commands and agent types. Definitions a worktree doesn't hold come from the
 // checkout the session launched in, and what hooks run on stays ${PW_PROJECT_DIR}.
 func (a *Agent) followProjectConfig(ctx context.Context) {
-	cfg := config.Now(a.cwd())
+	cfg := config.Recent(ctx, a.cwd())
 	a.takePermissionRules(cfg)
 	if a.hooks != nil {
 		hookConfig, warns := loadHookConfig(cfg, a.workspace)

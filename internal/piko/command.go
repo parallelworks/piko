@@ -312,7 +312,7 @@ func promptWorkspaceSettingsTrust(ws string) {
 	}
 	fmt.Println("This workspace has configuration files piko has not applied before:")
 	grants := map[string]*settings.CodeSettings{}
-	for _, layer := range config.Layers(ws) {
+	for _, layer := range config.Now(ws).Layers() {
 		if layer.Rules != "" && slices.Contains(files, layer.Source) {
 			grants[layer.Source] = layer.Settings()
 		}
@@ -380,7 +380,7 @@ func run(cmd *cobra.Command, args []string) error {
 
 	// Load config files, asking about not-yet-approved workspace settings first.
 	promptWorkspaceSettingsTrust(ws)
-	cfg := config.Now(ws)
+	cfg := config.Read(cmd.Context(), ws)
 	settings := cfg.Settings()
 
 	// Resolve agent definitions and, with --agent, run one as the main session:

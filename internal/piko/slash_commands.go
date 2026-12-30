@@ -377,7 +377,7 @@ func handleHooks(_ context.Context, agent *Agent, args string) (string, error) {
 	if len(bindings) == 0 {
 		b.WriteString("\nNo hooks configured.\n")
 	}
-	layers := config.HookLayers(agent.cwd())
+	layers := config.Now(agent.cwd()).HookLayers()
 	if pending := hooks.UntrustedProjectBindings(agent.cwd(), agent.workspace, layers); len(pending) > 0 {
 		b.WriteString("\nUntrusted project hooks (NOT running):\n")
 		for _, e := range pending {
@@ -427,7 +427,7 @@ func (a *Agent) HookStatus() serverapi.HooksStatus {
 	for _, b := range engine.Bindings() {
 		add(b, false)
 	}
-	layers := config.HookLayers(a.cwd())
+	layers := config.Now(a.cwd()).HookLayers()
 	if pending := hooks.UntrustedProjectBindings(a.cwd(), a.workspace, layers); len(pending) > 0 {
 		for _, b := range pending {
 			add(b, true)
@@ -453,7 +453,7 @@ func (a *Agent) HookStatus() serverapi.HooksStatus {
 // settings file is agent-writable, so a prompt-injected edit could otherwise
 // slip in between review and approval.
 func handleHooksTrust(agent *Agent) (string, error) {
-	fp := hooks.ProjectFingerprint(config.HookLayers(agent.cwd()))
+	fp := hooks.ProjectFingerprint(config.Now(agent.cwd()).HookLayers())
 	if fp == "" {
 		return "No project hooks found in this workspace.", nil
 	}
@@ -1185,7 +1185,7 @@ func permissionRules(agent *Agent) serverapi.PermissionRules {
 			out.Rules = append(out.Rules, rule)
 		}
 	}
-	for _, layer := range config.Layers(agent.cwd()) {
+	for _, layer := range config.Now(agent.cwd()).Layers() {
 		if layer.Rules == "" {
 			continue
 		}

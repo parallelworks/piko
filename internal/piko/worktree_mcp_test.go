@@ -66,7 +66,7 @@ func whereRepo(t *testing.T) (*Agent, string) {
 
 	a := NewAgent(AgentConfig{
 		Workspace: repo, SessionId: "mcp-wt", Mode: permissions.ModeBypass,
-		MCPServers: config.Load(repo).MCPServers, MCPConfigPaths: config.MCPConfigPaths(repo),
+		MCPServers: config.Load(repo).MCPServers, MCPConfigPaths: config.Now(repo).MCPConfigPaths(),
 	})
 	t.Cleanup(func() { _ = a.Close(context.WithoutCancel(t.Context())) })
 	a.ConnectMCPBackground(t.Context(), nil)
@@ -162,7 +162,7 @@ func TestMCPServersAt(t *testing.T) {
 				require.NoError(t, settings.SaveWorkspaceSettingsTrust(wt, *tc.approved))
 			}
 
-			servers, paths, ok := config.MCPServersAt(wt, launch)
+			servers, paths, ok := config.Now(wt).MCPServersAt(launch)
 			require.Equal(t, tc.ok, ok)
 			var running []string
 			for name := range servers {
@@ -180,7 +180,7 @@ func TestMCPServersAt(t *testing.T) {
 		writeUserSettings(t, home, map[string]any{"mcpServers": userServers})
 		launch := fspath.Canonicalize(t.TempDir())
 		testhome.WriteFile(t, filepath.Join(launch, ".mcp.json"), mcpServersJSON(t, launchServers))
-		servers, _, ok := config.MCPServersAt(launch, launch)
+		servers, _, ok := config.Now(launch).MCPServersAt(launch)
 		require.True(t, ok)
 		assert.Equal(t, config.Load(launch).MCPServers, servers)
 	})

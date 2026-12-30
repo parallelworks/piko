@@ -77,15 +77,22 @@ func UserSettingsLabel() string {
 // Config is the settings for a workspace, all as one settings.Snapshot has them. An operation that uses more than one part of them takes them from one Config, so that what applies is what the approval was checked for.
 type Config struct{ Files *settings.Snapshot }
 
-// Now is the Config of workspace without waiting for a file that another program holds: that is as this process last read it.
+// Read is the Config of workspace, for an operation that starts something with it. It waits for the files another program holds until ctx is done, and for a minute at most in all.
+func Read(ctx context.Context, workspace string) Config {
+	return Config{settings.ReadSnapshot(ctx, workspace)}
+}
+
+// Recent is Read for an operation in something that runs. A held file is as this process last read it, and only one it never read is waited for.
+func Recent(ctx context.Context, workspace string) Config {
+	return Config{settings.RecentSnapshot(ctx, workspace)}
+}
+
+// Now is Recent for a caller that can't wait at all.
 func Now(workspace string) Config {
 	return Config{settings.RecentSnapshot(regularfile.NoWait, workspace)}
 }
 
 // Layers are the settings files piko reads in workspace, whether or not they exist or the user approved them.
-func Layers(workspace string) []Layer { return Now(workspace).Layers() }
-
-// Layers is the package's Layers.
 func (c Config) Layers() []Layer {
 	user, shared := c.Files.User, c.Files.AgentsDir
 	var layers []Layer
@@ -178,9 +185,6 @@ func LoadUser() settings.CodeSettings {
 var RuleKinds = []permissions.RuleKind{permissions.KindAllow, permissions.KindAsk, permissions.KindDeny}
 
 // PermissionRules reads every settings file's rules. A workspace file's allow rules wait for the user's approval; its ask and deny rules only take access away, so they apply at once.
-func PermissionRules(workspace string) []permissions.Rule { return Now(workspace).PermissionRules() }
-
-// PermissionRules is the package's PermissionRules.
 func (c Config) PermissionRules() []permissions.Rule {
 	var rules []permissions.Rule
 	for _, layer := range c.Layers() {
@@ -211,9 +215,6 @@ type Directory struct {
 }
 
 // Directories reads each settings file's additional directories, relative ones against the workspace. A workspace file's wait for the user's approval, as its allow rules do.
-func Directories(workspace string) []Directory { return Now(workspace).Directories() }
-
-// Directories is the package's Directories.
 func (c Config) Directories() []Directory {
 	workspace := c.Files.Workspace()
 	var out []Directory
@@ -249,7 +250,7 @@ func existingDir(p string) (string, bool) {
 func DirectorySources(workspace, dir string) []permissions.RuleSource {
 	dir = fspath.Canonicalize(dir)
 	var sources []permissions.RuleSource
-	for _, d := range Directories(workspace) {
+	for _, d := range Now(workspace).Directories() {
 		if d.Path == dir && !slices.Contains(sources, d.Source) {
 			sources = append(sources, d.Source)
 		}
@@ -262,7 +263,7 @@ func RuleSourceLabel(workspace string, source permissions.RuleSource) string {
 	if source == permissions.SourceUser {
 		return string(source) + " (" + userRulesLabel() + ")"
 	}
-	for _, layer := range Layers(workspace) {
+	for _, layer := range Now(workspace).Layers() {
 		if layer.Rules != "" && layer.Rules == source {
 			return string(source) + " (" + layer.Source + ")"
 		}
@@ -271,9 +272,6 @@ func RuleSourceLabel(workspace string, source permissions.RuleSource) string {
 }
 
 // Warnings lists what piko skips or ignores in the settings files. Without it a broken layer, hooks included, would drop with no signal.
-func Warnings(workspace string) []hooks.Warning { return Now(workspace).Warnings() }
-
-// Warnings is the package's Warnings.
 func (c Config) Warnings() []hooks.Warning {
 	var warns []hooks.Warning
 	if err := c.Files.LocalUnsure(); err != nil {
@@ -369,9 +367,6 @@ func ruleWarnings(source string, s *settings.CodeSettings) []hooks.Warning {
 
 // HookLayers extracts the raw hooks config from every settings layer, in
 // precedence order, for hooks.ParseConfig.
-func HookLayers(workspace string) []hooks.Layer { return Now(workspace).HookLayers() }
-
-// HookLayers is the package's HookLayers.
 func (c Config) HookLayers() []hooks.Layer {
 	var out []hooks.Layer
 	for _, layer := range c.Layers() {
@@ -391,9 +386,6 @@ func (c Config) HookLayers() []hooks.Layer {
 }
 
 // MCPConfigPaths resolves real file paths, not layer labels, since /mcp shows them.
-func MCPConfigPaths(workspace string) map[string]string { return Now(workspace).MCPConfigPaths() }
-
-// MCPConfigPaths is the package's MCPConfigPaths.
 func (c Config) MCPConfigPaths() map[string]string { return mcpConfigPaths(c.Layers()) }
 
 func mcpConfigPaths(layers []Layer) map[string]string {
@@ -429,15 +421,10 @@ func projectMCPServers(layers []Layer) map[string]settings.MCPServerConfig {
 	return servers
 }
 
-// MCPServersAt is what a session that launched in launch runs while working in dir, with the file each comes from:
+// MCPServersAt is what a session that launched in launch runs while working in c's workspace, with the file each comes from:
 // launch's what it started with. A worktree defining the same project servers as launch, whose settings are approved,
 // carries that approval, as project hooks do. It reports false while a worktree defines project servers nobody has
 // decided on, for the session to keep what it runs.
-func MCPServersAt(dir, launch string) (map[string]settings.MCPServerConfig, map[string]string, bool) {
-	return Now(dir).MCPServersAt(launch)
-}
-
-// MCPServersAt is the package's MCPServersAt for the Config of the folder a session works in.
 func (c Config) MCPServersAt(launch string) (map[string]settings.MCPServerConfig, map[string]string, bool) {
 	layers := c.Layers()
 	if own := projectMCPServers(layers); !c.Files.Approved() && c.Files.Workspace() != launch && len(own) > 0 {

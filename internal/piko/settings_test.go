@@ -159,7 +159,7 @@ func TestWorkspaceWriteDoesNotTrustSymlinkedSettings(t *testing.T) {
 		t.Fatalf("the symlinked payload applied: %+v", loaded)
 	}
 	want := []permissions.Rule{{Raw: "Bash(git status:*)", Source: permissions.SourceLocal, Kind: permissions.KindAllow}}
-	if got := config.PermissionRules(ws); !slices.Equal(got, want) {
+	if got := config.Now(ws).PermissionRules(); !slices.Equal(got, want) {
 		t.Errorf("rules = %v, want %v", got, want)
 	}
 }

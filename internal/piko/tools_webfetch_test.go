@@ -129,7 +129,7 @@ func TestWebFetchAllowedPrivateNetworksComeOnlyFromTheUserFile(t *testing.T) {
 	noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
 
 	var invalid, ignored int
-	for _, w := range config.Warnings(ws) {
+	for _, w := range config.Now(ws).Warnings() {
 		switch {
 		case strings.Contains(w.Message, `"not-a-range" is skipped`):
 			invalid++
@@ -140,7 +140,7 @@ func TestWebFetchAllowedPrivateNetworksComeOnlyFromTheUserFile(t *testing.T) {
 		}
 	}
 	if invalid != 1 || ignored != 1 {
-		t.Errorf("want one warning for the invalid entry and one for the workspace file, got %d and %d: %+v", invalid, ignored, config.Warnings(ws))
+		t.Errorf("want one warning for the invalid entry and one for the workspace file, got %d and %d: %+v", invalid, ignored, config.Now(ws).Warnings())
 	}
 }
 

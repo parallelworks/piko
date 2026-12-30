@@ -3348,7 +3348,7 @@ func workspaceWithHooks(t *testing.T, events map[string]any) string {
 	if err := os.WriteFile(filepath.Join(ws, ".agents", "settings.json"), settings, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := hooks.SaveTrustedFingerprint(ws, hooks.ProjectFingerprint(config.HookLayers(ws))); err != nil {
+	if err := hooks.SaveTrustedFingerprint(ws, hooks.ProjectFingerprint(config.Now(ws).HookLayers())); err != nil {
 		t.Fatal(err)
 	}
 	return ws

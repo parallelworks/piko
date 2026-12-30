@@ -248,7 +248,7 @@ func (a *Agent) addedDirectories() []serverapi.AddedDirectory {
 	if len(dirs) == 0 {
 		return nil
 	}
-	saved := config.Directories(a.cwd())
+	saved := config.Now(a.cwd()).Directories()
 	out := make([]serverapi.AddedDirectory, len(dirs))
 	for i, dir := range dirs {
 		out[i].Path = dir

@@ -714,7 +714,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	// agent instructions — a description reaches the Task tool schema, a body
 	// becomes a system prompt, and a command file can shadow a built-in one — so
 	// they wait on the same approval as the settings files.
-	cfg := config.Now(ws)
+	cfg := config.Read(s.ctx, ws)
 	cfgSettings, defs, untrustedDefs := cfg.Settings(), cfg.Files.Definitions(), cfg.Files.Unapproved()
 
 	// The agent definition is resolved per session — the CLI's launch-time

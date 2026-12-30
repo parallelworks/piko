@@ -235,7 +235,7 @@ func TestSuccessorAdoptsAHandedOverSessionAsItRan(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(ws, ".agents", "settings.json"), []byte(hooksJSON), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := hooks.SaveTrustedFingerprint(ws, hooks.ProjectFingerprint(config.HookLayers(ws))); err != nil {
+	if err := hooks.SaveTrustedFingerprint(ws, hooks.ProjectFingerprint(config.Now(ws).HookLayers())); err != nil {
 		t.Fatal(err)
 	}
 	seed := func() string {

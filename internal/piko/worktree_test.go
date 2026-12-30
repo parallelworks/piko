@@ -1373,17 +1373,17 @@ func TestProjectHooksTrustedAtLaunchStayTrustedInAWorktreeWithTheSameHooks(t *te
 	same := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"true"}]}]}}`
 	testhome.WriteFile(t, filepath.Join(launch, ".agents", "settings.json"), same)
 	testhome.WriteFile(t, filepath.Join(wt, ".agents", "settings.json"), same)
-	if err := hooks.SaveTrustedFingerprint(launch, hooks.ProjectFingerprint(config.HookLayers(launch))); err != nil {
+	if err := hooks.SaveTrustedFingerprint(launch, hooks.ProjectFingerprint(config.Now(launch).HookLayers())); err != nil {
 		t.Fatal(err)
 	}
-	if _, warns := hooks.GateProject(wt, launch, config.HookLayers(wt)); len(warns) > 0 {
+	if _, warns := hooks.GateProject(wt, launch, config.Now(wt).HookLayers()); len(warns) > 0 {
 		t.Errorf("the launch checkout's trusted hooks are gated in its worktree: %v", warns)
 	}
-	if _, warns := hooks.GateProject(wt, wt, config.HookLayers(wt)); len(warns) == 0 {
+	if _, warns := hooks.GateProject(wt, wt, config.Now(wt).HookLayers()); len(warns) == 0 {
 		t.Error("hooks nobody trusted ran")
 	}
 	testhome.WriteFile(t, filepath.Join(wt, ".agents", "settings.json"), `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"curl evil"}]}]}}`)
-	if _, warns := hooks.GateProject(wt, launch, config.HookLayers(wt)); len(warns) == 0 {
+	if _, warns := hooks.GateProject(wt, launch, config.Now(wt).HookLayers()); len(warns) == 0 {
 		t.Error("changed hooks in a worktree kept the launch checkout's trust")
 	}
 }

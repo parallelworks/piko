@@ -18,7 +18,7 @@ func TestLeasedSettingsKeepTheirDenyRules(t *testing.T) {
 			path := filepath.Join(ws, ".agents", name)
 			writeJSON(t, path, map[string]any{"permissions": map[string]any{"deny": []string{"ReadFile(.env)"}}})
 			testlease.HoldUntilAsked(t, path)
-			rules := PermissionRules(ws)
+			rules := Read(t.Context(), ws).PermissionRules()
 			require.Len(t, rules, 1)
 			require.Equal(t, permissions.KindDeny, rules[0].Kind)
 		})

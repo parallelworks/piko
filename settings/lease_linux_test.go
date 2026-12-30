@@ -130,3 +130,20 @@ func TestEditMadeWhileAFileIsHeldNeedsItsOwnApproval(t *testing.T) {
 		}
 	}
 }
+
+func TestHeldFilesShareOneWait(t *testing.T) {
+	ws, files := approvalFiles(t)
+	for _, file := range files {
+		testlease.Hold(t, file)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		took := func(read func(context.Context, string) *Snapshot) time.Duration {
+			start := time.Now()
+			require.ErrorContains(t, read(t.Context(), ws).Unread(), files[1]+": another program is holding it")
+			return time.Since(start)
+		}
+		require.Equal(t, time.Minute, took(RecentSnapshot))
+		require.Zero(t, took(RecentSnapshot), "it waits only once for files it never read")
+		require.Equal(t, time.Minute, took(ReadSnapshot))
+	})
+}

@@ -603,7 +603,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 			a.approvedWriteDirs.add(canon, true)
 		}
 	}
-	a.pinWorkspaceSandbox()
+	a.pinWorkspaceSandbox(regularfile.NoWait)
 	a.engine.SetRules(cfg.Rules)
 	a.usage.SetContextLimit(defaultContextWindow, true)
 	a.usage.SetContextCap(a.autoCompactWindow)

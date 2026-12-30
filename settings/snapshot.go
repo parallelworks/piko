@@ -88,6 +88,8 @@ type lastWhole struct {
 var (
 	lastFiles  sync.Map // of a path's lastFile
 	lastWholes sync.Map // of a workspace's lastWhole
+	// waitedOut has the paths that were waited for as long as piko waits, and not read since.
+	waitedOut sync.Map
 )
 
 func last[T any](of *sync.Map, key string) (value T, ok bool) {
@@ -97,6 +99,7 @@ func last[T any](of *sync.Map, key string) (value T, ok bool) {
 }
 
 func remember(path string, c content) {
+	waitedOut.Delete(filepath.Clean(path))
 	lastFiles.Store(filepath.Clean(path), lastFile{coveredFile: c.covered(), version: c.version, data: c.data, refused: c.refused})
 }
 
@@ -113,7 +116,7 @@ func ReadSnapshot(ctx context.Context, workspace string) *Snapshot {
 	return settle(ctx, true, func(p *pass) *Snapshot { return p.snapshot(workspace) })
 }
 
-// RecentSnapshot is ReadSnapshot for a caller that can't afford to wait: a held file is as this process last read it, and only one it never read is waited for.
+// RecentSnapshot is ReadSnapshot for a caller that can't afford to wait: a held file is as this process last read it, and only one it never read is waited for, once.
 func RecentSnapshot(ctx context.Context, workspace string) *Snapshot {
 	return settle(ctx, false, func(p *pass) *Snapshot { return p.snapshot(workspace) })
 }
@@ -129,13 +132,21 @@ type pass struct {
 }
 
 // settle returns what read does once no file it waits for is held, or ctx is done. It reads everything again after each wait, as any of the files may have changed meanwhile.
-func settle[T any](ctx context.Context, fresh bool, read func(p *pass) T) T {
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+func settle[T any](caller context.Context, fresh bool, read func(p *pass) T) T {
+	ctx, cancel := context.WithTimeout(caller, time.Minute)
 	defer cancel()
 	for {
 		p := &pass{fresh: fresh}
 		got := read(p)
-		if len(p.held) == 0 || ctx.Err() != nil {
+		if len(p.held) == 0 {
+			return got
+		}
+		if ctx.Err() != nil {
+			if caller.Err() == nil {
+				for _, path := range p.held {
+					waitedOut.Store(filepath.Clean(path), true)
+				}
+			}
 			return got
 		}
 		if f, err := openFile(ctx, p.held[0]); err == nil {
@@ -146,7 +157,11 @@ func settle[T any](ctx context.Context, fresh bool, read func(p *pass) T) T {
 
 // noteHeld has the file that err says is held waited for, unless what was last read of it will do.
 func (p *pass) noteHeld(err error, known bool) {
-	if file, ok := errors.AsType[*fs.PathError](err); ok && errors.Is(err, errHeld) && (p.fresh || !known) {
+	file, ok := errors.AsType[*fs.PathError](err)
+	if !ok || !errors.Is(err, errHeld) {
+		return
+	}
+	if _, waited := waitedOut.Load(filepath.Clean(file.Path)); p.fresh || !known && !waited {
 		p.held = append(p.held, file.Path)
 	}
 }

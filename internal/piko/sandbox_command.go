@@ -108,7 +108,7 @@ func newSandboxCmdWithBroker(newBroker func(registrybroker.Policy) sandboxbroker
 			if err != nil {
 				return err
 			}
-			s := config.Load(dir)
+			s := config.Read(ctx, dir).Settings()
 			required := s.SandboxFullRequired(false)
 			if required && !method.Full() {
 				return fmt.Errorf("full sandbox protection is required; %s provides only partial protection", method)

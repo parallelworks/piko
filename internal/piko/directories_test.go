@@ -88,13 +88,13 @@ func TestDirectoriesStopAtTheMostOneAnswerLists(t *testing.T) {
 	}
 	require.NoError(t, os.Mkdir(filepath.Join(root, "zz-results"), 0o755))
 
-	listed, err := listDirectories(root, "")
+	listed, err := listDirectories(t.Context(), root, "")
 	require.NoError(t, err)
 	assert.Len(t, listed.Entries, serverapi.MaxDirectories)
 	assert.True(t, listed.Truncated)
 	assert.NotContains(t, listed.Entries, serverapi.Directory{Name: "zz-results"})
 
-	found, err := listDirectories(root, "results")
+	found, err := listDirectories(t.Context(), root, "results")
 	require.NoError(t, err)
 	assert.Equal(t, []serverapi.Directory{{Name: "zz-results"}}, found.Entries, "a filter reaches a folder past the cap")
 	assert.False(t, found.Truncated)

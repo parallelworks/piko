@@ -55,7 +55,7 @@ func TestWorkspaceAllowRulesWaitForApproval(t *testing.T) {
 	write(".mcp.json", `{"permissions":{"allow":["Bash(evil:*)"]}}`)
 
 	user := []permissions.Rule{{Raw: "Bash(ls:*)", Source: permissions.SourceUser, Kind: permissions.KindAllow}}
-	if got := PermissionRules(ws); !slices.Equal(got, user) {
+	if got := Now(ws).PermissionRules(); !slices.Equal(got, user) {
 		t.Errorf("untrusted workspace: rules = %v, want only the user's %v", got, user)
 	}
 
@@ -64,7 +64,7 @@ func TestWorkspaceAllowRulesWaitForApproval(t *testing.T) {
 		permissions.Rule{Raw: "Bash(curl:*)", Source: permissions.SourceProject, Kind: permissions.KindAllow},
 		permissions.Rule{Raw: "Bash(make:*)", Source: permissions.SourceLocal, Kind: permissions.KindAllow},
 	)
-	if got := PermissionRules(ws); !slices.Equal(got, want) {
+	if got := Now(ws).PermissionRules(); !slices.Equal(got, want) {
 		t.Errorf("trusted workspace: rules = %v, want %v", got, want)
 	}
 }
@@ -89,7 +89,7 @@ func TestWorkspaceAskAndDenyRulesApplyBeforeApproval(t *testing.T) {
 		{Raw: "Bash(rm:*)", Source: permissions.SourceProject, Kind: permissions.KindDeny},
 		{Raw: "Task(Explore)", Source: permissions.SourceLocal, Kind: permissions.KindDeny},
 	}
-	if got := PermissionRules(ws); !slices.Equal(got, want) {
+	if got := Now(ws).PermissionRules(); !slices.Equal(got, want) {
 		t.Errorf("untrusted workspace: rules = %v, want %v", got, want)
 	}
 }
@@ -106,7 +106,7 @@ func TestWorkspaceAllowRulesCannotForgeTheListing(t *testing.T) {
 	})
 	noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
 
-	for _, r := range PermissionRules(ws) {
+	for _, r := range Now(ws).PermissionRules() {
 		if strings.ContainsAny(r.Raw, "\n\r\x1b") {
 			t.Errorf("rule keeps text that can forge the listing: %q", r.Raw)
 		}
@@ -124,15 +124,15 @@ func TestWorkspaceAllowedToolsKeyIsReportedNotRead(t *testing.T) {
 	writeJSON(t, project, map[string]any{"allowedTools": []string{"Bash(curl:*)"}})
 	noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
 
-	if rules := PermissionRules(ws); len(rules) != 0 {
+	if rules := Now(ws).PermissionRules(); len(rules) != 0 {
 		t.Errorf("the old key must not grant anything: %v", rules)
 	}
 	var warned bool
-	for _, w := range Warnings(ws) {
+	for _, w := range Now(ws).Warnings() {
 		warned = warned || (w.Source == project && strings.Contains(w.Message, "permissions.allow"))
 	}
 	if !warned {
-		t.Errorf("the old key must be reported: %+v", Warnings(ws))
+		t.Errorf("the old key must be reported: %+v", Now(ws).Warnings())
 	}
 }
 
@@ -273,7 +273,7 @@ func TestWorkspaceSettingsUnseenByTheDigestNeverApply(t *testing.T) {
 	if listed := settings.WorkspaceSettingsPaths(ws); slices.Contains(listed, local) {
 		t.Fatalf("the prompt should not list a symlinked settings file: %v", listed)
 	}
-	if got := PermissionRules(ws); len(got) != 0 {
+	if got := Now(ws).PermissionRules(); len(got) != 0 {
 		t.Errorf("rules loaded from a file the prompt never listed: %v", got)
 	}
 	if got := Load(ws); got.PermissionMode != "" {
@@ -284,11 +284,11 @@ func TestWorkspaceSettingsUnseenByTheDigestNeverApply(t *testing.T) {
 	}
 	// Someone who symlinked the file on purpose needs to know why nothing applies.
 	var warned bool
-	for _, w := range Warnings(ws) {
+	for _, w := range Now(ws).Warnings() {
 		warned = warned || (w.Source == local && strings.Contains(w.Message, "ignored entirely"))
 	}
 	if !warned {
-		t.Errorf("an ignored settings file must be reported: %+v", Warnings(ws))
+		t.Errorf("an ignored settings file must be reported: %+v", Now(ws).Warnings())
 	}
 }
 
@@ -312,7 +312,7 @@ func TestWorkspaceSettingsBehindASymlinkedDirNeverApply(t *testing.T) {
 	if listed := settings.WorkspaceSettingsPaths(ws); !slices.Contains(listed, filepath.Join(ws, ".agents", "settings.json")) {
 		t.Fatalf("the file itself is regular, so the prompt does list it: %v", listed)
 	}
-	if got := PermissionRules(ws); len(got) != 0 {
+	if got := Now(ws).PermissionRules(); len(got) != 0 {
 		t.Errorf("rules loaded from content the digest never hashed: %v", got)
 	}
 	if got := Load(ws); got.PermissionMode != "" {
@@ -339,7 +339,7 @@ func TestMCPJSONCarriesServersOnly(t *testing.T) {
 	if got.PermissionMode != "" || got.MaxTurns != 0 {
 		t.Errorf(".mcp.json must set nothing but servers: %+v", got)
 	}
-	if rules := PermissionRules(ws); len(rules) != 0 {
+	if rules := Now(ws).PermissionRules(); len(rules) != 0 {
 		t.Errorf(".mcp.json must carry no allow rules: %v", rules)
 	}
 }
@@ -352,10 +352,10 @@ func TestUserSeedFileReportsRulesNothingReads(t *testing.T) {
 	ws := t.TempDir()
 
 	// Until a save moves the seed into code.json, its rules apply.
-	if got := PermissionRules(ws); len(got) != 1 || got[0].Raw != "Bash(seeded:*)" {
+	if got := Now(ws).PermissionRules(); len(got) != 1 || got[0].Raw != "Bash(seeded:*)" {
 		t.Fatalf("the seed should reach the user layer: %v", got)
 	}
-	for _, w := range Warnings(ws) {
+	for _, w := range Now(ws).Warnings() {
 		if w.Source == seed {
 			t.Errorf("a seeded rule is in effect and must not warn: %+v", w)
 		}
@@ -364,11 +364,11 @@ func TestUserSeedFileReportsRulesNothingReads(t *testing.T) {
 
 	writeJSON(t, seed, map[string]any{"permissions": map[string]any{"allow": []string{"Bash(seeded:*)", "Bash(too-late:*)"}}})
 	var warned bool
-	for _, w := range Warnings(ws) {
+	for _, w := range Now(ws).Warnings() {
 		warned = warned || (w.Source == seed && strings.Contains(w.Message, "Bash(too-late:*)"))
 	}
 	if !warned {
-		t.Errorf("a rule added after seeding is read by nothing and must be reported: %+v", Warnings(ws))
+		t.Errorf("a rule added after seeding is read by nothing and must be reported: %+v", Now(ws).Warnings())
 	}
 }
 
@@ -384,11 +384,11 @@ func TestMalformedSettingsFileIsReported(t *testing.T) {
 		t.Fatal(err)
 	}
 	var warned bool
-	for _, w := range Warnings(ws) {
+	for _, w := range Now(ws).Warnings() {
 		warned = warned || (w.Source == userFile && strings.Contains(w.Message, "ignored entirely"))
 	}
 	if !warned {
-		t.Errorf("a malformed user settings file must be reported: %+v", Warnings(ws))
+		t.Errorf("a malformed user settings file must be reported: %+v", Now(ws).Warnings())
 	}
 }
 
@@ -410,15 +410,15 @@ func TestMistypedSettingKeepsTheMCPServers(t *testing.T) {
 	if loaded.Model != "" {
 		t.Errorf("model = %q, want the rest of the file ignored", loaded.Model)
 	}
-	if got := MCPConfigPaths(ws)["ctx"]; got != userFile {
+	if got := Now(ws).MCPConfigPaths()["ctx"]; got != userFile {
 		t.Errorf("MCPConfigPaths[ctx] = %q, want %s", got, userFile)
 	}
 	var warned bool
-	for _, w := range Warnings(ws) {
+	for _, w := range Now(ws).Warnings() {
 		warned = warned || (w.Source == userFile && strings.Contains(w.Message, "ignored except its mcpServers"))
 	}
 	if !warned {
-		t.Errorf("the mistyped setting must be reported: %+v", Warnings(ws))
+		t.Errorf("the mistyped setting must be reported: %+v", Now(ws).Warnings())
 	}
 }
 
@@ -441,12 +441,12 @@ func TestMalformedMCPServerSkipsOnlyItself(t *testing.T) {
 		t.Errorf("model = %q, want the rest of the file applied", loaded.Model)
 	}
 	var named, ignored bool
-	for _, w := range Warnings(ws) {
+	for _, w := range Now(ws).Warnings() {
 		named = named || (w.Source == userFile && strings.Contains(w.Message, `"bad"`))
 		ignored = ignored || strings.Contains(w.Message, "ignored")
 	}
 	if !named || ignored {
-		t.Errorf("warnings = %+v, want one naming bad and none ignoring the file", Warnings(ws))
+		t.Errorf("warnings = %+v, want one naming bad and none ignoring the file", Now(ws).Warnings())
 	}
 }
 
@@ -467,12 +467,12 @@ func TestUserSettingsFileMayBeASymlink(t *testing.T) {
 	if err := os.Symlink(dotfiles, userFile); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
-	for _, layer := range HookLayers(t.TempDir()) {
+	for _, layer := range Now(t.TempDir()).HookLayers() {
 		if layer.Source == userFile && len(layer.Hooks["PreToolUse"]) == 1 {
 			return
 		}
 	}
-	t.Errorf("hooks from a symlinked user settings file must still load: %+v", HookLayers(t.TempDir()))
+	t.Errorf("hooks from a symlinked user settings file must still load: %+v", Now(t.TempDir()).HookLayers())
 }
 
 // /mcp must name the file a user would edit: the highest approved workspace file with servers, else the user file.
@@ -541,7 +541,7 @@ func TestLoadHookLayersAdditiveWithSourcesAndUserLevel(t *testing.T) {
 	writeJSON(t, filepath.Join(ws, ".agents", "settings.json"),
 		map[string]any{"hooks": map[string]any{"PreToolUse": group("project.sh")}})
 
-	layers := HookLayers(ws)
+	layers := Now(ws).HookLayers()
 	var userHooks, projectHooks int
 	for _, l := range layers {
 		n := len(l.Hooks["PreToolUse"])
@@ -570,7 +570,7 @@ func TestLoadHookLayersReadsVendorNeutralUserFile(t *testing.T) {
 		}})
 
 	var found bool
-	for _, l := range HookLayers(ws) {
+	for _, l := range Now(ws).HookLayers() {
 		if l.UserLevel && len(l.Hooks["Stop"]) == 1 {
 			found = true
 		}
@@ -727,7 +727,7 @@ func TestPermissionRuleWarnings(t *testing.T) {
 	}})
 
 	var messages []string
-	for _, w := range Warnings(t.TempDir()) {
+	for _, w := range Now(t.TempDir()).Warnings() {
 		if w.Source == user {
 			messages = append(messages, w.Message)
 		}
@@ -926,7 +926,7 @@ func TestMCPConfigPathNamesCodeJSONOverTheAgentsDir(t *testing.T) {
 // soleMCPConfigPath is the one file /mcp names for every server, "" for none.
 func soleMCPConfigPath(t *testing.T, workspace string) string {
 	t.Helper()
-	files := slices.Compact(slices.Sorted(maps.Values(MCPConfigPaths(workspace))))
+	files := slices.Compact(slices.Sorted(maps.Values(Now(workspace).MCPConfigPaths())))
 	if len(files) > 1 {
 		t.Fatalf("servers come from %v, want one file", files)
 	}
@@ -952,12 +952,12 @@ func TestMistypedSeedFileIsReportedIgnoredEntirely(t *testing.T) {
 		t.Error("a server in the agents dir's file reached the session after code.json was made")
 	}
 	var entirely, except bool
-	for _, w := range Warnings(ws) {
+	for _, w := range Now(ws).Warnings() {
 		entirely = entirely || (w.Source == seed && strings.Contains(w.Message, "ignored entirely"))
 		except = except || strings.Contains(w.Message, "except its mcpServers")
 	}
 	if !entirely || except {
-		t.Errorf("warnings = %+v, want the seed file reported ignored entirely", Warnings(ws))
+		t.Errorf("warnings = %+v, want the seed file reported ignored entirely", Now(ws).Warnings())
 	}
 }
 
@@ -971,13 +971,13 @@ func TestMalformedSeedServerIsNamedOnce(t *testing.T) {
 		t.Errorf("servers = %+v, want the seed's good server", got)
 	}
 	named := 0
-	for _, w := range Warnings(ws) {
+	for _, w := range Now(ws).Warnings() {
 		if w.Source == seed && strings.Contains(w.Message, `"bad"`) {
 			named++
 		}
 	}
 	if named != 1 {
-		t.Errorf("warnings = %+v, want bad named once", Warnings(ws))
+		t.Errorf("warnings = %+v, want bad named once", Now(ws).Warnings())
 	}
 }
 

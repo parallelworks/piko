@@ -69,7 +69,7 @@ func TestEditMadeAfterTheApprovalWasCheckedDoesNotApply(t *testing.T) {
 	require.Len(t, diags, 1)
 	require.Equal(t, "SKILL.md changed after its approval was checked", diags[0].Reason)
 
-	requireNothingUnapproved(t, config.Load(ws), config.PermissionRules(ws))
+	requireNothingUnapproved(t, config.Load(ws), config.Now(ws).PermissionRules())
 	require.Empty(t, config.Now(ws).Files.Definitions().Workspace)
 }
 
@@ -102,23 +102,23 @@ func TestNothingUnapprovedAppliesWhileTheFilesChange(t *testing.T) {
 	}()
 	defer func() { close(stop); <-stopped }()
 	for range 1000 {
-		requireNothingUnapproved(t, config.Load(ws), config.PermissionRules(ws))
+		requireNothingUnapproved(t, config.Load(ws), config.Now(ws).PermissionRules())
 	}
 }
 
 // A file that outgrew what an approval covers doesn't apply, and piko can't tell what it holds, so what it forbade stays forbidden.
 func TestSettingsFileTooLargeToCoverKeepsOnlyWhatItForbade(t *testing.T) {
 	ws, _ := approvedWorkspace(t)
-	require.Len(t, config.PermissionRules(ws), 2)
+	require.Len(t, config.Now(ws).PermissionRules(), 2)
 	path := filepath.Join(ws, ".agents", "settings.json")
 	require.NoError(t, os.Truncate(path, settings.MaxCoveredFileBytes+1))
 	for _, approved := range []bool{false, true} {
 		if approved {
 			require.NoError(t, settings.SaveWorkspaceSettingsTrust(ws, true))
 		}
-		require.Equal(t, []permissions.Rule{{Raw: "ReadFile(secret.txt)", Source: permissions.SourceProject, Kind: permissions.KindDeny}}, config.PermissionRules(ws))
+		require.Equal(t, []permissions.Rule{{Raw: "ReadFile(secret.txt)", Source: permissions.SourceProject, Kind: permissions.KindDeny}}, config.Now(ws).PermissionRules())
 		require.Empty(t, config.Load(ws).PermissionMode)
-		warnings := config.Warnings(ws)
+		warnings := config.Now(ws).Warnings()
 		require.Len(t, warnings, 1)
 		require.Contains(t, warnings[0].String(), "piko goes on with the ask and deny rules it last read from it: "+path+" is larger than")
 	}

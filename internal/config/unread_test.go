@@ -35,15 +35,15 @@ func TestUnreadSettingsKeepTheRulesLastRead(t *testing.T) {
 		writeJSON(t, path, map[string]any{"permissions": map[string]any{"allow": []string{"Bash(" + string(source) + ")"}, "deny": []string{"ReadFile(" + string(source) + ")"}}})
 	}
 	require.NoError(t, settings.SaveWorkspaceSettingsTrust(ws, true))
-	want := PermissionRules(ws)
+	want := Now(ws).PermissionRules()
 	require.Len(t, want, 6)
 	for source, path := range files {
 		t.Run(string(source), func(t *testing.T) {
 			require.NoError(t, os.Chmod(path, 0))
 			t.Cleanup(func() { require.NoError(t, os.Chmod(path, 0o600)) })
-			require.Equal(t, want, PermissionRules(ws))
+			require.Equal(t, want, Now(ws).PermissionRules())
 			var told []string
-			for _, w := range Warnings(ws) {
+			for _, w := range Now(ws).Warnings() {
 				told = append(told, w.String())
 			}
 			all := strings.Join(told, "\n")
@@ -60,9 +60,9 @@ func TestUnreadGitFileIsNamed(t *testing.T) {
 	ws := t.TempDir()
 	path := filepath.Join(ws, ".git")
 	require.NoError(t, os.WriteFile(path, []byte("gitdir: elsewhere\n"), 0o600))
-	require.Empty(t, Warnings(ws))
+	require.Empty(t, Now(ws).Warnings())
 	require.NoError(t, os.Chmod(path, 0))
-	warnings := Warnings(ws)
+	warnings := Now(ws).Warnings()
 	require.Len(t, warnings, 1)
 	require.Contains(t, warnings[0].String(), path)
 }

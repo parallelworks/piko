@@ -188,7 +188,7 @@ func TestClaudeDaemonToolHooksRewriteAndStop(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(filepath.Join(rig.ws, ".agents"), 0700))
 	require.NoError(t, os.WriteFile(filepath.Join(rig.ws, ".agents", "settings.json"), settingsJSON, 0600))
-	require.NoError(t, hooks.SaveTrustedFingerprint(rig.ws, hooks.ProjectFingerprint(config.HookLayers(rig.ws))))
+	require.NoError(t, hooks.SaveTrustedFingerprint(rig.ws, hooks.ProjectFingerprint(config.Now(rig.ws).HookLayers())))
 	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/default", PermissionMode: "accept-edits"}, false, false)
 	require.NoError(t, err)
 	require.Len(t, ls.agent.Hooks().Bindings(), 2)
