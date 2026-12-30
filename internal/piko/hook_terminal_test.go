@@ -1,6 +1,7 @@
 package piko
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"os"
@@ -64,19 +65,29 @@ func TestHooksRunWithTheClientsTerminal(t *testing.T) {
 	}
 	for name, tc := range map[string]struct {
 		open func(*testing.T, *clientTestRig) *ClientRunner
+		fork bool // whether the client then forks its session with a prompt
 		want []string
 	}{
-		"a launch":                    {launch(""), []string{"SessionStart ghostty %3", "UserPromptSubmit ghostty %3"}},
-		"a launch on another machine": {launch("my-cluster"), []string{"SessionStart none none", "UserPromptSubmit none none"}},
-		"a window whose first prompt starts its session": {func(t *testing.T, rig *clientTestRig) *ClientRunner {
+		"a launch":                    {open: launch(""), want: []string{"SessionStart ghostty %3", "UserPromptSubmit ghostty %3"}},
+		"a launch on another machine": {open: launch("my-cluster"), want: []string{"SessionStart none none", "UserPromptSubmit none none"}},
+		"a window whose first prompt starts its session": {open: func(t *testing.T, rig *clientTestRig) *ClientRunner {
 			runner := NewDeferredClientRunner(t.Context(), rig.dial, rig.sdk, serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "o:p/m"}, rig.ws, false)
 			t.Cleanup(runner.Close)
 			return runner
-		}, []string{"SessionStart ghostty %3", "UserPromptSubmit ghostty %3"}},
+		}, want: []string{"SessionStart ghostty %3", "UserPromptSubmit ghostty %3"}},
 		// The client that started the session names no terminal.
-		"a window on an open session": {func(t *testing.T, rig *clientTestRig) *ClientRunner {
+		"a window on an open session": {open: func(t *testing.T, rig *clientTestRig) *ClientRunner {
 			return rig.runner(t, rig.newSession(t))
-		}, []string{"SessionStart none none", "UserPromptSubmit ghostty %3"}},
+		}, want: []string{"SessionStart none none", "UserPromptSubmit ghostty %3"}},
+		"a window that sends a message after another opened the session": {open: func(t *testing.T, rig *clientTestRig) *ClientRunner {
+			id := rig.newSession(t)
+			runner := rig.runner(t, id)
+			setTerminal(t, "iTerm.app", "%1")
+			rig.runner(t, id)
+			return runner
+		}, want: []string{"SessionStart none none", "UserPromptSubmit ghostty %3"}},
+		// The copy's hooks run after those of the session it copies.
+		"a fork with a prompt": {open: launch(""), fork: true, want: []string{"SessionStart ghostty %3", "UserPromptSubmit ghostty %3", "SessionStart ghostty %3", "UserPromptSubmit ghostty %3"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rig := newClientTestRig(t)
@@ -87,6 +98,17 @@ func TestHooksRunWithTheClientsTerminal(t *testing.T) {
 			setTerminal(t, "Apple_Terminal", "%9")
 
 			drainTurn(t, client.RunTurnStreaming(t.Context(), "hello", nil))
+			if tc.fork {
+				fork, err := client.ForkSession("go on", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ls := rig.server.get(fork.Id)
+				if ls == nil {
+					t.Fatalf("the copy isn't open: %s", fork.Output)
+				}
+				awaitTurnsSettled(t, ls)
+			}
 			if got := recorded(); !slices.Equal(got, tc.want) {
 				t.Errorf("the hooks ran with the terminals %q, want %q", got, tc.want)
 			}
@@ -104,8 +126,10 @@ func TestHooksRunWithTheTerminalOfAPromptRun(t *testing.T) {
 	prompt, format, model, workspace := flagPrompt, flagOutputFormat, flagModel, flagWorkspace
 	t.Cleanup(func() { flagPrompt, flagOutputFormat, flagModel, flagWorkspace = prompt, format, model, workspace })
 	flagPrompt, flagOutputFormat, flagWorkspace = "hello", "json", rig.ws
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
 	cmd := &cobra.Command{}
-	cmd.SetContext(t.Context())
+	cmd.SetContext(ctx)
 	var err error
 	captureStdout(t, func() { err = run(cmd, []string{"o:p/m"}) })
 	if err != nil {

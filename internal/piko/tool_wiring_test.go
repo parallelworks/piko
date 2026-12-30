@@ -184,7 +184,7 @@ func TestFileChangedHooksHearOfTheFileToolsChanges(t *testing.T) {
 	}
 }
 
-// A PermissionRequest hook answers for the person, whichever tool asks: a call it denies doesn't run, and the model reads why; one it allows runs unasked; one it leaves open is asked about. What it says, and why another fails, shows in the turn each time.
+// A PermissionRequest hook answers for the person about a command, a file outside the workspace and a tool an ask rule covers: a call it denies doesn't run, and the model reads why; one it allows runs unasked; one it leaves open is asked about. What it says, and why another fails, shows in the turn each time.
 func TestAPermissionRequestHookAnswersForEachTool(t *testing.T) {
 	write := func(path string) string {
 		return sseToolCall("WriteFile", map[string]string{"path": path, "content": "x"})

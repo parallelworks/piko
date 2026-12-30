@@ -704,7 +704,7 @@ func TestHooksPreToolUseAskShowsTheBashCommand(t *testing.T) {
 	}
 }
 
-// A notification hook hears each time piko asks for approval, with the tool and the reason the dialog gives, so it can call back a user who looked away.
+// A notification hook hears when a command, a file outside the workspace, a tool an ask rule covers or entering a worktree needs approval, with the tool and the reason the dialog gives, so it can call back a user who looked away.
 func TestANotificationHookHearsEachRequestForApproval(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("hook e2e tests need bash")
@@ -751,7 +751,7 @@ func TestANotificationHookHearsEachRequestForApproval(t *testing.T) {
 	}
 }
 
-// What a hook says, and why one fails, reaches the user whenever in the session it runs.
+// What a hook says, and why one fails, reaches the user as a session starts, during a turn, and before and after a tool.
 func TestWhatAHookSaysReachesTheUser(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("hook e2e tests need bash")

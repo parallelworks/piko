@@ -273,7 +273,7 @@ func TestServerRenameForkDelete(t *testing.T) {
 	}
 }
 
-// A fork that fails partway leaves nothing in the session list and no files.
+// A fork that fails partway leaves nothing in the session list, no files, and the repository's worktrees and branches as they were.
 func TestAForkThatFailsIsNotListed(t *testing.T) {
 	const id = "20240101-000000-cccd"
 	for name, fail := range map[string]func(t *testing.T, dir string, header *Session){
@@ -305,9 +305,19 @@ func TestAForkThatFailsIsNotListed(t *testing.T) {
 			if err := SaveSession(header); err != nil {
 				t.Fatal(err)
 			}
+			worktrees := func() string {
+				if header.Workspace == "/w" { // no repository
+					return ""
+				}
+				return testhome.Git(t, header.Workspace, "worktree", "list") + "\n" + testhome.Git(t, header.Workspace, "branch")
+			}
+			before := worktrees()
 
 			if status, body := postJSON(t, srv.URL+"/v1/sessions/"+id+"/fork", nil); status < 300 {
 				t.Fatalf("the fork went through: %d %s", status, body)
+			}
+			if after := worktrees(); after != before {
+				t.Errorf("the repository's worktrees and branches after the fork:\n%s\nwant\n%s", after, before)
 			}
 			var listed []string
 			for _, session := range getJSON[[]serverapi.Session](t, srv.URL+"/v1/sessions") {
@@ -3277,9 +3287,13 @@ func TestRemoteShellHookNoticesAreUnnumbered(t *testing.T) {
 			if status, body := postShell(t, srv.URL, ls.agent.sessionId, "echo hi", true); status != http.StatusForbidden {
 				t.Fatalf("remote command a hook denies: %d %s, want 403", status, body)
 			}
+			limit := time.After(10 * time.Second)
 			for want := []string{"heads up", "policy server unreachable"}; len(want) > 0; {
 				select {
-				case ev := <-events:
+				case ev, open := <-events:
+					if !open {
+						t.Fatalf("the feed closed before the hook's notice %q", want[0])
+					}
 					if !strings.Contains(ev.Content, want[0]) {
 						continue
 					}
@@ -3287,7 +3301,7 @@ func TestRemoteShellHookNoticesAreUnnumbered(t *testing.T) {
 						t.Fatalf("hook notice = %+v, want an unnumbered warning", ev)
 					}
 					want = want[1:]
-				case <-time.After(5 * time.Second):
+				case <-limit:
 					t.Fatalf("the hook's notice %q never reached the watcher", want[0])
 				}
 			}
