@@ -2,10 +2,6 @@ package antigravity
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
-	"io"
-	"log/slog"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -29,41 +25,28 @@ func (c stoppedAtCheck) Err() error {
 // A turn stopped before its prompt is sent has its first cancel go out beside the prompt, where it can reach agy ahead of the turn and stop nothing.
 func TestCancelReachesATurnTheFirstOneMissed(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		fromPiko, toAgy := io.Pipe()
-		fromAgy, toPiko := io.Pipe()
-		p := &Process{client: newClient(), stdin: &input{WriteCloser: toAgy, broken: make(chan struct{})}, exited: make(chan struct{}), turns: map[string]*turn{}}
-		p.conn = acp.NewClientSideConnection(p.client, p.stdin, fromAgy)
-		p.conn.SetLogger(slog.New(slog.DiscardHandler))
-		t.Cleanup(func() {
-			close(p.exited)
-			_ = fromPiko.Close()
-			_ = toPiko.Close()
-		})
-		type request struct {
-			ID     json.RawMessage
-			Method string
-		}
-		requests := json.NewDecoder(fromPiko)
-		read := func() (r request) {
-			require.NoError(t, requests.Decode(&r), "piko shut agy down")
-			return r
-		}
-
+		p := playAgy(t)
 		ctx, stop := context.WithCancel(t.Context())
 		start, done := time.Now(), make(chan error, 1)
 		go func() {
 			_, err := p.Prompt(stoppedAtCheck{ctx, stop}, "s", []acp.ContentBlock{acp.TextBlock("go")}, func(acp.SessionUpdate) {})
 			done <- err
 		}()
+		read := func() (r agyRequest) {
+			select {
+			case r = <-p.asked:
+			case err := <-done:
+				t.Fatalf("piko gave up on the turn: %v", err)
+			}
+			return r
+		}
 		prompt, missed := read(), read()
 		if prompt.Method != acp.AgentMethodSessionPrompt {
 			prompt, missed = missed, prompt
 		}
 		require.Equal(t, []string{acp.AgentMethodSessionPrompt, acp.AgentMethodSessionCancel}, []string{prompt.Method, missed.Method})
-		require.Equal(t, acp.AgentMethodSessionCancel, read().Method, "piko gave up on the turn")
-		_, err := fmt.Fprintf(toPiko, `{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"cancelled"}}`+"\n", prompt.ID)
-		require.NoError(t, err)
-		synctest.Wait()
+		require.Equal(t, acp.AgentMethodSessionCancel, read().Method)
+		p.write(agyAnswer(prompt.ID, acp.StopReasonCancelled))
 		select {
 		case err := <-done:
 			require.ErrorIs(t, err, context.Canceled)
