@@ -175,8 +175,8 @@ func TestReadApprovalCancellationWakesWaiters(t *testing.T) {
 	for range 2 {
 		select {
 		case got := <-results:
-			// The prompting read is declined; a waiter may instead see the cancellation itself.
-			if _, ok := errors.AsType[*approval.Rejection](got.err); !ok && !strings.Contains(got.text, "interrupted") {
+			// The prompting read is declined; a waiter reports that its turn ended, which the registry words.
+			if _, ok := errors.AsType[*approval.Rejection](got.err); !ok && !errors.Is(got.err, errTurnEnded) {
 				t.Fatalf("cancelled read result = %q, %v", got.text, got.err)
 			}
 		case <-time.After(time.Second):
