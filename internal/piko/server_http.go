@@ -2136,6 +2136,10 @@ func (s *appServer) serve(ctx context.Context) error {
 		}
 		if ln, err = listenDaemonSocket(ctx, socketPath); err != nil {
 			unlock()
+			// Stopped before it has its socket, a daemon has nothing to tear down.
+			if errors.Is(err, context.Canceled) {
+				return nil
+			}
 			return err
 		}
 		unlocks = append(unlocks, unlock)
@@ -2301,11 +2305,12 @@ func listenOwnerOnly(ctx context.Context, path string) (net.Listener, error) {
 }
 
 // removeStaleSocket unlinks a leftover socket only when nothing answers on it,
-// so a live daemon is never stomped, including one speaking a protocol version
+// so a live daemon isn't stomped, including one speaking a protocol version
 // this build does not but which still owns the store. A check that can't tell,
 // as when ctx is done, leaves the file. macOS refuses a dial to a live daemon's
 // full backlog as it does one to a dead daemon's socket, so there only the
-// socket lock tells them apart.
+// socket lock tells them apart. It doesn't for a daemon that was handed the
+// socket and still waits for the lock, which relisten can meet.
 func removeStaleSocket(ctx context.Context, path string) error {
 	if _, err := os.Stat(path); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -2319,6 +2324,10 @@ func removeStaleSocket(ctx context.Context, path string) error {
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return fmt.Errorf("check socket %s: %w", path, ctxErr)
+	}
+	// Holding the lock is no proof that this one is dead, as above.
+	if errors.Is(err, fs.ErrPermission) {
+		return fmt.Errorf("check socket %s: %w; stop the daemon that made it, such as one started with sudo, then delete the file if it is still there", path, err)
 	}
 	if !daemonGone(err) {
 		return fmt.Errorf("check socket %s: %w", path, err)

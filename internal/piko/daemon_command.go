@@ -653,6 +653,9 @@ func daemonFullyStopped(ctx context.Context) bool {
 	return true
 }
 
+// wsaEMFILE is how Windows reports EMFILE for a socket.
+const wsaEMFILE = syscall.Errno(10024)
+
 // daemonUnreachable distinguishes "nothing is listening" from a daemon that
 // answered with a problem or a local misconfiguration.
 func daemonUnreachable(err error) bool {
@@ -666,7 +669,7 @@ func daemonUnreachable(err error) bool {
 		return false
 	}
 	// A process out of file descriptors can't find out whether one is there.
-	if errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.ENFILE) {
+	if errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.ENFILE) || errors.Is(err, wsaEMFILE) {
 		return false
 	}
 	// A socket this user may not open is not an absent daemon; reporting it as

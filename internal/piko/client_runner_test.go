@@ -1108,6 +1108,8 @@ func TestDaemonGoneOnlyForAConnectThatFoundNoDaemon(t *testing.T) {
 		{"no socket", &url.Error{Op: "Post", URL: "http://daemon/v1/sessions/x/messages", Err: noDaemonSocket}, true},
 		{"refused", &net.OpError{Op: "dial", Net: "unix", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}, true},
 		{"no file descriptor left", &net.OpError{Op: "dial", Net: "unix", Err: os.NewSyscallError("socket", syscall.EMFILE)}, false},
+		{"none left on the computer", &net.OpError{Op: "dial", Net: "unix", Err: os.NewSyscallError("socket", syscall.ENFILE)}, false},
+		{"none left on Windows", &net.OpError{Op: "dial", Net: "unix", Err: os.NewSyscallError("socket", syscall.Errno(10024))}, false},
 		{"reset mid-request", &net.OpError{Op: "read", Net: "unix", Err: os.NewSyscallError("read", syscall.ECONNRESET)}, false},
 		{"answered", &daemonAPIError{Status: http.StatusNotFound}, false},
 		{"none", nil, false},

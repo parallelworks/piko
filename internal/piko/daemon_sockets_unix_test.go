@@ -4,6 +4,7 @@ package piko
 
 import (
 	"context"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -215,6 +216,16 @@ func TestStoppingDaemonLeavesALiveDaemonsSocket(t *testing.T) {
 	}
 }
 
+// leaveDeadSocket leaves the file of a daemon that was killed at socket.
+func leaveDeadSocket(t *testing.T, socket string) {
+	t.Helper()
+	require.NoError(t, appdirs.EnsureParent(socket))
+	dead, err := listenOwnerOnly(t.Context(), socket)
+	require.NoError(t, err)
+	unlinkOnClose([]net.Listener{dead}, false)
+	require.NoError(t, dead.Close())
+}
+
 // A daemon that is stopping leaves the socket of a successor that died, and the
 // next daemon removes it.
 func TestDeadSuccessorsSocketIsLeftToTheNextDaemon(t *testing.T) {
@@ -223,11 +234,7 @@ func TestDeadSuccessorsSocketIsLeftToTheNextDaemon(t *testing.T) {
 	if err != nil {
 		t.Skipf("socket path unusable in this environment: %v", err)
 	}
-	require.NoError(t, appdirs.EnsureParent(socket))
-	dead, err := listenOwnerOnly(t.Context(), socket)
-	require.NoError(t, err)
-	unlinkOnClose([]net.Listener{dead}, false)
-	require.NoError(t, dead.Close())
+	leaveDeadSocket(t, socket)
 
 	done, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -240,4 +247,67 @@ func TestDeadSuccessorsSocketIsLeftToTheNextDaemon(t *testing.T) {
 	t.Cleanup(unlock)
 	t.Cleanup(func() { _ = next.Close() })
 	require.True(t, socketAccepting(t.Context(), socket))
+}
+
+// A daemon stopped before it has its socket ends without an error, also when a
+// dead daemon's file is in the way.
+func TestDaemonStoppedAsItStartsEndsWithoutAnError(t *testing.T) {
+	setTestHome(t)
+	setShortStateDir(t)
+	socket, err := DaemonSocketPath()
+	if err != nil {
+		t.Skipf("socket path unusable in this environment: %v", err)
+	}
+	leaveDeadSocket(t, socket)
+	done, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	require.NoError(t, newAppServer(t.Context(), parallelworks.NewClient("http://localhost:0"), "test").serve(done))
+	require.FileExists(t, socket)
+	locked, err := appdirs.ProbeFileLock(socket)
+	require.NoError(t, err)
+	require.False(t, locked, "the lock is still held")
+}
+
+// The socket of another user's daemon can't be dialed, and the lock doesn't show
+// that it is alive: a daemon that was handed the socket serves it before it has the lock.
+func TestSocketThisUserMayNotOpenStays(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root may open every socket")
+	}
+	for name, take := range map[string]func(socket string) error{
+		"starting": func(socket string) error {
+			ln, unlock, err := claimDaemonSocket(t.Context(), socket)
+			if err == nil {
+				_ = ln.Close()
+				unlock()
+			}
+			return err
+		},
+		"taking its socket back": func(socket string) error {
+			main := &mainListener{socket: socket, serve: func(dl *daemonListener) { _ = dl.Close() }}
+			return main.relisten(t.Context())
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setShortStateDir(t)
+			socket, err := DaemonSocketPath()
+			if err != nil {
+				t.Skipf("socket path unusable in this environment: %v", err)
+			}
+			require.NoError(t, appdirs.EnsureParent(socket))
+			live, err := listenOwnerOnly(t.Context(), socket)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = live.Close() })
+			require.NoError(t, os.Chmod(socket, 0))
+
+			err = take(socket)
+
+			require.NoError(t, os.Chmod(socket, 0o600), "the live daemon's socket is gone")
+			require.True(t, socketAccepting(t.Context(), socket))
+			require.ErrorIs(t, err, fs.ErrPermission)
+			require.ErrorContains(t, err, "check socket "+socket)
+			require.ErrorContains(t, err, "stop the daemon that made it, such as one started with sudo, then delete the file if it is still there")
+		})
+	}
 }
