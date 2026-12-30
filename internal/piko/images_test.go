@@ -121,6 +121,25 @@ func TestExecuteToolPreservesImageContent(t *testing.T) {
 	require.Equal(t, "image/png", result.Images[0].Mime)
 }
 
+// A tool's image is fitted to the model's size limit, and one over the 25 MiB limit is named in the text instead of being decoded.
+func TestToolImagesAreFittedOrLeftOut(t *testing.T) {
+	result, err := executeTool(t.Context(), imageResultTool{data: encodedPNG(t, modelimage.MaxDim+100, 20)}, nil)
+	require.NoError(t, err)
+	require.Equal(t, "image output", result.Text)
+	require.Len(t, result.Images, 1)
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(result.Images[0].Data))
+	require.NoError(t, err)
+	require.Equal(t, modelimage.MaxDim, cfg.Width)
+
+	// The decoders skip what follows a picture, so this one could still be read.
+	huge := make([]byte, modelimage.MaxReadBytes+1)
+	copy(huge, encodedPNG(t, 20, 20))
+	result, err = executeTool(t.Context(), imageResultTool{data: huge}, nil)
+	require.NoError(t, err)
+	require.Equal(t, "image output\nTool image exceeds the 25MiB image limit.", result.Text)
+	require.Empty(t, result.Images)
+}
+
 func TestImageEventCountsTowardReplayBudget(t *testing.T) {
 	require.Equal(t, 1024+len("image/png"), eventPayloadBytes(serverapi.StreamEvent{Images: []serverapi.ImageContent{{Mime: "image/png", Data: make([]byte, 1024)}}}))
 }
