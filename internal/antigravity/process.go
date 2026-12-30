@@ -308,13 +308,14 @@ func (p *Process) Prompt(ctx context.Context, id string, prompt []acp.ContentBlo
 		case <-callCtx.Done():
 		}
 	})
-	defer stopping()
 	p.mu.Lock()
 	p.turns[id] = t
 	p.send(id, t, prompt)
 	p.mu.Unlock()
 	defer p.endTurn(id, t)
 	resp, err := p.await(id, t)
+	// Before the check for a stop below: a cancel that starts after it can reach agy during the conversation's next turn.
+	stopping()
 	failed := t.replies.end()
 	// agy answers a cancelled turn with a cancelled stop and no error, which is still the turn ctx ended.
 	if ctx.Err() != nil {
