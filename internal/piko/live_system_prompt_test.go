@@ -136,3 +136,30 @@ func TestTheSystemPromptCanChangeAsTheMessagesAreReplaced(t *testing.T) {
 	a.rebuildSystemPrompt(t.Context())
 	<-replaced
 }
+
+// With -race, this fails when /clear reads the system prompt it keeps from messages a new one is written to.
+func TestTheSystemPromptCanChangeAsTheSessionIsCleared(t *testing.T) {
+	a := newPlanningAgent(t, func(string) {})
+	// Set on the engine, so /clear itself doesn't rebuild the prompt.
+	a.engine.SetMode(permissions.ModeAcceptEdits)
+	// Holds /clear up once it has read the prompt.
+	a.usage.mu.Lock()
+	clearing, cleared, rebuilt := make(chan struct{}), make(chan error, 1), make(chan struct{})
+	go func() {
+		_, err := clearConversation(t.Context(), a, NewSessionId(), func() error {
+			close(clearing)
+			return nil
+		})
+		cleared <- err
+	}()
+	<-clearing
+	go func() {
+		defer close(rebuilt)
+		a.rebuildSystemPrompt(t.Context())
+	}()
+	testwait.For(t, "the system prompt to change", func() bool { return !toldToPlan(a) })
+	a.usage.mu.Unlock()
+	require.NoError(t, <-cleared)
+	<-rebuilt
+	require.False(t, toldToPlan(a), "the model is still told to plan")
+}
