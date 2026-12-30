@@ -3266,6 +3266,7 @@ type toolCallOutcome struct {
 	hookNotices     []string
 	warnings        []string
 	stopsTurn       bool
+	notRun          bool
 }
 
 // executeToolCall runs one tool call and normalizes its outcome, mirroring the
@@ -3291,6 +3292,7 @@ func (a *Agent) executeToolCall(ctx context.Context, tc parallelworks.ToolCall) 
 		hookNotices:     toolResult.HookNotices,
 		warnings:        toolResult.warnings,
 		stopsTurn:       toolResult.stopsTurn,
+		notRun:          toolResult.notRun,
 	}
 }
 

@@ -47,6 +47,8 @@ type ToolResult struct {
 	skillActivation *skilldef.Activation
 	// stopsTurn marks a rejection with nothing to go on, which stops the turn at this call.
 	stopsTurn bool
+	// notRun marks a call whose turn ended before its tool began.
+	notRun bool
 	// pullRequests are the URLs successful `gh pr create`, `glab mr create` or pushes that create a merge request printed, read before hooks and the size cap change Text.
 	pullRequests []string
 }
@@ -459,6 +461,10 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 		}
 		preContext = out.AdditionalContext
 		preNotices = append(preNotices, hooks.Notices(out)...)
+		// A hook the turn's end cut off allowed nothing, whatever the others said.
+		if ctx.Err() != nil {
+			return attachNotices(notRun(ctx, name)), nil
+		}
 		if out.Permission == hooks.PermissionDeny || out.Block || !out.Continue {
 			reason := hooks.Reason(out, "blocked")
 			r.hooks.DispatchAsync(hooks.PermissionDenied, hooks.PermissionDeniedInput(name, useID, args, reason, "hook"))
@@ -525,6 +531,9 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 			}
 		} else {
 			preNotices = append(preNotices, notices...)
+			if ctx.Err() != nil {
+				return attachNotices(notRun(ctx, name)), nil
+			}
 			if r.confirm == nil {
 				if d.AskRule {
 					return attachNotices(TextResult(fmt.Sprintf("Error: %s requires confirmation but cannot prompt in this mode — %s.", name, d.Reason))), nil
@@ -537,6 +546,10 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 				return attachNotices(r.rejected(ctx, name, useID, approvalArgs, rej)), nil
 			}
 		}
+	}
+	// The turn can end during a prompt or a review too, and many tools never look: they write a file or schedule a task, or start work that outlives the turn.
+	if ctx.Err() != nil {
+		return attachNotices(notRun(ctx, name)), nil
 	}
 	callCtx, done, asked := movableCall(ctx, r.movesToBackground(t))
 	if asked {
@@ -559,6 +572,9 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 	}
 	if errors.Is(execErr, errNotRun) {
 		return attachNotices(TextResult(notRunNote)), nil
+	}
+	if errors.Is(execErr, errTurnEnded) {
+		return attachNotices(notRun(ctx, name)), nil
 	}
 	if rej, ok := errors.AsType[*approval.Rejection](execErr); ok {
 		if rej.Review != nil {
@@ -703,6 +719,20 @@ func toolErrorText(ctx context.Context, name string, err error) string {
 		return serverapi.UserInterruptedTool(name)
 	}
 	return fmt.Sprintf("Error executing %s: %s", name, err.Error())
+}
+
+// errTurnEnded is a call's own report that its turn ended while it was still being approved.
+var errTurnEnded = errors.New("not run: the turn ended first")
+
+// notRun is the result of a call whose turn ended before its tool began. It is an error, so that no window shows a write as made.
+func notRun(ctx context.Context, name string) ToolResult {
+	text := serverapi.UserInterruptedToolBeforeRun(name)
+	if reason, ok := turnstop.Because(ctx); ok {
+		text = turnstop.Interrupted(reason) + " " + name + " did not run."
+	} else if !turnstop.Stopped(ctx) {
+		text = name + " did not run: the turn ran out of time."
+	}
+	return ToolResult{Text: text, IsError: true, notRun: true}
 }
 
 // confirmPreview is what a call's confirmation prompt shows: the tool's own

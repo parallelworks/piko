@@ -1274,8 +1274,9 @@ const InterruptedMarker = "[Request interrupted by the user.]"
 const ReportScanHeaderPrefix = "[pw code: subagent report matched"
 
 const (
-	userInterruptedTool    = "The user interrupted "
-	userInterruptedToolEnd = " before it finished."
+	userInterruptedTool          = "The user interrupted "
+	userInterruptedToolEnd       = " before it finished."
+	userInterruptedToolBeforeRun = " before it ran."
 	// Older sessions recorded this for a call the stop cut off before it ran.
 	legacyUserInterruptedTool = "Tool execution was interrupted by the user."
 )
@@ -1285,9 +1286,15 @@ func UserInterruptedTool(name string) string {
 	return userInterruptedTool + name + userInterruptedToolEnd
 }
 
-// IsUserInterruptedTool reports whether result is UserInterruptedTool's, or older sessions' wording for it.
+// UserInterruptedToolBeforeRun is the result of a call the user stopped as its hooks or its approval ran, so its tool never began.
+func UserInterruptedToolBeforeRun(name string) string {
+	return userInterruptedTool + name + userInterruptedToolBeforeRun
+}
+
+// IsUserInterruptedTool reports whether result is UserInterruptedTool's, UserInterruptedToolBeforeRun's, or older sessions' wording for them.
 func IsUserInterruptedTool(result string) bool {
-	return result == legacyUserInterruptedTool || strings.HasPrefix(result, userInterruptedTool) && strings.HasSuffix(result, userInterruptedToolEnd)
+	return result == legacyUserInterruptedTool || strings.HasPrefix(result, userInterruptedTool) &&
+		(strings.HasSuffix(result, userInterruptedToolEnd) || strings.HasSuffix(result, userInterruptedToolBeforeRun))
 }
 
 // ExitCodePrefix opens the line Bash ends a command's result with when it did not exit 0.

@@ -1,0 +1,423 @@
+package piko
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/parallelworks/piko/internal/approval"
+	"github.com/parallelworks/piko/internal/config"
+	"github.com/parallelworks/piko/internal/fakeagy"
+	"github.com/parallelworks/piko/internal/hooks"
+	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/testwait"
+	"github.com/parallelworks/piko/internal/turnstop"
+	"github.com/parallelworks/piko/serverapi"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
+)
+
+// heldHook is a command hook that says it started and then runs until something cuts it off or it is let go.
+type heldHook struct{ started, letGo string }
+
+func newHeldHook(t *testing.T) heldHook {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("hook tests need a shell")
+	}
+	dir := t.TempDir()
+	return heldHook{started: filepath.Join(dir, "started"), letGo: filepath.Join(dir, "go")}
+}
+
+func (h heldHook) command() string {
+	return fmt.Sprintf("touch %q; while [ ! -e %q ]; do sleep 0.01; done", h.started, h.letGo)
+}
+
+func (h heldHook) awaitStart(t *testing.T) {
+	t.Helper()
+	testwait.Within(t, 20*time.Second, "the hook to start", func() bool { return exists(h.started) })
+}
+
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+// trustProjectHooks gives workspace project hooks, each event's a command.
+func trustProjectHooks(t *testing.T, workspace string, commands map[string]string) {
+	t.Helper()
+	events := map[string][]json.RawMessage{}
+	for event, command := range commands {
+		events[event] = []json.RawMessage{commandHook(t, command)}
+	}
+	data, err := json.Marshal(map[string]any{"hooks": events})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(workspace, ".agents"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, ".agents", "settings.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := hooks.SaveTrustedFingerprint(workspace, hooks.ProjectFingerprint(config.HookLayers(workspace))); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// effect is a call that leaves something behind, and how to tell whether it did.
+type effect struct {
+	tool, args string
+	done       func() bool
+}
+
+// subagentStarted reports whether a started a background subagent: one still to run counts as pending, and one that reported stays live.
+func subagentStarted(a *Agent) bool {
+	return a.pendingBackgroundAgents() > 0 || len(a.liveSubagents()) > 0
+}
+
+// lastingEffects are calls whose tools change something without looking at a stop, or outlive the turn that makes them.
+func lastingEffects(t *testing.T, ls *liveSession, workspace string) []effect {
+	t.Helper()
+	write := func(name, content string) string {
+		path := filepath.Join(workspace, name)
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	holds := func(path, text string) func() bool {
+		return func() bool {
+			data, _ := os.ReadFile(path)
+			return strings.Contains(string(data), text)
+		}
+	}
+	made := func(name string) func() bool {
+		return func() bool { return exists(filepath.Join(workspace, name)) }
+	}
+	edited := write("edited.txt", "before\n")
+	_, notebook := writeTestNotebook(t)
+	mcp := make(chan struct{}, 1)
+	registry := ls.agent.currentTools()
+	registry.AddTools([]ToolImpl{&NotebookEditTool{workspace: workspace, access: registry.access, pairing: notebook}, stubTool{name: "mcp__db__migrate", run: func(context.Context) (string, error) {
+		mcp <- struct{}{}
+		return "migrated", nil
+	}}})
+	return []effect{
+		{"WriteFile", `{"path":"written.txt","content":"x"}`, made("written.txt")},
+		{"EditFile", `{"path":"edited.txt","old_string":"before","new_string":"after"}`, holds(edited, "after")},
+		{"NotebookEdit", `{"cell_id":"load","new_source":"after"}`, holds(notebook.Path, "after")},
+		{"Bash", `{"command":"touch ran.txt"}`, made("ran.txt")},
+		{"Bash", `{"command":"touch background.txt","run_in_background":true}`, made("background.txt")},
+		{"Monitor", `{"command":"touch monitored.txt","description":"watch"}`, made("monitored.txt")},
+		{"Task", `{"description":"look","prompt":"look around the workspace"}`, func() bool { return subagentStarted(ls.agent) }},
+		{"CronCreate", `{"cron":"0 0 1 1 *","prompt":"later","recurring":false}`, func() bool { crons, _ := ls.schedules.list(); return len(crons) > 0 }},
+		{"mcp__db__migrate", `{}`, func() bool {
+			select {
+			case <-mcp:
+				return true
+			default:
+				return false
+			}
+		}},
+	}
+}
+
+// A hook the end of the turn cuts off has allowed nothing, so its call doesn't run, whichever tool it is for and whatever ended the turn.
+func TestACallWhoseTurnEndsDuringItsHookDoesNotRun(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cause error
+		want  func(tool string) string
+	}{
+		"not ended":                   {},
+		"the user's stop":             {context.Canceled, func(tool string) string { return "The user interrupted " + tool + " before it ran." }},
+		"a call alongside stopped it": {turnstop.ErrCallWithdrawn, func(tool string) string { return "The user interrupted " + tool + " before it ran." }},
+		"the daemon's stop": {errDaemonStopped, func(tool string) string {
+			return turnstop.Interrupted(string(errDaemonStopped)) + " " + tool + " did not run."
+		}},
+		"a subagent that ran out of time": {context.DeadlineExceeded, func(tool string) string { return tool + " did not run: the turn ran out of time." }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hook := newHeldHook(t)
+			rig := newClientTestRig(t)
+			after := filepath.Join(t.TempDir(), "after")
+			trustProjectHooks(t, rig.ws, map[string]string{
+				"PreToolUse":         hook.command(),
+				"PostToolUse":        "echo ran >> '" + after + "'",
+				"PostToolUseFailure": "echo failed >> '" + after + "'",
+			})
+			ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "o:p/m", PermissionMode: "bypass-permissions"}, false, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			skipModelMetadata(ls.agent)
+
+			for _, call := range lastingEffects(t, ls, rig.ws) {
+				ctx, end := context.WithCancelCause(t.Context())
+				got := make(chan ToolResult, 1)
+				go func() {
+					result, _ := ls.agent.currentTools().Execute(ctx, parallelworks.ToolCall{ID: new("call"), Function: parallelworks.FunctionCall{Name: call.tool, Arguments: call.args}})
+					got <- result
+				}()
+				hook.awaitStart(t)
+				if tc.cause != nil {
+					end(tc.cause)
+				} else if err := os.WriteFile(hook.letGo, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				result := <-got
+				if tc.cause == nil {
+					testwait.Within(t, 20*time.Second, call.tool+" "+call.args+" to do its work, or this test proves nothing: "+result.Text, call.done)
+				} else {
+					if call.done() {
+						t.Errorf("%s %s ran after the turn ended", call.tool, call.args)
+					}
+					if want := tc.want(call.tool); result.Text != want || !result.IsError {
+						t.Errorf("%s's result = %q (error %v), want the error %q", call.tool, result.Text, result.IsError, want)
+					}
+					if !strings.Contains(strings.Join(result.HookNotices, "\n"), "canceled") {
+						t.Errorf("%s's notices = %q, want the hook that was cut off", call.tool, result.HookNotices)
+					}
+				}
+				end(nil)
+				_ = os.Remove(hook.started)
+				_ = os.Remove(hook.letGo)
+			}
+			ls.agent.Hooks().Shutdown(20 * time.Second)
+			if ran := exists(after); ran != (tc.cause == nil) {
+				data, _ := os.ReadFile(after)
+				t.Errorf("the hooks for a call that ran heard %q", data)
+			}
+		})
+	}
+}
+
+// Each kind of session hands its calls over in its own way, and a turn stopped during a call's hook leaves its file alone in all of them.
+func TestAStopDuringAWritesHookLeavesTheFileInEverySession(t *testing.T) {
+	const write = `{"path":"written.txt","content":"x"}`
+	backends := map[string]struct {
+		model string
+		rig   func(t *testing.T) *clientTestRig
+	}{
+		"platform": {"o:p/m", func(t *testing.T) *clientTestRig {
+			var once sync.Once
+			srv := httptest.NewServer(sseHandler(func(body string) (int, string) {
+				reply := sseText("answer")
+				if strings.Contains(body, `"WriteFile"`) {
+					once.Do(func() {
+						reply = `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"WriteFile","arguments":` + mustQuote(write) + `}}]}}]}` + "\n\ndata: [DONE]\n\n"
+					})
+				}
+				return http.StatusOK, reply
+			}))
+			t.Cleanup(srv.Close)
+			return newClientTestRigWithModel(t, srv.URL)
+		}},
+		"Claude Code": {"claude-code/default", func(t *testing.T) *clientTestRig {
+			rig := newClientTestRig(t)
+			installClaudeTestBinary(t)
+			t.Setenv("PW_CLAUDE_SHARED_CALLS", `[{"name":"WriteFile","input":`+write+`}]`)
+			return rig
+		}},
+		"Antigravity": {antigravityTestModel, func(t *testing.T) *clientTestRig {
+			installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "write the file", Steps: []fakeagy.Step{{Call: "WriteFile", Args: json.RawMessage(write)}, {Say: "written"}}}}})
+			return newClientTestRig(t)
+		}},
+	}
+	stops := map[string]struct {
+		stop   func(t *testing.T, rig *clientTestRig, ls *liveSession)
+		result string
+		marker string
+	}{
+		"the user": {
+			stop:   func(_ *testing.T, _ *clientTestRig, ls *liveSession) { ls.interruptTurn("", false) },
+			result: "The user interrupted WriteFile before it ran.", marker: serverapi.InterruptedMarker,
+		},
+		"/clear": {
+			stop: func(t *testing.T, _ *clientTestRig, ls *liveSession) {
+				ls.stopWork()
+				if _, _, err := ls.clear(t.Context(), "", nil); err != nil {
+					t.Fatal(err)
+				}
+			},
+			result: "The user interrupted WriteFile before it ran.", marker: serverapi.InterruptedMarker,
+		},
+		"the daemon": {
+			stop:   func(_ *testing.T, rig *clientTestRig, _ *liveSession) { rig.server.shutdownAll(reasonOther) },
+			result: turnstop.Interrupted(string(errDaemonStopped)) + " WriteFile did not run.", marker: reasonMarker(string(errDaemonStopped)),
+		},
+	}
+	for backend, b := range backends {
+		for by, s := range stops {
+			t.Run(backend+", stopped by "+by, func(t *testing.T) {
+				hook := newHeldHook(t)
+				rig := b.rig(t)
+				workspace, err := resolveWorkspace(rig.ws)
+				if err != nil {
+					t.Fatal(err)
+				}
+				trustProjectHooks(t, workspace, map[string]string{"PreToolUse": hook.command()})
+				ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: workspace, Model: b.model, PermissionMode: "accept-edits"}, false, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				skipModelMetadata(ls.agent)
+				id := ls.id
+				if _, err := ls.submit(turnPrompt{text: "write the file", turnId: newTurnId()}); err != nil {
+					t.Fatal(err)
+				}
+				hook.awaitStart(t)
+				s.stop(t, rig, ls)
+				awaitTurnsSettled(t, ls)
+
+				if exists(filepath.Join(workspace, "written.txt")) {
+					t.Error("the file was written after the turn was stopped")
+				}
+				lines := sessionLines(t, id)
+				if want := []string{"tool: " + s.result, "assistant: " + s.marker}; len(lines) < 2 || !slices.Equal(lines[len(lines)-2:], want) {
+					t.Errorf("the conversation ends %q, want %q", lines, want)
+				}
+				if !feedSaid(ls, "notice", "hook canceled") {
+					t.Errorf("no notice of the hook that was cut off in %+v", feedEvents(ls, "notice"))
+				}
+			})
+		}
+	}
+}
+
+func mustQuote(s string) string {
+	data, _ := json.Marshal(s)
+	return string(data)
+}
+
+// A turn can end after the call's hooks, as somebody is asked about it: a yes that comes with the stop runs nothing, whether the registry asks or the tool itself.
+func TestACallApprovedAsItsTurnEndsDoesNotRun(t *testing.T) {
+	outside := t.TempDir()
+	for name, tc := range map[string]struct{ tool, args, effect string }{
+		"the registry asks": {"mcp__db__migrate", `{}`, filepath.Join(outside, "migrated.txt")},
+		"the tool asks":     {"WriteFile", fmt.Sprintf(`{"path":%q,"content":"x"}`, filepath.Join(outside, "written.txt")), filepath.Join(outside, "written.txt")},
+	} {
+		for _, stopped := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, stopped %v", name, stopped), func(t *testing.T) {
+				setTestHome(t)
+				_ = os.Remove(tc.effect)
+				ctx, stop := context.WithCancel(t.Context())
+				defer stop()
+				registry := NewToolRegistry(ToolRegistryConfig{
+					Workspace: t.TempDir(),
+					Engine:    permissions.NewEngine(permissions.ModeAcceptEdits, nil),
+					ConfirmDangerous: func(context.Context, string, string, string) approval.Answer {
+						if stopped {
+							stop()
+						}
+						return approval.Answer{Allowed: true}
+					},
+					ExtraTools: []ToolImpl{stubTool{name: "mcp__db__migrate", run: func(context.Context) (string, error) {
+						return "migrated", os.WriteFile(tc.effect, nil, 0o600)
+					}}},
+				})
+				result, err := registry.Execute(ctx, parallelworks.ToolCall{ID: new("call"), Function: parallelworks.FunctionCall{Name: tc.tool, Arguments: tc.args}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if ran := exists(tc.effect); ran == stopped {
+					t.Errorf("ran %v with the result %q", ran, result.Text)
+				}
+				if want := serverapi.UserInterruptedToolBeforeRun(tc.tool); stopped && result.Text != want {
+					t.Errorf("result = %q, want %q", result.Text, want)
+				}
+			})
+		}
+	}
+}
+
+// Of two hooks, one's answer doesn't settle a call the other was still judging as the turn ended. Nobody is asked, and no hook hears that somebody was, or declined.
+func TestAnAnswerDoesNotStandInForAHookCutOff(t *testing.T) {
+	const (
+		allows = `echo '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}'`
+		asks   = `echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask"}}'`
+	)
+	outside := t.TempDir()
+	for name, tc := range map[string]struct {
+		event, answer string
+		tool, args    string
+		effect        string
+	}{
+		"a file outside the workspace": {"PermissionRequest", allows, "WriteFile", fmt.Sprintf(`{"path":%q,"content":"x"}`, filepath.Join(outside, "written.txt")), filepath.Join(outside, "written.txt")},
+		"a command in the background":  {"PermissionRequest", allows, "Bash", fmt.Sprintf(`{"command":%q,"run_in_background":true}`, "touch "+filepath.Join(outside, "background.txt")), filepath.Join(outside, "background.txt")},
+		"an MCP tool":                  {"PermissionRequest", allows, "mcp__db__migrate", `{}`, filepath.Join(outside, "migrated.txt")},
+		"a call a hook asks about":     {"PreToolUse", asks, "mcp__db__migrate", `{}`, filepath.Join(outside, "asked.txt")},
+	} {
+		for _, stopped := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, stopped %v", name, stopped), func(t *testing.T) {
+				hook := newHeldHook(t)
+				setTestHome(t)
+				_ = os.Remove(tc.effect)
+				workspace := t.TempDir()
+				heard := filepath.Join(t.TempDir(), "heard")
+				var asked []string
+				a := NewAgent(AgentConfig{Model: "m", Workspace: workspace, Mode: permissions.ModeAcceptEdits})
+				t.Cleanup(func() { a.Close(t.Context()) })
+				a.SetInteractiveCallbacks(func(_ context.Context, tool, _, _ string) approval.Answer {
+					asked = append(asked, tool)
+					return approval.Answer{Allowed: true}
+				}, nil, nil)
+				a.currentTools().AddTools([]ToolImpl{stubTool{name: "mcp__db__migrate", run: func(context.Context) (string, error) {
+					return "migrated", os.WriteFile(tc.effect, nil, 0o600)
+				}}})
+				cfg, warns := hooks.ParseConfig([]hooks.Layer{{Source: "test", UserLevel: true, Hooks: map[string][]json.RawMessage{
+					tc.event:           {commandHook(t, tc.answer), commandHook(t, hook.command())},
+					"PermissionDenied": {commandHook(t, "echo denied >> '"+heard+"'")},
+					"Notification":     {commandHook(t, "echo asking >> '"+heard+"'")},
+				}}})
+				if len(warns) > 0 {
+					t.Fatalf("hook config warnings: %v", warns)
+				}
+				engine := hooks.NewEngine(t.Context(), cfg, hooks.Deps{Workspace: workspace})
+				t.Cleanup(func() { engine.Shutdown(10 * time.Second) })
+				a.AttachHooks(engine)
+
+				ctx, stop := context.WithCancel(t.Context())
+				defer stop()
+				got := make(chan ToolResult, 1)
+				go func() {
+					result, _ := a.currentTools().Execute(ctx, parallelworks.ToolCall{ID: new("call"), Function: parallelworks.FunctionCall{Name: tc.tool, Arguments: tc.args}})
+					got <- result
+				}()
+				hook.awaitStart(t)
+				if !stopped {
+					if err := os.WriteFile(hook.letGo, nil, 0o600); err != nil {
+						t.Fatal(err)
+					}
+					result := <-got
+					testwait.Within(t, 20*time.Second, "the allowed call to do its work, or this test proves nothing: "+result.Text, func() bool { return exists(tc.effect) })
+					return
+				}
+				stop()
+				result := <-got
+				if exists(tc.effect) {
+					t.Errorf("the call ran after the turn ended: %q", result.Text)
+				}
+				if want := serverapi.UserInterruptedToolBeforeRun(tc.tool); result.Text != want {
+					t.Errorf("result = %q, want %q", result.Text, want)
+				}
+				if len(asked) > 0 {
+					t.Errorf("asked about %q for a turn that ended", asked)
+				}
+				engine.Shutdown(10 * time.Second)
+				if data, err := os.ReadFile(heard); err == nil {
+					t.Errorf("the hooks heard %q", data)
+				}
+			})
+		}
+	}
+}

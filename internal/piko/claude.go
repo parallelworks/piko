@@ -1731,6 +1731,17 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 		content, _ := json.Marshal(toolErrorText(ctx, name, errors.New("Claude Code ended without passing on its result")))
 		recordResult(claudecode.Block{Type: "tool_result", ToolUseID: id, Content: content, IsError: true}, toolCallOutcome{}, false)
 	})
+	// A stopped Claude Code passes on no results. A call that never ran gets its own here, as the stop records those still open as cut off while they ran.
+	if ctx.Err() != nil {
+		for _, id := range declaredOrder {
+			mu.Lock()
+			outcome, answered := outcomes[id], recorded[id]
+			mu.Unlock()
+			if outcome.notRun && !answered {
+				recordResult(completedTaskResult(claudecode.Block{Type: "tool_result", ToolUseID: id}, outcome), outcome, true)
+			}
+		}
+	}
 	// Every result the exchange showed is in the conversation now.
 	a.dropSettledCalls()
 	work.mu.Lock()

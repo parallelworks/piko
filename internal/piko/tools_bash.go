@@ -393,6 +393,9 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 	}
 
 	if needConfirm {
+		if ctx.Err() != nil {
+			return shellCall{}, "", errTurnEnded
+		}
 		// Fail closed when there's no way to ask (e.g. one-shot mode).
 		if t.ConfirmDangerous == nil {
 			hint := " Re-run with --permission-mode bypass-permissions to allow."

@@ -117,6 +117,9 @@ Default timeout is **600s**, with shorter defaults for `SessionEnd` (30s), `User
 (30s), `MessageDisplay` (10s), `prompt` hooks (30s), and `agent` hooks (60s). Set `"timeout"`
 (seconds) on any hook to override. On timeout the hook's process group is killed.
 
+Stopping the turn also cuts off the hooks it waits on. A tool call whose `PreToolUse` or
+`PermissionRequest` hook is cut off doesn't run.
+
 ## Supported events
 
 All events below are valid in configuration and appear in the `/hooks` browser. **Dormant**

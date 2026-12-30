@@ -223,17 +223,19 @@ func TestAPromptTheTurnsStopTookDownIsNoDecline(t *testing.T) {
 	}
 }
 
-// A call that reaches its prompt once the daemon stopped the turn is cut short too: nobody is left to ask, let alone to decline.
-func TestACallThatAsksAfterTheTurnsStopIsNoDecline(t *testing.T) {
+// A call that reaches its prompt as the daemon stops the turn is cut short too: nobody is left to ask, let alone to decline.
+func TestACallThatAsksAsItsTurnIsStoppedIsNoDecline(t *testing.T) {
 	setTestHome(t)
 	turn, stop := context.WithCancelCause(t.Context())
-	stop(errDaemonStopped)
 	registry := NewToolRegistry(ToolRegistryConfig{
 		Workspace: t.TempDir(),
 		Engine:    permissions.NewEngine(permissions.ModeAcceptEdits, nil),
-		// The prompt names the stop itself when it sees the turn's end first, so here it sees only the call's.
-		ConfirmDangerous: turnConfirmFunc(t.Context(), make(chan any), ignoreAnswer),
-		ExtraTools:       []ToolImpl{recordingMCPTool{}},
+		ConfirmDangerous: func(ctx context.Context, tool, command, reason string) approval.Answer {
+			stop(errDaemonStopped)
+			// The prompt names the stop itself when it sees the turn's end first, so here it sees only the call's.
+			return turnConfirmFunc(t.Context(), make(chan any), ignoreAnswer)(ctx, tool, command, reason)
+		},
+		ExtraTools: []ToolImpl{recordingMCPTool{}},
 	})
 
 	result, err := registry.Execute(turn, parallelworks.ToolCall{Function: parallelworks.FunctionCall{Name: "mcp__srv__write", Arguments: `{}`}})
