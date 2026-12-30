@@ -10,10 +10,13 @@ import (
 	"os/signal"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/templates"
 	"github.com/spf13/cobra"
@@ -129,6 +132,9 @@ func sshExecDialer(client *ssh.Client, command string) DaemonDialer {
 	return func(ctx context.Context) (net.Conn, error) {
 		sess, err := client.NewSession()
 		if err != nil {
+			if _, refused := errors.AsType[*ssh.OpenChannelError](err); !refused {
+				err = errConnectionEnded
+			}
 			return nil, err
 		}
 		stdin, err := sess.StdinPipe()
@@ -156,22 +162,37 @@ func sshExecDialer(client *ssh.Client, command string) DaemonDialer {
 			select {
 			case <-c.closed:
 			default:
-				c.exitErr = exitReason(err, strings.TrimSpace(stderr.String()))
+				c.exitErr = exitReason(err, stderr.String())
 			}
 		}()
 		return c, nil
 	}
 }
 
+var errConnectionEnded = errors.New("the connection to the remote machine ended")
+
 // exitReason is why the remote proxy exited, from what Wait returned and what the proxy wrote to stderr. It is nil when the proxy exited without an error.
 func exitReason(err error, stderr string) error {
 	if err == nil {
 		return nil
 	}
-	if _, ok := errors.AsType[*ssh.ExitMissingError](err); ok && stderr == "" {
-		return errors.New("the connection to the remote machine was lost")
+	wrote := lastWords(stderr)
+	if _, ok := errors.AsType[*ssh.ExitMissingError](err); !ok {
+		return fmt.Errorf("remote proxy exited: %s", cmp.Or(wrote, lastWords(err.Error())))
 	}
-	return fmt.Errorf("remote proxy exited: %s", cmp.Or(stderr, err.Error()))
+	if wrote == "" {
+		return errConnectionEnded
+	}
+	return fmt.Errorf("%w (the remote proxy wrote: %s)", errConnectionEnded, wrote)
+}
+
+// lastWordsWidth has a reason fit in a notice of 200 columns.
+const lastWordsWidth = 170
+
+// lastWords is the end of text on one plain line, as a program says why it exits after its notices and a shell's greeting.
+func lastWords(text string) string {
+	words := strings.Join(strings.Fields(textutil.SanitizeMetadata(ansi.Strip(text))), " ")
+	return ansi.TruncateLeft(words, ansi.StringWidth(words)-lastWordsWidth, "…")
 }
 
 // sshExecConn adapts an exec'd remote proxy's stdio to net.Conn. Deadlines are
@@ -187,6 +208,9 @@ type sshExecConn struct {
 	exitErr error
 	closed  chan struct{}
 	closing sync.Once
+
+	// ended is set once the proxy's output has ended, and idle while nothing was written since its last output.
+	ended, idle atomic.Bool
 }
 
 // exitReasonWait is how long a failed read or write waits to hear why the proxy exited, which arrives right after the end of its output. A proxy that ends its output and goes on never says.
@@ -194,12 +218,26 @@ const exitReasonWait = time.Second
 
 func (c *sshExecConn) Read(p []byte) (int, error) {
 	n, err := c.stdout.Read(p)
+	if n > 0 {
+		c.idle.Store(true)
+	}
+	if err != nil {
+		c.ended.Store(true)
+	}
 	return n, c.because(err)
 }
 
+// Write writes nothing once the proxy's output has ended, as no answer can come. When the connection was idle, HTTP then sends the request on another one. For a large request it does so only after a plain EOF.
 func (c *sshExecConn) Write(p []byte) (int, error) {
-	n, err := c.stdin.Write(p)
-	return n, c.because(err)
+	idle := c.idle.Swap(false)
+	if !c.ended.Load() {
+		n, err := c.stdin.Write(p)
+		return n, c.because(err)
+	}
+	if idle {
+		return 0, io.EOF
+	}
+	return 0, c.because(io.EOF)
 }
 
 // because is why the proxy exited in place of err, the error of a read or write, or err when there is no telling.

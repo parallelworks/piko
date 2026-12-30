@@ -4,9 +4,12 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/ed25519"
+	"errors"
 	"io"
+	"math"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -77,7 +80,7 @@ func (c *bufferedConn) Close() error {
 	return c.Conn.Close()
 }
 
-// remoteProgram stands in for the program attach runs on a resource, on the resource's end of its channel. The channel closes when it returns.
+// remoteProgram stands in for the program attach runs on a resource, on the resource's end of its channel. The channel closes when it returns. With a nil one the resource opens no channel, as when a user has too many.
 type remoteProgram func(channel ssh.Channel)
 
 // exits writes message to the program's error output, ends its output and exits with status a moment later. The end of the output and the exit reach piko one after the other.
@@ -111,6 +114,10 @@ func dialRemoteProgram(t *testing.T, program remoteProgram) (dial DaemonDialer, 
 		}
 		go ssh.DiscardRequests(requests)
 		for opened := range channels {
+			if program == nil {
+				_ = opened.Reject(ssh.Prohibited, "open failed")
+				continue
+			}
 			channel, requests, err := opened.Accept()
 			if err != nil {
 				return
@@ -251,13 +258,127 @@ func TestConnectionPikoClosesFailsAtOnceAndWithoutAReason(t *testing.T) {
 }
 
 func TestLostConnectionIsNotToldAsAnExit(t *testing.T) {
+	for wrote, want := range map[string]string{
+		"":                            "the connection to the remote machine ended",
+		"Started a new piko daemon\n": "the connection to the remote machine ended (the remote proxy wrote: Started a new piko daemon)",
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			dial, here := dialRemoteProgram(t, func(channel ssh.Channel) {
+				_, _ = io.WriteString(channel.Stderr(), wrote)
+				_, _ = io.Copy(io.Discard, channel)
+			})
+			conn, err := dial(t.Context())
+			require.NoError(t, err)
+			read := fail(conn.Read)
+			synctest.Wait()
+			here.Close()
+			require.EqualError(t, (<-read).err, want)
+		})
+	}
+}
+
+func TestRequestWithoutAChannelSaysWhy(t *testing.T) {
+	for name, tc := range map[string]struct {
+		program remoteProgram
+		lost    bool
+		want    string
+	}{
+		"the SSH connection ended":      {goesOn, true, `Get "http://daemon/v1/status": the connection to the remote machine ended`},
+		"the resource opens no channel": {nil, false, `Get "http://daemon/v1/status": ssh: rejected: administratively prohibited ("open failed")`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				dial, here := dialRemoteProgram(t, tc.program)
+				if tc.lost {
+					here.Close()
+					synctest.Wait()
+				}
+				_, err := newDaemonConn(dial).status(t.Context())
+				require.EqualError(t, err, tc.want)
+			})
+		})
+	}
+}
+
+// answer takes up to limit requests on channel and answers them, counting them in taken.
+func answer(channel ssh.Channel, limit int, taken *atomic.Int32) {
+	requests := bufio.NewReader(channel)
+	for range limit {
+		request, err := http.ReadRequest(requests)
+		if err != nil {
+			return
+		}
+		if _, err := io.Copy(io.Discard, request.Body); err != nil {
+			return
+		}
+		taken.Add(1)
+		_, _ = io.WriteString(channel, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+	}
+}
+
+// HTTP keeps an idle connection while the read on it waits for the reason, and sends a request that isn't written to it on another one.
+func TestRequestAfterAnIdleConnectionEndedIsSentOnce(t *testing.T) {
+	for name, tc := range map[string]struct {
+		end  remoteProgram
+		size int
+	}{
+		"small, the program goes on": {goesOn, 1},
+		"large, the program goes on": {goesOn, 64 << 10},
+		"small, the program fails":   {exits("broken pipe\n", 1), 1},
+		"large, the program fails":   {exits("broken pipe\n", 1), 64 << 10},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var opened, taken atomic.Int32
+				dial, _ := dialRemoteProgram(t, func(channel ssh.Channel) {
+					if opened.Add(1) > 1 {
+						answer(channel, math.MaxInt, &taken)
+						return
+					}
+					answer(channel, 1, &taken)
+					tc.end(channel)
+				})
+				conn := newDaemonConn(dial)
+				require.NoError(t, conn.call(t.Context(), http.MethodGet, "/v1/status", nil, nil))
+				synctest.Wait()
+				start := time.Now()
+				require.NoError(t, conn.call(t.Context(), http.MethodPost, "/v1/sessions", make([]byte, tc.size), nil))
+				require.Zero(t, time.Since(start), "the request waited for the reason")
+				require.EqualValues(t, 2, taken.Load(), "requests taken")
+			})
+		})
+	}
+}
+
+// A request that is partly written isn't sent again, so it says why it failed.
+func TestRequestUnderWaySaysWhyTheRemoteProxyExited(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		dial, here := dialRemoteProgram(t, func(channel ssh.Channel) { _, _ = io.Copy(io.Discard, channel) })
-		conn, err := dial(t.Context())
-		require.NoError(t, err)
-		read := fail(conn.Read)
+		var taken atomic.Int32
+		dial, _ := dialRemoteProgram(t, func(channel ssh.Channel) {
+			answer(channel, 1, &taken)
+			_, _ = http.ReadRequest(bufio.NewReader(channel))
+			time.Sleep(time.Millisecond) //nolint:forbidigo // until the request fills the channel's window and waits
+			_, _ = io.WriteString(channel.Stderr(), "no space left on device\n")
+			_ = channel.CloseWrite()
+			time.Sleep(time.Millisecond) //nolint:forbidigo // until the end of the output arrives
+			// The request goes on from here.
+			_, _ = io.CopyN(io.Discard, channel, 1<<20)
+			exits("", 1)(channel)
+		})
+		conn := newDaemonConn(dial)
+		require.NoError(t, conn.call(t.Context(), http.MethodGet, "/v1/status", nil, nil))
 		synctest.Wait()
-		here.Close()
-		require.EqualError(t, (<-read).err, "the connection to the remote machine was lost")
+		err := conn.call(t.Context(), http.MethodPost, "/v1/sessions/s1/images", make([]byte, 3<<20), nil)
+		require.ErrorContains(t, err, "remote proxy exited: no space left on device")
 	})
+}
+
+func TestRemoteProxysWordsAreShownPlainAndShort(t *testing.T) {
+	const failure = " Error: daemon did not become ready"
+	for wrote, want := range map[string]string{
+		"\x1b[2J\x1b]0;title\x07Welcome\r\n\r\nbash: \x1b[31mpw\x1b[0m: command\u202e not found\n": "Welcome bash: pw: command not found",
+		strings.Repeat("x", 66<<10) + "\n" + failure + "\n":                                        "…" + strings.Repeat("x", lastWordsWidth-len(failure)) + failure,
+	} {
+		require.EqualError(t, exitReason(errors.New("Process exited with status 1"), wrote), "remote proxy exited: "+want)
+	}
 }
