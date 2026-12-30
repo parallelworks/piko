@@ -7370,6 +7370,12 @@ func keptFileRefs(typed, text string) []string {
 
 // attachFileRefs adds the files refs name to prompt; notice tells the person which it leaves out.
 func (a *Agent) attachFileRefs(ctx context.Context, prompt string, refs []string, notice func(string)) (string, []modelimage.Attachment) {
+	cwd := a.cwd()
+	return a.attachFileRefsUnder(ctx, cwd, pathguard.Denials(a.engine, cwd), prompt, refs, notice)
+}
+
+// attachFileRefsUnder is attachFileRefs in cwd, whose deny rules the caller prepared.
+func (a *Agent) attachFileRefsUnder(ctx context.Context, cwd string, denials pathguard.Rules, prompt string, refs []string, notice func(string)) (string, []modelimage.Attachment) {
 	// The files share one wait for programs that hold a lease on them, as each could take as long.
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
@@ -7377,8 +7383,6 @@ func (a *Agent) attachFileRefs(ctx context.Context, prompt string, refs []string
 	b.WriteString(prompt)
 	var images []modelimage.Attachment
 	seen := map[string]bool{}
-	cwd := a.cwd()
-	denials := pathguard.Denials(a.engine, cwd)
 	told := map[string]bool{}
 	leaveOut := func(ref, full, reason string) {
 		if file := filepath.Clean(full); !told[file] {

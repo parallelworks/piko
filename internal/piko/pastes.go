@@ -25,6 +25,8 @@ import (
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/modelimage"
+	"github.com/parallelworks/piko/internal/pathguard"
+	"github.com/parallelworks/piko/internal/regularfile"
 	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/tui"
 	"github.com/parallelworks/piko/serverapi"
@@ -868,18 +870,16 @@ func (a *Agent) attachesMore(text string, typed []string) bool {
 	for _, ref := range typed {
 		seen[ref] = true
 	}
+	// Prepared once, as that is slow and a paste can hold thousands of names. Each name is checked, file or not, or the time taken would tell which denied files exist.
 	cwd := a.cwd()
+	denials := pathguard.Denials(a.engine, cwd)
 	return slices.ContainsFunc(refs, func(ref string) bool {
 		if seen[ref] {
 			return false
 		}
 		seen[ref] = true
-		// A paste can hold thousands of names that are no file, and the deny rules take far longer to check.
-		if info, err := os.Stat(filepath.Clean(fspath.ExpandFrom(cwd, ref))); err != nil || !info.Mode().IsRegular() {
-			return false
-		}
 		named := refText([]string{ref})
-		expanded, images := a.resolveFileRefs(named)
+		expanded, images := a.attachFileRefsUnder(regularfile.NoWait, cwd, denials, named, fileRefs(named), func(string) {})
 		return expanded != named || len(images) > 0
 	})
 }

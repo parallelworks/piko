@@ -329,14 +329,13 @@ func TestRewindReadsNoMoreFilesThanItNeeds(t *testing.T) {
 	require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(5<<20), "it read files past the first that attaches")
 }
 
-// A paste can hold thousands of names that are no file, as code with decorators does, and anchoring each deny rule walks its folders.
-func TestRewindChecksNoRuleForANameThatIsNoFile(t *testing.T) {
+// Preparing a deny rule walks its folders. Done again for each name, that takes seconds for a paste of code with thousands of decorators.
+func TestRewindPreparesTheDenyRulesOnce(t *testing.T) {
 	setTestHome(t)
 	ws := t.TempDir()
-	require.NoError(t, os.Mkdir(filepath.Join(ws, "folder"), 0o700))
 	var text strings.Builder
 	for i := range 200 {
-		fmt.Fprintf(&text, "@decorator_%d @folder%s ", i, strings.Repeat("/", i))
+		fmt.Fprintf(&text, "@decorator_%d ", i)
 	}
 	allocated := func(rules ...string) float64 {
 		a := &Agent{workspace: ws, engine: denyEngine(rules...)}
@@ -346,7 +345,8 @@ func TestRewindChecksNoRuleForANameThatIsNoFile(t *testing.T) {
 	for i := range rules {
 		rules[i] = fmt.Sprintf("ReadFile(secret-%d/**)", i)
 	}
-	require.Less(t, allocated(rules...), 1.5*allocated(), "it went through the deny rules for names that are no file")
+	// Matching each name against the rules takes about twice as many, and preparing the rules for each name over 20 times.
+	require.Less(t, allocated(rules...), 6*allocated(), "it prepared the deny rules for each name")
 }
 
 func TestRewindFindsTheFilesThatSendingAttaches(t *testing.T) {
@@ -374,12 +374,25 @@ func TestRewindFindsTheFilesThatSendingAttaches(t *testing.T) {
 			// The path is cleaned before its links are followed, and beside the linked folder there is no such image.
 			"@" + ws + "/to-dir/../shot.png": true,
 		})
+		// Longer than the system takes in one call, but opened a folder at a time.
+		deep := strings.Repeat(strings.Repeat("d", 200)+"/", 25) + "deep.txt"
+		root, err := os.OpenRoot(ws)
+		require.NoError(t, err)
+		defer root.Close()
+		require.NoError(t, root.MkdirAll(filepath.Dir(deep), 0o700))
+		require.NoError(t, root.WriteFile(deep, []byte("deep"), 0o600))
+		attaches["@"+deep] = true
 	}
-	a := &Agent{workspace: ws, engine: denyEngine("ReadFile(hidden*)")}
-	for text, want := range attaches {
-		sent, images := a.resolveFileRefs(text)
-		require.Equal(t, want, sent != text || len(images) > 0, "sending %s", text)
-		require.Equal(t, want, a.attachesMore(text, nil), "rewinding %s", text)
+	inWorkspace := &Agent{workspace: ws, engine: denyEngine("ReadFile(hidden*)")}
+	// The names and the rules are read from the folder the session works in.
+	inWorktree := &Agent{workspace: t.TempDir(), engine: denyEngine("ReadFile(hidden*)")}
+	inWorktree.worktree.Store(&activeWorktree{Dir: ws, Root: ws})
+	for where, a := range map[string]*Agent{"the workspace": inWorkspace, "a worktree": inWorktree} {
+		for text, want := range attaches {
+			sent, images := a.resolveFileRefs(text)
+			require.Equal(t, want, sent != text || len(images) > 0, "sending %s in %s", text, where)
+			require.Equal(t, want, a.attachesMore(text, nil), "rewinding %s in %s", text, where)
+		}
 	}
 }
 
