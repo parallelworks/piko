@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"os/signal"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -186,20 +187,36 @@ func exitReason(err error, stderr string) error {
 	return fmt.Errorf("%w (the remote proxy wrote: %s)", errConnectionEnded, wrote)
 }
 
-// lastWordsWidth has a reason fit in a notice of 200 columns.
+// lastWordsWidth has the reason for an exit fit in a notice of 200 columns. After a lost connection the words can reach past that, but come after the reason.
 const lastWordsWidth = 170
 
-// lastWords is the end of text on one plain line, as a program says why it exits after its notices and a shell's greeting.
+// errorLine starts an error, which help or a stack trace can follow. Go indents a panic that follows another, so the first of them starts the text.
+var errorLine = regexp.MustCompile(`(?m)^(?:Error|panic|fatal error): `)
+
+// lastWords is why a program exits, on one plain line: its last error and what follows, cut at the end. Without an error it is the end of text, after any notices and a shell's greeting. An error too long by itself keeps its end too, where it names its cause.
 func lastWords(text string) string {
-	words := strings.Join(strings.Fields(textutil.SanitizeMetadata(ansi.Strip(text))), " ")
+	text = ansi.Strip(text)
+	if starts := errorLine.FindAllStringIndex(text, -1); len(starts) > 0 {
+		text = text[starts[len(starts)-1][0]:]
+		line, _, _ := strings.Cut(text, "\n")
+		if ansi.StringWidth(plainLine(line)) <= lastWordsWidth {
+			return ansi.Truncate(plainLine(text), lastWordsWidth, "…")
+		}
+		text = line
+	}
+	words := plainLine(text)
 	return ansi.TruncateLeft(words, ansi.StringWidth(words)-lastWordsWidth, "…")
+}
+
+func plainLine(text string) string {
+	return strings.Join(strings.Fields(textutil.SanitizeMetadata(text)), " ")
 }
 
 // sshExecConn adapts an exec'd remote proxy's stdio to net.Conn. Deadlines are
 // no-ops: liveness comes from the SSH transport's own keepalive, and the event
 // pump reconnects on any read error.
 type sshExecConn struct {
-	stdin  io.WriteCloser
+	stdin  io.Writer
 	stdout io.Reader
 	sess   *ssh.Session
 
@@ -260,9 +277,9 @@ func (c *sshExecConn) because(err error) error {
 	}
 }
 
+// Close ends the proxy's input with its channel. The SSH library has a data race when stdin is closed by itself during a write.
 func (c *sshExecConn) Close() error {
 	c.closing.Do(func() { close(c.closed) })
-	_ = c.stdin.Close()
 	return c.sess.Close()
 }
 

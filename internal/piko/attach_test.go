@@ -3,8 +3,10 @@ package piko
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net"
@@ -191,7 +193,6 @@ func fail(op func([]byte) (int, error)) <-chan failed {
 type brokenPipe struct{}
 
 func (brokenPipe) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
-func (brokenPipe) Close() error              { return nil }
 
 func TestEveryCallerHearsWhyTheRemoteProxyExited(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -255,6 +256,23 @@ func TestConnectionPikoClosesFailsAtOnceAndWithoutAReason(t *testing.T) {
 			})
 		})
 	}
+}
+
+// The race detector finds an input that is closed during the write.
+func TestClosingAConnectionDuringAWriteEndsTheProgram(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ended := make(chan struct{})
+		dial, _ := dialRemoteProgram(t, func(channel ssh.Channel) {
+			_, _ = io.Copy(io.Discard, channel)
+			close(ended)
+		})
+		conn, err := dial(t.Context())
+		require.NoError(t, err)
+		written := fail(conn.Write)
+		_ = conn.Close()
+		<-written
+		<-ended
+	})
 }
 
 func TestLostConnectionIsNotToldAsAnExit(t *testing.T) {
@@ -350,6 +368,64 @@ func TestRequestAfterAnIdleConnectionEndedIsSentOnce(t *testing.T) {
 	}
 }
 
+// HTTP tries each idle connection and then a single new one, so the request fails soon and reaches the daemon at most once.
+func TestRequestGivesUpWhenEveryNewConnectionEnds(t *testing.T) {
+	for _, idle := range []int32{0, 2} {
+		for _, arrives := range []int32{0, 1} {
+			for _, size := range []int{1, 64 << 10} {
+				t.Run(fmt.Sprintf("%d idle, %d arrives, %d bytes", idle, arrives, size), func(t *testing.T) {
+					synctest.Test(t, func(t *testing.T) {
+						var opened, arrived atomic.Int32
+						ready := make(chan struct{})
+						dial, _ := dialRemoteProgram(t, func(channel ssh.Channel) {
+							requests := bufio.NewReader(channel)
+							take := func() {
+								if _, err := http.ReadRequest(requests); err == nil {
+									arrived.Add(1)
+								}
+							}
+							n := opened.Add(1)
+							if n > idle {
+								if arrives > 0 {
+									take()
+								}
+								exits("no space left on device\n", 1)(channel)
+								return
+							}
+							_, _ = http.ReadRequest(requests)
+							if n == idle {
+								close(ready)
+							}
+							<-ready
+							_, _ = io.WriteString(channel, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+							_ = channel.CloseWrite()
+							take()
+						})
+						conn := newDaemonConn(dial)
+						var asked sync.WaitGroup
+						for range idle {
+							asked.Go(func() {
+								if err := conn.call(t.Context(), http.MethodGet, "/v1/status", nil, nil); err != nil {
+									t.Error(err)
+								}
+							})
+						}
+						asked.Wait()
+						synctest.Wait()
+						// Ends the call if it goes on opening connections.
+						ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+						defer cancel()
+						err := conn.call(ctx, http.MethodPost, "/v1/sessions", make([]byte, size), nil)
+						require.ErrorContains(t, err, "remote proxy exited: no space left on device")
+						require.Equal(t, idle+1, opened.Load(), "connections opened")
+						require.Equal(t, arrives, arrived.Load(), "requests that arrived")
+					})
+				})
+			}
+		}
+	}
+}
+
 // A request that is partly written isn't sent again, so it says why it failed.
 func TestRequestUnderWaySaysWhyTheRemoteProxyExited(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -374,10 +450,24 @@ func TestRequestUnderWaySaysWhyTheRemoteProxyExited(t *testing.T) {
 }
 
 func TestRemoteProxysWordsAreShownPlainAndShort(t *testing.T) {
-	const failure = " Error: daemon did not become ready"
+	const (
+		notFound = " bash: pw: command not found"
+		notReady = "Error: daemon did not become ready; check /home/user/.local/state/pw/code-daemon-node1.log"
+		refused  = ": connect: connection refused"
+		help     = "\nUsage:\n  pw code daemon proxy [flags]\n\nFlags:\n      --ensure   Start the daemon first if it is not running\n  -h, --help     help for proxy\n"
+		trace    = "\n\ngoroutine 1 [running]:\nmain.ensureDaemon({0x103b2c1d0, 0x14000110000})\n\t/src/daemon_command.go:412 +0x2c\nmain.main()\n\t/src/main.go:31 +0x54\nruntime.main()\n"
+	)
+	long := strings.Repeat("x", 66<<10)
 	for wrote, want := range map[string]string{
 		"\x1b[2J\x1b]0;title\x07Welcome\r\n\r\nbash: \x1b[31mpw\x1b[0m: command\u202e not found\n": "Welcome bash: pw: command not found",
-		strings.Repeat("x", 66<<10) + "\n" + failure + "\n":                                        "…" + strings.Repeat("x", lastWordsWidth-len(failure)) + failure,
+		long + "\n" + notFound + "\n":                                           "…" + strings.Repeat("x", lastWordsWidth-len(notFound)) + notFound,
+		long + "\n\x1b[31m" + notReady + "\n":                                   notReady,
+		"Welcome\n" + notReady + help:                                           notReady + " Usage: pw code daemon proxy [flags] Flags: --ensure Start the daemon first if …",
+		"Error: no module named pw\n" + notReady:                                notReady,
+		"Error: " + long + refused + help:                                       "…" + strings.Repeat("x", lastWordsWidth-len(refused)) + refused,
+		"panic: assignment to entry in nil map" + trace:                         "panic: assignment to entry in nil map goroutine 1 [running]: main.ensureDaemon({0x103b2c1d0, 0x14000110000}) /src/daemon_command.go:412 +0x2c main.main() /src/main.go:31…",
+		"panic: the first [recovered]\n\tpanic: the second" + trace:             "panic: the first [recovered] panic: the second goroutine 1 [running]: main.ensureDaemon({0x103b2c1d0, 0x14000110000}) /src/daemon_command.go:412 +0x2c main.main() /src/m…",
+		"runtime: goroutine stack exceeds\nfatal error: stack overflow" + trace: "fatal error: stack overflow goroutine 1 [running]: main.ensureDaemon({0x103b2c1d0, 0x14000110000}) /src/daemon_command.go:412 +0x2c main.main() /src/main.go:31 +0x54 run…",
 	} {
 		require.EqualError(t, exitReason(errors.New("Process exited with status 1"), wrote), "remote proxy exited: "+want)
 	}
