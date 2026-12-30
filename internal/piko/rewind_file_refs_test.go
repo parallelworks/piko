@@ -14,6 +14,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/parallelworks/piko/internal/fakeagy"
 	"github.com/parallelworks/piko/internal/testhome"
+	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/internal/tui"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/stretchr/testify/require"
@@ -168,6 +169,65 @@ func TestRewoundHookTextWhoseFilesChangedSince(t *testing.T) {
 			require.Equal(t, want, text)
 			require.Equal(t, tc.attached, files)
 			require.Equal(t, tc.images, images)
+		})
+	}
+}
+
+// Text nobody typed that opens a command comes back as a paste, which attaches nothing itself, so the files its turn attached follow it.
+func TestRewoundTextThatOpensACommandKeepsItsFiles(t *testing.T) {
+	files := withFiles(t, "typed.txt", "pasted.txt", "added.txt", "shot.png")
+	message := func(prompt, edit string) func(*testing.T) *pastedTurn {
+		return func(t *testing.T) *pastedTurn {
+			turn := sendPasted(t, "first", "unused", files, withPromptHook(t, edit))
+			turn.send(t, prompt, nil, false)
+			return turn
+		}
+	}
+	removed := func(prompt string) func(*testing.T) *pastedTurn {
+		return func(t *testing.T) *pastedTurn {
+			turn := sendPasted(t, prompt, "see @pasted.txt", files, withCommands)
+			turn.removeCommands()
+			return turn
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		send   func(*testing.T) *pastedTurn
+		want   string
+		files  []string
+		images int
+	}{
+		{name: "a hook's text", send: message("SECRET-VALUE in @typed.txt", "s|SECRET-VALUE|/clear|"), want: "LABEL @typed.txt", files: []string{"typed.txt"}},
+		{name: "a hook's text with an image", send: message("SECRET-VALUE in @shot.png", "s|SECRET-VALUE|!touch pasted-ran|"), want: "LABEL @shot.png", images: 1},
+		{name: "a hook's text with a file it named", send: message("SECRET-VALUE", "s|SECRET-VALUE|/clear @added.txt|"), want: "LABEL @added.txt", files: []string{"added.txt"}},
+		{name: "a removed command", send: removed("/opens @typed.txt"), want: "LABEL @typed.txt", files: []string{"typed.txt"}},
+		{name: "a removed command given a paste", send: removed("/opens PASTE @typed.txt"), want: "LABEL @typed.txt", files: []string{"typed.txt"}},
+		{name: "a schedule's text", send: func(t *testing.T) *pastedTurn {
+			turn := sendPasted(t, "first", "unused", files)
+			require.True(t, turn.ls.enqueueScheduled("job", "/clear @typed.txt", false))
+			testwait.For(t, "the scheduled turn", func() bool { return len(turn.ls.agent.RewindCheckpoints()) == 2 })
+			awaitTurnsSettled(t, turn.ls)
+			return turn
+		}, want: "LABEL @typed.txt", files: []string{"typed.txt"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			turn := tc.send(t)
+			requireAttached := func(t *testing.T) {
+				t.Helper()
+				files, images := turn.attached(t)
+				require.Equal(t, tc.files, files)
+				require.Equal(t, tc.images, images)
+			}
+			requireAttached(t)
+			turn.inEachWindow(t, func(t *testing.T, window string, references, web bool) {
+				text, refs := turn.rewound(t, window)
+				turn.enter(t, text, refs, web)
+				if references {
+					require.Len(t, refs, 1)
+					require.Equal(t, strings.ReplaceAll(tc.want, "LABEL", refs[0].Placeholder), text)
+					requireAttached(t)
+				}
+			})
 		})
 	}
 }

@@ -147,6 +147,10 @@ func (a *Agent) prepareTurnPrompt(ctx context.Context, userPrompt string, pastes
 		pastes = pastesNotInText(pastes, notInText)
 	}
 	prepared.typed = displayText(userPrompt, pastes)
+	if prepared.typedRefs == nil && opensCommand(prepared.typed) {
+		// If nobody typed it, a rewind hands it back as a paste, which attaches none of them.
+		prepared.typedRefs = append([]string{}, refs...)
+	}
 	prepared.activation, prepared.skill = activationRecordForEnvelope(a.skillRuntime.ActiveRecords(), userPrompt)
 	retained = prepared.skill && hasPending && prepared.activation.Marker == pending.Marker
 	expanded, refImages := a.resolveTurnFileRefs(ctx, userPrompt, refs, prepared.activation, prepared.skill, emit.notice)
