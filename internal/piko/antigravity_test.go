@@ -78,10 +78,17 @@ func agyEntries(entries []fakeagy.Entry, method string) []fakeagy.Entry {
 	return slices.DeleteFunc(slices.Clone(entries), func(e fakeagy.Entry) bool { return e.Method != method })
 }
 
-// agyCancelled reports whether agy was told to stop a turn, which piko repeats until the turn ends.
-func agyCancelled(t *testing.T, log string) bool {
+// agyCancelled reports whether agy was told to stop the turn whose prompt ends in text, and no other. piko repeats a cancel until the turn ends.
+func agyCancelled(t *testing.T, log, text string) bool {
 	t.Helper()
-	return len(agyEntries(agyLog(t, log), "session/cancel")) > 0
+	entries := agyLog(t, log)
+	prompts := agyTurnPrompts(entries)
+	stopped := slices.IndexFunc(prompts, func(e fakeagy.Entry) bool { return strings.HasSuffix(e.Prompt, text) })
+	if stopped < 0 {
+		t.Fatalf("no turn's prompt ending in %q reached agy: %+v", text, entries)
+	}
+	cancels := agyEntries(entries, "session/cancel")
+	return len(cancels) > 0 && !slices.ContainsFunc(cancels, func(e fakeagy.Entry) bool { return e.Session != prompts[stopped].Session })
 }
 
 // agyTurnSessions are the conversations a session's turns started, leaving out those naming the session started without tools.
@@ -288,13 +295,12 @@ func TestAntigravityInterruptedTurnContinuesFromTheCheckpointBeforeIt(t *testing
 	<-done
 	runAntigravityTurn(t, ls, "after")
 	entries := agyLog(t, log)
-	prompts := agyTurnPrompts(entries)
 	// The turn after goes on in another conversation, which no repeat of the cancel may reach.
-	cancels := agyEntries(entries, "session/cancel")
-	if len(cancels) == 0 || slices.ContainsFunc(cancels, func(e fakeagy.Entry) bool { return e.Session != prompts[1].Session }) {
+	if !agyCancelled(t, log, "hold on") {
 		t.Fatalf("the interrupted turn was not cancelled, or another was: %+v", entries)
 	}
 	forks := agyEntries(entries, "session/fork")
+	prompts := agyTurnPrompts(entries)
 	last := prompts[len(prompts)-1]
 	from := slices.IndexFunc(forks, func(e fakeagy.Entry) bool { return e.Session == last.Session })
 	if from < 0 || forks[from].From != forks[0].Session || !strings.Contains(last.Prompt, "partial") || !strings.HasSuffix(last.Prompt, "after") {
@@ -430,8 +436,8 @@ func TestAntigravityTurnStopsAtTheStepLimit(t *testing.T) {
 	if ctx.Err() != nil || !ls.agent.turnHitLimit {
 		t.Fatalf("the turn ran past its step limit: ctx=%v hit=%v", ctx.Err(), ls.agent.turnHitLimit)
 	}
-	if !agyCancelled(t, log) {
-		t.Fatal("agy's turn was not cancelled at the step limit")
+	if !agyCancelled(t, log, "keep going") {
+		t.Fatalf("agy's turn was not cancelled at the step limit, or another was: %+v", agyLog(t, log))
 	}
 }
 
@@ -2664,7 +2670,7 @@ func TestAntigravityTurnStopsAtItsTokenBudget(t *testing.T) {
 			if !ls.agent.turnHitLimit || notices != 1 || results != 2 {
 				t.Fatalf("hit the limit = %t, notices = %d, calls recorded = %d", ls.agent.turnHitLimit, notices, results)
 			}
-			testwait.Within(t, 10*time.Second, "agy's turn to be cancelled at the token budget", func() bool { return agyCancelled(t, log) })
+			testwait.Within(t, 10*time.Second, "agy's turn, and no other, to be cancelled at the token budget", func() bool { return agyCancelled(t, log, "keep reading") })
 			// The fake totals no usage for a turn it was stopped in, which still counts what its requests took.
 			if usage := conversationUsage(t, ls.id); len(usage) != 1 || usage[0].Usage.PromptTokens != 2*fakeagy.ContextUsed+fakeagy.ContextGrowth || !usage[0].Estimated {
 				t.Fatalf("usage = %+v", usage)
@@ -2699,7 +2705,7 @@ func TestAntigravityTurnStopsAtItsTokenBudgetAfterABatchHook(t *testing.T) {
 	if ctx.Err() != nil || !ls.agent.turnHitLimit {
 		t.Fatalf("the turn ended with %v, hit the limit = %t", ctx.Err(), ls.agent.turnHitLimit)
 	}
-	testwait.Within(t, 10*time.Second, "agy's turn to be cancelled at the token budget", func() bool { return agyCancelled(t, log) })
+	testwait.Within(t, 10*time.Second, "agy's turn, and no other, to be cancelled at the token budget", func() bool { return agyCancelled(t, log, "keep reading") })
 }
 
 // Setting the session's model on a conversation agy reopened has agy report the context it already holds, which the turn never spent.
