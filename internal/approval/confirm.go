@@ -26,9 +26,10 @@ type Answer struct {
 	Stopped string
 }
 
-// Rejection is a gated call that was declined, by the user, the auto reviewer, or automatically when nobody could answer; the registry words it for the model.
+// Rejection is a gated call that was declined, by the user, the auto reviewer, or automatically when nobody could answer; the tool registry words it for the model.
 type Rejection struct {
-	Feedback   string
+	Feedback string
+	// Review is the auto reviewer's verdict; nil unless the reviewer declined the call.
 	Review     *Verdict
 	Unattended bool
 	What       string // what required approval, for an unattended denial
@@ -37,7 +38,7 @@ type Rejection struct {
 
 func (r *Rejection) Error() string { return "tool use rejected" }
 
-// Refusal is the rejection a confirm answer makes, or nil when it allowed the call.
+// Refusal is the rejection a confirm answer makes, or nil when it allowed the call. Check it for nil before returning it as an error: a nil *Rejection in an error isn't nil.
 func Refusal(r Answer, command, reason string) *Rejection {
 	if r.Allowed {
 		return nil

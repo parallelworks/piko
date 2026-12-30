@@ -20,7 +20,8 @@ type Verdict struct {
 	Allowed bool
 	Text    string
 	Warning string
-	Stop    bool
+	// Stop ends the turn after the denial.
+	Stop bool
 	// Decision is what the review settled on, for the record; empty when nothing was settled.
 	Decision serverapi.ToolDecision
 }
