@@ -292,9 +292,38 @@ func (t *GrepTool) executeRipgrep(ctx context.Context, rgPath string, args grepA
 			}
 		}
 	default:
-		found.Rows = denied.searchRows(grep.RipgrepRows(out, contextLines.before > 0 || contextLines.after > 0))
+		found.Rows = searchRows(denied, grep.RipgrepRows(out, contextLines.before > 0 || contextLines.after > 0))
 	}
 	return t.view(args, searchPath, offset, headLimit).show(outputMode, found), nil
+}
+
+// searchRows drops the rows of files a deny rule covers, and a "--" that leaves at an end or doubled.
+func searchRows(denied pathRules, rows []grep.Row) []grep.Row {
+	if len(denied) == 0 {
+		return rows
+	}
+	judged := map[string]bool{}
+	var kept []grep.Row
+	for _, row := range rows {
+		if row.Path != "" {
+			covered, ok := judged[row.Path]
+			if !ok {
+				covered = denied.searchDenied(row.Path)
+				judged[row.Path] = covered
+			}
+			if covered {
+				continue
+			}
+		}
+		if row.Path == "" && (len(kept) == 0 || kept[len(kept)-1].Path == "") {
+			continue
+		}
+		kept = append(kept, row)
+	}
+	if len(kept) > 0 && kept[len(kept)-1].Path == "" {
+		kept = kept[:len(kept)-1]
+	}
+	return kept
 }
 
 type contextSpec struct {

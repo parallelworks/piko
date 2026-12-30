@@ -18,6 +18,11 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
+const (
+	changedAgentDefReason = "runs an agent definition added or changed since this session started"
+	changedAgentDefDenied = "running an agent definition added or changed since this session started"
+)
+
 // agentCatalog owns a session's subagent types and the project definition contents the user approved.
 type agentCatalog struct {
 	adhoc map[string]agentdef.Def

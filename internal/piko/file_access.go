@@ -18,11 +18,6 @@ import (
 
 const outsideFileConfirmReason = serverapi.OutsideFileConfirmReason
 
-const (
-	changedAgentDefReason = "runs an agent definition added or changed since this session started"
-	changedAgentDefDenied = "running an agent definition added or changed since this session started"
-)
-
 type workspaceAccess struct {
 	engine  *permissions.Engine
 	confirm approval.ConfirmFunc // nil fails closed

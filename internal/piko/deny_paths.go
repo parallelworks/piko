@@ -10,7 +10,6 @@ import (
 	"github.com/bmatcuk/doublestar/v4"
 	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/fspath"
-	"github.com/parallelworks/piko/internal/grep"
 	"github.com/parallelworks/piko/internal/pathfold"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/shellscan"
@@ -219,35 +218,6 @@ func (ds pathRules) walkDenied(p string, info os.FileInfo) bool {
 	}
 	_, _, ok := ds.match(accessRead, p, resolved)
 	return ok
-}
-
-// searchRows drops the rows of files a deny rule covers, and a "--" that leaves at an end or doubled.
-func (ds pathRules) searchRows(rows []grep.Row) []grep.Row {
-	if len(ds) == 0 {
-		return rows
-	}
-	judged := map[string]bool{}
-	var kept []grep.Row
-	for _, row := range rows {
-		if row.Path != "" {
-			denied, ok := judged[row.Path]
-			if !ok {
-				denied = ds.searchDenied(row.Path)
-				judged[row.Path] = denied
-			}
-			if denied {
-				continue
-			}
-		}
-		if row.Path == "" && (len(kept) == 0 || kept[len(kept)-1].Path == "") {
-			continue
-		}
-		kept = append(kept, row)
-	}
-	if len(kept) > 0 && kept[len(kept)-1].Path == "" {
-		kept = kept[:len(kept)-1]
-	}
-	return kept
 }
 
 // searchNote names the rules that can leave files out of a search under root. It names rules, never what they left out: a count of covered files that matched would let a pattern read what they hold.

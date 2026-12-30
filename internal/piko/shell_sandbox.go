@@ -348,6 +348,11 @@ type shellSandbox struct {
 // shellSandboxAvailable is how this machine confines a command, or why it can't; tests stand in for a machine that can't.
 var shellSandboxAvailable = ossandbox.Available
 
+func (a *Agent) pinWorkspaceSandbox() {
+	r := config.Load(a.cwd()).WorkspaceSandboxRequirements()
+	a.engine.TightenSandbox(r.Required, r.RequireFullForWeb)
+}
+
 type shellOrigin struct {
 	mode   permissions.Mode
 	remote bool

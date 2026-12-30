@@ -15,6 +15,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/grep"
 	"github.com/parallelworks/piko/internal/testhome"
 )
 
@@ -353,6 +354,24 @@ func TestGrepFallbackLimitsMatchingFiles(t *testing.T) {
 	out, err := (&GrepTool{workspace: ws}).executeFallback(t.Context(), grepArgs{Pattern: "needle"}, ws, "files_with_matches", 2, 0, nil)
 	if err != nil || !strings.HasPrefix(out, "Found 2 files limit: 2\n") || strings.Count(out, "\n") != 2 {
 		t.Fatalf("files_with_matches past head_limit = %q, %v", out, err)
+	}
+}
+
+// The rows of a file a deny rule covers go, with any "--" that would then stand at an end or doubled.
+func TestSearchRowsDropDeniedFiles(t *testing.T) {
+	ws := t.TempDir()
+	ds := newPathDenials(denyEngine("ReadFile(.env)"), ws)
+	env, app := filepath.Join(ws, ".env"), filepath.Join(ws, "app.go")
+	row := func(path string, n int) grep.Row { return grep.Row{Path: path, Number: n, Sep: ':', Text: "hit"} }
+	var sep grep.Row
+	for _, c := range []struct{ rows, want []grep.Row }{
+		{[]grep.Row{row(app, 1), row(app, 2), sep, row(env, 1), sep, row(app, 9)}, []grep.Row{row(app, 1), row(app, 2), sep, row(app, 9)}},
+		{[]grep.Row{row(env, 1), sep, row(app, 2), sep, row(env, 5)}, []grep.Row{row(app, 2)}},
+		{[]grep.Row{row(env, 1)}, nil},
+	} {
+		if got := searchRows(ds, c.rows); !slices.Equal(got, c.want) {
+			t.Errorf("searchRows(%v) = %v, want %v", c.rows, got, c.want)
+		}
 	}
 }
 
