@@ -55,6 +55,7 @@ type Snapshot struct {
 	paths     []string // of files, in the order the digest takes them
 	unread    []error
 	digest    string // "" when nobody can have approved the files
+	tooLarge  map[string]bool
 }
 
 type readResult struct {
@@ -348,7 +349,7 @@ func seemsUnchanged(path string, version os.FileInfo) bool {
 }
 
 func (p *pass) snapshot(workspace string) *Snapshot {
-	s := &Snapshot{workspace: workspace, settings: map[string]readResult{}, files: map[string]coveredFile{}}
+	s := &Snapshot{workspace: workspace, settings: map[string]readResult{}, files: map[string]coveredFile{}, tooLarge: map[string]bool{}}
 	s.User = p.code()
 	s.code, s.codeErr = decodeUserFile(s.User)
 	if path, err := configdirs.UserSettings(); err == nil {
@@ -408,9 +409,8 @@ func (s *Snapshot) takeSettings(p *pass, h hash.Hash, path, boundary string) rea
 		forget(path)
 		return readResult{err: c.refused}
 	}
-	c.writeTo(h, s.key(path))
-	s.cover(path, c.covered())
-	if _, tooLarge := errors.AsType[*TooLargeError](c.refused); tooLarge && known && was.refused == nil {
+	s.take(h, path, c)
+	if s.tooLarge[path] && known && was.refused == nil {
 		return readResult{was.data, &StaleError{Err: c.refused, Uncovered: true}}
 	}
 	remember(path, c)
@@ -429,9 +429,15 @@ func (s *Snapshot) takeDefinition(p *pass, h hash.Hash, path, boundary string) {
 		s.coverUnread(p, path, was, known, err)
 		return
 	}
+	s.take(h, path, c)
+	waitedOut.Delete(filepath.Clean(path))
+	lastFiles.Store(filepath.Clean(path), lastFile{coveredFile: c.covered(), version: c.version})
+}
+
+func (s *Snapshot) take(h hash.Hash, path string, c content) {
 	c.writeTo(h, s.key(path))
 	s.cover(path, c.covered())
-	lastFiles.Store(filepath.Clean(path), lastFile{coveredFile: c.covered(), version: c.version})
+	_, s.tooLarge[path] = errors.AsType[*TooLargeError](c.refused)
 }
 
 func (s *Snapshot) cover(path string, f coveredFile) {
@@ -468,6 +474,9 @@ func (s *Snapshot) Workspace() string { return s.workspace }
 
 // Paths are the files the approval covers, the settings files first.
 func (s *Snapshot) Paths() []string { return s.paths }
+
+// TooLarge reports whether nothing in the file at path applies because of its size.
+func (s *Snapshot) TooLarge(path string) bool { return s.tooLarge[path] }
 
 // Code is the user's own settings.
 func (s *Snapshot) Code() CodeSettings { return s.code }
@@ -517,12 +526,17 @@ func (s *Snapshot) SaveAnswer(allow bool) error {
 	if len(s.unread) > 0 || len(s.files) == 0 {
 		return errors.Join(s.unread...)
 	}
-	return updateCode(func(c *CodeSettings) {
+	return updateCodeIf(s.answer(allow))
+}
+
+func (s *Snapshot) answer(allow bool) func(*CodeSettings) bool {
+	return func(c *CodeSettings) bool {
 		if c.WorkspaceSettingsTrust == nil {
 			c.WorkspaceSettingsTrust = map[string]bool{}
 		}
 		c.WorkspaceSettingsTrust[s.digest] = allow
-	})
+		return true
+	}
 }
 
 // Covers reports whether these files hold data as the command, agent or skill at path. Of one that is reached through a link, they hold only where that leads.
@@ -552,15 +566,6 @@ func (s *Snapshot) Definitions() Definitions {
 // Hold reports whether data, read from the command, agent or skill at path, is one of the definitions.
 func (d Definitions) Hold(path string, data []byte) bool {
 	return d.checked == nil || d.checked.Covers(path, data)
-}
-
-// ReadWorkspaceSettingsFile reads one settings file of a workspace, as a Snapshot does.
-func ReadWorkspaceSettingsFile(workspace, path string) ([]byte, error) {
-	f := settle(regularfile.Wait, false, func(p *pass) readResult {
-		s := &Snapshot{workspace: workspace, files: map[string]coveredFile{}}
-		return s.takeSettings(p, sha256.New(), path, settingsBoundary(workspace, path))
-	})
-	return f.data, f.err
 }
 
 // TooLargeError is why piko applies nothing of a file.

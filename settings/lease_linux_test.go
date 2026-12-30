@@ -21,7 +21,7 @@ func TestReadWorkspaceSettingsFileWaitsForALease(t *testing.T) {
 		t.Fatal(err)
 	}
 	testlease.HoldUntilAsked(t, path)
-	if data, err := ReadWorkspaceSettingsFile(filepath.Dir(path), path); err != nil || string(data) != content {
+	if data, err := readSettingsFile(filepath.Dir(path), path); err != nil || string(data) != content {
 		t.Errorf("read %q, %v", data, err)
 	}
 }
@@ -64,14 +64,14 @@ func TestLeasedFileKeepsTheWorkspacesApproval(t *testing.T) {
 func TestSettingsThatStayLeasedAreAsLastRead(t *testing.T) {
 	ws, files := approvalFiles(t)
 	noSaveErr(t, SaveWorkspaceSettingsTrust(ws, true))
-	want, err := ReadWorkspaceSettingsFile(ws, files[1])
+	want, err := readSettingsFile(ws, files[1])
 	require.NoError(t, err)
 	for _, file := range files {
 		testlease.Hold(t, file)
 	}
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
-		got, err := ReadWorkspaceSettingsFile(ws, files[1])
+		got, err := readSettingsFile(ws, files[1])
 		require.ErrorAs(t, err, new(*StaleError))
 		require.Equal(t, want, got)
 		require.LessOrEqual(t, time.Since(start), time.Minute+time.Second)
@@ -146,4 +146,18 @@ func TestHeldFilesShareOneWait(t *testing.T) {
 		require.Zero(t, took(RecentSnapshot), "it waits only once for files it never read")
 		require.Equal(t, time.Minute, took(ReadSnapshot))
 	})
+}
+
+// The edit is made by the time it finds the file held, so it is the approval alone that waits.
+func TestRuleSavedAsAFileBecomesHeldKeepsTheApproval(t *testing.T) {
+	ws, files := approvalFiles(t)
+	noSaveErr(t, SaveWorkspaceSettingsTrust(ws, true))
+	edits := 0
+	require.NoError(t, SaveWorkspaceRules(t.Context(), ws, "settings.json", "deny", func(rules []string) []string {
+		edits++
+		testlease.HoldUntilAsked(t, files[3])
+		return append(rules, "ReadFile(secret.txt)")
+	}))
+	require.Equal(t, 1, edits)
+	require.True(t, LoadCode().WorkspaceTrusted(ws))
 }

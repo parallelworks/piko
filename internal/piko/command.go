@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"net/http"
@@ -295,56 +296,81 @@ func promptLine(s string) string {
 }
 
 // promptWorkspaceSettingsTrust asks once per content whether the workspace's
-// settings files may apply, and saves the answer; editing the files asks
-// again. Non-interactive runs leave undecided content ignored rather than
-// hanging on a prompt.
-func promptWorkspaceSettingsTrust(ws string) {
-	if settings.LoadCode().WorkspaceTrustDecided(ws) {
-		return
+// settings files may apply, saves the answer, and returns the settings to go
+// on with; editing the files asks again. Non-interactive runs leave undecided
+// content unapplied rather than hanging on a prompt.
+func promptWorkspaceSettingsTrust(ctx context.Context, ws string) config.Config {
+	interactive := flagPrompt == "" && term.IsTerminal(int(os.Stdin.Fd()))
+	return askWorkspaceSettingsTrust(ctx, ws, interactive, os.Stdin, os.Stdout, os.Stderr)
+}
+
+func askWorkspaceSettingsTrust(ctx context.Context, ws string, interactive bool, in io.Reader, out, errOut io.Writer) config.Config {
+	// The answer is for what this holds, whatever becomes of the files while the question is up.
+	shown := config.Read(ctx, ws)
+	if shown.Files.Decided() {
+		return shown
 	}
-	files := settings.WorkspaceSettingsPaths(ws)
-	if flagPrompt != "" || !term.IsTerminal(int(os.Stdin.Fd())) {
-		fmt.Fprintln(os.Stderr, "Ignoring workspace configuration files (not yet approved; launch interactively to decide):")
-		for _, f := range files {
-			fmt.Fprintln(os.Stderr, "  "+promptLine(f))
+	if err := shown.Files.Unread(); err != nil {
+		fmt.Fprintln(errOut, "piko can't ask whether this workspace's configuration files may apply, as it can't read all it needs to. Until it can, they grant nothing that you haven't approved before:")
+		for reason := range strings.Lines(err.Error()) {
+			fmt.Fprintln(errOut, "  "+promptLine(reason))
 		}
-		return
+		return shown
 	}
-	fmt.Println("This workspace has configuration files piko has not applied before:")
+	if !interactive {
+		fmt.Fprintln(errOut, "Applying only the ask and deny rules of these workspace configuration files (not yet approved; launch interactively to decide):")
+		for _, f := range shown.Files.Paths() {
+			fmt.Fprintln(errOut, "  "+promptedFile(shown, f))
+		}
+		return shown
+	}
+	fmt.Fprintln(out, "This workspace has configuration files piko has not applied before:")
 	grants := map[string]*settings.CodeSettings{}
-	for _, layer := range config.Now(ws).Layers() {
-		if layer.Rules != "" && slices.Contains(files, layer.Source) {
+	for _, layer := range shown.Layers() {
+		if layer.Rules != "" && !layer.UserLevel {
 			grants[layer.Source] = layer.Settings()
 		}
 	}
-	for _, f := range files {
-		fmt.Println("  " + promptLine(f))
+	for _, f := range shown.Files.Paths() {
+		fmt.Fprintln(out, "  "+promptedFile(shown, f))
 		if s := grants[f]; s != nil {
 			if s.PermissionMode != "" {
-				fmt.Println("    permissionMode: " + promptLine(s.PermissionMode))
+				fmt.Fprintln(out, "    permissionMode: "+promptLine(s.PermissionMode))
 			}
 			rules := s.Rules("allow")
 			for i, rule := range rules {
 				if i == maxPromptedRules {
-					fmt.Printf("    ... and %d more\n", len(rules)-i)
+					fmt.Fprintf(out, "    ... and %d more\n", len(rules)-i)
 					break
 				}
-				fmt.Println("    permissions.allow: " + promptLine(rule))
+				fmt.Fprintln(out, "    permissions.allow: "+promptLine(rule))
 			}
 		}
 	}
-	fmt.Println("They can set the permission mode, pre-approve tools, add MCP servers, and define agents, slash commands, and skills.")
-	fmt.Print("Apply them? [y/N] ")
-	line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+	fmt.Fprintln(out, "They can set the permission mode, pre-approve tools, add MCP servers, and define agents, slash commands, and skills.")
+	fmt.Fprint(out, "Apply them? [y/N] ")
+	line, _ := bufio.NewReader(in).ReadString('\n')
 	answer := strings.ToLower(strings.TrimSpace(line))
 	allow := answer == "y" || answer == "yes"
-	if err := settings.SaveWorkspaceSettingsTrust(ws, allow); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: your answer was not saved, so the files are ignored and you will be asked again: %v\n", err)
-		return
+	if err := shown.Files.SaveAnswer(allow); err != nil {
+		fmt.Fprintf(errOut, "Warning: your answer was not saved, so only their ask and deny rules apply and you will be asked again: %v\n", err)
+		return shown
 	}
-	if !allow {
-		fmt.Println("Ignoring them; the answer is saved and asked again if the files change.")
+	now := config.Read(ctx, ws)
+	switch {
+	case !now.Files.Decided():
+		fmt.Fprintln(errOut, "The files changed while you were asked, and your answer is for what piko showed you. Only the ask and deny rules of what they hold now apply, and piko asks about it at the next launch.")
+	case !allow:
+		fmt.Fprintln(out, "Applying only their ask and deny rules; the answer is saved and asked again if the files change.")
 	}
+	return now
+}
+
+func promptedFile(cfg config.Config, path string) string {
+	if cfg.Files.TooLarge(path) {
+		return promptLine(path) + " (too large, so nothing in it applies)"
+	}
+	return promptLine(path)
 }
 
 func run(cmd *cobra.Command, args []string) error {
@@ -379,8 +405,7 @@ func run(cmd *cobra.Command, args []string) error {
 	}
 
 	// Load config files, asking about not-yet-approved workspace settings first.
-	promptWorkspaceSettingsTrust(ws)
-	cfg := config.Read(cmd.Context(), ws)
+	cfg := promptWorkspaceSettingsTrust(cmd.Context(), ws)
 	settings := cfg.Settings()
 
 	// Resolve agent definitions and, with --agent, run one as the main session:
@@ -583,7 +608,7 @@ func RunAgentsInteractive(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	promptWorkspaceSettingsTrust(ws)
+	promptWorkspaceSettingsTrust(ctx, ws)
 	mainAgentDef = nil
 	sdkClient, err := codePlatformClient(ctx)
 	if err != nil {

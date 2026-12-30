@@ -2,6 +2,7 @@ package settings
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -154,7 +155,7 @@ func putMCPServerAt(ctx context.Context, path, name string, cfg MCPServerConfig,
 	if err != nil {
 		return err
 	}
-	return updateRawSettings(ctx, path, os.ReadFile, func(raw map[string]json.RawMessage) (bool, error) {
+	return updateRawSettings(ctx, path, func(raw map[string]json.RawMessage) (bool, error) {
 		key, servers, err := mcpServersMember(path, raw)
 		if err != nil {
 			return false, err
@@ -173,7 +174,7 @@ func putMCPServerAt(ctx context.Context, path, name string, cfg MCPServerConfig,
 // RemoveMCPServerAt deletes mcpServers[name] from the file at path; removed is
 // false when the name isn't defined there. An emptied mcpServers key is dropped.
 func RemoveMCPServerAt(ctx context.Context, path, name string) (removed bool, err error) {
-	err = updateRawSettings(ctx, path, os.ReadFile, func(raw map[string]json.RawMessage) (bool, error) {
+	err = updateRawSettings(ctx, path, func(raw map[string]json.RawMessage) (bool, error) {
 		key, servers, err := mcpServersMember(path, raw)
 		if err != nil {
 			return false, err
@@ -299,9 +300,9 @@ func objectRepeatedAsNonObject(data []byte) (string, bool) {
 	return lost[0], true
 }
 
-func updateRulesAt(ctx context.Context, workspace, path, key string, mutate func(rules []string) []string) error {
-	read := func(p string) ([]byte, error) { return ReadWorkspaceSettingsFile(workspace, p) }
-	return updateRawSettings(ctx, path, read, func(raw map[string]json.RawMessage) (bool, error) {
+// editRules is an edit of permissions.<key> for editRawSettings.
+func editRules(path, key string, mutate func(rules []string) []string) func(raw map[string]json.RawMessage) (bool, error) {
+	return func(raw map[string]json.RawMessage) (bool, error) {
 		var perms map[string]json.RawMessage
 		var rules []string
 		if err := rawKey(path, raw, "permissions", &perms); err != nil {
@@ -327,7 +328,7 @@ func updateRulesAt(ctx context.Context, workspace, path, key string, mutate func
 			return true, nil
 		}
 		return true, setRawKey(raw, "permissions", perms)
-	})
+	}
 }
 
 func rawKey(path string, raw map[string]json.RawMessage, key string, v any) error {
@@ -348,8 +349,8 @@ func setRawKey(raw map[string]json.RawMessage, key string, v any) error {
 	return nil
 }
 
-// updateRawSettings writes only when mutate reports a change; keys mutate leaves alone survive byte for byte.
-func updateRawSettings(ctx context.Context, path string, read func(string) ([]byte, error), mutate func(raw map[string]json.RawMessage) (bool, error)) error {
+// updateRawSettings is editRawSettings under the lock.
+func updateRawSettings(ctx context.Context, path string, mutate func(raw map[string]json.RawMessage) (bool, error)) error {
 	if filepath.Base(path) == localSettingsFileName {
 		defer keepLocalSettingsOutOfGit(ctx, path)
 	}
@@ -358,15 +359,21 @@ func updateRawSettings(ctx context.Context, path string, read func(string) ([]by
 		return err
 	}
 	defer unlock()
-	if isCode {
-		read = func(string) ([]byte, error) { return folded, nil }
+	data := folded
+	if !isCode {
+		data, err = os.ReadFile(path)
 	}
+	_, err = editRawSettings(path, data, err, mutate)
+	return err
+}
+
+// editRawSettings edits the settings file at path, from which data and err were read, and returns what it wrote. It writes only when mutate reports a change; keys mutate leaves alone survive byte for byte.
+func editRawSettings(path string, data []byte, err error, mutate func(raw map[string]json.RawMessage) (bool, error)) (written []byte, _ error) {
 	raw := map[string]json.RawMessage{}
-	data, err := read(path)
 	switch {
 	case err == nil && len(bytes.TrimSpace(data)) > 0:
 		if err := json.Unmarshal(data, &raw); err != nil {
-			return fmt.Errorf("parsing %s: %w", path, err)
+			return nil, fmt.Errorf("parsing %s: %w", path, err)
 		}
 		// A file containing JSON `null` unmarshals the map to nil.
 		if raw == nil {
@@ -374,31 +381,31 @@ func updateRawSettings(ctx context.Context, path string, read func(string) ([]by
 		}
 		// A spelling that does not decode is left for the MCP writers to report.
 		if err := normalizeMCPServers(path, raw, data); err != nil {
-			return err
+			return nil, err
 		}
 	case err != nil && !os.IsNotExist(err):
-		return err
+		return nil, err
 	}
 	changed, err := mutate(raw)
 	if err != nil || !changed {
-		return err
+		return nil, err
 	}
 	out, err := json.MarshalIndent(raw, "", "  ")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
+		return nil, err
 	}
 	mode := sharedFileMode(path)
 	if privateSettingsFile(path) {
 		mode = privateFileMode(path)
 	}
 	if err := writeFileAtomic(path, out, mode); err != nil {
-		return err
+		return nil, err
 	}
 	rememberWritten(path, out)
-	return nil
+	return out, nil
 }
 
 // privateSettingsFile reports whether path is a settings file that can hold
@@ -446,24 +453,79 @@ func resolveWithinWorkspace(workspace, path string) (string, error) {
 	return resolved, nil
 }
 
-// SaveWorkspaceRules edits permissions.<key> in a workspace settings file. Trust carries forward only when the user had approved the workspace or nothing was there to approve. It saves nothing while it can't tell, as a file can't be read, since the edit would cost the workspace its approval.
+// SaveWorkspaceRules edits permissions.<key> in a workspace settings file. Trust carries forward only when the user had approved the workspace or nothing was there to approve, and nothing but this edit changed the files. It saves nothing while it can't tell, as a file can't be read, since the edit would cost the workspace its approval.
 func SaveWorkspaceRules(ctx context.Context, workspace, name, key string, mutate func(rules []string) []string) error {
+	if name == localSettingsFileName {
+		if path, err := ProjectSettingsWritePath(workspace, name); err == nil {
+			defer keepLocalSettingsOutOfGit(ctx, path)
+		}
+	}
+	var edited *rulesEdit
+	// It waits for a held file without the lock.
+	return settle(ctx, true, func(p *pass) (err error) {
+		defer lockWorkspaceSettings()()
+		if edited == nil {
+			if edited, err = p.editRules(workspace, name, key, mutate); err != nil {
+				return err
+			}
+		}
+		return p.approve(workspace, edited)
+	})
+}
+
+// rulesEdit is a settings file that piko edited.
+type rulesEdit struct {
+	path string
+	// approved are the files of the workspace with this edit, and nil when there is no approval to carry over to them.
+	approved map[string]coveredFile
+}
+
+func (p *pass) editRules(workspace, name, key string, mutate func(rules []string) []string) (*rulesEdit, error) {
+	before := p.snapshot(workspace)
+	if err := cmp.Or(before.Unread(), before.LocalUnsure()); err != nil {
+		return nil, err
+	}
 	path, err := ProjectSettingsWritePath(workspace, name)
+	if err != nil {
+		return nil, err
+	}
+	// Read again, to keep an edit that another program made since.
+	now, err := readContent(path, settingsBoundary(workspace, path))
+	if refused := cmp.Or(now.refused, err); refused != nil && !isMissing(refused) {
+		return nil, refused
+	}
+	written, err := editRawSettings(path, now.data, err, editRules(path, key, mutate))
+	if err != nil {
+		return nil, err
+	}
+	edited := &rulesEdit{path: path}
+	was, _ := before.Settings(path)
+	if written != nil && bytes.Equal(was, now.data) && (before.Approved() || len(before.files) == 0) {
+		edited.approved = maps.Clone(before.files)
+		edited.approved[path] = content{head: sizeHead(len(written)), data: written}.covered()
+	}
+	return edited, nil
+}
+
+// approve has the user's approval cover the edit too, unless something else changed the files.
+func (p *pass) approve(workspace string, edited *rulesEdit) error {
+	p.held = nil
+	if edited.approved == nil {
+		return nil
+	}
+	after := p.snapshot(workspace)
+	if err := after.Unread(); err != nil {
+		return fmt.Errorf("%s is saved, but the workspace needs your approval again: %w", edited.path, err)
+	}
+	p.held = nil
+	if !maps.Equal(after.files, edited.approved) {
+		return nil
+	}
+	codePath, err := ReadPath()
 	if err != nil {
 		return err
 	}
-	files := ReadSnapshot(ctx, workspace)
-	if err := files.Unread(); err != nil {
-		return err
-	}
-	trusted := len(files.Paths()) == 0 || files.Approved()
-	if err := updateRulesAt(ctx, workspace, path, key, mutate); err != nil {
-		return err
-	}
-	if trusted {
-		return SaveWorkspaceSettingsTrust(workspace, true)
-	}
-	return nil
+	return editCode(codePath, after.answer(true))
 }
 
 // WorkspaceSettingsPaths returns the workspace-authored files that configure
@@ -474,14 +536,10 @@ func WorkspaceSettingsPaths(workspace string) []string {
 	return RecentSnapshot(regularfile.NoWait, workspace).Paths()
 }
 
-// WorkspaceDefinitionPaths returns the repo-supplied agent, slash-command, and
-// skill definition files in a stable order.
-func WorkspaceDefinitionPaths(workspace string) []string {
-	files, _ := workspaceDefinitions(workspace, nil)
-	return files
-}
-
-// workspaceDefinitions is WorkspaceDefinitionPaths with an error for each folder that can't be listed or looked into. In place of what that holds, it returns those of the known files that are in it.
+// workspaceDefinitions returns the repo-supplied agent, slash-command, and
+// skill definition files in a stable order, with an error for each folder that
+// can't be listed or looked into. In place of what that holds, it returns those
+// of the known files that are in it.
 func workspaceDefinitions(workspace string, known map[string]coveredFile) (files []string, unlisted []error) {
 	if workspace == "" {
 		return nil, nil

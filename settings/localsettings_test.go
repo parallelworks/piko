@@ -61,7 +61,7 @@ func TestWorktreeSavesAndTrustsTheMainCheckoutLocalSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	local := filepath.Join(main, ".agents", "settings.local.json")
-	data, err := ReadWorkspaceSettingsFile(worktree, ProjectSettingsPath(worktree, "settings.local.json"))
+	data, err := readSettingsFile(worktree, ProjectSettingsPath(worktree, "settings.local.json"))
 	if err != nil {
 		t.Fatalf("the worktree must read the main checkout's file: %v", err)
 	}

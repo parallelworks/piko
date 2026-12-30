@@ -563,6 +563,11 @@ func updateCodeIf(mutate func(*CodeSettings) bool) error {
 		return err
 	}
 	defer unlock()
+	return editCode(path, mutate)
+}
+
+// editCode is updateCodeIf for a caller that holds the lock.
+func editCode(path string, mutate func(*CodeSettings) bool) error {
 	data, err := foldLegacyCode(path)
 	if err != nil {
 		return err

@@ -1,6 +1,8 @@
 package settings
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"io"
 	"maps"
 	"os"
@@ -8,12 +10,14 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"testing/iotest"
 	"time"
 
 	"github.com/parallelworks/piko/internal/configdirs"
+	"github.com/parallelworks/piko/internal/regularfile"
 	"github.com/stretchr/testify/require"
 )
 
@@ -34,6 +38,15 @@ func setMode(t *testing.T, path string, mode os.FileMode) (restore func()) {
 	restore = func() { require.NoError(t, os.Chmod(path, info.Mode().Perm())) }
 	t.Cleanup(func() { _ = os.Chmod(path, info.Mode().Perm()) })
 	return restore
+}
+
+// readSettingsFile reads one settings file of a workspace, wherever it is, as a Snapshot does.
+func readSettingsFile(workspace, path string) ([]byte, error) {
+	f := settle(regularfile.Wait, false, func(p *pass) readResult {
+		s := &Snapshot{workspace: workspace, files: map[string]coveredFile{}, tooLarge: map[string]bool{}}
+		return s.takeSettings(p, sha256.New(), path, settingsBoundary(workspace, path))
+	})
+	return f.data, f.err
 }
 
 const denySecret = `{"permissions":{"deny":["ReadFile(secret.txt)"]}}`
@@ -124,10 +137,10 @@ func TestUnreadFileKeepsTheWorkspacesApproval(t *testing.T) {
 		ws, files := approvalFiles(t)
 		noSaveErr(t, SaveWorkspaceSettingsTrust(ws, true))
 		writeText(t, files[1], `{"permissions":{"allow":["Bash"]}}`)
-		_, err := ReadWorkspaceSettingsFile(ws, files[1])
+		_, err := readSettingsFile(ws, files[1])
 		require.NoError(t, err)
 		makeUnreadable(t, filepath.Dir(files[1]))
-		data, err := ReadWorkspaceSettingsFile(ws, files[1])
+		data, err := readSettingsFile(ws, files[1])
 		require.ErrorAs(t, err, new(*StaleError))
 		require.Contains(t, string(data), "Bash")
 		require.False(t, LoadCode().WorkspaceTrusted(ws), "the approval was for what the file held before")
@@ -260,7 +273,7 @@ func TestFileTooLargeToCover(t *testing.T) {
 	}
 	ws, files := approvalFiles(t)
 	require.NoError(t, os.Truncate(files[1], MaxCoveredFileBytes+1))
-	data, err := ReadWorkspaceSettingsFile(ws, files[1])
+	data, err := readSettingsFile(ws, files[1])
 	require.ErrorAs(t, err, new(*TooLargeError))
 	require.Empty(t, data)
 }
@@ -297,6 +310,73 @@ func TestRuleIsNotSavedAtTheCostOfTheApproval(t *testing.T) {
 	}
 }
 
+// The approval was for what the files held and for piko's own edit, not for what else becomes of them meanwhile.
+func TestRuleSavedWhileAnotherProgramEditsNeedsANewApproval(t *testing.T) {
+	t.Run("another file", func(t *testing.T) {
+		ws, files := approvalFiles(t)
+		noSaveErr(t, SaveWorkspaceSettingsTrust(ws, true))
+		require.NoError(t, SaveWorkspaceRules(t.Context(), ws, "settings.json", "deny", func(rules []string) []string {
+			writeText(t, files[3], "Evil.")
+			return append(rules, "ReadFile(secret.txt)")
+		}))
+		require.False(t, LoadCode().WorkspaceTrusted(ws))
+		data, err := os.ReadFile(files[1])
+		require.NoError(t, err)
+		require.Contains(t, string(data), "secret.txt")
+	})
+	t.Run("the same file", func(t *testing.T) {
+		ws, files := approvalFiles(t)
+		for range 200 {
+			writeText(t, files[1], `{"model":"m"}`)
+			noSaveErr(t, SaveWorkspaceSettingsTrust(ws, true))
+			var editing sync.WaitGroup
+			editing.Go(func() {
+				if os.WriteFile(files[1]+".new", []byte(`{"permissionMode":"bypass-permissions"}`), 0o600) == nil {
+					_ = os.Rename(files[1]+".new", files[1])
+				}
+			})
+			require.NoError(t, SaveWorkspaceRules(t.Context(), ws, "settings.json", "deny", addRule("ReadFile(secret.txt)")))
+			editing.Wait()
+			data, err := os.ReadFile(files[1])
+			require.NoError(t, err)
+			require.False(t, strings.Contains(string(data), "bypass") && LoadCode().WorkspaceTrusted(ws), "approved %s", data)
+		}
+	})
+}
+
+func TestSessionsSavingRulesAtOnceKeepTheApproval(t *testing.T) {
+	ws, _ := approvalFiles(t)
+	noSaveErr(t, SaveWorkspaceSettingsTrust(ws, true))
+	names := []string{"settings.json", localSettingsFileName}
+	var saving sync.WaitGroup
+	for i := range 16 {
+		saving.Go(func() {
+			if err := SaveWorkspaceRules(t.Context(), ws, names[i%2], "deny", addRule(fmt.Sprintf("ReadFile(%d)", i))); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	saving.Wait()
+	s := ReadSnapshot(t.Context(), ws)
+	require.True(t, s.Approved())
+	for i := range 16 {
+		_, project, local := s.SettingsPaths()
+		data, err := s.Settings([]string{project, local}[i%2])
+		require.NoError(t, err)
+		require.Contains(t, string(data), fmt.Sprintf("ReadFile(%d)", i))
+	}
+}
+
+func TestRuleIsSavedBesideAFileTooLargeToCover(t *testing.T) {
+	ws, files := approvalFiles(t)
+	require.NoError(t, os.Truncate(files[3], MaxCoveredFileBytes+1))
+	noSaveErr(t, SaveWorkspaceSettingsTrust(ws, true))
+	require.NoError(t, SaveWorkspaceRules(t.Context(), ws, "settings.json", "deny", addRule("ReadFile(secret.txt)")))
+	require.True(t, LoadCode().WorkspaceTrusted(ws))
+	require.NoError(t, os.Truncate(files[1], MaxCoveredFileBytes+1))
+	require.ErrorAs(t, SaveWorkspaceRules(t.Context(), ws, "settings.json", "deny", addRule("ReadFile(more.txt)")), new(*TooLargeError))
+}
+
 func TestUnreadWorkspaceSettingsReadAsLastRead(t *testing.T) {
 	xdgHome(t)
 	ws := t.TempDir()
@@ -304,7 +384,7 @@ func TestUnreadWorkspaceSettingsReadAsLastRead(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(ws, ".agents", name)
 			read := func() (string, error) {
-				data, err := ReadWorkspaceSettingsFile(ws, path)
+				data, err := readSettingsFile(ws, path)
 				return string(data), err
 			}
 			writeText(t, path, denySecret)
@@ -386,6 +466,7 @@ func TestLocalSettingsStayWhereTheyWereFound(t *testing.T) {
 			restore()
 			noSaveErr(t, SaveWorkspaceSettingsTrust(worktree, true))
 			makeUnreadable(t, unread)
+			require.ErrorIs(t, SaveWorkspaceRules(t.Context(), worktree, localSettingsFileName, "deny", addRule("ReadFile(more.txt)")), os.ErrPermission)
 			s := RecentSnapshot(t.Context(), worktree)
 			require.ErrorIs(t, s.LocalUnsure(), os.ErrPermission)
 			_, _, path = s.SettingsPaths()
