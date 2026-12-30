@@ -512,6 +512,73 @@ func TestUnreadSettingsOfTheAgentsFolderStandInAsLastRead(t *testing.T) {
 	require.Equal(t, want, LoadCode().Rules("deny"))
 }
 
+// Until a save creates code.json, the agents folder's settings stand in for it. They go on doing so while piko can't look whether it is there by now.
+func TestSettingsStandInForACodeFileThatCannotBeLookedFor(t *testing.T) {
+	want := []string{"ReadFile(secret.txt)"}
+	prepare := func(t *testing.T) (code, standIn string) {
+		xdgHome(t)
+		code, err := ReadPath()
+		require.NoError(t, err)
+		require.NoError(t, os.MkdirAll(filepath.Dir(code), 0o700))
+		standIn, err = configdirs.UserSettings()
+		require.NoError(t, err)
+		writeText(t, standIn, `{"permissions":{"deny":["ReadFile(secret.txt)"]},"remoteControl":{"maxPermissionMode":"read-only"}}`)
+		return code, standIn
+	}
+	requireStandIn := func(t *testing.T, code, standIn string) {
+		t.Helper()
+		c, err := LoadCodeStrict()
+		require.ErrorContains(t, err, code)
+		require.Equal(t, want, c.Rules("deny"))
+		require.Equal(t, "read-only", c.RemoteControl.MaxPermissionMode)
+		s := RecentSnapshot(t.Context(), t.TempDir())
+		require.Equal(t, want, s.Code().Rules("deny"))
+		require.Equal(t, standIn, s.User.Source)
+		require.ErrorContains(t, s.Unread(), code)
+	}
+	t.Run("a folder that can't be entered", func(t *testing.T) {
+		code, standIn := prepare(t)
+		require.Equal(t, want, LoadCode().Rules("deny"))
+		restore := makeUnreadable(t, filepath.Dir(code))
+		requireStandIn(t, code, standIn)
+		restoreStandIn := makeUnreadable(t, standIn)
+		requireStandIn(t, code, standIn)
+		restoreStandIn()
+		// A save makes the folder piko's own again, and code.json a copy of what stood in for it.
+		require.NoError(t, SaveCodeEffort("low"))
+		c, err := LoadCodeStrict()
+		require.NoError(t, err)
+		require.Equal(t, want, c.Rules("deny"))
+		require.Equal(t, "low", c.Effort)
+		restore()
+		writeText(t, code, `{"permissions":{"deny":["ReadFile(other.txt)"]}}`)
+		require.Equal(t, []string{"ReadFile(other.txt)"}, LoadCode().Rules("deny"))
+		makeUnreadable(t, filepath.Dir(code))
+		require.Equal(t, []string{"ReadFile(other.txt)"}, LoadCode().Rules("deny"))
+	})
+	t.Run("a code.json that can't be read", func(t *testing.T) {
+		code, standIn := prepare(t)
+		require.Equal(t, want, LoadCode().Rules("deny"))
+		writeText(t, code, "{}")
+		makeUnreadable(t, code)
+		requireStandIn(t, code, standIn)
+		require.ErrorContains(t, SaveCodeEffort("low"), code, "it would replace what is there")
+	})
+	t.Run("a file in place of the folder", func(t *testing.T) {
+		code, _ := prepare(t)
+		require.NoError(t, os.Remove(filepath.Dir(code)))
+		writeText(t, filepath.Dir(code), "")
+		require.Equal(t, want, LoadCode().Rules("deny"))
+	})
+	t.Run("a folder that was never looked into", func(t *testing.T) {
+		code, _ := prepare(t)
+		makeUnreadable(t, filepath.Dir(code))
+		_, err := LoadCodeStrict()
+		require.ErrorIs(t, err, os.ErrPermission)
+		require.Empty(t, LoadCode().Rules("deny"))
+	})
+}
+
 // A linked worktree uses the main checkout's settings.local.json, which only its .git and that git directory's commondir lead to.
 func TestLocalSettingsStayWhereTheyWereFound(t *testing.T) {
 	for _, name := range []string{".git", "commondir", "the folder of commondir"} {

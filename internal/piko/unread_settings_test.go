@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/configdirs"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/serverapi"
@@ -49,15 +50,27 @@ func TestSessionKeepsItsRulesWhileASettingsFileCannotBeRead(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("a file's mode keeps no one from reading it")
 	}
-	for _, name := range []string{"code.json", "settings.json", "settings.local.json"} {
+	const standIn = "what stands in for code.json"
+	for _, name := range []string{"code.json", standIn, "settings.json", "settings.local.json"} {
 		t.Run(name, func(t *testing.T) {
-			var path string
+			var path, unread string
 			rig, ls := workflowRig(t, "native", func(workflowRequest) workflowReply { return workflowReply{Text: "done"} }, func(rig *clientTestRig, _ *serverapi.CreateSessionRequest) {
 				var err error
 				path, err = settings.ReadPath()
 				require.NoError(t, err)
-				if name != "code.json" {
+				unread = path
+				switch name {
+				case "code.json":
+				case standIn:
+					// Nothing saved code.json yet, and its folder can't be entered to see.
+					require.NoFileExists(t, path)
+					unread = filepath.Dir(path)
+					require.NoError(t, os.MkdirAll(unread, 0o700))
+					path, err = configdirs.UserSettings()
+					require.NoError(t, err)
+				default:
 					path = filepath.Join(rig.ws, ".agents", name)
+					unread = path
 				}
 				testhome.WriteJSON(t, path, map[string]any{
 					"permissions":   map[string]any{"deny": []string{"ReadFile(secret.txt)"}},
@@ -67,10 +80,11 @@ func TestSessionKeepsItsRulesWhileASettingsFileCannotBeRead(t *testing.T) {
 				require.NoError(t, settings.SaveWorkspaceSettingsTrust(rig.ws, true))
 			})
 			limit, trusted := remoteCeiling(), settings.LoadCode().WorkspaceTrusted(rig.ws)
-			require.Equal(t, name == "code.json", limit == permissions.ModeReadOnly)
-			require.Equal(t, name != "code.json", trusted)
-			require.NoError(t, os.Chmod(path, 0))
-			t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+			users := name == "code.json" || name == standIn
+			require.Equal(t, users, limit == permissions.ModeReadOnly)
+			require.Equal(t, !users, trusted)
+			require.NoError(t, os.Chmod(unread, 0))
+			t.Cleanup(func() { _ = os.Chmod(unread, 0o700) })
 			_, err := newDaemonConn(rig.dial).attach(t.Context(), ls.id, "", false)
 			require.NoError(t, err)
 			require.NotContains(t, callTool(t, ls.agent, "ReadFile", map[string]any{"path": "secret.txt"}), "the secret")

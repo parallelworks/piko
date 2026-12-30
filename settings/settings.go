@@ -433,15 +433,27 @@ func (p *pass) code() UserFile {
 		forget(path)
 		data, err = nil, &fs.PathError{Op: "read", Path: path, Err: fs.ErrNotExist}
 	}
-	if !errors.Is(err, fs.ErrNotExist) {
+	_, wasMissing := missingCode.Load(path)
+	switch {
+	case isMissing(err):
+		missingCode.Store(path, true)
+	case err == nil || data != nil || !wasMissing:
+		missingCode.Delete(path)
 		return UserFile{path, data, err}
 	}
 	// A save landing after the read above leaves the agents dir's file as it was, so this is what a read just before that save returns.
-	if seed := p.agentsDirSettings(); seed.Data != nil || seed.Err != nil {
-		return seed
+	seed := p.agentsDirSettings()
+	switch {
+	case seed.Data == nil && seed.Err == nil:
+		return UserFile{path, nil, err}
+	case !isMissing(err) && seed.Data != nil:
+		seed.Err = &StaleError{Err: err, StandsIn: true}
 	}
-	return UserFile{path, nil, err}
+	return seed
 }
+
+// missingCode has the path of code.json from when it was found missing until it is read. While piko can't tell whether it is there by now, what stands in for it goes on doing so.
+var missingCode sync.Map
 
 // readCodeFile reads code.json for a save, taking an empty one for a missing one.
 func readCodeFile(path string) ([]byte, error) {

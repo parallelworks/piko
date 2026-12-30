@@ -283,12 +283,14 @@ func (c Config) Warnings() []hooks.Warning {
 		loaded := layer.load()
 		s, err := loaded.settings, loaded.err
 		if stale := loaded.stale; stale != nil {
-			kept := "what"
-			if stale.Uncovered {
-				kept = "the ask and deny rules"
+			message := "settings file can't be read, so piko goes on with what it last read from it"
+			switch {
+			case stale.Uncovered:
+				message = "settings file can't be read, so piko goes on with the ask and deny rules it last read from it"
+			case stale.StandsIn:
+				message = "piko goes on with this file, as it can't tell whether your own settings file has taken its place"
 			}
-			warns = append(warns, hooks.Warning{Source: layer.Source,
-				Message: fmt.Sprintf("settings file can't be read, so piko goes on with %s it last read from it: %v", kept, stale)})
+			warns = append(warns, hooks.Warning{Source: layer.Source, Message: fmt.Sprintf("%s: %v", message, stale)})
 		}
 		// The agents dir's servers reach a session only through code.json's layer, which names any it skips.
 		if !layer.hooksOnly {

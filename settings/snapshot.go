@@ -25,6 +25,8 @@ type StaleError struct {
 	Err error
 	// Uncovered says that the approval covers something else than this content, so of it only what takes access away applies.
 	Uncovered bool
+	// StandsIn says that this is the content of the file that stands in for the one that can't be read, which wasn't there when piko last looked.
+	StandsIn bool
 }
 
 func (e *StaleError) Error() string { return e.Err.Error() }
