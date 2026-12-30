@@ -4,6 +4,7 @@ import (
 	"cmp"
 
 	"github.com/parallelworks/piko/internal/gitguard"
+	"github.com/parallelworks/piko/internal/localsession"
 	"github.com/parallelworks/piko/internal/pathguard"
 	"github.com/parallelworks/piko/internal/permissions"
 )
@@ -31,7 +32,7 @@ func checkShellCommand(engine *permissions.Engine, command, workspace string, re
 		return shellBlocked, reason
 	}
 	if remote {
-		if refusal := pathguard.OpensLocalSession(command); refusal != "" {
+		if refusal := localsession.Opens(command); refusal != "" {
 			return shellBlocked, refusal
 		}
 	}

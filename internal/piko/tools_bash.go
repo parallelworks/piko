@@ -19,6 +19,7 @@ import (
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/hooks"
+	"github.com/parallelworks/piko/internal/localsession"
 	"github.com/parallelworks/piko/internal/pathguard"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/textutil"
@@ -266,7 +267,7 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 	sb, unsandboxed := shellSandboxFor(ctx, t.workspace, t.writable.roots(), origin, leave)
 	// A piko the sandbox confines can't reach the daemon to open a session. Ahead of a sandbox that failed to build, whose refusal suggests leaving it.
 	if origin.remote && !sb.confines() {
-		if refusal := pathguard.OpensLocalSession(args.Command); refusal != "" {
+		if refusal := localsession.Opens(args.Command); refusal != "" {
 			return shellCall{}, remoteRefused(t.hooks, tool, rawArgs, refusal), nil
 		}
 	}

@@ -1,10 +1,10 @@
-package piko
+package localsession
 
 import (
 	"strings"
 	"testing"
 
-	"github.com/parallelworks/piko/internal/pathguard"
+	"github.com/parallelworks/piko/internal/shellscan"
 )
 
 func TestCommandsThatOpenALocalSession(t *testing.T) {
@@ -180,7 +180,7 @@ func TestCommandsThatOpenALocalSession(t *testing.T) {
 		"export GIT_PAGER=piko; git log",
 		"sh -c 'GIT_PAGER=piko git log'",
 	} {
-		if got := pathguard.OpensLocalSession(command); got != pathguard.RemoteSessionRefusal {
+		if got := Opens(command); got != RemoteRefusal {
 			t.Errorf("%q = %q, want the refusal", command, got)
 		}
 	}
@@ -241,7 +241,7 @@ func TestCommandsThatOpenNoLocalSession(t *testing.T) {
 		"git clone ssh://git@github.com/parallelworks/piko",
 		"git -C /tmp clone https://github.com/parallelworks/piko",
 	} {
-		if got := pathguard.OpensLocalSession(command); got != "" {
+		if got := Opens(command); got != "" {
 			t.Errorf("%q = %q, want none", command, got)
 		}
 	}
@@ -252,7 +252,7 @@ func TestACommandWithMoreScriptsThanPikoReadsIsRefused(t *testing.T) {
 	nested := func(scripts int) string {
 		command := "pw code -p x"
 		for range scripts {
-			quoted, err := pathguard.ShellJoin([]string{"sh", "-c", command})
+			quoted, err := shellscan.Join([]string{"sh", "-c", command})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -260,14 +260,14 @@ func TestACommandWithMoreScriptsThanPikoReadsIsRefused(t *testing.T) {
 		}
 		return command
 	}
-	if got := pathguard.OpensLocalSession(nested(15)); got != pathguard.RemoteSessionRefusal {
+	if got := Opens(nested(15)); got != RemoteRefusal {
 		t.Errorf("pw code in 15 scripts, all of them read = %q, want the refusal", got)
 	}
 	for name, command := range map[string]string{
 		"in 16 scripts":    nested(16),
 		"after 16 scripts": strings.Repeat("eval true; ", 16) + "sh -c 'pw code -p x'",
 	} {
-		if got := pathguard.OpensLocalSession(command); !strings.Contains(got, "too long for piko to check") {
+		if got := Opens(command); !strings.Contains(got, "too long for piko to check") {
 			t.Errorf("pw code %s = %q, want it refused as too long to check", name, got)
 		}
 	}

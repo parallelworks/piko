@@ -16,6 +16,7 @@ import (
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/hooks"
+	"github.com/parallelworks/piko/internal/localsession"
 	"github.com/parallelworks/piko/internal/pathguard"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/statedirs"
@@ -731,7 +732,7 @@ func TestRemoteTurnRefusalsReachPermissionDeniedHooks(t *testing.T) {
 	}{
 		"a file tool changing the user's settings": {"WriteFile", pathguard.RemoteSettingsRefusal, map[string]string{"path": codeFile, "content": "x"}},
 		"a command changing the user's settings":   {"Bash", pathguard.RemoteSettingsRefusal, map[string]string{"command": "echo x > '" + codeFile + "'"}},
-		"a command opening a local session":        {"Bash", pathguard.RemoteSessionRefusal, map[string]string{"command": "pw code -p x"}},
+		"a command opening a local session":        {"Bash", localsession.RemoteRefusal, map[string]string{"command": "pw code -p x"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
@@ -770,9 +771,9 @@ func TestRemoteTurnCantOpenALocalSession(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	for _, tc := range []struct{ command, refusal string }{
-		{"pw code -p x", pathguard.RemoteSessionRefusal},
-		{"cd /tmp && sh -c 'piko -p x'", pathguard.RemoteSessionRefusal},
-		{"GIT_PAGER=piko git log", pathguard.RemoteSessionRefusal},
+		{"pw code -p x", localsession.RemoteRefusal},
+		{"cd /tmp && sh -c 'piko -p x'", localsession.RemoteRefusal},
+		{"GIT_PAGER=piko git log", localsession.RemoteRefusal},
 		// piko doesn't read the last script, which bash runs.
 		{strings.Repeat("eval true; ", 16) + "sh -c 'pw code -p x'", "too long for piko to check"},
 	} {
