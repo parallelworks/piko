@@ -13,7 +13,10 @@ import (
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/serverapi"
+	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func rewindSession(t *testing.T, rig *clientTestRig) *liveSession {
@@ -210,6 +213,36 @@ func TestRemoteRewindChecksEveryTargetBeforeRestoring(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A session that works in piko's own settings folder doesn't open the user's settings to the web: no preview shows them,
+// and a remote rewind doesn't bring back the higher ceiling they held.
+func TestASessionInTheSettingsFolderKeepsThemFromTheWeb(t *testing.T) {
+	rig := newClientTestRigWithModel(t, "http://localhost:0")
+	code, err := settings.FilePath()
+	require.NoError(t, err)
+	require.True(t, fspath.Within(rig.home, code), "%s isn't in the test's home", code)
+	const raised, lowered = `{"remoteControl":{"maxPermissionMode":"bypass-permissions"}}`, `{"remoteControl":{"maxPermissionMode":"accept-edits"}}`
+	testhome.WriteFile(t, code, raised)
+	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{
+		Workspace: fspath.Canonicalize(filepath.Dir(code)), Model: "o:p/m", PermissionMode: "accept-edits", RemoteControl: new(true),
+	}, false, false)
+	require.NoError(t, err)
+	name := filepath.Base(code)
+	path := filepath.Join(ls.agent.cwd(), name)
+	require.NoError(t, ls.agent.checkpoints.begin("lower it", "", 0, "", nil, 0))
+	require.NoError(t, ls.agent.checkpoints.beforeWrite(path))
+	testhome.WriteFile(t, path, lowered)
+	ls.agent.checkpoints.end()
+
+	status, body := remoteRequest(t, rig, http.MethodGet, "/v1/sessions/"+ls.currentId()+"/workspace-file?path="+name, nil)
+	assert.Equal(t, http.StatusForbidden, status, "the preview answered %s", body)
+
+	id := ls.agent.RewindCheckpoints()[0].ID
+	files := previewRewind(t, rig, ls, id)
+	assert.Equal(t, []serverapi.RewindSkippedFile{{Path: name, Reason: serverapi.RewindSkipProtected}}, files.Skipped)
+	acceptRewind(t, rig, ls, serverapi.RewindRequest{CheckpointId: id, Mode: serverapi.RewindCode, Revision: files.Revision})
+	requireRewindContent(t, path, lowered)
 }
 
 func TestRemoteRewindConfinedToActiveWorktree(t *testing.T) {

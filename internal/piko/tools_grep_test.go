@@ -297,6 +297,25 @@ func TestGrepFallbackReadsWhatGitDoesNotIgnore(t *testing.T) {
 	}
 }
 
+// Without ripgrep, a search of a git repository reads the files git lists, less those a deny rule covers, in a repository
+// nested in it too. A walk of the folder would find the ignored file, so its absence says git's list was read.
+func TestGrepFallbackLeavesOutDeniedFilesGitLists(t *testing.T) {
+	ws := t.TempDir()
+	for name, content := range map[string]string{
+		".gitignore": "ignored.txt\n", "ignored.txt": "needle ignored\n", ".env": "needle SECRET\n", "a.txt": "needle fine\n",
+		"nested/.env": "needle SECRET\n", "nested/b.txt": "needle nested\n",
+	} {
+		testhome.WriteFile(t, filepath.Join(ws, name), content)
+	}
+	testhome.InitGit(t, filepath.Join(ws, "nested"))
+	testhome.InitGit(t, ws)
+	denied := pathguard.Denials(denyEngine("ReadFile(.env)"), ws)
+	out, err := (&GrepTool{workspace: ws}).executeFallback(t.Context(), grepArgs{Pattern: "needle"}, ws, "content", 250, 0, denied)
+	if want := "a.txt:1:needle fine\nnested/b.txt:1:needle nested"; err != nil || filepath.ToSlash(out) != want {
+		t.Errorf("search = %q, %v; want %q", out, err, want)
+	}
+}
+
 // A search past its deadline returns what it found with a note saying so, rather than holding up the turn.
 func TestSearchesStopAtTheirDeadline(t *testing.T) {
 	ws := writeGrepFixture(t)

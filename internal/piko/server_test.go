@@ -3057,6 +3057,19 @@ func TestRemoteShellShortcutRules(t *testing.T) {
 	}
 }
 
+// A deny rule on a path keeps a remote `!` command from reading it.
+func TestRemoteShellRefusesADeniedPath(t *testing.T) {
+	s, srv := newAnsweringShellServer(t)
+	ws := t.TempDir()
+	testhome.WriteFile(t, filepath.Join(ws, ".env"), "SECRET=1")
+	ls := newRemoteShellSession(t, s, ws)
+	ls.agent.engine.SetRules([]permissions.Rule{denyRule("ReadFile(.env)")})
+	status, body := postShell(t, srv.URL, ls.agent.sessionId, "cat .env", true)
+	if status != http.StatusForbidden || !strings.Contains(body, "has been denied") || strings.Contains(body, "SECRET") {
+		t.Fatalf("remote read of a denied file: %d %s, want it refused by the rule", status, body)
+	}
+}
+
 // A remote `!` mid-turn is refused rather than held behind the turn: the
 // forward would time out first and the command would be dropped unrun.
 func TestRemoteShellRefusedMidTurn(t *testing.T) {
