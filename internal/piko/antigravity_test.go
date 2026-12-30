@@ -399,6 +399,82 @@ func TestAntigravitySignedOutAsksToSignIn(t *testing.T) {
 	}
 }
 
+// installAgyAnswering puts an agy on PATH that starts, sends answers to the requests after that, one each, and exits at the next. It returns a function listing the methods it was asked for.
+func installAgyAnswering(t *testing.T, answers []string) func() []string {
+	t.Helper()
+	dir := t.TempDir()
+	asked := filepath.Join(dir, "asked")
+	script := []string{"#!/bin/sh", "read -r line", `echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"fork":{},"resume":{},"close":{}}}}}'`}
+	for i, answer := range answers {
+		script = append(script, "read -r line || exit", `printf '%s\n' "$line" >> '`+asked+`'`, fmt.Sprintf(`echo '{"jsonrpc":"2.0","id":%d,%s}'`, i+2, answer))
+	}
+	script = append(script, "read -r line", "")
+	if err := os.WriteFile(filepath.Join(dir, "agy"), []byte(strings.Join(script, "\n")), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return func() []string {
+		data, err := os.ReadFile(asked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var methods []string
+		for line := range strings.Lines(string(data)) {
+			var request struct{ Method string }
+			if err := json.Unmarshal([]byte(line), &request); err != nil {
+				t.Fatal(err)
+			}
+			methods = append(methods, request.Method)
+		}
+		return methods
+	}
+}
+
+// agy can say that it's signed out as piko reopens or copies a conversation, and answer nothing after that.
+func TestAntigravitySignedOutKeepsTheSessionsConversations(t *testing.T) {
+	const signedOut, gone, opened = `"error":{"code":-32000,"message":"Authentication required"}`, `"error":{"code":-32002,"message":"Resource not found"}`, `"result":{}`
+	const resume, fork = "session/resume", "session/fork"
+	for name, tc := range map[string]struct {
+		answers, asked []string
+	}{
+		"as it reopens the conversation":       {[]string{signedOut}, []string{resume}},
+		"as it copies the conversation":        {[]string{gone, signedOut}, []string{resume, fork}},
+		"as it reopens it to copy it":          {[]string{gone, gone, signedOut}, []string{resume, fork, resume}},
+		"as it copies it once it's open":       {[]string{gone, gone, opened, signedOut}, []string{resume, fork, resume, fork}},
+		"as it goes on to the next checkpoint": {[]string{gone, gone, gone, signedOut}, []string{resume, fork, resume, fork}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			log := installAgyTestBinary(t, fakeagy.Script{})
+			signedInPath := os.Getenv("PATH")
+			ls := newAntigravitySession(t, newClientTestRig(t), "accept-edits")
+			// Naming the session runs an agy of its own.
+			ls.agent.autoNameAttempted = true
+			if msg := turnError(runAntigravityTurn(t, ls, "first")); msg != "" {
+				t.Fatalf("the first turn failed: %s", msg)
+			}
+			ls.agent.closeAntigravity()
+
+			asked := installAgyAnswering(t, tc.answers)
+			if msg := turnError(runAntigravityTurn(t, ls, "second")); msg != antigravity.ErrSignInRequired.Error() {
+				t.Fatalf("the signed-out turn ended with %q", msg)
+			}
+			if methods := asked(); !slices.Equal(methods, tc.asked) {
+				t.Fatalf("piko asked agy for %v, want %v", methods, tc.asked)
+			}
+
+			t.Setenv("PATH", signedInPath)
+			if msg := turnError(runAntigravityTurn(t, ls, "third")); msg != "" {
+				t.Fatalf("the turn after signing in failed: %s", msg)
+			}
+			entries := agyLog(t, log)
+			prompts, resumes := agyTurnPrompts(entries), agyEntries(entries, resume)
+			if len(prompts) != 2 || len(resumes) != 1 || resumes[0].Session != prompts[0].Session || prompts[1].Session != prompts[0].Session || !strings.HasSuffix(prompts[1].Prompt, "third") {
+				t.Fatalf("the turn after signing in didn't resume the conversation: %+v", entries)
+			}
+		})
+	}
+}
+
 func TestAntigravityContextIsWhatAgyReportsTheConversationTakes(t *testing.T) {
 	installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "read the notes", Steps: []fakeagy.Step{
 		{Call: "ReadFile", Args: json.RawMessage(`{"path":"notes.txt"}`)},
