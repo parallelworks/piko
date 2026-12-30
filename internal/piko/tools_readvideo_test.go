@@ -652,16 +652,18 @@ func TestReadVideoKeepsToTheRulesOnItsPath(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "Error: Permission to read "+filepath.Join(ws, name)+" has been denied"+why+".", res.Text)
 
-		engine := permissions.NewEngine(permissions.ModeBypass, nil)
-		engine.SetRules([]permissions.Rule{askRule("ReadFile(*.mp4)")})
-		var asked []string
-		covered := &ReadVideoTool{workspace: ws, access: testAccess(engine, func(_ context.Context, tool, _, reason string) approval.Answer {
-			asked = append(asked, tool+": "+reason)
-			return approval.Answer{DenyMessage: "not that one"}
-		})}
-		_, err = covered.ExecuteResult(t.Context(), args)
-		require.Equal(t, []string{"ReadVideo: rule ReadFile(*.mp4) says to ask"}, asked, name)
-		require.Equal(t, "not that one", declined(t, err))
+		for _, rule := range []string{"ReadFile(*.mp4)", "ReadFile(" + name + ")"} {
+			engine := permissions.NewEngine(permissions.ModeBypass, nil)
+			engine.SetRules([]permissions.Rule{askRule(rule)})
+			var asked []string
+			covered := &ReadVideoTool{workspace: ws, access: testAccess(engine, func(_ context.Context, tool, _, reason string) approval.Answer {
+				asked = append(asked, tool+": "+reason)
+				return approval.Answer{DenyMessage: "not that one"}
+			})}
+			_, err = covered.ExecuteResult(t.Context(), args)
+			require.Equal(t, []string{"ReadVideo: rule " + rule + " says to ask"}, asked, name)
+			require.Equal(t, "not that one", declined(t, err))
+		}
 	}
 }
 

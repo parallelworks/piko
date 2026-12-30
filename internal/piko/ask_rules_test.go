@@ -286,8 +286,8 @@ func TestBypassAsksBeforeEditingAFileAskRulesLoadFrom(t *testing.T) {
 // An ask rule on a path asks before the file tools touch it, as named or through a link, in bypass and past a hook's allow; a rule on a reading tool covers writes too.
 func TestPathAskRuleAsksBeforeTheFileTools(t *testing.T) {
 	for _, c := range []struct {
-		name, tool, preToolUse string
-		args                   map[string]string
+		name, tool, preToolUse, rule string
+		args                         map[string]string
 	}{
 		{name: "a read", tool: "ReadFile", args: map[string]string{"path": ".env"}},
 		{name: "a read past a hook's allow", tool: "ReadFile", args: map[string]string{"path": ".env"}, preToolUse: hookAllows},
@@ -298,6 +298,14 @@ func TestPathAskRuleAsksBeforeTheFileTools(t *testing.T) {
 		{name: "a search rooted there", tool: "GrepSearch", args: map[string]string{"pattern": "SECRET", "path": "app/.env"}},
 		{name: "a file search rooted there", tool: "GlobSearch", args: map[string]string{"pattern": "*", "path": "app/.env"}},
 		{name: "a file search rooted at a link", tool: "GlobSearch", args: map[string]string{"pattern": "*", "path": "env-link"}},
+		{name: "an edit through a link", tool: "EditFile", args: map[string]string{"path": "env-link", "old_string": "SECRET", "new_string": "OTHER"}},
+		{name: "a write through a link", tool: "WriteFile", args: map[string]string{"path": "env-link", "content": "OTHER=1"}},
+		{name: "a search rooted at a link", tool: "GrepSearch", args: map[string]string{"pattern": "SECRET", "path": "env-link"}},
+		{name: "a read of a link the rule names", tool: "ReadFile", rule: "ReadFile(env-link)", args: map[string]string{"path": "env-link"}},
+		{name: "an edit of a link the rule names", tool: "EditFile", rule: "ReadFile(env-link)", args: map[string]string{"path": "env-link", "old_string": "SECRET", "new_string": "OTHER"}},
+		{name: "a write of a link the rule names", tool: "WriteFile", rule: "ReadFile(env-link)", args: map[string]string{"path": "env-link", "content": "OTHER=1"}},
+		{name: "a search rooted at a link the rule names", tool: "GrepSearch", rule: "ReadFile(env-link)", args: map[string]string{"pattern": "SECRET", "path": "env-link"}},
+		{name: "a file search rooted at a link the rule names", tool: "GlobSearch", rule: "ReadFile(env-link)", args: map[string]string{"pattern": "*", "path": "env-link"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			setTestHome(t)
@@ -306,13 +314,14 @@ func TestPathAskRuleAsksBeforeTheFileTools(t *testing.T) {
 			if err := os.Symlink(filepath.Join(ws, ".env"), filepath.Join(ws, "env-link")); err != nil {
 				t.Fatal(err)
 			}
-			a := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeBypass, Rules: []permissions.Rule{askRule("ReadFile(.env)")}})
+			rule := cmp.Or(c.rule, "ReadFile(.env)")
+			a := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeBypass, Rules: []permissions.Rule{askRule(rule)}})
 			if c.preToolUse != "" {
 				attachPreToolUse(t, a, c.preToolUse)
 			}
 			asked := recordPrompts(a, false)
 			got := callTool(t, a, c.tool, c.args)
-			if !slices.Equal(*asked, []string{"rule ReadFile(.env) says to ask"}) {
+			if !slices.Equal(*asked, []string{"rule " + rule + " says to ask"}) {
 				t.Errorf("asked %q", *asked)
 			}
 			if !strings.Contains(got, "declined") || strings.Contains(got, "SECRET") {

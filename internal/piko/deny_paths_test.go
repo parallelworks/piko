@@ -156,7 +156,8 @@ func TestFileToolsRefuseADeniedPathInEverySpelling(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeBypass, Rules: []permissions.Rule{denyRule("ReadFile(.env)"), denyRule("EditFile(docs/**)")}})
-	env := filepath.Join(ws, ".env")
+	env, link := filepath.Join(ws, ".env"), filepath.Join(ws, "link")
+	const linked = " has been denied (a deny rule covers where it leads through a symbolic link)."
 	for _, c := range []struct {
 		tool string
 		args map[string]string
@@ -165,7 +166,11 @@ func TestFileToolsRefuseADeniedPathInEverySpelling(t *testing.T) {
 		{"ReadFile", map[string]string{"path": ".env"}, "Error: Permission to read " + env + " has been denied."},
 		{"ReadFile", map[string]string{"path": "./sub/../.env"}, "Error: Permission to read " + env + " has been denied."},
 		{"ReadFile", map[string]string{"path": env}, "Error: Permission to read " + env + " has been denied."},
-		{"ReadFile", map[string]string{"path": "link"}, "Error: Permission to read " + filepath.Join(ws, "link") + " has been denied (a deny rule covers where it leads through a symbolic link)."},
+		{"ReadFile", map[string]string{"path": "link"}, "Error: Permission to read " + link + linked},
+		{"WriteFile", map[string]string{"path": "link", "content": "x"}, "Error: Permission to edit " + link + linked},
+		{"EditFile", map[string]string{"path": "link", "old_string": "1", "new_string": "2"}, "Error: Permission to edit " + link + linked},
+		{"GrepSearch", map[string]string{"pattern": "SECRET", "path": "link"}, "Error: Permission to read " + link + linked},
+		{"GlobSearch", map[string]string{"pattern": "*", "path": "link"}, "Error: Permission to read " + link + linked},
 		{"WriteFile", map[string]string{"path": ".env", "content": "x"}, "Error: Permission to edit " + env + " has been denied."},
 		{"EditFile", map[string]string{"path": ".env", "old_string": "1", "new_string": "2"}, "Error: Permission to edit " + env + " has been denied."},
 		{"WriteFile", map[string]string{"path": "docs/b.md", "content": "x"}, "Error: Permission to edit " + filepath.Join(ws, "docs", "b.md") + " has been denied."},
@@ -195,6 +200,32 @@ func TestNotebookToolsRefuseADeniedPath(t *testing.T) {
 		if err != nil || !strings.HasPrefix(deny, "Error: Permission to") {
 			t.Errorf("kind %v: deny = %q, err = %v", kind, deny, err)
 		}
+	}
+}
+
+// A link's name doesn't get a notebook tool past the deny rule on the notebook it leads to.
+func TestNotebookToolsRefuseALinkToADeniedNotebook(t *testing.T) {
+	setTestHome(t)
+	dir, pairing := writeTestNotebook(t)
+	link := filepath.Join(dir, "link.ipynb")
+	if err := os.Symlink(pairing.Path, link); err != nil {
+		t.Fatal(err)
+	}
+	a := NewAgent(AgentConfig{Workspace: dir, Mode: permissions.ModeBypass, Rules: []permissions.Rule{denyRule("ReadFile(demo.ipynb)")}, Notebook: pairing})
+	for _, c := range []struct {
+		tool, verb string
+		args       map[string]string
+	}{
+		{"NotebookRead", "read", map[string]string{"notebook_path": link}},
+		{"NotebookEdit", "edit", map[string]string{"notebook_path": link, "cell_id": "load", "new_source": "1 + 1"}},
+	} {
+		want := "Error: Permission to " + c.verb + " " + link + " has been denied (a deny rule covers where it leads through a symbolic link)."
+		if got := callTool(t, a, c.tool, c.args); got != want {
+			t.Errorf("%s = %q, want %q", c.tool, got, want)
+		}
+	}
+	if data, _ := os.ReadFile(pairing.Path); string(data) != testNotebook {
+		t.Error("the refused edit changed the notebook")
 	}
 }
 
