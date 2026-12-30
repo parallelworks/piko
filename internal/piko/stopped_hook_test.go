@@ -55,6 +55,22 @@ func (h heldHook) awaitStart(t *testing.T) {
 	testwait.Within(t, 20*time.Second, "the hook to start", func() bool { return exists(h.started) })
 }
 
+// awaitHook waits for hook to start in a call that sends what it returned to got. A call that returns first ran without the hook, which then never starts.
+func awaitHook[R any](t *testing.T, hook heldHook, got <-chan R) {
+	t.Helper()
+	testwait.Within(t, 20*time.Second, "the hook to start", func() bool {
+		if exists(hook.started) {
+			return true
+		}
+		select {
+		case returned := <-got:
+			t.Fatalf("the call returned before its hook started: %+v", returned)
+		default:
+		}
+		return false
+	})
+}
+
 func exists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
@@ -161,26 +177,30 @@ func TestACallWhoseTurnEndsDuringItsHookDoesNotRun(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			hook := newHeldHook(t)
 			rig := newClientTestRig(t)
+			workspace, err := resolveWorkspace(rig.ws)
+			if err != nil {
+				t.Fatal(err)
+			}
 			after := filepath.Join(t.TempDir(), "after")
-			trustProjectHooks(t, rig.ws, map[string]string{
+			trustProjectHooks(t, workspace, map[string]string{
 				"PreToolUse":         hook.command(),
 				"PostToolUse":        "echo ran >> '" + after + "'",
 				"PostToolUseFailure": "echo failed >> '" + after + "'",
 			})
-			ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "o:p/m", PermissionMode: "bypass-permissions"}, false, false)
+			ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: workspace, Model: "o:p/m", PermissionMode: "bypass-permissions"}, false, false)
 			if err != nil {
 				t.Fatal(err)
 			}
 			skipModelMetadata(ls.agent)
 
-			for _, call := range lastingEffects(t, ls, rig.ws) {
+			for _, call := range lastingEffects(t, ls, workspace) {
 				ctx, end := context.WithCancelCause(t.Context())
 				got := make(chan ToolResult, 1)
 				go func() {
 					result, _ := ls.agent.currentTools().Execute(ctx, parallelworks.ToolCall{ID: new("call"), Function: parallelworks.FunctionCall{Name: call.tool, Arguments: call.args}})
 					got <- result
 				}()
-				hook.awaitStart(t)
+				awaitHook(t, hook, got)
 				if tc.cause != nil {
 					end(tc.cause)
 				} else if err := os.WriteFile(hook.letGo, nil, 0o600); err != nil {
@@ -632,7 +652,7 @@ func TestAnAnswerDoesNotStandInForAHookCutOff(t *testing.T) {
 					result, _ := a.currentTools().Execute(ctx, parallelworks.ToolCall{ID: new("call"), Function: parallelworks.FunctionCall{Name: tc.tool, Arguments: tc.args}})
 					got <- result
 				}()
-				hook.awaitStart(t)
+				awaitHook(t, hook, got)
 				if !stopped {
 					if err := os.WriteFile(hook.letGo, nil, 0o600); err != nil {
 						t.Fatal(err)
@@ -792,7 +812,7 @@ func TestNoSubagentStartsOnceTheTurnEndedBeforeIt(t *testing.T) {
 				defer stop()
 				got := make(chan string, 1)
 				go func() { got <- tc.start(ctx, t, env.agent, held) }()
-				held.awaitStart(t)
+				awaitHook(t, held, got)
 				if !stopped {
 					if err := os.WriteFile(held.letGo, nil, 0o600); err != nil {
 						t.Fatal(err)
