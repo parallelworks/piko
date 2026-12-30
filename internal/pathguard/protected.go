@@ -1,4 +1,5 @@
-package piko
+// Package pathguard says which paths a tool may not touch unasked, or at all: piko's configuration, the user's settings, repository metadata and what the deny and ask rules cover. It judges the path a file tool is given and those a Bash command names.
+package pathguard
 
 import (
 	"fmt"
@@ -27,49 +28,49 @@ import (
 )
 
 const (
-	protectedConfigReason         = "edits a piko configuration file"
-	protectedConfigDenied         = "editing a piko configuration file"
-	protectedMetadataReason       = "edits repository metadata"
+	ProtectedConfigReason         = "edits a piko configuration file"
+	ProtectedConfigDenied         = "editing a piko configuration file"
+	ProtectedMetadataReason       = "edits repository metadata"
 	protectedMetadataDenied       = "editing repository metadata"
-	protectedConfigScriptReason   = "runs a script from piko's configuration"
-	protectedMetadataScriptReason = "runs a script from repository metadata"
+	ProtectedConfigScriptReason   = "runs a script from piko's configuration"
+	ProtectedMetadataScriptReason = "runs a script from repository metadata"
 	// Inline code is read as text, so these say only what it names; unlike the reasons above, the reviewer may answer them on a remote turn.
-	protectedConfigCodeReason   = "runs inline code naming a piko configuration file"
-	protectedMetadataCodeReason = "runs inline code naming repository metadata"
+	ProtectedConfigCodeReason   = "runs inline code naming a piko configuration file"
+	ProtectedMetadataCodeReason = "runs inline code naming repository metadata"
 	// The user's settings hold the remote ceiling, their rules and hooks, and which workspaces they trust, and no launch prompt re-approves them, so a remote turn may not change them.
-	userSettingsReason       = "edits the user's piko settings"
+	UserSettingsReason       = "edits the user's piko settings"
 	userSettingsDenied       = "editing the user's piko settings"
 	userSettingsCodeReason   = "runs inline code naming the user's piko settings"
-	userSettingsScriptReason = "runs a script from the user's piko settings"
-	remoteSettingsRefusal    = "a remote turn can't change the user's piko settings; make this change on the machine hosting the session"
+	UserSettingsScriptReason = "runs a script from the user's piko settings"
+	RemoteSettingsRefusal    = "a remote turn can't change the user's piko settings; make this change on the machine hosting the session"
 	// Every piko client reaches the daemon over its socket as a local caller, so the session one opens may change what a remote turn can't.
-	remoteSessionRefusal   = "a remote turn can't run piko, pw piko, pw agents or pw ai chats new, which open a session the daemon takes as local; run it on the machine hosting the session"
+	RemoteSessionRefusal   = "a remote turn can't run piko, pw piko, pw agents or pw ai chats new, which open a session the daemon takes as local; run it on the machine hosting the session"
 	remoteUncheckedRefusal = "a remote turn can't run a command too long for piko to check for one that opens a piko session; split it up"
 )
 
-type accessKind uint8
+type Access uint8
 
 const (
-	accessRead accessKind = iota
-	accessWrite
+	Read Access = iota
+	Write
 )
 
-func (k accessKind) verb() string {
-	if k == accessWrite {
+func (k Access) Verb() string {
+	if k == Write {
 		return "writing"
 	}
 	return "read"
 }
 
-// opensLocalSession is why a remote turn may not run command, which runs piko, pw piko, pw agents or pw ai chats new however it is wrapped or spelled, or sets a variable to piko; "" when it doesn't.
-func opensLocalSession(command string) string {
+// OpensLocalSession is why a remote turn may not run command, which runs piko, pw piko, pw agents or pw ai chats new however it is wrapped or spelled, or sets a variable to piko; "" when it doesn't.
+func OpensLocalSession(command string) string {
 	calls, assigns, complete := permissions.CommandCalls(command)
 	if !complete {
 		return remoteUncheckedRefusal
 	}
 	// A program may run a variable's value, as git log does GIT_PAGER, so an inspection doesn't vouch for it.
 	if slices.ContainsFunc(calls, runsPwSession) || slices.ContainsFunc(assigns, namesPiko) {
-		return remoteSessionRefusal
+		return RemoteSessionRefusal
 	}
 	return ""
 }
@@ -120,7 +121,7 @@ func namesPiko(word string) bool {
 
 func runsShellLine(value string) bool {
 	line, ok := strings.CutPrefix(value, "!")
-	return ok && opensLocalSession(line) != ""
+	return ok && OpensLocalSession(line) != ""
 }
 
 // pikoOperand reports words[i] as a folder, package or repository its program only reads. The program must be words[0] by bare name, as the read-only check trusts only such a name.
@@ -254,7 +255,7 @@ func goPackage(words []string, i int) bool {
 
 // callInspects reports a call the read-only check takes as an inspection, its words quoted back as bash reads them; a word that can't be quoted counts as running something.
 func callInspects(words []string) bool {
-	command, err := shellJoin(words)
+	command, err := ShellJoin(words)
 	if err != nil {
 		return false
 	}
@@ -262,8 +263,8 @@ func callInspects(words []string) bool {
 	return ok
 }
 
-// shellJoin quotes words back into a command bash reads as those words.
-func shellJoin(words []string) (string, error) {
+// ShellJoin quotes words back into a command bash reads as those words.
+func ShellJoin(words []string) (string, error) {
 	quoted := make([]string, len(words))
 	for i, word := range words {
 		q, err := syntax.Quote(word, syntax.LangBash)
@@ -316,15 +317,15 @@ func pwSessionPrefix(named []string) bool {
 	return false
 }
 
-// protectedPathReason says why a write to resolved needs confirmation ahead of any grant, with the denial wording; "" when it doesn't.
-func protectedPathReason(workspace, resolved string) (reason, denied string) {
+// ProtectedPathReason says why a write to resolved needs confirmation ahead of any grant, with the denial wording; "" when it doesn't.
+func ProtectedPathReason(workspace, resolved string) (reason, denied string) {
 	switch {
-	case fspath.UnderAnyRoot(resolved, userSettingsRoots(workspace)) && !fspath.UnderAnyRoot(resolved, userSettingsExempt()):
-		return userSettingsReason, userSettingsDenied
-	case fspath.UnderAnyRoot(resolved, protectedConfigRoots(workspace)) && !fspath.UnderAnyRoot(resolved, protectedConfigExempt(workspace)):
-		return protectedConfigReason, protectedConfigDenied
+	case fspath.UnderAnyRoot(resolved, UserSettingsRoots(workspace)) && !fspath.UnderAnyRoot(resolved, userSettingsExempt()):
+		return UserSettingsReason, userSettingsDenied
+	case fspath.UnderAnyRoot(resolved, protectedConfigRoots(workspace)) && !fspath.UnderAnyRoot(resolved, ProtectedConfigExempt(workspace)):
+		return ProtectedConfigReason, ProtectedConfigDenied
 	case fspath.UnderAnyRoot(resolved, protectedMetadataRoots(workspace)) || gitguard.InGitDir(resolved):
-		return protectedMetadataReason, protectedMetadataDenied
+		return ProtectedMetadataReason, protectedMetadataDenied
 	}
 	return "", ""
 }
@@ -336,11 +337,11 @@ func protectedMetadataRoots(workspace string) []string {
 
 // A workspace kept under a user root, such as ~/.agents/proj, keeps only its own roots; otherwise every file in it would confirm.
 func protectedConfigRoots(workspace string) []string {
-	return append(workspaceConfigRoots(workspace), userConfigRoots(workspace)...)
+	return append(WorkspaceConfigRoots(workspace), UserConfigRoots(workspace)...)
 }
 
-// workspaceConfigRoots are the workspace's own configuration: its .mcp.json and .agents, and what is loaded from above a subdirectory or worktree workspace, its ancestors' skills and the repository-root local file.
-func workspaceConfigRoots(workspace string) []string {
+// WorkspaceConfigRoots are the workspace's own configuration: its .mcp.json and .agents, and what is loaded from above a subdirectory or worktree workspace, its ancestors' skills and the repository-root local file.
+func WorkspaceConfigRoots(workspace string) []string {
 	workspace = fspath.Canonicalize(workspace)
 	roots := []string{fspath.CanonicalizeAncestor(filepath.Join(workspace, ".mcp.json")), fspath.CanonicalizeAncestor(filepath.Join(workspace, ".agents"))}
 	for _, loaded := range append(settings.WorkspaceSkillRoots(workspace), settings.ProjectSettingsPath(workspace, "settings.local.json")) {
@@ -362,12 +363,12 @@ func productConfigPaths() []string {
 	return paths
 }
 
-// userConfigRoots are the user's own pw, piko and agents configuration, apart from one holding the workspace.
-func userConfigRoots(workspace string) []string {
-	return rootsAroundWorkspace(fspath.Canonicalize(workspace), userConfigPaths())
+// UserConfigRoots are the user's own pw, piko and agents configuration, apart from one holding the workspace.
+func UserConfigRoots(workspace string) []string {
+	return RootsAroundWorkspace(fspath.Canonicalize(workspace), UserConfigPaths())
 }
 
-func userConfigPaths() []string {
+func UserConfigPaths() []string {
 	user := productConfigPaths()
 	if base, err := xdg.ConfigBase(); err == nil {
 		user = append(user, filepath.Join(base, "agents"))
@@ -378,11 +379,11 @@ func userConfigPaths() []string {
 	return user
 }
 
-func userSettingsRoots(workspace string) []string {
-	return rootsAroundWorkspace(fspath.Canonicalize(workspace), userSettingsPaths())
+func UserSettingsRoots(workspace string) []string {
+	return RootsAroundWorkspace(fspath.Canonicalize(workspace), UserSettingsPaths())
 }
 
-func userSettingsPaths() []string {
+func UserSettingsPaths() []string {
 	user := productConfigPaths()
 	if p, err := configdirs.UserSettings(); err == nil {
 		user = append(user, p)
@@ -470,7 +471,7 @@ func userSettingsExempt() []string {
 	return exempt
 }
 
-func rootsAroundWorkspace(workspace string, user []string) []string {
+func RootsAroundWorkspace(workspace string, user []string) []string {
 	var roots []string
 	for _, root := range user {
 		if root = fspath.CanonicalizeAncestor(root); filepath.IsAbs(root) && !fspath.UnderRoot(workspace, root) {
@@ -481,18 +482,18 @@ func rootsAroundWorkspace(workspace string, user []string) []string {
 }
 
 // Inspections keep the ordinary shell confirm; other commands naming piko's config confirm ahead of any rule, except in bypass, which a remote turn has only under a bypass ceiling.
-func protectedConfigWrite(engine *permissions.Engine, v permissions.BashValidationResult, command, workspace, workdir string, overrides map[string]string) string {
+func ProtectedConfigWrite(engine *permissions.Engine, v permissions.BashValidationResult, command, workspace, workdir string, overrides map[string]string) string {
 	if engine.TurnMode() == permissions.ModeBypass {
 		return ""
 	}
-	return changesProtectedConfig(v, command, workspace, workdir, overrides)
+	return ChangesProtectedConfig(v, command, workspace, workdir, overrides)
 }
 
-func changesProtectedConfig(v permissions.BashValidationResult, command, workspace, workdir string, overrides map[string]string) string {
+func ChangesProtectedConfig(v permissions.BashValidationResult, command, workspace, workdir string, overrides map[string]string) string {
 	if onlyInspects(v, command, overrides) {
 		return ""
 	}
-	if reason := namesProtectedConfig(command, workspace, workdir, overrides); reason != "" {
+	if reason := NamesProtectedConfig(command, workspace, workdir, overrides); reason != "" {
 		return reason
 	}
 	// git writes a repository's config or hooks without naming a .git path.
@@ -507,14 +508,14 @@ func withoutOverridesToo(overrides map[string]string, check func(env map[string]
 	return check(nil)
 }
 
-// changesUserSettings reports a command, read with its environment overrides, that names the user's settings for more than inspecting them.
-func changesUserSettings(v permissions.BashValidationResult, command, workspace, workdir string, overrides map[string]string) bool {
+// ChangesUserSettings reports a command, read with its environment overrides, that names the user's settings for more than inspecting them.
+func ChangesUserSettings(v permissions.BashValidationResult, command, workspace, workdir string, overrides map[string]string) bool {
 	if onlyInspects(v, command, overrides) {
 		return false
 	}
 	read := readWithOverrides(command, workdir, overrides)
 	words := read.Without(read.Programs)
-	return namesRoot(words, workdir, userSettingsRoots(workspace), userSettingsExempt()...) || namesDir(words, workdir, userSettingsHolders(workspace))
+	return namesRoot(words, workdir, UserSettingsRoots(workspace), userSettingsExempt()...) || namesDir(words, workdir, userSettingsHolders(workspace))
 }
 
 // readWithOverrides reads command as bash does, run with these environment overrides, and names each override's value as the same assignment written in the command does.
@@ -532,16 +533,16 @@ func onlyInspects(v permissions.BashValidationResult, command string, overrides 
 	return inspects && permissions.InspectionOverrides(overrides) && v.Risk == permissions.BashRiskReadOnly
 }
 
-// uncheckedPathsReason confirms a command whose paths the guard can't all read.
-const uncheckedPathsReason = "names paths piko can't check against its own configuration"
+// UncheckedPathsReason confirms a command whose paths the guard can't all read.
+const UncheckedPathsReason = "names paths piko can't check against its own configuration"
 
 const (
 	// maxOptionCluster caps the letters of a short-option cluster such as -sSo whose value may follow any of them.
 	maxOptionCluster = 8
 )
 
-// namesProtectedConfig reads command as bash does, run with these environment overrides and without them, and answers why it may touch piko's configuration; "" when it doesn't.
-func namesProtectedConfig(command, workspace, workdir string, overrides map[string]string) string {
+// NamesProtectedConfig reads command as bash does, run with these environment overrides and without them, and answers why it may touch piko's configuration; "" when it doesn't.
+func NamesProtectedConfig(command, workspace, workdir string, overrides map[string]string) string {
 	return withoutOverridesToo(overrides, func(env map[string]string) string {
 		return protectedConfigNamed(readWithOverrides(command, workdir, env), workspace, workdir)
 	})
@@ -556,9 +557,9 @@ func protectedConfigNamed(read shellscan.Reading, workspace, workdir string) str
 		// reasons say how the command names a path: as a word of its own, as the script an interpreter runs, or in inline code.
 		reasons [3]string
 	}{
-		{userSettingsRoots(workspace), userSettingsExempt(), false, [3]string{userSettingsReason, userSettingsScriptReason, userSettingsCodeReason}},
-		{protectedConfigRoots(workspace), protectedConfigExempt(workspace), false, [3]string{protectedConfigReason, protectedConfigScriptReason, protectedConfigCodeReason}},
-		{protectedMetadataRoots(workspace), nil, true, [3]string{protectedMetadataReason, protectedMetadataScriptReason, protectedMetadataCodeReason}},
+		{UserSettingsRoots(workspace), userSettingsExempt(), false, [3]string{UserSettingsReason, UserSettingsScriptReason, userSettingsCodeReason}},
+		{protectedConfigRoots(workspace), ProtectedConfigExempt(workspace), false, [3]string{ProtectedConfigReason, ProtectedConfigScriptReason, ProtectedConfigCodeReason}},
+		{protectedMetadataRoots(workspace), nil, true, [3]string{ProtectedMetadataReason, ProtectedMetadataScriptReason, ProtectedMetadataCodeReason}},
 	}
 	for i, words := range []shellscan.Reading{
 		read.Without(read.Programs, read.Scripts, read.InlineCode),
@@ -567,7 +568,7 @@ func protectedConfigNamed(read shellscan.Reading, workspace, workdir string) str
 	} {
 		// A word the guard couldn't read may name more than a script or inline code does.
 		if i > 0 && !read.Complete {
-			return uncheckedPathsReason
+			return UncheckedPathsReason
 		}
 		for _, protected := range protections {
 			if namesRoot(words, workdir, protected.roots, protected.exempt...) || protected.anyGitDir && namesGitDir(words, workdir) {
@@ -578,8 +579,8 @@ func protectedConfigNamed(read shellscan.Reading, workspace, workdir string) str
 	return ""
 }
 
-// protectedConfigExempt is the folder inside .agents that holds no configuration: the worktrees EnterWorktree makes.
-func protectedConfigExempt(workspace string) []string {
+// ProtectedConfigExempt is the folder inside .agents that holds no configuration: the worktrees EnterWorktree makes.
+func ProtectedConfigExempt(workspace string) []string {
 	return []string{fspath.CanonicalizeAncestor(filepath.Join(fspath.Canonicalize(workspace), ".agents", "worktrees"))}
 }
 

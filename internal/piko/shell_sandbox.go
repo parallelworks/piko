@@ -21,6 +21,7 @@ import (
 	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/gitrepo"
 	"github.com/parallelworks/piko/internal/gocache"
+	"github.com/parallelworks/piko/internal/pathguard"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/statedirs"
 	"github.com/parallelworks/piko/ossandbox"
@@ -157,13 +158,13 @@ func shellSandboxPolicy(ctx context.Context, workspace string, writable []string
 	if fspath.UnderRoot(p.StateDir, p.OtherStateDir) || fspath.UnderRoot(p.OtherStateDir, p.StateDir) {
 		return ossandbox.Policy{}, errors.New("pw and piko state directories overlap")
 	}
-	configRoots := userConfigRoots(ws)
-	for _, root := range slices.Concat(configRoots, userSettingsRoots(ws)) {
+	configRoots := pathguard.UserConfigRoots(ws)
+	for _, root := range slices.Concat(configRoots, pathguard.UserSettingsRoots(ws)) {
 		if !fspath.UnderRoot(root, p.StateDir) && !fspath.UnderRoot(root, p.OtherStateDir) {
 			add(&p.Locked, root)
 		}
 	}
-	spell = slices.Concat(spell, []string{state, otherState}, userSettingsPaths(), userConfigPaths())
+	spell = slices.Concat(spell, []string{state, otherState}, pathguard.UserSettingsPaths(), pathguard.UserConfigPaths())
 	for _, root := range configRoots {
 		add(&p.Dirs, root)
 	}
@@ -179,7 +180,7 @@ func shellSandboxPolicy(ctx context.Context, workspace string, writable []string
 		}
 	}
 
-	for _, root := range workspaceConfigRoots(ws) {
+	for _, root := range pathguard.WorkspaceConfigRoots(ws) {
 		add(&p.Protected, root)
 	}
 	add(&p.Protected, fspath.CanonicalizeAncestor(filepath.Join(ws, ".aws")))
@@ -191,14 +192,14 @@ func shellSandboxPolicy(ctx context.Context, workspace string, writable []string
 		spell = append(spell, settings.ProjectSettingsPath(dir, "settings.local.json"))
 	}
 	// Only as spelled: a .agents or worktrees the command made a link would carve whatever it leads to, such as ~/.config/pw, out of the rules above.
-	if worktrees := filepath.Join(ws, ".agents", "worktrees"); slices.Contains(protectedConfigExempt(ws), worktrees) {
+	if worktrees := filepath.Join(ws, ".agents", "worktrees"); slices.Contains(pathguard.ProtectedConfigExempt(ws), worktrees) {
 		add(&p.Unprotected, worktrees)
 	}
 
 	// PW_CREDENTIALS_DIR can move the sign-in out of the configuration locked above.
 	if cred, err := host.Current().CredentialsFile(); err == nil {
 		spell = append(spell, cred)
-		for _, root := range rootsAroundWorkspace(ws, []string{filepath.Dir(cred)}) {
+		for _, root := range pathguard.RootsAroundWorkspace(ws, []string{filepath.Dir(cred)}) {
 			if !fspath.UnderRoot(root, p.StateDir) && !fspath.UnderRoot(root, p.OtherStateDir) {
 				add(&p.Locked, root)
 				add(&p.Dirs, root)

@@ -12,6 +12,7 @@ import (
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/host"
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/pathguard"
 	"github.com/parallelworks/piko/internal/statedirs"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -92,12 +93,12 @@ func TestDaemonProductRoots(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, fspath.CanonicalizeAncestor(filepath.Join(state, app)), policy.StateDir)
 	require.Equal(t, fspath.CanonicalizeAncestor(filepath.Join(state, other)), policy.OtherStateDir)
-	require.Contains(t, userSettingsRoots(ws), policy.OtherStateDir)
+	require.Contains(t, pathguard.UserSettingsRoots(ws), policy.OtherStateDir)
 	for _, product := range []string{app, other} {
 		root := fspath.CanonicalizeAncestor(filepath.Join(config, product))
 		require.Contains(t, policy.Locked, root)
 		require.Contains(t, policy.Dirs, root)
-		require.Contains(t, userSettingsRoots(ws), root)
+		require.Contains(t, pathguard.UserSettingsRoots(ws), root)
 	}
 	if app == "pw" {
 		require.NoDirExists(t, policy.OtherStateDir)

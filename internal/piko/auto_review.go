@@ -24,6 +24,7 @@ import (
 	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/pathguard"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/sleep"
 	"github.com/parallelworks/piko/internal/textutil"
@@ -77,9 +78,9 @@ func reviewOrigin(engine *permissions.Engine, workspace string) string {
 
 // reviewedUserSettings adds each root's spelling through a symlink, such as a linked home, since a command names it as the shell does.
 func reviewedUserSettings(workspace string) []string {
-	roots := userSettingsRoots(workspace)
+	roots := pathguard.UserSettingsRoots(workspace)
 	named := slices.Clone(roots)
-	for _, p := range userSettingsPaths() {
+	for _, p := range pathguard.UserSettingsPaths() {
 		if !slices.Contains(named, p) && fspath.UnderAnyRoot(fspath.CanonicalizeAncestor(p), roots) {
 			named = append(named, p)
 		}

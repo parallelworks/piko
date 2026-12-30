@@ -17,6 +17,7 @@ import (
 	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
+	"github.com/parallelworks/piko/internal/pathguard"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -272,9 +273,9 @@ func TestNotebookEditConfirmsProtectedPaths(t *testing.T) {
 	}
 	userNotebook := filepath.Join(filepath.Dir(codeFile), "nb.ipynb")
 	targets := map[string]string{
-		filepath.Join(ws, ".agents", "skills", "a", "nb.ipynb"): protectedConfigReason,
-		filepath.Join(ws, "sub", ".git", "nb.ipynb"):            protectedMetadataReason,
-		userNotebook:                  userSettingsReason,
+		filepath.Join(ws, ".agents", "skills", "a", "nb.ipynb"): pathguard.ProtectedConfigReason,
+		filepath.Join(ws, "sub", ".git", "nb.ipynb"):            pathguard.ProtectedMetadataReason,
+		userNotebook:                  pathguard.UserSettingsReason,
 		filepath.Join(ws, "nb.ipynb"): "",
 	}
 	for path := range targets {
@@ -291,7 +292,7 @@ func TestNotebookEditConfirmsProtectedPaths(t *testing.T) {
 		return approval.Answer{DenyMessage: "hands off"}
 	})
 	// A standing grant over the user's settings lets the read through but must not lift the edit's confirmation.
-	access.grant(accessWrite, fspath.Canonicalize(filepath.Dir(filepath.Dir(codeFile)))+string(filepath.Separator))
+	access.grant(pathguard.Write, fspath.Canonicalize(filepath.Dir(filepath.Dir(codeFile)))+string(filepath.Separator))
 	edit := &NotebookEditTool{workspace: ws, access: access}
 	read := &NotebookReadTool{workspace: ws, access: access}
 	for path, reason := range targets {
@@ -330,7 +331,7 @@ func TestNotebookEditConfirmsProtectedPaths(t *testing.T) {
 			return approval.Answer{Allowed: true}
 		})}
 		raw, _ := json.Marshal(map[string]any{"notebook_path": userNotebook, "cell_id": "load", "new_source": "changed()"})
-		if out, err := remote.Execute(t.Context(), raw); err != nil || !strings.Contains(out, remoteSettingsRefusal) || len(prompts) != 0 {
+		if out, err := remote.Execute(t.Context(), raw); err != nil || !strings.Contains(out, pathguard.RemoteSettingsRefusal) || len(prompts) != 0 {
 			t.Fatalf("out %.80q, err %v, prompts %q; want a refusal nobody was asked about", out, err, prompts)
 		}
 		data, err := os.ReadFile(userNotebook)

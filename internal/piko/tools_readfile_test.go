@@ -15,6 +15,7 @@ import (
 	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/modelimage"
+	"github.com/parallelworks/piko/internal/pathguard"
 	"github.com/parallelworks/piko/internal/permissions"
 )
 
@@ -320,7 +321,7 @@ func TestReadFileOutsideWorkspace(t *testing.T) {
 				rf = v
 			}
 		}
-		if rf == nil || !rf.access.allows(accessRead, canonicalTarget) || rf.access.allows(accessWrite, canonicalTarget) {
+		if rf == nil || !rf.access.allows(pathguard.Read, canonicalTarget) || rf.access.allows(pathguard.Write, canonicalTarget) {
 			t.Error("expected the file's directory to be approved for reads only")
 		}
 	})

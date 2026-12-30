@@ -19,6 +19,7 @@ import (
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/hooks"
+	"github.com/parallelworks/piko/internal/pathguard"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/procgroup"
@@ -249,7 +250,7 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 	origin := turnShellOrigin(t.engine)
 	mode := origin.mode
 
-	denied, unchecked := shellDenials(t.engine, args.Command, args.Env, t.workspace, workdir, mode)
+	denied, unchecked := pathguard.ShellDenials(t.engine, args.Command, args.Env, t.workspace, workdir, mode)
 	if denied != "" {
 		return shellCall{}, "Error: " + denied, nil
 	}
@@ -257,7 +258,7 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 		return shellCall{}, "Error: " + refused, nil
 	}
 	// Ahead of everything below, each of which can skip the configuration guard.
-	if origin.remote && changesUserSettings(permissions.ValidateBashCommandInDir(args.Command, mode, workspace, workdir), args.Command, t.workspace, workdir, args.Env) {
+	if origin.remote && pathguard.ChangesUserSettings(permissions.ValidateBashCommandInDir(args.Command, mode, workspace, workdir), args.Command, t.workspace, workdir, args.Env) {
 		return shellCall{}, remoteSettingsRefused(t.hooks, tool, rawArgs), nil
 	}
 
@@ -265,7 +266,7 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 	sb, unsandboxed := shellSandboxFor(ctx, t.workspace, t.writable.roots(), origin, leave)
 	// A piko the sandbox confines can't reach the daemon to open a session. Ahead of a sandbox that failed to build, whose refusal suggests leaving it.
 	if origin.remote && !sb.confines() {
-		if refusal := opensLocalSession(args.Command); refusal != "" {
+		if refusal := pathguard.OpensLocalSession(args.Command); refusal != "" {
 			return shellCall{}, remoteRefused(t.hooks, tool, rawArgs, refusal), nil
 		}
 	}
@@ -308,7 +309,7 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 		repositoryReason := ""
 		// Skip these guards only when the chosen sandbox enforces them for new paths too.
 		if !destructive && !autoContained {
-			configReason = protectedConfigWrite(t.engine, validation, args.Command, t.workspace, workdir, args.Env)
+			configReason = pathguard.ProtectedConfigWrite(t.engine, validation, args.Command, t.workspace, workdir, args.Env)
 		}
 		if !destructive && configReason == "" && !autoContained {
 			// Inspections included: git log runs what its repository's config names.
@@ -359,7 +360,7 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 	}
 	// The user's own request to be asked: neither bypass, a hook's allow nor the reviewer settles it.
 	askRule := false
-	if askReason := shellAsk(t.engine, args.Command, args.Env, t.workspace, workdir); askReason != "" && !hooks.AskAnswered(ctx) {
+	if askReason := pathguard.ShellAsk(t.engine, args.Command, args.Env, t.workspace, workdir); askReason != "" && !hooks.AskAnswered(ctx) {
 		needConfirm, reason, askRule = true, strings.TrimPrefix(reason+"; "+askReason, "; "), true
 	}
 	// Last, so every prompt, an ask rule's too, says where the command runs and what it overrides, which the prompt's command alone doesn't.

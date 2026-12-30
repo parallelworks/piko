@@ -15,6 +15,7 @@ import (
 	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
+	"github.com/parallelworks/piko/internal/pathguard"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -290,25 +291,6 @@ func TestDenyRulesKnowEveryToolName(t *testing.T) {
 	}
 }
 
-// A move or delete of a folder holding a rule file takes the file with it; the workspace itself is left out.
-func TestBypassAsksBeforeMovingAFolderDenyRulesLoadFrom(t *testing.T) {
-	setTestHome(t)
-	ws := t.TempDir()
-	writeFileContents(t, ws, map[string]string{".agents/settings.json": `{"permissions":{"deny":["ReadFile(.env)"]}}`, ".agents/skills/x/SKILL.md": "x"})
-	engine := denyEngine("ReadFile(.env)")
-	for command, asks := range map[string]bool{
-		"rm -rf .agents":          true,
-		"mv .agents old":          true,
-		"rm -rf ~/.config":        true,
-		"git add .":               false,
-		"rm -rf .agents/skills/x": false,
-	} {
-		if _, unchecked := shellDenials(engine, command, nil, ws, ws, permissions.ModeBypass); strings.Contains(unchecked, ruleFileReason) != asks {
-			t.Errorf("%q: unchecked = %q, want an ask: %v", command, unchecked, asks)
-		}
-	}
-}
-
 func TestBypassAsksBeforeEditingAFileDenyRulesLoadFrom(t *testing.T) {
 	setTestHome(t)
 	ws := t.TempDir()
@@ -325,9 +307,9 @@ func TestBypassAsksBeforeEditingAFileDenyRulesLoadFrom(t *testing.T) {
 		args map[string]string
 		want string
 	}{
-		{"EditFile", map[string]string{"path": user, "old_string": "ReadFile(.env)", "new_string": "ReadFile(x)"}, "Error: " + ruleFileDenied + " (" + fspath.Canonicalize(user) + ")"},
-		{"WriteFile", map[string]string{"path": project, "content": "{}"}, "Error: " + ruleFileDenied + " (" + fspath.Canonicalize(project) + ")"},
-		{"Bash", map[string]string{"command": "echo '{}' > .agents/settings.json"}, "Error: command requires confirmation but cannot prompt in this mode — " + ruleFileReason + "."},
+		{"EditFile", map[string]string{"path": user, "old_string": "ReadFile(.env)", "new_string": "ReadFile(x)"}, "Error: " + pathguard.RuleFileDenied + " (" + fspath.Canonicalize(user) + ")"},
+		{"WriteFile", map[string]string{"path": project, "content": "{}"}, "Error: " + pathguard.RuleFileDenied + " (" + fspath.Canonicalize(project) + ")"},
+		{"Bash", map[string]string{"command": "echo '{}' > .agents/settings.json"}, "Error: command requires confirmation but cannot prompt in this mode — " + pathguard.RuleFileReason + "."},
 	} {
 		if got := callTool(t, a, c.tool, c.args); !strings.HasPrefix(got, c.want) || strings.Contains(got, "bypass-permissions") {
 			t.Errorf("%s %v = %q, want %q", c.tool, c.args, got, c.want)

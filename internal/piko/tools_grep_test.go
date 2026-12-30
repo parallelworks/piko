@@ -16,6 +16,7 @@ import (
 	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/grep"
+	"github.com/parallelworks/piko/internal/pathguard"
 	"github.com/parallelworks/piko/internal/testhome"
 )
 
@@ -360,7 +361,7 @@ func TestGrepFallbackLimitsMatchingFiles(t *testing.T) {
 // The rows of a file a deny rule covers go, with any "--" that would then stand at an end or doubled.
 func TestSearchRowsDropDeniedFiles(t *testing.T) {
 	ws := t.TempDir()
-	ds := newPathDenials(denyEngine("ReadFile(.env)"), ws)
+	ds := pathguard.Denials(denyEngine("ReadFile(.env)"), ws)
 	env, app := filepath.Join(ws, ".env"), filepath.Join(ws, "app.go")
 	row := func(path string, n int) grep.Row { return grep.Row{Path: path, Number: n, Sep: ':', Text: "hit"} }
 	var sep grep.Row

@@ -11,6 +11,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/gitguard"
+	"github.com/parallelworks/piko/internal/pathguard"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/shellscan"
 	"github.com/parallelworks/piko/internal/testhome"
@@ -82,7 +83,7 @@ func TestWindowsBashPathsNameUserSettings(t *testing.T) {
 		tool := &BashTool{workspace: ws, engine: engine}
 		raw, _ := json.Marshal(bashArgs{Command: command})
 		out, err := tool.Execute(t.Context(), raw)
-		if err != nil || !strings.Contains(out, remoteSettingsRefusal) {
+		if err != nil || !strings.Contains(out, pathguard.RemoteSettingsRefusal) {
 			t.Errorf("%s: out %.120q, err %v; want it refused", command, out, err)
 		}
 		if got, _ := os.ReadFile(codeFile); string(got) != original {
@@ -94,11 +95,11 @@ func TestWindowsBashPathsNameUserSettings(t *testing.T) {
 	engine.SetRemoteCeiling(permissions.ModeBypass)
 	engine.SetRemoteTurn(true)
 	raw, _ := json.Marshal(bashArgs{Command: "echo x > " + onDrive[2:], Workdir: up})
-	if out, err := (&BashTool{workspace: ws, engine: engine}).Execute(t.Context(), raw); err != nil || !strings.Contains(out, remoteSettingsRefusal) {
+	if out, err := (&BashTool{workspace: ws, engine: engine}).Execute(t.Context(), raw); err != nil || !strings.Contains(out, pathguard.RemoteSettingsRefusal) {
 		t.Errorf("run from %s: out %.120q, err %v; want it refused", up, out, err)
 	}
 	write := &WriteFileTool{workspace: ws, access: testAccess(engine, func(context.Context, string, string, string) approval.Answer { return approval.Answer{Allowed: true} })}
-	if out, err := write.Execute(t.Context(), outsideWriteArgs(t, file, "x")); err != nil || !strings.Contains(out, remoteSettingsRefusal) {
+	if out, err := write.Execute(t.Context(), outsideWriteArgs(t, file, "x")); err != nil || !strings.Contains(out, pathguard.RemoteSettingsRefusal) {
 		t.Errorf("WriteFile %s: out %.120q, err %v; want it refused", file, out, err)
 	}
 	notes := filepath.Join(ws, "notes.txt")
@@ -131,7 +132,7 @@ func TestWindowsBashPathsMeetTheOtherGuards(t *testing.T) {
 		"cat " + strings.Repeat("../", strings.Count(ws, `\`)+1) + strings.TrimPrefix(bashPath(home), "/") + "/.s*/id_test",
 		`D='\{a,b\}'; cat /c/$D* ` + bashPath(key),
 	} {
-		if denied, _ := shellDenials(engine, command, nil, ws, ws, permissions.ModeBypass); denied == "" {
+		if denied, _ := pathguard.ShellDenials(engine, command, nil, ws, ws, permissions.ModeBypass); denied == "" {
 			t.Errorf("%s: want the deny rule to refuse it", command)
 		}
 	}

@@ -15,6 +15,7 @@ import (
 	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
+	"github.com/parallelworks/piko/internal/pathguard"
 	"github.com/parallelworks/piko/internal/statedirs"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
@@ -294,7 +295,7 @@ func confirmAllowDir(command, reason string) *serverapi.AllowedDirectory {
 		return nil
 	}
 	root, subtree := grantRoot(target)
-	return &serverapi.AllowedDirectory{Path: root, Subtree: subtree, Edit: kind == accessWrite}
+	return &serverapi.AllowedDirectory{Path: root, Subtree: subtree, Edit: kind == pathguard.Write}
 }
 
 // removeDirArg reads /permissions remove dir <path|#>, returning the path or number; the remote check and the dispatch share it so they can't disagree.

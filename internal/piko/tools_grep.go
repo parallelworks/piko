@@ -20,6 +20,7 @@ import (
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitrepo"
 	"github.com/parallelworks/piko/internal/grep"
+	"github.com/parallelworks/piko/internal/pathguard"
 	"github.com/parallelworks/piko/internal/regularfile"
 	"github.com/parallelworks/piko/serverapi"
 )
@@ -141,16 +142,16 @@ func (t *GrepTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		searchPath, escaped = fspath.ResolveSandboxed(t.workspace, args.Path)
 	}
 	denied := t.access.pathDenials(t.workspace)
-	if deny := denied.refuse(t.workspace, accessRead, cmp.Or(args.Path, t.workspace), searchPath); deny != "" {
+	if deny := denied.Refuse(t.workspace, pathguard.Read, cmp.Or(args.Path, t.workspace), searchPath); deny != "" {
 		return deny, nil
 	}
 	// Only a search rooted where an ask rule covers asks; one above it doesn't, whatever it finds.
-	deny, escaped, err := t.access.askPath(ctx, t.Name(), rawArgs, t.workspace, accessRead, cmp.Or(args.Path, t.workspace), searchPath, escaped)
+	deny, escaped, err := t.access.askPath(ctx, t.Name(), rawArgs, t.workspace, pathguard.Read, cmp.Or(args.Path, t.workspace), searchPath, escaped)
 	if deny != "" || err != nil {
 		return deny, err
 	}
 	if escaped != nil {
-		if deny, err := t.access.authorize(ctx, t.Name(), rawArgs, searchTarget(searchPath), accessRead); deny != "" || err != nil {
+		if deny, err := t.access.authorize(ctx, t.Name(), rawArgs, searchTarget(searchPath), pathguard.Read); deny != "" || err != nil {
 			return deny, err
 		}
 	}
@@ -197,14 +198,14 @@ func (t *GrepTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 	if err != nil {
 		return "", err
 	}
-	out = withSearchNote(out, denied.searchNote(searchPath))
+	out = withSearchNote(out, denied.SearchNote(searchPath))
 	if searchCtx.Err() != nil {
 		out = withSearchNote(out, searchCutOffNote(timeout))
 	}
 	return out, nil
 }
 
-func (t *GrepTool) executeRipgrep(ctx context.Context, rgPath string, args grepArgs, searchPath, outputMode string, headLimit, offset int, denied pathRules) (string, error) {
+func (t *GrepTool) executeRipgrep(ctx context.Context, rgPath string, args grepArgs, searchPath, outputMode string, headLimit, offset int, denied pathguard.Rules) (string, error) {
 	// Buffered reads count NULs as line breaks like the fallback; mmap does not.
 	rgArgs := []string{"--color=never", "--hidden", "--no-mmap"}
 	for _, dir := range vcsDirs {
@@ -276,7 +277,7 @@ func (t *GrepTool) executeRipgrep(ctx context.Context, rgPath string, args grepA
 	switch outputMode {
 	case "files_with_matches":
 		for p := range strings.SplitSeq(string(out), "\x00") {
-			if p == "" || denied.searchDenied(p) {
+			if p == "" || denied.SearchDenied(p) {
 				continue
 			}
 			hit := grep.Hit{Path: p}
@@ -287,7 +288,7 @@ func (t *GrepTool) executeRipgrep(ctx context.Context, rgPath string, args grepA
 		}
 	case "count":
 		for _, c := range grep.RipgrepCounts(out) {
-			if !denied.searchDenied(c.Path) {
+			if !denied.SearchDenied(c.Path) {
 				found.Counts = append(found.Counts, c)
 			}
 		}
@@ -298,7 +299,7 @@ func (t *GrepTool) executeRipgrep(ctx context.Context, rgPath string, args grepA
 }
 
 // searchRows drops the rows of files a deny rule covers, and a "--" that leaves at an end or doubled.
-func searchRows(denied pathRules, rows []grep.Row) []grep.Row {
+func searchRows(denied pathguard.Rules, rows []grep.Row) []grep.Row {
 	if len(denied) == 0 {
 		return rows
 	}
@@ -308,7 +309,7 @@ func searchRows(denied pathRules, rows []grep.Row) []grep.Row {
 		if row.Path != "" {
 			covered, ok := judged[row.Path]
 			if !ok {
-				covered = denied.searchDenied(row.Path)
+				covered = denied.SearchDenied(row.Path)
 				judged[row.Path] = covered
 			}
 			if covered {
@@ -367,7 +368,7 @@ func inVCSDir(root, path string) bool {
 	return slices.ContainsFunc(strings.Split(filepath.ToSlash(rel), "/"), func(part string) bool { return slices.Contains(vcsDirs, part) })
 }
 
-func (t *GrepTool) executeFallback(ctx context.Context, args grepArgs, searchPath, outputMode string, headLimit, offset int, denied pathRules) (string, error) {
+func (t *GrepTool) executeFallback(ctx context.Context, args grepArgs, searchPath, outputMode string, headLimit, offset int, denied pathguard.Rules) (string, error) {
 	lines := resolveContextLines(args)
 	m, err := grep.Compile(args.Pattern, grep.Options{
 		Mode:       outputMode,
@@ -425,7 +426,7 @@ func (t *GrepTool) executeFallback(ctx context.Context, args grepArgs, searchPat
 				//nolint:nilerr // A search skips inaccessible paths.
 				return nil
 			}
-			if denied.walkDenied(path, symlinkInfo(d)) {
+			if denied.WalkDenied(path, symlinkInfo(d)) {
 				if d.IsDir() {
 					return filepath.SkipDir
 				}
@@ -500,13 +501,13 @@ func gitListedFiles(ctx context.Context, dir string) ([]string, bool) {
 }
 
 // searchListed searches the files git listed, and the repositories nested among them, which git lists as folders and ripgrep reads as their own .gitignore says.
-func searchListed(ctx context.Context, files []string, denied pathRules, search func(string, os.FileInfo) error) error {
+func searchListed(ctx context.Context, files []string, denied pathguard.Rules, search func(string, os.FileInfo) error) error {
 	for _, path := range files {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		info, err := os.Lstat(path)
-		if err != nil || denied.walkDenied(path, info) {
+		if err != nil || denied.WalkDenied(path, info) {
 			continue
 		}
 		if info.IsDir() {

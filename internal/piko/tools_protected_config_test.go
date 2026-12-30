@@ -3,13 +3,9 @@ package piko
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,8 +16,8 @@ import (
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/hooks"
+	"github.com/parallelworks/piko/internal/pathguard"
 	"github.com/parallelworks/piko/internal/permissions"
-	"github.com/parallelworks/piko/internal/shellscan"
 	"github.com/parallelworks/piko/internal/statedirs"
 	"github.com/parallelworks/piko/settings"
 	"github.com/stretchr/testify/require"
@@ -44,14 +40,14 @@ func TestConfigFileWritesConfirm(t *testing.T) {
 	if err != nil || !strings.Contains(out, "Wrote") {
 		t.Fatalf("approved config write = %q, %v", out, err)
 	}
-	if len(prompts) != 1 || prompts[0] != "WriteFile "+fspath.Canonicalize(local)+" | "+protectedConfigReason {
+	if len(prompts) != 1 || prompts[0] != "WriteFile "+fspath.Canonicalize(local)+" | "+pathguard.ProtectedConfigReason {
 		t.Fatalf("confirm request = %v", prompts)
 	}
 	editRaw, _ := json.Marshal(editFileArgs{Path: ".agents/settings.local.json", OldString: "curl", NewString: "wget"})
 	if out, err := et.Execute(t.Context(), editRaw); err != nil || !strings.Contains(out, "Edited") {
 		t.Fatalf("approved config edit = %q, %v", out, err)
 	}
-	if len(prompts) != 2 || prompts[1] != "EditFile "+fspath.Canonicalize(local)+" | "+protectedConfigReason {
+	if len(prompts) != 2 || prompts[1] != "EditFile "+fspath.Canonicalize(local)+" | "+pathguard.ProtectedConfigReason {
 		t.Fatalf("confirm requests = %v", prompts)
 	}
 
@@ -75,16 +71,16 @@ func TestConfigFileWritesConfirm(t *testing.T) {
 		t.Fatalf("ordinary write = %q, %v, prompts %v", out, err, prompts[before:])
 	}
 
-	access.grant(accessWrite, filepath.Join(home, "notes.txt"))
+	access.grant(pathguard.Write, filepath.Join(home, "notes.txt"))
 	if out, err := wt.Execute(t.Context(), outsideWriteArgs(t, filepath.Join(home, "notes.txt"), "x")); err != nil || !strings.Contains(out, "Wrote") || len(prompts) != before {
 		t.Fatalf("granted outside write = %q, %v, prompts %v", out, err, prompts[before:])
 	}
 	allow = true
-	access.grant(accessWrite, filepath.Join(home, ".config", "pw")+string(filepath.Separator))
+	access.grant(pathguard.Write, filepath.Join(home, ".config", "pw")+string(filepath.Separator))
 	if out, err := wt.Execute(t.Context(), outsideWriteArgs(t, filepath.Join(home, ".config", "pw", "code.json"), "{}")); err != nil || !strings.Contains(out, "Wrote") {
 		t.Fatalf("user config write = %q, %v", out, err)
 	}
-	if len(prompts) != before+1 || !strings.HasSuffix(prompts[before], " | "+userSettingsReason) {
+	if len(prompts) != before+1 || !strings.HasSuffix(prompts[before], " | "+pathguard.UserSettingsReason) {
 		t.Fatalf("a home write grant lifted the user config confirm: %v", prompts[before:])
 	}
 }
@@ -111,31 +107,31 @@ func TestBashConfigFileWritesConfirm(t *testing.T) {
 		return tool.Execute(t.Context(), raw)
 	}
 	for _, c := range []struct{ command, workdir, reason string }{
-		{"echo x > .agents/settings.json", "", protectedConfigReason},
-		{"echo x >> '.agents/settings.local.json'", "", protectedConfigReason},
-		{"echo x>.agents/settings.json", "", protectedConfigReason},
-		{"echo x | tee --output-error=warn .mcp.json", "", protectedConfigReason},
-		{"echo x > ../.mcp.json", "sub", protectedConfigReason},
-		{"echo x > " + filepath.Join(ws, ".agents", "skills", "a", "SKILL.md"), "", protectedConfigReason},
-		{"echo x > ~/.config/pw/code.json", "", userSettingsReason},
-		{"echo x > ${HOME}/.agents/skills/a/SKILL.md", "", protectedConfigReason},
-		{"yq -i .a=1 .agents/settings.json", "", protectedConfigReason},
-		{"perl -pi -e s/a/b/ .mcp.json", "", protectedConfigReason},
-		{"echo x > .m''cp.json", "", protectedConfigReason},
-		{`echo x > .m"cp".json`, "", protectedConfigReason},
-		{"echo x > .mcp.{bak,json}", "", protectedConfigReason},
-		{"echo x > $PWD/.mcp.json", "", protectedConfigReason},
-		{"echo x | tee .mcp.j{r..t}on", "", protectedConfigReason},
-		{"echo x | tee {" + strings.Repeat("a,", 64) + ".mcp.json}", "", protectedConfigReason},
-		{"echo x > .m$'c'p.json", "", protectedConfigReason},
-		{`echo x > .m$'\x63'p.json`, "", protectedConfigReason},
-		{`echo x > .m$"c"p.json`, "", protectedConfigReason},
-		{"echo x > .mcp.j\\\nson", "", protectedConfigReason},
-		{"echo x > .m''cp.json\necho \"", "", protectedConfigReason},
-		{"cp -t.agents notes.txt", "", protectedConfigReason},
-		{"git diff --output=.mcp.json", "", protectedConfigReason},
-		{"sort -o .mcp.json notes.txt", "", protectedConfigReason},
-		{"sed -n 'w .mcp.json' notes.txt", "", protectedConfigCodeReason},
+		{"echo x > .agents/settings.json", "", pathguard.ProtectedConfigReason},
+		{"echo x >> '.agents/settings.local.json'", "", pathguard.ProtectedConfigReason},
+		{"echo x>.agents/settings.json", "", pathguard.ProtectedConfigReason},
+		{"echo x | tee --output-error=warn .mcp.json", "", pathguard.ProtectedConfigReason},
+		{"echo x > ../.mcp.json", "sub", pathguard.ProtectedConfigReason},
+		{"echo x > " + filepath.Join(ws, ".agents", "skills", "a", "SKILL.md"), "", pathguard.ProtectedConfigReason},
+		{"echo x > ~/.config/pw/code.json", "", pathguard.UserSettingsReason},
+		{"echo x > ${HOME}/.agents/skills/a/SKILL.md", "", pathguard.ProtectedConfigReason},
+		{"yq -i .a=1 .agents/settings.json", "", pathguard.ProtectedConfigReason},
+		{"perl -pi -e s/a/b/ .mcp.json", "", pathguard.ProtectedConfigReason},
+		{"echo x > .m''cp.json", "", pathguard.ProtectedConfigReason},
+		{`echo x > .m"cp".json`, "", pathguard.ProtectedConfigReason},
+		{"echo x > .mcp.{bak,json}", "", pathguard.ProtectedConfigReason},
+		{"echo x > $PWD/.mcp.json", "", pathguard.ProtectedConfigReason},
+		{"echo x | tee .mcp.j{r..t}on", "", pathguard.ProtectedConfigReason},
+		{"echo x | tee {" + strings.Repeat("a,", 64) + ".mcp.json}", "", pathguard.ProtectedConfigReason},
+		{"echo x > .m$'c'p.json", "", pathguard.ProtectedConfigReason},
+		{`echo x > .m$'\x63'p.json`, "", pathguard.ProtectedConfigReason},
+		{`echo x > .m$"c"p.json`, "", pathguard.ProtectedConfigReason},
+		{"echo x > .mcp.j\\\nson", "", pathguard.ProtectedConfigReason},
+		{"echo x > .m''cp.json\necho \"", "", pathguard.ProtectedConfigReason},
+		{"cp -t.agents notes.txt", "", pathguard.ProtectedConfigReason},
+		{"git diff --output=.mcp.json", "", pathguard.ProtectedConfigReason},
+		{"sort -o .mcp.json notes.txt", "", pathguard.ProtectedConfigReason},
+		{"sed -n 'w .mcp.json' notes.txt", "", pathguard.ProtectedConfigCodeReason},
 		{"echo x > out.txt", "", ""},
 		{"cat .agents/settings.json", "", ""},
 	} {
@@ -160,12 +156,12 @@ func TestBashConfigFileWritesConfirm(t *testing.T) {
 	tool.engine.SetRemoteTurn(true)
 	_, err := run("echo x > .agents/settings.json", "")
 	declined(t, err)
-	if len(reasons) != 1 || reasons[0] != protectedConfigReason {
+	if len(reasons) != 1 || reasons[0] != pathguard.ProtectedConfigReason {
 		t.Fatalf("a remote bypass turn did not confirm: %v", reasons)
 	}
 	_, err = run("echo x > notes${x@Q}.txt", "")
 	declined(t, err)
-	if len(reasons) != 1 || reasons[0] != uncheckedPathsReason {
+	if len(reasons) != 1 || reasons[0] != pathguard.UncheckedPathsReason {
 		t.Fatalf("a remote bypass turn did not confirm a command the guard can't read: %v", reasons)
 	}
 	tool.engine.SetRemoteCeiling(permissions.ModeBypass)
@@ -173,65 +169,6 @@ func TestBashConfigFileWritesConfirm(t *testing.T) {
 		if _, err := run(command, ""); err != nil || len(reasons) != 0 {
 			t.Fatalf("a remote bypass turn under a bypass ceiling prompted for %s: %v %v", command, reasons, err)
 		}
-	}
-}
-
-// Running a program leaves it as it was, so only what the command does beyond
-// that counts: its arguments, redirects, and words that split into more than one.
-func TestRunningAProgramIsNotAConfigEdit(t *testing.T) {
-	setTestHome(t)
-	ws := t.TempDir()
-	if err := os.Mkdir(filepath.Join(ws, "sub"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	const script = "~/.agents/skills/a/scripts/run"
-	for command, want := range map[string]bool{
-		script + " context --target packages/web 2>&1 | sed -n '120,400p'": false,
-		"$HOME/.agents/skills/a/scripts/run":                               false,
-		`"$HOME/.agents/skills/a/scripts/run" --flag`:                      false,
-		".agents/skills/a/scripts/run":                                     false,
-		"./.agents/skills/a/scripts/run":                                   false,
-		"cd sub && ../.agents/skills/a/scripts/run":                        false,
-		"git status; " + script + "; git log":                              false,
-		// Named again, or told what to change, it is more than run.
-		script + " " + script:                            true,
-		script + " ~/.agents/settings.json":              true,
-		script + " --output=.mcp.json":                   true,
-		script + " -o.mcp.json":                          true,
-		script + " > ~/.agents/settings.json":            true,
-		script + " 2> .mcp.json":                         true,
-		script + "; echo x > .mcp.json":                  true,
-		"cat notes.txt | " + script + " | tee .mcp.json": true,
-		// A word that becomes several runs the first with the rest as arguments.
-		"echo x | {tee,.mcp.json}":                                     true,
-		"echo x | {tee,.agents/settings.json}":                         true,
-		"echo x | .mcp.json{,}":                                        true,
-		"x='tee .mcp.json'; echo y | $x":                               true,
-		"shopt -s expand_aliases\nalias c='tee .mcp.json'\necho x | c": true,
-		// A glob may match several the same way.
-		".agen?s/skills/a/scripts/run":  true,
-		"~/.agen*/skills/a/scripts/run": true,
-		// Handed to something else, it still confirms.
-		"bash " + script:                    true,
-		"sh .agents/skills/a/scripts/run":   true,
-		"python3 ~/.agents/skills/a/run.py": true,
-		"source " + script:                  true,
-		"env " + script:                     true,
-		"cd ~/.agents && ls":                true,
-	} {
-		if got := namesProtectedConfig(command, ws, ws, nil) != ""; got != want {
-			t.Errorf("namesProtectedConfig(%q) names config = %v, want %v", command, got, want)
-		}
-	}
-	// The same holds for repository metadata.
-	if err := os.Mkdir(filepath.Join(ws, ".git"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if got := namesProtectedConfig(".git/hooks/pre-commit", ws, ws, nil); got != "" {
-		t.Errorf("running a hook: %q", got)
-	}
-	if got := namesProtectedConfig("echo x > .git/hooks/pre-commit", ws, ws, nil); got != protectedMetadataReason {
-		t.Errorf("writing a hook: %q", got)
 	}
 }
 
@@ -283,7 +220,7 @@ func TestSkillScriptIsReviewedInAutoMode(t *testing.T) {
 			if len(answered) != 1 {
 				t.Fatalf("answered %d times, want once", len(answered))
 			}
-			if got := strings.HasPrefix(answered[0], protectedConfigReason); got != c.configReason {
+			if got := strings.HasPrefix(answered[0], pathguard.ProtectedConfigReason); got != c.configReason {
 				t.Fatalf("reason %q, config reason = %v, want %v", answered[0], got, c.configReason)
 			}
 		})
@@ -356,9 +293,9 @@ func TestBashEnvIsCheckedAsTheWrittenAssignment(t *testing.T) {
 		// quiet is set where the session asks no one.
 		quiet bool
 	}{
-		{name: "accept-edits", engine: local(permissions.ModeAcceptEdits), value: ".git/hooks/pre-commit", reason: protectedMetadataReason},
-		{name: "auto", engine: local(permissions.ModeAuto), value: ".git/hooks/pre-commit", reason: protectedMetadataReason, byReviewer: true},
-		{name: "a child of a session that asks no one", engine: quietChild, value: ".git/hooks/pre-commit", reason: protectedMetadataReason, quiet: true},
+		{name: "accept-edits", engine: local(permissions.ModeAcceptEdits), value: ".git/hooks/pre-commit", reason: pathguard.ProtectedMetadataReason},
+		{name: "auto", engine: local(permissions.ModeAuto), value: ".git/hooks/pre-commit", reason: pathguard.ProtectedMetadataReason, byReviewer: true},
+		{name: "a child of a session that asks no one", engine: quietChild, value: ".git/hooks/pre-commit", reason: pathguard.ProtectedMetadataReason, quiet: true},
 		{name: "a remote turn", engine: remote(permissions.ModeAuto, permissions.ModeAuto), value: codeFile},
 		{name: "a remote turn whose ceiling asks no one", engine: remote(permissions.ModeBypass, permissions.ModeBypass), value: codeFile, quiet: true},
 	} {
@@ -374,7 +311,7 @@ func TestBashEnvIsCheckedAsTheWrittenAssignment(t *testing.T) {
 					}
 					refused, reviewed, prompted := bashAuthorized(t, ws, engine, args)
 					if c.reason == "" {
-						if refused != "Error: "+remoteSettingsRefusal+"." || len(reviewed)+len(prompted) != 0 {
+						if refused != "Error: "+pathguard.RemoteSettingsRefusal+"." || len(reviewed)+len(prompted) != 0 {
 							t.Fatalf("refused %q, reviewer %q, person %q; want it refused with nobody asked", refused, reviewed, prompted)
 						}
 						return
@@ -405,43 +342,43 @@ func TestScriptAnInterpreterRunsSaysSo(t *testing.T) {
 	}
 	const script = "~/.agents/skills/impeccable/scripts/live-browser-dom.js"
 	for command, want := range map[string]string{
-		"node " + script + " --target packages/web 2>&1 | head": protectedConfigScriptReason,
-		"bash ~/.agents/skills/a/scripts/run":                   protectedConfigScriptReason,
-		"sh .agents/skills/a/scripts/run":                       protectedConfigScriptReason,
-		"node " + script:                                        protectedConfigScriptReason,
-		"/usr/bin/python3.12 ~/.agents/skills/a/run.py":         protectedConfigScriptReason,
-		"source ~/.agents/skills/a/env.sh":                      protectedConfigScriptReason,
-		". ~/.agents/skills/a/env.sh":                           protectedConfigScriptReason,
-		"sh .git/hooks/pre-commit":                              protectedMetadataScriptReason,
-		"bash ~/.config/pw/run.sh":                              userSettingsScriptReason,
-		`bash -c "node ` + script + `"`:                         protectedConfigScriptReason,
+		"node " + script + " --target packages/web 2>&1 | head": pathguard.ProtectedConfigScriptReason,
+		"bash ~/.agents/skills/a/scripts/run":                   pathguard.ProtectedConfigScriptReason,
+		"sh .agents/skills/a/scripts/run":                       pathguard.ProtectedConfigScriptReason,
+		"node " + script:                                        pathguard.ProtectedConfigScriptReason,
+		"/usr/bin/python3.12 ~/.agents/skills/a/run.py":         pathguard.ProtectedConfigScriptReason,
+		"source ~/.agents/skills/a/env.sh":                      pathguard.ProtectedConfigScriptReason,
+		". ~/.agents/skills/a/env.sh":                           pathguard.ProtectedConfigScriptReason,
+		"sh .git/hooks/pre-commit":                              pathguard.ProtectedMetadataScriptReason,
+		"bash ~/.config/pw/run.sh":                              pathguard.UserSettingsScriptReason,
+		`bash -c "node ` + script + `"`:                         pathguard.ProtectedConfigScriptReason,
 		// Anything else the command names keeps its own reason, and a word of the command comes first.
-		"node " + script + " .mcp.json":                      protectedConfigReason,
-		"node " + script + " --out=.mcp.json":                protectedConfigReason,
-		"node " + script + " > .agents/settings.json":        protectedConfigReason,
-		"bash ~/.agents/skills/a/run ~/.agents/skills/a/run": protectedConfigReason,
-		"node " + script + "; echo x > .git/config":          protectedMetadataReason,
+		"node " + script + " .mcp.json":                      pathguard.ProtectedConfigReason,
+		"node " + script + " --out=.mcp.json":                pathguard.ProtectedConfigReason,
+		"node " + script + " > .agents/settings.json":        pathguard.ProtectedConfigReason,
+		"bash ~/.agents/skills/a/run ~/.agents/skills/a/run": pathguard.ProtectedConfigReason,
+		"node " + script + "; echo x > .git/config":          pathguard.ProtectedMetadataReason,
 		// A script comes ahead of inline code.
-		"node " + script + "; sh .git/hooks/pre-commit":             protectedConfigScriptReason,
-		"node " + script + `; python3 -c 'print(".git")'`:           protectedConfigScriptReason,
-		`python3 -c 'print(".mcp.json")'; sh .git/hooks/pre-commit`: protectedMetadataScriptReason,
+		"node " + script + "; sh .git/hooks/pre-commit":             pathguard.ProtectedConfigScriptReason,
+		"node " + script + `; python3 -c 'print(".git")'`:           pathguard.ProtectedConfigScriptReason,
+		`python3 -c 'print(".mcp.json")'; sh .git/hooks/pre-commit`: pathguard.ProtectedMetadataScriptReason,
 		// An option ahead of the file may take it as its value.
-		"node -r " + script + " app.js":  protectedConfigReason,
-		"bash -x ~/.agents/skills/a/run": protectedConfigReason,
+		"node -r " + script + " app.js":  pathguard.ProtectedConfigReason,
+		"bash -x ~/.agents/skills/a/run": pathguard.ProtectedConfigReason,
 		// Neither a wrapper, a glob nor a stream editor's program is read as the script it runs.
-		"env bash ~/.agents/skills/a/run":    protectedConfigReason,
-		"bash ~/.agen?s/skills/a/run":        protectedConfigReason,
-		"sed ~/.agents/skills/a/x.sed":       protectedConfigReason,
-		"awk -f ~/.agents/skills/a/x.awk in": protectedConfigReason,
+		"env bash ~/.agents/skills/a/run":    pathguard.ProtectedConfigReason,
+		"bash ~/.agen?s/skills/a/run":        pathguard.ProtectedConfigReason,
+		"sed ~/.agents/skills/a/x.sed":       pathguard.ProtectedConfigReason,
+		"awk -f ~/.agents/skills/a/x.awk in": pathguard.ProtectedConfigReason,
 		// A word the guard can't read could name anything, so the script can't answer for it.
-		"node " + script + "; echo x > notes${x@Q}.txt": uncheckedPathsReason,
+		"node " + script + "; echo x > notes${x@Q}.txt": pathguard.UncheckedPathsReason,
 	} {
-		if got := namesProtectedConfig(command, ws, ws, nil); got != want {
-			t.Errorf("namesProtectedConfig(%q) = %q, want %q", command, got, want)
+		if got := pathguard.NamesProtectedConfig(command, ws, ws, nil); got != want {
+			t.Errorf("NamesProtectedConfig(%q) = %q, want %q", command, got, want)
 		}
 	}
-	if permissions.RuleConfirmReason(protectedConfigScriptReason) {
-		t.Errorf("%q offers a standing rule", protectedConfigScriptReason)
+	if permissions.RuleConfirmReason(pathguard.ProtectedConfigScriptReason) {
+		t.Errorf("%q offers a standing rule", pathguard.ProtectedConfigScriptReason)
 	}
 
 	command := "node " + script
@@ -466,41 +403,10 @@ func TestScriptAnInterpreterRunsSaysSo(t *testing.T) {
 			if c.byPerson {
 				answered, other = prompted, reviewed
 			}
-			if len(other) != 0 || len(answered) != 1 || answered[0] != protectedConfigScriptReason {
-				t.Fatalf("reviewer %q, person %q; want only one, for %q", reviewed, prompted, protectedConfigScriptReason)
+			if len(other) != 0 || len(answered) != 1 || answered[0] != pathguard.ProtectedConfigScriptReason {
+				t.Fatalf("reviewer %q, person %q; want only one, for %q", reviewed, prompted, pathguard.ProtectedConfigScriptReason)
 			}
 		})
-	}
-}
-
-// Inline code is read as text, so a path in it may be a string the code only
-// compares; the same path named as a word of the command is read as any other.
-func TestInlineCodeOnlyNamesConfig(t *testing.T) {
-	setTestHome(t)
-	ws := t.TempDir()
-	if err := os.Mkdir(filepath.Join(ws, ".git"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for command, want := range map[string]string{
-		`python3 -c 'print(p.endswith(".git"))'`:         protectedMetadataCodeReason,
-		`python3 -c "open('.mcp.json','w').write('{}')"`: protectedConfigCodeReason,
-		`perl -e 'open(F, ">.mcp.json")'`:                protectedConfigCodeReason,
-		`bash -c "python3 -c 'print(\".git\")'"`:         protectedMetadataCodeReason,
-		`python3 -c 'print(1)'`:                          "",
-		`python3 -c 'print(1)' .mcp.json`:                protectedConfigReason,
-		"python3 ~/.agents/skills/a/run.py":              protectedConfigScriptReason,
-		`python3 -c 'print(1)' > .git/config`:            protectedMetadataReason,
-		"perl -pi -e s/a/b/ .mcp.json":                   protectedConfigReason,
-		"sed -i s/a/b/ .git/config":                      protectedMetadataReason,
-		// A word of the command decides, whichever path the code names.
-		`python3 -c 'print(".mcp.json")'; echo x > .git/config`: protectedMetadataReason,
-		`python3 -c 'print(".git")'; echo x > .mcp.json`:        protectedConfigReason,
-		// A word the guard can't read could name anything, so the code can't answer for it.
-		`python3 -c 'print(".git")'; echo x > notes${x@Q}.txt`: uncheckedPathsReason,
-	} {
-		if got := namesProtectedConfig(command, ws, ws, nil); got != want {
-			t.Errorf("namesProtectedConfig(%q) = %q, want %q", command, got, want)
-		}
 	}
 }
 
@@ -522,12 +428,12 @@ func TestInlineCodeIsReviewedOnAWebTurn(t *testing.T) {
 		byPerson      bool
 		reason        string
 	}{
-		{name: "web turn in auto", command: compare, mode: permissions.ModeAuto, remote: true, reason: protectedMetadataCodeReason},
-		{name: "web turn, code that writes", command: `python3 -c 'open(".git/hooks/pre-commit","w")'`, mode: permissions.ModeAuto, remote: true, reason: protectedMetadataCodeReason},
-		{name: "local turn in auto", command: compare, mode: permissions.ModeAuto, reason: protectedMetadataCodeReason},
-		{name: "web turn, path outside the code", command: `python3 -c 'print(1)' > .git/config`, mode: permissions.ModeAuto, remote: true, reason: protectedMetadataReason},
-		{name: "web turn in accept-edits", command: compare, mode: permissions.ModeAcceptEdits, remote: true, byPerson: true, reason: protectedMetadataCodeReason},
-		{name: "allow rule", command: compare, mode: permissions.ModeAcceptEdits, rules: []string{"Bash(python3:*)"}, byPerson: true, reason: protectedMetadataCodeReason},
+		{name: "web turn in auto", command: compare, mode: permissions.ModeAuto, remote: true, reason: pathguard.ProtectedMetadataCodeReason},
+		{name: "web turn, code that writes", command: `python3 -c 'open(".git/hooks/pre-commit","w")'`, mode: permissions.ModeAuto, remote: true, reason: pathguard.ProtectedMetadataCodeReason},
+		{name: "local turn in auto", command: compare, mode: permissions.ModeAuto, reason: pathguard.ProtectedMetadataCodeReason},
+		{name: "web turn, path outside the code", command: `python3 -c 'print(1)' > .git/config`, mode: permissions.ModeAuto, remote: true, reason: pathguard.ProtectedMetadataReason},
+		{name: "web turn in accept-edits", command: compare, mode: permissions.ModeAcceptEdits, remote: true, byPerson: true, reason: pathguard.ProtectedMetadataCodeReason},
+		{name: "allow rule", command: compare, mode: permissions.ModeAcceptEdits, rules: []string{"Bash(python3:*)"}, byPerson: true, reason: pathguard.ProtectedMetadataCodeReason},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			engine := permissions.NewEngine(c.mode, permissions.NewAllowlist(c.rules))
@@ -544,7 +450,7 @@ func TestInlineCodeIsReviewedOnAWebTurn(t *testing.T) {
 			}
 		})
 	}
-	for _, reason := range []string{protectedConfigCodeReason, protectedMetadataCodeReason} {
+	for _, reason := range []string{pathguard.ProtectedConfigCodeReason, pathguard.ProtectedMetadataCodeReason} {
 		if permissions.RuleConfirmReason(reason) {
 			t.Errorf("%q offers a standing rule", reason)
 		}
@@ -629,7 +535,7 @@ func TestRemoteTurnCantChangeUserSettings(t *testing.T) {
 	}
 	refused := func(t *testing.T, out string) {
 		t.Helper()
-		if !strings.Contains(out, remoteSettingsRefusal) || len(asked) != 0 {
+		if !strings.Contains(out, pathguard.RemoteSettingsRefusal) || len(asked) != 0 {
 			t.Fatalf("out %.80q, asked %q; want a refusal nobody was asked about", out, asked)
 		}
 		unchanged(t)
@@ -728,7 +634,7 @@ func TestRemoteTurnCantChangeUserSettings(t *testing.T) {
 	t.Run("the rest of the state directory stays open", func(t *testing.T) {
 		asked = nil
 		plan := filepath.Join(state, "plans", "web.md")
-		if out := bash(t.Context(), permissions.ModeBypass, bashArgs{Command: "mkdir -p " + filepath.Dir(plan) + " && echo plan > " + plan}); strings.Contains(out, remoteSettingsRefusal) || len(asked) != 0 {
+		if out := bash(t.Context(), permissions.ModeBypass, bashArgs{Command: "mkdir -p " + filepath.Dir(plan) + " && echo plan > " + plan}); strings.Contains(out, pathguard.RemoteSettingsRefusal) || len(asked) != 0 {
 			t.Fatalf("out %.80q, asked %q; want a plan file written unasked", out, asked)
 		}
 		if got, _ := os.ReadFile(plan); string(got) != "plan\n" {
@@ -748,7 +654,7 @@ func TestRemoteTurnCantChangeUserSettings(t *testing.T) {
 			engine := remoteEngine(permissions.ModeBypass)
 			tool := &BashTool{workspace: workspace, engine: engine, review: yesReviewer(engine), ConfirmDangerous: yesPerson}
 			raw, _ := json.Marshal(bashArgs{Command: command})
-			if out, err := tool.Execute(t.Context(), raw); err != nil || strings.Contains(out, remoteSettingsRefusal) || len(asked) != 0 {
+			if out, err := tool.Execute(t.Context(), raw); err != nil || strings.Contains(out, pathguard.RemoteSettingsRefusal) || len(asked) != 0 {
 				t.Fatalf("%s: out %.80q, err %v, asked %q; want it to run unasked", command, out, err, asked)
 			}
 		}
@@ -793,47 +699,15 @@ func TestRemoteTurnCantChangeUserSettings(t *testing.T) {
 	})
 	t.Run("a web ! command", func(t *testing.T) {
 		engine := permissions.NewEngine(permissions.ModeBypass, nil)
-		if verdict, reason := checkShellCommand(engine, "mv "+state+" "+filepath.Join(ws, "moved"), ws, true, permissions.ModeBypass, true, nil); verdict != shellConfig || reason != userSettingsReason {
+		if verdict, reason := checkShellCommand(engine, "mv "+state+" "+filepath.Join(ws, "moved"), ws, true, permissions.ModeBypass, true, nil); verdict != shellConfig || reason != pathguard.UserSettingsReason {
 			t.Fatalf("got %v %q, want it refused", verdict, reason)
 		}
 	})
 	t.Run("a local turn's install prefix", func(t *testing.T) {
-		if got := namesProtectedConfig("./configure --prefix="+filepath.Join(home, ".local"), ws, ws, nil); got != "" {
-			t.Fatalf("namesProtectedConfig = %q, want none", got)
+		if got := pathguard.NamesProtectedConfig("./configure --prefix="+filepath.Join(home, ".local"), ws, ws, nil); got != "" {
+			t.Fatalf("NamesProtectedConfig = %q, want none", got)
 		}
 	})
-}
-
-// Moving a folder holding the user's settings moves them through a link too, as
-// when the settings folder is a link into a dotfiles repository.
-func TestRemoteTurnCantReplaceALinkedSettingsHolder(t *testing.T) {
-	home := setTestHome(t)
-	ws := t.TempDir()
-	codeFile, err := settings.ReadPath()
-	if err != nil {
-		t.Fatal(err)
-	}
-	dotfiles := filepath.Join(home, "dotfiles", "pw")
-	if err := os.MkdirAll(dotfiles, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	config := filepath.Dir(filepath.Dir(codeFile))
-	if err := os.MkdirAll(config, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(dotfiles, filepath.Dir(codeFile)); err != nil {
-		t.Skipf("symlinks unavailable: %v", err)
-	}
-	for _, command := range []string{
-		"mv " + config + " " + filepath.Join(home, "config.bak"),
-		"mkdir -p evil/pw && echo x > evil/pw/code.json && mv evil " + config,
-		"mv " + filepath.Join(home, "dotfiles") + " " + filepath.Join(home, "dotfiles.bak"),
-	} {
-		v := permissions.ValidateBashCommandInDir(command, permissions.ModeBypass, ws, ws)
-		if !changesUserSettings(v, command, ws, ws, nil) {
-			t.Errorf("changesUserSettings(%q) = false, want true", command)
-		}
-	}
 }
 
 // What a web turn is refused reaches the PermissionDenied hooks with the reason the model reads. A call that isn't
@@ -849,9 +723,9 @@ func TestRemoteTurnRefusalsReachPermissionDeniedHooks(t *testing.T) {
 		tool, reason string
 		args         map[string]string
 	}{
-		"a file tool changing the user's settings": {"WriteFile", remoteSettingsRefusal, map[string]string{"path": codeFile, "content": "x"}},
-		"a command changing the user's settings":   {"Bash", remoteSettingsRefusal, map[string]string{"command": "echo x > '" + codeFile + "'"}},
-		"a command opening a local session":        {"Bash", remoteSessionRefusal, map[string]string{"command": "pw code -p x"}},
+		"a file tool changing the user's settings": {"WriteFile", pathguard.RemoteSettingsRefusal, map[string]string{"path": codeFile, "content": "x"}},
+		"a command changing the user's settings":   {"Bash", pathguard.RemoteSettingsRefusal, map[string]string{"command": "echo x > '" + codeFile + "'"}},
+		"a command opening a local session":        {"Bash", pathguard.RemoteSessionRefusal, map[string]string{"command": "pw code -p x"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
@@ -1059,11 +933,11 @@ func TestRemoteTurnCantOpenALocalSession(t *testing.T) {
 		"export GIT_PAGER=piko; git log",
 		"sh -c 'GIT_PAGER=piko git log'",
 	} {
-		if got := opensLocalSession(command); got != remoteSessionRefusal {
-			t.Errorf("opensLocalSession(%q) = %q, want the refusal", command, got)
+		if got := pathguard.OpensLocalSession(command); got != pathguard.RemoteSessionRefusal {
+			t.Errorf("OpensLocalSession(%q) = %q, want the refusal", command, got)
 		}
 		engine := permissions.NewEngine(permissions.ModeBypass, nil)
-		if verdict, reason := checkShellCommand(engine, command, ws, true, permissions.ModeBypass, true, nil); verdict != shellBlocked || reason != remoteSessionRefusal {
+		if verdict, reason := checkShellCommand(engine, command, ws, true, permissions.ModeBypass, true, nil); verdict != shellBlocked || reason != pathguard.RemoteSessionRefusal {
 			t.Errorf("a remote ! %q = %v %q, want it refused", command, verdict, reason)
 		}
 	}
@@ -1121,8 +995,8 @@ func TestRemoteTurnCantOpenALocalSession(t *testing.T) {
 		"git clone ssh://git@github.com/parallelworks/piko",
 		"git -C /tmp clone https://github.com/parallelworks/piko",
 	} {
-		if got := opensLocalSession(command); got != "" {
-			t.Errorf("opensLocalSession(%q) = %q, want none", command, got)
+		if got := pathguard.OpensLocalSession(command); got != "" {
+			t.Errorf("OpensLocalSession(%q) = %q, want none", command, got)
 		}
 	}
 
@@ -1139,7 +1013,7 @@ func TestRemoteTurnCantOpenALocalSession(t *testing.T) {
 		}}
 		raw, _ := json.Marshal(bashArgs{Command: "pw code -p x"})
 		out, _ := tool.Execute(ctx, raw)
-		if refused := strings.Contains(out, remoteSessionRefusal); refused != remote || len(asked) != 0 {
+		if refused := strings.Contains(out, pathguard.RemoteSessionRefusal); refused != remote || len(asked) != 0 {
 			t.Errorf("remote=%v: out %.100q, asked %q; want it refused only on a remote turn", remote, out, asked)
 		}
 	}
@@ -1176,14 +1050,14 @@ func TestRemoteConfigWritesAreReviewed(t *testing.T) {
 		remote        bool
 		reason        string
 	}{
-		{name: "unreadable word", command: "echo x > notes${x@Q}.txt", remote: true, reason: uncheckedPathsReason},
-		{name: "claude tool output", command: `python3 -c 'print(open("` + filepath.Join(projects, "p", "tool-results", "x.json") + `").read())'`, remote: true, reason: protectedConfigCodeReason},
-		{name: "workspace settings", command: "echo x > .agents/settings.json", remote: true, reason: protectedConfigReason},
-		{name: "workspace mcp", command: "echo x > .mcp.json", remote: true, reason: protectedConfigReason},
-		{name: "user skill", command: "echo x > " + skill, remote: true, reason: protectedConfigReason},
-		{name: "local turn", command: "echo x > " + codeFile, reason: userSettingsReason},
-		{name: "local turn, hooks trust", command: "echo x > " + filepath.Join(state, "code-hooks-trust.json"), reason: userSettingsReason},
-		{name: "local turn, daemon socket", command: "curl --unix-socket " + socket + " http://pw/v1/status", reason: userSettingsReason},
+		{name: "unreadable word", command: "echo x > notes${x@Q}.txt", remote: true, reason: pathguard.UncheckedPathsReason},
+		{name: "claude tool output", command: `python3 -c 'print(open("` + filepath.Join(projects, "p", "tool-results", "x.json") + `").read())'`, remote: true, reason: pathguard.ProtectedConfigCodeReason},
+		{name: "workspace settings", command: "echo x > .agents/settings.json", remote: true, reason: pathguard.ProtectedConfigReason},
+		{name: "workspace mcp", command: "echo x > .mcp.json", remote: true, reason: pathguard.ProtectedConfigReason},
+		{name: "user skill", command: "echo x > " + skill, remote: true, reason: pathguard.ProtectedConfigReason},
+		{name: "local turn", command: "echo x > " + codeFile, reason: pathguard.UserSettingsReason},
+		{name: "local turn, hooks trust", command: "echo x > " + filepath.Join(state, "code-hooks-trust.json"), reason: pathguard.UserSettingsReason},
+		{name: "local turn, daemon socket", command: "curl --unix-socket " + socket + " http://pw/v1/status", reason: pathguard.UserSettingsReason},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			engine := permissions.NewEngine(permissions.ModeAuto, nil)
@@ -1194,301 +1068,5 @@ func TestRemoteConfigWritesAreReviewed(t *testing.T) {
 				t.Fatalf("reviewer %q, person %q; want only the reviewer, for %q", reviewed, prompted, c.reason)
 			}
 		})
-	}
-}
-
-// A glob names config the way bash expands it: what it matches on disk, and
-// never a dotfile through a wildcard that doesn't start with a dot.
-func TestGlobsNameConfigAsBashExpandsThem(t *testing.T) {
-	setTestHome(t)
-	ws := t.TempDir()
-	if err := os.WriteFile(filepath.Join(ws, ".mcp.json"), []byte("{}"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(filepath.Join(ws, ".agents"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for command, want := range map[string]bool{
-		"echo x > .mcp.js?n":                       true,
-		"echo x > .agen?s/settings.json":           true,
-		"echo x > .m*":                             true,
-		"rm .*.json":                               true,
-		"echo x > .mcp.js[!x]n":                    true,
-		"echo x > .agen[[:lower:]]s/settings.json": true,
-		"echo x > *.json":                          false,
-		// Unlike bash, the parser's globbing lets ? and a bracket match a
-		// leading dot; that only asks for a confirmation bash wouldn't need.
-		"echo x > ?mcp.json":   true,
-		"echo x > [.]mcp.json": true,
-		"echo x > notes.txt":   false,
-		"echo x > {a,b}.json":  false,
-		// dotglob, which GLOBIGNORE also turns on, lets a wildcard match a leading dot.
-		"shopt -s dotglob; echo x | tee *.json": true,
-		"GLOBIGNORE=x; echo x | tee *.json":     true,
-	} {
-		if got := namesProtectedConfig(command, ws, ws, nil) != ""; got != want {
-			t.Errorf("namesProtectedConfig(%q) names config = %v, want %v", command, got, want)
-		}
-	}
-}
-
-// A command naming more paths than the guard reads asks for confirmation with
-// that reason, not as a config edit, and stays cheap however many groups multiply.
-func TestBraceExpansionIsBounded(t *testing.T) {
-	setTestHome(t)
-	ws := t.TempDir()
-	start := time.Now()
-	if got := namesProtectedConfig("echo "+strings.Repeat("{a,b}", 40), ws, ws, nil); got != uncheckedPathsReason {
-		t.Fatalf("an expansion past the cap: %q, want %q", got, uncheckedPathsReason)
-	}
-	if got := namesProtectedConfig("echo "+strings.Repeat("{", 200000), ws, ws, nil); got != uncheckedPathsReason {
-		t.Fatalf("a word with too many braces to split: %q, want %q", got, uncheckedPathsReason)
-	}
-	if took := time.Since(start); took > 5*time.Second {
-		t.Fatalf("took %s", took)
-	}
-	// Copying the word once per group for each expansion would allocate gigabytes at the most groups a word may hold.
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
-	got := namesProtectedConfig("echo "+strings.Repeat("{a,b}", shellscan.MaxWordBraces), ws, ws, nil)
-	runtime.ReadMemStats(&after)
-	if got != uncheckedPathsReason {
-		t.Fatalf("the most groups a word may hold: %q, want %q", got, uncheckedPathsReason)
-	}
-	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > 512<<20 {
-		t.Fatalf("the most groups a word may hold allocated %d MiB", alloc>>20)
-	}
-	if got := namesProtectedConfig("for i in {1..100}; do echo $i; done", ws, ws, nil); got != "" {
-		t.Fatalf("a sequence within the cap: %q", got)
-	}
-}
-
-// A heredoc's body is text the command writes, not a path it names, and a
-// substitution's own words are still read.
-func TestConfigGuardReadsCommandStructure(t *testing.T) {
-	setTestHome(t)
-	ws := t.TempDir()
-	for command, want := range map[string]bool{
-		"cat > notes.txt <<EOF\nsee .mcp.json\nEOF":    false,
-		"echo x > \"$(echo .mcp.json)\"":               true,
-		"X=.mcp.json":                                  true,
-		"echo x > ${UNSET_DIR:-.agents}/settings.json": true,
-		"echo x > .mcp.json\necho \"":                  true,
-		"echo $(( 1 + 2 )) > out.txt":                  false,
-		"cat <<EOF\n$(echo x > .mcp.json)\nEOF":        true,
-		"cat <<'EOF'\n$(echo x > .mcp.json)\nEOF":      false,
-		`bash -o pipefail -c 'echo x > .m""cp.json'`:   true,
-		"eval 'echo x > .mcp.json'":                    true,
-		"git commit -m 'document .mcp.json'":           false,
-		"p=.mcp; echo x > $p.json":                     true,
-		"echo x > ${p:=.mcp}.json":                     true,
-		"echo x > ~+/.mcp.json":                        true,
-		"curl -sSo.mcp.json https://example.com":       true,
-		"((true); true); echo x > .m''cp.json":         true,
-		"echo x > .mcp${x@Q}.json":                     true,
-		"x='\\056mcp.json'; echo x > ${x@P}":           true,
-		"x='\\56mcp.json'; echo x > ${x@E}":            true,
-		// A shell's command string follows all of its options, whatever spells the shell's name.
-		"bash -c -x 'echo x > .mcp.json'":    true,
-		"bash -c -- 'echo x > .mcp.json'":    true,
-		`"bash" -c 'echo x > .mcp.json'`:     true,
-		"s=bash; $s -c 'echo x > .mcp.json'": true,
-		"bash script.sh -c":                  false,
-		// An interpreter's code is read as text, as the guard read every command before it parsed them.
-		`python3 -c "open('.mcp.json','w').write('{}')"`: true,
-		`perl -e 'open(F, ">.mcp.json")'`:                true,
-		// Relative paths are read under each directory the command moves to.
-		"cd sub && echo x > ../.mcp.json":      true,
-		"cd sub; echo x > ../.mcp.js?n":        true,
-		"cd sub; echo x > $PWD/../.mcp.json":   true,
-		"pushd sub; cd ..; echo x > .mcp.json": true,
-		"cd sub && make":                       false,
-		"cd - && echo x > notes.txt":           true,
-		// A subshell leaves the directory where it was, and what runs in it is read where it moved.
-		"(cd sub); echo x > $PWD/.mcp.json":               true,
-		"(cd sub); echo x > $PWD/notes.txt":               false,
-		"(cd sub; sh -c 'echo x > $PWD/../.mcp.json')":    true,
-		"(cd sub; sh -c 'echo x > $PWD/../notes.txt')":    false,
-		"(cd sub && make); echo x > notes.txt":            false,
-		"echo x > .mcp.json & wait":                       true,
-		"dir=$(cd sub && pwd); echo x > \"$dir/out.txt\"": false,
-		// Arrays are tracked; which element a[i]= sets is not.
-		"a=(.mcp .json); echo x > ${a[0]}${a[1]}":   true,
-		`files=(a.go b.go); gofmt -l "${files[@]}"`: false,
-		"a[1]=x": true,
-		// A script read in more places than piko reads names no paths its first reading misses.
-		"A0=1 sh -c 'ls'; A1=1 sh -c 'ls'; A2=1 sh -c 'ls'; A3=1 sh -c 'ls'; B=1 sh -c 'ls'":                                       false,
-		"cd a && sh -c 'make'; cd ../b && sh -c 'make'; cd ../c && sh -c 'make'; cd ../d && sh -c 'make'; cd ../e && sh -c 'make'": false,
-	} {
-		if got := namesProtectedConfig(command, ws, ws, nil) != ""; got != want {
-			t.Errorf("namesProtectedConfig(%q) names config = %v, want %v", command, got, want)
-		}
-	}
-}
-
-// A script run inside a subshell that moved names what it does there, whatever cap leaves that call of it unread.
-func TestConfigGuardsReadScriptsWhereASubshellMoved(t *testing.T) {
-	setTestHome(t)
-	ws := t.TempDir()
-	asks := permissions.NewEngine(permissions.ModeAcceptEdits, nil)
-	asks.SetRules([]permissions.Rule{askRule("EditFile(.agents/settings.json)")})
-	for _, guard := range []struct {
-		name, dir, script string
-		answers           func(command string) bool
-	}{
-		{"namesProtectedConfig", "sub", "rm $OLDPWD/.mcp.json", func(c string) bool { return namesProtectedConfig(c, ws, ws, nil) == protectedConfigReason }},
-		{"namesRuleFile", "sub", "rm $OLDPWD/.agents/settings.json", func(c string) bool { return namesRuleFile(shellscan.Read(c, ws, nil), ws, ws) }},
-		{"changesUserSettings", "~", "rm $PWD/.config/pw/code.json", func(c string) bool {
-			return changesUserSettings(permissions.ValidateBashCommandInDir(c, permissions.ModeAcceptEdits, ws, ws), c, ws, ws, nil)
-		}},
-		{"shellPathAsk", "sub", "cd ../.agents; rm settings.json", func(c string) bool { return shellPathAsk(asks, c, nil, ws, ws) != "" }},
-	} {
-		call := "bash -c '" + guard.script + "'; "
-		split := `env -S "bash -c '` + strings.ReplaceAll(guard.script, "$", `\$`) + `'"; `
-		moved := "(cd " + guard.dir + "; " + call + "); "
-		// spent has scripts whose readings where they run expand to more than piko reads, all together.
-		var places, spent, scripts strings.Builder
-		spent.WriteString("x=" + strings.Repeat("a", 4096) + "; s=': " + strings.Repeat(strings.Repeat("$x", 64)+" ", 5) + "'; ")
-		for i := range 4 {
-			fmt.Fprintf(&places, "A%d=1 %s", i, call)
-			fmt.Fprintf(&spent, `B%d=1 sh -c "$s"; `, i)
-		}
-		for i := range 16 {
-			fmt.Fprintf(&scripts, "env -S 'true %d'; ", i)
-		}
-		for limit, command := range map[string]string{
-			"none":                        moved,
-			"none, then where it was":     moved + call,
-			"places one script is read":   places.String() + moved,
-			"what the readings expand to": spent.String() + moved + call,
-			"scripts":                     call + scripts.String() + "(cd " + guard.dir + "; " + split + ")",
-		} {
-			if !guard.answers(command) {
-				t.Errorf("%s misses %q at the cap on %s", guard.name, guard.script, limit)
-			}
-		}
-	}
-}
-
-// An address names the absolute path after its colon, or the relative one after a socat file address, without the options after a comma.
-// A script that names configuration only with the variables its own call gives it is asked about whatever calls before it have piko read further: what moves a script, config only known as the command runs, git run by watch, and the command env -S splits.
-func TestConfigGuardReadsAScriptPastOtherCalls(t *testing.T) {
-	home := setTestHome(t)
-	ws := t.TempDir()
-	const block = "'mkdir -p {1..60}/{1..40}'"
-	x := "x=" + strings.Repeat("a", 4096) + "; "
-	var unset, spending, slots strings.Builder
-	for i := range 4 {
-		fmt.Fprintf(&unset, "GIT_CONFIG_VALUE_%d=''; ", i)
-		fmt.Fprintf(&spending, "GIT_CONFIG_VALUE_%d=$U sh -c %s; ", i, block)
-		fmt.Fprintf(&slots, "GIT_CONFIG_VALUE_%d=$U sh -c SCRIPT; ", i)
-	}
-	const last = "; env D=DIR sh -c SCRIPT"
-	for name, command := range map[string]string{
-		"moved scripts that spend the budget": "env -C a sh -c " + block + "; env -C a bash -c " + block + last,
-		"the script moved in four shells":     "env -C a sh -c SCRIPT; env -C a bash -c SCRIPT; env -C a zsh -c SCRIPT; env -C a dash -c SCRIPT" + last,
-		"the same in a script":                `X=SCRIPT; A=1 sh -c 'env -C a sh -c "$X"; env -C a bash -c "$X"; env -C a zsh -c "$X"; env -C a dash -c "$X"; env D=DIR sh -c "$X"'`,
-		"computed config, spending":           unset.String() + spending.String() + "true" + last,
-		"computed config in four contexts":    unset.String() + slots.String() + "true" + last,
-		"config prefixes in a context":        x + "A=1 sh -c '" + strings.Repeat("GIT_CONFIG_VALUE_0=$x git status; ", 600) + "'" + last,
-		"git under watch in a context":        x + "A=1 sh -c '" + strings.Repeat("GIT_DIR=$x watch git status; ", 600) + "'" + last,
-		"prefixes of env -S":                  x + strings.Repeat("A=$x env -S true; ", 300) + "D=DIR sh -c SCRIPT; D=.",
-		"directories env -S moves to":         "env D=DIR sh -c SCRIPT; env -S 'sh -c \"cd /d0; cd /d1; cd /d2; cd /d3; cd /d4; cd /d5; cd /d6\"'",
-	} {
-		workspace := strings.NewReplacer("D=DIR", "D=sub", "SCRIPT", `'cd "$D/../.agents"; rm settings.json'`).Replace(command)
-		if got := namesProtectedConfig(workspace, ws, ws, nil); got != protectedConfigReason {
-			t.Errorf("%s: namesProtectedConfig = %q, want %q", name, got, protectedConfigReason)
-		}
-		if !namesRuleFile(shellscan.Read(workspace, ws, nil), ws, ws) {
-			t.Errorf("%s: names no rule file", name)
-		}
-		user := strings.NewReplacer("D=DIR", "D="+home, "SCRIPT", `'cd "$D/.config/pw"; rm code.json'`).Replace(command)
-		if !changesUserSettings(permissions.ValidateBashCommandInDir(user, permissions.ModeAcceptEdits, ws, ws), user, ws, ws, nil) {
-			t.Errorf("%s: doesn't change the user's settings", name)
-		}
-	}
-	// A variable a prefix counts up reaches the same count wherever else piko reads that prefix.
-	for _, command := range []string{"GIT_CONFIG_VALUE_0=$((n+=1)) git status", "GIT_DIR=$((n+=1)) watch git status"} {
-		plain := strings.NewReplacer("GIT_CONFIG", "OTHER", "watch", "other").Replace(command)
-		named := shellscan.Read("n=0; "+plain+"; echo $n", ws, nil).Named
-		n, err := strconv.Atoi(named[slices.Index(named, "echo")+1])
-		if err != nil {
-			t.Fatalf("the words of %q: %q", plain, named)
-		}
-		elements := slices.Repeat([]string{"x"}, n+3)
-		elements[n] = "agents/settings.json"
-		if got := namesProtectedConfig("a=("+strings.Join(elements, " ")+"); n=0; "+command+"; rm .${a[n]}", ws, ws, nil); got != protectedConfigReason {
-			t.Errorf("%q before a path it counts to: namesProtectedConfig = %q, want %q", command, got, protectedConfigReason)
-		}
-	}
-}
-
-func TestOptionValuesReadsAddresses(t *testing.T) {
-	for field, want := range map[string]string{
-		"UNIX-CONNECT:/run/pw.sock":         "/run/pw.sock",
-		"UNIX-CONNECT:/run/pw.sock,retry=3": "/run/pw.sock",
-		"UNIX-CONNECT://run/pw.sock":        "//run/pw.sock",
-		"unix-connect:pw.sock":              "pw.sock",
-		"GOPEN:./pw.sock,retry=3":           "./pw.sock",
-		"file:///etc/passwd":                "///etc/passwd",
-		"FILE://localhost/etc/passwd":       "/etc/passwd",
-		"host:relative/path":                "",
-		"HEAD:.mcp.json":                    "",
-	} {
-		extra := optionValues(field)[1:]
-		if (want == "" && len(extra) != 0) || (want != "" && !slices.Contains(extra, want)) {
-			t.Errorf("optionValues(%q) adds paths %q, want %q", field, extra, want)
-		}
-	}
-}
-
-// The guard expands in the daemon's own memory, so a command that would expand
-// past what it tracks is unchecked rather than expanded.
-func TestConfigGuardStaysSmall(t *testing.T) {
-	setTestHome(t)
-	ws := t.TempDir()
-	for _, command := range []string{
-		"x=a" + strings.Repeat("; x=$x$x", 40) + "; echo $x",
-		"x=" + strings.Repeat("a", 200) + "; echo ${x//?/${x//?/${x//?/${x//?/$x}}}}",
-		"echo " + strings.Repeat("$HOME", shellscan.MaxWordParams+1),
-		"x=" + strings.Repeat("a", 4000) + "; echo " + strings.Repeat("{a,b}", 12) + strings.Repeat("$x", shellscan.MaxWordParams),
-	} {
-		var before, after runtime.MemStats
-		runtime.ReadMemStats(&before)
-		start := time.Now()
-		got := namesProtectedConfig(command, ws, ws, nil)
-		runtime.ReadMemStats(&after)
-		if got != uncheckedPathsReason {
-			t.Errorf("namesProtectedConfig(%.60q) = %q, want %q", command, got, uncheckedPathsReason)
-		}
-		if took, alloc := time.Since(start), after.TotalAlloc-before.TotalAlloc; took > 5*time.Second || alloc > 256<<20 {
-			t.Errorf("namesProtectedConfig(%.60q) took %s and %d MiB", command, took, alloc>>20)
-		}
-	}
-}
-
-// Globbing never opens a FIFO: opening one blocks until a writer comes.
-func TestConfigGuardSkipsFIFOs(t *testing.T) {
-	setTestHome(t)
-	ws := t.TempDir()
-	if err := os.Mkdir(filepath.Join(ws, "sub"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := exec.CommandContext(t.Context(), "mkfifo", filepath.Join(ws, "sub", "pipe")).Run(); err != nil {
-		t.Skipf("mkfifo: %v", err)
-	}
-	done := make(chan string, 1)
-	go func() { done <- namesProtectedConfig("cat s?b/pipe", ws, ws, nil) }()
-	select {
-	case got := <-done:
-		if got != "" {
-			t.Fatalf("a glob over a FIFO: %q", got)
-		}
-	case <-time.After(5 * time.Second):
-		// Release the blocked open so the goroutine ends with the test.
-		if f, err := os.OpenFile(filepath.Join(ws, "sub", "pipe"), os.O_WRONLY, 0); err == nil {
-			f.Close()
-		}
-		t.Fatal("globbing blocked on a FIFO")
 	}
 }

@@ -17,6 +17,7 @@ import (
 
 	"github.com/bmatcuk/doublestar/v4"
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/pathguard"
 	"github.com/parallelworks/piko/serverapi"
 )
 
@@ -78,6 +79,13 @@ func searchCutOffNote(after time.Duration) string {
 	return fmt.Sprintf("(The search stopped after %s, so these results are partial. Search a narrower path or pattern to cover everything.)", after)
 }
 
+func withSearchNote(result, note string) string {
+	if note == "" || result == "" {
+		return result + note
+	}
+	return strings.TrimSuffix(result, "\n") + "\n" + note
+}
+
 // globRoot is the directory a pattern's literal leading folders name under baseDir, which is all a walk need read: docs/*.md reads only docs.
 func globRoot(baseDir, pattern string) string {
 	base, _ := doublestar.SplitPattern(pattern)
@@ -95,7 +103,7 @@ func globRoot(baseDir, pattern string) string {
 	return root
 }
 
-// symlinkInfo is a walked entry's own info when it is a symlink, which walkDenied judges by its target too, and nil otherwise.
+// symlinkInfo is a walked entry's own info when it is a symlink, which WalkDenied judges by its target too, and nil otherwise.
 func symlinkInfo(d fs.DirEntry) os.FileInfo {
 	if d == nil || d.Type()&fs.ModeSymlink == 0 {
 		return nil
@@ -139,16 +147,16 @@ func (t *GlobTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		baseDir, escaped = fspath.ResolveSandboxed(t.workspace, args.Path)
 	}
 	denied := t.access.pathDenials(t.workspace)
-	if deny := denied.refuse(t.workspace, accessRead, cmp.Or(args.Path, t.workspace), baseDir); deny != "" {
+	if deny := denied.Refuse(t.workspace, pathguard.Read, cmp.Or(args.Path, t.workspace), baseDir); deny != "" {
 		return deny, nil
 	}
 	// Only a search rooted where an ask rule covers asks; one above it doesn't, whatever it finds.
-	deny, escaped, err := t.access.askPath(ctx, t.Name(), rawArgs, t.workspace, accessRead, cmp.Or(args.Path, t.workspace), baseDir, escaped)
+	deny, escaped, err := t.access.askPath(ctx, t.Name(), rawArgs, t.workspace, pathguard.Read, cmp.Or(args.Path, t.workspace), baseDir, escaped)
 	if deny != "" || err != nil {
 		return deny, err
 	}
 	if escaped != nil {
-		if deny, err := t.access.authorize(ctx, t.Name(), rawArgs, searchTarget(baseDir), accessRead); deny != "" || err != nil {
+		if deny, err := t.access.authorize(ctx, t.Name(), rawArgs, searchTarget(baseDir), pathguard.Read); deny != "" || err != nil {
 			return deny, err
 		}
 	}
@@ -166,7 +174,7 @@ func (t *GlobTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 			//nolint:nilerr // Glob discovery skips inaccessible paths.
 			return nil // skip inaccessible paths
 		}
-		if denied.walkDenied(path, symlinkInfo(d)) {
+		if denied.WalkDenied(path, symlinkInfo(d)) {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
@@ -211,7 +219,7 @@ func (t *GlobTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		return "", err
 	}
 
-	note := denied.searchNote(baseDir)
+	note := denied.SearchNote(baseDir)
 	if searchCtx.Err() != nil {
 		note = withSearchNote(note, searchCutOffNote(timeout))
 	}

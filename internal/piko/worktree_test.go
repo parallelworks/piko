@@ -23,6 +23,7 @@ import (
 	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/gitrepo"
 	"github.com/parallelworks/piko/internal/hooks"
+	"github.com/parallelworks/piko/internal/pathguard"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/serverapi"
@@ -1126,10 +1127,10 @@ func TestWorktreeIsolationReadsALongConfig(t *testing.T) {
 func TestAgentsWorktreesFolderIsNotProtectedConfig(t *testing.T) {
 	setTestHome(t)
 	repo := fspath.Canonicalize(t.TempDir())
-	if reason, _ := protectedPathReason(repo, filepath.Join(repo, ".agents", "worktrees", "x", "a.go")); reason != "" {
+	if reason, _ := pathguard.ProtectedPathReason(repo, filepath.Join(repo, ".agents", "worktrees", "x", "a.go")); reason != "" {
 		t.Errorf("a file in a worktree under .agents/worktrees reads as protected: %s", reason)
 	}
-	if reason, _ := protectedPathReason(repo, filepath.Join(repo, ".agents", "settings.json")); reason == "" {
+	if reason, _ := pathguard.ProtectedPathReason(repo, filepath.Join(repo, ".agents", "settings.json")); reason == "" {
 		t.Error(".agents/settings.json is no longer protected")
 	}
 	for command, protected := range map[string]bool{
@@ -1140,7 +1141,7 @@ func TestAgentsWorktreesFolderIsNotProtectedConfig(t *testing.T) {
 		"rm .agents/settings.json":                    true,
 		"ls .agents/*":                                true,
 	} {
-		if got := namesProtectedConfig(command, repo, repo, nil); (got != "") != protected {
+		if got := pathguard.NamesProtectedConfig(command, repo, repo, nil); (got != "") != protected {
 			t.Errorf("%q: %q, want protected=%v", command, got, protected)
 		}
 	}

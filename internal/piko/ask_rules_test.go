@@ -15,6 +15,7 @@ import (
 	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
+	"github.com/parallelworks/piko/internal/pathguard"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/ossandbox"
 )
@@ -271,8 +272,8 @@ func TestBypassAsksBeforeEditingAFileAskRulesLoadFrom(t *testing.T) {
 		args map[string]string
 		want string
 	}{
-		{"WriteFile", map[string]string{"path": project, "content": "{}"}, ruleFileDenied},
-		{"Bash", map[string]string{"command": "echo '{}' > .agents/settings.json"}, ruleFileReason},
+		{"WriteFile", map[string]string{"path": project, "content": "{}"}, pathguard.RuleFileDenied},
+		{"Bash", map[string]string{"command": "echo '{}' > .agents/settings.json"}, pathguard.RuleFileReason},
 	} {
 		if got := callTool(t, a, c.tool, c.args); !strings.Contains(got, c.want) {
 			t.Errorf("%s = %q, want it to ask first", c.tool, got)
@@ -423,7 +424,7 @@ func TestPathAskRuleAsksBeforeACommand(t *testing.T) {
 	for command, want := range map[string]string{
 		"cat .env":            "rule ReadFile(.env) says to ask",
 		"cat app/.env":        "rule ReadFile(.env) says to ask",
-		"cat $F":              uncheckedAskPathsReason,
+		"cat $F":              pathguard.UncheckedAskPathsReason,
 		"cat README && ls -a": "",
 	} {
 		setTestHome(t)

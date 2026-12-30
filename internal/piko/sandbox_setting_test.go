@@ -19,6 +19,7 @@ import (
 	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitguard"
+	"github.com/parallelworks/piko/internal/pathguard"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/internal/testwait"
@@ -306,8 +307,8 @@ func TestSandboxReviewUsesEnforcedPolicy(t *testing.T) {
 				{"inspection", bashArgs{Command: "pwd"}, "", ""},
 				{"environment", bashArgs{Command: "pwd", Env: map[string]string{"NOTE": "hello"}}, "", "environment overrides"},
 				{"loader environment", bashArgs{Command: "pwd", Env: map[string]string{"LD_LIBRARY_PATH": ""}}, "environment overrides", "environment overrides"},
-				{"missing configuration", bashArgs{Command: "touch .mcp.json"}, "", protectedConfigReason},
-				{"new git directory", bashArgs{Command: "mkdir -p new/.git"}, "", protectedMetadataReason},
+				{"missing configuration", bashArgs{Command: "touch .mcp.json"}, "", pathguard.ProtectedConfigReason},
+				{"new git directory", bashArgs{Command: "mkdir -p new/.git"}, "", pathguard.ProtectedMetadataReason},
 				{"outside write", bashArgs{Command: "touch " + filepath.Join(elsewhere, "notes")}, "", serverapi.OutsideWriteConfirmReason},
 				{"outside workdir", bashArgs{Command: "pwd", Workdir: elsewhere}, "", "outside the workspace"},
 				{"nested repository", bashArgs{Command: "git -C sub status"}, "", gitguard.ProgrammedRepositoryReason},

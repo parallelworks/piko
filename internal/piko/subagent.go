@@ -16,6 +16,7 @@ import (
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/inference"
+	"github.com/parallelworks/piko/internal/pathguard"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/textutil"
@@ -2018,7 +2019,7 @@ func (a *Agent) subagentConfirmFunc(childCtx context.Context, req SubagentReques
 		}
 		if r.Allowed && r.AllowDir {
 			approver := child
-			if _, kind, ok := parseFileConfirm(command, reason); ok && kind == accessRead {
+			if _, kind, ok := parseFileConfirm(command, reason); ok && kind == pathguard.Read {
 				approver = a.subagentRoot()
 			}
 			approver.ApprovePathsFromCommand(command, reason)

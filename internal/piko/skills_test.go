@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/parallelworks/piko/internal/gitguard"
+	"github.com/parallelworks/piko/internal/pathguard"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/testhome"
@@ -199,7 +200,7 @@ func TestShellInjectionGateModes(t *testing.T) {
 	t.Run("accept-edits-skips-config-writes", func(t *testing.T) {
 		engine := permissions.NewEngine(permissions.ModeAcceptEdits, permissions.NewAllowlist([]string{"Bash(echo:*)"}))
 		got := renderShellInjections(ctx, ws, "out: !`echo x > .agents/settings.local.json`", newShellInjectionGate(engine, ws, false, true, nil))
-		if !strings.Contains(got, protectedConfigReason) {
+		if !strings.Contains(got, pathguard.ProtectedConfigReason) {
 			t.Errorf("an allowlisted placeholder wrote a config file: %q", got)
 		}
 	})

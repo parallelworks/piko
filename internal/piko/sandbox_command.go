@@ -14,6 +14,7 @@ import (
 	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/env"
 	"github.com/parallelworks/piko/internal/gitguard"
+	"github.com/parallelworks/piko/internal/pathguard"
 	"github.com/parallelworks/piko/internal/registrybroker"
 	"github.com/parallelworks/piko/internal/sandboxbroker"
 	"github.com/parallelworks/piko/ossandbox"
@@ -103,7 +104,7 @@ func newSandboxCmdWithBroker(newBroker func(registrybroker.Policy) sandboxbroker
 			if err != nil {
 				return errors.New("bash isn't installed")
 			}
-			command, err := shellJoin(args)
+			command, err := pathguard.ShellJoin(args)
 			if err != nil {
 				return err
 			}
