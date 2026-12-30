@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/internal/fakeclaude"
@@ -32,7 +33,7 @@ func claudeHookTurn(t *testing.T, a *Agent, command string) (map[string]string, 
 	calls, err := json.Marshal([]fakeclaude.Call{{Name: "Bash", Input: input}})
 	require.NoError(t, err)
 	t.Setenv("PW_CLAUDE_SHARED_CALLS", string(calls))
-	a.SetInteractiveCallbacks(func(context.Context, string, string, string) ConfirmResult { return ConfirmResult{Allowed: true} }, nil, nil)
+	a.SetInteractiveCallbacks(func(context.Context, string, string, string) approval.Answer { return approval.Answer{Allowed: true} }, nil, nil)
 	before := len(a.snapshotMessages())
 	_, turnErr := a.RunTurn(t.Context(), "run the command")
 	result := ""

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/configdirs"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitguard"
@@ -30,9 +31,9 @@ func TestConfigFileWritesConfirm(t *testing.T) {
 	ws := t.TempDir()
 	var prompts []string
 	allow := true
-	access := testAccess(permissions.NewEngine(permissions.ModeAcceptEdits, nil), func(_ context.Context, _, command, reason string) ConfirmResult {
+	access := testAccess(permissions.NewEngine(permissions.ModeAcceptEdits, nil), func(_ context.Context, _, command, reason string) approval.Answer {
 		prompts = append(prompts, command+" | "+reason)
-		return ConfirmResult{Allowed: allow, DenyMessage: "hands off"}
+		return approval.Answer{Allowed: allow, DenyMessage: "hands off"}
 	})
 	wt := &WriteFileTool{workspace: ws, access: access}
 	et := &EditFileTool{workspace: ws, access: access}
@@ -97,10 +98,10 @@ func TestBashConfigFileWritesConfirm(t *testing.T) {
 	tool := &BashTool{
 		workspace: ws,
 		engine:    permissions.NewEngine(permissions.ModeAcceptEdits, permissions.NewAllowlist([]string{"Bash(echo:*)", "Bash(cat:*)", "Bash(yq:*)", "Bash(perl:*)"})),
-		ConfirmDangerous: func(_ context.Context, _, command, reason string) ConfirmResult {
+		ConfirmDangerous: func(_ context.Context, _, command, reason string) approval.Answer {
 			reason, _, _ = strings.Cut(reason, " (workdir:")
 			reasons = append(reasons, reason)
-			return ConfirmResult{}
+			return approval.Answer{}
 		},
 	}
 	run := func(command, workdir string) (string, error) {
@@ -302,13 +303,13 @@ func bashAuthorized(t *testing.T, ws string, engine *permissions.Engine, args ba
 	tool := &BashTool{
 		workspace: ws,
 		engine:    engine,
-		review: &autoReviewer{engine: engine, review: func(_ context.Context, req reviewRequest) reviewVerdict {
+		review: &approval.Reviewer{Engine: engine, Review: func(_ context.Context, req approval.Request) approval.Verdict {
 			reviewed = append(reviewed, req.Reason)
-			return reviewVerdict{}
+			return approval.Verdict{}
 		}},
-		ConfirmDangerous: func(_ context.Context, _, _, reason string) ConfirmResult {
+		ConfirmDangerous: func(_ context.Context, _, _, reason string) approval.Answer {
 			prompted = append(prompted, reason)
-			return ConfirmResult{}
+			return approval.Answer{}
 		},
 	}
 	raw, _ := json.Marshal(args)
@@ -605,15 +606,15 @@ func TestRemoteTurnCantChangeUserSettings(t *testing.T) {
 		return engine
 	}
 	var asked []string
-	yesReviewer := func(engine *permissions.Engine) *autoReviewer {
-		return &autoReviewer{engine: engine, review: func(_ context.Context, req reviewRequest) reviewVerdict {
+	yesReviewer := func(engine *permissions.Engine) *approval.Reviewer {
+		return &approval.Reviewer{Engine: engine, Review: func(_ context.Context, req approval.Request) approval.Verdict {
 			asked = append(asked, "reviewer: "+req.Reason)
-			return reviewVerdict{allowed: true}
+			return approval.Verdict{Allowed: true}
 		}}
 	}
-	yesPerson := func(_ context.Context, _, _, reason string) ConfirmResult {
+	yesPerson := func(_ context.Context, _, _, reason string) approval.Answer {
 		asked = append(asked, "person: "+reason)
-		return ConfirmResult{Allowed: true}
+		return approval.Answer{Allowed: true}
 	}
 	bash := func(ctx context.Context, mode permissions.Mode, args bashArgs) string {
 		engine := remoteEngine(mode)
@@ -1086,9 +1087,9 @@ func TestRemoteTurnCantOpenALocalSession(t *testing.T) {
 		engine := permissions.NewEngine(permissions.ModeBypass, nil)
 		engine.SetRemoteCeiling(permissions.ModeBypass)
 		engine.SetRemoteTurn(remote)
-		tool := &BashTool{workspace: ws, engine: engine, ConfirmDangerous: func(_ context.Context, _, _, reason string) ConfirmResult {
+		tool := &BashTool{workspace: ws, engine: engine, ConfirmDangerous: func(_ context.Context, _, _, reason string) approval.Answer {
 			asked = append(asked, reason)
-			return ConfirmResult{Allowed: true}
+			return approval.Answer{Allowed: true}
 		}}
 		raw, _ := json.Marshal(bashArgs{Command: "pw code -p x"})
 		out, _ := tool.Execute(ctx, raw)

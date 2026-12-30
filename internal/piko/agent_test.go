@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/agentdef"
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/inference"
 	"github.com/parallelworks/piko/internal/permissions"
@@ -1130,8 +1131,8 @@ func TestStripFileRefContents(t *testing.T) {
 
 func TestTurnConfirmRoutesThroughEventChannel(t *testing.T) {
 	events := make(chan any, 1)
-	var remembered []ConfirmResult
-	confirm := turnConfirmFunc(t.Context(), events, func(_ context.Context, _, _ string, r ConfirmResult) {
+	var remembered []approval.Answer
+	confirm := turnConfirmFunc(t.Context(), events, func(_ context.Context, _, _ string, r approval.Answer) {
 		remembered = append(remembered, r)
 	})
 
@@ -1146,7 +1147,7 @@ func TestTurnConfirmRoutesThroughEventChannel(t *testing.T) {
 	if req.Command != "mkdir /tmp/x" || req.Reason != "out-of-workspace" {
 		t.Errorf("unexpected request: %+v", req)
 	}
-	req.Result <- ConfirmResult{Allowed: true, AllowDir: true}
+	req.Result <- approval.Answer{Allowed: true, AllowDir: true}
 	<-done
 
 	if !allowed {
@@ -1167,7 +1168,7 @@ func TestConfirmAllowRulesSavesLocalRules(t *testing.T) {
 		confirm(t.Context(), "Bash", "go test ./... && git status && git diff --stat", permissions.ShellConfirmReason)
 	}()
 	req := (<-events).(confirmRequestMsg)
-	req.Result <- ConfirmResult{Allowed: true, AllowRules: []string{"Bash(go test *)", "Bash(git status:*)", "Bash(git diff *)"}}
+	req.Result <- approval.Answer{Allowed: true, AllowRules: []string{"Bash(go test *)", "Bash(git status:*)", "Bash(git diff *)"}}
 	<-done
 
 	// git status:* is already held from --allowedTools, so it is skipped without error.
@@ -1191,9 +1192,9 @@ func TestConfirmAllowRulesSavesLocalRules(t *testing.T) {
 		t.Errorf("an unrelated command must still prompt, got %+v", d)
 	}
 
-	agent.applyConfirmAnswer(t.Context(), "rm -rf build", "recursive or forced deletion with rm", ConfirmResult{Allowed: true, AllowRules: []string{"Bash(rm *)"}})
-	agent.applyConfirmAnswer(t.Context(), "go vet ./...", permissions.ShellConfirmReason, ConfirmResult{Allowed: false, AllowRules: []string{"Bash(go vet *)"}})
-	agent.applyConfirmAnswer(t.Context(), "go vet ./...", permissions.ShellConfirmReason, ConfirmResult{Allowed: true, AllowRules: []string{"Bash(make *)"}})
+	agent.applyConfirmAnswer(t.Context(), "rm -rf build", "recursive or forced deletion with rm", approval.Answer{Allowed: true, AllowRules: []string{"Bash(rm *)"}})
+	agent.applyConfirmAnswer(t.Context(), "go vet ./...", permissions.ShellConfirmReason, approval.Answer{Allowed: false, AllowRules: []string{"Bash(go vet *)"}})
+	agent.applyConfirmAnswer(t.Context(), "go vet ./...", permissions.ShellConfirmReason, approval.Answer{Allowed: true, AllowRules: []string{"Bash(make *)"}})
 	if got := fileAllowRules(t, localFile); len(got) != 2 {
 		t.Errorf("a destructive, denied or uncovering answer must not save a rule: %v", got)
 	}
@@ -1202,7 +1203,7 @@ func TestConfirmAllowRulesSavesLocalRules(t *testing.T) {
 	}
 }
 
-func ignoreAnswer(context.Context, string, string, ConfirmResult) {}
+func ignoreAnswer(context.Context, string, string, approval.Answer) {}
 
 func TestTurnConfirmDeniesWhenCancelledBeforeSend(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
@@ -2982,10 +2983,10 @@ func TestSubagentFramesNameTheCallThatStartedIt(t *testing.T) {
 		return true
 	}
 
-	if _, _, err := root.runSubagent(withToolCall(t.Context(), "call-1"), SubagentRequest{ID: "task-1", Description: "probe", Prompt: "p"}); err != nil {
+	if _, _, err := root.runSubagent(approval.WithToolCall(t.Context(), "call-1"), SubagentRequest{ID: "task-1", Description: "probe", Prompt: "p"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := root.subagents["task-1"].runSubagent(withToolCall(t.Context(), "call-1"), SubagentRequest{ID: "task-2", Description: "nested", Prompt: "p"}); err != nil {
+	if _, _, err := root.subagents["task-1"].runSubagent(approval.WithToolCall(t.Context(), "call-1"), SubagentRequest{ID: "task-2", Description: "nested", Prompt: "p"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -3195,7 +3196,7 @@ func TestSubagentConfirmSurvivesTaskCompletion(t *testing.T) {
 			// the dead spawn context would deny before this arrives.
 			go func() {
 				time.Sleep(20 * time.Millisecond) //nolint:forbidigo // the fake TUI answers asynchronously, which is what a forwarder holding a dead context would race
-				cm.Result <- ConfirmResult{Allowed: true}
+				cm.Result <- approval.Answer{Allowed: true}
 			}()
 			return true
 		}
@@ -3340,7 +3341,7 @@ func TestOnlyTheRootIsOfferedAskUserQuestion(t *testing.T) {
 	defer srv.Close()
 	ws := t.TempDir()
 	parentId := NewSessionId()
-	deny := func(context.Context, string, string, string) ConfirmResult { return ConfirmResult{} }
+	deny := func(context.Context, string, string, string) approval.Answer { return approval.Answer{} }
 	ask := func(context.Context, []serverapi.AskQuestion) (AskAnswer, error) {
 		return AskAnswer{}, nil
 	}

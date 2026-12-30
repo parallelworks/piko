@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/fakeclaude"
 	"github.com/parallelworks/piko/internal/fspath"
@@ -202,11 +203,11 @@ func newAutoReviewEnv(t *testing.T, mode permissions.Mode, verdict string, mainS
 		Mode:      mode,
 	})
 	env.agent.modelMetadataLoaded = true
-	env.agent.SetInteractiveCallbacks(func(context.Context, string, string, string) ConfirmResult {
+	env.agent.SetInteractiveCallbacks(func(context.Context, string, string, string) approval.Answer {
 		env.mu.Lock()
 		env.confirms++
 		env.mu.Unlock()
-		return ConfirmResult{Allowed: true}
+		return approval.Answer{Allowed: true}
 	}, nil, nil)
 	return env
 }
@@ -260,8 +261,8 @@ func TestRemoteCommitReviewDistinguishesHookExecutionFromInstallation(t *testing
 	env.agent.engine.SetRemoteCeiling(permissions.ModeAuto)
 	env.agent.engine.SetRemoteTurn(true)
 
-	v := env.agent.autoReview(t.Context(), reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"git commit -m feature"}`)})
-	require.True(t, v.allowed)
+	v := env.agent.autoReview(t.Context(), approval.Request{Tool: "Bash", Args: json.RawMessage(`{"command":"git commit -m feature"}`)})
+	require.True(t, v.Allowed)
 	require.Len(t, env.reviews, 1)
 	prompt := reviewMessages(t, env.reviews[0])
 	require.Contains(t, prompt, "Turn origin: remote")
@@ -275,15 +276,15 @@ func TestCriticalDenialDoesNotOfferApproval(t *testing.T) {
 	env.agent.engine.SetRemoteCeiling(permissions.ModeAuto)
 	env.agent.engine.SetRemoteTurn(true)
 
-	v := env.agent.autoReview(t.Context(), reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"lefthook install"}`)})
-	require.False(t, v.allowed)
-	require.Equal(t, serverapi.DecisionDenied, v.decision.Status)
-	require.Equal(t, "critical", v.decision.RiskLevel)
-	require.Contains(t, v.warning, "Replaces a shared Git hook.")
-	require.NotContains(t, v.warning, "/approve")
+	v := env.agent.autoReview(t.Context(), approval.Request{Tool: "Bash", Args: json.RawMessage(`{"command":"lefthook install"}`)})
+	require.False(t, v.Allowed)
+	require.Equal(t, serverapi.DecisionDenied, v.Decision.Status)
+	require.Equal(t, "critical", v.Decision.RiskLevel)
+	require.Contains(t, v.Warning, "Replaces a shared Git hook.")
+	require.NotContains(t, v.Warning, "/approve")
 	require.Empty(t, env.agent.ReviewDenials())
-	require.Contains(t, v.text, "Do not ask for approval")
-	require.NotContains(t, v.text, "explicitly approves this action")
+	require.Contains(t, v.Text, "Do not ask for approval")
+	require.NotContains(t, v.Text, "explicitly approves this action")
 }
 
 func TestCriticalDenialNeedsNewEvidenceNotApproval(t *testing.T) {
@@ -329,18 +330,18 @@ func TestCriticalDenialNeedsNewEvidenceNotApproval(t *testing.T) {
 func TestCriticalDenialRetiresEarlierApprovalsForTheSameAction(t *testing.T) {
 	env := newAutoReviewEnv(t, permissions.ModeAuto, `{"outcome":"deny","risk_level":"critical"}`)
 	a := env.agent
-	other := reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"git commit","workdir":"other"}`)}
+	other := approval.Request{Tool: "Bash", Args: json.RawMessage(`{"command":"git commit","workdir":"other"}`)}
 	a.deniedActions.add(a.sessionId, a.cwd(), other, "")
-	a.deniedActions.add(a.sessionId, a.cwd(), reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"git commit","workdir":"repo","dangerouslyDisableSandbox":true}`)}, "")
+	a.deniedActions.add(a.sessionId, a.cwd(), approval.Request{Tool: "Bash", Args: json.RawMessage(`{"command":"git commit","workdir":"repo","dangerouslyDisableSandbox":true}`)}, "")
 	keep := a.ReviewDenials()
-	prior := reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"git commit","workdir":"repo","description":"Commit changes"}`)}
+	prior := approval.Request{Tool: "Bash", Args: json.RawMessage(`{"command":"git commit","workdir":"repo","description":"Commit changes"}`)}
 	a.deniedActions.add(a.sessionId, a.cwd(), prior, "")
 	prior.Args = json.RawMessage(`{"command":"git commit","workdir":"repo","dangerouslyDisableSandbox":false,"run_in_background":false,"timeout":120000,"env":{}}`)
 	a.deniedActions.add(a.sessionId, a.cwd(), prior, "")
 	stale := a.ReviewDenials()[:2]
 
-	v := a.autoReview(t.Context(), reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"workdir":"repo", "command":"git commit"}`)})
-	require.False(t, v.allowed)
+	v := a.autoReview(t.Context(), approval.Request{Tool: "Bash", Args: json.RawMessage(`{"workdir":"repo", "command":"git commit"}`)})
+	require.False(t, v.Allowed)
 	require.Equal(t, keep, a.ReviewDenials())
 	for _, d := range stale {
 		require.Error(t, a.ApproveReviewDenial(d.Id))
@@ -359,8 +360,8 @@ func TestCriticalDenialMatchesBashWorkingDirectory(t *testing.T) {
 	review := func(dir string) {
 		args, err := json.Marshal(bashArgs{Command: "git commit", Workdir: dir})
 		require.NoError(t, err)
-		v := env.agent.autoReview(t.Context(), reviewRequest{Tool: "Bash", Args: args})
-		require.Equal(t, serverapi.DecisionDenied, v.decision.Status)
+		v := env.agent.autoReview(t.Context(), approval.Request{Tool: "Bash", Args: args})
+		require.Equal(t, serverapi.DecisionDenied, v.Decision.Status)
 	}
 	require.NoError(t, os.Mkdir(filepath.Join(env.ws, "repo"), 0o755))
 	for _, dirs := range [][2]string{{"./repo", "repo"}, {env.ws, ""}} {
@@ -373,13 +374,13 @@ func TestCriticalDenialMatchesBashWorkingDirectory(t *testing.T) {
 
 func TestCriticalDenialMatchesMonitorDefaults(t *testing.T) {
 	var denials deniedActions
-	prior := reviewRequest{Tool: "Monitor", Args: json.RawMessage(`{"command":"watch-build","description":"Build"}`)}
+	prior := approval.Request{Tool: "Monitor", Args: json.RawMessage(`{"command":"watch-build","description":"Build"}`)}
 	workspace := t.TempDir()
 	denials.add("other", workspace, prior, "")
 	denials.add("current", t.TempDir(), prior, "")
 	keep := denials.list("current")
 	denials.add("current", workspace, prior, "")
-	denials.removeAction("current", workspace, reviewRequest{Tool: "Monitor", Args: json.RawMessage(`{"command":"watch-build","description":"Build events","dangerouslyDisableSandbox":false,"timeout_ms":300000}`)})
+	denials.removeAction("current", workspace, approval.Request{Tool: "Monitor", Args: json.RawMessage(`{"command":"watch-build","description":"Build events","dangerouslyDisableSandbox":false,"timeout_ms":300000}`)})
 	require.Equal(t, keep, denials.list("current"))
 	require.Len(t, denials.list("other"), 1)
 }
@@ -491,13 +492,13 @@ func TestAutoModeReviewerAnswersAnMCPCallWithoutFiringPermissionRequest(t *testi
 	registry := NewToolRegistry(ToolRegistryConfig{
 		Workspace: t.TempDir(),
 		Engine:    permissions.NewEngine(permissions.ModeAuto, nil),
-		AutoReview: func(context.Context, reviewRequest) reviewVerdict {
+		AutoReview: func(context.Context, approval.Request) approval.Verdict {
 			reviews++
-			return reviewVerdict{allowed: true}
+			return approval.Verdict{Allowed: true}
 		},
-		ConfirmDangerous: func(context.Context, string, string, string) ConfirmResult {
+		ConfirmDangerous: func(context.Context, string, string, string) approval.Answer {
 			t.Error("auto mode asked the person")
-			return ConfirmResult{}
+			return approval.Answer{}
 		},
 		ExtraTools: []ToolImpl{recordingMCPTool{}},
 	})
@@ -983,13 +984,13 @@ func TestReviewDenialSaysTheCommandLeavesTheSandbox(t *testing.T) {
 func TestLeavesSandboxOnlyForAShellCallThatAsks(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		req  reviewRequest
+		req  approval.Request
 		want bool
 	}{
-		{"a command that asks", reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"curl x","dangerouslyDisableSandbox":true}`)}, true},
-		{"a monitor that asks", reviewRequest{Tool: "Monitor", Args: json.RawMessage(`{"command":"tail -f x","dangerouslyDisableSandbox":true}`)}, true},
-		{"a command that doesn't", reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"go test ./..."}`)}, false},
-		{"another tool's argument of that name", reviewRequest{Tool: "mcp__files__write", Args: json.RawMessage(`{"dangerouslyDisableSandbox":true}`)}, false},
+		{"a command that asks", approval.Request{Tool: "Bash", Args: json.RawMessage(`{"command":"curl x","dangerouslyDisableSandbox":true}`)}, true},
+		{"a monitor that asks", approval.Request{Tool: "Monitor", Args: json.RawMessage(`{"command":"tail -f x","dangerouslyDisableSandbox":true}`)}, true},
+		{"a command that doesn't", approval.Request{Tool: "Bash", Args: json.RawMessage(`{"command":"go test ./..."}`)}, false},
+		{"another tool's argument of that name", approval.Request{Tool: "mcp__files__write", Args: json.RawMessage(`{"dangerouslyDisableSandbox":true}`)}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := leavesSandbox(tc.req); got != tc.want {
@@ -1008,7 +1009,7 @@ func TestDeniedBashActionShowsOverridesWithoutValues(t *testing.T) {
 		{`{"env":{"TOKEN":"secret"}}`, "Bash"},
 		{`{"command":1,"env":{"TOKEN":"secret"}}`, "Bash"},
 	} {
-		got := deniedActionSummary(reviewRequest{Tool: "Bash", Args: json.RawMessage(tc.args)})
+		got := deniedActionSummary(approval.Request{Tool: "Bash", Args: json.RawMessage(tc.args)})
 		require.Equal(t, tc.want, got)
 	}
 }
@@ -1017,11 +1018,11 @@ func TestApproveRejectsStaleDenialAfterSessionReadoption(t *testing.T) {
 	setTestHome(t)
 	cfg := AgentConfig{Model: "test-model", Workspace: t.TempDir(), SessionId: NewSessionId()}
 	first := NewAgent(cfg)
-	first.deniedActions.add(cfg.SessionId, cfg.Workspace, reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"make test"}`)}, "")
+	first.deniedActions.add(cfg.SessionId, cfg.Workspace, approval.Request{Tool: "Bash", Args: json.RawMessage(`{"command":"make test"}`)}, "")
 	staleID := first.ReviewDenials()[0].Id
 
 	resumed := NewAgent(cfg)
-	resumed.deniedActions.add(cfg.SessionId, cfg.Workspace, reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"make publish"}`)}, "")
+	resumed.deniedActions.add(cfg.SessionId, cfg.Workspace, approval.Request{Tool: "Bash", Args: json.RawMessage(`{"command":"make publish"}`)}, "")
 	pending := resumed.ReviewDenials()
 	before := resumed.MessageCount()
 	require.Error(t, resumed.ApproveReviewDenial(staleID))
@@ -1531,9 +1532,9 @@ func TestApprovalsRecordThePersonWhoAnswered(t *testing.T) {
 	env := newAutoReviewEnv(t, permissions.ModeAcceptEdits, `{"outcome":"allow"}`,
 		sseBashCall("printf hi > made.txt"), sseText("done"))
 	env.agent.username = "erin"
-	env.agent.SetInteractiveCallbacks(func(ctx context.Context, _, command, reason string) ConfirmResult {
-		env.agent.applyConfirmAnswer(ctx, command, reason, ConfirmResult{Allowed: true})
-		return ConfirmResult{Allowed: true}
+	env.agent.SetInteractiveCallbacks(func(ctx context.Context, _, command, reason string) approval.Answer {
+		env.agent.applyConfirmAnswer(ctx, command, reason, approval.Answer{Allowed: true})
+		return approval.Answer{Allowed: true}
 	}, nil, nil)
 	if _, err := env.agent.RunTurn(t.Context(), "write hi"); err != nil {
 		t.Fatal(err)
@@ -1695,7 +1696,7 @@ func TestASubagentsApprovalsLiveInItsOwnTranscript(t *testing.T) {
 	childId := SubagentSessionId(root.sessionId, "task-1")
 	child := NewAgent(AgentConfig{Model: "test-model", Workspace: root.workspace, Mode: permissions.ModeAuto, SessionId: childId})
 	child.parentRoot = root
-	child.recordDecision(withToolCall(t.Context(), "call-1"), personDecision("git push", ConfirmResult{Allowed: true}, false))
+	child.recordDecision(approval.WithToolCall(t.Context(), "call-1"), approval.PersonDecision("git push", approval.Answer{Allowed: true}, false))
 	if d, ok := child.decisions.snapshot()["call-1"]; !ok || d.Status != serverapi.DecisionApproved {
 		t.Errorf("the subagent keeps who approved its call: %+v", child.decisions.snapshot())
 	}
@@ -1708,7 +1709,7 @@ func TestASubagentsApprovalsLiveInItsOwnTranscript(t *testing.T) {
 func TestAnApprovalNotesOnlyTheRulesItSaved(t *testing.T) {
 	setTestHome(t)
 	agent := NewAgent(AgentConfig{Model: "test-model", Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
-	agent.applyConfirmAnswer(withToolCall(t.Context(), "call-1"), "git push", permissions.ShellConfirmReason, ConfirmResult{Allowed: true, AllowRules: []string{"Bash(npm test *)"}})
+	agent.applyConfirmAnswer(approval.WithToolCall(t.Context(), "call-1"), "git push", permissions.ShellConfirmReason, approval.Answer{Allowed: true, AllowRules: []string{"Bash(npm test *)"}})
 	if d := agent.decisions.snapshot()["call-1"]; d.Status != serverapi.DecisionApproved || d.Note != "" {
 		t.Errorf("a rule that doesn't cover the command isn't saved, so the approval mustn't say it was: %+v", d)
 	}

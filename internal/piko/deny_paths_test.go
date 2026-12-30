@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/grep"
 	"github.com/parallelworks/piko/internal/permissions"
@@ -392,9 +393,9 @@ func TestDeniedOutsideReadNeverPrompts(t *testing.T) {
 	outside := t.TempDir()
 	writeFileContents(t, outside, map[string]string{"key": "x"})
 	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits, Rules: []permissions.Rule{denyRule("ReadFile(/" + outside + ")")}})
-	a.SetInteractiveCallbacks(func(context.Context, string, string, string) ConfirmResult {
+	a.SetInteractiveCallbacks(func(context.Context, string, string, string) approval.Answer {
 		t.Error("a denied read prompted")
-		return ConfirmResult{Allowed: true}
+		return approval.Answer{Allowed: true}
 	}, nil, nil)
 	for tool, args := range map[string]map[string]string{
 		"ReadFile":   {"path": filepath.Join(outside, "key")},

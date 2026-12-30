@@ -21,6 +21,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/parallelworks/piko/internal/agentdef"
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/permissions"
@@ -1060,9 +1061,9 @@ func TestExploreInheritsBypassForOutsideReads(t *testing.T) {
 		t.Fatal("explore child has no ReadFile tool")
 	}
 	prompts := 0
-	read.access.confirm = func(context.Context, string, string, string) ConfirmResult {
+	read.access.confirm = func(context.Context, string, string, string) approval.Answer {
 		prompts++
-		return ConfirmResult{DenyMessage: "unexpected prompt"}
+		return approval.Answer{DenyMessage: "unexpected prompt"}
 	}
 	res, err := read.ExecuteResult(t.Context(), json.RawMessage(fmt.Sprintf(`{"path":%q}`, outside)))
 	if err != nil {
@@ -1122,13 +1123,13 @@ func TestDeniedCallWordingFollowsTheAgent(t *testing.T) {
 				root.uiSend = func(msg any) bool {
 					if req, ok := msg.(confirmRequestMsg); ok {
 						reasons = append(reasons, req.Reason)
-						req.Result <- ConfirmResult{DenyMessage: feedback}
+						req.Result <- approval.Answer{DenyMessage: feedback}
 					}
 					return true
 				}
-				root.SetInteractiveCallbacks(func(_ context.Context, _, _, reason string) ConfirmResult {
+				root.SetInteractiveCallbacks(func(_ context.Context, _, _, reason string) approval.Answer {
 					reasons = append(reasons, reason)
-					return ConfirmResult{DenyMessage: feedback}
+					return approval.Answer{DenyMessage: feedback}
 				}, nil, nil)
 				child := root.newChildAgent(root, childSpec{
 					taskId: "task-1", model: "m", workspace: root.workspace,
@@ -1170,7 +1171,7 @@ func TestSubagentsShareSessionReadApprovals(t *testing.T) {
 		if !ok {
 			return true
 		}
-		req.Result <- ConfirmResult{Allowed: true, AllowDir: true}
+		req.Result <- approval.Answer{Allowed: true, AllowDir: true}
 		return true
 	}
 	first := root.newChildAgent(root, childSpec{
@@ -1197,9 +1198,9 @@ func TestSubagentsShareSessionReadApprovals(t *testing.T) {
 		t.Fatal("second child has no ReadFile tool")
 	}
 	prompts := 0
-	read.access.confirm = func(context.Context, string, string, string) ConfirmResult {
+	read.access.confirm = func(context.Context, string, string, string) approval.Answer {
 		prompts++
-		return ConfirmResult{DenyMessage: "unexpected prompt"}
+		return approval.Answer{DenyMessage: "unexpected prompt"}
 	}
 	res, err := read.ExecuteResult(t.Context(), json.RawMessage(fmt.Sprintf(`{"path":%q}`, target)))
 	if err != nil {

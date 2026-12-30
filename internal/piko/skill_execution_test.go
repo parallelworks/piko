@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/parallelworks/piko/internal/agentdef"
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/skilldef"
@@ -181,9 +182,9 @@ func TestForkedSkillAsksBeforeRunningAnUnapprovedAgent(t *testing.T) {
 	agent.agents = newAgentCatalog(agent.workspace, "", nil)
 	writeAgentDef(t, filepath.Join(agent.workspace, ".agents", "agents"), "scout", "---\ndescription: new\n---\nS.")
 	asked := 0
-	agent.confirmDangerous = func(context.Context, string, string, string) ConfirmResult {
+	agent.confirmDangerous = func(context.Context, string, string, string) approval.Answer {
 		asked++
-		return ConfirmResult{DenyMessage: "not now"}
+		return approval.Answer{DenyMessage: "not now"}
 	}
 	agent.rebuildTools()
 	skill := skilldef.Skill{Name: "survey", Body: "Survey.", Fork: true, Agent: "scout", Source: skilldef.SourceUser}

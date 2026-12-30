@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
@@ -29,9 +30,9 @@ func TestWriteFileOutsideWorkspacePrompts(t *testing.T) {
 	var confirmed []string
 	allow := true
 	tool := &WriteFileTool{workspace: t.TempDir(),
-		access: testAccess(nil, func(_ context.Context, _, command, reason string) ConfirmResult {
+		access: testAccess(nil, func(_ context.Context, _, command, reason string) approval.Answer {
 			confirmed = append(confirmed, command+" | "+reason)
-			return ConfirmResult{Allowed: allow, DenyMessage: "keep it in the repo"}
+			return approval.Answer{Allowed: allow, DenyMessage: "keep it in the repo"}
 		})}
 
 	out, err := tool.Execute(t.Context(), outsideWriteArgs(t, outside, "hi"))
@@ -220,9 +221,9 @@ func TestWriteFileDirApprovalDoesNotCoverBash(t *testing.T) {
 
 	bash, _ := a.currentTools().tool("Bash").(*BashTool)
 	var prompts []string
-	bash.ConfirmDangerous = func(_ context.Context, _, command, reason string) ConfirmResult {
+	bash.ConfirmDangerous = func(_ context.Context, _, command, reason string) approval.Answer {
 		prompts = append(prompts, reason)
-		return ConfirmResult{}
+		return approval.Answer{}
 	}
 	raw, _ := json.Marshal(bashArgs{Command: "cp src.txt " + target})
 	_, err := bash.Execute(t.Context(), raw)

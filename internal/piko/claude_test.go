@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/internal/fakeclaude"
 	"github.com/parallelworks/piko/internal/permissions"
@@ -68,7 +69,9 @@ func TestClaudePermissions(t *testing.T) {
 			defer a.Close(t.Context())
 			a.engine.SetRemoteTurn(tt.remote)
 			a.engine.SetRemoteCeiling(permissions.ModeAcceptEdits)
-			a.SetInteractiveCallbacks(func(context.Context, string, string, string) ConfirmResult { return ConfirmResult{Allowed: tt.confirm} }, nil, nil)
+			a.SetInteractiveCallbacks(func(context.Context, string, string, string) approval.Answer {
+				return approval.Answer{Allowed: tt.confirm}
+			}, nil, nil)
 			if tt.name != "remote ignores allowlist" {
 				a.engine.SetRules(nil)
 			}

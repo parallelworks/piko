@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -285,7 +286,7 @@ func TestTurnBudgetGuardsHelpersAndExcludesTaskRollup(t *testing.T) {
 			ok, _, err := (agentHookRunner{agent: a}).RunHookAgent(ctx, "inspect and verify", "inspect and verify")
 			require.Error(t, err)
 			require.False(t, ok)
-			_, err = a.runReviewer(ctx, reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"echo test"}`)})
+			_, err = a.runReviewer(ctx, approval.Request{Tool: "Bash", Args: json.RawMessage(`{"command":"echo test"}`)})
 			require.Error(t, err)
 		})
 	}
@@ -311,7 +312,7 @@ func TestApprovalReviewerUsageBelongsToOriginOnce(t *testing.T) {
 			}
 			a.usage.SetLiveContextEstimate(123)
 			for range 2 {
-				assessment, err := a.runReviewer(t.Context(), reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"echo ok"}`)})
+				assessment, err := a.runReviewer(t.Context(), approval.Request{Tool: "Bash", Args: json.RawMessage(`{"command":"echo ok"}`)})
 				require.NoError(t, err)
 				require.Equal(t, "allow", assessment.Outcome)
 			}

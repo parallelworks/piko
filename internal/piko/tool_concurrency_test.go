@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/internal/turnstop"
@@ -165,7 +166,7 @@ func TestACallThatStopsTheTurnCutsTheCallsAlongsideIt(t *testing.T) {
 		}},
 		overlapTool{name: "Decline", run: func(context.Context) (string, error) {
 			<-declining
-			return "", &rejection{}
+			return "", &approval.Rejection{}
 		}},
 		echoTool{},
 	}})
@@ -198,9 +199,9 @@ func TestAPanicInACallRunningAlongsideOthersIsItsError(t *testing.T) {
 // The prompt a call waits at lasts only as long as the call.
 func TestAPromptEndsWithItsCall(t *testing.T) {
 	events := make(chan any, 1)
-	confirm := turnConfirmFunc(t.Context(), events, func(context.Context, string, string, ConfirmResult) {})
+	confirm := turnConfirmFunc(t.Context(), events, func(context.Context, string, string, approval.Answer) {})
 	callCtx, cut := context.WithCancelCause(t.Context())
-	got := make(chan ConfirmResult, 1)
+	got := make(chan approval.Answer, 1)
 	go func() { got <- confirm(callCtx, "GlobSearch", "GlobSearch /data/", outsideFileConfirmReason) }()
 
 	if req := (<-events).(confirmRequestMsg); req.Call != callCtx {
@@ -225,7 +226,7 @@ func TestTheDaemonWithdrawsAPromptWhoseCallEnded(t *testing.T) {
 		t.Fatal(err)
 	}
 	callCtx, cut := context.WithCancel(t.Context())
-	result := make(chan ConfirmResult, 1)
+	result := make(chan approval.Answer, 1)
 	go ls.bridgeConfirm(confirmRequestMsg{Tool: "GlobSearch", Command: "GlobSearch /data/", Reason: outsideFileConfirmReason, CallId: "call_g", Result: result, Call: callCtx})
 	testwait.Within(t, 5*time.Second, "an approval to be pending", func() bool { return len(ls.pendingApprovals()) > 0 })
 
@@ -241,14 +242,14 @@ func TestTheDaemonWithdrawsAPromptWhoseCallEnded(t *testing.T) {
 func TestAWithdrawnPromptRecordsNoDecision(t *testing.T) {
 	events := make(chan any, 1)
 	remembered := false
-	confirm := turnConfirmFunc(t.Context(), events, func(context.Context, string, string, ConfirmResult) { remembered = true })
+	confirm := turnConfirmFunc(t.Context(), events, func(context.Context, string, string, approval.Answer) { remembered = true })
 	callCtx, cut := context.WithCancelCause(t.Context())
-	got := make(chan ConfirmResult, 1)
+	got := make(chan approval.Answer, 1)
 	go func() { got <- confirm(callCtx, "GlobSearch", "GlobSearch /data/", outsideFileConfirmReason) }()
 	req := (<-events).(confirmRequestMsg)
 
 	cut(turnstop.ErrCallWithdrawn)
-	req.Result <- ConfirmResult{}
+	req.Result <- approval.Answer{}
 
 	if r := <-got; r.Allowed {
 		t.Error("a withdrawn prompt allowed its call")

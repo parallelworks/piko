@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/internal/config"
@@ -141,7 +142,7 @@ func TestClaudeDaemonToolsPreserveHistoryAndCheckpoints(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte("before"), 0600))
 	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/default", PermissionMode: "accept-edits"}, false, false)
 	require.NoError(t, err)
-	ls.agent.SetInteractiveCallbacks(func(context.Context, string, string, string) ConfirmResult { return ConfirmResult{Allowed: true} }, nil, nil)
+	ls.agent.SetInteractiveCallbacks(func(context.Context, string, string, string) approval.Answer { return approval.Answer{Allowed: true} }, nil, nil)
 	var progress int
 	ls.agent.SetCallbacks(AgentCallbacks{OnStreamProgress: func() { progress++ }})
 	_, err = ls.agent.RunTurn(t.Context(), "make the changes")
@@ -259,7 +260,7 @@ func TestClaudeBackgroundResultContinuesWithoutAnotherUserPrompt(t *testing.T) {
 	calls, err := json.Marshal([]fakeclaude.Call{{Name: "Bash", Input: input}})
 	require.NoError(t, err)
 	t.Setenv("PW_CLAUDE_SHARED_CALLS", string(calls))
-	a.SetInteractiveCallbacks(func(context.Context, string, string, string) ConfirmResult { return ConfirmResult{Allowed: true} }, nil, nil)
+	a.SetInteractiveCallbacks(func(context.Context, string, string, string) approval.Answer { return approval.Answer{Allowed: true} }, nil, nil)
 	_, err = a.RunTurn(t.Context(), "start the background command")
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(gate, []byte("ready"), 0600))
@@ -324,9 +325,9 @@ func TestClaudeToolsTakeTheNativePermissionDecision(t *testing.T) {
 	var asked, reached []string
 	kernel := orgSettingsServer(t, http.StatusNotFound, "")
 	a := dispatchTestAgent(t, ToolRegistryConfig{
-		ConfirmDangerous: func(_ context.Context, tool, _, _ string) ConfirmResult {
+		ConfirmDangerous: func(_ context.Context, tool, _, _ string) approval.Answer {
 			asked = append(asked, tool)
-			return ConfirmResult{}
+			return approval.Answer{}
 		},
 		ExtraTools: []ToolImpl{recordingMCPTool{}},
 		Notebook:   &serverapi.NotebookPairing{Kernel: "k1"},

@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/inference"
 	"github.com/parallelworks/piko/internal/permissions"
@@ -117,7 +118,7 @@ func replyAgent(t *testing.T, srv *httptest.Server, mode permissions.Mode, tools
 	t.Helper()
 	setTestHome(t)
 	// A streaming turn routes its prompts through its event channel once the agent can ask at all, as the daemon's can.
-	ask := func(context.Context, string, string, string) ConfirmResult { return ConfirmResult{} }
+	ask := func(context.Context, string, string, string) approval.Answer { return approval.Answer{} }
 	a := NewAgent(AgentConfig{Client: parallelworks.NewClient(srv.URL), Model: "test", SessionId: NewSessionId(), Workspace: t.TempDir(), Mode: mode, ConfirmDangerous: ask})
 	a.modelMetadataLoaded = true
 	// Rebuilt, the registry asks through the agent, which hands a streaming turn's prompts to its event channel.
@@ -365,7 +366,7 @@ func TestAPromptShowsWhileTheReplyStreams(t *testing.T) {
 		case confirmRequestMsg:
 			order = append(order, "prompt "+m.CallId)
 			close(asked)
-			m.Result <- ConfirmResult{Allowed: true}
+			m.Result <- approval.Answer{Allowed: true}
 		case AgentStreamEvent:
 			if m.Type == "tool_start" {
 				order = append(order, "start "+m.CallID+strconv.FormatBool(m.InReply))
@@ -457,7 +458,7 @@ func TestACallSeesTheReplySoFar(t *testing.T) {
 
 	conv := &reviewerConversation{agent: dispatchTestAgent(t, ToolRegistryConfig{})}
 	sections := a.reviewSections()
-	prompt, next, _ := conv.prompt(a, sections, reviewEntries(a.replySoFar("w"), false), reviewRequest{Tool: "Write", Args: json.RawMessage(`{}`), Reason: "writes"})
+	prompt, next, _ := conv.prompt(a, sections, reviewEntries(a.replySoFar("w"), false), approval.Request{Tool: "Write", Args: json.RawMessage(`{}`), Reason: "writes"})
 	for _, want := range []string{"==== BEGIN REPLY IN PROGRESS ====", "[live 1] agent: Checking the config first.", "[live 2] call ReadA", "[live 3] result ReadA: ReadA"} {
 		require.Contains(t, prompt, want)
 	}
@@ -701,7 +702,7 @@ func TestACallSkippedMidReplyLoadsAfterItsReply(t *testing.T) {
 	a.modelMetadataLoaded = true
 	a.rebuildTools()
 	a.tools.AddTools([]ToolImpl{
-		stubTool{name: "Decline", run: func(context.Context) (string, error) { return "", &rejection{} }},
+		stubTool{name: "Decline", run: func(context.Context) (string, error) { return "", &approval.Rejection{} }},
 		stubTool{name: "Write", run: func(context.Context) (string, error) { return "wrote", nil }},
 	})
 	a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: "write"})

@@ -18,6 +18,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 )
@@ -622,9 +623,9 @@ func TestReadVideoOutsideTheWorkspaceNeedsApproval(t *testing.T) {
 	}
 
 	var asked []string
-	tool.access = testAccess(permissions.NewEngine(permissions.ModeAcceptEdits, nil), func(_ context.Context, tool, _, _ string) ConfirmResult {
+	tool.access = testAccess(permissions.NewEngine(permissions.ModeAcceptEdits, nil), func(_ context.Context, tool, _, _ string) approval.Answer {
 		asked = append(asked, tool)
-		return ConfirmResult{Allowed: true}
+		return approval.Answer{Allowed: true}
 	})
 	res, err = tool.ExecuteResult(t.Context(), args)
 	if err != nil || len(res.Images) == 0 || !slices.Equal(asked, []string{"ReadVideo"}) {

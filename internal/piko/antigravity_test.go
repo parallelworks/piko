@@ -28,6 +28,7 @@ import (
 
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/antigravity"
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/backend"
 	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/internal/fakeagy"
@@ -513,7 +514,7 @@ func TestAntigravityStoppedCallRefusesTheCallsAfterIt(t *testing.T) {
 	}}}})
 	rig := newClientTestRig(t)
 	ls := newAntigravitySession(t, rig, "accept-edits")
-	ls.agent.SetInteractiveCallbacks(func(context.Context, string, string, string) ConfirmResult { return ConfirmResult{} }, nil, nil)
+	ls.agent.SetInteractiveCallbacks(func(context.Context, string, string, string) approval.Answer { return approval.Answer{} }, nil, nil)
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	if _, err := ls.agent.runTurn(ctx, "try both", nil, turnEmitter{}, nil); err != nil {
@@ -1351,8 +1352,8 @@ func TestAntigravityReviewsAgainAfterTheReviewersOutage(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "ACTION UNDER REVIEW", Steps: []fakeagy.Step{outage}}}})
 			a := newAntigravitySession(t, newClientTestRig(t), "auto").agent
-			request := reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"touch made.txt"}`), Reason: "writes"}
-			if v := a.autoReview(t.Context(), request); v.allowed || !strings.Contains(v.text, "Antigravity: ") || !strings.Contains(v.text, "overloaded") || !strings.Contains(v.text, reviewFailureInstructions) {
+			request := approval.Request{Tool: "Bash", Args: json.RawMessage(`{"command":"touch made.txt"}`), Reason: "writes"}
+			if v := a.autoReview(t.Context(), request); v.Allowed || !strings.Contains(v.Text, "Antigravity: ") || !strings.Contains(v.Text, "overloaded") || !strings.Contains(v.Text, reviewFailureInstructions) {
 				t.Fatalf("the review the outage failed = %+v", v)
 			}
 			recovered, err := json.Marshal(fakeagy.Script{Rules: []fakeagy.Rule{{When: "ACTION UNDER REVIEW", Steps: []fakeagy.Step{{Say: `{"outcome":"allow"}`}}}}})
@@ -1362,7 +1363,7 @@ func TestAntigravityReviewsAgainAfterTheReviewersOutage(t *testing.T) {
 			if err := os.WriteFile(os.Getenv(fakeagy.ScriptEnv), recovered, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if v := a.autoReview(t.Context(), request); !v.allowed {
+			if v := a.autoReview(t.Context(), request); !v.Allowed {
 				t.Fatalf("the review after the model recovered = %+v", v)
 			}
 		})

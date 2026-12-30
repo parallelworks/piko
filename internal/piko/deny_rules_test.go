@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
@@ -47,9 +48,9 @@ func TestDenyRuleRefusesAheadOfHooks(t *testing.T) {
 			agent := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass, Rules: []permissions.Rule{denyRule("Bash(rm *)")}})
 			engine := hooks.NewEngine(t.Context(), cfg, hooks.Deps{Workspace: agent.workspace})
 			agent.AttachHooks(engine)
-			agent.SetInteractiveCallbacks(func(context.Context, string, string, string) ConfirmResult {
+			agent.SetInteractiveCallbacks(func(context.Context, string, string, string) approval.Answer {
 				t.Error("a denied call prompted")
-				return ConfirmResult{Allowed: true}
+				return approval.Answer{Allowed: true}
 			}, nil, nil)
 
 			args, _ := json.Marshal(map[string]string{"command": tc.command})
@@ -121,9 +122,9 @@ func TestUncheckedCommandAsksFirst(t *testing.T) {
 				agent.AttachHooks(engine)
 			}
 			var asked []string
-			agent.SetInteractiveCallbacks(func(_ context.Context, _, _, reason string) ConfirmResult {
+			agent.SetInteractiveCallbacks(func(_ context.Context, _, _, reason string) approval.Answer {
 				asked = append(asked, reason)
-				return ConfirmResult{}
+				return approval.Answer{}
 			}, nil, nil)
 			callTool(t, agent, "Bash", map[string]any{"command": c.command, "dangerouslyDisableSandbox": c.sandboxOff, "env": c.env})
 			if !slices.Equal(asked, []string{c.want}) {

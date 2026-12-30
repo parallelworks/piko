@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/fspath"
@@ -463,7 +464,7 @@ func TestRemoteConfirmNamesItsCallAndWhoAnswered(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result := make(chan ConfirmResult, 1)
+	result := make(chan approval.Answer, 1)
 	go ls.bridgeConfirm(confirmRequestMsg{Tool: "Bash", Command: "go test ./...", Reason: permissions.ShellConfirmReason, CallId: "call_7", Result: result})
 	var pending []serverapi.ApprovalRequest
 	testwait.Within(t, 5*time.Second, "an approval to be pending", func() bool {
@@ -501,7 +502,7 @@ func TestAskApprovalNamesItsCall(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ctx, cancel := context.WithCancel(withToolCall(t.Context(), "call_9"))
+	ctx, cancel := context.WithCancel(approval.WithToolCall(t.Context(), "call_9"))
 	defer cancel()
 	go func() { _, _ = ls.agent.askUser(ctx, []serverapi.AskQuestion{{Question: "Which region?"}}) }()
 	var pending []serverapi.ApprovalRequest

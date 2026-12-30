@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/claudecode"
 	"github.com/parallelworks/piko/internal/fakeclaude"
@@ -113,9 +114,9 @@ func TestExternalMCPThroughNativeAndClaudeSessions(t *testing.T) {
 				return len(servers) == 1 && servers[0].Connected
 			})
 			var confirmed []string
-			ls.agent.SetInteractiveCallbacks(func(_ context.Context, name, _, _ string) ConfirmResult {
+			ls.agent.SetInteractiveCallbacks(func(_ context.Context, name, _, _ string) approval.Answer {
 				confirmed = append(confirmed, name)
-				return ConfirmResult{Allowed: true}
+				return approval.Answer{Allowed: true}
 			}, nil, nil)
 			_, err = ls.agent.RunTurn(t.Context(), "query the external catalog")
 			require.NoError(t, err)
@@ -278,9 +279,9 @@ func nativeClaudeAgentExternalMCP(t *testing.T, changed bool) {
 		cfg.MCPServers = map[string]settings.MCPServerConfig{"catalog": {Type: "http", URL: server.URL}}
 		cfg.Mode = permissions.ModeAcceptEdits
 	})
-	a.SetInteractiveCallbacks(func(_ context.Context, name, _, _ string) ConfirmResult {
+	a.SetInteractiveCallbacks(func(_ context.Context, name, _, _ string) approval.Answer {
 		assert.Equal(t, canonical, name)
-		return ConfirmResult{Allowed: true}
+		return approval.Answer{Allowed: true}
 	}, nil, nil)
 	a.ConnectMCPBackground(t.Context(), func(_ string, _, _ int, err error) {
 		if err == nil && a.currentTools().tool("mcp__catalog__fresh") != nil {

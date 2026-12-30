@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/env"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitguard"
@@ -198,9 +199,9 @@ func TestBashKeepsNestedProgramsOnlyWhenAskedAboutThem(t *testing.T) {
 		t.Fatal(err)
 	}
 	var reasons []string
-	approve := func(_ context.Context, _, _, reason string) ConfirmResult {
+	approve := func(_ context.Context, _, _, reason string) approval.Answer {
 		reasons = append(reasons, reason)
-		return ConfirmResult{Allowed: true}
+		return approval.Answer{Allowed: true}
 	}
 	for _, c := range []struct {
 		name, command string
@@ -237,9 +238,9 @@ func TestBashAsksBeforeClearingTheSwitchOff(t *testing.T) {
 	tool := &BashTool{
 		workspace: ws,
 		engine:    permissions.NewEngine(permissions.ModeAcceptEdits, permissions.NewAllowlist([]string{"Bash(env:*)", "Bash(./run.sh:*)"})),
-		ConfirmDangerous: func(_ context.Context, _, _, reason string) ConfirmResult {
+		ConfirmDangerous: func(_ context.Context, _, _, reason string) approval.Answer {
 			reasons = append(reasons, reason)
-			return ConfirmResult{}
+			return approval.Answer{}
 		},
 	}
 	for _, command := range []string{"env -u GIT_CONFIG_COUNT ./run.sh", "env -i PATH=\"$PATH\" ./run.sh", "GIT_CONFIG_COUNT=0 ./run.sh"} {

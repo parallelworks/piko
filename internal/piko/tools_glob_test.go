@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/fspath"
 )
 
@@ -171,9 +172,9 @@ func TestGlobOutsideWorkspaceUsesWorkspaceAccess(t *testing.T) {
 		}
 	})
 	t.Run("--add-dir searches silently", func(t *testing.T) {
-		noPrompt := func(_ context.Context, _, command, _ string) ConfirmResult {
+		noPrompt := func(_ context.Context, _, command, _ string) approval.Answer {
 			t.Errorf("unexpected prompt: %s", command)
-			return ConfirmResult{}
+			return approval.Answer{}
 		}
 		out, err := (&GlobTool{workspace: ws, access: testAccess(nil, noPrompt, outside)}).Execute(t.Context(), raw)
 		if err != nil || !strings.Contains(out, "found.go") {
@@ -182,9 +183,9 @@ func TestGlobOutsideWorkspaceUsesWorkspaceAccess(t *testing.T) {
 	})
 	t.Run("prompts for the directory", func(t *testing.T) {
 		var got string
-		tool := &GlobTool{workspace: ws, access: testAccess(nil, func(_ context.Context, _, command, _ string) ConfirmResult {
+		tool := &GlobTool{workspace: ws, access: testAccess(nil, func(_ context.Context, _, command, _ string) approval.Answer {
 			got = command
-			return ConfirmResult{DenyMessage: "stay home"}
+			return approval.Answer{DenyMessage: "stay home"}
 		})}
 		_, err := tool.Execute(t.Context(), raw)
 		declined(t, err)

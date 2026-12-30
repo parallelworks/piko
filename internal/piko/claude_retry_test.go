@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
@@ -34,7 +35,7 @@ func TestClaudeRequestRetrySettings(t *testing.T) {
 			switch kind {
 			case "reviewer":
 				t.Setenv("PW_CLAUDE_REVIEW_TEST", "allow")
-				_, err := a.runReviewer(t.Context(), reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"echo test"}`)})
+				_, err := a.runReviewer(t.Context(), approval.Request{Tool: "Bash", Args: json.RawMessage(`{"command":"echo test"}`)})
 				require.NoError(t, err)
 				want = "1"
 			case "helper":

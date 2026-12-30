@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/agentdef"
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/serverapi"
@@ -404,7 +405,7 @@ func TestSubagentConfirmFuncForwardsToUI(t *testing.T) {
 			t.Fatalf("unexpected message type %T", msg)
 		}
 		sent = m
-		m.Result <- ConfirmResult{Allowed: true}
+		m.Result <- approval.Answer{Allowed: true}
 		return true
 	}
 
@@ -420,7 +421,7 @@ func TestSubagentConfirmFuncForwardsToUI(t *testing.T) {
 	}
 
 	parent.uiSend = func(msg any) bool {
-		msg.(confirmRequestMsg).Result <- ConfirmResult{Allowed: false, DenyMessage: "not now"}
+		msg.(confirmRequestMsg).Result <- approval.Answer{Allowed: false, DenyMessage: "not now"}
 		return true
 	}
 	if r := confirm(t.Context(), "Bash", "curl evil", "network"); r.Allowed || r.DenyMessage != "not now" {
@@ -890,15 +891,15 @@ func TestSpawnAsksBeforeRunningUnapprovedProjectDefinition(t *testing.T) {
 		mode         permissions.Mode
 		remote       bool
 		webCommand   bool
-		answer       *ConfirmResult
+		answer       *approval.Answer
 		wantAsked    bool
 		wantApproved bool
 	}{
-		{name: "a person approves", mode: permissions.ModeAcceptEdits, answer: &ConfirmResult{Allowed: true}, wantAsked: true, wantApproved: true},
-		{name: "a person declines", mode: permissions.ModeAcceptEdits, answer: &ConfirmResult{DenyMessage: "not that one"}, wantAsked: true},
+		{name: "a person approves", mode: permissions.ModeAcceptEdits, answer: &approval.Answer{Allowed: true}, wantAsked: true, wantApproved: true},
+		{name: "a person declines", mode: permissions.ModeAcceptEdits, answer: &approval.Answer{DenyMessage: "not that one"}, wantAsked: true},
 		{name: "bypass does not ask", mode: permissions.ModeBypass, wantApproved: true},
-		{name: "a remote bypass turn under an accept-edits ceiling asks", mode: permissions.ModeBypass, remote: true, answer: &ConfirmResult{Allowed: true}, wantAsked: true, wantApproved: true},
-		{name: "a bypass session asks for a command the web sent", mode: permissions.ModeBypass, webCommand: true, answer: &ConfirmResult{Allowed: true}, wantAsked: true, wantApproved: true},
+		{name: "a remote bypass turn under an accept-edits ceiling asks", mode: permissions.ModeBypass, remote: true, answer: &approval.Answer{Allowed: true}, wantAsked: true, wantApproved: true},
+		{name: "a bypass session asks for a command the web sent", mode: permissions.ModeBypass, webCommand: true, answer: &approval.Answer{Allowed: true}, wantAsked: true, wantApproved: true},
 		{name: "nobody to ask fails closed", mode: permissions.ModeAcceptEdits},
 	}
 	for _, tc := range cases {
@@ -911,7 +912,7 @@ func TestSpawnAsksBeforeRunningUnapprovedProjectDefinition(t *testing.T) {
 			var asked []string
 			cfg := AgentConfig{Workspace: ws, Mode: tc.mode, Agents: agents}
 			if tc.answer != nil {
-				cfg.ConfirmDangerous = func(_ context.Context, _, command, reason string) ConfirmResult {
+				cfg.ConfirmDangerous = func(_ context.Context, _, command, reason string) approval.Answer {
 					asked = append(asked, command+" | "+reason)
 					return *tc.answer
 				}

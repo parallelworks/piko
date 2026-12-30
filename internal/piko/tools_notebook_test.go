@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
@@ -104,10 +105,10 @@ func TestNotebookEditApprovalNamesTarget(t *testing.T) {
 			}
 			engine := permissions.NewEngine(permissions.ModeAuto, nil)
 			access := testAccess(engine, nil)
-			var reviews []reviewRequest
-			access.review = &autoReviewer{engine: engine, review: func(_ context.Context, req reviewRequest) reviewVerdict {
+			var reviews []approval.Request
+			access.review = &approval.Reviewer{Engine: engine, Review: func(_ context.Context, req approval.Request) approval.Verdict {
 				reviews = append(reviews, req)
-				return reviewVerdict{allowed: true}
+				return approval.Verdict{Allowed: true}
 			}}
 			out := runNotebookTool(t, &NotebookEditTool{workspace: ws, access: access, pairing: pairing}, args)
 			require.Contains(t, out, "Replaced cell load in "+paired.Path)
@@ -115,7 +116,7 @@ func TestNotebookEditApprovalNamesTarget(t *testing.T) {
 			require.Equal(t, "NotebookEdit", reviews[0].Tool)
 			var got map[string]json.RawMessage
 			require.NoError(t, json.Unmarshal(reviews[0].Args, &got))
-			require.Equal(t, "NotebookEdit "+paired.Path, reviewAction(reviews[0].Tool, reviews[0].Args))
+			require.Equal(t, "NotebookEdit "+paired.Path, approval.ReviewAction(reviews[0].Tool, reviews[0].Args))
 			require.Equal(t, `"load"`, string(got["cell_id"]))
 			require.Equal(t, `"1 + 1"`, string(got["new_source"]))
 			require.Equal(t, "9007199254740993", string(got["extra"]))
@@ -186,9 +187,9 @@ func TestNotebookEditHookApprovalNamesTarget(t *testing.T) {
 			require.Empty(t, warnings)
 			var preview string
 			r := NewToolRegistry(ToolRegistryConfig{Workspace: dir, Notebook: pairing, Engine: permissions.NewEngine(permissions.ModeAcceptEdits, nil),
-				ConfirmDangerous: func(_ context.Context, _, command, _ string) ConfirmResult {
+				ConfirmDangerous: func(_ context.Context, _, command, _ string) approval.Answer {
 					preview = command
-					return ConfirmResult{DenyMessage: "leave it alone"}
+					return approval.Answer{DenyMessage: "leave it alone"}
 				},
 			})
 			r.hooks = hooks.NewEngine(t.Context(), cfg, hooks.Deps{Workspace: dir})
@@ -235,9 +236,9 @@ func TestNotebookEditConfirmsProtectedPaths(t *testing.T) {
 		}
 	}
 	var prompts []string
-	access := testAccess(permissions.NewEngine(permissions.ModeAcceptEdits, nil), func(_ context.Context, _, _, reason string) ConfirmResult {
+	access := testAccess(permissions.NewEngine(permissions.ModeAcceptEdits, nil), func(_ context.Context, _, _, reason string) approval.Answer {
 		prompts = append(prompts, reason)
-		return ConfirmResult{DenyMessage: "hands off"}
+		return approval.Answer{DenyMessage: "hands off"}
 	})
 	// A standing grant over the user's settings lets the read through but must not lift the edit's confirmation.
 	access.grant(accessWrite, fspath.Canonicalize(filepath.Dir(filepath.Dir(codeFile)))+string(filepath.Separator))
@@ -274,9 +275,9 @@ func TestNotebookEditConfirmsProtectedPaths(t *testing.T) {
 		engine.SetRemoteCeiling(permissions.ModeBypass)
 		engine.SetRemoteTurn(true)
 		prompts = nil
-		remote := &NotebookEditTool{workspace: ws, access: testAccess(engine, func(_ context.Context, _, _, reason string) ConfirmResult {
+		remote := &NotebookEditTool{workspace: ws, access: testAccess(engine, func(_ context.Context, _, _, reason string) approval.Answer {
 			prompts = append(prompts, reason)
-			return ConfirmResult{Allowed: true}
+			return approval.Answer{Allowed: true}
 		})}
 		raw, _ := json.Marshal(map[string]any{"notebook_path": userNotebook, "cell_id": "load", "new_source": "changed()"})
 		if out, err := remote.Execute(t.Context(), raw); err != nil || !strings.Contains(out, remoteSettingsRefusal) || len(prompts) != 0 {
@@ -389,9 +390,9 @@ func TestNotebookRunPromptsBeforeRunningKernelCode(t *testing.T) {
 	registry := NewToolRegistry(ToolRegistryConfig{
 		Workspace: t.TempDir(),
 		Engine:    permissions.NewEngine(permissions.ModeAcceptEdits, nil),
-		ConfirmDangerous: func(_ context.Context, _, command, _ string) ConfirmResult {
+		ConfirmDangerous: func(_ context.Context, _, command, _ string) approval.Answer {
 			prompts = append(prompts, command)
-			return ConfirmResult{}
+			return approval.Answer{}
 		},
 		ExtraTools: []ToolImpl{tool},
 	})
@@ -414,9 +415,9 @@ func TestNotebookRunPromptShowsTheWholeCode(t *testing.T) {
 	registry := NewToolRegistry(ToolRegistryConfig{
 		Workspace: t.TempDir(),
 		Engine:    permissions.NewEngine(permissions.ModeAcceptEdits, nil),
-		ConfirmDangerous: func(_ context.Context, _, command, why string) ConfirmResult {
+		ConfirmDangerous: func(_ context.Context, _, command, why string) approval.Answer {
 			prompt, reason = command, why
-			return ConfirmResult{}
+			return approval.Answer{}
 		},
 		ExtraTools: []ToolImpl{&NotebookRunTool{pairing: &serverapi.NotebookPairing{Kernel: "k1"}}},
 	})
@@ -451,9 +452,9 @@ func TestMCPPromptNamesTheToolAndShowsEveryArgument(t *testing.T) {
 	registry := NewToolRegistry(ToolRegistryConfig{
 		Workspace: t.TempDir(),
 		Engine:    permissions.NewEngine(permissions.ModeAcceptEdits, nil),
-		ConfirmDangerous: func(_ context.Context, name, command, _ string) ConfirmResult {
+		ConfirmDangerous: func(_ context.Context, name, command, _ string) approval.Answer {
 			tool, prompt = name, command
-			return ConfirmResult{}
+			return approval.Answer{}
 		},
 		ExtraTools: []ToolImpl{recordingMCPTool{}},
 	})

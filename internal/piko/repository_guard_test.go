@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/gitguard"
 	"github.com/parallelworks/piko/internal/permissions"
@@ -173,9 +174,9 @@ func TestBashConfirmsGitOnAnUnprotectedRepository(t *testing.T) {
 		tool := &BashTool{
 			workspace: ws,
 			engine:    engine,
-			ConfirmDangerous: func(_ context.Context, _, _, reason string) ConfirmResult {
+			ConfirmDangerous: func(_ context.Context, _, _, reason string) approval.Answer {
 				reasons = append(reasons, reason)
-				return ConfirmResult{}
+				return approval.Answer{}
 			},
 		}
 		raw, _ := json.Marshal(bashArgs{Command: "git status", Workdir: "bare"})
@@ -211,9 +212,9 @@ func TestBashConfirmsGitOnAnUnprotectedRepository(t *testing.T) {
 	tool := &BashTool{
 		workspace: ws,
 		engine:    remote,
-		ConfirmDangerous: func(_ context.Context, _, _, reason string) ConfirmResult {
+		ConfirmDangerous: func(_ context.Context, _, _, reason string) approval.Answer {
 			reasons = append(reasons, reason)
-			return ConfirmResult{}
+			return approval.Answer{}
 		},
 	}
 	raw, _ := json.Marshal(bashArgs{Command: "git log", Env: map[string]string{"GIT_DIR": "evil"}})
@@ -241,7 +242,7 @@ func TestAPlantedRepositorysConfigNeverRunsUnasked(t *testing.T) {
 	tool := &BashTool{
 		workspace:        ws,
 		engine:           permissions.NewEngine(permissions.ModePlan, nil),
-		ConfirmDangerous: func(context.Context, string, string, string) ConfirmResult { return ConfirmResult{} },
+		ConfirmDangerous: func(context.Context, string, string, string) approval.Answer { return approval.Answer{} },
 	}
 	raw, _ := json.Marshal(bashArgs{Command: "cd bare && git status"})
 	_, err := tool.Execute(t.Context(), raw)

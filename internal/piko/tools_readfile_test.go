@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/permissions"
 )
@@ -226,12 +227,12 @@ func TestReadFileOutsideWorkspace(t *testing.T) {
 		prompts := 0
 		tool := &ReadFileTool{
 			workspace: ws,
-			access: testAccess(permissions.NewEngine(permissions.ModeAcceptEdits, nil), func(_ context.Context, _, command, reason string) ConfirmResult {
+			access: testAccess(permissions.NewEngine(permissions.ModeAcceptEdits, nil), func(_ context.Context, _, command, reason string) approval.Answer {
 				prompts++
 				if !strings.Contains(command, target) && !strings.Contains(command, sibling) {
 					t.Errorf("unexpected prompt: command=%q reason=%q", command, reason)
 				}
-				return ConfirmResult{Allowed: true}
+				return approval.Answer{Allowed: true}
 			}),
 		}
 		res, err := tool.ExecuteResult(t.Context(), rawArgs(target))
@@ -257,9 +258,9 @@ func TestReadFileOutsideWorkspace(t *testing.T) {
 		prompts := 0
 		tool := &ReadFileTool{
 			workspace: ws,
-			access: testAccess(permissions.NewEngine(permissions.ModeAcceptEdits, nil), func(_ context.Context, _, command, reason string) ConfirmResult {
+			access: testAccess(permissions.NewEngine(permissions.ModeAcceptEdits, nil), func(_ context.Context, _, command, reason string) approval.Answer {
 				prompts++
-				return ConfirmResult{Allowed: true}
+				return approval.Answer{Allowed: true}
 			}),
 		}
 		tool.access.read.add(outside, true)

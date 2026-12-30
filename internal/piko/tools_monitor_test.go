@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/testwait"
@@ -326,7 +327,7 @@ func TestMonitorRefusalReachesPermissionDeniedHooks(t *testing.T) {
 			tool.bash.hooks = engine
 
 			args, _ := json.Marshal(monitorArgs{Command: "rm -rf build", Description: "clean"})
-			result, err := tool.Execute(withToolCall(t.Context(), "toolu_monitor"), args)
+			result, err := tool.Execute(approval.WithToolCall(t.Context(), "toolu_monitor"), args)
 			if err != nil || !strings.HasPrefix(result, "Error: ") {
 				t.Fatalf("result = %q, err = %v, want a refusal", result, err)
 			}
@@ -352,7 +353,7 @@ func TestMonitorRefusalReachesPermissionDeniedHooks(t *testing.T) {
 
 func TestAReviewOfAMonitorRecordsItsCommand(t *testing.T) {
 	args, _ := json.Marshal(monitorArgs{Command: "tail -f deploy.log", Description: "deploy errors"})
-	if got := reviewAction("Monitor", args); got != "tail -f deploy.log" {
+	if got := approval.ReviewAction("Monitor", args); got != "tail -f deploy.log" {
 		t.Errorf("action = %q, want the command the reviewer judged", got)
 	}
 }
@@ -390,9 +391,9 @@ func TestABashDenyRuleRefusesAMonitorAheadOfAHooksAsk(t *testing.T) {
 	t.Cleanup(func() { agent.shellTasks.KillAllAndWait(t.Context()) })
 	engine := hooks.NewEngine(t.Context(), cfg, hooks.Deps{Workspace: agent.workspace})
 	agent.AttachHooks(engine)
-	agent.SetInteractiveCallbacks(func(context.Context, string, string, string) ConfirmResult {
+	agent.SetInteractiveCallbacks(func(context.Context, string, string, string) approval.Answer {
 		t.Error("the hook's ask prompted for a command a deny rule refuses")
-		return ConfirmResult{Allowed: true}
+		return approval.Answer{Allowed: true}
 	}, nil, nil)
 
 	args, _ := json.Marshal(monitorArgs{Command: "curl https://example.com", Description: "fetch"})
