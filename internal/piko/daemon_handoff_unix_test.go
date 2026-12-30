@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1533,6 +1534,93 @@ func TestRemoteShellOffHoldsWhatAnOlderBuildsDaemonRuns(t *testing.T) {
 	if status, body := postShell(t, srv.URL, id, "touch remote", true); status != http.StatusOK || ran.Load() != 2 {
 		t.Fatalf("remote shell with the setting on wasn't forwarded: %d %s", status, body)
 	}
+}
+
+// A daemon answers some requests without reading the body. The daemon that
+// forwarded one passes that answer on, even when it is still writing the body
+// as the answer arrives.
+func TestForwardedRequestKeepsAnAnswerThatLeavesTheBodyUnread(t *testing.T) {
+	for _, tt := range []struct {
+		name, route, user string
+		status            int
+		body              string
+	}{
+		{"remote control is off", "/messages", "someone", http.StatusForbidden, `"code":"` + string(problems.RemoteControlOff.Code) + `"`},
+		{"an older build lacks the route", "/newer-route", "", http.StatusNotFound, "404 page not found"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			setTestHome(t)
+			setShortStateDir(t)
+			id := NewSessionId()
+			seedSession(t, id, "hello")
+			holdLease(t, id, os.Getppid())
+			socket, err := peerSocketPath(os.Getppid())
+			if err != nil {
+				t.Skipf("socket path unusable in this environment: %v", err)
+			}
+			running := newAppServer(t.Context(), parallelworks.NewClient("http://localhost:0"), "test").handler()
+			var reached atomic.Int32
+			serveUnix(t, socket, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				reached.Add(1)
+				running.ServeHTTP(w, r)
+			}))
+
+			// The answer is taken in only after the body is written, and not at all once that failed.
+			wrote, answered := make(chan error, 1), make(chan struct{})
+			limit, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			ctx := httptrace.WithClientTrace(limit, &httptrace.ClientTrace{
+				WroteRequest: func(info httptrace.WroteRequestInfo) { wrote <- info.Err },
+				GotFirstResponseByte: func() {
+					if <-wrote != nil {
+						<-answered
+					}
+				},
+			})
+			// More than a Unix socket holds, so the write ends only when the other daemon reads it or closes the
+			// connection, and less than the 256 KiB net/http reads for a handler that left it.
+			body := strings.NewReader(strings.Repeat("a", 255<<10))
+			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/sessions/"+id+tt.route, body)
+			if tt.user != "" {
+				req.Header.Set(serverapi.UserHeader, tt.user)
+			}
+			resp := httptest.NewRecorder()
+			newAppServer(t.Context(), parallelworks.NewClient("http://localhost:0"), "test").handler().ServeHTTP(resp, req)
+			close(answered)
+			require.Equal(t, tt.status, resp.Code, resp.Body)
+			require.Contains(t, resp.Body.String(), tt.body)
+			require.EqualValues(t, 1, reached.Load())
+		})
+	}
+}
+
+// A forwarded request leaves no connection open between the two daemons.
+func TestForwardedRequestClosesItsConnection(t *testing.T) {
+	setTestHome(t)
+	setShortStateDir(t)
+	socket, err := peerSocketPath(os.Getppid())
+	if err != nil {
+		t.Skipf("socket path unusable in this environment: %v", err)
+	}
+	require.NoError(t, os.MkdirAll(filepath.Dir(socket), 0o700))
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", socket)
+	require.NoError(t, err)
+	var closed atomic.Bool
+	server := unixServer{&http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "answered") }),
+		ConnState: func(_ net.Conn, state http.ConnState) {
+			if state == http.StateClosed {
+				closed.Store(true)
+			}
+		},
+	}, ln}
+	go func() { _ = server.Serve(ln) }()
+	t.Cleanup(func() { _ = server.Close() })
+
+	resp := httptest.NewRecorder()
+	forwardToDaemon(socket, resp, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/status", nil))
+	require.Equal(t, "answered", resp.Body.String())
+	testwait.Within(t, 5*time.Second, "the forwarded request's connection to close", closed.Load)
 }
 
 // The daemon handing over serves only its own sessions and the requests its

@@ -150,7 +150,9 @@ func forwardToDaemon(socket string, w http.ResponseWriter, r *http.Request) {
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 				return (&net.Dialer{}).DialContext(ctx, "unix", socket)
 			},
-			DisableKeepAlives: true,
+			// Closes the connection after the answer. DisableKeepAlives would ask the other daemon to close it, which
+			// it then does without reading the rest of the body, and the failed write can win over its answer.
+			MaxIdleConnsPerHost: -1,
 		},
 		FlushInterval: -1,
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
