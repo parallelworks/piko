@@ -135,8 +135,8 @@ type Agent struct {
 	// another program holds.
 	ruleEditMu sync.Mutex
 	// rulesMu serializes changes to the session's rules, each of which reads
-	// them and swaps in a new set, so two at once would drop one. No one waits
-	// for a file with it. It is taken after ruleEditMu.
+	// them and swaps in a new set, so two at once would drop one. It is never
+	// held while waiting for a file. An edit takes it after ruleEditMu.
 	rulesMu sync.Mutex
 
 	// onTurnPanic, when set, contains a panic in the turn goroutine to this
