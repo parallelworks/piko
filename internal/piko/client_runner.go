@@ -1179,7 +1179,8 @@ func sessionInfoFromWire(s serverapi.Session, current string) tui.SessionInfo {
 	}
 }
 
-// StopSession ignores a session that is not loaded: there is nothing to stop.
+// StopSession ignores a session that is not loaded: it has no turn to stop, and stopping a loaded one leaves its
+// background commands running too.
 func (r *ClientRunner) StopSession(id string) error {
 	if err := r.conn.stop(r.ctx, id); err != nil && !daemonErrStatus(err, http.StatusNotFound) {
 		return err

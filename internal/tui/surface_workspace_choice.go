@@ -37,9 +37,11 @@ var workspaceChoiceKeys = struct {
 }
 
 // newWorkspaceChoice is nil when sel resumes where this window is, or cannot move:
-// a live session keeps its directory, and a remote daemon's paths are not this machine's.
+// a live session keeps its directory, and a remote daemon's paths are not this machine's. One that reads running with
+// no host is not live: only a command it left behind runs.
 func newWorkspaceChoice(sel SessionInfo, current string, remote bool) *workspaceChoice {
-	if remote || sel.Hosted || sel.Status != "" || sel.Workspace == "" || current == "" || sameDir(sel.Workspace, current) {
+	live := sel.Hosted || sel.LiveHost != "" || sel.Status != "" && sel.Status != "running"
+	if remote || live || sel.Workspace == "" || current == "" || sameDir(sel.Workspace, current) {
 		return nil
 	}
 	_, err := os.Stat(sel.Workspace)

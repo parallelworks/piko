@@ -1,9 +1,11 @@
 package piko
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,6 +17,7 @@ import (
 	"github.com/parallelworks/piko/internal/hostkey"
 	"github.com/parallelworks/piko/internal/statedirs"
 	"github.com/parallelworks/piko/internal/textutil"
+	"github.com/parallelworks/piko/serverapi"
 	"github.com/rs/zerolog"
 )
 
@@ -302,41 +305,87 @@ func stopEverySavedCommand() {
 	}
 }
 
+// awaitedLoad is how the idle sweep loads an unloaded session: once a command it left running ends or, with retry set as
+// loading it failed, at the next sweep.
+type awaitedLoad struct {
+	retry    bool
+	failures int
+	// running is how many of its commands still ran when loading it was given up on, so only the end of one of those has
+	// it tried again; zero while it has not been given up on.
+	running int
+}
+
 // awaitCommands has the idle sweep load session id again once a command it left running ends, to report the result.
 func (s *appServer) awaitCommands(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.awaitingCommands == nil {
-		s.awaitingCommands = map[string]int{}
-	}
-	s.awaitingCommands[id] = 0
+	s.awaitLoadLocked(id, awaitedLoad{})
 }
 
-// loadForEndedCommands loads each unloaded session one of whose commands ended, which reports it and wakes the model.
+func (s *appServer) awaitLoadLocked(id string, load awaitedLoad) {
+	if s.awaitingCommands == nil {
+		s.awaitingCommands = map[string]awaitedLoad{}
+	}
+	s.awaitingCommands[id] = load
+	s.lists.notify(id) // The session's row can read running from now on, through fillLeftRunning.
+}
+
+// fillLeftRunning has the row of each session unloaded here read running while a command it left still runs.
+func (s *appServer) fillLeftRunning(rows []serverapi.Session) {
+	s.mu.Lock()
+	awaited := maps.Clone(s.awaitingCommands)
+	s.mu.Unlock()
+	for i := range rows {
+		row := &rows[i]
+		// Looking for the command files of every session in the store would slow each listing.
+		if _, ok := awaited[row.Id]; !ok || row.LiveHost != "" || row.Status != serverapi.SessionStatusIdle {
+			continue
+		}
+		if slices.ContainsFunc(commandsToLoadFor(row.Id), foundCommand.running) {
+			row.Status = serverapi.SessionStatusRunning
+		}
+	}
+}
+
+func countRunning(commands []foundCommand) (running int) {
+	for _, c := range commands {
+		if c.running() {
+			running++
+		}
+	}
+	return running
+}
+
+// loadForEndedCommands loads each unloaded session one of whose commands ended, which reports it and wakes the model,
+// and tries again to load each that failed to load.
 func (s *appServer) loadForEndedCommands(ctx context.Context) {
 	if s.handoff.Load() != nil {
 		return // The successor hosts what is unloaded here.
 	}
 	s.mu.Lock()
-	var waiting []string
-	for id := range s.awaitingCommands {
+	waiting := map[string]awaitedLoad{}
+	for id, load := range s.awaitingCommands {
 		if s.sessions[id] != nil {
 			delete(s.awaitingCommands, id)
 			continue
 		}
-		waiting = append(waiting, id)
+		waiting[id] = load
 	}
 	s.mu.Unlock()
-	for _, id := range waiting {
+	for id, load := range waiting {
 		if ctx.Err() != nil {
 			return
 		}
-		commands := commandsToLoadFor(id)
-		if len(commands) == 0 {
-			s.stopAwaitingCommands(id)
+		if load.retry && readSessionView(id).ArchivedAt == nil {
+			s.loadForCommands(id)
 			continue
 		}
-		if slices.ContainsFunc(commands, func(c foundCommand) bool { return !c.running() }) {
+		commands := commandsToLoadFor(id)
+		if len(commands) == 0 {
+			s.stopAwaiting(id, load)
+			continue
+		}
+		if countRunning(commands) < cmp.Or(load.running, len(commands)) {
 			s.loadForCommands(id)
 		}
 	}
@@ -365,13 +414,18 @@ func commandsToLoadFor(id string) []foundCommand {
 	return slices.DeleteFunc(unreportedCommands(root), func(c foundCommand) bool { return !c.here() })
 }
 
-func (s *appServer) stopAwaitingCommands(id string) {
+// stopAwaiting forgets the load seen for session id, unless another took its place since, as a failed one does.
+func (s *appServer) stopAwaiting(id string, seen awaitedLoad) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.awaitingCommands, id)
+	if s.awaitingCommands[id] == seen {
+		delete(s.awaitingCommands, id)
+		s.lists.notify(id)
+	}
 }
 
-// maxCommandLoads is how often loading a session may fail before its results are left for whoever opens it next.
+// maxCommandLoads is how often in a row loading a session may fail. After that its results are left for whoever opens
+// it next, but a command still running has it tried again once it ends.
 const maxCommandLoads = 5
 
 // loadForCommands loads an awaited session, which reports its commands. One it can't load yet stays awaited.
@@ -384,16 +438,29 @@ func (s *appServer) loadForCommands(id string) {
 			return // Its turns would spend on another account's sign-in.
 		}
 	}
-	_, err := s.ensureLive(id, "", false)
-	if err == nil {
-		s.stopAwaitingCommands(id)
+	if _, err := s.ensureLive(id, "", false); err != nil {
+		s.loadFailed(id, err)
 		return
 	}
 	s.mu.Lock()
-	s.awaitingCommands[id]++
-	if s.awaitingCommands[id] >= maxCommandLoads {
+	defer s.mu.Unlock()
+	delete(s.awaitingCommands, id)
+}
+
+// loadFailed has the idle sweep try again to load session id, whose background work nothing goes on with until then.
+func (s *appServer) loadFailed(id string, err error) {
+	zerolog.Ctx(s.ctx).Warn().Err(err).Str("session", id).Msg("Could not load a session to go on with its background work")
+	running := countRunning(commandsToLoadFor(id))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	failures := s.awaitingCommands[id].failures + 1
+	switch {
+	case failures < maxCommandLoads:
+		s.awaitLoadLocked(id, awaitedLoad{retry: true, failures: failures})
+	case running > 0:
+		s.awaitLoadLocked(id, awaitedLoad{running: running})
+	default:
 		delete(s.awaitingCommands, id)
+		s.lists.notify(id)
 	}
-	s.mu.Unlock()
-	zerolog.Ctx(s.ctx).Warn().Err(err).Str("session", id).Msg("Could not load a session to report its background commands")
 }

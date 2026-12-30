@@ -730,6 +730,7 @@ func (s *appServer) handleHandoffRecord(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	s.sends.takeOver(id, in.Sends)
+	s.awaitCommands(id) // The daemon handing over may be gone before it asks for a session that left a command to be loaded.
 	if record.hasTaskHandoff() {
 		w.Header().Set(taskHandoffAck, in.TaskHandoff)
 	}
@@ -737,14 +738,15 @@ func (s *appServer) handleHandoffRecord(w http.ResponseWriter, r *http.Request) 
 }
 
 // handleHandoffAdopt hosts a released session the daemon handing over had
-// schedules running in or a window open on, which nothing else would adopt
-// until it is opened.
+// work left in or a window open on, which might otherwise not be adopted until
+// it is opened. The idle sweep tries again to load one that fails to load.
 func (s *appServer) handleHandoffAdopt(w http.ResponseWriter, r *http.Request) {
 	id, ok := handoffRequest(w, r)
 	if !ok {
 		return
 	}
 	if _, err := s.ensureLive(id, "", false); err != nil {
+		s.loadFailed(id, err)
 		writeStatusError(w, err)
 		return
 	}
