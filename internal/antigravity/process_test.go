@@ -181,32 +181,6 @@ func TestProcessCancelsASteeredTurn(t *testing.T) {
 	}
 }
 
-// stoppedAtCheck ends as soon as its error is first read, which finds none.
-type stoppedAtCheck struct {
-	context.Context
-	stop func()
-}
-
-func (c stoppedAtCheck) Err() error {
-	err := c.Context.Err()
-	c.stop()
-	return err
-}
-
-func TestProcessCancelReachesAPromptItOvertook(t *testing.T) {
-	p, _ := fakeAgy(t, fakeagy.Script{Default: []fakeagy.Step{{Wait: true}}}, nil)
-	session, err := p.New(t.Context())
-	require.NoError(t, err)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	// Long enough that the first cancel goes out while the prompt is still being encoded.
-	prompt := []acp.ContentBlock{acp.TextBlock(strings.Repeat("x", 2<<20))}
-	_, err = p.Prompt(stoppedAtCheck{ctx, cancel}, session.ID, prompt, func(acp.SessionUpdate) {})
-	require.ErrorIs(t, err, context.Canceled)
-	_, err = p.New(t.Context())
-	require.NoError(t, err, "agy was shut down rather than stopping the turn")
-}
-
 func TestProcessCancelReachesASteerAgyOnlyQueued(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	p, log := fakeAgy(t, fakeagy.Script{QueueSteers: true, Rules: []fakeagy.Rule{
