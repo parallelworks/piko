@@ -304,6 +304,9 @@ type Agent struct {
 	// ConversationHistory while a subagent's turn goroutine appends to it.
 	messagesMu     sync.Mutex
 	displayHistory []displayHistoryMessage
+	// promptBuilds counts the system prompts begun; promptBuild, guarded by messagesMu, is the one the messages hold.
+	promptBuilds atomic.Int64
+	promptBuild  int64
 	// nextReply is the reply begun by a frame sent after a command, before anything recorded names it.
 	nextReply string
 	// compactedReply is the reply the last automatic compaction cut, which its record is read in.
@@ -1159,8 +1162,7 @@ func (a *Agent) replaceMessages(messages []parallelworks.ChatMessage, activation
 	skills := a.skillsSnapshot()
 	messages = sanitizeInactiveSkillMessages(messages, activations, skills)
 	a.messagesMu.Lock()
-	a.messages = messages
-	a.displayHistory = nil
+	a.replaceMessagesLocked(messages)
 	a.messagesMu.Unlock()
 	a.historyReplaced()
 	a.unsentShellRecord.Store(false)
@@ -1169,6 +1171,16 @@ func (a *Agent) replaceMessages(messages []parallelworks.ChatMessage, activation
 	// over into a restored history.
 	a.engine.ResetSkillAllowedTools()
 	a.skillRuntime.RestoreActive(activations, skills, messages)
+}
+
+// replaceMessagesLocked puts a copy of messages in place of the conversation. The system prompt stays the
+// conversation's own, which can have changed since the caller took messages.
+func (a *Agent) replaceMessagesLocked(messages []parallelworks.ChatMessage) {
+	messages = slices.Clone(messages)
+	if len(messages) > 0 && messages[0].Role == "system" && len(a.messages) > 0 && a.messages[0].Role == "system" {
+		messages[0] = a.messages[0]
+	}
+	a.messages, a.displayHistory = messages, nil
 }
 
 func (a *Agent) refreshLiveContextEstimate() {
@@ -3689,14 +3701,13 @@ func (a *Agent) compactConversation(ctx context.Context, trigger, focus string) 
 	cut := a.endReply()
 	keepReply(compacted, cut, command != "")
 	a.messagesMu.Lock()
-	a.messages = compacted
-	a.displayHistory = nil
+	a.replaceMessagesLocked(compacted)
 	if command == "" {
 		a.compactedReply = cut
 	}
 	a.messagesMu.Unlock()
 	a.historyReplaced()
-	a.usage.SetLiveContextEstimate(estimateMessagesTokens(compacted))
+	a.refreshLiveContextEstimate()
 	a.skillRuntime.Deactivate(omittedSkills...)
 	PersistCompaction(a.sessionId, compacted, SessionCompaction{Summary: summary, OriginalCount: originalCount, Command: command}, a.skillRuntime.ActiveRecords())
 	if a.hooks.HasHooks(hooks.PostCompact) {
@@ -4886,9 +4897,16 @@ func (a *Agent) SetReduceMotion(enabled bool) {
 
 // rebuildSystemPrompt regenerates the system prompt from current settings,
 // replacing the existing system message in place (or prepending one if absent).
+// It runs git, so one begun earlier can be done later, and then changes nothing.
 func (a *Agent) rebuildSystemPrompt(ctx context.Context) {
+	build := a.promptBuilds.Add(1)
 	prompt := a.systemPrompt(ctx)
 	a.messagesMu.Lock()
+	if build < a.promptBuild {
+		a.messagesMu.Unlock()
+		return
+	}
+	a.promptBuild = build
 	if len(a.messages) > 0 && a.messages[0].Role == "system" {
 		a.messages[0].Content = prompt
 		a.messagesMu.Unlock()
@@ -6644,7 +6662,12 @@ func (a *Agent) rewindForOrigin(ctx context.Context, request serverapi.RewindReq
 			switch {
 			case untyped && opensCommand(cmp.Or(result.Typed, result.Prompt)):
 				if references {
-					result.Typed, result.Pastes = a.pastedPrompt(result.Prompt, cp.TypedRefs)
+					refs := cp.TypedRefs
+					if result.Prompt != cp.Expanded {
+						// What a schedule wrote, without the text of the skill it names, which can name files of its own.
+						refs = fileRefsIn(refs, result.Prompt)
+					}
+					result.Typed, result.Pastes = a.pastedPrompt(result.Prompt, refs)
 				}
 				result.Prompt = asMessage + result.Prompt
 			case untyped && references && cp.TypedRefs != nil && a.attachesMore(result.Prompt, cp.TypedRefs):
@@ -6854,7 +6877,7 @@ func untypedPrompt(msg parallelworks.ChatMessage, text string) bool {
 	return messageDisplayKind(msg) == "" && skillInvocationMessageText(msg) == "" && opensCommand(text) && !strings.HasPrefix(strings.TrimSpace(text), "/*")
 }
 
-// stripFileRefContents collapses the @file bodies that resolveFileRefs inlines
+// stripFileRefContents collapses the @file bodies that attachFileRefs inlines
 // into a prompt back to the bare @ref the user typed, for transcript display.
 // The model still receives the full contents; a.messages is unchanged.
 func stripFileRefContents(text string) string {
@@ -7335,22 +7358,10 @@ func setMessageProperty(m *parallelworks.ChatMessage, key string, value any) {
 
 var quotedPathRe = regexp.MustCompile(`'[^']+'|"[^"]+"`)
 
-// fileRefContentsMarker prefixes each @file body that resolveFileRefs inlines
+// fileRefContentsMarker prefixes each @file body that attachFileRefs inlines
 // into a prompt. The transcript strips from this marker on so a resumed session
 // shows the @ref the user typed, not the whole file (stripFileRefContents).
 const fileRefContentsMarker = "\n\n--- Contents of @"
-
-// resolveFileRefs handles @path references in the prompt. Image files are read,
-// size-fitted, and returned as attachments so the model receives them as images;
-// other readable workspace files have their contents inlined as text. Image refs
-// may point outside the workspace (e.g. @../shot.png or @~/Downloads/shot.png)
-// because the user is explicitly attaching a file, whereas text refs stay
-// workspace-bounded, wherever a symbolic link leads, but for a folder open to the
-// file tools. Neither attaches a file a deny rule covers. It doesn't wait for a
-// file another program holds a lease on.
-func (a *Agent) resolveFileRefs(prompt string) (string, []modelimage.Attachment) {
-	return a.attachFileRefs(regularfile.NoWait, prompt, fileRefs(prompt), func(string) {})
-}
 
 // fileRefs are the files text names, as @paths or as image paths dropped into it.
 func fileRefs(text string) []string {
@@ -7371,8 +7382,21 @@ func keptFileRefs(typed, text string) []string {
 	return slices.DeleteFunc(fileRefs(typed), func(ref string) bool { return !slices.Contains(named, ref) })
 }
 
-// attachFileRefs adds the files refs name to prompt; notice tells the person which it leaves out.
+// attachFileRefs adds the files refs name to prompt; notice tells the person
+// which it leaves out. Image files are read, size-fitted, and returned as
+// attachments so the model receives them as images; other readable workspace
+// files have their contents inlined as text. Image refs may point outside the
+// workspace (e.g. @../shot.png or @~/Downloads/shot.png) because the user is
+// explicitly attaching a file, whereas text refs stay workspace-bounded, wherever
+// a symbolic link leads, but for a folder open to the file tools. Neither attaches
+// a file a deny rule covers.
 func (a *Agent) attachFileRefs(ctx context.Context, prompt string, refs []string, notice func(string)) (string, []modelimage.Attachment) {
+	cwd := a.cwd()
+	return a.attachFileRefsUnder(ctx, cwd, pathguard.Denials(a.engine, cwd), prompt, refs, notice)
+}
+
+// attachFileRefsUnder is attachFileRefs in cwd, whose deny rules the caller prepared.
+func (a *Agent) attachFileRefsUnder(ctx context.Context, cwd string, denials pathguard.Rules, prompt string, refs []string, notice func(string)) (string, []modelimage.Attachment) {
 	// The files share one wait for programs that hold a lease on them, as each could take as long.
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
@@ -7380,8 +7404,6 @@ func (a *Agent) attachFileRefs(ctx context.Context, prompt string, refs []string
 	b.WriteString(prompt)
 	var images []modelimage.Attachment
 	seen := map[string]bool{}
-	cwd := a.cwd()
-	denials := pathguard.Denials(a.engine, cwd)
 	told := map[string]bool{}
 	leaveOut := func(ref, full, reason string) {
 		if file := filepath.Clean(full); !told[file] {

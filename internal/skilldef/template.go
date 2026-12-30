@@ -83,7 +83,7 @@ func validateShellArgs(body, args string, argNames []string) error {
 	var err error
 	MapShell(body, func(command string) string {
 		if _, full, _ := resolveTemplate(command, args, argNames); full && err == nil {
-			_, err = parseArgs(args)
+			_, err = ParseArgs(args)
 		}
 		return ""
 	})
@@ -100,7 +100,7 @@ func resolveTemplate(body, args string, argNames []string) (out string, fullArgs
 	match := func(rest string, escaped bool) (string, int, bool, bool) {
 		repl, n, full, ok := matchPlaceholder(rest, args, fields, nameIndex)
 		if ok && !full && !escaped && !parsed {
-			fields, err = parseArgs(args)
+			fields, err = ParseArgs(args)
 			parsed = true
 			return matchPlaceholder(rest, args, fields, nameIndex)
 		}
@@ -216,10 +216,10 @@ func isIdentChar(c byte) bool {
 	return isIdentStart(c) || (c >= '0' && c <= '9')
 }
 
-// parseArgs applies shell word grouping without performing expansion:
+// ParseArgs applies shell word grouping without performing expansion:
 // whitespace separates words, quotes group them, and backslash escapes the
 // next character outside single quotes.
-func parseArgs(s string) ([]string, error) {
+func ParseArgs(s string) ([]string, error) {
 	var fields []string
 	var cur strings.Builder
 	inSingle, inDouble, escaped, has := false, false, false, false

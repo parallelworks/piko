@@ -25,6 +25,8 @@ import (
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/modelimage"
+	"github.com/parallelworks/piko/internal/pathguard"
+	"github.com/parallelworks/piko/internal/regularfile"
 	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/tui"
 	"github.com/parallelworks/piko/serverapi"
@@ -868,15 +870,35 @@ func (a *Agent) attachesMore(text string, typed []string) bool {
 	for _, ref := range typed {
 		seen[ref] = true
 	}
+	// Prepared once, as that is slow and a paste can hold thousands of names. Each name is checked, file or not, or the time taken would tell which denied files exist.
+	cwd := a.cwd()
+	denials := pathguard.Denials(a.engine, cwd)
 	return slices.ContainsFunc(refs, func(ref string) bool {
 		if seen[ref] {
 			return false
 		}
 		seen[ref] = true
 		named := refText([]string{ref})
-		expanded, images := a.resolveFileRefs(named)
+		expanded, images := a.attachFileRefsUnder(regularfile.NoWait, cwd, denials, named, fileRefs(named), func(string) {})
 		return expanded != named || len(images) > 0
 	})
+}
+
+// fileRefsIn are those of refs, the files a skill's text names, that the arguments in line name. The text can hold them as written, or a single one without its quotes and backslashes.
+func fileRefsIn(refs []string, line string) []string {
+	_, args, _ := serverapi.SplitSlashInvocation(line)
+	// A stray quote leaves no single ones.
+	values, _ := skilldef.ParseArgs(args)
+	held := map[string]bool{}
+	for _, value := range append(values, args) {
+		// The skill can have put the @ before it or quotes around it, and a stray quote in the skill's text pairs with the first one here.
+		for _, text := range []string{value, "@" + value, `"` + value + `"`, "'" + value + "'", `"` + value, "'" + value} {
+			for _, ref := range fileRefs(text) {
+				held[ref] = true
+			}
+		}
+	}
+	return slices.DeleteFunc(slices.Clone(refs), func(ref string) bool { return !held[ref] })
 }
 
 // refText is refs as text that fileRefs reads them back from. Only an image's path holds a space; it goes in quotes, first, or a quote in another name could pair with them.

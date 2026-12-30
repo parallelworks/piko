@@ -3,6 +3,7 @@ package fspath
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 )
 
 // ResolveSandboxed is requestedPath, read from workspace, resolved as CanonicalizeAncestor resolves it; outside the workspace it returns the resolved path along with the error.
@@ -189,6 +191,21 @@ func Abs(dir, p string) string {
 		p = filepath.Join(dir, p)
 	}
 	return filepath.Clean(p)
+}
+
+// InEach is name in each folder in dir, but where it is missing, as filepath.Glob finds dir/*/name. It takes dir as it is, where Glob reads a [ or \ in it as part of the pattern and finds nothing. Unlike Glob, it keeps a path it can't check, as in a folder this user can't enter.
+func InEach(dir, name string) []string {
+	// ReadDir returns what it read before an error.
+	entries, _ := os.ReadDir(dir)
+	var paths []string
+	for _, entry := range entries {
+		path := filepath.Join(dir, entry.Name(), name)
+		if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			continue
+		}
+		paths = append(paths, path)
+	}
+	return paths
 }
 
 // UnderAnyRoot reports whether path is under one of roots, as UnderRoot reads it.

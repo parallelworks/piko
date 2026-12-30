@@ -1685,7 +1685,7 @@ func clearConversation(ctx context.Context, agent *Agent, newId string, beforeSw
 	}
 
 	// Preserve only the system message.
-	msgs := agent.Messages()
+	msgs := agent.snapshotMessages()
 	var fresh []parallelworks.ChatMessage
 	if len(msgs) > 0 && msgs[0].Role == "system" {
 		fresh = append(fresh, msgs[0])

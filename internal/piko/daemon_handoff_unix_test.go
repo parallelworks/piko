@@ -279,6 +279,56 @@ func TestHandoffMovesASessionWhileItsCommandRuns(t *testing.T) {
 	}
 }
 
+func TestASessionItsSuccessorFailsToLoadIsTriedAgain(t *testing.T) {
+	for name, leaveWork := range map[string]func(t *testing.T, ls *liveSession){
+		"a running command": func(t *testing.T, ls *liveSession) {
+			t.Cleanup(startBackgroundShell(t, ls, "sleep 300").saved.stop)
+		},
+		"a schedule": func(t *testing.T, ls *liveSession) {
+			_, err := ls.schedules.wakeup("check the build", 10*time.Minute, false)
+			require.NoError(t, err)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setTestHome(t)
+			setShortStateDir(t)
+			main, err := DaemonSocketPath()
+			if err != nil {
+				t.Skipf("socket path unusable in this environment: %v", err)
+			}
+			successor := newAppServer(t.Context(), parallelworks.NewClient("http://localhost:0"), "test")
+			t.Cleanup(func() { successor.shutdownAll(reasonOther) })
+			serveUnix(t, main, successor.handler())
+			s := newAppServer(t.Context(), parallelworks.NewClient("http://localhost:0"), "test")
+			t.Cleanup(func() { s.shutdownAll(reasonOther) })
+			ls := hostedSession(t, s)
+			require.NoError(t, AppendMessageAs(ls.id, parallelworks.ChatMessage{Role: "user", Content: "watch the build"}, ""))
+			leaveWork(t, ls)
+
+			putBack := moveWorkspaceAway(t, ls.agent.workspace)
+			h := &daemonHandoff{mainSocket: main}
+			s.handoff.Store(h)
+			require.False(t, s.releaseSettled(t.Context(), h))
+			require.Nil(t, successor.get(ls.id))
+			putBack()
+			successor.loadForEndedCommands(t.Context())
+			loaded := successor.get(ls.id)
+			require.NotNil(t, loaded, "one failed load left the session's work with nothing to go on with it")
+			require.True(t, loaded.schedules.active() || loaded.agent.shellTasks.Running() == 1, "the session came back without its work")
+		})
+	}
+}
+
+// The daemon handing over can die between telling its successor of a session and asking it to load that session.
+func TestASessionHandedOverWithNoLoadAskedForStillReportsItsCommand(t *testing.T) {
+	_, id := unloadWithEndedCommand(t)
+	successor := newAppServer(t.Context(), parallelworks.NewClient("http://localhost:0"), "test")
+	srv := startTestServer(t, successor)
+	require.Equal(t, http.StatusNoContent, postHandoff(t, srv.URL+"/v1/sessions/"+id+"/handoff", handedOverSession{Mode: "auto"}, http.Header{daemonForwardedHeader: {"1"}}))
+	successor.loadForEndedCommands(t.Context())
+	require.NotNil(t, successor.get(id), "the successor never learned that the session left a command")
+}
+
 // A turn that is only waiting at a usage limit doesn't keep its session on the
 // daemon handing over: the wait ends, and the session moves with when it
 // resumes in its record, for the successor to adopt at once and wait on. A

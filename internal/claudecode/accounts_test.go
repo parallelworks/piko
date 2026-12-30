@@ -136,6 +136,45 @@ func TestExplicitTranscriptResumeKeepsItsSourceAcrossProfiles(t *testing.T) {
 	}
 }
 
+func TestTranscriptIsFoundWhateverItsAccountsPath(t *testing.T) {
+	names := []string{"plain", "a[1]"}
+	if runtime.GOOS != "windows" {
+		names = append(names, `a\b`)
+	}
+	for _, name := range names {
+		dir := filepath.Join(t.TempDir(), name)
+		want := filepath.Join(dir, "projects", "workspace", "conversation.jsonl")
+		require.NoError(t, os.MkdirAll(filepath.Dir(want), 0o700))
+		require.NoError(t, os.WriteFile(want, nil, 0o600))
+		found, err := FindTranscript(Config{Env: []string{"CLAUDE_CONFIG_DIR=" + dir}}, "conversation")
+		require.NoError(t, err, name)
+		require.Equal(t, want, found)
+	}
+}
+
+func TestTranscriptIsFoundNextToAFolderThatCantBeEntered(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a folder this user can't enter")
+	}
+	for _, mode := range []fs.FileMode{0, 0o600} {
+		dir := t.TempDir()
+		locked := filepath.Join(dir, "projects", "locked")
+		require.NoError(t, os.MkdirAll(locked, 0o700))
+		require.NoError(t, os.Chmod(locked, mode))
+		t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+		cfg := Config{Env: []string{"CLAUDE_CONFIG_DIR=" + dir}}
+		found, err := FindTranscript(cfg, "conversation")
+		require.ErrorContains(t, err, "cannot locate Claude conversation", "no folder has it, found %q", found)
+
+		want := filepath.Join(dir, "projects", "workspace", "conversation.jsonl")
+		require.NoError(t, os.MkdirAll(filepath.Dir(want), 0o700))
+		require.NoError(t, os.WriteFile(want, nil, 0o600))
+		found, err = FindTranscript(cfg, "conversation")
+		require.NoError(t, err, mode)
+		require.Equal(t, want, found)
+	}
+}
+
 func TestMissingTranscriptNeverStartsANewConversation(t *testing.T) {
 	cfg := Config{Policy: allowClaude, Binary: "must-not-execute", Resume: true, TranscriptPath: filepath.Join(t.TempDir(), "missing.jsonl")}
 	if err := runCLI(t.Context(), cfg, "continue", func(Event) error { return nil }); err == nil || !strings.Contains(err.Error(), "transcript is unavailable") {

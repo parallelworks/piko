@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/shellscan"
 	"mvdan.cc/sh/v3/syntax"
 )
 
@@ -131,15 +132,11 @@ func callCommands(call *syntax.CallExpr) [][]string {
 	if words := commands[0]; len(words) > 1 && words[0] == "command" && (words[1] == "-v" || words[1] == "-V") {
 		return nil
 	}
-	quoted := make([]string, len(commands[0]))
-	for i, word := range commands[0] {
-		q, err := syntax.Quote(word, syntax.LangBash)
-		if err != nil {
-			return commands
-		}
-		quoted[i] = q
+	command, err := shellscan.Join(commands[0])
+	if err != nil {
+		return commands
 	}
-	return permissions.Commands(strings.Join(quoted, " "))
+	return permissions.Commands(command)
 }
 
 func printsText(words []string) bool {

@@ -1091,7 +1091,7 @@ func (c *agentCenterSurface) fork() (surfaceResult, tea.Cmd) {
 			return centerActionDoneMsg{gen: gen, notice: "Fork failed: " + err.Error()}
 		}
 		forked := sel
-		forked.Id, forked.Current, forked.Status, forked.Hosted, forked.Pinned = id, false, "", false, false
+		forked.Id, forked.Current, forked.Status, forked.Hosted, forked.LiveHost, forked.Pinned = id, false, "", false, "", false
 		forked.Name = cmp.Or(sel.Name, sel.AutoName, sel.Preview) + " (fork)"
 		return sessionPickedMsg{sel: forked, ok: true}
 	}

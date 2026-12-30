@@ -179,9 +179,8 @@ type appServer struct {
 	pending map[string]map[chan serverapi.StreamEvent]int64
 	// clearedTo maps each id a /clear moved a live session off to that session, so a feed that dials the old id late still reaches it and its cleared event.
 	clearedTo map[string]*liveSession
-	// awaitingCommands maps the id of each unloaded session to load once a background command it left ends to how many
-	// times loading it failed.
-	awaitingCommands map[string]int
+	// awaitingCommands are the unloaded sessions the idle sweep loads again, by id.
+	awaitingCommands map[string]awaitedLoad
 	// sends answers a message or direction sent again as it was first answered.
 	sends sendReceipts
 	// creating serializes builds per session id; two concurrent adoptions would

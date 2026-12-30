@@ -81,8 +81,8 @@ func TestResolveTemplate(t *testing.T) {
 
 func TestParseArgsRejectsMalformedQuoting(t *testing.T) {
 	for _, args := range []string{`"unterminated`, `'unterminated`, `trailing\`} {
-		if _, err := parseArgs(args); err == nil {
-			t.Errorf("parseArgs(%q) succeeded, want an error", args)
+		if _, err := ParseArgs(args); err == nil {
+			t.Errorf("ParseArgs(%q) succeeded, want an error", args)
 		}
 	}
 }

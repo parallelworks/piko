@@ -5,12 +5,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/parallelworks/piko/internal/testwait"
+	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -290,6 +292,105 @@ func TestASessionHeldElsewhereIsLoadedOnceItIsFree(t *testing.T) {
 	require.NoError(t, os.Remove(path))
 	s.loadForEndedCommands(t.Context())
 	require.NotNil(t, s.get(id), "a session skipped once for its lease was never tried again")
+}
+
+func TestAnUnloadedSessionReadsRunningWhileItsCommandRuns(t *testing.T) {
+	ls, base := newShellsTestSession(t)
+	s, id := ls.server, ls.currentId()
+	url := strings.TrimSuffix(base, "/v1/sessions/"+id)
+	require.NoError(t, AppendMessageAs(id, parallelworks.ChatMessage{Role: "user", Content: "run the tests"}, ""))
+	task := startBackgroundShell(t, ls, "sleep 300")
+	t.Cleanup(task.saved.stop)
+	conn := dialListFeed(t, url, nil)
+	waitForListSubs(t, s, 1)
+	s.sweepIdle(time.Now().Add(commandIdleTimeout + time.Minute))
+	require.Nil(t, s.get(id))
+
+	row, listed := listedSession(t, url, id)
+	require.True(t, listed)
+	require.Equal(t, serverapi.SessionStatusRunning, row.Status, "a session reads as done while its command runs")
+	require.Empty(t, row.LiveHost, "no daemon holds the session")
+	require.Equal(t, serverapi.SessionStatusRunning, getJSON[serverapi.SessionDetail](t, base).Status)
+	testwait.Within(t, 10*time.Second, "the list to hear that the unloaded session still runs", func() bool {
+		return slices.ContainsFunc(nextListEvent(t, conn).Sessions, func(row serverapi.Session) bool {
+			return row.Id == id && row.LiveHost == "" && row.Status == serverapi.SessionStatusRunning
+		})
+	})
+
+	task.saved.stop()
+	testwait.Within(t, 10*time.Second, "the command to stop", func() bool { return !foundCommand{folder: task.saved.folder}.running() })
+	row, _ = listedSession(t, url, id)
+	require.Equal(t, serverapi.SessionStatusIdle, row.Status)
+	s.loadForEndedCommands(t.Context())
+	awaitListedStatus(t, conn, id, serverapi.SessionStatusIdle)
+}
+
+// moveWorkspaceAway has loading a session in ws fail until the returned func puts ws back.
+func moveWorkspaceAway(t *testing.T, ws string) (putBack func()) {
+	t.Helper()
+	require.NoError(t, os.Rename(ws, ws+"-away"))
+	return func() { require.NoError(t, os.Rename(ws+"-away", ws)) }
+}
+
+// restartWithoutWorkspace starts a daemon that fails to load a session, two of whose commands outlived the last one.
+func restartWithoutWorkspace(t *testing.T) (restarted *appServer, id string, tasks [2]*shellTask, putBack func()) {
+	t.Helper()
+	ls, _ := newShellsTestSession(t)
+	id = ls.currentId()
+	require.NoError(t, AppendMessageAs(id, parallelworks.ChatMessage{Role: "user", Content: "run the tests"}, ""))
+	for i := range tasks {
+		// Windows won't rename the directory a command runs in.
+		task, err := ls.agent.shellTasks.Start(t.Context(), t.TempDir(), "sleep 300", "", nil, nil)
+		require.NoError(t, err)
+		t.Cleanup(task.saved.stop)
+		tasks[i] = task
+	}
+	ls.server.shutdownAll(reasonOther)
+	restarted = newAppServer(t.Context(), parallelworks.NewClient("http://localhost:0"), "test")
+	t.Cleanup(func() { restarted.shutdownAll(reasonOther) })
+	putBack = moveWorkspaceAway(t, ls.agent.workspace)
+	restarted.loadSessionsWithCommands(t.Context())
+	require.Nil(t, restarted.get(id))
+	return restarted, id, tasks, putBack
+}
+
+func endSavedCommand(t *testing.T, task *shellTask) {
+	t.Helper()
+	require.NoError(t, killSavedCommand(task.saved.folder))
+	awaitSavedCommand(t, task.saved.folder, savedCommandExited)
+}
+
+func TestADaemonThatFailsToLoadASessionAtItsStartTriesAgain(t *testing.T) {
+	restarted, id, _, putBack := restartWithoutWorkspace(t)
+	putBack()
+	restarted.loadForEndedCommands(t.Context())
+	require.NotNil(t, restarted.get(id), "a session that failed to load once waited for its command to end")
+}
+
+func TestASessionThatKeepsFailingToLoadIsTriedAgainOnceAnotherCommandEnds(t *testing.T) {
+	restarted, id, tasks, putBack := restartWithoutWorkspace(t)
+	endSavedCommand(t, tasks[0])
+	for range maxCommandLoads {
+		restarted.loadForEndedCommands(t.Context())
+	}
+	putBack()
+	restarted.loadForEndedCommands(t.Context())
+	require.Nil(t, restarted.get(id), "a session that can't load is tried at every sweep for as long as one of its commands runs")
+	settleCommand(tasks[0].saved.folder) // As another machine that shares the store does once it reports the command.
+	restarted.loadForEndedCommands(t.Context())
+	require.Nil(t, restarted.get(id), "a report by another machine read as a command's end")
+
+	endSavedCommand(t, tasks[1])
+	restarted.loadForEndedCommands(t.Context())
+	require.NotNil(t, restarted.get(id), "the running command's result was given up on before it ended")
+}
+
+func TestASweepKeepsARetryAskedForSinceItLooked(t *testing.T) {
+	s, id := unloadWithEndedCommand(t)
+	s.loadFailed(id, errSessionClosed)
+	s.stopAwaiting(id, awaitedLoad{})
+	s.loadForEndedCommands(t.Context())
+	require.NotNil(t, s.get(id), "a sweep that saw nothing to load dropped the load that failed meanwhile")
 }
 
 func TestAnArchivedSessionsResultWaitsForItsRestore(t *testing.T) {
