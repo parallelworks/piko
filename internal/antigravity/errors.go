@@ -71,6 +71,9 @@ func classify(err error) error {
 	return &requestError{request: request, detail: detail}
 }
 
+// answerError is an error agy answered a prompt with, unlike one the connection makes up as it closes or fails to write. It holds even when agy stops right after.
+type answerError struct{ error }
+
 // requestError is a request agy failed, in the words it gave.
 type requestError struct {
 	request *acp.RequestError

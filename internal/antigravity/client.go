@@ -59,7 +59,7 @@ func (c *client) answered(params json.RawMessage) error {
 	var resp acp.PromptResponse
 	var failed error
 	if answer.Error != nil {
-		failed = answer.Error
+		failed = answerError{answer.Error}
 	} else if err := json.Unmarshal(answer.Result, &resp); err != nil {
 		// The connection fails the request over it.
 		return err

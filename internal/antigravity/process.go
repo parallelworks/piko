@@ -191,8 +191,11 @@ func (p *Process) Shutdown() {
 	}
 }
 
-// failure explains err, including why agy exited if it did.
+// failure explains err, including why agy exited if it did, unless agy said itself what went wrong.
 func (p *Process) failure(action string, err error) error {
+	if answer, ok := errors.AsType[answerError](err); ok {
+		return classify(answer.error)
+	}
 	select {
 	case <-p.exited:
 	case <-p.conn.Done():
@@ -379,6 +382,7 @@ func (p *Process) Steer(ctx context.Context, id string, prompt []acp.ContentBloc
 		return false, context.Cause(ctx)
 	case <-p.exited:
 		exited = true
+		p.handleRest()
 	}
 	// Whichever the wait ended on, agy can have answered more of the prompts by now.
 	p.mu.Lock()
@@ -491,14 +495,27 @@ func (p *Process) ask(t *turn, sent *sentPrompt, request acp.PromptRequest) (acp
 func (p *Process) outputEnded() bool {
 	select {
 	case <-p.conn.Done():
+		p.handleRest()
+		return true
 	default:
 		return false
 	}
+}
+
+// restWait bounds how long piko goes on handling what agy sent once agy exited. The connection never gets to the end of it when it closes over too many updates at once.
+const restWait = time.Second
+
+// handleRest returns once piko handled everything agy sent, which it can still be at as it sees agy exit.
+func (p *Process) handleRest() {
 	select {
 	case <-p.client.ended:
+		return
 	case <-p.exited:
 	}
-	return true
+	select {
+	case <-p.client.ended:
+	case <-time.After(restWait):
+	}
 }
 
 // answered records agy's answer to a prompt of the turn, or why piko stopped waiting for one, under the lock Steer adds one after it with. It runs again once the prompt's request returns, which changes nothing by then unless the request was given up or agy wrote its ID another way.
@@ -621,6 +638,7 @@ func (p *Process) await(id string, t *turn) (acp.PromptResponse, error) {
 		case <-t.returned:
 		case <-p.exited:
 			exited = true
+			p.handleRest()
 		}
 		p.moveOn(t)
 		if p.returnedAll(id, t, returned) || exited {

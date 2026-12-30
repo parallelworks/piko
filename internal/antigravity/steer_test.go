@@ -66,6 +66,13 @@ func (a *playedAgy) write(lines ...string) {
 	synctest.Wait()
 }
 
+// exitNow ends agy and with it its output, returning once piko has nothing left to do about it.
+func (a *playedAgy) exitNow() {
+	require.NoError(a.t, a.toPiko.Close())
+	a.exit()
+	synctest.Wait()
+}
+
 func agyAnswer(id json.RawMessage, stop acp.StopReason) string {
 	return fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"stopReason":%q}}`, id, stop)
 }
@@ -292,11 +299,13 @@ func (c lateToWait) Done() <-chan struct{} {
 	return c.Context.Done()
 }
 
-// agy can have answered both prompts, and exited, by the time Steer starts to wait, and only the answers' order says whether it took the steer.
+// agy can have answered both prompts, and exited, by the time Steer starts to wait or piko gets to the answers, and only their order says whether it took the steer.
 func TestSteerTellsATakenSteerFromARefusedOne(t *testing.T) {
 	for name, tc := range map[string]struct {
-		writes  func(first, steer json.RawMessage) []string
-		exits   bool
+		writes func(first, steer json.RawMessage) []string
+		exits  bool
+		// behind has piko still handle an update from before the answers as agy exits.
+		behind  bool
 		refused string
 	}{
 		"taken": {writes: func(first, steer json.RawMessage) []string {
@@ -305,7 +314,13 @@ func TestSteerTellsATakenSteerFromARefusedOne(t *testing.T) {
 		"taken by an agy that exits": {exits: true, writes: func(first, steer json.RawMessage) []string {
 			return []string{agyAnswer(first, acp.StopReasonEndTurn), agyAnswer(steer, acp.StopReasonEndTurn)}
 		}},
+		"taken before piko gets to it": {exits: true, behind: true, writes: func(first, steer json.RawMessage) []string {
+			return []string{agyAnswer(first, acp.StopReasonEndTurn), agyAnswer(steer, acp.StopReasonEndTurn)}
+		}},
 		"refused": {refused: "Antigravity: busy", writes: func(first, steer json.RawMessage) []string {
+			return []string{agyFails(steer, "busy"), agyAnswer(first, acp.StopReasonEndTurn)}
+		}},
+		"refused before piko gets to it": {exits: true, behind: true, refused: "Antigravity: busy", writes: func(first, steer json.RawMessage) []string {
 			return []string{agyFails(steer, "busy"), agyAnswer(first, acp.StopReasonEndTurn)}
 		}},
 	} {
@@ -314,9 +329,12 @@ func TestSteerTellsATakenSteerFromARefusedOne(t *testing.T) {
 			for range 30 {
 				synctest.Test(t, func(t *testing.T) {
 					p := playAgy(t)
-					done, steered := make(chan error, 1), make(chan error, 1)
+					handling, done, steered := make(chan struct{}), make(chan error, 1), make(chan error, 1)
+					if !tc.behind {
+						close(handling)
+					}
 					go func() {
-						_, err := p.Prompt(t.Context(), "s", []acp.ContentBlock{acp.TextBlock("go")}, func(acp.SessionUpdate) {})
+						_, err := p.Prompt(t.Context(), "s", []acp.ContentBlock{acp.TextBlock("go")}, func(acp.SessionUpdate) { <-handling })
 						done <- err
 					}()
 					first := (<-p.asked).ID
@@ -325,17 +343,21 @@ func TestSteerTellsATakenSteerFromARefusedOne(t *testing.T) {
 						_, err := p.Steer(late, "s", []acp.ContentBlock{acp.TextBlock("steer")}, func() {})
 						steered <- err
 					}()
-					p.write(tc.writes(first, (<-p.asked).ID)...)
-					require.NoError(t, <-done)
+					p.write(append([]string{agySays("hi")}, tc.writes(first, (<-p.asked).ID)...)...)
 					if tc.exits {
-						p.exit()
+						p.exitNow()
 					}
 					close(late.ready)
+					synctest.Wait()
+					if tc.behind {
+						close(handling)
+					}
 					if err := <-steered; tc.refused == "" {
 						require.NoError(t, err)
 					} else {
 						require.EqualError(t, err, tc.refused)
 					}
+					require.NoError(t, <-done)
 				})
 			}
 		})
@@ -389,17 +411,29 @@ func TestAQueuedSteerIsGoneOnToBeforeItsAnswer(t *testing.T) {
 }
 
 func TestPromptTakesAnAnswerTheConnectionLeavesOut(t *testing.T) {
+	ends := func(id json.RawMessage) []string { return []string{agyAnswer(id, acp.StopReasonEndTurn)} }
 	for name, tc := range map[string]struct {
 		answer func(id json.RawMessage) []string
-		// ends has agy's output end while piko still handles the update before the answer.
-		ends bool
-		err  error
+		// ends has agy's output end, and exits agy itself, while piko still handles the update before the answer.
+		ends, exits bool
+		failed      string
 	}{
-		"its output ends right after the answer": {func(id json.RawMessage) []string { return []string{agyAnswer(id, acp.StopReasonEndTurn)} }, true, nil},
-		"its output ends without one":            {func(json.RawMessage) []string { return nil }, true, ErrExited},
-		"it writes the request's ID another way": {func(id json.RawMessage) []string {
-			return []string{agyAnswer(append(id, ".0"...), acp.StopReasonEndTurn)}
-		}, false, nil},
+		"its output ends right after the answer": {answer: ends, ends: true},
+		"its output ends right after an error": {
+			answer: func(id json.RawMessage) []string { return []string{agyFails(id, "busy")} }, ends: true, failed: "Antigravity: busy",
+		},
+		"its output ends without one": {
+			answer: func(json.RawMessage) []string { return nil }, ends: true, failed: "run the Antigravity turn: " + ErrExited.Error() + " (it exited)",
+		},
+		"it exits right after the answer": {answer: ends, exits: true},
+		"it exits right after it says it's signed out": {
+			answer: func(id json.RawMessage) []string {
+				return []string{fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"error":{"code":%d,"message":"Authentication required"}}`, id, codeAuthRequired)}
+			}, exits: true, failed: ErrSignInRequired.Error(),
+		},
+		"it writes the request's ID another way": {
+			answer: func(id json.RawMessage) []string { return ends(append(id, ".0"...)) },
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -414,13 +448,74 @@ func TestPromptTakesAnAnswerTheConnectionLeavesOut(t *testing.T) {
 					require.NoError(t, p.toPiko.Close())
 					synctest.Wait()
 				}
+				if tc.exits {
+					p.exitNow()
+				}
 				close(handling)
 				synctest.Wait()
 				if tc.ends {
 					p.exit()
 				}
-				require.ErrorIs(t, <-done, tc.err)
+				if err := <-done; tc.failed == "" {
+					require.NoError(t, err)
+				} else {
+					require.EqualError(t, err, tc.failed)
+				}
 			})
 		})
 	}
+}
+
+// piko can still be busy with an earlier answer as agy sends its last one and exits.
+func TestSteeredTurnTakesTheLastAnswerBeforeAgyExited(t *testing.T) {
+	// As above, a single run could pass by luck.
+	for range 30 {
+		synctest.Test(t, func(t *testing.T) {
+			p := playAgy(t)
+			handling, recording := make(chan struct{}), make(chan struct{})
+			var stop acp.StopReason
+			done, queued := make(chan error, 1), make(chan bool, 1)
+			go func() {
+				resp, err := p.Prompt(t.Context(), "s", []acp.ContentBlock{acp.TextBlock("go")}, func(acp.SessionUpdate) { <-handling })
+				stop = resp.StopReason
+				done <- err
+			}()
+			first := (<-p.asked).ID
+			go func() {
+				held, err := p.Steer(t.Context(), "s", []acp.ContentBlock{acp.TextBlock("steer")}, func() { <-recording })
+				queued <- held && err == nil
+			}()
+			steer := (<-p.asked).ID
+			require.True(t, <-queued)
+			p.write(agyAnswer(first, acp.StopReasonEndTurn), agySays("steered"), agyAnswer(steer, acp.StopReasonMaxTokens))
+			p.exitNow()
+			close(recording)
+			synctest.Wait()
+			close(handling)
+			require.NoError(t, <-done)
+			require.Equal(t, acp.StopReasonMaxTokens, stop)
+		})
+	}
+}
+
+// The answer to the prompt before a steer doesn't stand in for the steer's.
+func TestSteeredTurnFailsOnceAgyExitsWithoutAnsweringTheSteer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := playAgy(t)
+		done, steered := make(chan error, 1), make(chan error, 1)
+		go func() {
+			_, err := p.Prompt(t.Context(), "s", []acp.ContentBlock{acp.TextBlock("go")}, func(acp.SessionUpdate) {})
+			done <- err
+		}()
+		first := (<-p.asked).ID
+		go func() {
+			_, err := p.Steer(t.Context(), "s", []acp.ContentBlock{acp.TextBlock("steer")}, func() {})
+			steered <- err
+		}()
+		<-p.asked
+		p.write(agyAnswer(first, acp.StopReasonEndTurn))
+		require.NoError(t, <-steered)
+		p.exitNow()
+		require.ErrorIs(t, <-done, ErrExited)
+	})
 }
