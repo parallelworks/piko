@@ -299,6 +299,9 @@ type Agent struct {
 	// ConversationHistory while a subagent's turn goroutine appends to it.
 	messagesMu     sync.Mutex
 	displayHistory []displayHistoryMessage
+	// promptBuilds counts the system prompts begun; promptBuild, guarded by messagesMu, is the one the messages hold.
+	promptBuilds atomic.Int64
+	promptBuild  int64
 	// nextReply is the reply begun by a frame sent after a command, before anything recorded names it.
 	nextReply string
 	// compactedReply is the reply the last automatic compaction cut, which its record is read in.
@@ -1154,8 +1157,7 @@ func (a *Agent) replaceMessages(messages []parallelworks.ChatMessage, activation
 	skills := a.skillsSnapshot()
 	messages = sanitizeInactiveSkillMessages(messages, activations, skills)
 	a.messagesMu.Lock()
-	a.messages = messages
-	a.displayHistory = nil
+	a.replaceMessagesLocked(messages)
 	a.messagesMu.Unlock()
 	a.historyReplaced()
 	a.unsentShellRecord.Store(false)
@@ -1164,6 +1166,16 @@ func (a *Agent) replaceMessages(messages []parallelworks.ChatMessage, activation
 	// over into a restored history.
 	a.engine.ResetSkillAllowedTools()
 	a.skillRuntime.RestoreActive(activations, skills, messages)
+}
+
+// replaceMessagesLocked puts a copy of messages in place of the conversation. The system prompt stays the
+// conversation's own, which can have changed since the caller took messages.
+func (a *Agent) replaceMessagesLocked(messages []parallelworks.ChatMessage) {
+	messages = slices.Clone(messages)
+	if len(messages) > 0 && messages[0].Role == "system" && len(a.messages) > 0 && a.messages[0].Role == "system" {
+		messages[0] = a.messages[0]
+	}
+	a.messages, a.displayHistory = messages, nil
 }
 
 func (a *Agent) refreshLiveContextEstimate() {
@@ -3684,8 +3696,7 @@ func (a *Agent) compactConversation(ctx context.Context, trigger, focus string) 
 	cut := a.endReply()
 	keepReply(compacted, cut, command != "")
 	a.messagesMu.Lock()
-	a.messages = compacted
-	a.displayHistory = nil
+	a.replaceMessagesLocked(compacted)
 	if command == "" {
 		a.compactedReply = cut
 	}
@@ -4865,9 +4876,16 @@ func (a *Agent) SetReduceMotion(enabled bool) {
 
 // rebuildSystemPrompt regenerates the system prompt from current settings,
 // replacing the existing system message in place (or prepending one if absent).
+// It runs git, so one begun earlier can be done later, and then changes nothing.
 func (a *Agent) rebuildSystemPrompt(ctx context.Context) {
+	build := a.promptBuilds.Add(1)
 	prompt := a.systemPrompt(ctx)
 	a.messagesMu.Lock()
+	if build < a.promptBuild {
+		a.messagesMu.Unlock()
+		return
+	}
+	a.promptBuild = build
 	if len(a.messages) > 0 && a.messages[0].Role == "system" {
 		a.messages[0].Content = prompt
 		a.messagesMu.Unlock()
