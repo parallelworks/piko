@@ -171,7 +171,7 @@ func Main(ctx context.Context) {
 	}
 }
 
-// connect serves f to the client that reads out and writes in. The connection starts to read before its constructor returns, and a prompt handled by then finds none to answer over, so nothing is read until f holds it.
+// connect serves f to the client that reads out and writes in. The connection starts to read before its constructor returns, and a prompt handled by then finds none, so nothing is read until f holds it.
 func (f *fake) connect(out io.Writer, in io.Reader) {
 	held := make(chan struct{})
 	f.conn = acp.NewAgentSideConnection(f, out, lateReader{in: in, start: held})
