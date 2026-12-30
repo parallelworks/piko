@@ -196,6 +196,26 @@ func TestSessionSkillActivationRoundTrip(t *testing.T) {
 	}
 }
 
+// A session file an earlier build wrote restores its active skills, so the record's JSON names can't change.
+func TestSavedSkillActivationKeepsItsJSONNames(t *testing.T) {
+	setTestHome(t)
+	id := NewSessionId()
+	require.NoError(t, SaveSession(&Session{Id: id, Model: "test", UpdatedAt: time.Now()}))
+	path, err := sessionFilePath(id)
+	require.NoError(t, err)
+	saved, err := os.ReadFile(path)
+	require.NoError(t, err)
+	line := `{"type":"skill_activation","skillActivation":{"name":"deploy","prompt":"instructions","marker":"activation-1","invocation":"/deploy now","dir":"/skills/deploy","contentHash":"hash","source":"user"},"timestamp":"2026-01-02T03:04:05Z"}`
+	require.NoError(t, os.WriteFile(path, append(saved, line+"\n"...), 0o600))
+
+	_, _, activations, err := LoadSession(id)
+	require.NoError(t, err)
+	assert.Equal(t, []skilldef.Activation{{
+		Name: "deploy", Prompt: "instructions", Marker: "activation-1", Invocation: "/deploy now",
+		Dir: "/skills/deploy", ContentHash: "hash", Source: skilldef.SourceUser,
+	}}, activations)
+}
+
 // The on-disk activation log is bounded on load: repeated re-activations
 // collapse to the latest record per skill, records past the in-memory cap are
 // dropped (newest win), and compaction discards the pre-marker log.
