@@ -30,6 +30,7 @@ import (
 	"github.com/parallelworks/piko/internal/hostkey"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/statedirs"
+	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/rs/zerolog"
@@ -483,7 +484,7 @@ func (s *appServer) releaseForHandoff(ctx context.Context, h *daemonHandoff, ls 
 		}
 		record := ls.unloadRecord()
 		if len(record.taskWaits) > 0 {
-			record.taskHandoff = randomHex(16)
+			record.taskHandoff = textutil.RandomHex(16)
 		}
 		handover := handedOver(record)
 		handover.Sends = s.sends.handOver(id)

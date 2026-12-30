@@ -22,6 +22,7 @@ import (
 	"github.com/parallelworks/piko/internal/gitrepo"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/owngit"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -740,7 +741,7 @@ func worktreeChanges(ctx context.Context, wt SessionWorktree, unaccepted func(di
 // so a resume returns there.
 func (a *Agent) switchWorktree(ctx context.Context, next *activeWorktree) {
 	if next != nil {
-		next.instance = randomHex(16)
+		next.instance = textutil.RandomHex(16)
 	}
 	a.worktree.Store(next)
 	a.followWorktree(ctx)
@@ -775,7 +776,7 @@ func (a *Agent) restoreWorktree(ctx context.Context, rec *SessionWorktree) {
 	a.worktreeNotice = ""
 	if rec != nil {
 		if a.worktreeNotice = lostWorktree(ctx, *rec, a.workspace); a.worktreeNotice == "" {
-			next = &activeWorktree{SessionWorktree: *rec, mains: worktreeMains(ctx, a.workspace), instance: randomHex(16)}
+			next = &activeWorktree{SessionWorktree: *rec, mains: worktreeMains(ctx, a.workspace), instance: textutil.RandomHex(16)}
 		}
 	}
 	if next == nil && a.worktree.Load() == nil {

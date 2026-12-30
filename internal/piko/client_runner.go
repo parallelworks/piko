@@ -17,6 +17,7 @@ import (
 	"github.com/parallelworks/piko/internal/fspath"
 	"github.com/parallelworks/piko/internal/inputhistory"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/internal/tui"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -141,7 +142,7 @@ func NewClientRunner(ctx context.Context, dial DaemonDialer, sdk *parallelworks.
 		sdk:       sdk,
 		sessionId: sessionId,
 		ui:        make(chan any, 8192),
-		clientId:  "win-" + randomHex(6),
+		clientId:  "win-" + textutil.RandomHex(6),
 	}
 	detail, start, err := r.attach(sessionId, false)
 	if err != nil {
@@ -166,7 +167,7 @@ func NewDeferredClientRunner(ctx context.Context, dial DaemonDialer, sdk *parall
 		sdk:              sdk,
 		ui:               make(chan any, 8192),
 		pendingCreate:    &create,
-		clientId:         "win-" + randomHex(6),
+		clientId:         "win-" + textutil.RandomHex(6),
 	}
 	policy, err := r.conn.remotePolicy(ctx)
 	if err != nil {

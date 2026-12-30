@@ -3,8 +3,6 @@ package piko
 import (
 	"bytes"
 	"cmp"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +23,7 @@ import (
 	"github.com/parallelworks/piko/internal/jsonkeep"
 	"github.com/parallelworks/piko/internal/skilldef"
 	"github.com/parallelworks/piko/internal/statedirs"
+	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
@@ -416,7 +415,7 @@ func ListSubagentSessionIds(parentId string) []string {
 		}
 		ids = append(ids, strings.TrimSuffix(strings.TrimPrefix(name, "agent-"), ".jsonl"))
 	}
-	slices.SortFunc(ids, compareTaskIds)
+	slices.SortFunc(ids, textutil.CompareTaskIds)
 	return ids
 }
 
@@ -437,19 +436,9 @@ func sessionFileExists(sessionId string) (bool, error) {
 	return true, nil
 }
 
-// randomHex returns n hex-encoded random bytes. Callers rely on uniqueness for
-// identity — a lease token collision would let a released holder delete a live
-// lease — so it comes from crypto/rand, which fills b entirely and crashes the
-// program rather than returning a weaker value.
-func randomHex(n int) string {
-	b := make([]byte, n)
-	_, _ = rand.Read(b)
-	return hex.EncodeToString(b)
-}
-
 // NewSessionId generates a session ID; crypto/rand suffix prevents same-second collisions that would merge JSONL files.
 func NewSessionId() string {
-	return time.Now().Format("20060102-150405") + "-" + randomHex(4)
+	return time.Now().Format("20060102-150405") + "-" + textutil.RandomHex(4)
 }
 
 // CleanupOldSessions deletes session transcripts (and their subagent

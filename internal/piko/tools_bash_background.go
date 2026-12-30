@@ -674,7 +674,7 @@ func (t *BashTool) movableShells() *shellTaskRegistry {
 // movableOutput holds a foreground command's output until it moves, then feeds its background buffer.
 type movableOutput struct {
 	mu sync.Mutex
-	fg boundedCommandOutput
+	fg textutil.BoundedOutput
 	bg io.Writer
 }
 
@@ -750,7 +750,7 @@ func (l *lineTail) newest() (tail []string, lines int) {
 }
 
 // moveTo sends later output to w and returns what came before, which nothing writes to again.
-func (o *movableOutput) moveTo(w io.Writer) *boundedCommandOutput {
+func (o *movableOutput) moveTo(w io.Writer) *textutil.BoundedOutput {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.bg = w

@@ -46,7 +46,7 @@ import (
 const eventBufferCap = 2048
 
 // eventBufferBytes bounds the same history by payload. A single tool result runs
-// to maxOutputBytes, so a count-only bound leaves one hosted session holding
+// to textutil.MaxCommandOutput, so a count-only bound leaves one hosted session holding
 // hundreds of megabytes for the whole idle window, times every session the
 // daemon hosts.
 const eventBufferBytes = 8 << 20
@@ -1772,7 +1772,7 @@ type turnPrompt struct {
 }
 
 func newTurnId() string {
-	return "tn-" + randomHex(8)
+	return "tn-" + textutil.RandomHex(8)
 }
 
 // promptless is a turn no message started, as a /goal step or an auto-wake.
@@ -4252,5 +4252,5 @@ func (ls *liveSession) cancelTurn(cause turnstop.Reason) {
 }
 
 func newApprovalId() string {
-	return "ap-" + randomHex(8)
+	return "ap-" + textutil.RandomHex(8)
 }

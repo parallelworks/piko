@@ -14,6 +14,7 @@ import (
 
 	"github.com/parallelworks/piko/internal/hostkey"
 	"github.com/parallelworks/piko/internal/statedirs"
+	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/rs/zerolog"
 )
 
@@ -193,7 +194,7 @@ func savedCommandsIn(root string) []foundCommand {
 			found = append(found, foundCommand{folder: folder, record: record})
 		}
 	}
-	slices.SortFunc(found, func(x, y foundCommand) int { return compareTaskIds(x.record.ID, y.record.ID) })
+	slices.SortFunc(found, func(x, y foundCommand) int { return textutil.CompareTaskIds(x.record.ID, y.record.ID) })
 	return found
 }
 

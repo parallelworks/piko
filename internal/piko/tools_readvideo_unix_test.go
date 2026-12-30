@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/internal/modelimage"
+	"github.com/parallelworks/piko/internal/textutil"
 	"golang.org/x/sys/unix"
 )
 
@@ -124,7 +125,7 @@ func TestReadVideoRejectsAFIFOWithTheApprovedIdentity(t *testing.T) {
 func TestVideoCommandHelper(t *testing.T) {
 	switch os.Getenv("PIKO_TEST_VIDEO_COMMAND") {
 	case "stderr":
-		_, _ = os.Stderr.Write(bytes.Repeat([]byte("e"), maxOutputBytes*2))
+		_, _ = os.Stderr.Write(bytes.Repeat([]byte("e"), textutil.MaxCommandOutput*2))
 		fmt.Print("ok")
 	case "stdout":
 		_, _ = os.Stdout.Write(bytes.Repeat([]byte("x"), modelimage.MaxBytes+1024))
@@ -153,7 +154,7 @@ func TestVideoCommandBoundsOutput(t *testing.T) {
 			})
 			switch mode {
 			case "stderr":
-				if err != nil || string(out) != "ok" || len(log) != maxOutputBytes {
+				if err != nil || string(out) != "ok" || len(log) != textutil.MaxCommandOutput {
 					t.Fatalf("out = %q, log length = %d, err = %v", out, len(log), err)
 				}
 			case "stdout":

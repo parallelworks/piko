@@ -14,6 +14,7 @@ import (
 	"github.com/parallelworks/piko/internal/approval"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/textutil"
 	"github.com/parallelworks/piko/serverapi"
 )
 
@@ -411,7 +412,7 @@ func TestRunShellCommandBoundsCapturedOutput(t *testing.T) {
 	if !strings.Contains(out, "[output truncated]") {
 		t.Fatalf("large command output was not marked truncated: %q", out)
 	}
-	if len(out) > maxOutputBytes+1024 {
+	if len(out) > textutil.MaxCommandOutput+1024 {
 		t.Fatalf("captured command output grew beyond its bound: %d bytes", len(out))
 	}
 }

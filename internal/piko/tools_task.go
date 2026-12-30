@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 	"sync/atomic"
 
@@ -43,34 +42,15 @@ type taskArgs struct {
 
 var subagentSeq atomic.Int64
 
-// The task-id scheme lives in these three helpers only; mint, parse, and sort
-// must agree or a resumed session can reissue a live child's id.
+// The task-id scheme lives here and in textutil's ParseSubagentSeq and CompareTaskIds
+// only; mint, parse, and sort must agree or a resumed session can reissue a live child's id.
 func mintSubagentId() string { return fmt.Sprintf("task-%d", subagentSeq.Add(1)) }
-
-func parseSubagentSeq(id string) (int64, bool) {
-	n, ok := strings.CutPrefix(id, "task-")
-	if !ok {
-		return 0, false
-	}
-	v, err := strconv.ParseInt(n, 10, 64)
-	if err != nil {
-		return 0, false
-	}
-	return v, true
-}
-
-func compareTaskIds(x, y string) int {
-	if len(x) != len(y) {
-		return len(x) - len(y)
-	}
-	return strings.Compare(x, y)
-}
 
 // bumpSubagentSeq raises the id counter to at least the revived task's number,
 // so a session resumed in a fresh process never reissues a persisted child's id
 // to a new spawn.
 func bumpSubagentSeq(taskId string) {
-	v, ok := parseSubagentSeq(taskId)
+	v, ok := textutil.ParseSubagentSeq(taskId)
 	if !ok {
 		return
 	}
