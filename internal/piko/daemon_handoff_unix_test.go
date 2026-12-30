@@ -1722,6 +1722,7 @@ func serveUpdatableDaemon(t *testing.T, ctx context.Context) (*appServer, string
 		if _, err := shutdownDaemon(context.WithoutCancel(t.Context())); err != nil {
 			t.Logf("stopping the successor: %v", err)
 		}
+		endDaemonsFrom(t, exe)
 		if t.Failed() {
 			if path, err := daemonLogPath(); err == nil {
 				log, _ := os.ReadFile(path)
@@ -1735,6 +1736,26 @@ func serveUpdatableDaemon(t *testing.T, ctx context.Context) (*appServer, string
 	go func() { served <- s.serve(ctx) }()
 	testwait.Within(t, 5*time.Second, "the daemon serves", func() bool { return socketAccepting(t.Context(), socket) })
 	return s, socket, served
+}
+
+// endDaemonsFrom kills the daemons still running from exe, which only t starts,
+// as when a failed test leaves one whose socket is gone. It asks which processes
+// run from there now, as another process can have the ID of one that has exited.
+func endDaemonsFrom(t *testing.T, exe string) {
+	t.Helper()
+	list, err := exec.CommandContext(context.WithoutCancel(t.Context()), "ps", "-axww", "-o", "pid=,command=").Output()
+	if err != nil {
+		t.Logf("looking for daemons still running from %s: %v", exe, err)
+		return
+	}
+	for line := range strings.Lines(string(list)) {
+		id, command, _ := strings.Cut(strings.TrimSpace(line), " ")
+		pid, err := strconv.Atoi(id)
+		if err != nil || !strings.HasPrefix(strings.TrimSpace(command), exe+" ") {
+			continue
+		}
+		t.Logf("killing pid %d, still running from %s: %v", pid, exe, syscall.Kill(pid, syscall.SIGKILL))
+	}
 }
 
 // updateDaemonBinary updates pw under s and waits until its successor answers.

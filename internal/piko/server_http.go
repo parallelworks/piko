@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -2068,7 +2069,11 @@ func acquireSocketLock(ctx context.Context, socketPath string) (func(), error) {
 		if err == nil {
 			return unlock, nil
 		}
-		if _, probeErr := appdirs.ProbeFileLock(socketPath); probeErr != nil || ctx.Err() != nil || time.Now().After(deadline) {
+		_, probeErr := appdirs.ProbeFileLock(socketPath)
+		if ctxErr := ctx.Err(); ctxErr != nil && probeErr == nil {
+			return nil, fmt.Errorf("lock socket %s: %w", socketPath, ctxErr)
+		}
+		if probeErr != nil || time.Now().After(deadline) {
 			return nil, err
 		}
 	}
@@ -2131,11 +2136,16 @@ func (s *appServer) serve(ctx context.Context) error {
 		// a successor's stale-socket pass wait on while SessionEnd hooks run and
 		// leases release.
 		unlock, err := acquireSocketLock(ctx, socketPath)
-		if err != nil {
-			return err
+		if err == nil {
+			if ln, err = listenDaemonSocket(ctx, socketPath); err != nil {
+				unlock()
+			}
 		}
-		if ln, err = listenDaemonSocket(ctx, socketPath); err != nil {
-			unlock()
+		// Stopped before it has its socket, a daemon has nothing to tear down.
+		if errors.Is(err, context.Canceled) {
+			return nil
+		}
+		if err != nil {
 			return err
 		}
 		unlocks = append(unlocks, unlock)
@@ -2151,7 +2161,7 @@ func (s *appServer) serve(ctx context.Context) error {
 	defer requestShutdown()
 	s.requestShutdown = requestShutdown
 	handler := s.handler()
-	server := &http.Server{
+	server := &socketServer{
 		Handler: managedRemote(handler),
 		// A connection that opens and never finishes its headers otherwise holds
 		// a goroutine for the daemon's life; the platform tunnel makes that
@@ -2166,16 +2176,16 @@ func (s *appServer) serve(ctx context.Context) error {
 	}
 	errCh := make(chan error, 1)
 	main := &mainListener{socket: socketPath, aliases: aliases, serve: func(dl *daemonListener) {
-		go func() {
-			if err := server.Serve(dl); !dl.handedOver.Load() {
+		server.start(dl, func(err error) {
+			if !dl.handedOver.Load() {
 				errCh <- err
 			}
-		}()
+		})
 	}}
 	main.ln = &daemonListener{Listener: ln}
 	main.serve(main.ln)
 	for _, alias := range aliases {
-		go func() { _ = server.Serve(alias) }()
+		server.start(alias, nil)
 	}
 	go func() { _ = tunnelServer.Serve(s.tunnel.streams) }()
 	tunnelDone := make(chan struct{})
@@ -2301,8 +2311,13 @@ func listenOwnerOnly(ctx context.Context, path string) (net.Listener, error) {
 }
 
 // removeStaleSocket unlinks a leftover socket only when nothing answers on it,
-// so a live daemon is never stomped, including one speaking a protocol version
-// this build does not but which still owns the store.
+// so a live daemon isn't stomped, including one speaking a protocol version
+// this build does not but which still owns the store. A check that can't tell,
+// as when ctx is done, leaves the file. macOS refuses a dial to a live daemon's
+// full backlog as it does one to a dead daemon's socket, so there only the
+// socket lock tells them apart. It doesn't for a daemon that was handed the
+// socket and still waits for the lock, which a starting daemon and relisten can
+// meet.
 func removeStaleSocket(ctx context.Context, path string) error {
 	if _, err := os.Stat(path); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -2310,10 +2325,30 @@ func removeStaleSocket(ctx context.Context, path string) error {
 		}
 		return fmt.Errorf("stat socket %s: %w", path, err)
 	}
-	if socketAccepting(ctx, path) {
+	err := dialSocket(ctx, path)
+	if err == nil {
 		return fmt.Errorf("another daemon is already serving %s", path)
 	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return fmt.Errorf("check socket %s: %w", path, ctxErr)
+	}
+	if err := socketNotStale(path, err); err != nil {
+		return err
+	}
 	return os.Remove(path)
+}
+
+// socketNotStale is why dialErr, from the socket at path, doesn't show that its daemon is dead, or nil if it does.
+func socketNotStale(path string, dialErr error) error {
+	// The file's own permissions refuse with EACCES. A sandbox that allows no connection says EPERM, also for this
+	// user's running daemon, whose file must not be deleted.
+	if errors.Is(dialErr, syscall.EACCES) {
+		return fmt.Errorf("check socket %s: %w; stop the daemon that made it, such as one started with sudo, and if this error comes back, delete the file", path, dialErr)
+	}
+	if !daemonGone(dialErr) {
+		return fmt.Errorf("check socket %s: %w", path, dialErr)
+	}
+	return nil
 }
 
 // DaemonClient returns an HTTP client that dials the daemon's Unix socket; the

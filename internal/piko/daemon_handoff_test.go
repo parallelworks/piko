@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -39,6 +40,9 @@ const (
 	handoffTestHostnameEnv = "PW_CODE_HANDOFF_TEST_HOSTNAME"
 	handoffTestHostKeyEnv  = "PW_CODE_HANDOFF_TEST_HOST_KEY"
 )
+
+// handoffTestServeHeldEnv keeps Serve from ever starting in that daemon.
+const handoffTestServeHeldEnv = "PW_CODE_HANDOFF_TEST_SERVE_HELD"
 
 // handoffTestBackendsEnv builds the updated binary with the native backend
 // alone, or as handoffTestOlderPw, a pw that has no backends command.
@@ -81,6 +85,9 @@ func runHandoffTestDaemon() {
 	}
 	if key := os.Getenv(handoffTestHostKeyEnv); key != "" {
 		hostkey.Current = func() string { return key }
+	}
+	if os.Getenv(handoffTestServeHeldEnv) == "1" {
+		serveListener = func(*http.Server, net.Listener) error { select {} }
 	}
 	useHandoffTestBackends()
 	handoffCheckInterval, handoffReleaseInterval = 20*time.Millisecond, 10*time.Millisecond
