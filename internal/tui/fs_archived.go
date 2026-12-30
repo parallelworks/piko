@@ -84,9 +84,9 @@ func (m *FSModel) endArchivedWork() bool {
 		}
 		texts = append(texts, s.queued...)
 		s.steered, s.queued = nil, nil
-		if s != root && strings.TrimSpace(s.draft) != "" {
-			texts = append(texts, s.draft)
-			s.draft = ""
+		if s != root && strings.TrimSpace(s.draft.text) != "" {
+			texts = append(texts, s.draft.text)
+			s.draft = inputDraft{}
 		}
 	}
 	m.markSubagentsInterrupted(true)

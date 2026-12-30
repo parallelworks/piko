@@ -5042,7 +5042,7 @@ func TestFSResumeRefusedLeavesConversationIntact(t *testing.T) {
 	m.sessions = append(m.sessions, child)
 	m.sessionByID["task-1"] = child
 	m.subBlocks["task-1"] = &subagentItem{description: "worker"}
-	m.sessions[0].draft = "half-typed prompt"
+	m.sessions[0].draft.text = "half-typed prompt"
 
 	next, cmd := m.resumeSelected(SessionInfo{Id: "saved-1"}, false)
 	m = completeSessionSwitch(t, next.(FSModel), cmd)
@@ -5056,8 +5056,8 @@ func TestFSResumeRefusedLeavesConversationIntact(t *testing.T) {
 	if _, ok := m.subBlocks["task-1"]; !ok {
 		t.Error("the child's subagent block must survive a refused resume")
 	}
-	if m.sessions[0].draft != "half-typed prompt" {
-		t.Errorf("the draft must survive a refused resume, got %q", m.sessions[0].draft)
+	if m.sessions[0].draft.text != "half-typed prompt" {
+		t.Errorf("the draft must survive a refused resume, got %q", m.sessions[0].draft.text)
 	}
 	requirePhase(t, m, phaseIdle)
 }
@@ -5935,7 +5935,7 @@ func TestFSDismissalFromAnotherWindow(t *testing.T) {
 	m.switchSession(slices.IndexFunc(m.sessions, func(s *agentSession) bool { return s.id == "task-2" }))
 	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-3", Description: "scout 3", Background: true})
 	m = next.(FSModel)
-	m.sessionByID["task-4"].draft = "also check go.mod before you finish"
+	m.sessionByID["task-4"].draft.text = "also check go.mod before you finish"
 
 	for _, id := range []string{"task-1", "task-2", "task-3", "task-4"} {
 		next, _ = m.Update(SubagentEventMsg{Type: serverapi.EventSubagentDismissed, ID: id})
@@ -6168,7 +6168,7 @@ func TestFSIdleEvictProceedsWhileBrowsing(t *testing.T) {
 // A child's row is the only way back to its unsent draft, so it stays.
 func TestFSEvictKeepsChildWithUnsentDraft(t *testing.T) {
 	m := idleChildrenFS(t, 2)
-	m.sessionByID["task-1"].draft = "also check go.mod before you finish"
+	m.sessionByID["task-1"].draft.text = "also check go.mod before you finish"
 	m = fireEvict(t, m)
 
 	if m.sessionByID["task-1"].hidden {

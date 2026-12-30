@@ -164,7 +164,7 @@ func TestFSRestoreFromElsewhereClearsTheArchive(t *testing.T) {
 // Every agent's waiting messages come back, a subagent's draft too: the archive killed what would run them.
 func TestFSArchiveHandsBackEveryAgentsPendingText(t *testing.T) {
 	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
-	child := &agentSession{id: "task-1", name: "scan", agent: &stubAgent{mode: "accept-edits"}, queued: []string{"child queued"}, draft: "child draft"}
+	child := &agentSession{id: "task-1", name: "scan", agent: &stubAgent{mode: "accept-edits"}, queued: []string{"child queued"}, draft: inputDraft{text: "child draft"}}
 	m.sessions = append(m.sessions, child)
 	m.sessionByID["task-1"] = child
 	m.sessions[0].queued = []string{"main queued"}
@@ -173,8 +173,8 @@ func TestFSArchiveHandsBackEveryAgentsPendingText(t *testing.T) {
 	if got, want := m.composer.value(), "main queued\nchild queued\nchild draft"; got != want {
 		t.Fatalf("input = %q, want %q", got, want)
 	}
-	if len(child.queued) != 0 || child.draft != "" {
-		t.Errorf("the subagent kept queued %v and draft %q", child.queued, child.draft)
+	if len(child.queued) != 0 || child.draft.text != "" {
+		t.Errorf("the subagent kept queued %v and draft %q", child.queued, child.draft.text)
 	}
 }
 

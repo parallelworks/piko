@@ -36,8 +36,8 @@ type agentSession struct {
 	turnWord             string // status word for the current turn, picked once at turn start
 	waitingForUsageLimit bool
 	queued               []string
-	draft                string // composer text typed while this session was viewed
-	lastSent             string // this session's most recent submission, restored when its turn fails before a reply
+	draft                inputDraft // typed while this session was viewed
+	lastSent             string     // this session's most recent submission, restored when its turn fails before a reply
 
 	// takeBack stops a turn this window started as cancelTurn does, and hands its prompt back.
 	takeBack context.CancelFunc
@@ -336,7 +336,7 @@ func (m FSModel) anyAgentRunning() bool {
 // evictable exempts every row that is the only route back to what it leads to.
 func (s *agentSession) evictable(viewed bool) bool {
 	// The root leads to main, a failed row to its notice, and a draft would be stranded.
-	return s.id != rootSessionID && !viewed && !s.failed && strings.TrimSpace(s.draft) == "" && !s.working()
+	return s.id != rootSessionID && !viewed && !s.failed && strings.TrimSpace(s.draft.text) == "" && !s.working()
 }
 
 func (m FSModel) agentsIdle() bool {
@@ -522,7 +522,7 @@ func (m *FSModel) applySubagentEvent(msg SubagentEventMsg) {
 // holds a draft that the row is the only way back to.
 func (m *FSModel) applySubagentDismissed(id string) {
 	i := slices.IndexFunc(m.sessions, func(s *agentSession) bool { return s.id == id })
-	if i > 0 && i != m.active && m.sessions[i].dismissable() && strings.TrimSpace(m.sessions[i].draft) == "" {
+	if i > 0 && i != m.active && m.sessions[i].dismissable() && strings.TrimSpace(m.sessions[i].draft.text) == "" {
 		m.dismissSession(i)
 	}
 }
@@ -1003,7 +1003,7 @@ func (m *FSModel) isActive(id string) bool {
 
 // saveActive stows the window's draft; the session already holds the rest.
 func (m *FSModel) saveActive() {
-	m.sessions[m.active].draft = m.composer.value()
+	m.sessions[m.active].draft = m.composer.draft()
 }
 
 // loadActive rebuilds a child from its history, since its task runs outside the TUI event stream.
@@ -1018,9 +1018,7 @@ func (m *FSModel) loadActive() {
 		m.reflowMarkdown()
 	}
 	// Each session keeps its own draft, so a half-typed prompt stays with the agent it was meant for.
-	if m.composer.value() != s.draft {
-		m.composer.setValue(s.draft)
-	}
+	m.composer.setDraft(s.draft)
 	m.rebuild()
 }
 

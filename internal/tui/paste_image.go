@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -40,8 +41,6 @@ type ImageAttachment struct {
 	Mime        string
 	Data        []byte
 	preview     *imageItem
-	// dropped is the path the draft held in the image's place, quotes included; empty for one that came without.
-	dropped string
 }
 
 var promptTokenRe = regexp.MustCompile(`'[^'\n]+'|"[^"\n]+"|[^\s'"]+`)
@@ -251,10 +250,10 @@ func (c *composer) absorbDroppedImages(r AgentRunner, sending bool) (denied []st
 			held[path] = kept
 			continue
 		}
-		image := c.images[placeholder]
-		image.dropped = token
-		c.images[placeholder] = image
-		delete(c.recalledPaths, placeholder)
+		if c.droppedPaths == nil {
+			c.droppedPaths = map[string]string{}
+		}
+		c.droppedPaths[placeholder] = token
 		text = strings.Replace(text, token, placeholder, 1)
 		replaced = true
 	}
@@ -266,24 +265,30 @@ func (c *composer) absorbDroppedImages(r AgentRunner, sending bool) (denied []st
 	return denied, failed, waiting
 }
 
-// withDroppedPaths is a shell command with the images dropped into its draft as the paths they came as. An image that came without one keeps its placeholder.
-func (c composer) withDroppedPaths(command string) string {
-	return serverapi.ImagePlaceholderPattern.ReplaceAllStringFunc(command, c.droppedPath)
-}
-
-func (c composer) droppedPath(placeholder string) string {
-	return cmp.Or(c.recalledPaths[placeholder], c.images[placeholder].dropped, placeholder)
-}
-
-// droppedPaths is what a message's placeholders become if it is recalled as a shell command. A command has its paths already.
-func (c composer) droppedPaths(text string) map[string]string {
-	paths := map[string]string{}
-	if !isShellPrefix(text) {
-		for _, placeholder := range serverapi.ImagePlaceholderPattern.FindAllString(text, -1) {
-			paths[placeholder] = c.droppedPath(placeholder)
-		}
+// shellCommand is the command typed as text, with the images dropped into it as their paths, as a command takes none.
+func (c *composer) shellCommand(text string) string {
+	command := serverapi.ImagePlaceholderPattern.ReplaceAllStringFunc(text, func(placeholder string) string {
+		return cmp.Or(c.droppedPaths[placeholder], placeholder)
+	})
+	if c.typedCommands == nil {
+		c.typedCommands = map[string]inputDraft{}
 	}
-	return paths
+	c.typedCommands[command] = inputDraft{text, c.droppedPaths}
+	return command
+}
+
+// forgetNamed forgets the paths of the placeholders in text about to be inserted, which may replace the dropped image's own.
+func (c *composer) forgetNamed(text string) {
+	for _, placeholder := range serverapi.ImagePlaceholderPattern.FindAllString(text, -1) {
+		delete(c.droppedPaths, placeholder)
+	}
+}
+
+// forgetAmbiguous forgets the path of a placeholder the text holds twice, as only one is the dropped image's, or no longer holds.
+func (c *composer) forgetAmbiguous() {
+	maps.DeleteFunc(c.droppedPaths, func(placeholder, _ string) bool {
+		return strings.Count(c.textarea.Value(), placeholder) != 1
+	})
 }
 
 // absorbDroppedImages leaves a shell command's paths alone, as the command runs with them.
@@ -324,7 +329,7 @@ func (c *composer) noteBufferEdited() {
 	c.palettePicker.resetTop()
 	if c.browsingHistory() {
 		c.historyIdx = len(c.inputHistory)
-		c.historyDraft = ""
+		c.historyDraft = inputDraft{}
 	}
 }
 

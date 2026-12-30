@@ -1,7 +1,7 @@
 package tui
 
 import (
-	"cmp"
+	"maps"
 	"slices"
 	"strings"
 
@@ -114,6 +114,12 @@ func shellPromptFunc(info textarea.PromptInfo) string {
 	return "  "
 }
 
+// inputDraft is input text put aside, with the paths of the images dropped into it.
+type inputDraft struct {
+	text         string
+	droppedPaths map[string]string
+}
+
 // composer is the message input: the textarea, input history, pasted images and the typeaheads.
 type composer struct {
 	textarea         textarea.Model
@@ -142,7 +148,7 @@ type composer struct {
 
 	inputHistory []InputEntry
 	historyIdx   int
-	historyDraft string
+	historyDraft inputDraft
 	// historyShells limits a history walk begun in shell mode to shell commands.
 	historyShells bool
 
@@ -150,8 +156,10 @@ type composer struct {
 	images     map[string]ImageAttachment
 	imageSeq   int
 	imageFocus string
-	// recalledPaths is what a command gets for each placeholder of a recalled text, whose images are no longer held.
-	recalledPaths map[string]string
+	// droppedPaths is the path, quotes included, of each image dropped into this very text, by its placeholder. Any other placeholder may stand for another image, as each window and session numbers its own.
+	droppedPaths map[string]string
+	// typedCommands is the draft each shell command was typed as, which one taken back from the queue is again.
+	typedCommands map[string]inputDraft
 	// textImages are the image paths the draft keeps as text, because a deny rule covers them or they couldn't be attached.
 	textImages map[string]textImage
 
@@ -256,12 +264,12 @@ func (c *composer) restoreLastSent(lastSent string) {
 func (c *composer) clearDraft() {
 	c.textarea.Reset()
 	c.textImages = nil
-	c.recalledPaths = nil
+	c.droppedPaths = nil
 	// The selection goes with its text, or recalling that text would paint the old highlight again.
 	c.sel.clear()
 	c.shell = false
 	c.historyIdx = len(c.inputHistory)
-	c.historyDraft = ""
+	c.historyDraft = inputDraft{}
 }
 
 // value is the whole input as drafts, history and the queue hold it: a shell command keeps its leading `!`.
@@ -275,11 +283,36 @@ func (c composer) value() string {
 // setValue fills the input with a whole value, cursor at the end; a leading `!` means shell mode.
 func (c *composer) setValue(text string) {
 	c.textImages = nil
-	c.recalledPaths = nil
+	c.droppedPaths = nil
 	c.sel.clear()
 	c.shell = false
 	c.setInputCursorAtEnd(text)
 	c.enterShellMode()
+}
+
+func (c composer) draft() inputDraft { return inputDraft{c.value(), c.droppedPaths} }
+
+func (c *composer) setDraft(d inputDraft) {
+	c.setValue(d.text)
+	c.droppedPaths = d.droppedPaths
+}
+
+// joinDraft puts texts taken back ahead of d, each command as it was typed.
+func (c composer) joinDraft(texts []string, d inputDraft) inputDraft {
+	paths := map[string]string{}
+	maps.Copy(paths, d.droppedPaths)
+	var parts []string
+	for _, text := range texts {
+		if typed, ok := c.typedCommands[text]; ok {
+			text = typed.text
+			maps.Copy(paths, typed.droppedPaths)
+		}
+		parts = append(parts, text)
+	}
+	if strings.TrimSpace(d.text) != "" {
+		parts = append(parts, d.text)
+	}
+	return inputDraft{strings.Join(parts, "\n"), paths}
 }
 
 // setInputCursorAtEnd replaces the text and keeps the mode.
@@ -340,14 +373,14 @@ func atLastRow(ta *textarea.Model) bool {
 }
 
 func (c *composer) recordHistory(r AgentRunner, text string) {
-	entry := InputEntry{Text: text, Pastes: c.pasteRefs(text), dropped: c.droppedPaths(text)}
+	entry := InputEntry{Text: text, Pastes: c.pasteRefs(text)}
 	prev := len(c.inputHistory)
 	c.inputHistory = appendHistory(c.inputHistory, entry)
 	if len(c.inputHistory) > prev {
 		r.AppendInputHistory(entry)
 	}
 	c.historyIdx = len(c.inputHistory)
-	c.historyDraft = ""
+	c.historyDraft = inputDraft{}
 }
 
 // historyPrev recalls the previous input, cursor at the end so ↑ walks a multi-row entry first.
@@ -356,13 +389,13 @@ func (c *composer) historyPrev() bool {
 		return false
 	}
 	if c.historyIdx == len(c.inputHistory) {
-		c.historyDraft = c.value()
+		c.historyDraft = c.draft()
 		c.historyShells = c.shell
 	}
 	for i := c.historyIdx - 1; i >= 0; i-- {
 		if c.recallable(i) {
 			c.historyIdx = i
-			c.recall(c.inputHistory[i])
+			c.setValue(c.bindEntry(c.inputHistory[i]))
 			break
 		}
 	}
@@ -379,21 +412,12 @@ func (c *composer) historyNext() bool {
 		c.historyIdx++
 	}
 	if c.historyIdx == len(c.inputHistory) {
-		c.setValue(c.historyDraft)
+		c.setDraft(c.historyDraft)
 	} else {
-		c.recall(c.inputHistory[c.historyIdx])
+		c.setValue(c.bindEntry(c.inputHistory[c.historyIdx]))
 	}
 	c.textarea.MoveToBegin()
 	return true
-}
-
-// recall fills the input with a history entry. Its placeholders name the images it was sent with, never the draft's own.
-func (c *composer) recall(e InputEntry) {
-	c.setValue(c.bindEntry(e))
-	c.recalledPaths = map[string]string{}
-	for _, placeholder := range serverapi.ImagePlaceholderPattern.FindAllString(e.Text, -1) {
-		c.recalledPaths[placeholder] = cmp.Or(e.dropped[placeholder], placeholder)
-	}
 }
 
 // recallable is false for a message in a walk begun in shell mode, which recalls only shell commands.
@@ -663,6 +687,7 @@ func (c *composer) clearSelection() {
 }
 
 func (c *composer) insertText(text string) {
+	c.forgetNamed(text)
 	c.sel.clear()
 	c.textarea.DeleteSelection()
 	c.textarea.InsertString(text)

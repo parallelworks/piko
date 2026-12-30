@@ -294,7 +294,7 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	cmd := m.typeIntoComposer(msg)
 	if browsing && m.composer.value() != before {
 		m.composer.historyIdx = len(m.composer.inputHistory)
-		m.composer.historyDraft = ""
+		m.composer.historyDraft = inputDraft{}
 	}
 	if msg.Text == ":" {
 		m.composer.completeEmojiShortcode()
@@ -340,7 +340,7 @@ func (m FSModel) submitComposer() (tea.Model, tea.Cmd) {
 		return m.sendToSubagent(target, body)
 	}
 	if isShellPrefix(text) {
-		text = m.composer.withDroppedPaths(text)
+		text = m.composer.shellCommand(text)
 	}
 	if !isAuthSlashCommand(text) {
 		m.composer.recordHistory(m.agent, text)
@@ -461,14 +461,12 @@ func (m *FSModel) stopAllAgents() {
 	texts := m.takeBackPending(m.sessions[0])
 	for _, s := range m.sessions[1:] {
 		texts = append(texts, m.takeBackPending(s)...)
-		if strings.TrimSpace(s.draft) != "" {
-			texts = append(texts, s.draft)
-			s.draft = ""
+		if strings.TrimSpace(s.draft.text) != "" {
+			texts = append(texts, s.draft.text)
+			s.draft = inputDraft{}
 		}
 	}
-	if len(texts) > 0 {
-		m.composer.setValue(joinDraft(texts, m.composer.value()))
-	}
+	m.returnToDraft(m.cur(), texts)
 	m.stopAllSessions(true)
 }
 

@@ -104,7 +104,7 @@ func (m *FSModel) recapAfter(session string, te *serverapi.TurnEnd) tea.Cmd {
 func (m FSModel) startRecap(msg recapDueMsg) (tea.Model, tea.Cmd) {
 	root := m.session(rootSessionID)
 	// A session's stowed draft is stale while it's viewed: the input holds the live one.
-	if root.phase() != phaseIdle || m.composer.value() != "" || !m.isActive(rootSessionID) && root.draft != "" {
+	if root.phase() != phaseIdle || m.composer.value() != "" || !m.isActive(rootSessionID) && root.draft.text != "" {
 		return m, nil
 	}
 	ctx, ok := m.recap.start(m.ctx, msg)

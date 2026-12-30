@@ -520,8 +520,6 @@ type SlashCommandInfo = serverapi.SlashCommand
 type InputEntry struct {
 	Text   string
 	Pastes []serverapi.PasteRef
-	// dropped holds the paths of images dropped into a message, by placeholder, while this window is open.
-	dropped map[string]string
 }
 
 // appendHistory adds e unless it duplicates the last entry (bash ignoredups).

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"image"
 	"image/png"
 	"net/url"
@@ -710,21 +711,69 @@ func TestDraftThatIsNoShellCommandAfterAllKeepsItsImages(t *testing.T) {
 	}
 }
 
-// A queued command holds paths, which are images again once it is taken back as a message.
-func TestShellCommandTakenBackAsAMessageAttachesItsImages(t *testing.T) {
-	stub := &stubAgent{}
-	m, paths := draftOnDisk(t, stub, "shot.png")
+// A command taken back is as it was typed, with its images still held whatever became of their files.
+func TestQueuedShellCommandTakenBackKeepsItsImages(t *testing.T) {
+	stub := &stubAgent{subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{}}}
+	m, paths := draftOnDisk(t, stub, "shot.png", "my [Image #1].png")
+	m, _ = updated(m, SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan"})
+	m, _ = updated(m, SubagentEventMsg{Type: "subagent_end", ID: "task-1", Summary: "done"})
 	m, _ = updated(m, TurnStartedMsg{Session: rootSessionID, Events: make(chan any), Cancel: func() {}})
-	m = typeKeys(pasteInto(t, m, paths[0]+" "), "copy.png")
+	m = pasteInto(t, m, paths[0]+" "+paths[1])
 	m.composer.textarea.MoveToBegin()
-	m = fsKey(t, typeKeys(m, "!cp "), tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = fsKey(t, typeFS(t, m, "!cat "), tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	// A message sent elsewhere frees the images nothing holds.
+	m.switchSession(1)
+	m = submit(t, typeFS(t, m, "go on"))
+	m.switchSession(0)
+	if err := os.Remove(paths[0]); err != nil {
+		t.Fatal(err)
+	}
+
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyUp})
+	if got, want := m.composer.value(), "!cat [Image #1] [Image #2]"; got != want {
+		t.Fatalf("input = %q, want %q", got, want)
+	}
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if want := []string{"!cat " + paths[0] + " " + paths[1]}; !slices.Equal(m.cur().queued, want) {
+		t.Fatalf("sent again, queued %q, want %q", m.cur().queued, want)
+	}
+
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyUp})
 	m.composer.textarea.MoveToBegin()
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyBackspace})
 	m.cur().endTurn()
-	submit(t, typeKeys(m, "Now "))
-	if want := []string{"Now cp [Image #2] copy.png"}; !slices.Equal(stub.turnPrompts, want) || len(stub.turnImages[0]) != 1 {
-		t.Errorf("sent %q with images %v, want %q with its image", stub.turnPrompts, stub.turnImages, want)
+	submit(t, typeFS(t, m, "Now "))
+	if want := []string{"Now cat [Image #1] [Image #2]"}; !slices.Equal(stub.turnPrompts, want) || len(stub.turnImages[0]) != 2 || stub.saveImageTries != 2 {
+		t.Errorf("sent %q with %d images after %d uploads, want %q with the two uploaded", stub.turnPrompts, len(stub.turnImages[0]), stub.saveImageTries, want)
+	}
+}
+
+// A path in the command names an image of the message left once the `!` is gone.
+func TestShellCommandHoldingAPathAttachesItAsAMessage(t *testing.T) {
+	for want, write := range map[string]func(m FSModel, path string) FSModel{
+		// Dropped after the `!`.
+		"Now cp [Image #1] copy.png": func(m FSModel, path string) FSModel {
+			return typeFS(t, pasteInto(t, typeFS(t, m, "!cp "), path+" "), "copy.png")
+		},
+		// Recalled from the history, where [Image #1] went into it as its path.
+		"Now cp [Image #2] copy.png": func(m FSModel, path string) FSModel {
+			m = typeFS(t, pasteInto(t, m, path+" "), "copy.png")
+			m.composer.textarea.MoveToBegin()
+			m = submit(t, typeFS(t, m, "!cp "))
+			m.cur().endShell()
+			return fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyUp})
+		},
+	} {
+		stub := &stubAgent{}
+		m, paths := draftOnDisk(t, stub, "shot.png")
+		m = write(m, paths[0])
+		m.composer.textarea.MoveToBegin()
+		m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyBackspace})
+		submit(t, typeFS(t, m, "Now "))
+		if !slices.Equal(stub.turnPrompts, []string{want}) || len(stub.turnImages[0]) != 1 {
+			t.Errorf("sent %q with images %v, want %q with its image", stub.turnPrompts, stub.turnImages, want)
+		}
 	}
 }
 
@@ -752,59 +801,220 @@ func TestShellCommandKeepsItsImagesWhileItsSessionRestores(t *testing.T) {
 	}
 }
 
-// Sending a message frees its images, so the history keeps the paths of those dropped into it for a command made of it.
-func TestRecalledMessageBecomesAShellCommandWithItsImagePaths(t *testing.T) {
-	stub := &stubAgent{}
-	m, paths := draftOnDisk(t, stub, "shot.png", "other.png")
-	m = submit(t, typeKeys(pasteInto(t, m, paths[0]+" "), "copy.png"))
-	m.cur().endTurn()
-	// The draft left behind holds an image of its own.
-	m = pasteInto(t, m, paths[1]+" ")
-	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyUp})
-	m.composer.textarea.MoveToBegin()
-	m = submit(t, typeKeys(m, "!cp "))
-	m.cur().endShell()
-	submit(t, typeKeys(m, "!echo [Image #1]"))
-	if want := []string{"cp " + paths[0] + " copy.png", "echo [Image #1]"}; !slices.Equal(stub.shellRan, want) {
-		t.Errorf("ran %q, want %q", stub.shellRan, want)
+// throughSubagent views a subagent and comes back.
+func throughSubagent(t *testing.T, m FSModel) FSModel {
+	t.Helper()
+	m, _ = updated(m, SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan"})
+	for _, session := range []int{1, 0} {
+		m.switchSession(session)
+		m, _ = updated(m, tea.FocusMsg{})
+		if m.active != session {
+			t.Fatalf("viewing session %d, want %d", m.active, session)
+		}
+	}
+	return m
+}
+
+// stoppedShell queues `!ls` behind a running command, writes the draft and stops the command, which hands `!ls` back.
+func stoppedShell(t *testing.T, m FSModel, write func(FSModel) FSModel) FSModel {
+	t.Helper()
+	m.cur().beginShell("sleep 100", func() {})
+	m = write(fsKey(t, typeFS(t, m, "!ls"), tea.KeyPressMsg{Code: tea.KeyEnter}))
+	return fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
+}
+
+// Wherever the draft goes, the path of each image dropped into it goes with it.
+func TestDraftSetAsideKeepsItsImagePaths(t *testing.T) {
+	up, down := tea.KeyPressMsg{Code: tea.KeyUp}, tea.KeyPressMsg{Code: tea.KeyDown}
+	for name, tc := range map[string]struct {
+		setAside func(m FSModel, drop func(FSModel) FSModel) FSModel
+		want     string
+	}{
+		"for a subagent":  {func(m FSModel, drop func(FSModel) FSModel) FSModel { return throughSubagent(t, drop(m)) }, "open %s"},
+		"for the history": {func(m FSModel, drop func(FSModel) FSModel) FSModel { return fsKey(t, fsKey(t, drop(m), up), down) }, "open %s"},
+		"under a command handed back": {func(m FSModel, drop func(FSModel) FSModel) FSModel {
+			return stoppedShell(t, m, drop)
+		}, "ls\n!open %s"},
+		"in place of a recalled placeholder": {func(m FSModel, drop func(FSModel) FSModel) FSModel {
+			m = fsKey(t, m, up)
+			for range len("[Image #1]") {
+				m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyBackspace})
+			}
+			return drop(m)
+		}, "open %s"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stub := &stubAgent{history: []string{"!pwd", "[Image #1]"}, subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{}}}
+			m, paths := draftOnDisk(t, stub, "shot.png")
+			m = tc.setAside(m, func(m FSModel) FSModel {
+				m = pasteInto(t, m, paths[0]+" ")
+				m.composer.textarea.MoveToBegin()
+				return typeFS(t, m, "!open ")
+			})
+			submit(t, m)
+			if want := []string{fmt.Sprintf(tc.want, paths[0])}; !slices.Equal(stub.shellRan, want) {
+				t.Errorf("ran %q, want %q", stub.shellRan, want)
+			}
+		})
 	}
 }
 
-// A placeholder in the history of another session names none of this one's images, whatever its number.
-func TestRecalledPlaceholderIsNotTheDraftsImage(t *testing.T) {
-	for entry, typed := range map[string]string{"!open [Image #1]": "", "[Image #1] copy.png": "!cp "} {
-		stub := &stubAgent{history: []string{entry}}
-		m, paths := draftOnDisk(t, stub, "shot.png")
-		m = pasteInto(t, m, paths[0]+" ")
-		recalled := fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyUp})
-		recalled.composer.textarea.MoveToBegin()
-		submit(t, typeKeys(recalled, typed))
-		if want := []string{strings.TrimPrefix(typed+entry, "!")}; !slices.Equal(stub.shellRan, want) {
-			t.Errorf("ran %q, want %q", stub.shellRan, want)
+// Each window and session numbers its own images, so only the placeholder an image got as it was dropped into this text is that image's.
+func TestPlaceholderOfAnotherImageStaysInTheCommand(t *testing.T) {
+	up, down := tea.KeyPressMsg{Code: tea.KeyUp}, tea.KeyPressMsg{Code: tea.KeyDown}
+	back := tea.KeyPressMsg{Code: tea.KeyBackspace}
+	peer := func(m FSModel, texts ...string) FSModel {
+		for _, text := range texts {
+			m, _ = updated(m, PeerDraftMsg{Text: text})
 		}
-
-		m.cur().endShell()
-		stub.shellRan = nil
-		m = fsKey(t, fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyUp}), tea.KeyPressMsg{Code: tea.KeyDown})
-		submit(t, typeKeys(m, "!cat "))
-		if want := []string{"cat " + paths[0]}; !slices.Equal(stub.shellRan, want) {
-			t.Errorf("back at the draft, ran %q, want %q", stub.shellRan, want)
-		}
+		return m
 	}
-}
-
-func TestImageDroppedOverARecalledPlaceholderTakesItsNumber(t *testing.T) {
-	stub := &stubAgent{history: []string{"[Image #1]"}}
-	m, paths := draftOnDisk(t, stub, "shot.png")
-	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyUp})
-	for range len("[Image #1]") {
-		m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyBackspace})
-	}
-	m = pasteInto(t, m, paths[0]+" ")
-	m.composer.textarea.MoveToBegin()
-	submit(t, typeKeys(m, "!open "))
-	if want := []string{"open " + paths[0]}; !slices.Equal(stub.shellRan, want) {
-		t.Errorf("ran %q, want %q", stub.shellRan, want)
+	for name, tc := range map[string]struct {
+		history []string
+		// write gets a draft that holds a dropped image as [Image #1].
+		write func(t *testing.T, m FSModel) FSModel
+		// front is typed ahead of what write leaves.
+		front, want string
+	}{
+		"recalled": {
+			history: []string{"!open [Image #1]"},
+			write:   func(t *testing.T, m FSModel) FSModel { return fsKey(t, m, up) },
+			want:    "open [Image #1]",
+		},
+		"recalled, then back from a subagent": {
+			history: []string{"!open [Image #1]"},
+			write:   func(t *testing.T, m FSModel) FSModel { return throughSubagent(t, fsKey(t, m, up)) },
+			want:    "open [Image #1]",
+		},
+		"recalled and edited, then back from the history": {
+			history: []string{"!pwd", "!open [Image #1]"},
+			write: func(t *testing.T, m FSModel) FSModel {
+				return fsKey(t, fsKey(t, typeFS(t, fsKey(t, m, up), " x"), up), down)
+			},
+			want: "open [Image #1] x",
+		},
+		"recalled, under a command handed back": {
+			history: []string{"!open [Image #1]"},
+			write: func(t *testing.T, m FSModel) FSModel {
+				m = fsKey(t, m, tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+				return stoppedShell(t, m, func(m FSModel) FSModel {
+					return fsKey(t, fsKey(t, typeFS(t, m, "!x"), up), up)
+				})
+			},
+			want: "ls\n!open [Image #1]",
+		},
+		"recalled, with a new image by the same number deleted again": {
+			history: []string{"[Image #1] copy.png "},
+			write: func(t *testing.T, m FSModel) FSModel {
+				m.redrawCleared("")
+				path := t.TempDir() + "/new.png"
+				if err := os.WriteFile(path, tinyPNG(t), 0600); err != nil {
+					t.Fatal(err)
+				}
+				m = pasteInto(t, fsKey(t, m, up), path+" ")
+				for range len("[Image #1] ") {
+					m = fsKey(t, m, back)
+				}
+				return m
+			},
+			front: "!open ",
+			want:  "open [Image #1] copy.png",
+		},
+		"recalled message, with an image from the clipboard by the same number": {
+			write: func(t *testing.T, m FSModel) FSModel {
+				m = submit(t, typeFS(t, m, "copy.png"))
+				m.cur().endTurn()
+				m.redrawCleared("")
+				m, _ = updated(fsKey(t, m, up), clipboardImageMsg{data: tinyPNG(t), mime: "image/png"})
+				return m
+			},
+			front: "!cp ",
+			want:  "cp [Image #1] copy.png[Image #1]",
+		},
+		"another terminal's, in place of the cleared draft": {
+			write: func(t *testing.T, m FSModel) FSModel {
+				m = fsKey(t, m, tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+				return peer(m, "[Image #1] ", "[Image #1] copy.png")
+			},
+			front: "!rm ",
+			want:  "rm [Image #1] copy.png",
+		},
+		"another terminal's, in a draft that reads the same": {
+			write: func(_ *testing.T, m FSModel) FSModel { return peer(m, "[Image #1] ") },
+			front: "!open ",
+			want:  "open [Image #1]",
+		},
+		"pasted over the image's own": {
+			write: func(t *testing.T, m FSModel) FSModel {
+				for range len("[Image #1] ") {
+					m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyLeft, Mod: tea.ModShift})
+				}
+				return pasteInto(t, m, "!open [Image #1]")
+			},
+			want: "open [Image #1]",
+		},
+		"pasted as a message over the image's own": {
+			write: func(t *testing.T, m FSModel) FSModel {
+				for range len("[Image #1] ") {
+					m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyLeft, Mod: tea.ModShift})
+				}
+				return pasteInto(t, m, "[Image #1] copy.png")
+			},
+			front: "!cp ",
+			want:  "cp [Image #1] copy.png",
+		},
+		"typed beside the image's own, then left alone": {
+			write: func(t *testing.T, m FSModel) FSModel {
+				m = typeFS(t, m, "[Image #1]")
+				m.composer.textarea.MoveToBegin()
+				for range len("[Image #1] ") {
+					m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDelete})
+				}
+				return m
+			},
+			front: "!open ",
+			want:  "open [Image #1]",
+		},
+		"typed after the image's own was deleted": {
+			write: func(t *testing.T, m FSModel) FSModel {
+				for range len("[Image #1] ") {
+					m = fsKey(t, m, back)
+				}
+				return typeFS(t, m, "[Image #1]")
+			},
+			front: "!open ",
+			want:  "open [Image #1]",
+		},
+		"typed in a subagent's draft that reads the same": {
+			write: func(t *testing.T, m FSModel) FSModel {
+				m = throughSubagent(t, m)
+				m.switchSession(1)
+				m = typeFS(t, m, "[Image #1] x")
+				m.switchSession(0)
+				m = typeFS(t, m, "x")
+				m.switchSession(1)
+				return m
+			},
+			front: "!open ",
+			want:  "open [Image #1] x",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			child := &stubAgent{}
+			stub := &stubAgent{history: tc.history, subagentsByID: map[string]AgentRunner{"task-1": child}}
+			m, paths := draftOnDisk(t, stub, "mine.png")
+			m = tc.write(t, pasteInto(t, m, paths[0]+" "))
+			if tc.front != "" {
+				m.composer.textarea.MoveToBegin()
+				m = typeFS(t, m, tc.front)
+			}
+			// The subagent's task ends, so its command runs too.
+			m, _ = updated(m, SubagentEventMsg{Type: "subagent_end", ID: "task-1", Summary: "done"})
+			submit(t, m)
+			if ran := append(stub.shellRan, child.shellRan...); !slices.Equal(ran, []string{tc.want}) {
+				t.Errorf("ran %q, want %q", ran, tc.want)
+			}
+		})
 	}
 }
 
@@ -822,8 +1032,8 @@ func TestSharedDraftThatBecomesAShellCommandIsNotChanged(t *testing.T) {
 		t.Fatalf("input = %q and %q sent back, want %q and nothing", got, shared, draft)
 	}
 	submit(t, m)
-	if want := []string{"cp " + paths[0] + " copy.png"}; !slices.Equal(stub.shellRan, want) {
-		t.Errorf("ran %q, want %q", stub.shellRan, want)
+	if want := []string{draft[1:]}; !slices.Equal(stub.shellRan, want) {
+		t.Errorf("ran %q, want %q, as the image may be that window's", stub.shellRan, want)
 	}
 }
 
