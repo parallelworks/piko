@@ -39,7 +39,6 @@ import (
 	"github.com/parallelworks/piko/internal/modelimage"
 	"github.com/parallelworks/piko/internal/pathguard"
 	"github.com/parallelworks/piko/internal/permissions"
-	"github.com/parallelworks/piko/internal/regularfile"
 	"github.com/parallelworks/piko/internal/sleep"
 	"github.com/parallelworks/piko/internal/statedirs"
 	"github.com/parallelworks/piko/internal/textutil"
@@ -6856,7 +6855,7 @@ func untypedPrompt(msg parallelworks.ChatMessage, text string) bool {
 	return messageDisplayKind(msg) == "" && skillInvocationMessageText(msg) == "" && opensCommand(text) && !strings.HasPrefix(strings.TrimSpace(text), "/*")
 }
 
-// stripFileRefContents collapses the @file bodies that resolveFileRefs inlines
+// stripFileRefContents collapses the @file bodies that attachFileRefs inlines
 // into a prompt back to the bare @ref the user typed, for transcript display.
 // The model still receives the full contents; a.messages is unchanged.
 func stripFileRefContents(text string) string {
@@ -7337,22 +7336,10 @@ func setMessageProperty(m *parallelworks.ChatMessage, key string, value any) {
 
 var quotedPathRe = regexp.MustCompile(`'[^']+'|"[^"]+"`)
 
-// fileRefContentsMarker prefixes each @file body that resolveFileRefs inlines
+// fileRefContentsMarker prefixes each @file body that attachFileRefs inlines
 // into a prompt. The transcript strips from this marker on so a resumed session
 // shows the @ref the user typed, not the whole file (stripFileRefContents).
 const fileRefContentsMarker = "\n\n--- Contents of @"
-
-// resolveFileRefs handles @path references in the prompt. Image files are read,
-// size-fitted, and returned as attachments so the model receives them as images;
-// other readable workspace files have their contents inlined as text. Image refs
-// may point outside the workspace (e.g. @../shot.png or @~/Downloads/shot.png)
-// because the user is explicitly attaching a file, whereas text refs stay
-// workspace-bounded, wherever a symbolic link leads, but for a folder open to the
-// file tools. Neither attaches a file a deny rule covers. It doesn't wait for a
-// file another program holds a lease on.
-func (a *Agent) resolveFileRefs(prompt string) (string, []modelimage.Attachment) {
-	return a.attachFileRefs(regularfile.NoWait, prompt, fileRefs(prompt), func(string) {})
-}
 
 // fileRefs are the files text names, as @paths or as image paths dropped into it.
 func fileRefs(text string) []string {
@@ -7373,7 +7360,14 @@ func keptFileRefs(typed, text string) []string {
 	return slices.DeleteFunc(fileRefs(typed), func(ref string) bool { return !slices.Contains(named, ref) })
 }
 
-// attachFileRefs adds the files refs name to prompt; notice tells the person which it leaves out.
+// attachFileRefs adds the files refs name to prompt; notice tells the person
+// which it leaves out. Image files are read, size-fitted, and returned as
+// attachments so the model receives them as images; other readable workspace
+// files have their contents inlined as text. Image refs may point outside the
+// workspace (e.g. @../shot.png or @~/Downloads/shot.png) because the user is
+// explicitly attaching a file, whereas text refs stay workspace-bounded, wherever
+// a symbolic link leads, but for a folder open to the file tools. Neither attaches
+// a file a deny rule covers.
 func (a *Agent) attachFileRefs(ctx context.Context, prompt string, refs []string, notice func(string)) (string, []modelimage.Attachment) {
 	cwd := a.cwd()
 	return a.attachFileRefsUnder(ctx, cwd, pathguard.Denials(a.engine, cwd), prompt, refs, notice)
