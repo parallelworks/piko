@@ -171,7 +171,9 @@ neither `SessionStart` nor `SessionEnd`. If the daemon stops first, opening the 
 `SessionStart` with source `resume`, as for any saved session.
 
 A saved session opened while the computer is signed in to another account than the session's holds
-these hooks for its first turn too, and fires `SessionStart` with source `resume`.
+these hooks for its first turn too. It then fires `SessionStart` with source `resume`, with `clear`
+after a `/clear`, or with `startup` if it was saved without any messages. As always, a session that
+piko only unloaded while it was idle, or took over in an update, doesn't fire `SessionStart` again.
 
 ## Reviewing hooks
 

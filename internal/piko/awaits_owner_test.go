@@ -582,38 +582,70 @@ func TestAnotherAccountsShellCommandIsRefused(t *testing.T) {
 
 // A hook can have the model judge a session as it starts.
 func TestAHeldSessionStartsForItsOwner(t *testing.T) {
+	for source, clears := range map[string]bool{"resume": false, "clear": true} {
+		t.Run(source, func(t *testing.T) { synctest.Test(t, func(t *testing.T) { heldSessionStarts(t, source, clears) }) })
+	}
+}
+
+func heldSessionStarts(t *testing.T, source string, clears bool) {
+	c := newTwoAccounts(t)
+	c.ws = workspaceWithHooks(t, map[string]any{"SessionStart": []any{map[string]any{
+		"hooks": []any{map[string]any{"type": "prompt", "prompt": "Is this start fine? $ARGUMENTS"}},
+	}}})
+	id := c.newSession(t)
+	ls := c.server.get(id)
+	suppressAutoName(ls.agent)
+	say := func() {
+		_, err := newDaemonConn(c.dial).sendMessage(t.Context(), id, serverapi.MessageRequest{Text: "look"})
+		require.NoError(t, err)
+		letPass(time.Minute)
+	}
+	say()
+	*c.bodies[ada] = nil
+
+	c.hold(t, id, func(record *unloadedSession) { record.sessionEnded = true })
+	letPass(time.Minute)
+	if clears {
+		cleared, _, err := c.server.clearSession(t.Context(), id, false, "")
+		require.NoError(t, err)
+		id = cleared
+		letPass(time.Minute)
+	}
+	require.Zero(t, c.asked(grace), "grace paid for a hook of ada's session")
+
+	c.signIn(t, ada)
+	c.auth(t, id)
+	say()
+	say()
+	var starts []string
+	for _, body := range *c.bodies[ada] {
+		if strings.Contains(body, "Is this start fine?") {
+			starts = append(starts, body)
+		}
+	}
+	require.Len(t, starts, 1)
+	require.Contains(t, starts[0], `\"source\":\"`+source+`\"`)
+	require.Zero(t, c.asked(grace))
+}
+
+// A session that started before another account loads it doesn't start again for its owner.
+func TestASessionThatStartedDoesNotStartAgainForItsOwner(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := newTwoAccounts(t)
 		c.ws = workspaceWithHooks(t, map[string]any{"SessionStart": []any{map[string]any{
 			"hooks": []any{map[string]any{"type": "prompt", "prompt": "Is this start fine? $ARGUMENTS"}},
 		}}})
 		id := c.newSession(t)
-		ls := c.server.get(id)
-		suppressAutoName(ls.agent)
-		say := func() {
-			_, err := newDaemonConn(c.dial).sendMessage(t.Context(), id, serverapi.MessageRequest{Text: "look"})
-			require.NoError(t, err)
-			letPass(time.Minute)
-		}
-		say()
+		suppressAutoName(c.server.get(id).agent)
+		c.hold(t, id, nil)
 		*c.bodies[ada] = nil
-
-		c.hold(t, id, func(record *unloadedSession) { record.sessionEnded = true })
-		letPass(time.Minute)
-		require.Zero(t, c.asked(grace), "grace paid for a hook of ada's session")
 
 		c.signIn(t, ada)
 		c.auth(t, id)
-		say()
-		say()
-		var starts []string
-		for _, body := range *c.bodies[ada] {
-			if strings.Contains(body, "Is this start fine?") {
-				starts = append(starts, body)
-			}
-		}
-		require.Len(t, starts, 1)
-		require.Contains(t, starts[0], `\"source\":\"resume\"`)
+		_, err := newDaemonConn(c.dial).sendMessage(t.Context(), id, serverapi.MessageRequest{Text: "look"})
+		require.NoError(t, err)
+		letPass(time.Minute)
+		require.NotContains(t, strings.Join(*c.bodies[ada], ""), "Is this start fine?")
 		require.Zero(t, c.asked(grace))
 	})
 }
