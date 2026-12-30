@@ -484,6 +484,31 @@ func TestAQueuedSteersAnswerCanOvertakeTheOneBeforeIt(t *testing.T) {
 	})
 }
 
+// The steer's answer is the turn's last one, though agy exits before the answer it overtook.
+func TestSteeredTurnEndsWithTheSteersAnswerWhenAgyExitsBeforeTheOneItOvertook(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := playAgy(t)
+		var stop acp.StopReason
+		done, queued := make(chan error, 1), make(chan bool, 1)
+		go func() {
+			resp, err := p.Prompt(t.Context(), "s", []acp.ContentBlock{acp.TextBlock("go")}, func(acp.SessionUpdate) {})
+			stop = resp.StopReason
+			done <- err
+		}()
+		<-p.asked
+		go func() {
+			held, err := p.Steer(t.Context(), "s", []acp.ContentBlock{acp.TextBlock("steer")}, func() {})
+			queued <- held && err == nil
+		}()
+		steer := (<-p.asked).ID
+		require.True(t, <-queued)
+		p.write(agyAnswer(steer, acp.StopReasonMaxTokens))
+		p.exitNow()
+		require.NoError(t, <-done)
+		require.Equal(t, acp.StopReasonMaxTokens, stop)
+	})
+}
+
 func TestPromptTakesAnAnswerTheConnectionLeavesOut(t *testing.T) {
 	ends := func(id json.RawMessage) []string { return []string{agyAnswer(id, acp.StopReasonEndTurn)} }
 	for name, tc := range map[string]struct {
