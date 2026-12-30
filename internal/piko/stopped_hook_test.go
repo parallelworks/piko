@@ -954,3 +954,107 @@ func TestAnAgentTypeRefusedJustBeforeTheTurnEndsStaysRefused(t *testing.T) {
 		t.Error("a subagent started")
 	}
 }
+
+// agy can go on for a moment after the turn was stopped, as the call it waited on returns at once. What it says then is no answer, while what it said before stays and each call it makes has one result.
+func TestWhatAntigravitySaysAfterTheTurnEndedIsNoAnswer(t *testing.T) {
+	say := func(text string) fakeagy.Step { return fakeagy.Step{Say: text, Late: true} }
+	script := fakeagy.Script{Rules: []fakeagy.Rule{{When: "write the file", Steps: []fakeagy.Step{
+		{Say: "said-before"},
+		{Call: "WriteFile", Args: json.RawMessage(`{"path":"held.txt","content":"x"}`)},
+		say("said-after"),
+		{Think: "thought-after", Late: true},
+		{Own: "run_command", OwnResult: "ran on its own", Late: true},
+		say("said-after"),
+		{Call: "WriteFile", Args: json.RawMessage(`{"path":"late.txt","content":"x"}`), Late: true},
+	}}}}
+	for ended, run := range map[string]func(t *testing.T, rig *clientTestRig, ls *liveSession, hook heldHook) (id string){
+		"the user's stop": func(t *testing.T, _ *clientTestRig, ls *liveSession, hook heldHook) string {
+			if _, err := ls.submit(turnPrompt{text: "write the file", turnId: newTurnId()}); err != nil {
+				t.Fatal(err)
+			}
+			hook.awaitStart(t)
+			ls.interruptTurn("", false)
+			awaitTurnsSettled(t, ls)
+			return ls.id
+		},
+		"the daemon's stop": func(t *testing.T, rig *clientTestRig, ls *liveSession, hook heldHook) string {
+			id := ls.id
+			if _, err := ls.submit(turnPrompt{text: "write the file", turnId: newTurnId()}); err != nil {
+				t.Fatal(err)
+			}
+			hook.awaitStart(t)
+			rig.server.shutdownAll(reasonOther)
+			awaitTurnsSettled(t, ls)
+			return id
+		},
+		"a subagent's time limit": func(t *testing.T, _ *clientTestRig, ls *liveSession, hook heldHook) string {
+			root := ls.agent
+			child := root.newChildAgent(root, childSpec{taskId: "task-1", sessionId: NewSessionId(), model: root.Model(), workspace: root.workspace, mode: permissions.ModeAcceptEdits, ceiling: permissions.ModeAcceptEdits})
+			t.Cleanup(func() { child.Close(t.Context()) })
+			ctx, end := context.WithCancelCause(t.Context())
+			done := make(chan string, 1)
+			go func() {
+				content, _ := runChildTurn(root, child, ctx, SubagentRequest{ID: "task-1", Description: "write", Prompt: "write the file", Background: true}, taskFromMainMarker, nil)
+				done <- content
+			}()
+			hook.awaitStart(t)
+			end(context.DeadlineExceeded)
+			if report := <-done; strings.Contains(report, "-after") {
+				t.Errorf("the subagent reports %q", report)
+			}
+			return child.SessionId()
+		},
+	} {
+		t.Run(ended, func(t *testing.T) {
+			hook := newHeldHook(t)
+			installAgyTestBinary(t, script)
+			rig := newClientTestRig(t)
+			workspace, err := resolveWorkspace(rig.ws)
+			if err != nil {
+				t.Fatal(err)
+			}
+			trustProjectHooks(t, workspace, map[string]string{"PreToolUse": hook.command()})
+			rig.ws = workspace
+			ls := newAntigravitySession(t, rig, "accept-edits")
+			id := run(t, rig, ls, hook)
+
+			lines := sessionLines(t, id)
+			if !slices.Contains(lines, "assistant: said-before") {
+				t.Errorf("what agy said before the turn ended is gone: %q", lines)
+			}
+			for _, kind := range []string{"chunk", "reasoning"} {
+				if feedSaid(ls, kind, "-after") {
+					t.Errorf("a window was shown what agy said after the turn ended: %+v", feedEvents(ls, kind))
+				}
+			}
+			if strings.Contains(strings.Join(lines, "\n"), "-after") {
+				t.Errorf("the conversation holds what agy said after the turn ended: %q", lines)
+			}
+			_, messages, _, err := LoadSession(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			results, calls := map[string]int{}, map[string]int{}
+			for _, m := range messages {
+				for _, call := range m.ToolCalls {
+					calls[call.Function.Name]++
+					results[toolUseID(call)] += 0
+				}
+				if m.ToolCallID != nil {
+					results[*m.ToolCallID]++
+				}
+			}
+			for call, n := range results {
+				if n != 1 {
+					t.Errorf("call %s has %d results: %q", call, n, lines)
+				}
+			}
+			if calls["WriteFile"] != 2 || calls["run_command"] != 1 {
+				t.Errorf("the conversation holds the calls %v, want both writes and agy's own command: %q", calls, lines)
+			}
+			if exists(filepath.Join(workspace, "held.txt")) || exists(filepath.Join(workspace, "late.txt")) {
+				t.Error("a write ran after the turn ended")
+			}
+		})
+	}
+}

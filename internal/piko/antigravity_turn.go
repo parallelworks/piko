@@ -636,6 +636,10 @@ func (t *antigravityTurn) update(u acp.SessionUpdate) {
 	if t.refuses() && (u.AgentMessageChunk != nil || u.AgentThoughtChunk != nil || u.ToolCall != nil) {
 		return
 	}
+	// Nor does what it says once the turn was stopped, such as that it made a write the stop kept from running. A call it makes is still recorded, as agy runs its own tools itself.
+	if t.toolCtx.Err() != nil && (u.AgentMessageChunk != nil || u.AgentThoughtChunk != nil) {
+		return
+	}
 	switch {
 	case u.AgentMessageChunk != nil:
 		if text := u.AgentMessageChunk.Content.Text; text != nil && text.Text != "" {
