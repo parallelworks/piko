@@ -389,6 +389,51 @@ func TestShellSandboxPolicyConfines(t *testing.T) {
 	}
 }
 
+// Git records a linked worktree's .git in the main repository, which is found whatever characters its path has.
+func TestShellSandboxPolicyProtectsWorktreesWhateverTheRepositorysPath(t *testing.T) {
+	for _, name := range []string{"plain", "a[1]", `a\b`} {
+		t.Run(name, func(t *testing.T) {
+			setTestHome(t)
+			main := filepath.Join(fspath.Canonicalize(t.TempDir()), name, "repo")
+			if err := os.MkdirAll(main, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			testhome.InitGit(t, main)
+			// In the temp folder, which sandboxed commands write, and where EnterWorktree makes one.
+			away, managed := filepath.Join(fspath.Canonicalize(t.TempDir()), "away"), filepath.Join(main, ".agents", "worktrees", "managed")
+			for _, worktree := range []string{away, managed} {
+				testhome.Git(t, main, "worktree", "add", "-q", worktree)
+			}
+			p, err := shellSandboxPolicy(t.Context(), main, nil, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, worktree := range []string{away, managed} {
+				if dotGit := filepath.Join(worktree, ".git"); !slices.Contains(p.Git, dotGit) {
+					t.Errorf("Git %q lacks %s", p.Git, dotGit)
+				}
+			}
+			requireProtectedPaths(t)
+			for _, worktree := range []string{away, managed} {
+				dotGit := filepath.Join(worktree, ".git")
+				before, err := os.ReadFile(dotGit)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if ok, out := runSandboxed(t, p, main, "echo 'gitdir: /tmp/planted' > '"+dotGit+"'"); ok {
+					t.Errorf("replaced %s: %s", dotGit, out)
+				}
+				if after, _ := os.ReadFile(dotGit); !bytes.Equal(before, after) {
+					t.Errorf("%s = %q", dotGit, after)
+				}
+				if ok, out := runSandboxed(t, p, main, "echo x > '"+filepath.Join(worktree, "notes.txt")+"'"); !ok {
+					t.Errorf("the rest of %s wasn't writable: %s", worktree, out)
+				}
+			}
+		})
+	}
+}
+
 // A .git a sandboxed command wrote in the temp folder or the cache, which aren't repositories pw protects, mustn't decide what the next sandbox keeps read-only.
 func TestShellSandboxPolicyIgnoresGitInTempAndCache(t *testing.T) {
 	setTestHome(t)
