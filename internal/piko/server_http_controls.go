@@ -662,6 +662,9 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		var resp serverapi.ShellResponse
 		var recorded, moved bool
 		if input.RemoteUser == "" {
+			if err := ls.refuseForeignOwner(); err != nil {
+				return nil, mapSessionErr(err)
+			}
 			ls.mu.Lock()
 			if ls.worktreeExit {
 				ls.mu.Unlock()

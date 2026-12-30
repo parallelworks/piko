@@ -170,6 +170,9 @@ blank session. Its `SessionStart` and `InstructionsLoaded` hooks wait for its fi
 neither `SessionStart` nor `SessionEnd`. If the daemon stops first, opening the session again fires
 `SessionStart` with source `resume`, as for any saved session.
 
+A saved session opened while the computer is signed in to another account than the session's holds
+these hooks for its first turn too, and fires `SessionStart` with source `resume`.
+
 ## Reviewing hooks
 
 - **`/hooks`** — opens an interactive browser: arrow-navigable event list → matcher groups →

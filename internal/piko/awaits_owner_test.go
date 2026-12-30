@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -123,23 +124,28 @@ func TestWhatASessionLeftUnfinishedWaitsForItsOwner(t *testing.T) {
 	for name, tc := range map[string]struct {
 		leave func(t *testing.T, ls *liveSession)
 		moved func(*unloadedSession)
+		// requests is what it asks the model once it goes on.
+		requests int
 	}{
-		"goal": {leave: func(t *testing.T, ls *liveSession) {
+		"nothing": {},
+		"goal": {requests: 3, leave: func(t *testing.T, ls *liveSession) {
 			_, _, err := ls.agent.setGoal("the tests pass")
 			require.NoError(t, err)
 		}},
-		"scheduled prompt": {leave: func(t *testing.T, ls *liveSession) {
-			_, err := ls.schedules.create("* * * * *", "check the build", true)
+		"scheduled prompt": {requests: 1, leave: func(t *testing.T, ls *liveSession) {
+			_, err := ls.schedules.create("* * * * *", "check the build", false)
 			require.NoError(t, err)
 		}},
-		"self-paced loop": {leave: func(t *testing.T, ls *liveSession) {
+		"self-paced loop": {requests: 1, leave: func(t *testing.T, ls *liveSession) {
 			_, err := ls.schedules.wakeup("check the build", time.Minute, false)
 			require.NoError(t, err)
 		}},
-		"turn waiting at a usage limit": {moved: func(record *unloadedSession) { record.limitWait = new(soon()) }},
+		"turn waiting at a usage limit": {requests: 1, moved: func(record *unloadedSession) { record.limitWait = new(soon()) }},
+		// The task's own turn, and the session's on its result.
 		"task waiting at a usage limit": {
+			requests: 2,
 			leave: func(t *testing.T, ls *liveSession) {
-				_, err := ls.agent.runSubagentBlocking(t.Context(), SubagentRequest{ID: "task-1", Description: "check the build", Prompt: "check it"})
+				_, err := ls.agent.runSubagentBlocking(t.Context(), SubagentRequest{ID: "task-1", Description: "check the build", Prompt: "check it", rootSessionId: ls.agent.sessionId})
 				require.NoError(t, err)
 			},
 			moved: func(record *unloadedSession) {
@@ -169,7 +175,7 @@ func TestWhatASessionLeftUnfinishedWaitsForItsOwner(t *testing.T) {
 				letPass(2 * time.Minute)
 				require.Zero(t, c.asked(grace), "the session went on with another account's sign-in")
 				require.Equal(t, before, c.asked(ada))
-				require.Equal(t, 1, pausedNotices(ls))
+				require.Equal(t, min(tc.requests, 1), pausedNotices(ls))
 				require.False(t, ls.agent.GoalStatus().Active)
 				kept := ls.unloadRecord()
 				require.Equal(t, left.limitWait, kept.limitWait, "the next daemon wouldn't have the wait")
@@ -179,7 +185,8 @@ func TestWhatASessionLeftUnfinishedWaitsForItsOwner(t *testing.T) {
 				c.signIn(t, ada)
 				c.auth(t, id)
 				letPass(2 * time.Minute)
-				require.Greater(t, c.asked(ada), before, "the session didn't go on for its owner")
+				require.Equal(t, before+tc.requests, c.asked(ada), "the session didn't go on once for its owner")
+				require.NotContains(t, strings.Join(*c.bodies[ada], ""), "(check the build) failed")
 				require.Zero(t, c.asked(grace))
 			})
 		})
@@ -265,6 +272,8 @@ func TestAGoalThatWaitsTakesItsOwnersCommands(t *testing.T) {
 				require.True(t, a.holdGoal())
 				require.True(t, a.GoalStatus().Paused)
 				require.Contains(t, a.goalStatusText(), "Goal paused")
+				require.Contains(t, a.goalStatusText(), "once this session's owner signs in with /auth")
+				require.NotContains(t, a.goalStatusText(), "/goal resume")
 				for _, command := range commands {
 					letPass(time.Minute)
 					_, prompt, err := a.setGoal(command)
@@ -323,5 +332,288 @@ func TestAClearedSessionsWaitDoesNotGoOnInTheNextConversation(t *testing.T) {
 		letPass(2 * time.Minute)
 		require.False(t, ls.waitsForOwner())
 		require.Equal(t, before, c.asked(ada))
+	})
+}
+
+// hold has id, with what change makes of its unload, load while the computer is signed in as grace.
+func (c *twoAccounts) hold(t *testing.T, id string, change func(*unloadedSession)) *liveSession {
+	t.Helper()
+	require.NoError(t, c.server.get(id).agent.saveHeader())
+	c.signIn(t, grace)
+	c.update(t, id, change)
+	ls := c.refuse(t, id)
+	suppressAutoName(ls.agent)
+	return ls
+}
+
+func leaveTurnWait(record *unloadedSession) {
+	record.limitWait = &handedOffLimitWait{ResumeAt: time.Now().Add(time.Minute)}
+}
+
+// The owner signs in just as a session of theirs loads, where /auth in another session can't reach it yet.
+func TestASignInWhileASessionLoadsReachesIt(t *testing.T) {
+	for name, tc := range map[string]struct {
+		// during has signIn run while the session is built.
+		during func(c *twoAccounts, signIn func())
+		// outside is a sign-in no session's /auth passes on.
+		outside bool
+	}{
+		"after its account is known": {during: func(c *twoAccounts, signIn func()) {
+			reads := 0
+			currentPlatformSubject = func() string {
+				account := c.account
+				if reads++; reads == 2 {
+					signIn()
+				}
+				return account
+			}
+		}},
+		"as its credential is read": {during: func(c *twoAccounts, signIn func()) {
+			c.server.newClient = func() (*parallelworks.Client, error) {
+				client, err := c.client()
+				c.server.newClient = c.client
+				signIn()
+				return client, err
+			}
+		}},
+		"as its credential is read, outside every session": {outside: true, during: func(c *twoAccounts, signIn func()) {
+			c.server.newClient = func() (*parallelworks.Client, error) {
+				client, err := c.client()
+				signIn()
+				return client, err
+			}
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := newTwoAccounts(t)
+				id := c.newSession(t)
+				_, _, err := c.server.get(id).agent.setGoal("the tests pass")
+				require.NoError(t, err)
+				c.signIn(t, grace)
+				c.update(t, id, nil)
+				other := c.newSession(t)
+
+				tc.during(c, func() {
+					c.signIn(t, ada)
+					if !tc.outside {
+						c.auth(t, other)
+					}
+				})
+				ls, err := c.server.ensureLive(id, "", false)
+				require.NoError(t, err)
+				letPass(time.Minute)
+				require.False(t, ls.waitsForOwner())
+				checks, turns := countGoalRequests(*c.bodies[ada])
+				require.Equal(t, []int{2, 1}, []int{checks, turns}, "the owner's checks and goal turns")
+				require.Zero(t, c.asked(grace), "grace paid for ada's goal")
+			})
+		})
+	}
+}
+
+// A sign-in outside every session is passed on by nobody, so the session goes by the account its credential is of.
+func TestALoadGoesByTheAccountItsCredentialIsOf(t *testing.T) {
+	// onceKnown has account sign in as soon as the load has a credential and knows whose it is.
+	onceKnown := func(t *testing.T, c *twoAccounts, account string) {
+		reads := 0
+		currentPlatformSubject = func() string {
+			current := c.account
+			if reads++; reads == 2 {
+				c.signIn(t, account)
+			}
+			return current
+		}
+	}
+	t.Run("saved session", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			c := newTwoAccounts(t)
+			id := c.newSession(t)
+			_, _, err := c.server.get(id).agent.setGoal("the tests pass")
+			require.NoError(t, err)
+			c.signIn(t, grace)
+			c.update(t, id, nil)
+			onceKnown(t, c, ada)
+			ls, err := c.server.ensureLive(id, "", false)
+			require.NoError(t, err)
+			letPass(time.Minute)
+			require.True(t, ls.agent.GoalStatus().Paused)
+			require.Zero(t, c.asked(grace), "grace paid for ada's goal")
+		})
+	})
+	t.Run("new session", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			c := newTwoAccounts(t)
+			onceKnown(t, c, grace)
+			ls := c.server.get(c.newSession(t))
+			require.Equal(t, ada, ls.agent.Owner())
+			c.refuse(t, ls.currentId())
+			letPass(time.Minute)
+			require.Zero(t, c.asked(ada), "ada paid for grace's message")
+		})
+	})
+}
+
+// Another account can sign in while a session moves to its owner's sign-in.
+func TestAHeldGoalStaysHeldWhenItsOwnerSignsOutAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newTwoAccounts(t)
+		id := c.newSession(t)
+		_, _, err := c.server.get(id).agent.setGoal("the tests pass")
+		require.NoError(t, err)
+		ls := c.hold(t, id, nil)
+		reads := 0
+		currentPlatformSubject = func() string {
+			if reads++; reads == 1 {
+				return ada
+			}
+			return grace
+		}
+		c.server.followSignIn(t.Context(), ls)
+		letPass(time.Minute)
+		require.True(t, ls.agent.GoalStatus().Paused)
+		require.Zero(t, c.asked(grace), "grace paid for ada's goal")
+	})
+}
+
+// A goal whose check failed stays set with nothing running, and signing in is no reason to run it.
+func TestAuthRestartsNothingThatWasNotHeld(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newTwoAccounts(t)
+		id := c.newSession(t)
+		_, _, err := c.server.get(id).agent.setGoal("the tests pass")
+		require.NoError(t, err)
+		c.auth(t, id)
+		letPass(time.Minute)
+		require.Zero(t, c.asked(ada))
+	})
+}
+
+func TestEveryWindowSeesAHeldGoalGoOn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newTwoAccounts(t)
+		id := c.newSession(t)
+		_, _, err := c.server.get(id).agent.setGoal("the tests pass")
+		require.NoError(t, err)
+		ls := c.hold(t, id, nil)
+		events := make(chan serverapi.StreamEvent, 64)
+		ls.mu.Lock()
+		ls.watchers[events] = struct{}{}
+		ls.mu.Unlock()
+
+		c.signIn(t, ada)
+		c.auth(t, id)
+		ls.mu.Lock()
+		delete(ls.watchers, events)
+		ls.mu.Unlock()
+		close(events)
+		active := false
+		for ev := range events {
+			active = active || ev.State != nil && ev.State.Goal.Active
+		}
+		require.True(t, active, "the goal still shows as paused")
+	})
+}
+
+func TestStopEndsWhatASessionHolds(t *testing.T) {
+	for name, tc := range map[string]struct {
+		leave func(t *testing.T, ls *liveSession)
+		moved func(*unloadedSession)
+	}{
+		"turn waiting at a usage limit": {moved: leaveTurnWait},
+		"goal": {leave: func(t *testing.T, ls *liveSession) {
+			_, _, err := ls.agent.setGoal("the tests pass")
+			require.NoError(t, err)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := newTwoAccounts(t)
+				id := c.newSession(t)
+				if tc.leave != nil {
+					tc.leave(t, c.server.get(id))
+				}
+				ls := c.hold(t, id, tc.moved)
+				require.NoError(t, newDaemonConn(c.dial).stop(t.Context(), id))
+				require.Nil(t, ls.unloadRecord().limitWait)
+
+				c.signIn(t, ada)
+				c.auth(t, id)
+				letPass(2 * time.Minute)
+				require.Zero(t, c.asked(ada), "what was stopped went on")
+				require.False(t, ls.agent.GoalStatus().Active)
+				require.Zero(t, c.asked(grace))
+			})
+		})
+	}
+}
+
+// The model answers a ! command, so one from another account than the session's is refused as a message is.
+func TestAnotherAccountsShellCommandIsRefused(t *testing.T) {
+	for name, held := range map[string]bool{"loaded for its owner": false, "loaded for the other account": true} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := newTwoAccounts(t)
+				id := c.newSession(t)
+				ls := c.server.get(id)
+				suppressAutoName(ls.agent)
+				if held {
+					ls = c.hold(t, id, leaveTurnWait)
+				} else {
+					c.signIn(t, grace)
+				}
+				ran := filepath.Join(c.ws, "ran")
+				_, err := newDaemonConn(c.dial).shell(t.Context(), id, serverapi.ShellRequest{Command: "echo hi > ran"})
+				require.True(t, daemonErrStatus(err, http.StatusForbidden), "! command = %v", err)
+				require.ErrorContains(t, err, "this session belongs to ada@platform.test")
+				letPass(2 * time.Minute)
+				require.NoFileExists(t, ran)
+				require.Zero(t, c.asked(ada)+c.asked(grace))
+				require.Equal(t, held, ls.unloadRecord().limitWait != nil)
+
+				c.signIn(t, ada)
+				_, err = newDaemonConn(c.dial).shell(t.Context(), id, serverapi.ShellRequest{Command: "echo hi > ran"})
+				require.NoError(t, err)
+				require.FileExists(t, ran)
+			})
+		})
+	}
+}
+
+// A hook can have the model judge a session as it starts.
+func TestAHeldSessionStartsForItsOwner(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newTwoAccounts(t)
+		c.ws = workspaceWithHooks(t, map[string]any{"SessionStart": []any{map[string]any{
+			"hooks": []any{map[string]any{"type": "prompt", "prompt": "Is this start fine? $ARGUMENTS"}},
+		}}})
+		id := c.newSession(t)
+		ls := c.server.get(id)
+		suppressAutoName(ls.agent)
+		say := func() {
+			_, err := newDaemonConn(c.dial).sendMessage(t.Context(), id, serverapi.MessageRequest{Text: "look"})
+			require.NoError(t, err)
+			letPass(time.Minute)
+		}
+		say()
+		*c.bodies[ada] = nil
+
+		c.hold(t, id, func(record *unloadedSession) { record.sessionEnded = true })
+		letPass(time.Minute)
+		require.Zero(t, c.asked(grace), "grace paid for a hook of ada's session")
+
+		c.signIn(t, ada)
+		c.auth(t, id)
+		say()
+		say()
+		var starts []string
+		for _, body := range *c.bodies[ada] {
+			if strings.Contains(body, "Is this start fine?") {
+				starts = append(starts, body)
+			}
+		}
+		require.Len(t, starts, 1)
+		require.Contains(t, starts[0], `\"source\":\"resume\"`)
+		require.Zero(t, c.asked(grace))
 	})
 }

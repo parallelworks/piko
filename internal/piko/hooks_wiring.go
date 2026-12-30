@@ -1,6 +1,7 @@
 package piko
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -293,7 +294,7 @@ func startHooks(ctx context.Context, agent *Agent, resumeSession *Session, print
 	return notices
 }
 
-// awaitHeldStartHooks starts, at its first turn, a session created with its start hooks held, and waits for them.
+// awaitHeldStartHooks starts, at its first turn, a session created or loaded with its start hooks held, and waits for them.
 // They run on the engine's context, so an interrupted turn stops waiting without cutting them short, and the next
 // turn waits for the same run rather than starting another. An error is the interruption: the prompt must not go on
 // to take the context the next one is owed.
@@ -306,7 +307,7 @@ func (a *Agent) awaitHeldStartHooks(ctx context.Context, emit turnEmitter) error
 	}
 	if a.startHooksHeld.CompareAndSwap(true, false) {
 		fireInstructionsLoaded(context.WithoutCancel(ctx), a)
-		a.heldStartHooksDone = a.dispatchSessionStart("startup")
+		a.heldStartHooksDone = a.dispatchSessionStart(cmp.Or(a.heldStartSource, "startup"))
 	}
 	_, end := a.timeAsTools(ctx)
 	defer end()
@@ -429,6 +430,8 @@ type hookAgentState struct {
 	consecStopBlocks   int
 	// startHooksHeld marks a session whose start hooks wait for its first turn.
 	startHooksHeld atomic.Bool
+	// heldStartSource is the source they get, empty for a new session's.
+	heldStartSource string
 	// heldStartHooksDone closes once those hooks finish; nil when no turn has to wait for them. Turn goroutine only.
 	heldStartHooksDone <-chan struct{}
 	// reviewedHooksMu guards reviewedHooksFp: the /hooks route and the /hooks commands answer separate requests.

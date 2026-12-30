@@ -3312,8 +3312,6 @@ func TestRemoteShellHookNoticesAreUnnumbered(t *testing.T) {
 // workspaceWithBashHooks is a trusted workspace whose hooks, by event, match Bash.
 func workspaceWithBashHooks(t *testing.T, commands map[string][]string) string {
 	t.Helper()
-	// Hook trust is keyed by the canonical workspace the session resolves.
-	ws := fspath.Canonicalize(t.TempDir())
 	events := map[string]any{}
 	for event, list := range commands {
 		var hooks []any
@@ -3322,6 +3320,14 @@ func workspaceWithBashHooks(t *testing.T, commands map[string][]string) string {
 		}
 		events[event] = []any{map[string]any{"matcher": "Bash", "hooks": hooks}}
 	}
+	return workspaceWithHooks(t, events)
+}
+
+// workspaceWithHooks is a trusted workspace whose settings have events as their hooks.
+func workspaceWithHooks(t *testing.T, events map[string]any) string {
+	t.Helper()
+	// Hook trust is keyed by the canonical workspace the session resolves.
+	ws := fspath.Canonicalize(t.TempDir())
 	settings, _ := json.Marshal(map[string]any{"hooks": events})
 	if err := os.MkdirAll(filepath.Join(ws, ".agents"), 0o755); err != nil {
 		t.Fatal(err)

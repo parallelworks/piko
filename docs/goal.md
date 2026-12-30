@@ -98,7 +98,8 @@ condition carries over; the timer, turn count, and token baseline start fresh. A
 already achieved or cleared is history and is not restored.
 
 If the computer is signed in to a different account than the session's, the goal shows as paused
-and spends nothing. It picks back up once you sign in with `/auth`.
+and spends nothing. It picks back up once you sign in with `/auth`, or when the session is next
+opened if it was unloaded meanwhile.
 
 ## How the check works
 

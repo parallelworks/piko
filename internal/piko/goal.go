@@ -359,6 +359,12 @@ func (a *Agent) holdGoal() bool {
 	return true
 }
 
+func (a *Agent) goalRunsOrIsHeld() bool {
+	a.goalMu.Lock()
+	defer a.goalMu.Unlock()
+	return a.goal != nil && a.goal.state == goalActive
+}
+
 func (a *Agent) releaseGoal() {
 	a.goalMu.Lock()
 	defer a.goalMu.Unlock()
@@ -650,10 +656,11 @@ func (a *Agent) goalStatusText() string {
 	goal := a.goal
 	var condition, reason string
 	var state goalState
+	goOn := "/goal resume to pick it back up."
 	if goal != nil {
 		condition, state, reason = goal.condition, goal.state, goal.lastReason
 		if goal.held {
-			state = goalPaused
+			state, goOn = goalPaused, "It goes on once this session's owner signs in with /auth."
 		}
 	}
 	a.goalMu.Unlock()
@@ -680,7 +687,7 @@ func (a *Agent) goalStatusText() string {
 		fmt.Fprintf(&b, "  Last check: %s\n", reason)
 	}
 	if state == goalPaused {
-		b.WriteString("\n  /goal resume to pick it back up.")
+		b.WriteString("\n  " + goOn)
 	}
 	return strings.TrimRight(b.String(), "\n")
 }

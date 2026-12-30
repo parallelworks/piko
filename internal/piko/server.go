@@ -133,6 +133,8 @@ type appServer struct {
 	// reaches every session built after it; nil (tests, in-process servers)
 	// pins the startup client.
 	newClient func() (*parallelworks.Client, error)
+	// signIns counts the sign-ins rotateCredential passed on, so a session being built then can tell it missed one.
+	signIns atomic.Int64
 	// execPath/execInfo identify the binary this daemon started from, for the
 	// health self-check.
 	execPath string
@@ -516,6 +518,8 @@ type liveSession struct {
 	// awaitsOwner marks a session loaded while the computer is signed in to another account than its owner's. Nothing it
 	// left unfinished goes on until /auth, as it would run on that sign-in.
 	awaitsOwner bool
+	// heldCommands are the saved commands a session that awaits its owner takes up then.
+	heldCommands []foundCommand
 
 	// stateMu serializes state-snapshot emission (see maybeEmitState) and guards
 	// lastState; ls.mu cannot, because emitting takes it.
@@ -612,6 +616,17 @@ func (s *appServer) sdkClient() *parallelworks.Client {
 	return s.client
 }
 
+// signedInClient is sdkClient with the account it signs in as, resolved again where another account signs in meanwhile.
+func (s *appServer) signedInClient() (client *parallelworks.Client, account string) {
+	for {
+		account = currentPlatformSubject()
+		client = s.sdkClient()
+		if currentPlatformSubject() == account {
+			return client, account
+		}
+	}
+}
+
 // createSession builds and registers a hosted agent for a new or resumed
 // session id. It is the single chokepoint for the remote permission ceiling:
 // the clamp lands on the mode this actually resolves, whether it came from the
@@ -688,7 +703,8 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	if err != nil {
 		return nil, err
 	}
-	client := s.sdkClient()
+	signIns := s.signIns.Load()
+	client, signedIn := s.signedInClient()
 	config.Organization.Refresh(s.ctx, client)
 	// Workspace trust is a stdin prompt in the CLI; the daemon has no stdin, so
 	// it takes the non-TTY stance: not-yet-trusted workspace settings and
@@ -1123,7 +1139,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	applyOwnerSettings(agent.engine)
 	// The recorded owner survives account switches; only a fresh session (or a
 	// pre-stamp header) takes the machine's current identity.
-	owner := currentPlatformSubject()
+	owner := signedIn
 	if resumeSession != nil && resumeSession.Owner != "" {
 		owner = resumeSession.Owner
 	}
@@ -1160,7 +1176,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		untrustedDefs: untrustedDefs,
 		schedules:     schedules,
 	}
-	foreign := ls.refuseForeignOwner()
+	foreign := ls.refuseUnlessOwner(signedIn)
 	awaitsOwner := resumeSession != nil && foreign != nil
 	ls.awaitsOwner = awaitsOwner
 	builtLS = ls
@@ -1339,6 +1355,23 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		ls.lastRemote = prev.limitWait.Remote
 		agent.handedOffWait.Store(&waitHandoff{resumeAt: prev.limitWait.ResumeAt, outage: prev.limitWait.Outage, retry: prev.limitWait.Retry})
 	}
+	// Settled before anything can take the session, as a sign-in may have it go on from then.
+	var commands []foundCommand
+	if root := agent.savedCommandsFolder(); resumeSession != nil && root != "" {
+		agent.shellTasks.clearSettledCommands(root)
+		commands = unreportedCommands(root)
+		if len(commands) > 0 && (!unloaded || prev.lastRemote) {
+			// With no record of who drove the session last, as after a crash, the turn a result wakes gets the narrower,
+			// remote permissions. Set even when the commands aren't taken up here, as the next unload records it.
+			ls.mu.Lock()
+			ls.lastRemote = true
+			ls.mu.Unlock()
+		}
+	}
+	if awaitsOwner {
+		// A result would wake the session on another account's sign-in.
+		ls.heldCommands = commands
+	}
 	if awaitsOwner && (goalHeld || schedules.active() || prev.limitWait != nil || len(prev.taskWaits) > 0) {
 		agent.announceOnLoad("notice", "Paused: "+foreign.Error())
 	}
@@ -1347,10 +1380,14 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	// SessionStart again would run the user's hooks once per idle gap, against a
 	// SessionEnd eviction deliberately suppressed. An unload whose SessionEnd
 	// did fire (a panic drop) starts over, pairing the hooks up again. One still
-	// waiting for its first turn goes on waiting.
-	if (req.HoldStartHooks && !resume) || prev.startHooksHeld {
+	// waiting for its first turn goes on waiting, and one that awaits its owner starts to, as a hook can ask the model.
+	starts := !unloaded || prev.sessionEnded
+	if (req.HoldStartHooks && !resume) || prev.startHooksHeld || awaitsOwner && starts {
 		agent.startHooksHeld.Store(true)
-	} else if !unloaded || prev.sessionEnded {
+		if len(resumeMessages) > 0 {
+			agent.heldStartSource = "resume"
+		}
+	} else if starts {
 		startFired = true
 		for _, n := range startHooks(s.ctx, agent, resumeSession, false) {
 			agent.announceOnLoad("notice", "hook: "+n)
@@ -1389,6 +1426,9 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	s.mu.Unlock()
 	s.lists.notify(id)
 	registered = true
+	if s.signIns.Load() != signIns {
+		s.followSignIn(s.ctx, ls)
+	}
 	// Loaded before the first snapshot so it reports the model's real window,
 	// which clients size their pastes against; a default the next state then
 	// corrects would flip the web's pastes between card and text. Every turn
@@ -1403,20 +1443,8 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	// `pw piko --remote` is the owner turning remote control on, as /rc and a
 	// --remote resume (a settings patch) are.
 	s.tunnel.nudge(!remote && req.RemoteControl != nil && *req.RemoteControl)
-	if root := agent.savedCommandsFolder(); resumeSession != nil && root != "" {
-		agent.shellTasks.clearSettledCommands(root)
-		commands := unreportedCommands(root)
-		if len(commands) > 0 && (!unloaded || prev.lastRemote) {
-			// With no record of who drove the session last, as after a crash, the turn a result wakes gets the narrower,
-			// remote permissions. Set even when the commands aren't taken up here, as the next unload records it.
-			ls.mu.Lock()
-			ls.lastRemote = true
-			ls.mu.Unlock()
-		}
-		// A result would wake the session on another account's sign-in, so there they stay saved for its owner.
-		if !awaitsOwner {
-			agent.resumeSavedCommands(commands)
-		}
+	if !awaitsOwner {
+		agent.resumeSavedCommands(commands)
 	}
 	// The first state snapshot lands in the replay buffer, so every watcher —
 	// parked ones just handed over included — starts with the control surface
@@ -1451,16 +1479,15 @@ func (ls *liveSession) resumeForOwner() {
 	}
 	ls.mu.Lock()
 	awaited := ls.awaitsOwner && !ls.closed
+	commands := ls.heldCommands
 	if awaited {
-		ls.awaitsOwner = false
+		ls.awaitsOwner, ls.heldCommands = false, nil
 	}
 	ls.mu.Unlock()
 	if !awaited {
 		return
 	}
-	if root := ls.agent.savedCommandsFolder(); root != "" {
-		ls.agent.resumeSavedCommands(unreportedCommands(root))
-	}
+	ls.agent.resumeSavedCommands(commands)
 	ls.agent.releaseGoal()
 	ls.maybeEmitState()
 	ls.armGoalCheck()
@@ -1609,11 +1636,14 @@ func displaySubject(subject string) string {
 // allowed (the OS user can read the transcript files regardless), and an
 // explicit /auth inside the session re-stamps it deliberately.
 func (ls *liveSession) refuseForeignOwner() error {
+	return ls.refuseUnlessOwner(currentPlatformSubject())
+}
+
+func (ls *liveSession) refuseUnlessOwner(current string) error {
 	owner := ls.agent.Owner()
 	if owner == "" || ls.agent.HoldsOwnCredential() {
 		return nil
 	}
-	current := currentPlatformSubject()
 	if current == "" || current == owner {
 		return nil
 	}
@@ -2177,6 +2207,7 @@ func (ls *liveSession) clear(ctx context.Context, client string, fresh func() er
 	// The failure was the outgoing conversation's; the fresh one has run no turn.
 	ls.lastError = ""
 	ls.signedOut = nil
+	ls.heldCommands = nil
 	ls.timing = turnTiming{}
 	ls.withdrawnNoteIds = nil
 	s.sessions[newId] = ls
@@ -3783,13 +3814,16 @@ func (ls *liveSession) interrupt() {
 
 // stop leaves detached children running, as interrupt does.
 func (ls *liveSession) stop(remote bool) error {
-	if ls.agent.GoalStatus().Active {
+	if ls.agent.goalRunsOrIsHeld() {
 		// Through /goal so the transcript records the pause and a check in flight is stranded.
 		if _, err := ls.goalCommand("pause", remote, ""); err != nil {
 			return err
 		}
 	}
 	ls.interrupt()
+	if ls.waitsForOwner() {
+		ls.agent.handedOffWait.Store(nil)
+	}
 	return nil
 }
 
@@ -4228,6 +4262,8 @@ func (ls *liveSession) waitPumpsSettled(timeout time.Duration) bool {
 // window it was typed in would leave every other session failing on the
 // credential the user just replaced.
 func (s *appServer) rotateCredential(ctx context.Context, except *liveSession) {
+	// Counted before the sessions are read: one registered after that sees the count changed.
+	s.signIns.Add(1)
 	s.mu.Lock()
 	others := make([]*liveSession, 0, len(s.sessions))
 	for _, ls := range s.sessions {
@@ -4237,23 +4273,28 @@ func (s *appServer) rotateCredential(ctx context.Context, except *liveSession) {
 		}
 	}
 	s.mu.Unlock()
-	subject := currentPlatformSubject()
 	for _, ls := range others {
-		// Same-subject rotation only: an account SWITCH must not migrate other
-		// sessions' billing and authority. They keep their original credential,
-		// refuse turns while mismatched (refuseForeignOwner), and resume the
-		// moment their owner signs back in.
-		if owner := ls.agent.Owner(); owner != "" && subject != "" && owner != subject {
-			ls.agent.announceAs("warning", fmt.Sprintf(
-				"this machine signed in as %s; this session belongs to %s and is paused until they sign back in", displaySubject(subject), displaySubject(owner)))
-			continue
-		}
-		if _, err := ls.agent.ReauthenticateFromStore(ctx); err != nil {
-			ls.agent.announceAs("warning", "this session could not switch to the new sign-in: "+err.Error())
-			continue
-		}
-		ls.resumeForOwner()
+		s.followSignIn(ctx, ls)
 	}
+}
+
+// followSignIn has a session use the computer's new sign-in, unless it is another account's.
+func (s *appServer) followSignIn(ctx context.Context, ls *liveSession) {
+	// Same-subject rotation only: an account SWITCH must not migrate other
+	// sessions' billing and authority. They keep their original credential,
+	// refuse turns while mismatched (refuseForeignOwner), and resume the
+	// moment their owner signs back in.
+	subject := currentPlatformSubject()
+	if owner := ls.agent.Owner(); owner != "" && subject != "" && owner != subject {
+		ls.agent.announceAs("warning", fmt.Sprintf(
+			"this machine signed in as %s; this session belongs to %s and is paused until they sign back in", displaySubject(subject), displaySubject(owner)))
+		return
+	}
+	if _, err := ls.agent.ReauthenticateFromStore(ctx); err != nil {
+		ls.agent.announceAs("warning", "this session could not switch to the new sign-in: "+err.Error())
+		return
+	}
+	ls.resumeForOwner()
 }
 
 // shutdownAll closes every hosted session, for daemon exit.
