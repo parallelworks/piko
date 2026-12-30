@@ -410,7 +410,7 @@ type antigravityTurn struct {
 	idle     chan struct{}
 	stopped  bool
 
-	// late runs PostToolBatch for a reply whose last piko call agy answered itself, apart from agy's updates, which mustn't wait on it.
+	// late runs PostToolBatch for a reply whose last piko call agy answered itself, apart from agy's updates, which mustn't wait on it. It also counts the handovers readQueued has under way, which agy exiting doesn't end.
 	late sync.WaitGroup
 
 	mu      sync.Mutex
@@ -995,6 +995,9 @@ func (t *antigravityTurn) readQueued(steer *antigravityQueuedSteer, images []str
 		t.mu.Unlock()
 		return
 	}
+	// Under mu, so none starts once the turn waits for them.
+	t.late.Add(1)
+	defer t.late.Done()
 	// Again, as the requests agy made since didn't hold them.
 	t.unread = append(t.unread, images...)
 	steer.read = true

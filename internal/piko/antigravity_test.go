@@ -2320,6 +2320,29 @@ func TestAntigravityLeavesOutTheImagesOfAQueuedMessageTheModelRefused(t *testing
 	}
 }
 
+// agy can exit while the conversation takes a queued message over, and the turn records what it left only after that.
+func TestAntigravityTurnWaitsForAHandoverUnderWay(t *testing.T) {
+	started, goOn := make(chan struct{}), make(chan struct{})
+	var ended atomic.Bool
+	steer := &antigravityQueuedSteer{handovers: []handover{{message: parallelworks.ChatMessage{Role: "user", Content: "also this"}, joined: func() {
+		close(started)
+		<-goOn
+		ended.Store(true)
+	}}}}
+	turn := &antigravityTurn{a: &Agent{}, replies: []*antigravityReply{{}}, queued: []*antigravityQueuedSteer{steer}}
+	go turn.readQueued(steer, nil)
+	<-started
+
+	// As runAntigravityExchange does once Prompt returned.
+	turn.closeUpdates()
+	time.AfterFunc(50*time.Millisecond, func() { close(goOn) })
+	turn.late.Wait()
+
+	if !ended.Load() {
+		t.Fatal("the turn went on during the handover")
+	}
+}
+
 // piko can hear that agy goes on to a queued message only once the turn is over, as when agy exits. The message then goes out with the next prompt, and nowhere else.
 func TestAntigravityPassesOnAQueuedMessageItHearsOfTooLate(t *testing.T) {
 	steer := &antigravityQueuedSteer{handovers: []handover{{message: parallelworks.ChatMessage{Role: "user", Content: "also this"}}}, images: true}
