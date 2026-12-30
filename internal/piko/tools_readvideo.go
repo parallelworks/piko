@@ -196,7 +196,7 @@ func (t *ReadVideoTool) ExecuteResult(ctx context.Context, rawArgs json.RawMessa
 			return TextResult(deny), err
 		}
 	}
-	f, err := openVideoFile(t.workspace, resolved)
+	f, err := openVideoFile(ctx, t.workspace, resolved)
 	if err != nil {
 		return ToolResult{}, fmt.Errorf("open video: %w", err)
 	}
@@ -664,7 +664,7 @@ func (r videoRead) run(ctx context.Context, program string, args func(input stri
 		return "", err
 	}
 	defer videoRuns.Release(1)
-	f, err := r.open()
+	f, err := r.open(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -691,14 +691,14 @@ func (r videoRead) run(ctx context.Context, program string, args func(input stri
 }
 
 // openVideoFile leaves what it opened for its caller to check, as a pipe put at the path doesn't hold it.
-func openVideoFile(workspace, resolved string) (*os.File, error) {
-	return regularfile.OpenUnchecked(func(flag int) (*os.File, error) {
+func openVideoFile(ctx context.Context, workspace, resolved string) (*os.File, error) {
+	return regularfile.OpenUnchecked(ctx, func(flag int) (*os.File, error) {
 		return openReadFileFlags(workspace, "", resolved, flag)
 	})
 }
 
-func (r videoRead) open() (*os.File, error) {
-	f, err := openVideoFile(r.tool.workspace, r.path)
+func (r videoRead) open(ctx context.Context) (*os.File, error) {
+	f, err := openVideoFile(ctx, r.tool.workspace, r.path)
 	if err != nil {
 		return nil, err
 	}

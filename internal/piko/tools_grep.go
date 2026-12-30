@@ -154,11 +154,14 @@ func (t *GrepTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 			return deny, err
 		}
 	}
+	timeout := cmp.Or(t.timeout, searchTimeout)
+	searchCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	if info, statErr := os.Stat(searchPath); statErr == nil && !info.IsDir() {
 		// The refusal above judged the one file.
 		denied = nil
 		// ripgrep reads any file it is given by name, and would wait at a pipe for the whole time limit.
-		if f, err := regularfile.Open(searchPath); err == nil {
+		if f, err := regularfile.Open(searchCtx, searchPath); err == nil {
 			f.Close()
 		} else if errors.Is(err, regularfile.ErrNotRegular) {
 			return "", err
@@ -182,9 +185,6 @@ func (t *GrepTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		offset = *args.Offset
 	}
 
-	timeout := cmp.Or(t.timeout, searchTimeout)
-	searchCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
 	var out string
 	if rgPath, lookErr := exec.LookPath("rg"); lookErr == nil {
 		out, err = t.executeRipgrep(searchCtx, rgPath, args, searchPath, outputMode, headLimit, offset, denied)

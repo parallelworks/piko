@@ -269,7 +269,8 @@ func openPreviewFile(root *os.Root, rel string) (_ *os.File, err error) {
 		return nil, errFileUnavailable
 	}
 	// Nonblocking open keeps a replaced regular file from turning the request into a FIFO wait.
-	f, err := regularfile.OpenUnchecked(func(flag int) (*os.File, error) { return parent.OpenFile(name, flag, 0) })
+	// Tried once, as the caller can hold worktreeMu, which every turn takes as it starts.
+	f, err := regularfile.OpenUnchecked(regularfile.NoWait, func(flag int) (*os.File, error) { return parent.OpenFile(name, flag, 0) })
 	if err != nil {
 		return nil, errFileUnavailable
 	}

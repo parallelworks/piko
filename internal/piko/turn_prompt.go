@@ -147,7 +147,7 @@ func (a *Agent) prepareTurnPrompt(ctx context.Context, userPrompt string, pastes
 	prepared.typed = displayText(userPrompt, pastes)
 	prepared.activation, prepared.skill = activationRecordForEnvelope(a.skillRuntime.ActiveRecords(), userPrompt)
 	retained = prepared.skill && hasPending && prepared.activation.Marker == pending.Marker
-	expanded, refImages := a.resolveTurnFileRefs(userPrompt, refs, prepared.activation, prepared.skill, emit.notice)
+	expanded, refImages := a.resolveTurnFileRefs(ctx, userPrompt, refs, prepared.activation, prepared.skill, emit.notice)
 	images = append(images, refImages...)
 	var injected []string
 	for _, c := range a.drainHookContext() {

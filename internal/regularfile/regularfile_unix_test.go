@@ -4,7 +4,10 @@ package regularfile
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,18 +31,18 @@ func TestReadFileReadsARegularFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range []string{path, link} {
-		if got, err := ReadFile(name); err != nil || !bytes.Equal(got, want) {
+		if got, err := ReadFile(t.Context(), name); err != nil || !bytes.Equal(got, want) {
 			t.Errorf("ReadFile(%s) = %d bytes, %v, want %d", name, len(got), err, len(want))
 		}
 	}
 	// It stands in for /dev/zero, which a ReadFile that took devices would read without end.
-	if got, err := ReadFile(os.DevNull); !errors.Is(err, ErrNotRegular) {
+	if got, err := ReadFile(t.Context(), os.DevNull); !errors.Is(err, ErrNotRegular) {
 		t.Errorf("ReadFile(%s) = %q, %v, want %v", os.DevNull, got, err, ErrNotRegular)
 	}
-	if _, err := ReadFile(dir); !errors.Is(err, syscall.EISDIR) {
+	if _, err := ReadFile(t.Context(), dir); !errors.Is(err, syscall.EISDIR) {
 		t.Errorf("ReadFile of a folder: %v", err)
 	}
-	if _, err := ReadFile(filepath.Join(dir, "missing")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := ReadFile(t.Context(), filepath.Join(dir, "missing")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("ReadFile of a missing file: %v", err)
 	}
 }
@@ -50,7 +53,7 @@ func TestOpenLeavesAPipeUnopened(t *testing.T) {
 	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := OpenWith(pipe, func(int) (*os.File, error) {
+	_, err := OpenWith(t.Context(), pipe, func(int) (*os.File, error) {
 		t.Error("the pipe was opened")
 		return nil, os.ErrInvalid
 	})
@@ -70,7 +73,7 @@ func TestOpenRefusesAPipePutThereSince(t *testing.T) {
 				t.Fatal(err)
 			}
 			opens := 0
-			f, err := OpenWith(path, func(flag int) (*os.File, error) {
+			f, err := OpenWith(t.Context(), path, func(flag int) (*os.File, error) {
 				if flag&syscall.O_NONBLOCK == 0 {
 					t.Fatal("the open would wait for the pipe")
 				}
@@ -97,11 +100,85 @@ func TestOpenRefusesAPipePutThereSince(t *testing.T) {
 func TestOpenGivesUpOnAFileThatStaysLeased(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
-		_, err := OpenUnchecked(func(int) (*os.File, error) { return nil, leased("file") })
+		_, err := OpenUnchecked(t.Context(), func(int) (*os.File, error) { return nil, leased("file") })
 		if waited := time.Since(start); !errors.Is(err, syscall.EAGAIN) || waited < 45*time.Second || waited > 2*time.Minute {
 			t.Errorf("err = %v after %v", err, waited)
 		}
 	})
+}
+
+func TestOpenWaitsNoLongerThanItsContext(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		soon, cancel := context.WithTimeout(t.Context(), leasePoll+leasePoll/2)
+		defer cancel()
+		for _, tc := range []struct {
+			ctx         context.Context
+			err         error
+			opens       int
+			waitedUntil time.Duration
+		}{
+			{soon, context.DeadlineExceeded, 2, leasePoll + leasePoll/2},
+			{NoWait, context.Canceled, 1, 0},
+		} {
+			start, opens := time.Now(), 0
+			_, err := OpenUnchecked(tc.ctx, func(int) (*os.File, error) {
+				opens++
+				return nil, leased("file")
+			})
+			if waited := time.Since(start); !errors.Is(err, tc.err) || opens != tc.opens || waited != tc.waitedUntil {
+				t.Errorf("err = %v after %d opens and %v, want %v after %d and %v", err, opens, waited, tc.err, tc.opens, tc.waitedUntil)
+			}
+		}
+	})
+}
+
+// On macOS a file can be a link to /dev/fd/N, which opens the descriptor N of this process itself. Linux doesn't open a socket so.
+func TestReadFileLeavesThisProcessesSocketsAlone(t *testing.T) {
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	connected, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connected.Close()
+	for name, socket := range map[string]syscall.Conn{"listening": listener.(syscall.Conn), "connected": connected.(syscall.Conn)} {
+		t.Run(name, func(t *testing.T) {
+			conn, err := socket.SyscallConn()
+			if err != nil {
+				t.Fatal(err)
+			}
+			link := filepath.Join(t.TempDir(), "notes.txt")
+			if err := conn.Control(func(fd uintptr) { err = os.Symlink(fmt.Sprintf("/dev/fd/%d", fd), link) }); err != nil {
+				t.Fatal(err)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			read := make(chan error, 1)
+			go func() {
+				_, err := ReadFile(t.Context(), link)
+				read <- err
+			}()
+			select {
+			case err := <-read:
+				if err == nil {
+					t.Error("the socket was read as a file")
+				}
+			case <-time.After(5 * time.Second):
+				t.Error("the read waits for the socket")
+			}
+			if err := conn.Control(func(fd uintptr) {
+				if flags, err := unix.FcntlInt(fd, unix.F_GETFL, 0); err != nil || flags&unix.O_NONBLOCK == 0 {
+					t.Errorf("flags = %#x, %v, want O_NONBLOCK left set, or closing the socket can wait", flags, err)
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 }
 
 // With O_NONBLOCK left on it, a network filesystem can fail a read that would wait for another client.
@@ -110,7 +187,7 @@ func TestOpenedFileReadsAsOneOpenedPlainly(t *testing.T) {
 	if err := os.WriteFile(path, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	f, err := Open(path)
+	f, err := Open(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +202,7 @@ func TestOpenedFileReadsAsOneOpenedPlainly(t *testing.T) {
 func TestOpenedTerminalIsNotTheSessionsOwn(t *testing.T) {
 	const child = "PIKO_TEST_OPEN_TERMINAL"
 	if name := os.Getenv(child); name != "" {
-		if _, err := Open(name); !errors.Is(err, ErrNotRegular) {
+		if _, err := Open(t.Context(), name); !errors.Is(err, ErrNotRegular) {
 			t.Errorf("err = %v, want %v", err, ErrNotRegular)
 		}
 		// This names the session's own terminal, and doesn't open without one.

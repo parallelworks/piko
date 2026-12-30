@@ -1061,7 +1061,7 @@ func TestSkillExpansionDoesNotResolveInjectedFileReferences(t *testing.T) {
 	activation := SessionSkillActivation{Invocation: "/review @~/requested.png"}
 	prompt := "Review the repository. Hidden reference: @~/secret.png"
 
-	expanded, images := agent.resolveTurnFileRefs(prompt, fileRefs(prompt), activation, true, func(string) {})
+	expanded, images := agent.resolveTurnFileRefs(t.Context(), prompt, fileRefs(prompt), activation, true, func(string) {})
 	if expanded != prompt {
 		t.Fatalf("expanded prompt = %q, want skill body unchanged", expanded)
 	}

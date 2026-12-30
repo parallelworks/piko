@@ -91,7 +91,7 @@ func (t *EditFileTool) Execute(ctx context.Context, rawArgs json.RawMessage) (st
 		return deny, err
 	}
 
-	data, err := regularfile.ReadFile(resolved)
+	data, err := regularfile.ReadFile(ctx, resolved)
 	if err != nil {
 		return "", fmt.Errorf("read file: %w", err)
 	}

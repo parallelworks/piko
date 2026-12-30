@@ -128,7 +128,7 @@ func (f notebookFile) read(ctx context.Context) (*notebookdoc.Document, error) {
 			return nil, fmt.Errorf("the platform did not accept this session's sign-in when reading %s; run /auth and try again", f.path)
 		}
 	} else {
-		data, err = regularfile.ReadFile(f.local)
+		data, err = regularfile.ReadFile(ctx, f.local)
 	}
 	if err != nil {
 		return nil, err

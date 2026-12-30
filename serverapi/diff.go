@@ -25,7 +25,8 @@ func (f EditedFiles) file(path string) (string, bool) {
 	if kept, ok := f[path]; ok {
 		return kept.content, kept.read
 	}
-	data, err := regularfile.ReadFile(path)
+	// No one can stop this, so it doesn't wait for another program's lease on the file.
+	data, err := regularfile.ReadFile(regularfile.NoWait, path)
 	file := editedFile{content: string(data), read: err == nil}
 	if f != nil {
 		f[path] = file
