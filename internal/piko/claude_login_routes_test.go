@@ -92,6 +92,7 @@ func TestClaudeLoginHTTPCancelAfterRevocationAndRejectMalformedInput(t *testing.
 		{Account: "../escape", Columns: 80, Rows: 24},
 		{Account: ".", Columns: 80, Rows: 24},
 		{Account: "..", Columns: 80, Rows: 24},
+		{Account: "unstarted.lock", Columns: 80, Rows: 24},
 		{Account: "unstarted", Columns: 501, Rows: 24},
 		{Account: "unstarted", Columns: 80, Rows: 0},
 	} {
