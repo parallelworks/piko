@@ -4294,7 +4294,10 @@ func (s *appServer) followSignIn(ctx context.Context, ls *liveSession) {
 		ls.agent.announceAs("warning", "this session could not switch to the new sign-in: "+err.Error())
 		return
 	}
-	ls.resumeForOwner()
+	// A sign-in that names no account may be anyone's: what is held waits for its owner, or for /auth in this session.
+	if subject != "" {
+		ls.resumeForOwner()
+	}
 }
 
 // shutdownAll closes every hosted session, for daemon exit.

@@ -476,6 +476,29 @@ func TestAHeldGoalStaysHeldWhenItsOwnerSignsOutAgain(t *testing.T) {
 	})
 }
 
+// An API key can be signed in with that names no account, so nothing says that it is the owner's.
+func TestAHeldGoalWaitsOutASignInWithNoNameElsewhere(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newTwoAccounts(t)
+		id := c.newSession(t)
+		_, _, err := c.server.get(id).agent.setGoal("the tests pass")
+		require.NoError(t, err)
+		ls := c.hold(t, id, nil)
+		other := c.newSession(t)
+		currentPlatformSubject = func() string { return "" }
+
+		c.auth(t, other)
+		letPass(time.Minute)
+		require.True(t, ls.agent.GoalStatus().Paused)
+		require.Zero(t, c.asked(ada)+c.asked(grace), "the goal went on without its owner")
+
+		c.auth(t, id)
+		letPass(time.Minute)
+		checks, turns := countGoalRequests(*c.bodies[grace])
+		require.Equal(t, []int{2, 1}, []int{checks, turns})
+	})
+}
+
 // A goal whose check failed stays set with nothing running, and signing in is no reason to run it.
 func TestAuthRestartsNothingThatWasNotHeld(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
