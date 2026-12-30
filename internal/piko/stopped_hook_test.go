@@ -440,6 +440,39 @@ func TestCallsWaitingAsTheTurnEndsDoNotReadAsMadeInAnySession(t *testing.T) {
 	}
 }
 
+// A call that had started when the daemon stopped may have done part of its work, so no session says that it did not run, which would have the model make it again.
+func TestACallRunningAsTheDaemonStopsIsRecordedAsUnfinished(t *testing.T) {
+	const tool = "mcp__db__migrate"
+	for kind, session := range sessionKinds(parallelworks.FunctionCall{Name: tool, Arguments: `{}`}) {
+		t.Run(kind, func(t *testing.T) {
+			rig := session.rig(t)
+			ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: session.model, PermissionMode: "bypass-permissions"}, false, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			skipModelMetadata(ls.agent)
+			var started atomic.Bool
+			ls.agent.currentTools().AddTools([]ToolImpl{stubTool{name: tool, run: func(ctx context.Context) (string, error) {
+				started.Store(true)
+				<-ctx.Done()
+				return "", ctx.Err()
+			}}})
+			id := ls.id
+			if _, err := ls.submit(turnPrompt{text: "write the file", turnId: newTurnId()}); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Within(t, 20*time.Second, "the call to start", started.Load)
+			rig.server.shutdownAll(reasonOther)
+			awaitTurnsSettled(t, ls)
+
+			lines := sessionLines(t, id)
+			if want := []string{"tool: Error: " + tool + " did not finish: the turn was interrupted because the piko daemon stopped.", "assistant: " + reasonMarker(string(errDaemonStopped))}; len(lines) < 2 || !slices.Equal(lines[len(lines)-2:], want) {
+				t.Errorf("the conversation ends %q, want %q", lines, want)
+			}
+		})
+	}
+}
+
 // A turn can end after the call's hooks, as somebody is asked about it: a yes that comes with the stop runs nothing, whether the registry asks or the tool itself.
 func TestACallApprovedAsItsTurnEndsDoesNotRun(t *testing.T) {
 	outside := t.TempDir()

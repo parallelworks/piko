@@ -218,8 +218,8 @@ func TestAPromptTheTurnsStopTookDownIsNoDecline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := errDaemonStopped.NotRun("Bash"); result.Text != want {
-		t.Errorf("result = %q, want %q", result.Text, want)
+	if want := errDaemonStopped.NotRun("Bash"); result.Text != want || !result.notRun {
+		t.Errorf("result = %q (not run %v), want %q", result.Text, result.notRun, want)
 	}
 }
 
