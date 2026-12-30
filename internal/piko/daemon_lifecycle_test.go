@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -51,6 +52,21 @@ func serveOnDaemonSocket(t *testing.T, handler http.Handler) {
 	t.Cleanup(func() { _, _ = server.Close(), ln.Close() })
 }
 
+// holdTeardown holds ls's teardown once it begins, which begun reports, until finish runs.
+func holdTeardown(t *testing.T, ls *liveSession) (begun <-chan struct{}, finish func()) {
+	t.Helper()
+	tearing, held := make(chan struct{}), make(chan struct{})
+	finish = sync.OnceFunc(func() { close(held) })
+	t.Cleanup(finish)
+	stop := ls.cancelCtx
+	ls.cancelCtx = func() {
+		close(tearing)
+		<-held
+		stop()
+	}
+	return tearing, finish
+}
+
 // The socket lock is the daemon's liveness signal: held from before the bind
 // until after every session is torn down, so `daemon stop` and a successor's
 // stale-socket pass wait out SessionEnd hooks and lease releases rather than
@@ -92,7 +108,20 @@ func TestServeHoldsSocketLockUntilShutdownComplete(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	begun, finish := holdTeardown(t, ls)
 	cancel()
+	select {
+	case <-begun:
+	case <-time.After(15 * time.Second):
+		t.Fatal("the session's teardown never began")
+	}
+	if socketAccepting(t.Context(), socketPath) {
+		t.Error("the socket still accepts while the session is torn down")
+	}
+	if held, err := appdirs.ProbeFileLock(socketPath); err != nil || !held {
+		t.Errorf("the lock must be held while the session is torn down (held=%v err=%v)", held, err)
+	}
+	finish()
 	select {
 	case err := <-served:
 		if err != nil {
