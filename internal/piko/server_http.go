@@ -1,7 +1,6 @@
 package piko
 
 import (
-	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -433,6 +432,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 			slices.SortFunc(out, func(a, b serverapi.Session) int { return b.UpdatedAt.Compare(a.UpdatedAt) })
 		}
 		fillBranches(out)
+		s.fillLeftRunning(out)
 		s.pullRequests.Watch(out)
 		listed := &sessionsOutput{Status: http.StatusOK, Body: out}
 		if remote {
@@ -1529,9 +1529,11 @@ func (s *appServer) sessionReadAll(id string, withHistory bool) (*serverapi.Sess
 		lease, _ = ReadSessionLease(id)
 	}
 	summary.View = readSessionView(id)
-	detail := &serverapi.SessionDetail{Session: s.wireSession(summary, ls, lease), ClaudeAccount: claudeAccount, AntigravityAccount: antigravityAccount}
-	detail.Branch = workspaceBranch(cmp.Or(detail.Worktree, detail.Workspace))
-	s.pullRequests.Watch([]serverapi.Session{detail.Session})
+	rows := []serverapi.Session{s.wireSession(summary, ls, lease)}
+	fillBranches(rows)
+	s.fillLeftRunning(rows)
+	s.pullRequests.Watch(rows)
+	detail := &serverapi.SessionDetail{Session: rows[0], ClaudeAccount: claudeAccount, AntigravityAccount: antigravityAccount}
 	if ls != nil {
 		detail.ClaudeAccount, detail.AntigravityAccount = ls.agent.ClaudeAccount(), ls.agent.AntigravityAccount()
 		// Seq sampled before the history read: a turn finishing in between then

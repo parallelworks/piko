@@ -531,12 +531,19 @@ func TestAgentCenterStopOnlyWhenRunning(t *testing.T) {
 }
 
 func TestAgentCenterForkOpensTheCopy(t *testing.T) {
-	svc := &stubSessions{sessions: centerSessions(), forkID: "a2"}
+	sessions := centerSessions()
+	for i := range sessions {
+		sessions[i].LiveHost = "laptop"
+	}
+	svc := &stubSessions{sessions: sessions, forkID: "a2"}
 	c := openCenter(svc)
 	res := press(c, "f")
 	picked, ok := res.intent.(sessionPickedMsg)
 	if !ok || !picked.ok || picked.sel.Id != "a2" || picked.sel.Name != "Optimize build (fork)" {
 		t.Fatalf("fork = %+v", res)
+	}
+	if picked.sel.LiveHost != "" {
+		t.Fatalf("the copy reads live on %q, so it can't open in another directory", picked.sel.LiveHost)
 	}
 }
 

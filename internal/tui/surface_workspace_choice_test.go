@@ -97,7 +97,7 @@ func TestResumeDoesNotAskForRemoteOrLiveSessions(t *testing.T) {
 	}{
 		"remote daemon": {remote: true, sel: SessionInfo{Id: "saved-1", Workspace: other}},
 		"hosted":        {sel: SessionInfo{Id: "saved-1", Workspace: other, Hosted: true}},
-		"running":       {sel: SessionInfo{Id: "saved-1", Workspace: other, Status: "running"}},
+		"running":       {sel: SessionInfo{Id: "saved-1", Workspace: other, Status: "running", LiveHost: "laptop"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m, _ := pickInWorkspace(t, &stubAgent{mode: "accept-edits", remote: tc.remote}, current, tc.sel)
@@ -105,5 +105,13 @@ func TestResumeDoesNotAskForRemoteOrLiveSessions(t *testing.T) {
 				t.Fatal("asked where to resume a session that cannot move")
 			}
 		})
+	}
+}
+
+func TestResumeAsksForAnUnloadedSessionWhoseCommandStillRuns(t *testing.T) {
+	gone := filepath.Join(t.TempDir(), "work")
+	m, _ := pickInWorkspace(t, &stubAgent{mode: "accept-edits"}, t.TempDir(), SessionInfo{Id: "saved-1", Workspace: gone, Status: "running"})
+	if _, ok := m.host.owner().(*workspaceChoice); !ok {
+		t.Fatalf("a session whose directory is gone can't be continued in another; owner = %T", m.host.owner())
 	}
 }
