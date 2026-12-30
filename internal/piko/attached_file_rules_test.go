@@ -16,8 +16,10 @@ import (
 
 	"github.com/parallelworks/piko/internal/configdirs"
 	"github.com/parallelworks/piko/internal/fspath"
+	"github.com/parallelworks/piko/internal/modelimage"
 	"github.com/parallelworks/piko/internal/pathguard"
 	"github.com/parallelworks/piko/internal/permissions"
+	"github.com/parallelworks/piko/internal/regularfile"
 	"github.com/parallelworks/piko/internal/testhome"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/internal/tui"
@@ -25,6 +27,11 @@ import (
 	"github.com/parallelworks/piko/settings"
 	"github.com/stretchr/testify/require"
 )
+
+// resolveFileRefs is prompt with the files it names attached. It doesn't wait for a file another program holds a lease on.
+func (a *Agent) resolveFileRefs(prompt string) (string, []modelimage.Attachment) {
+	return a.attachFileRefs(regularfile.NoWait, prompt, fileRefs(prompt), func(string) {})
+}
 
 // attachRoute is one way text that names files becomes a turn's prompt.
 type attachRoute struct {

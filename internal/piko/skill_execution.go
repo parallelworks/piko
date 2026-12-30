@@ -180,6 +180,12 @@ func (s *stagedForkedSkill) unexpanded(args string) (string, []resolvedPaste) {
 	return label, []resolvedPaste{{placeholder: label, inline: true, text: args}}
 }
 
+// fileRefs are the files a schedule's skill names to its subagent, but for those its shell commands print.
+func (s *stagedForkedSkill) fileRefs(args string) []string {
+	prompt := skilldef.ExpandPrompt(s.skill, args, func(string) string { return "" })
+	return append([]string{}, fileRefs(skilldef.MapShell(prompt, func(string) string { return "`" }))...)
+}
+
 // stageForkedSkill returns the envelope the turn's prompt carries in the skill's place, around its arguments so prompt hooks see the pastes in them expanded.
 func (a *Agent) stageForkedSkill(s skilldef.Skill, args string, fromUser bool) string {
 	staged := &stagedForkedSkill{marker: newSkillActivationMarker(), skill: s, args: args, fromUser: fromUser}

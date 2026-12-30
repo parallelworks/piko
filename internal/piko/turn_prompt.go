@@ -121,6 +121,8 @@ func (a *Agent) prepareTurnPrompt(ctx context.Context, userPrompt string, pastes
 	}
 	prepared.rewritten = userPrompt != beforeHooks
 	refs := fileRefs(displayText(userPrompt, pastes))
+	// A schedule sent a skill or command by name, which a rewind can hand back as a paste.
+	byName := a.scheduledPrompt(ctx).sent != ""
 	sent, _ := ctx.Value(refTextKey{}).(promptRefText)
 	if scheduled != nil && scheduled.prompt == beforeHooks {
 		sent = *scheduled
@@ -134,6 +136,9 @@ func (a *Agent) prepareTurnPrompt(ctx context.Context, userPrompt string, pastes
 	} else if forked {
 		// The notice also holds the subagent's report, which nobody typed.
 		refs = keptFileRefs(forkArgs, userPrompt)
+		if byName {
+			prepared.typedRefs = staged.fileRefs(forkArgs)
+		}
 	} else if prepared.rewritten && len(pastes) > 0 {
 		// Nothing tells a file the hook named from one in a paste it changed.
 		typed := displayText(beforeHooks, pastes)
@@ -147,6 +152,10 @@ func (a *Agent) prepareTurnPrompt(ctx context.Context, userPrompt string, pastes
 		pastes = pastesNotInText(pastes, notInText)
 	}
 	prepared.typed = displayText(userPrompt, pastes)
+	if prepared.typedRefs == nil && (byName || opensCommand(prepared.typed)) {
+		// If nobody typed it, a rewind hands it back as a paste, which attaches none of them.
+		prepared.typedRefs = append([]string{}, refs...)
+	}
 	prepared.activation, prepared.skill = activationRecordForEnvelope(a.skillRuntime.ActiveRecords(), userPrompt)
 	retained = prepared.skill && hasPending && prepared.activation.Marker == pending.Marker
 	expanded, refImages := a.resolveTurnFileRefs(ctx, userPrompt, refs, prepared.activation, prepared.skill, emit.notice)

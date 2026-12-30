@@ -3,6 +3,7 @@ package piko
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -14,6 +15,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/parallelworks/piko/internal/fakeagy"
 	"github.com/parallelworks/piko/internal/testhome"
+	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/internal/tui"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/stretchr/testify/require"
@@ -172,6 +174,65 @@ func TestRewoundHookTextWhoseFilesChangedSince(t *testing.T) {
 	}
 }
 
+// Text nobody typed that opens a command comes back as a paste, which attaches nothing itself, so the files its turn attached follow it.
+func TestRewoundTextThatOpensACommandKeepsItsFiles(t *testing.T) {
+	files := withFiles(t, "typed.txt", "pasted.txt", "added.txt", "shot.png")
+	message := func(prompt, edit string) func(*testing.T) *pastedTurn {
+		return func(t *testing.T) *pastedTurn {
+			turn := sendPasted(t, "first", "unused", files, withPromptHook(t, edit))
+			turn.send(t, prompt, nil, false)
+			return turn
+		}
+	}
+	removed := func(prompt string) func(*testing.T) *pastedTurn {
+		return func(t *testing.T) *pastedTurn {
+			turn := sendPasted(t, prompt, "see @pasted.txt", files, withCommands)
+			turn.removeCommands()
+			return turn
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		send   func(*testing.T) *pastedTurn
+		want   string
+		files  []string
+		images int
+	}{
+		{name: "a hook's text", send: message("SECRET-VALUE in @typed.txt", "s|SECRET-VALUE|/clear|"), want: "LABEL @typed.txt", files: []string{"typed.txt"}},
+		{name: "a hook's text with an image", send: message("SECRET-VALUE in @shot.png", "s|SECRET-VALUE|!touch pasted-ran|"), want: "LABEL @shot.png", images: 1},
+		{name: "a hook's text with a file it named", send: message("SECRET-VALUE", "s|SECRET-VALUE|/clear @added.txt|"), want: "LABEL @added.txt", files: []string{"added.txt"}},
+		{name: "a removed command", send: removed("/opens @typed.txt"), want: "LABEL @typed.txt", files: []string{"typed.txt"}},
+		{name: "a removed command given a paste", send: removed("/opens PASTE @typed.txt"), want: "LABEL @typed.txt", files: []string{"typed.txt"}},
+		{name: "a schedule's text", send: func(t *testing.T) *pastedTurn {
+			turn := sendPasted(t, "first", "unused", files)
+			require.True(t, turn.ls.enqueueScheduled("job", "/clear @typed.txt", false))
+			testwait.For(t, "the scheduled turn", func() bool { return len(turn.ls.agent.RewindCheckpoints()) == 2 })
+			awaitTurnsSettled(t, turn.ls)
+			return turn
+		}, want: "LABEL @typed.txt", files: []string{"typed.txt"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			turn := tc.send(t)
+			requireAttached := func(t *testing.T) {
+				t.Helper()
+				files, images := turn.attached(t)
+				require.Equal(t, tc.files, files)
+				require.Equal(t, tc.images, images)
+			}
+			requireAttached(t)
+			turn.inEachWindow(t, func(t *testing.T, window string, references, web bool) {
+				text, refs := turn.rewound(t, window)
+				turn.enter(t, text, refs, web)
+				if references {
+					require.Len(t, refs, 1)
+					require.Equal(t, strings.ReplaceAll(tc.want, "LABEL", refs[0].Placeholder), text)
+					requireAttached(t)
+				}
+			})
+		})
+	}
+}
+
 // What the user typed is never handed back as a paste, whatever files it names.
 func TestRewoundTypedTextThatNamesFilesComesBackAsTyped(t *testing.T) {
 	for name, prepare := range map[string]func(*pastedTurn){"no hook": func(*pastedTurn) {}, "a hook that changes nothing": withPromptHook(t, "s/absent/other/")} {
@@ -268,6 +329,90 @@ func TestRewindReadsNoMoreFilesThanItNeeds(t *testing.T) {
 	require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(5<<20), "it read files past the first that attaches")
 }
 
+// Preparing a deny rule walks its folders. Done again for each name, that takes seconds for a paste of code with thousands of decorators.
+func TestRewindPreparesTheDenyRulesOnce(t *testing.T) {
+	setTestHome(t)
+	ws := t.TempDir()
+	var text strings.Builder
+	for i := range 200 {
+		fmt.Fprintf(&text, "@decorator_%d ", i)
+	}
+	allocated := func(rules ...string) float64 {
+		a := &Agent{workspace: ws, engine: denyEngine(rules...)}
+		return testing.AllocsPerRun(3, func() { require.False(t, a.attachesMore(text.String(), nil)) })
+	}
+	rules := make([]string, 50)
+	for i := range rules {
+		rules[i] = fmt.Sprintf("ReadFile(secret-%d/**)", i)
+	}
+	// Matching each name against the rules takes about twice as many, and preparing the rules for each name over 20 times.
+	require.Less(t, allocated(rules...), 6*allocated(), "it prepared the deny rules for each name")
+}
+
+// A name that is no file isn't passed over sooner than a denied file, or the time a rewind takes would tell a remote client plainly which denied files exist.
+func TestRewindChecksAMissingNameAsItDoesADeniedFile(t *testing.T) {
+	setTestHome(t)
+	ws := t.TempDir()
+	testhome.WriteFile(t, filepath.Join(ws, "hidden-here.txt"), "here")
+	a := &Agent{workspace: ws, engine: denyEngine("ReadFile(hidden*)")}
+	allocated := func(name string) float64 {
+		var text strings.Builder
+		for i := range 100 {
+			fmt.Fprintf(&text, "@%s%s ", strings.Repeat("./", i), name)
+		}
+		return testing.AllocsPerRun(3, func() { require.False(t, a.attachesMore(text.String(), nil)) })
+	}
+	// The denied file takes about 0.7 times as many, and at least 1.4 times as many once each name is first checked to be a file.
+	require.Less(t, allocated("hidden-here.txt"), 1.2*allocated("hidden-gone.txt"), "it passed over the missing name")
+}
+
+func TestRewindFindsTheFilesThatSendingAttaches(t *testing.T) {
+	setTestHome(t)
+	dir := t.TempDir()
+	ws := filepath.Join(dir, "ws")
+	for _, name := range []string{"open.txt", "hidden.txt", "folder/in.txt", "../outside.txt", "../other/dir/in.txt"} {
+		testhome.WriteFile(t, filepath.Join(ws, name), name)
+	}
+	for _, name := range []string{"shot.png", "hidden.png", "../outside.png"} {
+		require.NoError(t, os.WriteFile(filepath.Join(ws, name), encodedPNG(t, 10, 10), 0o600))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(ws, "broken.png"), []byte("no image"), 0o600))
+	attaches := map[string]bool{
+		"@open.txt": true, "@./folder/../open.txt": true, "@" + filepath.Join(ws, "open.txt"): true, "@shot.png": true, "@../outside.png": true, filepath.Join(ws, "shot.png"): true,
+		"@missing.txt": false, "@missing.png": false, "@missing/open.txt": false, "@open.txt/x": false, "@folder": false, "@": false, "@.": false,
+		"@hidden.txt": false, "@hidden.png": false, "@hidden-missing.txt": false, "@../outside.txt": false, "@broken.png": false,
+	}
+	if runtime.GOOS != "windows" {
+		for link, target := range map[string]string{"link.txt": "open.txt", "link.png": "shot.png", "dangling.txt": "missing.txt", "to-hidden.txt": "hidden.txt", "to-outside.txt": "../outside.txt", "to-dir": "../other/dir"} {
+			require.NoError(t, os.Symlink(filepath.Join(ws, target), filepath.Join(ws, link)))
+		}
+		maps.Copy(attaches, map[string]bool{
+			"@link.txt": true, "@link.png": true, "@dangling.txt": false, "@to-hidden.txt": false, "@to-outside.txt": false,
+			// The path is cleaned before its links are followed, and beside the linked folder there is no such image.
+			"@" + ws + "/to-dir/../shot.png": true,
+		})
+		// Longer than the system takes in one call, but opened a folder at a time.
+		deep := strings.Repeat(strings.Repeat("d", 200)+"/", 25) + "deep.txt"
+		root, err := os.OpenRoot(ws)
+		require.NoError(t, err)
+		defer root.Close()
+		require.NoError(t, root.MkdirAll(filepath.Dir(deep), 0o700))
+		require.NoError(t, root.WriteFile(deep, []byte("deep"), 0o600))
+		attaches["@"+deep] = true
+	}
+	inWorkspace := &Agent{workspace: ws, engine: denyEngine("ReadFile(hidden*)")}
+	// The names and the rules are read from the folder the session works in.
+	inWorktree := &Agent{workspace: t.TempDir(), engine: denyEngine("ReadFile(hidden*)")}
+	inWorktree.worktree.Store(&activeWorktree{Dir: ws, Root: ws})
+	for where, a := range map[string]*Agent{"the workspace": inWorkspace, "a worktree": inWorktree} {
+		for text, want := range attaches {
+			sent, images := a.resolveFileRefs(text)
+			require.Equal(t, want, sent != text || len(images) > 0, "sending %s in %s", text, where)
+			require.Equal(t, want, a.attachesMore(text, nil), "rewinding %s in %s", text, where)
+		}
+	}
+}
+
 // window is a terminal on the session, run as its program runs it.
 type window struct {
 	model tea.Model
@@ -354,7 +499,7 @@ func savedCheckpoints(t *testing.T, id string) string {
 	return string(data)
 }
 
-func TestCheckpointSavesTypedFileNamesOnlyOnceAHookChangedAPastesMessage(t *testing.T) {
+func TestCheckpointSavesFileNamesOnlyForTextARewindCanHandBackAsAPaste(t *testing.T) {
 	const paste = "SECRET-VALUE see @pasted.txt"
 	unchanged := withPromptHook(t, "s/absent/other/")
 	for _, tc := range []struct {
@@ -368,6 +513,7 @@ func TestCheckpointSavesTypedFileNamesOnlyOnceAHookChangedAPastesMessage(t *test
 		{"typed name", "PASTE and @typed.txt", withPromptHook(t, redactingHook), `"typedRefs":["typed.txt"]`},
 		{"no typed name", "PASTE", withPromptHook(t, redactingHook), `"typedRefs":[]`},
 		{"typed name the hook took out", "PASTE and @typed.txt", withPromptHook(t, "s/ and @typed.txt//"), `"typedRefs":[]`},
+		{"text that opens a command", "SECRET-VALUE and @typed.txt", withPromptHook(t, "s|SECRET-VALUE|/clear|"), `"typedRefs":["typed.txt"]`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			saved := savedCheckpoints(t, sendPasted(t, tc.prompt, paste, tc.hook).id)

@@ -315,6 +315,86 @@ func TestRewoundScheduledSkillRunsNothingInItsArguments(t *testing.T) {
 	})
 }
 
+// The files such a text names follow it, but for one in a shell placeholder, which the schedule left unattached.
+func TestRewoundScheduledSkillKeepsItsFiles(t *testing.T) {
+	for _, tc := range []struct {
+		name, skill string
+		runs        int
+		removed     bool
+	}{
+		{name: "first run, which only activates the skill", skill: "/env", runs: 1},
+		{name: "later run, which attaches them", skill: "/env", runs: 2},
+		{name: "skill removed since", skill: "/env", runs: 2, removed: true},
+		{name: "run by a subagent, which gets them", skill: "/env-forked", runs: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			turn := sendPasted(t, "first", "unused", withFiles(t, "typed.txt", "pasted.txt"), withScheduledSkills)
+			for run := range tc.runs {
+				require.True(t, turn.ls.enqueueScheduled("job", tc.skill+" now !`: @pasted.txt x` in @typed.txt", false))
+				testwait.For(t, "the scheduled turn", func() bool { return len(turn.ls.agent.RewindCheckpoints()) == 2+run })
+				awaitTurnsSettled(t, turn.ls)
+			}
+			if tc.removed {
+				turn.ls.agent.replaceSkillState(nil, nil, nil, turn.ls.agent.workspace)
+			}
+			turn.inEachWindow(t, func(t *testing.T, window string, references, web bool) {
+				got, refs := turn.rewound(t, window)
+				turn.enter(t, got, refs, web)
+				if references {
+					require.Len(t, refs, 1)
+					require.Equal(t, refs[0].Placeholder+" @typed.txt", got)
+					files, _ := turn.attached(t)
+					require.Equal(t, []string{"typed.txt"}, files)
+				}
+			})
+		})
+	}
+}
+
+// The paste holds the schedule's line and not the skill's text, so the names only that text holds stay out.
+func TestRewoundScheduledSkillLeavesOutTheFilesOfItsOwnText(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, args string
+		want             string
+		files            []string
+		images           int
+	}{
+		{name: "a file and words of its own", body: "Follow @added.txt and document each @param and @returns. $ARGUMENTS", args: "in @typed.txt.", want: "LABEL @typed.txt", files: []string{"typed.txt"}},
+		{name: "a file both name", body: "Follow @typed.txt and document each @param. $ARGUMENTS", args: "in @typed.txt", want: "LABEL @typed.txt", files: []string{"typed.txt"}},
+		{name: "a name the skill takes out of its quotes", body: "Follow @added.txt. Look at $0.", args: `"@typed.txt"`, want: "LABEL @typed.txt", files: []string{"typed.txt"}},
+		{name: "a name the skill puts the @ before", body: "Follow @added.txt. Look at @$0.", args: "typed.txt", want: "LABEL @typed.txt", files: []string{"typed.txt"}},
+		{name: "a name that holds parts of the skill's", body: "See @typed and @typed.txt.bak. Look at @$0.", args: "typed.txt,", want: "LABEL @typed.txt", files: []string{"typed.txt"}},
+		{name: "an apostrophe the skill takes out of quotes", body: "Follow @added.txt and @s.txt. Look at $0.", args: `"@it's.txt"`, want: "LABEL @it's.txt", files: []string{"it's.txt"}},
+		{name: "an apostrophe in quotes the skill puts the @ before", body: "Follow @added.txt and @s.txt. Look at @$0.", args: `"it's.txt"`, want: "LABEL @it's.txt", files: []string{"it's.txt"}},
+		{name: "an apostrophe after a backslash", body: "Follow @added.txt. Look at @$0.", args: `it\'s.txt`, want: "LABEL @it's.txt", files: []string{"it's.txt"}},
+		{name: "a stray apostrophe in all the arguments the skill puts the @ before", body: "Follow @added.txt. Look at @$ARGUMENTS", args: "it's.txt", want: "LABEL @it's.txt", files: []string{"it's.txt"}},
+		{name: "an image after a stray quote", body: "Don't follow @added.txt. $ARGUMENTS", args: "it's '~/my shot.png'", want: `LABEL "~/my shot.png"`, images: 1},
+		{name: "an image with an apostrophe after a stray one", body: "Don't follow @added.txt. $ARGUMENTS", args: "don't use ~/it's.png", want: "LABEL @~/it's.png", images: 1},
+		{name: "a missing image with a double quote after a stray one", body: `Follow @added.txt on a 5" screen. $ARGUMENTS`, args: `the 4" one, ~/a"b.png`, want: `LABEL @~/a"b.png`},
+		{name: "an image after backslashes the skill puts in double quotes", body: `Follow @added.txt. Look at "$0".`, args: `~/it\'s\ my\ shot.png`, want: `LABEL "~/it's my shot.png"`, images: 1},
+		{name: "a missing image the skill puts in single quotes", body: `Follow @added.txt. Look at '$0'.`, args: `~/a\ 5\"\ shot.png`, want: `LABEL '~/a 5" shot.png'`},
+		{name: "no file in the line", body: "Follow @added.txt. $ARGUMENTS", args: "now", want: "LABEL"},
+	} {
+		for kind, fork := range map[string]bool{"inline": false, "run by a subagent": true} {
+			t.Run(tc.name+"/"+kind, func(t *testing.T) {
+				turn := sendPasted(t, "first", "unused", withFiles(t, "typed.txt", "added.txt", "it's.txt", "~/my shot.png", "~/it's.png", "~/it's my shot.png"), func(turn *pastedTurn) {
+					turn.ls.agent.replaceSkillState(map[string]skilldef.Skill{"own": {Name: "own", Description: "d", UserInvocable: true, Body: tc.body, Dir: turn.ws, Fork: fork, Source: skilldef.SourceUser}}, nil, nil, turn.ls.agent.workspace)
+				})
+				require.True(t, turn.ls.enqueueScheduled("job", "/own "+tc.args+" !`date`", false))
+				testwait.For(t, "the scheduled turn", func() bool { return len(turn.ls.agent.RewindCheckpoints()) == 2 })
+				awaitTurnsSettled(t, turn.ls)
+				got, refs := turn.rewound(t, "terminal")
+				turn.enter(t, got, refs, false)
+				require.Len(t, refs, 1)
+				require.Equal(t, strings.ReplaceAll(tc.want, "LABEL", refs[0].Placeholder), got)
+				files, images := turn.attached(t)
+				require.Equal(t, tc.files, files)
+				require.Equal(t, tc.images, images)
+			})
+		}
+	}
+}
+
 // Any other scheduled skill comes back by name, its own shell commands included, whether or not a subagent ran it.
 func TestRewoundScheduledSkillComesBackByName(t *testing.T) {
 	for _, text := range []string{"/env now", "/env-forked now", "/own x", "/own-forked x", "/code-review high 42 --max-findings 3"} {
