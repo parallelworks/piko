@@ -218,7 +218,7 @@ func TestAPromptTheTurnsStopTookDownIsNoDecline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := turnstop.Interrupted(string(errDaemonStopped)); result.Text != want {
+	if want := errDaemonStopped.NotRun("Bash"); result.Text != want {
 		t.Errorf("result = %q, want %q", result.Text, want)
 	}
 }
@@ -242,7 +242,7 @@ func TestACallThatAsksAsItsTurnIsStoppedIsNoDecline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := turnstop.Interrupted(string(errDaemonStopped)); result.Text != want {
+	if want := errDaemonStopped.NotRun("mcp__srv__write"); result.Text != want {
 		t.Errorf("result = %q, want %q", result.Text, want)
 	}
 }
@@ -255,7 +255,7 @@ func TestARunningCallCutShortSaysWhatCutIt(t *testing.T) {
 		want  string
 	}{
 		"a call alongside stopped the turn": {cause: turnstop.ErrCallWithdrawn, want: serverapi.UserInterruptedTool("Wait")},
-		"the turn ran out of time":          {cause: context.DeadlineExceeded, want: "Wait was cut off before it finished: the turn ran out of time."},
+		"the turn ran out of time":          {cause: context.DeadlineExceeded, want: "Error: Wait did not finish: the turn ran out of time."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx, cut := context.WithCancelCause(t.Context())

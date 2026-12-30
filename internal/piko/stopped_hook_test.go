@@ -20,6 +20,7 @@ import (
 	"github.com/parallelworks/piko/internal/chatcontent"
 	"github.com/parallelworks/piko/internal/config"
 	"github.com/parallelworks/piko/internal/fakeagy"
+	"github.com/parallelworks/piko/internal/fakeclaude"
 	"github.com/parallelworks/piko/internal/hooks"
 	"github.com/parallelworks/piko/internal/permissions"
 	"github.com/parallelworks/piko/internal/skilldef"
@@ -210,21 +211,29 @@ func TestACallWhoseTurnEndsDuringItsHookDoesNotRun(t *testing.T) {
 	}
 }
 
-// Each kind of session hands its calls over in its own way, and a turn stopped during a call's hook leaves its file alone in all of them.
-func TestAStopDuringAWritesHookLeavesTheFileInEverySession(t *testing.T) {
-	const write = `{"path":"written.txt","content":"x"}`
-	backends := map[string]struct {
-		model string
-		rig   func(t *testing.T) *clientTestRig
-	}{
+// sessionKind is a kind of session, each of which hands its calls over in its own way.
+type sessionKind struct {
+	model string
+	rig   func(t *testing.T) *clientTestRig
+}
+
+// sessionKinds are sessions of every kind whose model answers "write the file" with calls.
+func sessionKinds(calls ...parallelworks.FunctionCall) map[string]sessionKind {
+	return map[string]sessionKind{
 		"platform": {"o:p/m", func(t *testing.T) *clientTestRig {
+			var deltas []any
+			for i, call := range calls {
+				deltas = append(deltas, map[string]any{"index": i, "id": fmt.Sprintf("c%d", i+1), "function": map[string]string{"name": call.Name, "arguments": call.Arguments}})
+			}
+			chunk, err := json.Marshal(map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"tool_calls": deltas}}}})
+			if err != nil {
+				t.Fatal(err)
+			}
 			var once sync.Once
 			srv := httptest.NewServer(sseHandler(func(body string) (int, string) {
 				reply := sseText("answer")
 				if strings.Contains(body, `"WriteFile"`) {
-					once.Do(func() {
-						reply = `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"WriteFile","arguments":` + mustQuote(write) + `}}]}}]}` + "\n\ndata: [DONE]\n\n"
-					})
+					once.Do(func() { reply = "data: " + string(chunk) + "\n\ndata: [DONE]\n\n" })
 				}
 				return http.StatusOK, reply
 			}))
@@ -234,14 +243,30 @@ func TestAStopDuringAWritesHookLeavesTheFileInEverySession(t *testing.T) {
 		"Claude Code": {"claude-code/default", func(t *testing.T) *clientTestRig {
 			rig := newClientTestRig(t)
 			installClaudeTestBinary(t)
-			t.Setenv("PW_CLAUDE_SHARED_CALLS", `[{"name":"WriteFile","input":`+write+`}]`)
+			var shared []fakeclaude.Call
+			for _, call := range calls {
+				shared = append(shared, fakeclaude.Call{Name: call.Name, Input: json.RawMessage(call.Arguments)})
+			}
+			data, err := json.Marshal(shared)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PW_CLAUDE_SHARED_CALLS", string(data))
 			return rig
 		}},
 		"Antigravity": {antigravityTestModel, func(t *testing.T) *clientTestRig {
-			installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "write the file", Steps: []fakeagy.Step{{Call: "WriteFile", Args: json.RawMessage(write)}, {Say: "written"}}}}})
+			var batch []fakeagy.Step
+			for _, call := range calls {
+				batch = append(batch, fakeagy.Step{Call: call.Name, Args: json.RawMessage(call.Arguments)})
+			}
+			installAgyTestBinary(t, fakeagy.Script{Rules: []fakeagy.Rule{{When: "write the file", Steps: []fakeagy.Step{{Batch: batch}, {Say: "written"}}}}})
 			return newClientTestRig(t)
 		}},
 	}
+}
+
+// A turn stopped during a call's hook leaves its file alone in every kind of session.
+func TestAStopDuringAWritesHookLeavesTheFileInEverySession(t *testing.T) {
 	stops := map[string]struct {
 		stop   func(t *testing.T, rig *clientTestRig, ls *liveSession)
 		result string
@@ -265,7 +290,7 @@ func TestAStopDuringAWritesHookLeavesTheFileInEverySession(t *testing.T) {
 			result: "Error: WriteFile did not run: the turn was interrupted because the piko daemon stopped.", marker: reasonMarker(string(errDaemonStopped)),
 		},
 	}
-	for backend, b := range backends {
+	for backend, b := range sessionKinds(parallelworks.FunctionCall{Name: "WriteFile", Arguments: `{"path":"written.txt","content":"x"}`}) {
 		for by, s := range stops {
 			t.Run(backend+", stopped by "+by, func(t *testing.T) {
 				hook := newHeldHook(t)
@@ -303,9 +328,114 @@ func TestAStopDuringAWritesHookLeavesTheFileInEverySession(t *testing.T) {
 	}
 }
 
-func mustQuote(s string) string {
-	data, _ := json.Marshal(s)
-	return string(data)
+// The calls that wait behind the one whose hook the turn's end cut off never start, and none of a reply's calls reads as made once the session is read again.
+func TestCallsWaitingAsTheTurnEndsDoNotReadAsMadeInAnySession(t *testing.T) {
+	calls := []parallelworks.FunctionCall{
+		{Name: "WriteFile", Arguments: `{"path":"held.txt","content":"one\ntwo\n"}`},
+		{Name: "WriteFile", Arguments: `{"path":"waiting.txt","content":"one\ntwo\n"}`},
+		{Name: "EditFile", Arguments: `{"path":"edited.txt","old_string":"before","new_string":"after"}`},
+	}
+	// awaitReply returns once a knows every call of the reply. Only piko's own loop starts a call while the ones after it still stream.
+	awaitReply := func(t *testing.T, kind string, a *Agent) {
+		t.Helper()
+		if kind != "platform" {
+			return
+		}
+		testwait.Within(t, 20*time.Second, "the whole reply", func() bool {
+			known := 0
+			for _, m := range a.snapshotMessages() {
+				known += len(m.ToolCalls)
+			}
+			return known == len(calls)
+		})
+	}
+	for kind, session := range sessionKinds(calls...) {
+		for ended, run := range map[string]func(t *testing.T, rig *clientTestRig, ls *liveSession, hook heldHook) (id string){
+			"the daemon's stop": func(t *testing.T, rig *clientTestRig, ls *liveSession, hook heldHook) string {
+				id := ls.id
+				if _, err := ls.submit(turnPrompt{text: "write the file", turnId: newTurnId()}); err != nil {
+					t.Fatal(err)
+				}
+				hook.awaitStart(t)
+				awaitReply(t, kind, ls.agent)
+				rig.server.shutdownAll(reasonOther)
+				awaitTurnsSettled(t, ls)
+				return id
+			},
+			// Only a subagent's turn has a time limit.
+			"a subagent's time limit": func(t *testing.T, _ *clientTestRig, ls *liveSession, hook heldHook) string {
+				root := ls.agent
+				child := root.newChildAgent(root, childSpec{taskId: "task-1", sessionId: NewSessionId(), model: root.Model(), workspace: root.workspace, mode: permissions.ModeAcceptEdits, ceiling: permissions.ModeAcceptEdits})
+				t.Cleanup(func() { child.Close(t.Context()) })
+				skipModelMetadata(child)
+				ctx, end := context.WithCancelCause(t.Context())
+				done := make(chan error, 1)
+				go func() {
+					_, err := runChildTurn(root, child, ctx, SubagentRequest{ID: "task-1", Description: "write", Prompt: "write the file", Background: true}, taskFromMainMarker, nil)
+					done <- err
+				}()
+				hook.awaitStart(t)
+				awaitReply(t, kind, child)
+				end(context.DeadlineExceeded)
+				if err := <-done; err == nil {
+					t.Error("the subagent's turn ended without an error")
+				}
+				return child.SessionId()
+			},
+		} {
+			t.Run(kind+", "+ended, func(t *testing.T) {
+				hook := newHeldHook(t)
+				rig := session.rig(t)
+				workspace, err := resolveWorkspace(rig.ws)
+				if err != nil {
+					t.Fatal(err)
+				}
+				edited := filepath.Join(workspace, "edited.txt")
+				if err := os.WriteFile(edited, []byte("before\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				trustProjectHooks(t, workspace, map[string]string{"PreToolUse": hook.command()})
+				ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: workspace, Model: session.model, PermissionMode: "accept-edits"}, false, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				skipModelMetadata(ls.agent)
+
+				id := run(t, rig, ls, hook)
+				_, messages, _, err := LoadSession(id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var made []parallelworks.ToolCall
+				results := map[string][]string{}
+				for _, m := range messages {
+					made = append(made, m.ToolCalls...)
+					if m.ToolCallID != nil {
+						results[*m.ToolCallID] = append(results[*m.ToolCallID], chatcontent.Text(m.Content))
+					}
+				}
+				if len(made) != len(calls) {
+					t.Fatalf("the conversation holds %d calls, want %d: %q", len(made), len(calls), sessionLines(t, id))
+				}
+				for i, call := range made {
+					got := results[toolUseID(call)]
+					if len(got) != 1 {
+						t.Fatalf("call %d has the results %q, want one", i+1, got)
+					}
+					// Only the call whose hook ran is known not to have run.
+					if want := "Error: " + call.Function.Name + " did not "; !strings.HasPrefix(got[0], want) || i == 0 && !strings.HasPrefix(got[0], want+"run") {
+						t.Errorf("call %d has the result %q", i+1, got[0])
+					}
+					if summary := tui.ToolSummary(call.Function.Name, call.Function.Arguments, got[0], false); !strings.HasPrefix(got[0], strings.TrimSuffix(summary, "…")) {
+						t.Errorf("call %d sums up as %q", i+1, summary)
+					}
+				}
+				if data, _ := os.ReadFile(edited); string(data) != "before\n" || exists(filepath.Join(workspace, "held.txt")) || exists(filepath.Join(workspace, "waiting.txt")) {
+					t.Error("a call ran after the turn ended")
+				}
+			})
+		}
+	}
 }
 
 // A turn can end after the call's hooks, as somebody is asked about it: a yes that comes with the stop runs nothing, whether the registry asks or the tool itself.

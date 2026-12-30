@@ -1,6 +1,7 @@
 package piko
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -650,11 +651,9 @@ const unattendedDenialReason = "no approval surface in this session; permission 
 // rejected is a declined call's result; the call never ran, so no PostToolUse hook sees it.
 func (r *ToolRegistry) rejected(ctx context.Context, name, useID string, args json.RawMessage, rej *approval.Rejection) ToolResult {
 	// Nobody declined a prompt the daemon closed on its way out.
-	if reason, ok := turnstop.Because(ctx); ok {
-		return TextResult(turnstop.Interrupted(reason))
-	}
-	if rej.Stopped != "" {
-		return TextResult(turnstop.Interrupted(rej.Stopped))
+	reason, _ := turnstop.Because(ctx)
+	if reason = cmp.Or(reason, rej.Stopped); reason != "" {
+		return ToolResult{Text: turnstop.Reason(reason).NotRun(name), IsError: true, notRun: true}
 	}
 	// Nor one withdrawn because a call alongside it stopped the turn; the batch gives it that call's result.
 	if errors.Is(context.Cause(ctx), turnstop.ErrCallWithdrawn) {
@@ -714,13 +713,7 @@ func systemReminder(s string) string { return "<system-reminder>" + s + "</syste
 // raw "context canceled" reads to the model as a transient error worth retrying.
 func toolErrorText(ctx context.Context, name string, err error) string {
 	if ctx.Err() != nil {
-		if reason, ok := turnstop.Because(ctx); ok {
-			return turnstop.Interrupted(reason)
-		}
-		if !turnstop.Stopped(ctx) {
-			return fmt.Sprintf("%s was cut off before it finished: the turn ran out of time.", name)
-		}
-		return serverapi.UserInterruptedTool(name)
+		return turnstop.Unfinished(ctx, name)
 	}
 	return fmt.Sprintf("Error executing %s: %s", name, err.Error())
 }

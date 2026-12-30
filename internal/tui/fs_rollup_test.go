@@ -738,8 +738,8 @@ func TestAnInterruptedEditReadsAsNotApplied(t *testing.T) {
 	}
 }
 
-// A session read again has only the text of each result, which has to tell a write that never ran from one that was made.
-func TestAReplayedCallThatNeverRanDoesNotReadAsMade(t *testing.T) {
+// A session read again has only the text of each result, which has to tell a call that never ran, or that the turn's end cut off, from one that did its work.
+func TestAReplayedCallThatTheTurnsEndLeftOpenDoesNotReadAsMade(t *testing.T) {
 	calls := map[string]struct{ args, made string }{
 		"WriteFile":    {`{"path":"a.go","content":"one\ntwo\n"}`, "Wrote 8 bytes to a.go"},
 		"EditFile":     {`{"path":"a.go","old_string":"a","new_string":"b"}`, "Edited a.go: replaced 1 occurrence(s)"},
@@ -755,6 +755,12 @@ func TestAReplayedCallThatNeverRanDoesNotReadAsMade(t *testing.T) {
 		}
 		return ansi.Strip(strings.Join(items[0].render(200), "\n"))
 	}
+	texts := map[string]func(tool string) string{
+		"cut off by a daemon's stop, by older piko": func(string) string { return "Tool execution was interrupted because the piko daemon stopped." },
+		"cut off by a time limit, by older piko": func(tool string) string {
+			return tool + " was cut off before it finished: the turn ran out of time."
+		},
+	}
 	for name, cause := range map[string]error{
 		"the user's stop":             context.Canceled,
 		"a call alongside stopped it": turnstop.ErrCallWithdrawn,
@@ -763,8 +769,12 @@ func TestAReplayedCallThatNeverRanDoesNotReadAsMade(t *testing.T) {
 	} {
 		ctx, end := context.WithCancelCause(t.Context())
 		end(cause)
+		texts["not run, "+name] = func(tool string) string { return turnstop.NotRun(ctx, tool) }
+		texts["unfinished, "+name] = func(tool string) string { return turnstop.Unfinished(ctx, tool) }
+	}
+	for name, text := range texts {
 		for tool, call := range calls {
-			result := turnstop.NotRun(ctx, tool)
+			result := text(tool)
 			if shown := replay(tool, call.args, result); !strings.Contains(shown, result) || shown == replay(tool, call.args, call.made) {
 				t.Errorf("%s: %s replays as\n%s\nwant it to say %q", name, tool, shown, result)
 			}

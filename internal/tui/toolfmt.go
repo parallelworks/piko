@@ -641,7 +641,14 @@ func trimToolOutputNotice(body string) (string, bool) {
 // flag for it, but executeToolCall formats every failure as "Error: …", so the
 // text is the record.
 func isErrorResult(text string) bool {
-	return strings.HasPrefix(strings.TrimSpace(text), "Error:")
+	body := strings.TrimSpace(text)
+	return strings.HasPrefix(body, "Error:") || isCutOffResult(body)
+}
+
+// isCutOffResult recognizes what older sessions recorded for a call that a daemon's stop or a time limit cut off.
+func isCutOffResult(body string) bool {
+	return !strings.Contains(body, "\n") &&
+		(strings.HasPrefix(body, "Tool execution was interrupted because ") || strings.HasSuffix(body, " was cut off before it finished: the turn ran out of time."))
 }
 
 // userDeniedPrefix opens a denial recorded before the agent took its current wording.
