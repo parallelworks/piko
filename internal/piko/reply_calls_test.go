@@ -468,6 +468,54 @@ func TestACallSeesTheReplySoFar(t *testing.T) {
 	require.Empty(t, a.replySoFar("w"), "a saved reply was still in flight")
 }
 
+// The reviewer reads what the reply in progress held before the call it judges, not that call as one already made.
+func TestTheReviewerReadsTheReplyUpToTheCallItJudges(t *testing.T) {
+	env := newAutoReviewEnv(t, permissions.ModeAuto, `{"outcome":"allow"}`)
+	r := env.agent.newReplyCalls(t.Context(), turnEmitter{})
+	env.agent.setInFlight(r)
+	r.noteText("Checking the config first.")
+	r.ready(callWithArgs("c1", "Bash", `{"command":"touch made.txt"}`))
+	r.mu.Lock()
+	judged := r.byKey["c1"]
+	r.mu.Unlock()
+	<-judged.settled
+
+	require.Len(t, env.reviews, 1)
+	require.Contains(t, env.reviews[0], "[live 1] agent: Checking the config first.")
+	require.NotContains(t, env.reviews[0], "[live 2] call Bash")
+}
+
+// A fork starts from the reply as it stood at the call that made it, without what the calls after that one returned.
+func TestAForkLeavesOutTheCallsAfterTheOneThatMadeIt(t *testing.T) {
+	srv, _ := replyServer(t)
+	parent := replyAgent(t, srv, permissions.ModeBypass)
+	afterRan := make(chan struct{})
+	parent.tools.AddTools([]ToolImpl{
+		overlapTool{name: "Fork", run: func(ctx context.Context) (string, error) {
+			<-afterRan
+			answer, _, err := parent.runSubagent(ctx, SubagentRequest{ID: "task-1", Description: "fork", Prompt: "carry on", Type: "fork"})
+			return answer, err
+		}},
+		overlapTool{name: "ReadAfter"},
+	})
+	r := parent.newReplyCalls(t.Context(), turnEmitter{})
+	parent.setInFlight(r)
+	r.noteText("Forking first.")
+	r.ready(toolCall("f", "Fork"))
+	r.ready(toolCall("a", "ReadAfter"))
+	r.mu.Lock()
+	fork, after := r.byKey["f"], r.byKey["a"]
+	r.mu.Unlock()
+	<-after.settled
+	close(afterRan)
+	<-fork.settled
+
+	require.Equal(t, "done", fork.outcome.text)
+	history := messageTexts(parent.subagents["task-1"])
+	require.Contains(t, history, "Forking first.")
+	require.NotContains(t, history, "ReadAfter")
+}
+
 // While its calls start, a reply is written to the session file in parts, so a hook reading the file finds the call
 // it gates; loaded back, the parts and the closing record are the one message the conversation held.
 func TestAReplyIsWrittenAsItsCallsStartAndLoadsWhole(t *testing.T) {

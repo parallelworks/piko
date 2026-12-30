@@ -4,6 +4,7 @@ import (
 	"context"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -61,6 +62,15 @@ func TestADecisionNamesWhoAnswered(t *testing.T) {
 	}
 }
 
+// The call already holds its input, so the decision kept for it doesn't hold a long command again.
+func TestADecisionClipsALongCommand(t *testing.T) {
+	agent := NewAgent(AgentConfig{Model: "test-model", Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
+	agent.recordDecision(approval.WithToolCall(t.Context(), "call_1"), approval.PersonDecision(strings.Repeat("x", 2*approval.MaxActionRunes), approval.Answer{Allowed: true}, false))
+	if got := agent.decisions.snapshot()["call_1"].Action; len(got) != approval.MaxActionRunes || !strings.HasSuffix(got, "x...") {
+		t.Errorf("the decision holds %d characters of the command, want it clipped to %d", len(got), approval.MaxActionRunes)
+	}
+}
+
 func TestAnAutomaticDenialIsNobodysDecision(t *testing.T) {
 	t.Run("the session's", func(t *testing.T) {
 		agent := NewAgent(AgentConfig{Model: "test-model", Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
@@ -88,7 +98,7 @@ func TestAnAutomaticDenialIsNobodysDecision(t *testing.T) {
 	})
 }
 
-var promptAskers = []string{"the main turn", "a subagent"}
+var promptAskers = []string{"the main turn", "a subagent", "a call no turn streams"}
 
 // A prompt the daemon takes down as it stops is cut short, not declined: its own answer is no one's decision, and it
 // names the stop though the asker, here never stopped, can't.
@@ -143,6 +153,17 @@ func TestAPersonsAnswerBeforeTheStopStaysTheirs(t *testing.T) {
 	}
 }
 
+// A prompt names the call it asks about, which is where a window shows it.
+func TestAPromptNamesItsCall(t *testing.T) {
+	for _, asker := range []string{"the main turn", "a subagent"} {
+		t.Run(asker, func(t *testing.T) {
+			if p := askTheDaemon(t, decisionTestSession(t), asker, t.Context()); p.callID != "call_1" {
+				t.Errorf("the prompt names the call %q, want call_1", p.callID)
+			}
+		})
+	}
+}
+
 func decisionTestSession(t *testing.T) *liveSession {
 	t.Helper()
 	s, _ := newTestServer(t)
@@ -153,9 +174,10 @@ func decisionTestSession(t *testing.T) *liveSession {
 	return ls
 }
 
-// shownPrompt is a prompt the daemon shows: its approval, the asking agent and the decisions it streams, and the answer the prompt gets.
+// shownPrompt is a prompt the daemon shows: its approval and the call it names, the asking agent and the decisions it streams, and the answer the prompt gets.
 type shownPrompt struct {
 	id       string
+	callID   string
 	agent    *Agent
 	streamed *[]serverapi.ToolDecision
 	answer   chan approval.Answer
@@ -167,10 +189,13 @@ func askTheDaemon(t *testing.T, ls *liveSession, asker string, turn context.Cont
 	p := shownPrompt{agent: ls.agent, streamed: &[]serverapi.ToolDecision{}, answer: make(chan approval.Answer, 1)}
 	events := make(chan any, 1)
 	confirm := turnConfirmFunc(turn, events, ls.agent.applyConfirmAnswer)
-	if asker == "a subagent" {
+	switch asker {
+	case "a subagent":
 		p.agent = ls.agent.newChildAgent(ls.agent, childSpec{taskId: "task-1", description: "Check the build", model: "o:p/m", workspace: ls.agent.workspace, mode: ls.agent.engine.Mode(), ceiling: childModeCeiling(agentdef.Def{})})
 		confirm = ls.agent.subagentConfirmFunc(turn, SubagentRequest{ID: "task-1", Description: "Check the build"}, p.agent)
-	} else {
+	case "a call no turn streams":
+		confirm = ls.agent.confirm
+	default:
 		// The turn's pump: its prompts reach the daemon through its events, where a subagent's go on their own.
 		go func() { ls.handleTurnMessage(<-events, "") }()
 	}
@@ -186,7 +211,7 @@ func askTheDaemon(t *testing.T, ls *liveSession, asker string, turn context.Cont
 	}()
 	for ev := range feed {
 		if ev.Type == serverapi.EventApprovalRequest {
-			p.id = ev.Approval.Id
+			p.id, p.callID = ev.Approval.Id, ev.Approval.CallId
 			return p
 		}
 	}
