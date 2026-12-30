@@ -2108,7 +2108,7 @@ func TestAntigravityLeavesOutTheImagesOfAQueuedMessageTheModelRefused(t *testing
 						turn := ls.agent.antigravity.turn.Load()
 						turn.mu.Lock()
 						defer turn.mu.Unlock()
-						return turn.queued[0].read
+						return len(turn.queued) > 0 && turn.queued[0].read
 					})
 					open(image)
 				case e.Type == "user_note":
