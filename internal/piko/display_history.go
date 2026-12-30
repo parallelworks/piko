@@ -141,11 +141,9 @@ func (a *Agent) appendDisplayMessage(message parallelworks.ChatMessage, kind str
 		// Only a turn's dropped prompt is recorded this way.
 		a.holdAnnouncedLocked(true)
 	}
+	session := a.SessionId()
 	a.messagesMu.Unlock()
-	if a.sessionId != "" {
-		a.ensureSessionHeader()
-		_ = AppendMessageAs(a.sessionId, message, a.messageAuthor(message))
-	}
+	a.fileMessage(session, message)
 	return messageReplyId(message)
 }
 

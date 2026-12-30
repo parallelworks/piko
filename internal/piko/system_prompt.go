@@ -203,7 +203,8 @@ func (a *Agent) restoreProjectInstructions(session *Session) {
 // recordProjectInstructions writes the copies the session file doesn't hold yet. It runs once the user has said
 // something, as nothing the agent does can edit the files before that.
 func (a *Agent) recordProjectInstructions() {
-	if a.parentRoot != nil || a.sessionId == "" {
+	session := a.SessionId()
+	if a.parentRoot != nil || session == "" {
 		return
 	}
 	a.repoBaseline.Flush()
@@ -214,7 +215,7 @@ func (a *Agent) recordProjectInstructions() {
 			pending = append(pending, SessionInstructions{Workspace: workspace, Text: text})
 		}
 	}
-	if len(pending) > 0 && AppendInstructions(a.sessionId, pending...) == nil {
+	if len(pending) > 0 && AppendInstructions(session, pending...) == nil {
 		if a.instructionsRecorded == nil {
 			a.instructionsRecorded = map[string]bool{}
 		}
@@ -253,13 +254,13 @@ func (a *Agent) unacceptedRepositoryChangeForOrigin(dir string, remote bool) str
 
 // recordRepositoryBaseline writes the baseline to the session file once its header is there, as a line ahead of the header would leave the file without one; a subagent's lives in its root's.
 func (a *Agent) recordRepositoryBaseline(programs []gitguard.RepositoryProgram) bool {
-	if a.parentRoot != nil || a.sessionId == "" {
+	if a.parentRoot != nil {
 		return false
 	}
 	a.headerMu.Lock()
-	saved := a.headerSaved
+	session, saved := a.sessionId, a.headerSaved
 	a.headerMu.Unlock()
-	return saved && AppendRepositoryBaseline(a.sessionId, programs) == nil
+	return session != "" && saved && AppendRepositoryBaseline(session, programs) == nil
 }
 
 // restoreRepositoryBaseline adopts the baseline a loaded session recorded.

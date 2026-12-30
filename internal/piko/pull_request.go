@@ -22,7 +22,7 @@ func openedPullRequests(tool string, rawArgs json.RawMessage, output string, own
 
 // recordPullRequest links the session to pull requests it opened; a subagent's links the session it was spawned in.
 func (a *Agent) recordPullRequest(urls ...string) {
-	id := a.sessionId
+	id := a.SessionId()
 	if a.parentRoot != nil {
 		id = a.rootSessionId
 	}

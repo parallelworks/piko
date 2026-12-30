@@ -17,7 +17,6 @@ import (
 // UsageTracker accumulates token usage and cost; written from the agent goroutine and read from the TUI, all access under a mutex.
 type UsageTracker struct {
 	mu                sync.Mutex
-	generation        uint64
 	sessionID         string
 	recordedCost      float64
 	historyIncomplete bool
@@ -159,7 +158,6 @@ func (u *UsageTracker) resetForSession(id string) {
 }
 
 func (u *UsageTracker) resetLocked() {
-	u.generation++
 	u.recordedCost = 0
 	u.historyIncomplete = false
 	u.TotalInputTokens = 0

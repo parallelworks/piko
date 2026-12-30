@@ -113,7 +113,7 @@ func remoteSessionURL(agent *Agent) string {
 	if host == "" {
 		return ""
 	}
-	return "https://" + host + "/code?session=" + agent.sessionId
+	return "https://" + host + "/code?session=" + agent.SessionId()
 }
 
 // platformAddr reduces a platform URL to the host[:port] the web app and tunnel use.

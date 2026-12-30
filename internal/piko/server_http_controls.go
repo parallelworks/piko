@@ -530,7 +530,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if input.Body.Name == "approve" {
 			return nil, problems.CommandUnavailable.New("/approve has its own route; POST /v1/sessions/{id}/review-denials/{denialId}/approve")
 		}
-		ls.recordCommandOutput(input.Body.Name, input.Body.Args, input.Body.Output, input.Body.Client)
+		ls.recordCommandOutput(input.Id, input.Body.Name, input.Body.Args, input.Body.Output, input.Body.Client)
 		return &struct{}{}, nil
 	})
 
@@ -570,7 +570,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if err := ls.refuseForeignOwner(); err != nil {
 			return nil, mapSessionErr(err)
 		}
-		path, err := ls.agent.SaveImageAttachment(input.Body.Seq, data, input.Body.Mime)
+		path, err := saveImageIn(input.Id, input.Body.Seq, data, input.Body.Mime)
 		if err != nil {
 			return nil, mapSessionErr(err)
 		}
@@ -619,7 +619,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if len(input.Body.Data) > serverapi.MaxPasteBytes {
 			return nil, problem.Status(http.StatusUnprocessableEntity, "text exceeds the 16MiB paste limit")
 		}
-		saved, err := ls.agent.SaveTextAttachment(string(input.Body.Data))
+		saved, err := ls.agent.saveTextIn(input.Id, string(input.Body.Data))
 		if err != nil {
 			return nil, mapSessionErr(err)
 		}
@@ -642,7 +642,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if err := ls.refuseForeignOwner(); err != nil {
 			return nil, mapSessionErr(err)
 		}
-		saved, err := ls.agent.SaveFileAttachment(input.Name, input.body)
+		saved, err := saveFileIn(input.Id, input.Name, input.body)
 		if err != nil {
 			return nil, mapSessionErr(err)
 		}
@@ -1095,8 +1095,8 @@ func (ls *liveSession) announceSkillsChange(name, args string) {
 // recordCommandOutput pairs the filing with the announcement, and only when the
 // record actually joined the conversation: a mid-turn one waits for the turn's
 // boundary, and refetching before then rebuilds without it.
-func (ls *liveSession) recordCommandOutput(name, args, output, client string) {
-	if !ls.agent.RecordCommandOutput(name, args, output) {
+func (ls *liveSession) recordCommandOutput(session, name, args, output, client string) {
+	if !ls.agent.recordCommandIn(session, name, args, output) {
 		return
 	}
 	ls.emit(serverapi.StreamEvent{Type: serverapi.EventHistoryChanged, Content: "command", Client: client})

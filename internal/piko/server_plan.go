@@ -14,7 +14,7 @@ func (ls *liveSession) planCommand(ctx context.Context, args, client string) ser
 	// An `open` answers once the editor exits, so its record is the client's to
 	// file; the plan this one showed is filed here and now.
 	if resp.Action == serverapi.PlanActionShow {
-		ls.recordCommandOutput("plan", args, resp.Plan.Path, client)
+		ls.recordCommandOutput(ls.agent.SessionId(), "plan", args, resp.Plan.Path, client)
 	}
 	ls.maybeEmitState()
 	return resp

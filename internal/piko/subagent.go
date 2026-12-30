@@ -588,7 +588,7 @@ func (a *Agent) runSubagent(ctx context.Context, req SubagentRequest) (string, b
 		return "", false, errTurnEnded
 	}
 	root := a.subagentRoot()
-	req.rootSessionId = root.sessionId
+	req.rootSessionId = root.SessionId()
 	if a.depth == 0 {
 		req.callID = approval.ToolCallID(ctx)
 	}

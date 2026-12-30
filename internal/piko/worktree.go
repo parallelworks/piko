@@ -147,7 +147,7 @@ func (a *Agent) isolation() *worktreeIsolation {
 
 // worktreeTools hosts EnterWorktree and ExitWorktree, for an agent with a session to record where it works.
 func (a *Agent) worktreeTools() worktreeHost {
-	if a.sessionId == "" {
+	if a.SessionId() == "" {
 		return nil
 	}
 	return a

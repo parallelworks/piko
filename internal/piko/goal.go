@@ -166,7 +166,7 @@ func (a *Agent) goalUnfinished() bool {
 
 // sessionRoot reports an agent whose turns are its session's own, not a subagent's or a hook verifier's.
 func (a *Agent) sessionRoot() bool {
-	return a.depth == 0 && a.sessionId != ""
+	return a.depth == 0 && a.SessionId() != ""
 }
 
 // goalTools is nil off a session's root: no loop continues a subagent's or a hook verifier's turns.
@@ -742,7 +742,7 @@ func goalProgressViewRecord(text string) (serverapi.HistoryItem, bool) {
 // persistGoal writes the goal onto the session header, which is append-only and
 // last-write-wins on load, so resume restores whatever the last write said.
 func (a *Agent) persistGoal() {
-	if a.sessionId == "" {
+	if a.SessionId() == "" {
 		return
 	}
 	a.goalMu.Lock()

@@ -121,12 +121,7 @@ type resolvedPaste struct {
 	text         string
 }
 
-func (a *Agent) pasteSession() string {
-	if a.sessionId == "" {
-		return "unsaved"
-	}
-	return a.sessionId
-}
+func (a *Agent) pasteSession() string { return cmp.Or(a.SessionId(), "unsaved") }
 
 // ownsSessionFile reports whether path is a saved paste, image or attached file of the root session, which any origin may read.
 func (a *Agent) ownsSessionFile(path string) bool {
@@ -142,13 +137,17 @@ func (a *Agent) ownsSessionFile(path string) bool {
 
 // SaveTextAttachment saves a collapsed paste under the session's next paste number.
 func (a *Agent) SaveTextAttachment(text string) (tui.TextAttachment, error) {
+	return a.saveTextIn(a.pasteSession(), text)
+}
+
+// saveTextIn is SaveTextAttachment for an upload to session, which /clear can have left since.
+func (a *Agent) saveTextIn(session, text string) (tui.TextAttachment, error) {
 	text = serverapi.NormalizeNewlines(text)
 	if err := a.checkPasteSize(int64(len(text))); err != nil {
 		return tui.TextAttachment{}, err
 	}
 	a.pasteMu.Lock()
 	defer a.pasteMu.Unlock()
-	session := a.pasteSession()
 	dir, err := appdirs.CachePath("code-pastes", session)
 	if err != nil {
 		return tui.TextAttachment{}, err

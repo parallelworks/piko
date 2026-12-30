@@ -672,7 +672,7 @@ func statusReport(ctx context.Context, agent *Agent) serverapi.StatusReport {
 	r := serverapi.StatusReport{
 		Version:            runningPw().release,
 		Name:               agent.SessionLabel(),
-		Session:            agent.sessionId,
+		Session:            agent.SessionId(),
 		Workspace:          agent.workspace,
 		RemoteControl:      agent.RemoteControl(),
 		Model:              agent.Model(),
