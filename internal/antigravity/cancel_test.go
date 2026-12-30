@@ -63,7 +63,13 @@ func TestCancelReachesATurnTheFirstOneMissed(t *testing.T) {
 		require.Equal(t, acp.AgentMethodSessionCancel, read().Method, "piko gave up on the turn")
 		_, err := fmt.Fprintf(toPiko, `{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"cancelled"}}`+"\n", prompt.ID)
 		require.NoError(t, err)
-		require.ErrorIs(t, <-done, context.Canceled)
+		synctest.Wait()
+		select {
+		case err := <-done:
+			require.ErrorIs(t, err, context.Canceled)
+		default:
+			t.Fatal("the turn goes on after agy's answer")
+		}
 		require.Less(t, time.Since(start), cancelGrace)
 	})
 }
