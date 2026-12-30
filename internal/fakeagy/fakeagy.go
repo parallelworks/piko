@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"image"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -154,7 +155,7 @@ func Main(ctx context.Context) {
 	}
 	_ = flags.Parse(os.Args[2:])
 	f := &fake{dir: *dir, env: environ(), sessions: map[string]*session{}}
-	f.conn = acp.NewAgentSideConnection(f, os.Stdout, os.Stdin)
+	f.connect(os.Stdout, os.Stdin)
 	select {
 	case <-f.conn.Done():
 		if script, _ := f.script(); script.Linger {
@@ -166,6 +167,24 @@ func Main(ctx context.Context) {
 		}
 	case <-ctx.Done():
 	}
+}
+
+// connect serves f to the client that reads out and writes in. The connection starts to read before its constructor returns, and a prompt handled by then finds none to answer over, so nothing is read until f holds it.
+func (f *fake) connect(out io.Writer, in io.Reader) {
+	held := make(chan struct{})
+	f.conn = acp.NewAgentSideConnection(f, out, lateReader{in: in, start: held})
+	close(held)
+}
+
+// lateReader reads nothing from in until start closes.
+type lateReader struct {
+	in    io.Reader
+	start <-chan struct{}
+}
+
+func (r lateReader) Read(b []byte) (int, error) {
+	<-r.start
+	return r.in.Read(b)
 }
 
 type fake struct {
