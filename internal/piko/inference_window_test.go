@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -58,28 +60,33 @@ func TestEndpointSessionWithoutACatalogStaysOnTheDefault(t *testing.T) {
 // goes on, so a session started after it has the window.
 func TestASlowCatalogHoldsTheFirstTurnUpForCatalogWaitAtMost(t *testing.T) {
 	setTestHome(t)
-	late := catalogWait + time.Second
+	held := make(chan struct{})
+	answer := sync.OnceFunc(func() { close(held) })
+	var reads atomic.Int32
 	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reads.Add(1)
 		select {
-		case <-time.After(late):
+		case <-held:
 		case <-r.Context().Done():
 			return
 		}
 		fmt.Fprint(w, `{"data":[{"id":"big","context_length":1000000}]}`)
 	}))
 	defer endpoint.Close()
+	defer answer()
 	require.NoError(t, inference.Add("slow", inference.Endpoint{URL: endpoint.URL + "/v1"}))
 	first := NewAgent(AgentConfig{Client: parallelworks.NewClient(""), Model: "inference-server/slow/big", Workspace: t.TempDir()})
 	defer first.Close(t.Context())
 	start := time.Now()
 	first.ensureModelMetadata(t.Context())
-	waited := time.Since(start)
-	require.Less(t, waited, catalogWait+500*time.Millisecond)
+	require.Less(t, time.Since(start), catalogWait+500*time.Millisecond)
 	require.Equal(t, int64(0), first.platformContextWindow())
 
-	time.Sleep(late - waited + 500*time.Millisecond)
+	// The second session joins the read the first one left running.
+	answer()
 	second := NewAgent(AgentConfig{Client: parallelworks.NewClient(""), Model: "inference-server/slow/big", Workspace: t.TempDir()})
 	defer second.Close(t.Context())
 	second.ensureModelMetadata(t.Context())
 	require.Equal(t, int64(1000000), second.platformContextWindow())
+	require.Equal(t, int32(1), reads.Load())
 }
