@@ -1547,6 +1547,10 @@ func isContextLengthError(err error) bool {
 		"context window exceeded",
 		"exceeds the context window",
 		"exceeds the maximum context length",
+		// vLLM, with no error code: "This model's maximum context length is N tokens. However, ..." and "The decoder
+		// prompt (length N) is longer than the maximum model length of M."
+		"maximum context length is",
+		"is longer than the maximum model length",
 		"input token count exceeds",
 		"exceeds the maximum number of tokens allowed",
 		"input is too long",
