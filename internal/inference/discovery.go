@@ -227,6 +227,14 @@ func fetchModels(ctx context.Context, endpoint Endpoint) ([]Model, error) {
 		Data *[]struct {
 			ID   string `json:"id"`
 			Name string `json:"name"`
+			windowFields
+			// Raw, and read apart from the rest: a model_info or limits
+			// that is not an object (a list, a string, null) leaves the
+			// window unknown and never costs the server its model list.
+			ModelInfo json.RawMessage `json:"model_info"`
+			Limits    json.RawMessage `json:"limits"`
+			// A single-model llama-server's; only its n_ctx is read.
+			Meta json.RawMessage `json:"meta"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil || payload.Data == nil || len(*payload.Data) > maxCatalogModels {
@@ -239,9 +247,85 @@ func fetchModels(ctx context.Context, endpoint Endpoint) ([]Model, error) {
 			return nil, errors.New("the model catalog contains an invalid model ID")
 		}
 		if !seen[item.ID] {
-			models = append(models, Model{ID: item.ID, Name: item.Name})
+			model := Model{ID: item.ID, Name: item.Name}
+			window := item.window(item.ModelInfo, item.Limits)
+			if window == 0 {
+				window = llamaServerWindow(item.Meta)
+			}
+			if window > 0 {
+				model.ContextWindow = &window
+			}
+			models = append(models, model)
 			seen[item.ID] = true
 		}
 	}
 	return models, nil
+}
+
+// maxDiscoveredWindow bounds a context window read from a catalog: larger is
+// taken as a mistake, and the model's window stays unknown.
+const maxDiscoveredWindow = 100_000_000
+
+// windowFields are the names OpenAI-compatible servers give a model's
+// context window by in their catalogs: context_window, vLLM's max_model_len,
+// context_length (OpenRouter, llama.cpp's router), max_context_length, and
+// LiteLLM's max_input_tokens. A single-model llama-server gives none of
+// them; its window is read apart (llamaServerWindow).
+type windowFields struct {
+	ContextWindow    json.RawMessage `json:"context_window"`
+	MaxModelLen      json.RawMessage `json:"max_model_len"`
+	ContextLength    json.RawMessage `json:"context_length"`
+	MaxContextLength json.RawMessage `json:"max_context_length"`
+	MaxInputTokens   json.RawMessage `json:"max_input_tokens"`
+}
+
+// window is the first positive whole number among the entry's own fields,
+// then those of its model_info or limits object, each read on its own; 0
+// when none. A group that is not an object is passed over.
+func (f windowFields) window(groups ...json.RawMessage) int64 {
+	for _, raw := range []json.RawMessage{f.ContextWindow, f.MaxModelLen, f.ContextLength, f.MaxContextLength, f.MaxInputTokens} {
+		if n := positiveWindow(raw); n > 0 {
+			return n
+		}
+	}
+	for _, raw := range groups {
+		var g windowFields
+		if len(raw) == 0 || raw[0] != '{' || json.Unmarshal(raw, &g) != nil {
+			continue
+		}
+		if n := g.window(); n > 0 {
+			return n
+		}
+	}
+	return 0
+}
+
+// llamaServerWindow is the window a single-model llama-server reports in
+// its entry's meta object: n_ctx, the window its slots take. It is 0 where
+// there is none, or n_ctx is 0, as for a model asleep or not loaded. Never
+// n_ctx_train, the model's trained maximum, which is larger than the server
+// takes; no other name in meta is read.
+func llamaServerWindow(raw json.RawMessage) int64 {
+	var meta struct {
+		NCtx json.RawMessage `json:"n_ctx"`
+	}
+	if len(raw) == 0 || raw[0] != '{' || json.Unmarshal(raw, &meta) != nil {
+		return 0
+	}
+	return positiveWindow(meta.NCtx)
+}
+
+func positiveWindow(raw json.RawMessage) int64 {
+	if len(raw) == 0 {
+		return 0
+	}
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		raw = json.RawMessage(strings.TrimSpace(text))
+	}
+	var n int64
+	if json.Unmarshal(raw, &n) != nil || n <= 0 || n > maxDiscoveredWindow {
+		return 0
+	}
+	return n
 }

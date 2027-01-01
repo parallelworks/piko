@@ -59,6 +59,14 @@ through an ACTIVATE platform, still need an ACTIVATE connection.
 Without an explicit model list, PW requests `GET <base URL>/models` with the
 inference server's configured credentials and reads the IDs in its `data` array.
 Discovered IDs become choices such as `inference-server/lab/Qwen/Qwen3-Coder`.
+Where an entry reports its context window, PW reads it from `context_window`,
+`max_model_len`, `context_length`, `max_context_length` or `max_input_tokens`,
+at the top of the entry or inside its `model_info` or `limits` object. From a
+single-model llama-server, which gives none of those, PW reads `meta.n_ctx`, the
+window its slots take, and never `meta.n_ctx_train`, the trained maximum, which
+is larger than the server takes; an `n_ctx` of 0 leaves the window unknown. A
+session sizes its context and compaction by that window instead of the
+128,000-token default; a `contextWindow` override still wins.
 
 The daemon caches each server's catalog for five minutes. Opening the picker
 uses the cache; Ctrl+R refreshes it. Concurrent requests share a fetch, each
@@ -72,7 +80,8 @@ the picker uses the daemon's cache.
 
 Discovery supplies picker choices, not authorization for inference. You can
 select a known model directly or resume its session while discovery is
-unavailable. Neither operation requires a successful catalog request.
+unavailable. Neither operation requires a successful catalog request; the
+window is then unknown until the catalog can be read.
 
 For a server without `/models`, or to restrict selection to a host-controlled
 list, supply `--model` (repeatable):
@@ -180,8 +189,10 @@ precedence.
 Set `supportsResponses` to `true` only when that model supports the streaming
 Responses API at `<base URL>/responses`. Otherwise PW uses chat completions.
 Tool calling is expected by default; declare `supportsTools: false` for a known
-chat-only model and use `--no-tools` when starting its session. Context windows
-and vision support remain unknown unless configured. Only declare reasoning
+chat-only model and use `--no-tools` when starting its session. A context window
+the server does not report, and vision support, remain unknown unless
+configured; `add --context-window MODEL=TOKENS` (repeatable) saves a window as
+that model's override. Only declare reasoning
 effort levels your server accepts. Switch models or start a new session after
 changing capability metadata.
 
@@ -189,8 +200,9 @@ changing capability metadata.
 
 Destinations, credential sources, fixed lists and metadata overrides come only
 from the host user's registry. Workspace settings cannot supply or override
-profiles, even in a trusted workspace. Discovery responses contribute IDs and
-names; URLs and credential fields in those responses are ignored.
+profiles, even in a trusted workspace. Discovery responses contribute IDs,
+names and context windows; URLs and credential fields in those responses are
+ignored.
 
 The daemon returns model metadata and discovery warnings, without server URLs,
 tokens or credential references. Configuration and credential management happen
